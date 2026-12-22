@@ -21,6 +21,8 @@ const modes = {
   "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
   "com.docker.network.bridge.gateway_mode_ipv6": "isolated",
 };
+const isEngineObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 const network = { Internal: true, Options: modes, IPAM: { Config: [{ Subnet: "172.20.0.0/16" }] } };
 const version = { Version: "28.0.0", ApiVersion: "1.48" };
 const info = { ID: "engine", SecurityOptions: ["name=seccomp,profile=builtin"], CgroupVersion: "2" };
@@ -32,18 +34,26 @@ function fixture(
   options: Partial<docker.DockerEngineOptions> = {},
 ) {
   const calls: docker.EngineRequest[] = [];
+  let made: Record<string, unknown> = {};
   const routes: Record<string, () => docker.EngineResponse> = {
     "GET /version": () => reply(version),
     "GET /info": () => reply(info),
     "POST /networks/create": () => reply({ Id: netId }, 201),
-    [`GET /networks/${netId}`]: () => reply(network),
-    [`DELETE /networks/${netId}`]: () => reply(null, 204),
+    "GET /networks/probe": () => reply(network),
+    "DELETE /networks/probe": () => reply(null, 204),
+    "GET /networks?label": () => reply([]),
+    "GET /containers/json?label": () => reply([]),
     "POST /containers/create": () => reply({ Id: probeId }, 201),
-    [`POST /containers/${probeId}/start`]: () => reply(null, 204),
-    [`GET /containers/${probeId}/json`]: () => reply({ AppArmorProfile: "sandbox-agy" }),
-    [`DELETE /containers/${probeId}?force=1&v=1`]: () => reply(null, 204),
+    "POST /containers/probe/start": () => reply(null, 204),
+    "GET /containers/probe/json": () => reply({ AppArmorProfile: "sandbox-agy" }),
+    "DELETE /containers/probe?force=1&v=1": () => reply(null, 204),
     ...overrides,
   };
+  const plain = (path: string) =>
+    path
+      .replace(/^\/containers\/create\?name=.+$/, "/containers/create")
+      .replace(/\?.*filters=.+$/, "?label")
+      .replace(/factory-probe-[a-f0-9-]+|[ab]{64}/, "probe");
   const engine = docker.dockerEngine({
     fs: {
       isSocket: async (path) => !path.endsWith("regular"),
@@ -57,15 +67,24 @@ function fixture(
     ...options,
     transport: async (request) => {
       calls.push(request);
-      const path = request.path
-        .replace(/^\/containers\/create\?name=.+$/, "/containers/create")
-        .replace(/factory-probe-[a-f0-9-]+/, "probe");
-      const route = routes[`${request.method} ${path}`];
+      if (request.path.startsWith("/networks/create") || request.path.startsWith("/containers/create")) {
+        assert.ok(isEngineObject(request.body));
+        const query = new URL(request.path, "http://local").searchParams;
+        made = { Name: request.body.Name ?? query.get("name"), Labels: request.body.Labels };
+      }
+      const route = routes[`${request.method} ${plain(request.path)}`];
       if (!route) throw new Error("unexpected request");
-      return route();
+      const answer = route();
+      if (request.method !== "GET" || !plain(request.path).includes("/probe") || answer.statusCode !== 200)
+        return answer;
+      // The daemon reports a probe with the name and labels it was created with.
+      let text = "";
+      for await (const chunk of answer.body) text += Buffer.from(chunk).toString();
+      const Id = request.path.startsWith("/networks") ? netId : probeId;
+      return reply({ Id, ...made, ...JSON.parse(text) });
     },
   });
-  return { engine, calls, paths: () => calls.map((call) => `${call.method} ${call.path}`) };
+  return { engine, calls, paths: () => calls.map((call) => `${call.method} ${plain(call.path)}`) };
 }
 
 describe("local daemon", () => {
@@ -168,13 +187,13 @@ describe("local daemon", () => {
       { ...network, IPAM: { Config: [{ Gateway: null }] } },
       null,
     ]) {
-      const { engine, paths } = fixture({ [`GET /networks/${netId}`]: () => reply(inspect) });
+      const { engine, paths } = fixture({ "GET /networks/probe": () => reply(inspect) });
       assert.equal((await engine.health()).status, "unavailable");
-      assert.equal(paths().at(-1), `DELETE /networks/${netId}`);
+      assert.equal(paths().at(-1), `DELETE /networks/probe`);
     }
   });
   test("a failed cleanup cannot leave a cached health success", async () => {
-    const { engine, paths } = fixture({ [`DELETE /networks/${netId}`]: () => reply({}, 403) });
+    const { engine, paths } = fixture({ "DELETE /networks/probe": () => reply({}, 403) });
     assert.equal((await engine.health()).status, "unavailable");
     assert.equal((await engine.health()).status, "unavailable");
     assert.equal(paths().filter((p) => p === "POST /networks/create").length, 2);
@@ -194,34 +213,30 @@ describe("probe recovery", () => {
     const create = `POST /${resource}/create`;
     const suffix = resource === "containers" ? "?force=1&v=1" : "";
     const remove = `DELETE /${resource}/probe${suffix}`;
-    test(`lost ${kind} create replies trigger cleanup by the original name`, async () => {
-      for (const lost of [
-        () => {
-          throw new Error("dropped");
-        },
-        () => ({ statusCode: 201, body: bytes(Buffer.from("{")) }),
-        () => reply({}, 201),
-      ]) {
-        const { engine, calls, paths } = fixture(
-          {
-            ...armor,
-            [create]: lost,
-            [remove]: () => reply({}, 404),
-          },
+    test(`lost ${kind} create replies are resolved by name and cleaned up by ID`, async () => {
+      const inspect = `GET /${resource}/probe${resource === "containers" ? "/json" : ""}`;
+      for (const [lost, seen, removed] of [
+        [() => assert.fail("dropped"), {}, true],
+        [() => ({ statusCode: 201, body: bytes(Buffer.from("{")) }), {}, true],
+        [() => reply({}, 201), {}, true],
+        // Whatever has the name now, only a probe with this instance's label may go.
+        [() => assert.fail("dropped"), { Labels: {} }, false],
+        [() => assert.fail("dropped"), undefined, false],
+      ] as const) {
+        const { engine, calls } = fixture(
+          { ...armor, [create]: lost, [inspect]: () => (seen ? reply(seen) : reply({}, 404)) },
           { probeImageId: image },
         );
         const result = await engine.health();
         assert.equal(result.status, "unavailable");
         assert.notEqual(result.reason, "not_found");
-        const request = calls.find((c) => c.path.startsWith(`/${resource}/create`));
-        assert.ok(request);
-        const name =
-          resource === "containers"
-            ? new URL(request.path, "http://local").searchParams.get("name")
-            : (request.body as { Name: string }).Name;
-        assert.ok(name);
-        assert.match(name, /^factory-probe-[a-f0-9-]+$/);
-        assert.equal(paths().at(-1), `DELETE /${resource}/${name}${suffix}`);
+        const after = calls.slice(calls.findIndex((c) => c.path.startsWith(`/${resource}/create`)) + 1);
+        assert.match(after[0]?.path ?? "", new RegExp(`^/${resource}/factory-probe-[a-f0-9-]{36}`));
+        const id = resource === "networks" ? netId : probeId;
+        assert.deepEqual(
+          after.slice(1).map((c) => `${c.method} ${c.path}`),
+          removed ? [`DELETE /${resource}/${id}${suffix}`] : [],
+        );
       }
     });
     test(`${kind} cleanup failures take precedence over lost create replies`, async () => {
@@ -233,7 +248,7 @@ describe("probe recovery", () => {
         },
         { probeImageId: image },
       );
-      assert.deepEqual(await engine.health(), { status: "unavailable", reason: "cleanup failed" });
+      assert.deepEqual(await engine.health(), { status: "unavailable", reason: "Docker request failed" });
     });
     test(`${kind} name conflicts never delete someone else's probe`, async () => {
       const { engine, paths } = fixture({ ...armor, [create]: () => reply({}, 409) }, { probeImageId: image });
@@ -289,8 +304,8 @@ describe("AppArmor detection", () => {
       const { engine, calls, paths } = fixture(
         {
           ...armor,
-          [`POST /containers/${probeId}/start`]: () => reply(null, statusCode),
-          [`GET /containers/${probeId}/json`]: () => reply({ AppArmorProfile: profile }),
+          "POST /containers/probe/start": () => reply(null, statusCode),
+          "GET /containers/probe/json": () => reply({ AppArmorProfile: profile }),
         },
         { probeImageId: image },
       );
@@ -302,19 +317,19 @@ describe("AppArmor detection", () => {
         Image: image,
         HostConfig: { SecurityOpt: ["apparmor=sandbox-agy"], NetworkMode: "none" },
       });
-      assert.ok(paths().includes(`DELETE /containers/${probeId}?force=1&v=1`));
+      assert.ok(paths().includes("DELETE /containers/probe?force=1&v=1"));
     }
   });
   test("a daemon fault during the start probe cannot establish profile absence", async () => {
     const { engine, paths } = fixture(
       {
         ...armor,
-        [`POST /containers/${probeId}/start`]: () => reply({}, 500),
+        "POST /containers/probe/start": () => reply({}, 500),
       },
       { probeImageId: image },
     );
     assert.equal((await engine.health()).status, "unavailable");
-    assert.ok(paths().includes(`DELETE /containers/${probeId}?force=1&v=1`));
+    assert.ok(paths().includes("DELETE /containers/probe?force=1&v=1"));
   });
   test("no tag or missing probe image can run when host policy is unreadable", async () => {
     for (const options of [{}, { probeImageId: "example:latest" }]) {
@@ -349,7 +364,11 @@ function execution(
     "POST /exec/job/start": () => ({ statusCode: opts.status ?? 101, contentType: "text/plain", body }),
     "GET /exec/job/json":
       opts.inspectReply ??
-      (() => reply(opts.inspect ?? { Pid: 123, Running: false, ExitCode: 17 }, opts.inspectStatus)),
+      (() =>
+        reply(
+          { ID: "job", ContainerID: "box", ...(opts.inspect ?? { Pid: 123, Running: false, ExitCode: 17 }) },
+          opts.inspectStatus,
+        )),
   });
   const run = (scanner?: OutputScanner, signal?: AbortSignal) =>
     engine.execStream({
@@ -410,6 +429,8 @@ describe("non-TTY exec", () => {
       [200, { Running: true, Pid: 2, ExitCode: 0 }, "invalid_state"],
       [200, { Running: false, Pid: 2, ExitCode: null }, "io"],
       [200, { Running: false, Pid: -1, ExitCode: 0 }, "io"],
+      [200, { ID: "other", Running: false, Pid: 2, ExitCode: 0 }, "io"],
+      [200, { ContainerID: "other", Running: false, Pid: 2, ExitCode: 0 }, "io"],
     ] as const) {
       const job = execution(bytes(), { inspectStatus, inspect });
       assert.equal(failure(await job.run()).kind, expected);
@@ -427,7 +448,7 @@ describe("non-TTY exec", () => {
       assert.equal(job.stops(), stops);
     }
   });
-  for (const phase of ["headers", "body", "error body"]) {
+  for (const phase of ["headers", "body"]) {
     test(`transport TimeoutError on inspection ${phase} requires a stop`, async () => {
       const job = execution(bytes(), {
         inspectReply: () => {
@@ -437,7 +458,7 @@ describe("non-TTY exec", () => {
             yield Buffer.from("{");
             throw error;
           }
-          return { statusCode: phase === "body" ? 200 : 500, body: stalled() };
+          return { statusCode: 200, body: stalled() };
         },
       });
       assert.deepEqual(failure(await job.run()), { kind: "timeout", operation: "inspectExec", timeoutMs: 10_000 });
@@ -454,7 +475,7 @@ describe("non-TTY exec", () => {
     const job = execution(bytes(), {
       inspectReply: () => {
         controller.abort();
-        return reply({ Running: false, Pid: 2, ExitCode: 0 });
+        return reply({ ID: "job", ContainerID: "box", Running: false, Pid: 2, ExitCode: 0 });
       },
       confirm: false,
     });
@@ -564,10 +585,9 @@ describe("non-TTY exec", () => {
   });
   test("a failing observer cannot mask a block or expose private diagnostics", async () => {
     const events: unknown[] = [];
-    const { engine } = fixture(
-      { "POST /exec/job/start": () => ({ statusCode: 101, body: bytes(frame(1, "secret")) }) },
-      { sensitiveValues: ["canary"] },
-    );
+    const { engine } = fixture({
+      "POST /exec/job/start": () => ({ statusCode: 101, body: bytes(frame(1, "secret")) }),
+    });
     const result = await engine.execStream({
       id: "job",
       containerId: "box",
@@ -604,17 +624,15 @@ describe("non-TTY exec", () => {
 });
 
 describe("daemon answers", () => {
-  test("daemon error bodies pass through the same redaction before reaching health", async () => {
-    const secret = "abc?~@ value";
-    const encoded = new URLSearchParams({ v: secret }).toString().slice(2);
-    const { engine } = fixture(
-      { "GET /version": () => reply({ message: `failed ${encoded} https://user:password@host` }, 500) },
-      { sensitiveValues: [secret] },
-    );
-    const result = await engine.health();
-    assert.equal(result.status, "unavailable");
-    assert.ok(!result.reason.includes(encoded));
-    assert.ok(!result.reason.includes("password"));
+  test("the daemon's own text never reaches health or an error", async () => {
+    const said = () => reply({ message: "bad TOKEN=pass12" }, 500);
+    const health = await fixture({ "GET /version": said }).engine.health();
+    assert.deepEqual(health, { status: "unavailable", reason: "Docker request failed" });
+    for (const operation of ["start", "kill"] as const) {
+      const error = JSON.stringify(failure(await docker.daemonAnswer(operation, "id", said())));
+      assert.match(error, /500/);
+      assert.doesNotMatch(error, /pass12/);
+    }
   });
   test("an already satisfied start or stop is idempotent, other redirects are errors", async () => {
     for (const operation of ["start", "stop"] as const)
@@ -626,11 +644,6 @@ describe("daemon answers", () => {
       kind: "image_not_found",
       image,
     });
-  });
-  test("lower-case form escapes and mixed-case hex are redacted", async () => {
-    const message = "failed tok%2fen+a*b 746f6b2f656e20612A62";
-    const error = failure(await docker.daemonAnswer("kill", "id", reply({ message }, 500), ["tok/en a*b"]));
-    assert.deepEqual(error, { kind: "io", statusCode: 500, message: "failed [redacted] [redacted]" });
   });
   test("state, name, attachment, capability and absence errors require distinct recovery", async () => {
     for (const [operation, status, kind] of [
@@ -651,27 +664,5 @@ describe("daemon answers", () => {
       ["start", 503, "io"],
     ] as const)
       assert.equal(failure(await docker.daemonAnswer(operation, "id", reply(null, status))).kind, kind, operation);
-  });
-  test("daemon diagnostics redact raw and encoded secrets and URL credentials while retaining context", async () => {
-    const secret = "canary?/~>+";
-    const b = Buffer.from(secret);
-    const variants = [
-      secret,
-      b.toString("base64"),
-      b.toString("base64url"),
-      b.toString("hex"),
-      b.toString("hex").toUpperCase(),
-      encodeURIComponent(secret),
-      "user:password",
-    ];
-    const message = `failed ${variants.join(" ")} http://user:password@host`;
-    for (const operation of ["start", "kill"] as const) {
-      const error = JSON.stringify(
-        failure(await docker.daemonAnswer(operation, "id", reply({ message }, 500), [secret, "user:password"])),
-      );
-      assert.ok(error.includes("failed"));
-      for (const variant of variants) assert.ok(!error.includes(variant));
-      assert.ok(!error.includes("password"));
-    }
   });
 });
