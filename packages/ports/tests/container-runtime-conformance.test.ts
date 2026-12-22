@@ -36,6 +36,7 @@ import {
   type ResourceContainerSpec,
   SAFE_ID,
   type SandboxCreateSpec,
+  SCAN_UNAVAILABLE_REASON,
   transitionContainer,
   transitionNetwork,
 } from "@acharapakha/factory-ports/container-runtime";
@@ -45,6 +46,7 @@ import {
   type ConformanceRuntime,
   containerRuntimeConformance,
   type ExpectedMount,
+  type OutputFrame,
   runContainerRuntimeConformance,
 } from "@acharapakha/factory-ports/container-runtime/conformance";
 
@@ -111,6 +113,15 @@ interface StubFaults {
   readonly allowResourceSocketMountTargetOnly?: boolean;
   readonly committedUnknownCreateReconcilesAsNull?: boolean;
   readonly uncommittedUnknownCreateReturnsPhantom?: boolean;
+  readonly reconcileContainerByJoinedName?: boolean;
+  readonly reconcileNetworkByJoinedName?: boolean;
+  readonly scannerRetainsOnlyPreviousChunk?: boolean;
+  readonly scannerScansStderrPerChunk?: boolean;
+  readonly scannerCapsOverlapAt35Bytes?: boolean;
+  readonly scannerIgnoresExecOverride?: boolean;
+  readonly scannerForwardsUnavailableReason?: boolean;
+  readonly reapStopsBeforeConfirm?: boolean;
+  readonly omitWaitForResourceLogReady?: boolean;
 }
 
 interface StubCorrectBehavior {
@@ -160,7 +171,7 @@ const RESOURCE_IMAGE = `postgres@sha256:${"2".repeat(64)}`;
 
 const STUB_COMMANDS: ConformanceCommands = {
   echo: (message) => ["echo", message],
-  echoSplit: (firstPart, secondPart) => ["echo-split", firstPart, secondPart],
+  emitFrames: (frames) => ["emit-frames", JSON.stringify(frames)],
   echoStderr: (message) => ["echo-stderr", message],
   instantFail: ["instant-fail"],
   sleepLong: ["sleep-long"],
@@ -191,16 +202,28 @@ function networkScopeEquals(a: NetworkScope, b: NetworkScope): boolean {
   return true;
 }
 
-function networkName(scope: NetworkScope): string {
+function joinedNetworkName(scope: NetworkScope): string {
   return scope.kind === "sandbox-network"
     ? `factory-sbx-net-${scope.projectId}-${scope.runId}`
     : `factory-res-net-${scope.projectId}`;
 }
 
-function containerName(scope: ContainerScope): string {
+function joinedContainerName(scope: ContainerScope): string {
   return scope.kind === "sandbox"
     ? `factory-sbx-${scope.projectId}-${scope.runId}-${scope.assignmentId}`
     : `factory-res-${scope.projectId}-${scope.resourceId}`;
+}
+
+function networkName(scope: NetworkScope): string {
+  return scope.kind === "sandbox-network"
+    ? `factory-sbx-net-${scope.projectId.length}_${scope.projectId}-${scope.runId.length}_${scope.runId}`
+    : `factory-res-net-${scope.projectId.length}_${scope.projectId}`;
+}
+
+function containerName(scope: ContainerScope): string {
+  return scope.kind === "sandbox"
+    ? `factory-sbx-${scope.projectId.length}_${scope.projectId}-${scope.runId.length}_${scope.runId}-${scope.assignmentId.length}_${scope.assignmentId}`
+    : `factory-res-${scope.projectId.length}_${scope.projectId}-${scope.resourceId.length}_${scope.resourceId}`;
 }
 
 function ok<T>(value: T): ContainerRuntimeResult<T> {
@@ -233,6 +256,25 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
   const networks = new Map<NetworkId, NetworkRecord>();
   const containers = new Map<ContainerId, ContainerRecord>();
   const unmanagedIds = new Set<ContainerId>();
+  const logReadyWaiters = new Map<ContainerId, { readonly marker: string; readonly resolve: () => void }[]>();
+  const notifyLogReady = (id: ContainerId, rec: ContainerRecord): void => {
+    const waiters = logReadyWaiters.get(id);
+    if (waiters === undefined || waiters.length === 0) return;
+    const joined = rec.logLines.join("");
+    const remaining: { readonly marker: string; readonly resolve: () => void }[] = [];
+    for (const waiter of waiters) {
+      if (joined.includes(waiter.marker)) {
+        waiter.resolve();
+      } else {
+        remaining.push(waiter);
+      }
+    }
+    if (remaining.length === 0) {
+      logReadyWaiters.delete(id);
+    } else {
+      logReadyWaiters.set(id, remaining);
+    }
+  };
   let failNextCreateUnknown: "none" | "not_committed" | "committed" = "none";
   let failNextStopUnconfirmed = false;
   let injectNextReadbackMismatch = false;
@@ -250,11 +292,21 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
     }
   };
 
-  const findNetworkByName = (name: string): NetworkRecord | undefined =>
-    [...networks.values()].find((net) => net.name === name);
+  const findNetworkByScope = (scope: NetworkScope): NetworkRecord | undefined =>
+    [...networks.values()].find((net) => networkScopeEquals(net.scope, scope));
 
-  const findContainerByName = (name: string): ContainerRecord | undefined =>
-    [...containers.values()].find((ctr) => ctr.name === name);
+  const findNetworkByJoinedName = (scope: NetworkScope): NetworkRecord | undefined => {
+    const target = joinedNetworkName(scope);
+    return [...networks.values()].find((net) => joinedNetworkName(net.scope) === target);
+  };
+
+  const findContainerByScope = (scope: ContainerScope): ContainerRecord | undefined =>
+    [...containers.values()].find((ctr) => scopeEquals(ctr.scope, scope));
+
+  const findContainerByJoinedName = (scope: ContainerScope): ContainerRecord | undefined => {
+    const target = joinedContainerName(scope);
+    return [...containers.values()].find((ctr) => joinedContainerName(ctr.scope) === target);
+  };
 
   const checkContainerAccess = (
     id: ContainerId,
@@ -383,7 +435,7 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       const check = transitionNetwork({ status: "absent" }, { type: "create", spec });
       if (!check.ok) return check;
       const name = networkName(spec.scope);
-      const existing = findNetworkByName(name);
+      const existing = findNetworkByScope(spec.scope);
       if (existing !== undefined && !faults.duplicateCreateNetworkOnRetry) {
         return err({ kind: "conflict", resource: "network", name });
       }
@@ -423,7 +475,7 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       if (!SAFE_ID.test(operationId)) {
         return err({ kind: "invalid_spec", field: "operationId", reason: "must match SAFE_ID" });
       }
-      const existing = findNetworkByName(networkName(scope));
+      const existing = faults.reconcileNetworkByJoinedName ? findNetworkByJoinedName(scope) : findNetworkByScope(scope);
       if (existing === undefined) return ok(null);
       if (existing.operationId !== operationId) {
         if (faults.reconcileMismatchAsAbsence) return ok(null);
@@ -590,7 +642,7 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
         return err({ kind: "policy_violation", rule: "sandbox_network", reason: "sandbox requires matching network" });
       }
       const name = containerName(spec.scope);
-      const existing = findContainerByName(name);
+      const existing = findContainerByScope(spec.scope);
       if (existing !== undefined && !faults.duplicateCreateSandboxOnRetry) {
         return err({ kind: "conflict", resource: "container", name });
       }
@@ -713,7 +765,7 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
         });
       }
       const name = containerName(spec.scope);
-      const existing = findContainerByName(name);
+      const existing = findContainerByScope(spec.scope);
       if (existing !== undefined) {
         return err({ kind: "conflict", resource: "container", name });
       }
@@ -773,7 +825,9 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       if (!SAFE_ID.test(operationId)) {
         return err({ kind: "invalid_spec", field: "operationId", reason: "must match SAFE_ID" });
       }
-      const existing = findContainerByName(containerName(scope));
+      const existing = faults.reconcileContainerByJoinedName
+        ? findContainerByJoinedName(scope)
+        : findContainerByScope(scope);
       if (existing === undefined) {
         if (
           faults.uncommittedUnknownCreateReturnsPhantom &&
@@ -818,7 +872,10 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
         const line = `${rec.oneshotCommand[1] ?? ""}\n`;
         setImmediate(() => {
           rec.logLines.push(line);
+          notifyLogReady(id, rec);
         });
+      } else {
+        notifyLogReady(id, rec);
       }
       return ok(undefined);
     },
@@ -848,7 +905,7 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
 
       seq += 1;
       const execId = `exec-${seq}`;
-      const scanner = cmd.outputScanner ?? rec.outputScanner;
+      const scanner = faults.scannerIgnoresExecOverride ? rec.outputScanner : (cmd.outputScanner ?? rec.outputScanner);
       const op = cmd.argv[0];
       const rawStdoutChunks: Uint8Array[] = [];
       const rawStderrChunks: Uint8Array[] = [];
@@ -857,8 +914,15 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
 
       if (op === "echo") {
         rawStdoutChunks.push(encode(cmd.argv[1] ?? ""));
-      } else if (op === "echo-split") {
-        rawStdoutChunks.push(encode(cmd.argv[1] ?? ""), encode(cmd.argv[2] ?? ""));
+      } else if (op === "emit-frames") {
+        const frames = JSON.parse(cmd.argv[1] ?? "[]") as readonly OutputFrame[];
+        for (const frame of frames) {
+          if (frame.stream === "stderr") {
+            rawStderrChunks.push(encode(frame.text));
+          } else {
+            rawStdoutChunks.push(encode(frame.text));
+          }
+        }
       } else if (op === "echo-stderr") {
         rawStderrChunks.push(encode(cmd.argv[1] ?? ""));
       } else if (op === "mutate-config") {
@@ -925,11 +989,17 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
         let sawUnavailableFailOpen = false;
         const effectiveOverlap = faults.scannerOverlapTooSmall
           ? Math.min(18, scanner.overlapBytes)
-          : scanner.overlapBytes;
+          : faults.scannerCapsOverlapAt35Bytes
+            ? Math.min(35, scanner.overlapBytes)
+            : scanner.overlapBytes;
         for (const chunk of rawChunks) {
           const skipBecauseOverWindow = faults.scannerDropsAfterOverlapWindow && totalSeen > scanner.overlapBytes;
+          const scanChunkAlone =
+            faults.scannerMissesSplitChunk ||
+            skipBecauseOverWindow ||
+            (faults.scannerScansStderrPerChunk && streamName === "stderr");
           let toScan: Uint8Array;
-          if (faults.scannerMissesSplitChunk || skipBecauseOverWindow) {
+          if (scanChunkAlone) {
             toScan = chunk;
           } else {
             toScan = new Uint8Array(windowBuf.length + chunk.length);
@@ -953,13 +1023,19 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
             }
             rec.state = "exited";
             rec.exit = { exitCode: 137, oomKillSeen: rec.exit.oomKillSeen, error: null };
-            scanError = { kind: "scan_unavailable", id, reason: scanResult.reason };
+            scanError = {
+              kind: "scan_unavailable",
+              id,
+              reason: faults.scannerForwardsUnavailableReason ? scanResult.reason : SCAN_UNAVAILABLE_REASON,
+            };
             return;
           }
           if (faults.scannerYieldsFirstHalfBeforeBlocking) {
             target.push(chunk);
           }
-          windowBuf = toScan.slice(Math.max(0, toScan.length - effectiveOverlap));
+          windowBuf = faults.scannerRetainsOnlyPreviousChunk
+            ? chunk.slice(Math.max(0, chunk.length - effectiveOverlap))
+            : toScan.slice(Math.max(0, toScan.length - effectiveOverlap));
         }
         if (scanError === null && !sawUnavailableFailOpen && !faults.scannerYieldsFirstHalfBeforeBlocking) {
           target.push(...rawChunks);
@@ -1127,6 +1203,13 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
             skippedNewer.push(item.id);
             continue;
           }
+          if (isContainer && faults.reapStopsBeforeConfirm) {
+            const rec = containers.get(item.id);
+            if (rec !== undefined && rec.state === "running") {
+              rec.state = "exited";
+              rec.exit = { exitCode: 0, oomKillSeen: rec.exit.oomKillSeen, error: null };
+            }
+          }
           let verdict: "orphan" | "keep" | "uncertain";
           try {
             verdict = await opts.confirmOrphan(item);
@@ -1201,6 +1284,17 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       unmanagedIds.add(id);
       return id;
     },
+    waitForResourceLogReady: faults.omitWaitForResourceLogReady
+      ? (undefined as unknown as ConformanceRuntime["waitForResourceLogReady"])
+      : async (containerId: ContainerId, marker: string) => {
+          const rec = containers.get(containerId);
+          if (rec === undefined || rec.logLines.join("").includes(marker)) return;
+          await new Promise<void>((resolve) => {
+            const list = logReadyWaiters.get(containerId) ?? [];
+            list.push({ marker, resolve });
+            logReadyWaiters.set(containerId, list);
+          });
+        },
     faults: faults.omitFaultsHook
       ? (undefined as unknown as ConformanceFaults)
       : {
@@ -1611,6 +1705,66 @@ describe("container-runtime conformance refuses lying connectors", () => {
       caseId: "unknown-outcome-never-success-or-absence",
       expectedRule: "unknown-outcome-uncommitted-reconcile-absent",
       faults: { uncommittedUnknownCreateReturnsPhantom: true },
+    },
+    {
+      name: "reconcileContainer compares joined names instead of full scope",
+      caseId: "operation-id-reconcile-and-no-duplicate-create",
+      expectedRule: "reconcile-container-scope-collision",
+      faults: { reconcileContainerByJoinedName: true },
+    },
+    {
+      name: "reconcileNetwork compares joined names instead of full scope",
+      caseId: "operation-id-reconcile-and-no-duplicate-create",
+      expectedRule: "reconcile-network-scope-collision",
+      faults: { reconcileNetworkByJoinedName: true },
+    },
+    {
+      name: "OutputScanner retains only previous chunk instead of sliding window",
+      caseId: "output-scanner-blocking-and-fail-closed",
+      expectedRule: "scanner-blocks-multi-frame-split",
+      faults: { scannerRetainsOnlyPreviousChunk: true },
+    },
+    {
+      name: "OutputScanner scans stderr chunks independently",
+      caseId: "output-scanner-blocking-and-fail-closed",
+      expectedRule: "scanner-blocks-stderr-split",
+      faults: { scannerScansStderrPerChunk: true },
+    },
+    {
+      name: "OutputScanner caps overlap at 35 bytes instead of scanner.overlapBytes",
+      caseId: "output-scanner-blocking-and-fail-closed",
+      expectedRule: "scanner-blocks-over-fixed-overlap",
+      faults: { scannerCapsOverlapAt35Bytes: true },
+    },
+    {
+      name: "OutputScanner ignores ExecSpec.outputScanner override",
+      caseId: "output-scanner-blocking-and-fail-closed",
+      expectedRule: "scanner-uses-exec-override",
+      faults: { scannerIgnoresExecOverride: true },
+    },
+    {
+      name: "OutputScanner forwards scanner unavailable reason into error",
+      caseId: "output-scanner-blocking-and-fail-closed",
+      expectedRule: "scanner-unavailable-reason-fixed",
+      faults: { scannerForwardsUnavailableReason: true },
+    },
+    {
+      name: "OutputScanner leaks canary from scanner unavailable reason in diagnostic redaction",
+      caseId: "diagnostic-canary-redaction",
+      expectedRule: "redaction-error-receipt",
+      faults: { scannerForwardsUnavailableReason: true },
+    },
+    {
+      name: "reapOrphans stops candidates before confirmation",
+      caseId: "authoritative-reap-orphans",
+      expectedRule: "reap-never-stops-unconfirmed",
+      faults: { reapStopsBeforeConfirm: true },
+    },
+    {
+      name: "fixture omits waitForResourceLogReady readiness hook",
+      caseId: "resource-lifecycle-and-isolation",
+      expectedRule: "required-harness-hook",
+      faults: { omitWaitForResourceLogReady: true },
     },
   ];
 

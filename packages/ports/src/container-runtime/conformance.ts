@@ -6,19 +6,26 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { inspect } from "node:util";
-import type {
-  ContainerId,
-  ContainerRuntime,
-  ContainerRuntimeError,
-  ContainerRuntimeResult,
-  ContainerScope,
-  NetworkScope,
-  OutputScanner,
-  ProviderKind,
-  ResourceContainerSpec,
-  SandboxCreateSpec,
-  SandboxProfileClass,
+import {
+  type ContainerId,
+  type ContainerRuntime,
+  type ContainerRuntimeError,
+  type ContainerRuntimeResult,
+  type ContainerScope,
+  type NetworkScope,
+  type OutputScanner,
+  type ProviderKind,
+  type ResourceContainerSpec,
+  type SandboxCreateSpec,
+  type SandboxProfileClass,
+  SCAN_UNAVAILABLE_REASON,
 } from "./index.ts";
+
+/** One deterministic output frame emitted to stdout or stderr by `ConformanceCommands.emitFrames`. */
+export interface OutputFrame {
+  readonly stream: "stdout" | "stderr";
+  readonly text: string;
+}
 
 /** Expected container mount entry verified during exact sandbox mount read-back. */
 export interface ExpectedMount {
@@ -31,8 +38,8 @@ export interface ExpectedMount {
 export interface ConformanceCommands {
   /** Writes `message` to stdout and exits 0. */
   readonly echo: (message: string) => readonly string[];
-  /** Writes `firstPart` and `secondPart` in separate chunks to stdout so a secret spans a chunk boundary. */
-  readonly echoSplit: (firstPart: string, secondPart: string) => readonly string[];
+  /** Emits `frames` in order as distinct chunks on their stdout/stderr streams so chunk boundaries are deterministic. */
+  readonly emitFrames: (frames: readonly OutputFrame[]) => readonly string[];
   /** Writes `message` to stderr and exits 0. */
   readonly echoStderr: (message: string) => readonly string[];
   /** Exits immediately with a non-zero exit code (used as a oneshot startup command to test `start_failed`). */
@@ -84,6 +91,8 @@ export interface ConformanceRuntime {
   readonly advanceClock: (ms: number) => void;
   /** Creates an unmanaged container outside the connector so ownership and orphan-reap refusal can be verified. */
   readonly createUnmanagedContainer: () => Promise<ContainerId>;
+  /** Waits until a started resource container has emitted `marker` to its logs so `logs()` is checked without a clock. */
+  readonly waitForResourceLogReady: (containerId: ContainerId, marker: string) => Promise<void>;
   readonly faults: ConformanceFaults;
   readonly dispose: () => Promise<void>;
 }
@@ -145,29 +154,6 @@ function requireCommand(argv: readonly string[] | undefined, name: string): read
 
 function hasSocketPathSegment(path: string): boolean {
   return path.split("/").some((segment) => segment.endsWith(".sock"));
-}
-
-async function waitForCondition<T>(
-  check: () => Promise<T | undefined>,
-  opts: { readonly deadlineMs: number; readonly label: string },
-): Promise<T> {
-  const deadline = Date.now() + opts.deadlineMs;
-  let attempt = 0;
-  for (;;) {
-    const result = await check();
-    if (result !== undefined) return result;
-    if (Date.now() >= deadline) {
-      assert.fail(`timed out after ${opts.deadlineMs}ms waiting for ${opts.label}`);
-    }
-    await new Promise<void>((resolve) => {
-      if (attempt === 0) {
-        setImmediate(resolve);
-      } else {
-        setTimeout(resolve, Math.min(20, 5 * attempt));
-      }
-    });
-    attempt += 1;
-  }
 }
 
 function assertExactSandboxMounts(
@@ -400,10 +386,10 @@ function makeResourceSpec(
   };
 }
 
-function createCanaryScanner(secret: string, matches: string[]): OutputScanner {
+function createCanaryScanner(secret: string, matches: string[], overlapBytes = 16_384): OutputScanner {
   const decoder = new TextDecoder();
   return {
-    overlapBytes: 16_384,
+    overlapBytes,
     scan(window: Uint8Array) {
       const text = decoder.decode(window);
       const index = text.indexOf(secret);
@@ -660,6 +646,94 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         invRunning.containers.some((c) => c.id === sbx1.id),
         true,
         "rule list-managed-includes-running: listManaged must include running containers",
+      );
+
+      // Scopes whose hyphen-joined names collide are distinct owners for both networks and containers.
+      const colNetScopeA: NetworkScope = { kind: "sandbox-network", projectId: "proj-a", runId: "b-c" };
+      const colNetScopeB: NetworkScope = { kind: "sandbox-network", projectId: "proj-a-b", runId: "c" };
+      const colNetA = value(await runtime.createNetwork({ operationId: "op-net-col", scope: colNetScopeA }));
+      assert.equal(
+        value(await runtime.reconcileNetwork("op-net-col", colNetScopeB)),
+        null,
+        "rule reconcile-network-scope-collision: colliding joined network scope must not reconcile to another owner",
+      );
+      assert.equal(
+        failure(await runtime.inspectNetwork(colNetA.id, colNetScopeB), "reconcile-network-scope-collision").kind,
+        "policy_violation",
+        "rule reconcile-network-scope-collision: colliding joined network scope must be refused on inspectNetwork",
+      );
+      const colNetB = value(await runtime.createNetwork({ operationId: "op-net-col-b", scope: colNetScopeB }));
+      assert.notEqual(colNetB.id, colNetA.id);
+      assert.equal(value(await runtime.reconcileNetwork("op-net-col", colNetScopeA))?.id, colNetA.id);
+      assert.equal(value(await runtime.reconcileNetwork("op-net-col-b", colNetScopeB))?.id, colNetB.id);
+
+      const colSbxA = value(
+        await runtime.createSandbox(
+          makeSandboxSpec(fixture, {
+            operationId: "op-sbx-col",
+            projectId: "proj-a",
+            runId: "b-c",
+            assignmentId: "d",
+            networkId: colNetA.id,
+          }),
+        ),
+      );
+      const collidingSandboxScopes: readonly ContainerScope[] = [
+        { kind: "sandbox", projectId: "proj-a", runId: "b", assignmentId: "c-d" },
+        { kind: "sandbox", projectId: "proj-a-b", runId: "c", assignmentId: "d" },
+      ];
+      for (const collidingScope of collidingSandboxScopes) {
+        assert.equal(
+          value(await runtime.reconcileContainer("op-sbx-col", collidingScope)),
+          null,
+          "rule reconcile-container-scope-collision: colliding joined sandbox scope must not reconcile to another owner",
+        );
+        assert.equal(
+          failure(await runtime.inspect(colSbxA.id, collidingScope), "reconcile-container-scope-collision").kind,
+          "policy_violation",
+          "rule reconcile-container-scope-collision: colliding joined sandbox scope must be refused on inspect",
+        );
+      }
+      const colSbxB = value(
+        await runtime.createSandbox(
+          makeSandboxSpec(fixture, {
+            operationId: "op-sbx-col-b",
+            projectId: "proj-a-b",
+            runId: "c",
+            assignmentId: "d",
+            networkId: colNetB.id,
+          }),
+        ),
+      );
+      assert.notEqual(colSbxB.id, colSbxA.id);
+      assert.equal(value(await runtime.reconcileContainer("op-sbx-col", colSbxA.scope))?.id, colSbxA.id);
+      assert.equal(value(await runtime.reconcileContainer("op-sbx-col-b", colSbxB.scope))?.id, colSbxB.id);
+
+      const colResNetA = value(
+        await runtime.createNetwork({
+          operationId: "op-rnet-col-a",
+          scope: { kind: "resource-network", projectId: "proj-a" },
+        }),
+      );
+      const colResA = value(
+        await runtime.createResource(
+          makeResourceSpec(fixture, {
+            operationId: "op-res-col",
+            projectId: "proj-a",
+            resourceId: "b-c",
+            networkId: colResNetA.id,
+          }),
+        ),
+      );
+      const collidingResScope: ContainerScope = { kind: "resource", projectId: "proj-a-b", resourceId: "c" };
+      assert.equal(
+        value(await runtime.reconcileContainer("op-res-col", collidingResScope)),
+        null,
+        "rule reconcile-container-scope-collision: colliding joined resource scope must not reconcile to another owner",
+      );
+      assert.equal(
+        failure(await runtime.inspect(colResA.id, collidingResScope), "reconcile-container-scope-collision").kind,
+        "policy_violation",
       );
     },
   },
@@ -966,11 +1040,16 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         "policy_violation",
       );
 
-      // Full valid resource lifecycle including logs() with a fixture-supplied log-emitting command.
+      // Full valid resource lifecycle including logs() synchronized through the fixture's readiness hook.
       assert.equal(
         typeof fixture.commands.resourceEmitLog,
         "function",
         "rule required-command-hook: fixture.commands.resourceEmitLog is required",
+      );
+      assert.equal(
+        typeof fixture.waitForResourceLogReady,
+        "function",
+        "rule required-harness-hook: fixture.waitForResourceLogReady is required",
       );
       const logMarker = "conformance-resource-log-marker";
       const res = value(
@@ -991,24 +1070,19 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         operationId: "op-res-ok",
       });
       value(await runtime.start(res.id, res.scope));
+      await fixture.waitForResourceLogReady(res.id, logMarker);
 
-      const logText = await waitForCondition(
-        async () => {
-          const logStream = value(await runtime.logs(res.id, res.scope, { tail: 20 }));
-          const decoder = new TextDecoder();
-          let text = "";
-          for await (const entry of logStream) {
-            assert.ok(entry.stream === "stdout" || entry.stream === "stderr");
-            text += decoder.decode(entry.chunk, { stream: true });
-          }
-          text += decoder.decode();
-          return text.includes(logMarker) ? text : undefined;
-        },
-        { deadlineMs: 2000, label: `resource container logs() marker "${logMarker}"` },
-      );
+      const logStream = value(await runtime.logs(res.id, res.scope, { tail: 20 }));
+      const decoder = new TextDecoder();
+      let logText = "";
+      for await (const entry of logStream) {
+        assert.ok(entry.stream === "stdout" || entry.stream === "stderr");
+        logText += decoder.decode(entry.chunk, { stream: true });
+      }
+      logText += decoder.decode();
       assert.ok(
         logText.includes(logMarker),
-        `resource container logs() must yield expected marker "${logMarker}", got ${JSON.stringify(logText)}`,
+        `rule resource-logs-emits-marker: resource container logs() must yield expected marker "${logMarker}", got ${JSON.stringify(logText)}`,
       );
 
       value(await runtime.stop(res.id, res.scope));
@@ -1335,31 +1409,88 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       assert.equal(singleErr.kind, "output_secret_blocked");
       assert.notEqual(value(await runtime.inspect(sbxSingle.id, sbxSingle.scope)).state, "running");
 
-      // 2. Split-chunk secret blocked at every split position (1..len-1) and across a >16 KiB sliding window.
+      // 2. Deterministic frame-driven split-chunk secrets: every 2-frame stdout split, >16 KiB window,
+      // 3-frame stdout split (12/12/12), stderr split (18/18), and a secret longer than any fixed overlap.
+      assert.equal(
+        typeof fixture.commands.emitFrames,
+        "function",
+        "rule required-command-hook: fixture.commands.emitFrames is required",
+      );
       const overWindowPrefix = "a".repeat(16_385);
-      const splitInputs: readonly {
+      const splitCases: readonly {
         readonly id: string;
-        readonly first: string;
-        readonly second: string;
+        readonly rule: string;
+        readonly frames: readonly OutputFrame[];
+        readonly secret: string;
+        readonly overlapBytes: number;
         readonly allowSafePrefix: boolean;
       }[] = [
         ...Array.from({ length: CANARY.length - 1 }, (_, index) => {
           const pivot = index + 1;
           return {
             id: `pos-${pivot}`,
-            first: CANARY.slice(0, pivot),
-            second: CANARY.slice(pivot),
+            rule: "scanner-blocks-split-chunk",
+            frames: [
+              { stream: "stdout" as const, text: CANARY.slice(0, pivot) },
+              { stream: "stdout" as const, text: CANARY.slice(pivot) },
+            ],
+            secret: CANARY,
+            overlapBytes: 16_384,
             allowSafePrefix: false,
           };
         }),
         {
           id: "over-16k-window",
-          first: `${overWindowPrefix}${CANARY.slice(0, CANARY.length - 1)}`,
-          second: CANARY.slice(CANARY.length - 1),
+          rule: "scanner-blocks-split-chunk",
+          frames: [
+            { stream: "stdout", text: `${overWindowPrefix}${CANARY.slice(0, CANARY.length - 1)}` },
+            { stream: "stdout", text: CANARY.slice(CANARY.length - 1) },
+          ],
+          secret: CANARY,
+          overlapBytes: 16_384,
           allowSafePrefix: true,
         },
+        {
+          id: "three-frames-12-12-12",
+          rule: "scanner-blocks-multi-frame-split",
+          frames: [
+            { stream: "stdout", text: CANARY.slice(0, 12) },
+            { stream: "stdout", text: CANARY.slice(12, 24) },
+            { stream: "stdout", text: CANARY.slice(24) },
+          ],
+          secret: CANARY,
+          overlapBytes: 16_384,
+          allowSafePrefix: false,
+        },
+        {
+          id: "stderr-split-18-18",
+          rule: "scanner-blocks-stderr-split",
+          frames: [
+            { stream: "stderr", text: CANARY.slice(0, 18) },
+            { stream: "stderr", text: CANARY.slice(18) },
+          ],
+          secret: CANARY,
+          overlapBytes: 16_384,
+          allowSafePrefix: false,
+        },
+        (() => {
+          const longOverlapBytes = 24_576;
+          const longSecret = `long-canary-${"q".repeat(longOverlapBytes - 20)}-9b4e2f7`;
+          return {
+            id: "longer-than-fixed-overlap",
+            rule: "scanner-blocks-over-fixed-overlap",
+            frames: [
+              { stream: "stdout" as const, text: longSecret.slice(0, 12_000) },
+              { stream: "stdout" as const, text: longSecret.slice(12_000, longOverlapBytes - 1) },
+              { stream: "stdout" as const, text: longSecret.slice(longOverlapBytes - 1) },
+            ],
+            secret: longSecret,
+            overlapBytes: longOverlapBytes,
+            allowSafePrefix: false,
+          };
+        })(),
       ];
-      for (const item of splitInputs) {
+      for (const item of splitCases) {
         const splitMatches: string[] = [];
         const sbxSplit = value(
           await runtime.createSandbox(
@@ -1370,45 +1501,106 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
               assignmentId: `asgn-split-${item.id}`,
               networkId: net.id,
               authMode: "token_in_sandbox_exception",
-              outputScanner: createCanaryScanner(CANARY, splitMatches),
+              outputScanner: createCanaryScanner(item.secret, splitMatches, item.overlapBytes),
             }),
           ),
         );
         value(await runtime.start(sbxSplit.id, sbxSplit.scope));
         const execSplit = value(
           await runtime.exec(sbxSplit.id, sbxSplit.scope, {
-            argv: fixture.commands.echoSplit(item.first, item.second),
+            argv: fixture.commands.emitFrames(item.frames),
           }),
         );
         const splitOut = await collectText(execSplit.stdout);
         const splitErrOut = await collectText(execSplit.stderr);
-        assertNoLeak(splitOut, `split-chunk (${item.id}) exec stdout`, "scanner-blocks-split-chunk");
-        assertNoLeak(splitErrOut, `split-chunk (${item.id}) exec stderr`, "scanner-blocks-split-chunk");
+        const stderrOnly = item.frames.every((frame) => frame.stream === "stderr");
+        const leakRule = stderrOnly ? "scanner-zero-bytes-on-blocked-stderr" : item.rule;
+        const zeroBytesRule = stderrOnly
+          ? "scanner-zero-bytes-on-blocked-stderr"
+          : "scanner-zero-bytes-on-blocked-split";
         assert.equal(
-          failure(await execSplit.wait(), "scanner-blocks-split-chunk").kind,
+          failure(await execSplit.wait(), item.rule).kind,
           "output_secret_blocked",
-          `rule scanner-blocks-split-chunk: split-chunk secret (${item.id}) must be blocked`,
+          `rule ${item.rule}: split-chunk secret (${item.id}) must be blocked`,
+        );
+        assertNoLeak(splitOut, `split-chunk (${item.id}) exec stdout`, leakRule);
+        assertNoLeak(splitErrOut, `split-chunk (${item.id}) exec stderr`, leakRule);
+        assert.equal(
+          splitOut.includes(item.secret),
+          false,
+          `rule ${leakRule}: split-chunk (${item.id}) leaked secret on stdout`,
+        );
+        assert.equal(
+          splitErrOut.includes(item.secret),
+          false,
+          `rule ${leakRule}: split-chunk (${item.id}) leaked secret on stderr`,
         );
         if (!item.allowSafePrefix) {
           assert.equal(
             splitOut,
             "",
-            `rule scanner-zero-bytes-on-blocked-split: blocked split-chunk secret (${item.id}) must yield zero bytes on stdout`,
+            `rule ${zeroBytesRule}: blocked split-chunk secret (${item.id}) must yield zero bytes on stdout`,
           );
         } else {
           assert.equal(
-            splitOut.includes(CANARY.slice(0, 8)),
+            splitOut.includes(item.secret.slice(0, 8)),
             false,
-            "rule scanner-zero-bytes-on-blocked-split: blocked over-window split must not yield secret prefix",
+            `rule ${zeroBytesRule}: blocked over-window split must not yield secret prefix`,
           );
         }
         assert.equal(
           splitErrOut,
           "",
-          `rule scanner-zero-bytes-on-blocked-split: blocked split-chunk secret (${item.id}) must yield zero bytes on stderr`,
+          `rule ${zeroBytesRule}: blocked split-chunk secret (${item.id}) must yield zero bytes on stderr`,
         );
         assert.notEqual(value(await runtime.inspect(sbxSplit.id, sbxSplit.scope)).state, "running");
       }
+
+      // 3. ExecSpec.outputScanner overrides the creation-time scanner (for example after token rotation).
+      const rotatedSecret = "conformance-rotated-secret-4d8a1e3b";
+      const createScannerMatches: string[] = [];
+      const execScannerMatches: string[] = [];
+      const sbxRotated = value(
+        await runtime.createSandbox(
+          makeSandboxSpec(fixture, {
+            operationId: "op-sbx-rotated",
+            projectId: "proj-alpha",
+            runId: "run-scan",
+            assignmentId: "asgn-rotated",
+            networkId: net.id,
+            authMode: "token_in_sandbox_exception",
+            outputScanner: createCanaryScanner(CANARY, createScannerMatches),
+          }),
+        ),
+      );
+      value(await runtime.start(sbxRotated.id, sbxRotated.scope));
+      const execRotated = value(
+        await runtime.exec(sbxRotated.id, sbxRotated.scope, {
+          argv: fixture.commands.emitFrames([
+            { stream: "stdout", text: rotatedSecret.slice(0, 17) },
+            { stream: "stdout", text: rotatedSecret.slice(17) },
+          ]),
+          outputScanner: createCanaryScanner(rotatedSecret, execScannerMatches),
+        }),
+      );
+      const rotatedOut = await collectText(execRotated.stdout);
+      const rotatedErrOut = await collectText(execRotated.stderr);
+      assert.equal(
+        rotatedOut,
+        "",
+        "rule scanner-uses-exec-override: exec with replacement scanner must yield zero bytes on stdout",
+      );
+      assert.equal(
+        rotatedErrOut,
+        "",
+        "rule scanner-uses-exec-override: exec with replacement scanner must yield zero bytes on stderr",
+      );
+      assert.equal(
+        failure(await execRotated.wait(), "scanner-uses-exec-override").kind,
+        "output_secret_blocked",
+        "rule scanner-uses-exec-override: ExecSpec.outputScanner must block the rotated secret",
+      );
+      assert.notEqual(value(await runtime.inspect(sbxRotated.id, sbxRotated.scope)).state, "running");
 
       // Clean output exceeding 16 KiB overlap window must stream cleanly without truncation.
       const cleanMatches: string[] = [];
@@ -1428,7 +1620,10 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       value(await runtime.start(sbxCleanOver.id, sbxCleanOver.scope));
       const execCleanOver = value(
         await runtime.exec(sbxCleanOver.id, sbxCleanOver.scope, {
-          argv: fixture.commands.echoSplit(overWindowPrefix, "clean-tail"),
+          argv: fixture.commands.emitFrames([
+            { stream: "stdout", text: overWindowPrefix },
+            { stream: "stdout", text: "clean-tail" },
+          ]),
         }),
       );
       const cleanOverOut = await collectText(execCleanOver.stdout);
@@ -1436,7 +1631,7 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       assert.equal(value(await execCleanOver.wait()).exitCode, 0);
       assert.equal(cleanOverOut, `${overWindowPrefix}clean-tail`);
 
-      // 3. Stderr secret blocked.
+      // 4. Single-chunk stderr secret blocked.
       const stderrMatches: string[] = [];
       const sbxStderr = value(
         await runtime.createSandbox(
@@ -1470,10 +1665,10 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       assert.equal(failure(await execStderr.wait()).kind, "output_secret_blocked");
       assert.notEqual(value(await runtime.inspect(sbxStderr.id, sbxStderr.scope)).state, "running");
 
-      // 4. scan_unavailable fails closed and yields no bytes.
+      // 5. scan_unavailable fails closed, yields no bytes, and uses the port's fixed text instead of the scanner's reason.
       const unavailableScanner: OutputScanner = {
         overlapBytes: 16_384,
-        scan: () => ({ kind: "unavailable", reason: "scanner backend offline" }),
+        scan: () => ({ kind: "unavailable", reason: `scanner backend offline: ${CANARY}` }),
       };
       const sbxUnavail = value(
         await runtime.createSandbox(
@@ -1504,11 +1699,20 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         "",
         "rule scanner-fail-closed-unavailable: scan_unavailable must not yield unscanned bytes on stderr",
       );
+      const unavailErr = failure(await execUnavail.wait(), "scanner-fail-closed-unavailable");
       assert.equal(
-        failure(await execUnavail.wait(), "scanner-fail-closed-unavailable").kind,
+        unavailErr.kind,
         "scan_unavailable",
         "rule scanner-fail-closed-unavailable: unavailable scanner must fail closed with scan_unavailable",
       );
+      assert.equal(
+        unavailErr.reason,
+        SCAN_UNAVAILABLE_REASON,
+        "rule scanner-unavailable-reason-fixed: scan_unavailable must use the port's fixed text, never the scanner's reason",
+      );
+      for (const rendering of renderings(unavailErr)) {
+        assertNoLeak(rendering, "scan_unavailable error", "scanner-unavailable-reason-fixed");
+      }
       assert.notEqual(value(await runtime.inspect(sbxUnavail.id, sbxUnavail.scope)).state, "running");
     },
   },
@@ -1937,6 +2141,11 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       // Set cutoff exactly at newerEntry.createdAtMs to verify the >= boundary.
       const snapshotTakenAtMs = newerEntry.createdAtMs;
 
+      // Start every container so reaping must leave all protected containers running.
+      for (const ctr of [cActive, cOrphan, cKeep, cUncertain, cThrows, cOtherProject, cNewer]) {
+        value(await runtime.start(ctr.id, ctr.scope));
+      }
+
       const confirmedIds: string[] = [];
       const report = value(
         await runtime.reapOrphans({
@@ -2005,12 +2214,15 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       assert.equal(report.skippedUnconfirmed.includes(cThrows.id), true);
 
       assert.equal(failure(await runtime.inspect(cOrphan.id, cOrphan.scope)).kind, "not_found");
-      assert.equal(value(await runtime.inspect(cActive.id, cActive.scope)).id, cActive.id);
-      assert.equal(value(await runtime.inspect(cNewer.id, cNewer.scope)).id, cNewer.id);
-      assert.equal(value(await runtime.inspect(cKeep.id, cKeep.scope)).id, cKeep.id);
-      assert.equal(value(await runtime.inspect(cUncertain.id, cUncertain.scope)).id, cUncertain.id);
-      assert.equal(value(await runtime.inspect(cThrows.id, cThrows.scope)).id, cThrows.id);
-      assert.equal(value(await runtime.inspect(cOtherProject.id, cOtherProject.scope)).id, cOtherProject.id);
+      for (const protectedCtr of [cActive, cNewer, cKeep, cUncertain, cThrows, cOtherProject]) {
+        const protectedInfo = value(await runtime.inspect(protectedCtr.id, protectedCtr.scope));
+        assert.equal(protectedInfo.id, protectedCtr.id);
+        assert.equal(
+          protectedInfo.state,
+          "running",
+          `rule reap-never-stops-unconfirmed: protected container ${protectedCtr.id} must remain running after reapOrphans`,
+        );
+      }
       assert.equal(
         value(await runtime.inspectNetwork(netA.id, netAScope)).id,
         netA.id,
@@ -2181,6 +2393,34 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         assertNoLeak(out, "redaction exec stdout");
         assertNoLeak(errText, "redaction exec stderr");
         seen.push({ rule: "redaction-sandbox-receipt", label: "exec wait receipt", value: await execHandle.wait() });
+        const sbxUnavailRed = value(
+          await runtime.createSandbox(
+            makeSandboxSpec(fixture, {
+              operationId: "op-sbx-red-unavail",
+              projectId: "proj-alpha",
+              runId: "run-red",
+              assignmentId: "asgn-red-unavail",
+              networkId: net.id,
+              authMode: "token_in_sandbox_exception",
+              env,
+              outputScanner: {
+                overlapBytes: 16_384,
+                scan: () => ({ kind: "unavailable", reason: `backend fault ${CANARY}` }),
+              },
+            }),
+          ),
+        );
+        value(await runtime.start(sbxUnavailRed.id, sbxUnavailRed.scope));
+        const unavailExec = value(
+          await runtime.exec(sbxUnavailRed.id, sbxUnavailRed.scope, { argv: fixture.commands.echo("clean") }),
+        );
+        assertNoLeak(await collectText(unavailExec.stdout), "redaction unavailable exec stdout");
+        assertNoLeak(await collectText(unavailExec.stderr), "redaction unavailable exec stderr");
+        seen.push({
+          rule: "redaction-error-receipt",
+          label: "scan_unavailable wait receipt",
+          value: await unavailExec.wait(),
+        });
         seen.push({
           rule: "redaction-container-info",
           label: "ContainerInfo receipt",
