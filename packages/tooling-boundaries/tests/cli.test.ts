@@ -203,6 +203,9 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-app-worker",
     "fx-app-spawn",
     "fx-app-create-require-alias",
+    "fx-app-fork-exec-argv",
+    "fx-app-worker-options",
+    "fx-app-node-test",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));

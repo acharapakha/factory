@@ -1,4 +1,5 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import { join, posix } from "node:path";
 import { field, identifierName, parse, stringValue, typeOf, unwrap } from "./ast.ts";
 import { validCharters } from "./charter.ts";
@@ -78,6 +79,48 @@ function isCommonJsExport(target: unknown): boolean {
   return identifierName(current) === "exports";
 }
 
+/**
+ * The Node built-ins a server app may import (with or without `node:`, subpaths included). Any
+ * other built-in (`test`, `vm`, `repl`, `inspector`, `wasi`, ...) can run code beyond the app's own.
+ */
+const BUILTINS: ReadonlySet<string> = new Set([
+  "assert",
+  "async_hooks",
+  "buffer",
+  "child_process",
+  "cluster",
+  "crypto",
+  "diagnostics_channel",
+  "dns",
+  "dns/promises",
+  "events",
+  "fs",
+  "fs/promises",
+  "http",
+  "http2",
+  "https",
+  "module",
+  "net",
+  "os",
+  "path",
+  "path/posix",
+  "path/win32",
+  "perf_hooks",
+  "process",
+  "querystring",
+  "stream",
+  "stream/promises",
+  "string_decoder",
+  "timers",
+  "timers/promises",
+  "tls",
+  "url",
+  "util",
+  "util/types",
+  "worker_threads",
+  "zlib",
+]);
+
 /** Modules that start or load code, each with the only names a server app may import from it. */
 const STARTERS: Readonly<Record<string, readonly string[]>> = {
   child_process: ["fork"],
@@ -95,6 +138,13 @@ function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] 
       findings.push({ check: "C8", rule, file, detail });
   };
   const fromSrc = (specifier: string, loaded = false): void => {
+    if (isBuiltin(specifier) && !BUILTINS.has(specifier.replace(/^node:/, ""))) {
+      add(
+        "app-extra-module",
+        `imports ${specifier}, a Node built-in a server app may not use (it can run code, such as tests or scripts). Use only ${[...BUILTINS].join(", ")}`,
+      );
+      return;
+    }
     if (loaded && Object.hasOwn(STARTERS, specifier.replace(/^node:/, ""))) {
       add(
         "app-extra-module",
@@ -244,7 +294,12 @@ function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] 
             : fromFile
               ? posix.normalize(posix.join(posix.dirname(rel), relative))
               : undefined;
-        if (target === undefined || !isCode(target))
+        if (Array.isArray(args) && args.length !== 1)
+          add(
+            "app-extra-module",
+            `starts ${callee} with arguments beside its entry path, which can load other code (execArgv, env, argv). Pass the entry path alone`,
+          );
+        else if (target === undefined || !isCode(target))
           add(
             "app-extra-module",
             `starts ${callee ?? "a process"} with ${literal ?? relative ?? "a target C8 cannot read"}, which is not src/main.ts or src/bindings/*.ts. Start only those, by a literal path`,
