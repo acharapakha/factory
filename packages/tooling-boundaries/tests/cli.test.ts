@@ -157,6 +157,15 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-contract-file-name",
     "fx-contract-stray-file",
     "fx-contracts-empty",
+    "fx-open-array-items",
+    "fx-open-dangling-ref",
+    "fx-open-nullable-object",
+    "fx-open-property-union",
+    "fx-open-not",
+    "fx-open-nested-map",
+    "fx-schema-stray-file",
+    "fx-zone-on-domain",
+    "fx-provisional-unversioned",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));
@@ -165,6 +174,8 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
   assert.match(run.stdout, /^ok {3}ok-bundle-type-only-pg \[isolated\] C7 alone: passed$/m);
   // Every kind of contract, each implemented, called and received as declared, passes C6.
   assert.match(run.stdout, /^ok {3}ok-contracts-every-kind \[isolated\] C6 alone: passed$/m);
+  // Arrays, declared maps, nullable objects, scalar unions and a discriminator are closed shapes.
+  assert.match(run.stdout, /^ok {3}ok-input-shapes \[isolated\] C6 alone: passed$/m);
 });
 
 // Why: the runner is what keeps the gate honest; it must fail when a fixture stops

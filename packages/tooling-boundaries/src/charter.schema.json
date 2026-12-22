@@ -6,6 +6,11 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["kind", "name", "purpose"],
+  "if": { "properties": { "kind": { "not": { "const": "feature" } } } },
+  "then": {
+    "$comment": "Workflow, activity and API zones belong to features only.",
+    "properties": { "workflow": false, "activities": false, "host_activities": false, "api": false }
+  },
   "properties": {
     "kind": {
       "enum": [
@@ -143,7 +148,10 @@
       "description": "Temporal contract names, <family>.<operation>.v<major>; a \" (p)\" suffix marks a name contracts does not declare yet",
       "type": "array",
       "uniqueItems": true,
-      "items": { "type": "string", "pattern": "^[a-z][A-Za-z0-9]*(\\.[A-Za-z0-9]+)+\\.v[1-9][0-9]*( \\(p\\))?$" }
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][A-Za-z0-9]*(\\.[A-Za-z0-9]+)+(\\.v[1-9][0-9]*( \\(p\\))?| \\(p\\))$"
+      }
     },
     "activityZone": {
       "oneOf": [

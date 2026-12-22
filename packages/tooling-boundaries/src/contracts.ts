@@ -156,10 +156,10 @@ function readSchemas(root: string, contracts: Unit): Map<string, unknown> {
   const dir = `${contracts.dir}/${SCHEMAS_DIR}`;
   if (lstatSync(join(root, dir), { throwIfNoEntry: false }) === undefined) return schemas;
   for (const file of filesUnder(root, dir)) {
-    if (!file.endsWith(".schema.yaml")) continue;
+    if (!file.endsWith(".schema.yaml")) throw new Unreadable(file, "is not a .schema.yaml file");
     const schema = readYaml(root, file);
     const id = typeof schema === "object" && schema !== null ? Reflect.get(schema, "$id") : undefined;
-    if (typeof id !== "string") continue;
+    if (typeof id !== "string") throw new Unreadable(file, "has no string $id");
     if (schemas.has(id)) throw new Unreadable(file, `repeats the schema id ${id}`);
     schemas.set(id, schema);
   }
@@ -177,15 +177,41 @@ const ANNOTATIONS = new Set([
   "default",
   "deprecated",
 ]);
-/** Keys that constrain a value: a property schema with none of them accepts anything. */
-const CONSTRAINING = ["type", "$ref", "const", "enum", "oneOf", "anyOf", "allOf", "not", "properties", "items"];
 const MAX_DEPTH = 16;
+/** Keys of a closed object. */
+const OBJECT_KEYS = new Set(["type", "additionalProperties", "properties", "required"]);
+/** Keys that change what a schema accepts in ways C6 does not follow. */
+const UNREAD = [
+  "allOf",
+  "not",
+  "if",
+  "then",
+  "else",
+  "patternProperties",
+  "propertyNames",
+  "dependencies",
+  "dependentSchemas",
+  "unevaluatedProperties",
+  "x-factory-generic",
+];
+/** Extension keys that only annotate; the map and generic markers change the shape. */
+const isAnnotation = (key: string): boolean =>
+  ANNOTATIONS.has(key) || (key.startsWith("x-") && key !== "x-factory-map" && key !== "x-factory-generic");
+
+/** The `type` of a schema as a list; undefined when absent, or not a string or list of strings. */
+function schemaTypes(schema: object): readonly string[] | undefined {
+  const type: unknown = Reflect.get(schema, "type");
+  if (typeof type === "string") return [type];
+  return Array.isArray(type) && type.every((t) => typeof t === "string") ? type : undefined;
+}
 
 /**
- * Why a schema is not a closed shape, or undefined when it is: a closed object
- * (`additionalProperties: false`, at least one property, each property constrained and
- * each nested object closed or a declared map), a `$ref` to one, or a `oneOf`/`anyOf` of them.
- * A root map, a generic, or anything else C6 cannot read counts as open.
+ * Why a schema is not a closed shape, or undefined when it is. At the root: a closed object
+ * (`additionalProperties: false`, at least one property, every property closed), a `$ref` to one,
+ * or a `oneOf`/`anyOf` of them (a `discriminator` beside it is fine). Below the root, also a
+ * scalar (a `type` other than object or array, a `const` or an `enum`), an array whose `items`
+ * is closed, and a declared map (`x-factory-map` with a `key`, its values closed). A root map,
+ * a generic, and anything C6 does not follow count as open.
  */
 function openness(
   schema: unknown,
@@ -196,9 +222,12 @@ function openness(
   if (depth > MAX_DEPTH) return "nests too deep to read";
   if (typeof schema !== "object" || schema === null || Array.isArray(schema)) return "accepts any value";
   const get = (key: string): unknown => Reflect.get(schema, key);
-  const keys = Object.keys(schema).filter((key) => !ANNOTATIONS.has(key));
+  const keys = Object.keys(schema).filter((key) => !isAnnotation(key));
+  const unread = keys.filter((key) => UNREAD.includes(key));
+  if (unread.length > 0) return `uses ${unread.join(", ")}, which C6 cannot read`;
   const ref = get("$ref");
-  if (typeof ref === "string" && keys.length === 1) {
+  if (ref !== undefined) {
+    if (typeof ref !== "string" || keys.length !== 1) return "has a $ref beside other keys, which C6 cannot read";
     const target = schemas.get(ref);
     return target === undefined
       ? `refers to ${ref}, which no schema declares`
@@ -206,33 +235,53 @@ function openness(
   }
   for (const union of ["oneOf", "anyOf"]) {
     const branches = get(union);
-    if (Array.isArray(branches) && keys.every((key) => key === union || key === "type")) {
-      if (branches.length === 0) return `has an empty ${union}`;
-      for (const branch of branches) {
-        const why = openness(branch, schemas, depth + 1, root);
-        if (why !== undefined) return why;
-      }
-      return undefined;
+    if (branches === undefined) continue;
+    if (!Array.isArray(branches) || !keys.every((key) => [union, "type", "discriminator"].includes(key)))
+      return `has a ${union} beside other keys, which C6 cannot read`;
+    if (branches.length === 0) return `has an empty ${union}`;
+    for (const branch of branches) {
+      const why = openness(branch, schemas, depth + 1, root);
+      if (why !== undefined) return why;
     }
+    return undefined;
   }
-  if (get("x-factory-map") !== undefined) return root ? "is a map, a generic envelope" : undefined;
-  if (get("type") !== "object" || get("additionalProperties") !== false)
-    return "is not an object with additionalProperties: false";
-  if (keys.some((key) => !["type", "additionalProperties", "properties", "required"].includes(key)))
-    return `uses ${keys.filter((k) => !["type", "additionalProperties", "properties", "required"].includes(k)).join(", ")}, which C6 cannot read`;
-  const properties = get("properties");
-  if (typeof properties !== "object" || properties === null || Object.keys(properties).length === 0)
-    return "has no properties";
-  for (const [name, property] of Object.entries(properties)) {
-    if (typeof property !== "object" || property === null || !CONSTRAINING.some((key) => key in property))
-      return `has a property ${name} that accepts any value`;
-    const nested = Reflect.get(property, "type") === "object" || "properties" in property;
-    if (nested) {
+  const types = schemaTypes(schema);
+  const map = get("x-factory-map");
+  if (map !== undefined) {
+    if (root) return "is a map, a generic envelope";
+    if (typeof map !== "object" || map === null || typeof Reflect.get(map, "key") !== "string")
+      return "is a map without a declared key";
+    const values = openness(get("additionalProperties"), schemas, depth + 1, false);
+    return values === undefined ? undefined : `is a map whose values ${values}`;
+  }
+  if (types?.includes("object") === true || "properties" in schema || "additionalProperties" in schema) {
+    if (
+      types === undefined ||
+      !types.every((t) => t === "object" || t === "null") ||
+      get("additionalProperties") !== false
+    )
+      return "is not an object with additionalProperties: false";
+    const other = keys.filter((key) => !OBJECT_KEYS.has(key));
+    if (other.length > 0) return `uses ${other.join(", ")}, which C6 cannot read`;
+    const properties = get("properties");
+    if (typeof properties !== "object" || properties === null || Object.keys(properties).length === 0)
+      return "has no properties";
+    for (const [name, property] of Object.entries(properties)) {
       const why = openness(property, schemas, depth + 1, false);
       if (why !== undefined) return `has a property ${name} that ${why}`;
     }
+    return undefined;
   }
-  return undefined;
+  if (root) return "is not an object with additionalProperties: false";
+  if (types?.includes("array") === true || "items" in schema) {
+    if (types === undefined || !types.every((t) => t === "array" || t === "null"))
+      return "mixes arrays with other types";
+    const items = openness(get("items"), schemas, depth + 1, false);
+    return items === undefined ? undefined : `has items that ${items}`;
+  }
+  if (types !== undefined && types.length > 0) return undefined;
+  if (get("const") !== undefined || Array.isArray(get("enum"))) return undefined;
+  return "accepts any value";
 }
 
 /** What a charter field expects of the contracts it names. */
@@ -304,6 +353,15 @@ export function checkContracts(root: string, units: readonly Unit[]): Finding[] 
       : [];
   });
   const byFamily = new Map(features.map((f) => [f.family, f] as const));
+  for (const feature of features) {
+    const holder = byFamily.get(feature.family);
+    if (holder !== undefined && holder !== feature)
+      add(
+        "contracts-unreadable",
+        `${feature.unit.dir}/CHARTER.md`,
+        `${feature.name} and ${holder.name} both name the family ${feature.family}, so C6 cannot tell their callers apart. Rename one`,
+      );
+  }
   const byName = new Map(features.map((f) => [f.name, f] as const));
 
   // Charter → declaration: every name declared, of the right kind, with this feature among its parties.
@@ -412,7 +470,7 @@ export function checkContracts(root: string, units: readonly Unit[]): Finding[] 
         add(
           "undeclared-caller",
           file,
-          `${id} lists the caller ${caller}, but ${feature.unit.dir}/CHARTER.md does not declare that call (${party === "dispatcher" ? "api.dispatches" : `workflow.types and the workflow.calls list for a ${declaration.kind}`}). Declare it there, or drop the caller`,
+          `${id} lists the caller ${caller}, but ${feature.unit.dir}/CHARTER.md does not declare that call (${party === "dispatcher" ? "api.dispatches" : declaration.kind === "update" ? "only a dispatcher sends an Update: api.dispatches" : `workflow.types and workflow.calls`}). Declare it there, or drop the caller`,
         );
     }
     for (const receiver of declaration.receivers) {
