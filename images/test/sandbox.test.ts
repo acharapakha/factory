@@ -1205,13 +1205,22 @@ describe("sandbox-agy: agy runs only inside its own sandbox", () => {
   });
 
   // A tracee killed while it is stopped cannot be resumed. That is ordinary (agy kills a command that
-  // overruns), so the guard must carry on, neither hanging nor stopping the program.
+  // overruns, and ends its sandbox), so the guard must carry on, neither hanging nor stopping the
+  // program. The killed process is a plain one, then the first process of new namespaces with another
+  // one beside it: the kernel ends that one only after the guard has reaped the other.
   test("the guard carries on when traced processes are killed under it", () => {
-    const storm =
-      'for (1 .. 200) { my $p = fork; if (!$p) { $SIG{USR1} = sub {}; kill "USR1", $$ while 1 } select undef, undef, undef, 0.002; kill "KILL", $p; waitpid $p, 0 } print "all reaped\\n"';
-    const run = inSandboxAgy(`timeout 60 ${GUARD} /usr/bin/perl -e '${storm}'; echo "exit $?"`);
-    assert.match(run.stdout, /^all reaped\nexit 0$/m, run.stdout + run.stderr);
+    const storm = (start: string, child: string) =>
+      `use POSIX; my %n = (aarch64 => 220, x86_64 => 56); my $z = 0; for (1 .. 200) { my $p = ${start}; if (!$p) { ${child} $SIG{USR1} = sub {}; kill "USR1", $$ while 1 } select undef, undef, undef, 0.005; kill "KILL", $p; waitpid $p, 0 } print "all reaped\\n"`;
+    const storms = [
+      storm("fork", ""),
+      storm("syscall($n{(POSIX::uname())[4]}, 0x34020000 | 17, $z, $z, $z, $z)", "if (!fork) { sleep 60; exit }"),
+    ];
+    for (const program of storms) {
+      const run = inSandboxAgy(`timeout 60 ${GUARD} /usr/bin/perl -e '${program}'; echo "exit $?"`);
+      assert.match(run.stdout, /^all reaped\nexit 0$/m, run.stdout + run.stderr);
+    }
   });
+
   // A child with CLONE_UNTRACED has no tracer: neither the exec check nor the guard's death reaches it.
   test("a process under the guard cannot start a child the guard does not trace", () => {
     const run = inSandboxAgy(

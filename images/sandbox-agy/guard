@@ -75,20 +75,12 @@ sub unfinished {
   return;
 }
 
-# Whether a tracee is gone: killed, or exiting (its exit is then reported by waitpid). A killed
-# process takes a moment to get there, so this waits up to a second; one that cannot be read is not gone.
-sub gone {
-  my ($pid) = @_;
-  for (1 .. 100) {
-    $! = 0;
-    my $status = slurp("/proc/$pid/status");
-    # No such file, or no such process: gone. Any other failure says nothing about the process.
-    return $! == Errno::ENOENT || $! == Errno::ESRCH unless defined $status;
-    return 1 if $status =~ /^State:\s*[ZX]/m;
-    select undef, undef, undef, 0.01;
-  }
-  return 0;
-}
+# Tracees that could not be read or resumed, most likely because they were just killed: pid => [why,
+# when to give up]. Only the kernel's own report, from waitpid, shows that one ended (or stopped
+# anew) and clears it. The guard keeps serving the others meanwhile, since a dying process may need
+# them reaped first. Without a report in time the process may still be there: the run is stopped.
+my %doubtful;
+my $REPORT_WITHIN = 5;    # seconds
 
 sub stop_all { print STDERR "sandbox-agy: $_[0]; $program stopped (fail closed)\n"; exit 3 }    # EXITKILL
 
@@ -115,8 +107,14 @@ close $go_w;
 $SIG{$_} = sub { exit 3 } for qw(TERM INT HUP);
 
 while (1) {
-  my $pid = waitpid(-1, $WALL);
+  my $pid = waitpid(-1, $WALL | (%doubtful ? POSIX::WNOHANG : 0));
   exit 3 if $pid < 0;
+  delete $doubtful{$pid};
+  for (values %doubtful) { stop_all($_->[0]) if time > $_->[1] }
+  if ($pid == 0) {    # nothing to report yet
+    select undef, undef, undef, 0.01;
+    next;
+  }
   my $st = ${^CHILD_ERROR_NATIVE};    # the raw wait status ($? drops stops)
   if (($st & 0xff) != 0x7f) {    # exited or killed; when the program ends, so does all under it
     next unless $pid == $child;
@@ -126,8 +124,8 @@ while (1) {
   if ($event == $EVENT_EXEC) {
     my %view = view($pid);
     if (!%view) {
-      next if gone($pid);
-      stop_all("cannot read the state of process $pid at its exec");
+      $doubtful{$pid} = [ "cannot read the state of process $pid at its exec", time + $REPORT_WITHIN ];
+      next;
     }
     if ($view{exe} ne $allowed && defined(my $lacks = unfinished(%view))) {
       my $exe = readlink("/proc/$pid/exe") // "process $pid";
@@ -138,7 +136,8 @@ while (1) {
   # Other ptrace events and stops resume as they were; a signal-delivery stop gets its signal back.
   $signal = 0 if $event != 0;
   next if syscall($SYS_PTRACE, $PTRACE_CONT, $pid, $zero, $signal) == 0;
-  # A tracee killed while stopped cannot be resumed (ESRCH); one that is still there would hang.
-  my $why = $!;
-  stop_all("cannot resume process $pid ($why)") unless $why == Errno::ESRCH && gone($pid);
+  # A tracee killed while stopped cannot be resumed (ESRCH). Any other error is not one of those.
+  my $why = "cannot resume process $pid ($!)";
+  stop_all($why) unless $! == Errno::ESRCH;
+  $doubtful{$pid} = [ $why, time + $REPORT_WITHIN ];
 }
