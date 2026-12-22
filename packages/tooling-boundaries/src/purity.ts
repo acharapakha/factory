@@ -1,8 +1,20 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { builtinModules, createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
+import { field, identifierName, PARSED, parse, stringValue, typeOf, unwrap } from "./ast.ts";
 import type { Finding, Rule } from "./checks.ts";
 import type { Unit } from "./workspace.ts";
 
@@ -42,6 +54,9 @@ const SHARED_GLOBALS: Readonly<Record<string, string>> = {
   setImmediate: TIMERS,
   queueMicrotask: TIMERS,
   globalThis: DYNAMIC,
+  global: DYNAMIC,
+  self: DYNAMIC,
+  window: DYNAMIC,
   eval: DYNAMIC,
   Function: DYNAMIC,
   WeakRef: "Not deterministic: depends on garbage collection",
@@ -239,15 +254,30 @@ const CANARIES: Readonly<Record<string, readonly (readonly [source: string, rule
   ],
 };
 
+/** Canary outcomes by the content of the config files they read: fixture runs share one Biome run per config. */
+const canaryCache = new Map<string, string[]>();
+
 /** The canary lines the root config leaves unflagged, as `<rule> (<file>:<line>)`. Empty when the rules are on. */
 function unwired(root: string): string[] {
   if (!existsSync(join(root, "biome.json"))) return ["every rule (no biome.json)"];
+  const generated = dirname(PURITY_CONFIG);
+  const inputs = [
+    join(root, "biome.json"),
+    join(root, ".gitignore"),
+    join(root, PURITY_CONFIG),
+    join(root, RANDOM_PLUGIN),
+  ];
+  const key = createHash("sha256");
+  for (const input of inputs)
+    key.update(`${input.slice(root.length)}\0${existsSync(input) ? readFileSync(input, "utf8") : ""}\0`);
+  const digest = key.digest("hex");
+  const cached = canaryCache.get(digest);
+  if (cached !== undefined) return cached;
   const dir = mkdtempSync(join(tmpdir(), "boundaries-c4-"));
   try {
     cpSync(join(root, "biome.json"), join(dir, "biome.json"));
     // A config with VCS ignore files turned on needs the ignore file next to it.
     if (existsSync(join(root, ".gitignore"))) cpSync(join(root, ".gitignore"), join(dir, ".gitignore"));
-    const generated = dirname(PURITY_CONFIG);
     if (existsSync(join(root, generated))) cpSync(join(root, generated), join(dir, generated), { recursive: true });
     for (const [file, lines] of Object.entries(CANARIES)) {
       mkdirSync(dirname(join(dir, file)), { recursive: true });
@@ -259,19 +289,278 @@ function unwired(root: string): string[] {
         return rule === undefined ? [] : [`${rule} (${d.path}:${d.line ?? 0})`];
       }),
     );
-    return Object.entries(CANARIES).flatMap(([file, lines]) =>
+    const missing = Object.entries(CANARIES).flatMap(([file, lines]) =>
       lines.flatMap(([, rule], index) =>
         rule === undefined || seen.has(`${rule} (${file}:${index + 1})`) ? [] : [`${rule} (${file}:${index + 1})`],
       ),
     );
+    canaryCache.set(digest, missing);
+    return missing;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
+/** Alternative names for the global object; each is forbidden in both zones. */
+const GLOBAL_OBJECTS = ["globalThis", "global", "self", "window"] as const;
+/** Packages a zone may not import, beyond Node built-ins. A name ending in `/` forbids its whole scope. */
+const FORBIDDEN_PACKAGES: Record<Zone, readonly string[]> = {
+  domain: ["@temporalio/", "pg", "kysely", "nats", "@opentelemetry/"],
+  workflow: [
+    "@temporalio/activity",
+    "@temporalio/client",
+    "@temporalio/worker",
+    "pg",
+    "kysely",
+    "nats",
+    "@opentelemetry/",
+  ],
+};
+/** TypeScript nodes that hold run-time code; every other `Ts*` node is a type and erased. */
+const RUNTIME_TS = new Set([
+  "TsAsExpression",
+  "TsSatisfiesExpression",
+  "TsNonNullExpression",
+  "TsTypeAssertion",
+  "TsConstAssertion",
+  "TsInstantiation",
+  "TsEnumDeclaration",
+  "TsEnumMember",
+  "TsModuleDeclaration",
+  "TsModuleBlock",
+  "TsNamespaceDeclaration",
+  "TsParameterProperty",
+  "TsExportAssignment",
+  "TsImportEqualsDeclaration",
+  "TsExternalModuleReference",
+]);
+/** Fields that only ever hold types. */
+const TYPE_FIELDS = new Set([
+  "typeAnnotation",
+  "typeParameters",
+  "typeArguments",
+  "returnType",
+  "superTypeParams",
+  "implements",
+]);
+/** Nodes whose `key` is a property name, not a reference (unless computed). */
+const KEYED = new Set([
+  "KeyValueProperty",
+  "MethodProperty",
+  "GetterProperty",
+  "SetterProperty",
+  "ClassProperty",
+  "ClassMethod",
+  "PrivateProperty",
+  "PrivateMethod",
+  "KeyValuePatternProperty",
+  "TsEnumMember",
+]);
+const BENIGN = [".json", ".md"];
+
+/** The package an import specifier names, or undefined for a relative or absolute path. */
+function packageName(specifier: string): string | undefined {
+  if (specifier.startsWith(".") || specifier.startsWith("/")) return undefined;
+  const [first, second] = specifier.split("/");
+  return first?.startsWith("@") === true && second !== undefined ? `${first}/${second}` : first;
+}
+
+/** Why a zone may not import `specifier`, or undefined when it may. Aliases resolve through the unit's manifest. */
+function forbiddenImport(zone: Zone, specifier: string, unit: Unit): string | undefined {
+  if (specifier.startsWith("#"))
+    return `imports ${specifier}, a subpath import C4 cannot follow. Import the module by path`;
+  const bare = specifier.startsWith("node:") ? specifier.slice("node:".length) : specifier;
+  if (
+    specifier.startsWith("node:") ||
+    builtinModules.includes(bare) ||
+    builtinModules.includes(bare.split("/")[0] ?? "")
+  )
+    return `imports the Node built-in ${specifier}. ${zone === "domain" ? "A domain is pure" : "Call an activity"}`;
+  const name = packageName(specifier);
+  if (name === undefined) return undefined;
+  const specs = [
+    unit.manifest.dependencies,
+    unit.manifest.devDependencies,
+    unit.manifest.peerDependencies,
+    unit.manifest.optionalDependencies,
+  ];
+  const spec = specs.map((deps) => deps?.[name]).find((value) => value !== undefined);
+  const target =
+    spec?.startsWith("npm:") === true ? (packageName(spec.slice("npm:".length).replace(/@[^@/]*$/, "")) ?? name) : name;
+  const hit = FORBIDDEN_PACKAGES[zone].find((p) => (p.endsWith("/") ? target.startsWith(p) : target === p));
+  if (hit === undefined) return undefined;
+  const via = target === name ? "" : ` (through the alias ${name})`;
+  return `imports ${target}${via}. ${zone === "domain" ? "Reach I/O through a port, from an activity" : "Call an activity"}`;
+}
+
+/** The C4 findings for one parsed zone file. */
+function analyse(zone: Zone, file: string, body: readonly unknown[], unit: Unit): Finding[] {
+  const findings: Finding[] = [];
+  const add = (rule: Rule, detail: string): void => {
+    if (!findings.some((f) => f.rule === rule && f.detail === detail))
+      findings.push({ check: "C4", rule, file, detail });
+  };
+  const globals = GLOBALS[zone];
+  const forbidden = (name: string): string | undefined =>
+    Object.hasOwn(globals, name) ? globals[name] : GLOBAL_OBJECTS.some((g) => g === name) ? DYNAMIC : undefined;
+  const reference = (name: string, declares: boolean): void => {
+    const advice = forbidden(name);
+    if (advice !== undefined)
+      add(
+        `${zone}-global`,
+        declares
+          ? `declares ${name}, which shadows a forbidden global. Rename it`
+          : `uses the global ${name}. ${advice}`,
+      );
+    if (zone === "domain" && name === "Math")
+      add(
+        "domain-random",
+        "uses Math other than as Math.<member> (an alias, destructuring or computed access may reach Math.random). Take randomness through Random",
+      );
+  };
+  const importOf = (specifier: unknown, what: string): void => {
+    const value = stringValue(specifier);
+    if (value === undefined) {
+      add(
+        `${zone}-import`,
+        `has a ${what} whose module is not a literal string, so C4 cannot check it. Import a literal module`,
+      );
+      return;
+    }
+    const why = forbiddenImport(zone, value, unit);
+    if (why !== undefined) add(`${zone}-import`, why);
+  };
+  const property = (node: unknown): void => {
+    // A non-computed property name is not a reference; `constructor` reaches Function.
+    if (typeOf(node) === "Computed") {
+      const expression = field(node, "expression");
+      if (stringValue(expression) === "constructor")
+        add(`${zone}-global`, "reaches .constructor, which builds code at run time. Remove it");
+      visit(expression);
+    } else if (identifierName(node) === "constructor")
+      add(`${zone}-global`, "reaches .constructor, which builds code at run time. Remove it");
+  };
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if (typeof node !== "object" || node === null) return;
+    const type = typeOf(node);
+    if (typeof type === "string" && type.startsWith("Ts") && !RUNTIME_TS.has(type)) return;
+    switch (type) {
+      case "Identifier": {
+        const name = identifierName(node);
+        if (name !== undefined) reference(name, false);
+        return;
+      }
+      case "MemberExpression":
+      case "SuperPropExpression": {
+        const object = unwrap(field(node, "object"));
+        const prop = field(node, "property");
+        // Math.<member> other than random is the one allowed use of Math in a domain.
+        if (zone === "domain" && identifierName(object) === "Math") {
+          const name = identifierName(prop);
+          if (name === undefined || name === "random")
+            add(
+              "domain-random",
+              name === "random"
+                ? "uses Math.random. Take randomness through Random"
+                : "uses a computed member of Math, which may be Math.random. Take randomness through Random",
+            );
+        } else visit(field(node, "object"));
+        property(prop);
+        return;
+      }
+      case "ImportDeclaration":
+      case "ExportAllDeclaration":
+        importOf(field(node, "source"), "import");
+        visit(field(node, "specifiers"));
+        return;
+      case "ExportNamedDeclaration": {
+        const source = field(node, "source");
+        if (source !== null && source !== undefined) {
+          importOf(source, "re-export");
+          return;
+        }
+        // `export { a as b }`: `a` is a local reference, `b` only a name.
+        const specifiers = field(node, "specifiers");
+        if (Array.isArray(specifiers)) for (const specifier of specifiers) visit(field(specifier, "orig"));
+        visit(field(node, "declaration"));
+        return;
+      }
+      case "TsImportEqualsDeclaration": {
+        const target = field(node, "moduleRef");
+        if (typeOf(target) === "TsExternalModuleReference") importOf(field(target, "expression"), "require import");
+        else visit(target);
+        const id = identifierName(field(node, "id"));
+        if (id !== undefined) reference(id, true);
+        return;
+      }
+      case "CallExpression":
+        if (typeOf(field(node, "callee")) === "Import") {
+          const args = field(node, "arguments");
+          importOf(Array.isArray(args) ? field(args[0], "expression") : undefined, "dynamic import");
+          if (Array.isArray(args)) for (const arg of args.slice(1)) visit(arg);
+          return;
+        }
+        break;
+      case "ImportSpecifier":
+      case "ImportDefaultSpecifier":
+      case "ImportNamespaceSpecifier": {
+        const local = identifierName(field(node, "local"));
+        if (local !== undefined) reference(local, true);
+        return;
+      }
+      case "AssignmentPatternProperty": {
+        const key = identifierName(field(node, "key"));
+        if (key !== undefined) reference(key, true);
+        visit(field(node, "value"));
+        return;
+      }
+      case "LabeledStatement":
+        visit(field(node, "body"));
+        return;
+      case "BreakStatement":
+      case "ContinueStatement":
+      case "MetaProperty":
+        return;
+    }
+    if (typeof type === "string" && KEYED.has(type)) {
+      const key = field(node, "key");
+      if (typeOf(key) === "Computed") property(key);
+      for (const [name, value] of Object.entries(node))
+        if (name !== "key" && name !== "span" && name !== "ctxt" && !TYPE_FIELDS.has(name)) visit(value);
+      return;
+    }
+    // A declared name (a parameter, variable, function or class) is a binding, checked like a reference.
+    for (const [name, value] of Object.entries(node)) {
+      if (name === "span" || name === "ctxt" || TYPE_FIELDS.has(name)) continue;
+      visit(value);
+    }
+  };
+  visit(body);
+  return findings;
+}
+
+/** Every file of a zone folder, symlinks included (they are reported), by path from the root. */
+function zoneFiles(root: string, dir: string): string[] {
+  const files: string[] = [];
+  const walk = (rel: string): void => {
+    const stat = lstatSync(join(root, rel));
+    if (stat.isDirectory()) for (const entry of readdirSync(join(root, rel)).sort()) walk(`${rel}/${entry}`);
+    else files.push(rel);
+  };
+  walk(dir);
+  return files;
+}
+
 /**
  * C4: proves the root `biome.json` applies the purity rules to both zones (canary files in a
- * copy of the config), then runs Biome over every domain's `src` and every feature's `src/workflows`.
+ * copy of the config), then reads every file of every domain's `src` and every feature's
+ * `src/workflows` itself, so a folder Biome skips is still checked. It fails closed: a file
+ * it cannot parse, a symlink, an unknown file type, a suppression comment, a computed use of
+ * Math, a global object, `.constructor` or a non-literal dynamic import is a finding.
  */
 export function checkPurity(root: string, units: readonly Unit[]): Finding[] {
   const findings: Finding[] = [];
@@ -283,35 +572,50 @@ export function checkPurity(root: string, units: readonly Unit[]): Finding[] {
       file: "biome.json",
       detail: `the purity rules do not apply: unflagged ${missing.join(", ")}. Extend ${PURITY_CONFIG} and do not override or exclude the zones`,
     });
-    return findings;
   }
-  const zones = units.flatMap((unit) => {
-    if (!unit.placement.ok) return [];
-    const dir =
-      unit.placement.kind === "domain"
-        ? `${unit.dir}/src`
-        : unit.placement.kind === "feature"
-          ? `${unit.dir}/src/workflows`
-          : undefined;
-    return dir !== undefined && existsSync(join(root, dir)) ? [dir] : [];
-  });
-  if (zones.length === 0) return findings;
-
-  for (const d of lint(root, zones)) {
-    const rule = ruleOf(d);
-    if (rule === undefined) continue;
-    const zone = zoneOf(d.path);
-    const name = /^Do not use the global variable (\S+)\.$/.exec(d.message)?.[1];
-    const advice = zone === undefined || name === undefined ? undefined : GLOBALS[zone][name];
-    const what =
-      rule === "domain-random"
-        ? "uses Math.random. Take randomness through Random"
-        : name !== undefined && advice !== undefined
-          ? `uses the global ${name}. ${advice}`
-          : d.category === "lint/correctness/noNodejsModules"
-            ? `imports a Node built-in. ${zone === "domain" ? "A domain is pure" : "Call an activity"}`
-            : `has a forbidden import: ${d.message.replace(/^(domain|workflow): /, "")}`;
-    findings.push({ check: "C4", rule, file: d.path, detail: `line ${d.line ?? "?"} ${what}` });
+  for (const unit of units) {
+    if (!unit.placement.ok) continue;
+    const zone: Zone | undefined =
+      unit.placement.kind === "domain" ? "domain" : unit.placement.kind === "feature" ? "workflow" : undefined;
+    if (zone === undefined) continue;
+    const dir = zone === "domain" ? `${unit.dir}/src` : `${unit.dir}/src/workflows`;
+    if (!existsSync(join(root, dir))) continue;
+    for (const file of zoneFiles(root, dir)) {
+      const unanalysable = (why: string): void => {
+        findings.push({
+          check: "C4",
+          rule: "zone-unanalysable",
+          file,
+          detail: `${why}, so C4 cannot check it. ${zone === "domain" ? "Keep only TypeScript or JavaScript sources in a domain" : "Keep only TypeScript or JavaScript sources in a workflow zone"}`,
+        });
+      };
+      if (lstatSync(join(root, file)).isSymbolicLink()) {
+        unanalysable("is a symlink");
+        continue;
+      }
+      const extension = extname(file);
+      if (BENIGN.includes(extension)) continue;
+      if (!PARSED.some((e) => e === extension)) {
+        unanalysable(`has the file type "${extension || "none"}"`);
+        continue;
+      }
+      const text = readFileSync(join(root, file), "utf8");
+      if (/biome-ignore/.test(text))
+        findings.push({
+          check: "C4",
+          rule: "purity-suppressed",
+          file,
+          detail: "has a biome-ignore comment, which could switch a purity rule off in the lint job. Remove it",
+        });
+      let body: readonly unknown[];
+      try {
+        body = parse(file, text);
+      } catch (error) {
+        unanalysable(`does not parse (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`);
+        continue;
+      }
+      findings.push(...analyse(zone, file, body, unit));
+    }
   }
   return findings;
 }

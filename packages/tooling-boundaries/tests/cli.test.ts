@@ -63,10 +63,26 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-npm-alias-dep",
     "fx-domain-date-now",
     "fx-domain-math-random",
+    "fx-domain-math-computed",
+    "fx-domain-math-alias",
+    "fx-domain-math-destructure",
+    "fx-domain-math-optional",
+    "fx-domain-math-paren",
+    "fx-domain-global-object",
+    "fx-domain-constructor",
+    "fx-domain-shadow-global",
     "fx-domain-node-import",
+    "fx-domain-type-import",
+    "fx-domain-dynamic-import",
+    "fx-domain-alias-import",
+    "fx-domain-generated-dir",
+    "fx-domain-suppressed",
+    "fx-domain-unanalysable",
     "fx-workflow-process",
     "fx-workflow-fetch",
+    "fx-workflow-global-object",
     "fx-workflow-client-import",
+    "fx-workflow-dynamic-import",
     "fx-purity-not-wired",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
@@ -288,16 +304,16 @@ test("generate refuses a generated folder that points outside the workspace", ()
   }
 });
 
-// Why: C4 is the purity gate; its finding names the zone rule, the file and the line, so
-// an agent can fix the call without reading Biome's own output.
-test("C4 reports a clock read in a domain with its rule, file and line", () => {
+// Why: C4 is the purity gate; its finding names the zone rule, the file and what to use
+// instead, so an agent can fix the call without reading the checker.
+test("C4 reports a clock read in a domain with its rule, file and the fix", () => {
   withCopy(join(FIXTURES, "clean"), (dir) => {
     writeFileSync(join(dir, "packages/domain-alpha/src/index.ts"), "export const at = (): number =>\n  Date.now();\n");
     const run = boundaries("check", "--only", "C4", "--root", dir);
     assert.equal(run.status, 1, run.stdout);
     assert.match(
       run.stdout,
-      /^C4 domain-global packages\/domain-alpha\/src\/index\.ts: line 2 uses the global Date\. Take the time through Clock$/m,
+      /^C4 domain-global packages\/domain-alpha\/src\/index\.ts: uses the global Date\. Take the time through Clock$/m,
     );
   });
 });

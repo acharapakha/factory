@@ -18,6 +18,7 @@
   "dependencies": {
     "@acharapakha/factory-kernel": "workspace:*",
     "@biomejs/biome": "^2.6.11",
+    "@swc/core": "^1.16.32",
     "ajv": "^8.20.0",
     "yaml": "^2.9.1"
   }

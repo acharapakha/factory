@@ -12,9 +12,14 @@
     ]
   },
   "markdown": { "parser": { "frontmatter": true } },
-  "formatter": { "includes": ["**", "!**/generated"], "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
+  "formatter": {
+    "includes": ["**", "!**/generated", "!packages/tooling-boundaries/fixtures/**/tree"],
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 120
+  },
   "linter": {
-    "includes": ["**", "!**/generated"],
+    "includes": ["**", "!**/generated", "!packages/tooling-boundaries/fixtures/**/tree"],
     "rules": {
       "preset": "recommended",
       "suspicious": { "noExplicitAny": "error" }

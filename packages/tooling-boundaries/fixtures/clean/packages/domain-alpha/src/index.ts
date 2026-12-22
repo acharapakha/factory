@@ -1,5 +1,4 @@
-// Negative controls for C4: a parameter named like a forbidden global, and a Math
-// member other than random, are not forbidden uses.
-export function step(process: { readonly at: number }): number {
-  return Math.floor(process.at);
+// Negative control for C4: a Math member other than random is allowed in a domain.
+export function step(input: { readonly at: number }): number {
+  return Math.floor(input.at);
 }

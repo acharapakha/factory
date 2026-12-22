@@ -21,7 +21,16 @@ export const RULES = {
     "second-cowrite",
     "cowrite-table-drift",
   ],
-  C4: ["domain-global", "domain-random", "domain-import", "workflow-global", "workflow-import", "purity-not-wired"],
+  C4: [
+    "domain-global",
+    "domain-random",
+    "domain-import",
+    "workflow-global",
+    "workflow-import",
+    "purity-not-wired",
+    "purity-suppressed",
+    "zone-unanalysable",
+  ],
   C9: ["dev-only-in-runtime-deps"],
   C10: ["protected-glob-unowned"],
 } as const satisfies Record<CheckId, readonly string[]>;
