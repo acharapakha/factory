@@ -7,6 +7,11 @@ imports: [kernel]
 external:
   - { name: ajv, verdict: direct, reason: "standard JSON Schema validator for charter front matter" }
   - { name: yaml, verdict: direct, reason: "front matter parsing" }
+  - {
+      name: "@biomejs/biome",
+      verdict: direct,
+      reason: "the repo's linter; C4 runs the generated purity rules through it",
+    }
 entries: ["."]
 bin: [boundaries]
 ---
@@ -17,14 +22,14 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
 
 ## Boundary
 
-- **Owns:** the charter schema (`src/charter.schema.json`), the generator, checks C1–C3 and C5–C11, the negative fixtures, the fixture runner.
-- **Does not own:** the charters (each unit), contract content (`contracts`), the table registry (`platform-db`), Biome itself (the `lint` job runs C4 from the generated file).
+- **Owns:** the charter schema (`src/charter.schema.json`), the generator, checks C1–C11, the negative fixtures, the fixture runner.
+- **Does not own:** the charters (each unit), contract content (`contracts`), the table registry (`platform-db`), Biome itself (the `lint` job applies the generated purity config to every file; C4 runs the same config so its fixtures prove it).
 - **May import:** `kernel`; its external tools. Dev-only: never a runtime dependency of anything (C9).
 
 ## Interface
 
 - `boundaries check [--only <check>] [--json] [--root <dir>]` exits 0 when every check passes and 1 otherwise. It prints one line per finding, `<check> <rule> <file>: <what is wrong>. <how to fix>`, then a verdict line; `--json` prints the run instead.
-- `boundaries generate [--root <dir>]` writes the generated files under `packages/tooling-boundaries/generated/` from the charters and removes any other file there. Generated files are committed and never edited by hand. It fails, and C2 is `unavailable`, while any unit lacks a valid charter. So far it writes `units.json`: each unit's path, kind, name and package name.
+- `boundaries generate [--root <dir>]` writes the generated files under `packages/tooling-boundaries/generated/` from the charters and removes any other file there. Generated files are committed and never edited by hand. It fails, and C2 is `unavailable`, while any unit lacks a valid charter. So far it writes `units.json` (each unit's path, kind, name and package name) and C4's Biome purity config `biome.purity.json` with its GritQL plugin `no-math-random.grit`, which the root `biome.json` extends.
 - `boundaries fixtures [--isolated | --combined] [--dir <fixtures>]` proves the checks bite: the clean tree passes; each `fx-*` fixture fails its own check alone with only its rule, and fails the whole gate; every rule has a fixture.
 - `boundaries protected --base <rev> [--root <dir>]` prints, as Markdown, every protected path changed from `<rev>` to HEAD and the diff of the generated files; the `boundaries` CI job writes it to its summary.
 - `boundaries new <kind> <name> --purpose <text> [--entry <entry>]... [--root <dir>]` creates `packages/<kind>-<name>` (`packages/<kind>` for kernel, contracts, ports and testkit; `apps/<name>` for an app) with `package.json` (named `@acharapakha/factory-<folder>`, `exports` and scripts by kind), `tsconfig.json`, an empty source file per entry, and a `CHARTER.md` whose front matter is valid and whose sections hold placeholder text (the purpose under the title, the entries under Interface), then regenerates. The untouched unit passes every check. `--entry` picks a feature's zones (default all four) or names each port of the ports unit (each with its `conformance` entry). It refuses, before reading the units or writing anything: an unknown kind, a malformed name or purpose, a feature named `platform`, a folder name already in use (case ignored), a package name already in use, a symlink anywhere on the path to the new folder, an area or the generated folder, and a file in the generated folder that is not generated; it never overwrites. `generate` also refuses a symlinked folder above the generated folder.
@@ -32,6 +37,7 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
 - Implemented so far:
   - C1: charter present, front matter valid, kind and name match the folder, no empty section.
   - C2: generated files are fresh; runtime workspace dependencies equal the units the charter imports (`imports`, `domains`, `ports` and each zone's `imports`); third-party dependencies equal `external` (`dev: true` ones in `devDependencies`), each dependency is resolved from its spec, never its key alone (an `npm:` alias is checked by its target, a path by the unit it reaches; git and URL specs fail); a workspace unit in `devDependencies` never satisfies an import; workspace `devDependencies` other than testkit and tooling units must be imported too; ports and pack units have no runtime dependencies; `exports` equal `entries` (without `entries`, kernel, domain, platform, connector, tooling and testkit units export `"."`); `tables` match the registry `packages/platform-db/schema/tables.yaml` (a feature's `owns` equals what the registry gives it, `appends` are platform tables, `reads` are registered, only features own or co-write, and no feature is named `platform`), and a charter with `tables` fails while there is no registry; exactly one charter, the feature whose activity it is, declares `co_writes`, and it matches the registry's `co_writes` entry, whose tables the registry gives to its `owner` (until that feature exists, none does).
+  - C4: purity of every domain's `src/` and every feature's `src/workflows/`, run by Biome with the root `biome.json`. Both zones forbid Node built-ins, I/O packages (`pg`, `kysely`, `nats`, `@opentelemetry/*`), and the globals `process`, `fetch`, `XMLHttpRequest`, `WebSocket`, `require`, `Buffer`, `crypto`, `performance`, `setTimeout`, `setInterval`, `setImmediate`, `queueMicrotask`, `globalThis`, `eval`, `Function`, `WeakRef`, `FinalizationRegistry`, `SharedArrayBuffer`, `Atomics` and `console`. Domains also forbid `Date`, TC39 `Temporal`, `Math.random` and any `@temporalio/*` import; workflows may read `Date`, `Temporal` and `Math.random` (replay-deterministic in the sandbox) but not import the activity, client or worker SDKs. C4 also fails when `biome.json` does not extend the generated config. Workspace imports are C3's.
   - C9: no dev-only unit in runtime dependencies.
   - C10: every protected glob has its own owned line in `.github/CODEOWNERS`, with no owner-less line after it.
 - The registry fields C2 reads: `tables.<table>.owner` (a feature name, or `platform` for platform-appended tables) and `co_writes: { activity, tables, owner }`.

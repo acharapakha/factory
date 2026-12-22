@@ -61,6 +61,13 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-cowrite-table-drift",
     "fx-cowrite-undeclared",
     "fx-npm-alias-dep",
+    "fx-domain-date-now",
+    "fx-domain-math-random",
+    "fx-domain-node-import",
+    "fx-workflow-process",
+    "fx-workflow-fetch",
+    "fx-workflow-client-import",
+    "fx-purity-not-wired",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));
@@ -96,7 +103,7 @@ test("check prints one line per finding and the same finding as JSON, and exits 
     );
     assert.match(
       text.stdout,
-      /^boundaries failed: C1 passed \(7 units\), C2 failed, C9 failed, C10 passed \(7 units\)$/m,
+      /^boundaries failed: C1 passed \(7 units\), C2 failed, C4 passed \(7 units\), C9 failed, C10 passed \(7 units\)$/m,
     );
 
     const json = boundaries("check", "--only", "C9", "--json", "--root", dir);
@@ -128,7 +135,10 @@ test("a check with no workspace to read is unavailable and fails", () => {
     const run = boundaries("check", "--root", empty);
     assert.equal(run.status, 1);
     assert.match(run.stdout, /^C1 unavailable: no pnpm-workspace\.yaml in /m);
-    assert.match(run.stdout, /^boundaries failed: C1 unavailable, C2 unavailable, C9 unavailable, C10 unavailable$/m);
+    assert.match(
+      run.stdout,
+      /^boundaries failed: C1 unavailable, C2 unavailable, C4 unavailable, C9 unavailable, C10 unavailable$/m,
+    );
   } finally {
     rmSync(empty, { recursive: true, force: true });
   }
@@ -276,4 +286,18 @@ test("generate refuses a generated folder that points outside the workspace", ()
   } finally {
     rmSync(outside, { recursive: true, force: true });
   }
+});
+
+// Why: C4 is the purity gate; its finding names the zone rule, the file and the line, so
+// an agent can fix the call without reading Biome's own output.
+test("C4 reports a clock read in a domain with its rule, file and line", () => {
+  withCopy(join(FIXTURES, "clean"), (dir) => {
+    writeFileSync(join(dir, "packages/domain-alpha/src/index.ts"), "export const at = (): number =>\n  Date.now();\n");
+    const run = boundaries("check", "--only", "C4", "--root", dir);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(
+      run.stdout,
+      /^C4 domain-global packages\/domain-alpha\/src\/index\.ts: line 2 uses the global Date\. Take the time through Clock$/m,
+    );
+  });
 });
