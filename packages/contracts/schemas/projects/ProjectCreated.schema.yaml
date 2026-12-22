@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:projects:ProjectCreated:1
+title: ProjectCreated
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Result of projects.create.v1: the allocated project ID and creation timestamp.
+type: object
+additionalProperties: false
+required: [projectId, createdAt]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  createdAt: { $ref: "urn:factory:common:Instant:1" }

@@ -1,8 +1,18 @@
 // Entry ".": generated types and one `validate<Name>` per schema, the settings key metadata, the
 // hand-written generics, the cross-field rules that run after a schema check, and the string
 // formats the validators use.
+import { dateTime } from "./formats.ts";
+
 export * from "../generated/index.ts";
 export * from "../generated/settings/keys.ts";
+export {
+  ActivityContractError,
+  type ActivityContractErrorCode,
+  type ActivityHandler,
+  type ImplementedActivity,
+  implementActivity,
+  registerActivities,
+} from "./activity.ts";
 export { default as formats } from "./formats.ts";
 export type { Command, Content, FactEvent, MachineCommand, MachineFactEvent } from "./generics.ts";
 export { decodeProblemCore, HTTP_STATUS, type KnownProblemCode, problemType } from "./problems.ts";
@@ -18,3 +28,8 @@ export {
   type RuleViolation,
 } from "./rules.ts";
 export { settingsApplyPoint } from "./settings.ts";
+
+/** Convert a canonical wire instant to whole UTC milliseconds. */
+export function epochMilliseconds(value: string): number | undefined {
+  return dateTime(value) ? Date.parse(value) : undefined;
+}

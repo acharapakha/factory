@@ -21,6 +21,8 @@ export const LOGICAL_TURN_EVENTS = [
 ] as const;
 export const LOGICAL_TURN_GUARDS = [
   "fence_current_and_digest_new",
+  "new_attempt_of_run",
+  "different_run",
 ] as const;
 
 export type LogicalTurnTag = (typeof LOGICAL_TURN_STATES)[number];
@@ -66,13 +68,16 @@ export function logicalTurnStep(
         return { id: "reserved.commit.reserved", to: "reserved" };
       }
       if (type === "adopt_native_resume") {
-        return { id: "reserved.adopt_native_resume.reserved", to: "reserved" };
+        if (guard("new_attempt_of_run")) return { id: "reserved.adopt_native_resume.reserved", to: "reserved" };
+        return null;
       }
       if (type === "adopt_completed_journal") {
-        return { id: "reserved.adopt_completed_journal.reserved", to: "reserved" };
+        if (guard("new_attempt_of_run")) return { id: "reserved.adopt_completed_journal.reserved", to: "reserved" };
+        return null;
       }
       if (type === "transfer_to_successor_native") {
-        return { id: "reserved.transfer_to_successor_native.reserved", to: "reserved" };
+        if (guard("different_run")) return { id: "reserved.transfer_to_successor_native.reserved", to: "reserved" };
+        return null;
       }
       if (type === "fresh_rehydration") {
         return { id: "reserved.fresh_rehydration.abandoned", to: "abandoned" };

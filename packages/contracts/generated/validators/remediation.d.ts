@@ -1,0 +1,18 @@
+import type { ErrorObject } from "ajv";
+import type { QuarantineRequest } from "../types/remediation/QuarantineRequest.ts";
+import type { RebuildDerivedRequest } from "../types/remediation/RebuildDerivedRequest.ts";
+import type { RemediationDisposition } from "../types/remediation/RemediationDisposition.ts";
+import type { RotationVerificationRequest } from "../types/remediation/RotationVerificationRequest.ts";
+import type { TombstoneRequest } from "../types/remediation/TombstoneRequest.ts";
+
+/** A standalone Ajv validator: a type guard that leaves its errors on the function. */
+interface Validator<T> {
+  (data: unknown): data is T;
+  errors?: ErrorObject[] | null;
+}
+
+export declare const validateQuarantineRequest: Validator<QuarantineRequest>;
+export declare const validateRebuildDerivedRequest: Validator<RebuildDerivedRequest>;
+export declare const validateRemediationDisposition: Validator<RemediationDisposition>;
+export declare const validateRotationVerificationRequest: Validator<RotationVerificationRequest>;
+export declare const validateTombstoneRequest: Validator<TombstoneRequest>;

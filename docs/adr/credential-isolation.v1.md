@@ -2,11 +2,11 @@
 id: ADR-0015
 feature: credential-isolation
 version: 1
-status: accepted
+status: superseded
 date: 2026-12-22
 repos: [factory]
 supersedes: null
-superseded_by: null
+superseded_by: credential-isolation.v2.md
 related: [ADR-0007, ADR-0008, ADR-0012, ADR-0017]
 knowledge_links: []
 ---

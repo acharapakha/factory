@@ -16,6 +16,7 @@ export type { Digest } from "./types/common/Digest.ts";
 export type { Duration } from "./types/common/Duration.ts";
 export type { Fence } from "./types/common/Fence.ts";
 export type { Id } from "./types/common/Id.ts";
+export type { InputRef } from "./types/common/InputRef.ts";
 export type { Instant } from "./types/common/Instant.ts";
 export type { ItemId } from "./types/common/ItemId.ts";
 export type { Labels } from "./types/common/Labels.ts";
@@ -59,6 +60,8 @@ export type { HumanReportRef } from "./types/human-desk/HumanReportRef.ts";
 export type { HumanStepObservationRequest } from "./types/human-desk/HumanStepObservationRequest.ts";
 export type { HumanStepStart } from "./types/human-desk/HumanStepStart.ts";
 export type { PolicyApprovalRequest } from "./types/human-desk/PolicyApprovalRequest.ts";
+export type { StepNotificationReceipt } from "./types/human-desk/StepNotificationReceipt.ts";
+export type { StepNotificationRequest } from "./types/human-desk/StepNotificationRequest.ts";
 export type { VerifiedHumanOutcome } from "./types/human-desk/VerifiedHumanOutcome.ts";
 export type { AdmissionAssessment } from "./types/intake/AdmissionAssessment.ts";
 export type { AdmissionResult } from "./types/intake/AdmissionResult.ts";
@@ -104,6 +107,10 @@ export type { WorkTypePackEntry } from "./types/packs/WorkTypePackEntry.ts";
 export type { BoundIntakeSignal } from "./types/pipeline/BoundIntakeSignal.ts";
 export type { OwnerCommand } from "./types/pipeline/OwnerCommand.ts";
 export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDisposition.ts";
+export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordReceipt.ts";
+export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
+export type { CreateProjectRequest } from "./types/projects/CreateProjectRequest.ts";
+export type { ProjectCreated } from "./types/projects/ProjectCreated.ts";
 export type { Publication } from "./types/publication/Publication.ts";
 export type { PublicationDisposition } from "./types/publication/PublicationDisposition.ts";
 export type { PublicationRef } from "./types/publication/PublicationRef.ts";
@@ -157,7 +164,16 @@ export type { ValidateOverridesRequest } from "./types/releases/ValidateOverride
 export type { VerifyComponentsRequest } from "./types/releases/VerifyComponentsRequest.ts";
 export type { VerifyDeploymentRequest } from "./types/releases/VerifyDeploymentRequest.ts";
 export type { VersionSetAdvanced } from "./types/releases/VersionSetAdvanced.ts";
+export type { QuarantineRequest } from "./types/remediation/QuarantineRequest.ts";
+export type { RebuildDerivedRequest } from "./types/remediation/RebuildDerivedRequest.ts";
+export type { RemediationDisposition } from "./types/remediation/RemediationDisposition.ts";
+export type { RotationVerificationRequest } from "./types/remediation/RotationVerificationRequest.ts";
+export type { TombstoneRequest } from "./types/remediation/TombstoneRequest.ts";
+export type { LeaseReleaseDisposition } from "./types/resources/LeaseReleaseDisposition.ts";
+export type { LeaseReleaseRequest } from "./types/resources/LeaseReleaseRequest.ts";
 export type { AdmissionRequest } from "./types/scheduling/AdmissionRequest.ts";
+export type { ProfileChoice } from "./types/scheduling/ProfileChoice.ts";
+export type { ProfileChoiceRequest } from "./types/scheduling/ProfileChoiceRequest.ts";
 export type { ReleaseDisposition } from "./types/scheduling/ReleaseDisposition.ts";
 export type { SlotDisposition } from "./types/scheduling/SlotDisposition.ts";
 export type { SlotRelease } from "./types/scheduling/SlotRelease.ts";
@@ -181,15 +197,19 @@ export type { JournalRequest } from "./types/session/JournalRequest.ts";
 export type { MailboxWakeup } from "./types/session/MailboxWakeup.ts";
 export type { ProvisionDisposition } from "./types/session/ProvisionDisposition.ts";
 export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
+export type { RunCancelSignal } from "./types/session/RunCancelSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
 export type { RunOutcome } from "./types/session/RunOutcome.ts";
 export type { RunStart } from "./types/session/RunStart.ts";
+export type { RunStopSignal } from "./types/session/RunStopSignal.ts";
 export type { TurnAbandonDisposition } from "./types/session/TurnAbandonDisposition.ts";
 export type { TurnAbandonEvent } from "./types/session/TurnAbandonEvent.ts";
 export type { TurnAbandonRequest } from "./types/session/TurnAbandonRequest.ts";
 export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
 export type { TurnReservationRequest } from "./types/session/TurnReservationRequest.ts";
+export type { ItemExtensionReceipt } from "./types/settings/ItemExtensionReceipt.ts";
+export type { ItemExtensionRequest } from "./types/settings/ItemExtensionRequest.ts";
 export type { PolicyWidenDelta } from "./types/settings/PolicyWidenDelta.ts";
 export type { SettingsApplyPoint } from "./types/settings/SettingsApplyPoint.ts";
 export type { SettingsKey } from "./types/settings/SettingsKey.ts";
@@ -257,6 +277,7 @@ export {
   validateDuration,
   validateFence,
   validateId,
+  validateInputRef,
   validateInstant,
   validateItemId,
   validateLabels,
@@ -308,6 +329,8 @@ export {
   validateHumanStepObservationRequest,
   validateHumanStepStart,
   validatePolicyApprovalRequest,
+  validateStepNotificationReceipt,
+  validateStepNotificationRequest,
   validateVerifiedHumanOutcome,
 } from "./validators/human-desk.js";
 export {
@@ -363,7 +386,10 @@ export {
   validateBoundIntakeSignal,
   validateOwnerCommand,
   validateOwnerCommandDisposition,
+  validateTransitionRecordReceipt,
+  validateTransitionRecordRequest,
 } from "./validators/pipeline.js";
+export { validateCreateProjectRequest, validateProjectCreated } from "./validators/projects.js";
 export {
   validatePublication,
   validatePublicationDisposition,
@@ -424,7 +450,17 @@ export {
   validateVersionSetAdvanced,
 } from "./validators/releases.js";
 export {
+  validateQuarantineRequest,
+  validateRebuildDerivedRequest,
+  validateRemediationDisposition,
+  validateRotationVerificationRequest,
+  validateTombstoneRequest,
+} from "./validators/remediation.js";
+export { validateLeaseReleaseDisposition, validateLeaseReleaseRequest } from "./validators/resources.js";
+export {
   validateAdmissionRequest,
+  validateProfileChoice,
+  validateProfileChoiceRequest,
   validateReleaseDisposition,
   validateSlotDisposition,
   validateSlotRelease,
@@ -452,9 +488,11 @@ export {
   validateMailboxWakeup,
   validateProvisionDisposition,
   validateQuotaPollRequest,
+  validateRunCancelSignal,
   validateRunFence,
   validateRunOutcome,
   validateRunStart,
+  validateRunStopSignal,
   validateTurnAbandonDisposition,
   validateTurnAbandonEvent,
   validateTurnAbandonRequest,
@@ -463,6 +501,8 @@ export {
   validateTurnReservationRequest,
 } from "./validators/session.js";
 export {
+  validateItemExtensionReceipt,
+  validateItemExtensionRequest,
   validatePolicyWidenDelta,
   validateSettingsApplyPoint,
   validateSettingsKey,

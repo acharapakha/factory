@@ -79,6 +79,9 @@
     {
       "i": "lead",
       "e": "turn_reserved",
+      "g": {
+        "reservation_matches": true
+      },
       "expect": "in_turn"
     },
     {
