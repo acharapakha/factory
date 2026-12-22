@@ -109,6 +109,12 @@
       "major": 1,
       "digest": "sha256:0be45072ada06783add70681d5b9f552d65ae66b4d94708b5d9197d9ea2b868c"
     },
+    "urn:factory:common:InputRef:1": {
+      "family": "common",
+      "name": "InputRef",
+      "major": 1,
+      "digest": "sha256:e2a55bc510921f4b8f2d12263b5054c8c4e9bd0716606d6b8682a411c1d337c6"
+    },
     "urn:factory:common:Instant:1": {
       "family": "common",
       "name": "Instant",
@@ -947,7 +953,7 @@
       "family": "releases",
       "name": "SessionAssembly",
       "major": 1,
-      "digest": "sha256:9caf6982fba73d26331ab9808179cae38a81a39b79b67904446998dec93fe64b"
+      "digest": "sha256:854ef2c7b693afa5ee4f81b6c98dabb01e07c3be502dd628accec86b394cb120"
     },
     "urn:factory:releases:SetCanarySelectionRequest:1": {
       "family": "releases",
@@ -3150,7 +3156,7 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:releases:SessionAssembly:1",
-      "inputDigest": "sha256:9caf6982fba73d26331ab9808179cae38a81a39b79b67904446998dec93fe64b",
+      "inputDigest": "sha256:854ef2c7b693afa5ee4f81b6c98dabb01e07c3be502dd628accec86b394cb120",
       "output": ["urn:factory:session:AssemblyReceipt:1"],
       "outputDigests": {
         "urn:factory:session:AssemblyReceipt:1": "sha256:d30edbdeef5f1559c4908d3c3c26150ee29bafa5442331b7ef1f2a5b30c44c17"
