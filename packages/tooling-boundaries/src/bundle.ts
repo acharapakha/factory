@@ -161,16 +161,23 @@ interface Folder {
 
 /**
  * A folder for one file. Literals, templates, `+`, `concat`, `join` and simple variable
- * initializers provide candidates. Every binding of a name contributes, and only fully
- * folded `const` bindings can prove the list is complete. Results are memoized, cycles
- * leave their branches unknown, and exceeding the fold budget makes the file unanalysable.
+ * initializers and assignments provide candidates. Every binding of a name contributes,
+ * and only fully folded `const` bindings can prove the list is complete. Results are
+ * memoized and cycles leave their branches unknown. Value and length limits discard
+ * incomplete lists. Complete lists past those limits and any fold past the step limit
+ * make the file unanalysable.
  */
 function folder(body: readonly unknown[], length: number): Folder {
   const maxSteps = Math.max(MIN_STEPS, length);
-  const initializers = new Map<string, unknown[]>();
+  const candidates = new Map<string, unknown[]>();
   const other = new Set<string>();
   const bindAll = (names: readonly string[]): void => {
     for (const name of names) other.add(name);
+  };
+  const addCandidate = (name: string, expression: unknown): void => {
+    const expressions = candidates.get(name);
+    if (expressions === undefined) candidates.set(name, [expression]);
+    else expressions.push(expression);
   };
   const collect = (node: unknown): void => {
     if (Array.isArray(node)) {
@@ -187,11 +194,16 @@ function folder(body: readonly unknown[], length: number): Folder {
         const name = identifierName(id);
         const init = field(declarator, "init");
         if (name !== undefined && init !== undefined && init !== null) {
-          const inits = initializers.get(name);
-          if (inits === undefined) initializers.set(name, [init]);
-          else inits.push(init);
+          addCandidate(name, init);
           if (kind !== "const") other.add(name);
         } else bindAll(patternNames(id));
+      }
+    }
+    if (type === "AssignmentExpression" && field(node, "operator") === "=") {
+      const name = identifierName(field(node, "left"));
+      if (name !== undefined) {
+        addCandidate(name, field(node, "right"));
+        other.add(name);
       }
     }
     if (type === "CatchClause") bindAll(patternNames(field(node, "param")));
@@ -222,20 +234,21 @@ function folder(body: readonly unknown[], length: number): Folder {
   };
   const tooLarge = (values: readonly string[]): boolean =>
     values.length > MAX_VALUES || values.some((v) => v.length > MAX_LENGTH);
-  const product = (parts: readonly Folded[], separator = ""): Folded => {
+  const product = (parts: readonly Folded[], separator = "", separatorComplete = true): Folded => {
     if (parts.some((part) => part.values.length === 0)) return UNKNOWN;
+    const complete = separatorComplete && parts.every((part) => part.complete);
     let out: readonly string[] = [""];
     for (const [index, part] of parts.entries()) {
       out = out.flatMap((head) => part.values.map((tail) => (index === 0 ? tail : head + separator + tail)));
-      if (tooLarge(out)) return exceed();
+      if (tooLarge(out)) return complete ? exceed() : UNKNOWN;
     }
-    return { values: out, complete: parts.every((part) => part.complete) };
+    return { values: out, complete };
   };
   function foldName(name: string): Folded {
     const cached = names.get(name);
     if (cached !== undefined) return cached;
-    const inits = initializers.get(name);
-    if (inits === undefined) return UNKNOWN;
+    const expressions = candidates.get(name);
+    if (expressions === undefined) return UNKNOWN;
     if (active.has(name)) {
       cycles++;
       return UNKNOWN;
@@ -244,21 +257,22 @@ function folder(body: readonly unknown[], length: number): Folder {
     const before = cycles;
     const values = new Set<string>();
     let complete = !other.has(name);
-    for (const init of inits) {
+    for (const expression of expressions) {
       if (++steps > maxSteps) {
         active.delete(name);
         return exceed();
       }
-      const result = fold(init);
-      for (const value of result.values) values.add(value);
-      if (over || values.size > MAX_VALUES) {
-        active.delete(name);
-        return exceed();
-      }
+      const result = fold(expression);
+      if (over) break;
       complete &&= result.complete;
+      // Once oversized, keep checking completeness without accumulating more candidates.
+      if (values.size <= MAX_VALUES) for (const value of result.values) values.add(value);
+      if (!complete && values.size > MAX_VALUES) break;
     }
     active.delete(name);
-    const result = { values: [...values], complete };
+    if (over) return UNKNOWN;
+    if (complete && values.size > MAX_VALUES) return exceed();
+    const result = values.size > MAX_VALUES ? UNKNOWN : { values: [...values], complete };
     // A recursive branch may contribute candidates when folded outside the cycle.
     if (before === cycles) names.set(name, result);
     return result;
@@ -324,11 +338,11 @@ function folder(body: readonly unknown[], length: number): Folder {
         const joined: string[] = [];
         let complete = separators.complete;
         for (const separator of separators.values) {
-          const out = product(items, separator);
+          const out = product(items, separator, separators.complete);
           if (out.values.length === 0) return UNKNOWN;
           joined.push(...out.values);
-          if (joined.length > MAX_VALUES) return exceed();
           complete &&= out.complete;
+          if (joined.length > MAX_VALUES) return complete ? exceed() : UNKNOWN;
         }
         return { values: joined, complete };
       }
