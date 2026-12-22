@@ -132,13 +132,18 @@ test("a revocation with no substitute parks the selection until a new set is pro
     },
   ]);
   const substitute = resolveRuntime(query({ revokedDigests: ["sha256:cli-1"] }));
-  const parked = run(active, [{ type: "runtime_revoked", revokedDigest: "sha256:cli-1", substitute }]);
+  const revoked = selectionTransition(active, { type: "runtime_revoked", revokedDigest: "sha256:cli-1", substitute });
+  assert.ok(revoked.ok);
+  const parked = revoked.value.state;
   assert.deepEqual(parked, {
     tag: "parked_runtime_revoked",
     itemManifestRef: "im-1",
     traversalId: "tr-1",
     revokedDigest: "sha256:cli-1",
   });
+  assert.deepEqual(revoked.value.effects, [
+    { kind: "fence_traversal", traversalId: "tr-1", revokedDigest: "sha256:cli-1" },
+  ]);
   const promoted = { runtimeManifestRef: "rt-fixed", compatibilityEvidenceRef: "ev-fixed" };
   assert.deepEqual(run(parked, [{ type: "new_eligible_set_promoted", runtime: promoted }]), {
     tag: "stage_active",
@@ -148,9 +153,39 @@ test("a revocation with no substitute parks the selection until a new set is pro
   });
 });
 
-// Why: a revoked item manifest is applied only through an authorized migration; otherwise the
-// item parks as migration-required, and a later authorization moves it.
-test("a manifest revocation migrates when authorized and parks otherwise", () => {
+// Why: a manifest revoked while a stage runs fences the traversal's runs whichever way the
+// migration goes: migrated when authorized, parked as migration-required otherwise.
+test("a manifest revocation during a stage fences the runs and migrates or parks", () => {
+  const active = run(admitItem(), [
+    { type: "eligible_release_selected", itemManifestRef: "im-1" },
+    {
+      type: "stage_entered",
+      traversalId: "tr-1",
+      runtime: { runtimeManifestRef: "rt", compatibilityEvidenceRef: "e" },
+    },
+  ]);
+  const fenced = [{ kind: "fence_traversal", traversalId: "tr-1", revokedDigest: "sha256:build-a" }];
+  const authorized = { kind: "authorized", toBuild: "build-b" } as const;
+  assert.deepEqual(
+    selectionTransition(active, { type: "manifest_revoked", revokedDigest: "sha256:build-a", migration: authorized }),
+    { ok: true, value: { state: { tag: "migrated", itemManifestRef: "im-1", toBuild: "build-b" }, effects: fenced } },
+  );
+  const unavailable = { kind: "unavailable", reason: "policy_never" } as const;
+  assert.deepEqual(
+    selectionTransition(active, { type: "manifest_revoked", revokedDigest: "sha256:build-a", migration: unavailable }),
+    {
+      ok: true,
+      value: {
+        state: { tag: "parked_migration_required", itemManifestRef: "im-1", migration: unavailable },
+        effects: fenced,
+      },
+    },
+  );
+});
+
+// Why: between stages nothing runs, so a revoked item manifest is applied only through an
+// authorized migration, else the item parks as migration-required until one is authorized.
+test("a manifest revocation between stages migrates when authorized and parks otherwise", () => {
   const between = run(admitItem(), [
     { type: "eligible_release_selected", itemManifestRef: "im-1" },
     {

@@ -26,8 +26,10 @@ export {
   ACCEPTS_TRANSFER,
   type Deadline,
   type ItemTransfer,
+  type Json,
   type Obligation,
   type Opaque,
   readTransfer,
+  TRANSFER_LIMITS,
   type TransferRejection,
 } from "./transfer.ts";

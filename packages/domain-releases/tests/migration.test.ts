@@ -10,6 +10,8 @@ import {
   type ItemTransfer,
   type MigrationQuery,
   readTransfer,
+  TRANSFER_LIMITS,
+  type TransferRejection,
 } from "@acharapakha/factory-domain-releases";
 import type { Instant } from "@acharapakha/factory-kernel";
 
@@ -97,11 +99,80 @@ test("readTransfer refuses a major it does not accept", () => {
   });
 });
 
-// Why: a damaged transfer must stop the migration with the field at fault rather than start the
-// item with lost counters or obligations.
-test("readTransfer refuses a malformed transfer and names the field", () => {
-  assert.deepEqual(readTransfer({ ...TRANSFER, effectSeq: -1 }), {
+/** `TRANSFER` serialized, with `patch` applied to the parsed form. */
+const raw = (patch: Readonly<Record<string, unknown>> = {}): Record<string, unknown> => ({
+  ...JSON.parse(JSON.stringify(TRANSFER)),
+  ...patch,
+});
+
+// Why: a damaged transfer must stop the migration with the field at fault, at any depth, rather
+// than start the item with lost counters or obligations; a malformed major is not echoed back.
+test("readTransfer refuses a field of the wrong shape and names only the field", () => {
+  const cases: readonly [Readonly<Record<string, unknown>>, TransferRejection][] = [
+    [{ effectSeq: -1 }, { reason: "malformed", field: "effectSeq" }],
+    [{ transferMajor: { evil: "x".repeat(100) } }, { reason: "malformed", field: "transferMajor" }],
+    [{ edgeCounters: { a: "1" } }, { reason: "malformed", field: "edgeCounters" }],
+    [{ openObligations: [{ kind: "ask", ref: 5 }] }, { reason: "malformed", field: "openObligations" }],
+    [{ openObligations: [{ kind: "vote", ref: "r" }] }, { reason: "malformed", field: "openObligations" }],
+    [{ deadlines: [{ kind: "k", at: "2026-01-01" }] }, { reason: "malformed", field: "deadlines" }],
+    [{ extensions: [[1]] }, { reason: "malformed", field: "extensions" }],
+    [{ item: { at: Number.NaN } }, { reason: "malformed", field: "item" }],
+  ];
+  for (const [patch, error] of cases)
+    assert.deepEqual(readTransfer(raw(patch)), { ok: false, error }, JSON.stringify(patch));
+});
+
+// Why: keys that could reach a prototype are refused wherever they sit, so no later reader that
+// merges the item's state can be steered by a transfer.
+test("readTransfer refuses __proto__, constructor and prototype keys at any depth", () => {
+  const cases: readonly [Record<string, unknown>, TransferRejection][] = [
+    [JSON.parse('{"__proto__": {"polluted": true}, "transferMajor": 1}'), { reason: "malformed", field: "(transfer)" }],
+    [raw({ item: JSON.parse('{"a": {"__proto__": {"x": 1}}}') }), { reason: "malformed", field: "item" }],
+    [raw({ item: { a: [{ constructor: { prototype: {} } }] } }), { reason: "malformed", field: "item" }],
+    [raw({ edgeCounters: { prototype: 1 } }), { reason: "malformed", field: "edgeCounters" }],
+  ];
+  for (const [input, error] of cases) assert.deepEqual(readTransfer(input), { ok: false, error });
+});
+
+// Why: a transfer is bounded before it is used: deep nesting, huge strings or too many values are
+// refused by limit, and the read stops at the limit instead of walking the whole input.
+test("readTransfer refuses a transfer past its size and depth limits", () => {
+  let deep: unknown = {};
+  for (let level = 0; level < 5_000; level += 1) deep = { next: deep };
+  assert.deepEqual(readTransfer(raw({ item: deep })), {
     ok: false,
-    error: { reason: "malformed", field: "effectSeq" },
+    error: { reason: "too_large", field: "item", limit: "depth" },
+  });
+  assert.deepEqual(readTransfer(raw({ intakeRecordRef: "x".repeat(10_000_000) })), {
+    ok: false,
+    error: { reason: "too_large", field: "intakeRecordRef", limit: "stringLength" },
+  });
+  assert.deepEqual(readTransfer(raw({ evidenceRefs: Array.from({ length: TRANSFER_LIMITS.values + 1 }, () => "e") })), {
+    ok: false,
+    error: { reason: "too_large", field: "evidenceRefs", limit: "values" },
   });
 });
+
+// Why: the read result shares nothing with its input, so a caller changing the input afterwards
+// cannot change the state the new execution starts from.
+test("readTransfer returns a copy that later changes to the input do not reach", () => {
+  const input = raw({ item: { tag: "running", nested: { count: 1 } }, extensions: [{ id: "x" }] });
+  const read = readTransfer(input);
+  assert.ok(read.ok);
+  const before = JSON.stringify(read.value);
+  const item = input.item;
+  const extensions = input.extensions;
+  const counters = input.edgeCounters;
+  const lineage = input.assignmentLineage;
+  assert.ok(isObject(item) && isObject(item.nested) && Array.isArray(extensions) && isObject(counters));
+  assert.ok(Array.isArray(lineage));
+  item.nested.count = 99;
+  extensions.push({ id: "y" });
+  counters["review->build"] = 50;
+  lineage.push("as-evil");
+  assert.equal(JSON.stringify(read.value), before);
+});
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

@@ -75,15 +75,24 @@ test("reminderDue counts from the last contact and is false outside with_human",
   assert.equal(reminderDue(verifying, at(1000 * HOUR)), false);
 });
 
-// Why: the hand-over is what sends the person their instructions, and entering verification is
-// what starts the factory's check; the workflow acts on these effects alone.
-test("hand-over sends the instructions and an observation starts verification", () => {
-  const handed = stepTransition(openStep(STEP), { type: "handed_over", at: at(0) });
-  assert.ok(handed.ok);
-  assert.deepEqual(handed.value.effects, [{ kind: "send_instructions", stepId: "hs-1" }]);
-  const observed = stepTransition(handed.value.state, { type: "external_observed" });
-  assert.ok(observed.ok);
-  assert.deepEqual(observed.value.effects, [{ kind: "verify", stepId: "hs-1" }]);
+// Why: the hand-over is what sends the person their instructions, and every way into
+// verification (an observation, a report being checked, a recheck) starts the factory's check;
+// the workflow acts on these effects alone.
+test("hand-over sends the instructions and each entry to verifying asks for a check", () => {
+  const effects = (state: HumanStepState, event: HumanStepEvent) => {
+    const next = stepTransition(state, event);
+    assert.ok(next.ok, `${state.tag} refused ${event.type}`);
+    return { state: next.value.state, effects: next.value.effects };
+  };
+  const verify = [{ kind: "verify", stepId: "hs-1" }];
+  const handed = effects(openStep(STEP), { type: "handed_over", at: at(0) });
+  assert.deepEqual(handed.effects, [{ kind: "send_instructions", stepId: "hs-1" }]);
+  assert.deepEqual(effects(handed.state, { type: "external_observed" }).effects, verify);
+  const reported = effects(handed.state, { type: "report_received", report: { outcome: "done" } });
+  assert.deepEqual(reported.effects, []);
+  const started = effects(reported.state, { type: "verify_started" });
+  assert.deepEqual(started.effects, verify);
+  assert.deepEqual(effects(started.state, { type: "recheck_due" }).effects, verify);
 });
 
 // Why: the late-report scenario end to end: reminders stop outside `with_human` and resume after a
@@ -114,11 +123,28 @@ test("late-report scenario: reminders pause during verification, a late report i
   });
 });
 
-// Why: the parent's cancel closes an open step from any state that is not already final.
-test("cancel closes an open step", () => {
-  const reported = run(openStep(STEP), [
-    { type: "handed_over", at: at(0) },
-    { type: "report_received", report: { outcome: "done" } },
-  ]);
-  assert.deepEqual(run(reported, [{ type: "cancel" }]), { tag: "cancelled", step: STEP });
+// Why: the parent's cancel closes the step from every open state, and a report that arrives
+// after the cancel is a late report, not a reopening.
+test("cancel closes the step from every open state; a later report is late_report", () => {
+  const handed = run(openStep(STEP), [{ type: "handed_over", at: at(0) }]);
+  const open: readonly HumanStepState[] = [
+    openStep(STEP),
+    handed,
+    run(handed, [{ type: "report_received", report: { outcome: "done" } }]),
+    run(handed, [{ type: "external_observed" }]),
+  ];
+  assert.deepEqual(
+    open.map((state) => state.tag),
+    ["preparing", "with_human", "reported", "verifying"],
+  );
+  for (const state of open) {
+    const cancelled = stepTransition(state, { type: "cancel" });
+    assert.deepEqual(cancelled, { ok: true, value: { state: { tag: "cancelled", step: STEP }, effects: [] } });
+  }
+  const cancelled = run(handed, [{ type: "cancel" }]);
+  const report = { type: "report_received", report: { outcome: "failed" } } as const;
+  assert.deepEqual(stepTransition(cancelled, report), {
+    ok: false,
+    error: { rejected: "late_report", state: cancelled, event: report },
+  });
 });
