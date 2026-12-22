@@ -1,0 +1,18 @@
+id: gate.assess.v1
+kind: activity
+execution: control
+owner: ship
+callers:
+  - pipeline.WorkItemWorkflow
+  - promotion.PromotionWorkflow
+input: urn:factory:ship:GateAssessmentInput:1
+output: urn:factory:ship:GateVerdict:1
+identity: operationKey
+authority: policyDecision
+evidence:
+  - GateAssessed
+failures:
+  - invalid_request
+  - POLICY_STORE_UNAVAILABLE
+lifecycle: draft
+version: 1.0.0

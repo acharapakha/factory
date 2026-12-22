@@ -1,0 +1,17 @@
+id: releases.recordIncident.v1
+kind: activity
+execution: control
+owner: promotion
+callers:
+  - promotion.PromotionWorkflow
+input: urn:factory:releases:RecordIncidentRequest:1
+output: urn:factory:releases:IncidentRecord:1
+identity: commandId
+authority: workflowControl
+evidence:
+  - IncidentRecorded
+failures:
+  - invalid_request
+  - IDEMPOTENCY_CONFLICT
+lifecycle: draft
+version: 1.0.0

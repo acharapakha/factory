@@ -1,0 +1,17 @@
+id: releases.setCanarySelection.v1
+kind: activity
+execution: control
+owner: promotion
+callers:
+  - promotion.PromotionWorkflow
+input: urn:factory:releases:SetCanarySelectionRequest:1
+output: urn:factory:releases:SelectionPointer:1
+identity: commandId
+authority: workflowControl
+evidence:
+  - CanarySelectionSet
+failures:
+  - invalid_request
+  - stale_revision
+lifecycle: draft
+version: 1.0.0

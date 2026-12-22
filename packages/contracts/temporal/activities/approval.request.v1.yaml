@@ -1,0 +1,18 @@
+id: approval.request.v1
+kind: activity
+execution: control
+owner: human-desk
+callers:
+  - pipeline.WorkItemWorkflow
+  - promotion.PromotionWorkflow
+input: urn:factory:human-desk:PolicyApprovalRequest:1
+output: urn:factory:human-desk:ApprovalRef:1
+identity: operationKey
+authority: policyDecision
+evidence:
+  - ApprovalRequested
+failures:
+  - invalid_request
+  - POLICY_STORE_UNAVAILABLE
+lifecycle: draft
+version: 1.0.0

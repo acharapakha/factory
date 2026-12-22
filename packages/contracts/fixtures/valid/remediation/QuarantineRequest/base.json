@@ -1,0 +1,12 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "targetRef": "art-1",
+    "reason": "secret leaked",
+    "causation": {
+      "variant": "command",
+      "commandId": "cmd-1",
+      "correlationId": "cor-1"
+    }
+  }
+}
