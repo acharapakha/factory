@@ -12,6 +12,6 @@
     "@fixture/kernel": "workspace:*",
     "@fixture/platform-db": "workspace:*",
     "@temporalio/workflow": "^1.28.0",
-    "pg": "^1.0.0"
+    "pg": "^8.0.0"
   }
 }
