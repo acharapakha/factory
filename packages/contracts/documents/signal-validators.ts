@@ -28,6 +28,8 @@ export const SIGNAL_VALIDATORS: Readonly<Record<SignalName, SignalValidator>> = 
   "pipeline.leaseDenied.v1": (v, ctx) => contractErrors(["urn:factory:resources:LeaseDeniedSignal:1"], v, ctx),
   "pipeline.leaseGranted.v1": (v, ctx) => contractErrors(["urn:factory:resources:LeaseGrantedSignal:1"], v, ctx),
   "pipeline.linkedOutcome.v1": (v, ctx) => contractErrors(["urn:factory:work:LinkedOutcome:1"], v, ctx),
+  "pipeline.migrationRequired.v1": (v, ctx) =>
+    contractErrors(["urn:factory:pipeline:MigrationRequiredSignal:1"], v, ctx),
   "pipeline.runtimeRevoked.v1": (v, ctx) => contractErrors(["urn:factory:releases:ReleaseRevoked:1"], v, ctx),
   "pipeline.snapshotActivated.v1": (v, ctx) =>
     contractErrors(["urn:factory:settings:SettingsSnapshotActivatedEvent:1"], v, ctx),
@@ -41,10 +43,9 @@ export const SIGNAL_VALIDATORS: Readonly<Record<SignalName, SignalValidator>> = 
   "releases.rollbackRequested.v1": (v, ctx) => contractErrors(["urn:factory:releases:RollbackRequested:1"], v, ctx),
   "session.checkInGate.v1": (v, ctx) => contractErrors(["urn:factory:session:CheckInGateSignal:1"], v, ctx),
   "session.mailboxReady.v1": (v, ctx) => contractErrors(["urn:factory:session:MailboxWakeup:1"], v, ctx),
-  "session.runCancelled.v1": (v, ctx) => contractErrors(["urn:factory:session:RunCancelSignal:1"], v, ctx),
+  "session.runCommand.v1": (v, ctx) => contractErrors(["urn:factory:session:RunCommandSignal:1"], v, ctx),
   "session.runFenced.v1": (v, ctx) => contractErrors(["urn:factory:session:RunFence:1"], v, ctx),
   "session.snapshotActivated.v1": (v, ctx) =>
     contractErrors(["urn:factory:settings:SettingsSnapshotActivatedEvent:1"], v, ctx),
   "session.spawnResolved.v1": (v, ctx) => contractErrors(["urn:factory:session:SpawnResolvedSignal:1"], v, ctx),
-  "session.stopAuthorized.v1": (v, ctx) => contractErrors(["urn:factory:session:RunStopSignal:1"], v, ctx),
 };

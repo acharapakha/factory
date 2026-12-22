@@ -264,6 +264,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:releases:SessionAssembly:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:session:AssemblyReceipt:1"], v),
   },
+  "session.recordTransition.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:RunTransitionRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:session:RunTransitionReceipt:1"], v),
+  },
   "session.reserveTurn.v1": {
     validateInput: (v) => contractErrors(["urn:factory:session:TurnReservationRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:common:LogicalTurn:1"], v),
@@ -271,6 +275,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "session.runTurn.v1": {
     validateInput: (v) => contractErrors(["urn:factory:session:TurnExecution:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:session:TurnExecutionResult:1"], v),
+  },
+  "session.teardown.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:TeardownRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:session:TeardownResult:1"], v),
   },
   "settings.recordItemExtension.v1": {
     validateInput: (v) => contractErrors(["urn:factory:settings:ItemExtensionRequest:1"], v),

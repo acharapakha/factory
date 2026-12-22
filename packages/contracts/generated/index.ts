@@ -155,6 +155,7 @@ export type { BoundIntakeSignal } from "./types/pipeline/BoundIntakeSignal.ts";
 export type { CheckInAdviceAcceptedSignal } from "./types/pipeline/CheckInAdviceAcceptedSignal.ts";
 export type { CheckInAnsweredSignal } from "./types/pipeline/CheckInAnsweredSignal.ts";
 export type { CheckInTurnClosedSignal } from "./types/pipeline/CheckInTurnClosedSignal.ts";
+export type { MigrationRequiredSignal } from "./types/pipeline/MigrationRequiredSignal.ts";
 export type { OwnerCommand } from "./types/pipeline/OwnerCommand.ts";
 export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDisposition.ts";
 export type { PipelineApprovalResolved } from "./types/pipeline/PipelineApprovalResolved.ts";
@@ -280,12 +281,15 @@ export type { JournalRequest } from "./types/session/JournalRequest.ts";
 export type { MailboxWakeup } from "./types/session/MailboxWakeup.ts";
 export type { ProvisionDisposition } from "./types/session/ProvisionDisposition.ts";
 export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
-export type { RunCancelSignal } from "./types/session/RunCancelSignal.ts";
+export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
 export type { RunOutcome } from "./types/session/RunOutcome.ts";
 export type { RunStart } from "./types/session/RunStart.ts";
-export type { RunStopSignal } from "./types/session/RunStopSignal.ts";
+export type { RunTransitionReceipt } from "./types/session/RunTransitionReceipt.ts";
+export type { RunTransitionRequest } from "./types/session/RunTransitionRequest.ts";
 export type { SpawnResolvedSignal } from "./types/session/SpawnResolvedSignal.ts";
+export type { TeardownRequest } from "./types/session/TeardownRequest.ts";
+export type { TeardownResult } from "./types/session/TeardownResult.ts";
 export type { TurnAbandonDisposition } from "./types/session/TurnAbandonDisposition.ts";
 export type { TurnAbandonEvent } from "./types/session/TurnAbandonEvent.ts";
 export type { TurnAbandonRequest } from "./types/session/TurnAbandonRequest.ts";
@@ -559,6 +563,7 @@ export {
   validateCheckInAdviceAcceptedSignal,
   validateCheckInAnsweredSignal,
   validateCheckInTurnClosedSignal,
+  validateMigrationRequiredSignal,
   validateOwnerCommand,
   validateOwnerCommandDisposition,
   validatePipelineApprovalResolved,
@@ -699,12 +704,15 @@ export {
   validateMailboxWakeup,
   validateProvisionDisposition,
   validateQuotaPollRequest,
-  validateRunCancelSignal,
+  validateRunCommandSignal,
   validateRunFence,
   validateRunOutcome,
   validateRunStart,
-  validateRunStopSignal,
+  validateRunTransitionReceipt,
+  validateRunTransitionRequest,
   validateSpawnResolvedSignal,
+  validateTeardownRequest,
+  validateTeardownResult,
   validateTurnAbandonDisposition,
   validateTurnAbandonEvent,
   validateTurnAbandonRequest,

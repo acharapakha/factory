@@ -1,0 +1,19 @@
+id: session.recordTransition.v1
+kind: activity
+execution: control
+owner: session
+callers:
+  - session.RunWorkflow
+input: urn:factory:session:RunTransitionRequest:1
+output: urn:factory:session:RunTransitionReceipt:1
+identity: workflowEffectSeq
+authority: workflowControl
+evidence:
+  - TransitionRecorded
+failures:
+  - invalid_request
+  - attempt_superseded
+  - IDEMPOTENCY_CONFLICT
+  - stale_revision
+lifecycle: draft
+version: 1.0.0
