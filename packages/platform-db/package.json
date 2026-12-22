@@ -2,11 +2,13 @@
   "name": "@acharapakha/factory-platform-db",
   "version": "0.0.0",
   "private": true,
-  "description": "Persistence mechanisms for command receipts and outbox delivery.",
+  "description": "Project-scoped transactions, migrations and persistence mechanisms.",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./admin": "./src/admin.ts",
+    "./bindings": "./src/bindings.ts",
     "./migrate": "./src/migrate.ts"
   },
   "scripts": {
@@ -17,6 +19,8 @@
     "@acharapakha/factory-testkit": "workspace:*"
   },
   "dependencies": {
+    "@acharapakha/factory-contracts": "workspace:*",
+    "@acharapakha/factory-kernel": "workspace:*",
     "pg": "8.23.1",
     "yaml": "2.9.1"
   }

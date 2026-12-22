@@ -1,24 +1,39 @@
 // The driver ships JavaScript. Keep the surface here to single statements and untrusted result fields.
 declare module "pg" {
+  interface Options {
+    host: string;
+    port: number;
+    database: string;
+    user: string;
+    password: string;
+    options?: string;
+    connectionTimeoutMillis?: number;
+  }
   export class Client {
-    constructor(options: {
-      host: string;
-      port: number;
-      database: string;
-      user: string;
-      password: string;
-      options?: string;
-      connectionTimeoutMillis?: number;
-    });
+    constructor(options: Options);
     connect(): Promise<void>;
     query(
       text: string | { text: string; queryMode: "extended" },
       values?: readonly unknown[],
-    ): Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
+    ): Promise<{ rows: Record<string, unknown>[]; rowCount: number | null; command: string }>;
+    /** `I` outside a transaction, `T` inside one, `E` inside a failed one. */
+    getTransactionStatus(): "I" | "T" | "E" | null;
     on(event: "error" | "end", listener: () => void): this;
     end(): Promise<void>;
   }
+  export class PoolClient extends Client {
+    /** `true` closes the connection instead of keeping it for the next caller. */
+    release(destroy: boolean): void;
+  }
+  export class Pool {
+    constructor(options: Options & { max: number });
+    connect(): Promise<PoolClient>;
+    on(event: "connect", listener: (client: PoolClient) => void): this;
+    on(event: "error", listener: () => void): this;
+    end(): Promise<void>;
+  }
   export class DatabaseError extends Error {
+    readonly severity?: string;
     readonly code?: string;
   }
 }

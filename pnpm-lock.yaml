@@ -389,6 +389,12 @@ importers:
 
   packages/platform-db:
     dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
       pg:
         specifier: 8.23.1
         version: 8.23.1

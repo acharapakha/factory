@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { test } from "node:test";
+import { once } from "node:events";
+import { createServer, connect as dial } from "node:net";
+import { type TestContext, test } from "node:test";
+import type { ActorRef } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import { aProjectPair } from "@acharapakha/factory-testkit";
 import { Client, DatabaseError } from "pg";
+import { openAdmin } from "../src/admin.ts";
+import { openStore, TransactionError, type Tx } from "../src/bindings.ts";
 import { readiness } from "../src/index.ts";
 import { type Expansion, migrationPlan } from "../src/migrate.ts";
 
@@ -175,6 +181,395 @@ test("raw service SQL enforces visibility, write checks and complete references"
     ]);
     await app.query("commit");
   }
+});
+
+const instance = "00000000-0000-4000-8000-000000000000";
+const missing = "30000000-0000-4000-8000-000000000003";
+const actor = (actorId: string, kind: ActorRef["kind"] = "human"): ActorRef => ({ instanceId: "local", actorId, kind });
+const key = ({ instanceId, kind, actorId }: ActorRef) => digest({ instanceId, kind, actorId }).slice(7);
+const grants = { owner: 1, member: 2, operator: 3 };
+const store = (t: TestContext, max: number, at: typeof appConfig = appConfig) => {
+  const opened = openStore({ ...at, max, ready: { open: true } });
+  t.after(() => opened.close());
+  return opened;
+};
+const code = (expected: string) => (error: unknown) => error instanceof TransactionError && error.code === expected;
+const currentScope = (tx: Tx) => tx.query("select current_setting('app.project_id',true) as scope");
+const turns = (tx: Tx) => tx.query("select project_id from public.turns");
+
+async function enrol(owner: Client, who: ActorRef, rights: readonly (readonly [string, keyof typeof grants])[]) {
+  await owner.query("insert into public.principals values (decode($1,'hex'),1,1)", [key(who)]);
+  for (const [project, grant] of rights)
+    await owner.query("insert into public.project_grants values (decode($1,'hex'),$2,$3,1,1)", [
+      key(who),
+      project,
+      grants[grant],
+    ]);
+}
+
+// A grant, a principal, a binding and the project's lifecycle each close access, and a refusal never says which.
+test("directory access follows live grants, connector bindings and lifecycle", async (t) => {
+  const owner = await login("factory_migrator");
+  t.after(() => owner.end());
+  const db = store(t, 2);
+  const human = actor("human");
+  const outsider = actor("outsider");
+  const connector = actor("connector", "connector");
+  await enrol(owner, human, [
+    [p1, "member"],
+    [instance, "member"],
+  ]);
+  await enrol(owner, outsider, [[p2, "member"]]);
+  await enrol(owner, connector, [[p2, "member"]]);
+  await owner.query("insert into public.connector_bindings values (decode($1,'hex'),$2,1,1)", [key(connector), p1]);
+  const open = async (who: ActorRef, ref: string) => {
+    const scope = await db.resolveScope(who, ref);
+    return scope.ok ? db.withProjectTx(scope.value, turns) : scope.error;
+  };
+  const own = [{ project_id: p1 }];
+  assert.deepEqual(await open(human, p1), own);
+  // A connector reaches the project it is bound to, not one it merely has a grant for.
+  assert.deepEqual(await open(connector, p1), own);
+  // The second project is an evaluation, which opens only for a caller granted it by name.
+  assert.deepEqual(await open(outsider, p2), [{ project_id: p2 }]);
+  for (const [who, ref] of [
+    [human, p2],
+    [human, missing],
+    [human, "*"],
+    [human, instance],
+    [human, "_instance"],
+    [connector, p2],
+    [actor("human", "client"), p1],
+    [{ ...human, instanceId: "other" }, p1],
+    [{ ...human, onBehalfOf: "someone" }, p1],
+    [{ ...human, via: "agent" }, p1],
+  ] as const)
+    assert.equal(await open(who, ref), "not_found", `${who.kind} ${ref}`);
+
+  await owner.query("update public.project_grants set grant_kind=1 where target_project_id=$1", [instance]);
+  const reserved = await db.resolveScope(human, "_instance");
+  assert.ok(reserved.ok);
+  assert.deepEqual(await db.withProjectTx(reserved.value, currentScope), [{ scope: instance }]);
+
+  await owner.query("update public.connector_bindings set target_project_id=$1", [instance]);
+  assert.equal(await open(connector, "_instance"), "not_found");
+  await owner.query("update public.connector_bindings set target_project_id=$1", [p1]);
+
+  // A held context loses its authority with the row behind it.
+  const held = await db.resolveScope(human, p1);
+  const bound = await db.resolveScope(connector, p1);
+  assert.ok(held.ok && bound.ok);
+  await assert.rejects(db.withProjectTx({ ...held.value }, turns), code("not_found"));
+  await assert.rejects(store(t, 1).withProjectTx(held.value, turns), code("not_found"));
+  for (const [context, close, reopen] of [
+    [held.value, "principals set state=2", "principals set state=1"],
+    [held.value, "projects set lifecycle=1", "projects set lifecycle=2"],
+    [held.value, "projects set lifecycle=5", "projects set lifecycle=2"],
+    [held.value, "project_grants set state=2", "project_grants set state=1"],
+    [held.value, "project_grants set revision=2", "project_grants set revision=1"],
+    [bound.value, "connector_bindings set state=2", "connector_bindings set state=1"],
+    [bound.value, "connector_bindings set revision=2", "connector_bindings set revision=1"],
+  ] as const) {
+    await owner.query(`update public.${close}`);
+    await assert.rejects(db.withProjectTx(context, turns), code("not_found"), close);
+    await owner.query(`update public.${reopen}`);
+    assert.deepEqual(await db.withProjectTx(context, turns), own, reopen);
+  }
+
+  // Archived work stays readable and accepts no writes. A suspended project finishes work in flight.
+  const write = (tx: Tx) => tx.query("insert into public.notes values ($1,-1)", [p1]);
+  await owner.query("update public.projects set lifecycle=4 where id=$1", [p1]);
+  assert.deepEqual(await db.withProjectTx(held.value, turns), own);
+  await assert.rejects(db.withProjectTx(held.value, write), code("rejected"));
+  await owner.query("update public.projects set lifecycle=3 where id=$1", [p1]);
+  await db.withProjectTx(held.value, write);
+  await owner.query("update public.projects set lifecycle=2 where id=$1", [p1]);
+
+  // Revocation waits for the transaction it would otherwise overtake.
+  await db.withProjectTx(held.value, async (tx) => {
+    await owner.query("set lock_timeout=50");
+    await assert.rejects(owner.query("update public.project_grants set state=2"), DatabaseError);
+    await owner.query("reset lock_timeout");
+    return turns(tx);
+  });
+  const closed = openStore({ ...appConfig, max: 1, ready: { open: false } });
+  t.after(() => closed.close());
+  await assert.rejects(closed.resolveScope(human, p1), code("unavailable"));
+});
+
+// A callback that hides a failure, keeps the handle or leaves its scope must not commit.
+test("a poisoned transaction rolls back and never reaches the next one", async (t) => {
+  const owner = await login("factory_migrator");
+  t.after(() => owner.end());
+  const db = store(t, 1);
+  const writer = actor("writer");
+  await enrol(owner, writer, [[p1, "member"]]);
+  const scope = await db.resolveScope(writer, p1);
+  assert.ok(scope.ok);
+  const ctx = scope.value;
+  const note = (tx: Tx) => tx.query("insert into public.notes values ($1,-2)", [p1]);
+  const refused = async (reason: string, act: (tx: Tx) => Promise<unknown>) => {
+    await assert.rejects(
+      db.withProjectTx(ctx, async (tx) => {
+        await note(tx);
+        await act(tx);
+      }),
+      code("rejected"),
+      reason,
+    );
+    // The single connection serves the next transaction, so a leak would show here.
+    const rows = await db.withProjectTx(ctx, (tx) => tx.query("select id from public.notes where id=-2"));
+    assert.deepEqual(rows, [], reason);
+    assert.deepEqual(await db.withMachineTx(turns), [], reason);
+  };
+  await refused("caught statement failure", async (tx) => {
+    await assert.rejects(tx.query("select 1/0"), code("rejected"));
+  });
+  // A savepoint makes PostgreSQL usable again after an error, so only the store still knows about it.
+  await refused("failure undone by a savepoint", async (tx) => {
+    await tx.query("savepoint before");
+    await assert.rejects(tx.query("select 1/0"), code("rejected"));
+    await tx.query("rollback to before").catch(() => {});
+  });
+  await refused("unfinished statement", async (tx) => {
+    void tx.query("select pg_sleep(0.05)").catch(() => {});
+  });
+  await refused("foreign scope", (tx) => tx.query("select set_config('app.project_id',$1,true)", [p2]));
+  await assert.rejects(
+    db.withProjectTx(ctx, () => db.withMachineTx(turns)),
+    code("rejected"),
+  );
+  // Machine work has an empty scope, so only the transaction itself shows that it ended early.
+  await assert.rejects(
+    db.withMachineTx((tx) => tx.query("rollback")),
+    code("rejected"),
+  );
+
+  const refusal = new Error("domain refusal");
+  await assert.rejects(
+    db.withProjectTx(ctx, async (tx) => {
+      await note(tx);
+      throw refusal;
+    }),
+    (error) => error === refusal,
+  );
+  let escaped: Tx | undefined;
+  await db.withProjectTx(ctx, async (tx) => {
+    escaped = tx;
+  });
+  assert.ok(escaped);
+  await assert.rejects(escaped.query("select 1"), code("rejected"));
+  assert.deepEqual(await db.withProjectTx(ctx, (tx) => tx.query("select id from public.notes where id=-2")), []);
+
+  // A setting made for the whole session survives COMMIT. That connection must not serve again.
+  const serving = (tx: Tx) => tx.query("select pg_backend_pid() as pid");
+  const [tainted] = await db.withProjectTx(ctx, async (tx) => {
+    await tx.query("select set_config('app.project_id',$1,false)", [p1]);
+    return serving(tx);
+  });
+  assert.notDeepEqual(await db.withMachineTx(serving), [tainted]);
+});
+
+// A lost reply proves neither outcome. Reporting a rollback here would invite a duplicate write.
+test("a lost commit reply is reported as uncertain", async (t) => {
+  const owner = await login("factory_migrator");
+  let cut = false;
+  const proxy = createServer((client) => {
+    const server = dial(connection.port, connection.host);
+    let committing = false;
+    client.on("data", (chunk) => {
+      committing = cut && chunk.includes("commit\0");
+      server.write(chunk);
+    });
+    server.on("data", (chunk) => (committing ? client.destroy() : client.write(chunk)));
+    client.on("close", () => server.destroy()).on("error", () => {});
+    server.on("close", () => client.destroy()).on("error", () => {});
+  });
+  t.after(async () => {
+    proxy.close();
+    await owner.end();
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  const address = proxy.address();
+  assert.ok(address && typeof address === "object");
+  const who = actor("uncertain");
+  await enrol(owner, who, [[p1, "member"]]);
+  const relayed = store(t, 1, { ...appConfig, port: address.port });
+  const scope = await relayed.resolveScope(who, p1);
+  assert.ok(scope.ok);
+  cut = true;
+  await assert.rejects(
+    relayed.withProjectTx(scope.value, (tx) => tx.query("insert into public.notes values ($1,-4)", [p1])),
+    code("uncertain"),
+  );
+  cut = false;
+  const kept = await relayed.withProjectTx(scope.value, (tx) => tx.query("select id from public.notes where id=-4"));
+  assert.deepEqual(kept, [{ id: -4 }]);
+});
+
+// Two clients serve every case in turn, so any scope that outlives its transaction meets the other project.
+test("10,000 interleaved transactions leave no scope or foreign row behind", async (t) => {
+  const owner = await login("factory_migrator");
+  t.after(() => owner.end());
+  const db = store(t, 2);
+  const contexts = await Promise.all(
+    [p1, p2].map(async (project, index) => {
+      const who = actor(`load-${index}`);
+      await enrol(owner, who, [[project, "member"]]);
+      const scope = await db.resolveScope(who, project);
+      assert.ok(scope.ok);
+      return { project, ctx: scope.value };
+    }),
+  );
+  const revoked = actor("load-revoked");
+  await enrol(owner, revoked, [[p1, "member"]]);
+  const lost = await db.resolveScope(revoked, p1);
+  assert.ok(lost.ok);
+  await owner.query("update public.project_grants set state=2 where principal_id=decode($1,'hex')", [key(revoked)]);
+  const abort = new Error("abort");
+  const total = 10_000;
+  let next = 0;
+  const run = async () => {
+    for (let i = next++; i < total; i = next++) {
+      const entry = contexts[i % 2];
+      assert.ok(entry);
+      const { project, ctx } = entry;
+      const body = async (tx: Tx) => {
+        assert.deepEqual(await turns(tx), [{ project_id: project }]);
+        await tx.query("insert into public.notes values ($1,$2)", [project, i]);
+      };
+      switch (Math.floor(i / 2) % 5) {
+        case 0:
+          await db.withProjectTx(ctx, body);
+          break;
+        case 1:
+          await assert.rejects(
+            db.withProjectTx(ctx, async (tx) => {
+              await body(tx);
+              throw abort;
+            }),
+            (error) => error === abort,
+          );
+          break;
+        case 2:
+          await assert.rejects(
+            db.withProjectTx(ctx, async (tx) => {
+              await body(tx);
+              await tx.query("set local statement_timeout=1");
+              await tx.query("select pg_sleep(1)");
+            }),
+            code("rejected"),
+          );
+          break;
+        case 3:
+          await assert.rejects(db.withProjectTx(lost.value, body), code("not_found"));
+          break;
+        default:
+          assert.deepEqual(await db.withMachineTx(turns), []);
+      }
+    }
+  };
+  await Promise.all([run(), run(), run()]);
+  for (const { project } of contexts) {
+    await owner.query("begin");
+    await owner.query("select set_config('app.project_id',$1,true)", [project]);
+    const { rows } = await owner.query("select count(*)::int as kept from public.notes where id>=0");
+    await owner.query("commit");
+    assert.deepEqual(rows, [{ kept: total / 10 }]);
+  }
+});
+
+// An operator's intent has to be on record before anything is read, whatever happens to the read.
+test("an operator read commits its audit first and stops at a lost grant", async (t) => {
+  const owner = await login("factory_migrator");
+  const root = await login("factory");
+  let permitted = true;
+  const admin = openAdmin({ ...appConfig, max: 1, ready: { open: true }, permit: async () => permitted });
+  t.after(async () => {
+    await admin.close();
+    await owner.end();
+    await root.end();
+  });
+  const operator = actor("operator");
+  const agent = actor("operator", "run");
+  for (const who of [operator, agent])
+    await enrol(owner, who, [
+      [p1, "operator"],
+      [p2, "operator"],
+      [instance, "operator"],
+    ]);
+  await enrol(owner, actor("reader"), [[p1, "owner"]]);
+  const audit = async () =>
+    (
+      await owner.query(
+        "select target_project_id as target, outcome from public.admin_audit where principal_id=decode($1,'hex') order by observed_at, target_project_id, outcome",
+        [key(operator)],
+      )
+    ).rows;
+  const both = (outcome: number) => [p1, p2].map((target) => ({ target, outcome }));
+  let calls = 0;
+  const never = async () => {
+    calls++;
+  };
+
+  const seen = await admin.auditedAdmin(operator, "incident", [p2, p1], async (tx, project) => {
+    assert.deepEqual(await audit(), both(1));
+    assert.deepEqual(await turns(tx), [{ project_id: project }]);
+    return project;
+  });
+  assert.deepEqual(seen, [p1, p2]);
+  assert.deepEqual(await audit(), [...both(1), ...both(2)]);
+  const { rows } = await owner.query("select count(distinct correlation_id)::int as runs from public.admin_audit");
+  assert.deepEqual(rows, [{ runs: 1 }]);
+
+  for (const [who, projects] of [
+    [agent, [p1]],
+    [{ ...operator, via: "agent" }, [p1]],
+    [{ ...operator, onBehalfOf: "someone" }, [p1]],
+    [actor("reader"), [p1]],
+    [operator, []],
+    [operator, ["*"]],
+    [operator, [p1, missing]],
+    [operator, [instance]],
+  ] as const)
+    await assert.rejects(admin.auditedAdmin(who, "incident", projects, never), code("not_found"));
+  permitted = false;
+  await assert.rejects(admin.auditedAdmin(operator, "incident", [p1], never), code("not_found"));
+  permitted = true;
+  assert.equal((await audit()).length, 4);
+
+  await root.query("revoke insert on public.admin_audit from factory_app");
+  await assert.rejects(admin.auditedAdmin(operator, "incident", [p1], never), code("rejected"));
+  await root.query("grant insert on public.admin_audit to factory_app");
+  assert.equal(calls, 0);
+
+  await owner.query("delete from public.admin_audit");
+  const abort = new Error("abort");
+  await assert.rejects(
+    admin.auditedAdmin(operator, "incident", [p1, p2], async () => {
+      throw abort;
+    }),
+    (error) => error === abort,
+  );
+  assert.deepEqual(await audit(), [...both(1), ...both(3)]);
+
+  await owner.query("delete from public.admin_audit");
+  const reached: string[] = [];
+  await assert.rejects(
+    admin.auditedAdmin(operator, "incident", [p1, p2], async (_tx, project) => {
+      reached.push(project);
+      await owner.query("update public.project_grants set state=2 where target_project_id=$1 and grant_kind=3", [p2]);
+    }),
+    code("not_found"),
+  );
+  assert.deepEqual(reached, [p1]);
+  assert.deepEqual(await audit(), [...both(1), ...both(3)]);
+
+  await assert.rejects(
+    admin.auditedAdmin(operator, "incident", [p1], (tx) => tx.query("insert into public.notes values ($1,-3)", [p1])),
+    code("rejected"),
+  );
 });
 
 // Check positive controls around each change so an unavailable database cannot pass as a denial.

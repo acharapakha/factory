@@ -2,13 +2,18 @@
 export const required = [
   "fresh install and reboot through the app and service logins",
   "raw service SQL enforces visibility, write checks and complete references",
+  "directory access follows live grants, connector bindings and lifecycle",
+  "a poisoned transaction rolls back and never reaches the next one",
+  "a lost commit reply is reported as uncertain",
+  "10,000 interleaved transactions leave no scope or foreign row behind",
+  "an operator read commits its audit first and stops at a lost grant",
   "service admission closes on reconnect and catalog or role drift",
   "resumes a scoped copy and retains the expansion without clearance",
 ];
 
 export const unverified = [
-  "Feature query rights, transaction binding, pooled scope cleanup and audited admin reads",
-  "Evaluation and installation scope, and project provisioning",
+  "Feature query rights",
+  "Project provisioning",
   "Live run-token lookup and fencing, checkpoint races and activity crash recovery",
   "Temporal routing, history and delivery in both modes, source binding and ingress replay",
   "NATS account isolation and reconnect",
