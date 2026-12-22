@@ -318,6 +318,21 @@
     },
     {
       "from": "admitting",
+      "event": "failover_decided",
+      "to": "superseded"
+    },
+    {
+      "from": "admitting",
+      "event": "provision_failed",
+      "to": "failed"
+    },
+    {
+      "from": "admitting",
+      "event": "auth_isolation_unsupported",
+      "to": "failed"
+    },
+    {
+      "from": "admitting",
       "event": "stop_authorized",
       "to": "stopped"
     },

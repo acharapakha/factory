@@ -232,6 +232,7 @@ export function fixture(runId: string = crypto.randomUUID()) {
       askIds: [],
       checkIns: [],
       failureObservations: [],
+      turnOutcome: "result",
       resultRef: "result",
     }),
     "session.recordTransition.v1": async (i) => {

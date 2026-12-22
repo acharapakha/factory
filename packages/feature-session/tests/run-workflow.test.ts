@@ -12,9 +12,15 @@ function command(f: Fixture, kind: RunCommandSignal["kind"]) {
   return lab.handle(f).signal("session.runCommand.v1", { kind, projectId, commandKey: crypto.randomUUID() });
 }
 const states = (f: Fixture) => f.transitions.map((i) => i.toState);
-function keepWorking(f: Fixture) {
-  f.fakes["session.runTurn.v1"] = async (i) => completion(i, "continue");
-  f.fakes["session.readTurn.v1"] = async (i) => ({ ...i, askIds: [], failureObservations: [], checkIns: [] });
+function keepWorking(f: Fixture, turnOutcome: "continue" | "approval_requested" = "continue") {
+  f.fakes["session.runTurn.v1"] = async (i) => completion(i, turnOutcome);
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    turnOutcome,
+    askIds: [],
+    failureObservations: [],
+    checkIns: [],
+  });
 }
 
 // Why: an accepted checkpoint is the only source of task completion.
@@ -56,6 +62,7 @@ function askFirst(f: Fixture) {
     completion(i, i.logicalTurn.logicalTurnSeq === 1 ? "waiting_for" : "result");
   f.fakes["session.readTurn.v1"] = async (i) => ({
     ...i,
+    turnOutcome: i.logicalTurn.logicalTurnSeq === 1 ? "waiting_for" : "result",
     askIds: i.logicalTurn.logicalTurnSeq === 1 ? ["ask"] : [],
     failureObservations: [],
     checkIns: [],
@@ -203,6 +210,7 @@ test("continues only between turns with bounded history growth", async () => {
     askIds: [],
     checkIns: [],
     failureObservations: [],
+    turnOutcome: i.logicalTurn.logicalTurnSeq === 51 ? "result" : "continue",
     ...(i.logicalTurn.logicalTurnSeq === 51 ? { resultRef: "result" } : {}),
   });
   const { histories } = await lab.run(f);
@@ -260,6 +268,7 @@ test("hands off the committed observation and waits for gate release", async () 
             ]
           : [],
       failureObservations: [],
+      turnOutcome: n === 3 ? "result" : "continue",
       ...(n === 3 ? { resultRef: "result" } : {}),
     };
   };
@@ -335,8 +344,7 @@ test("ineligible resume waits for the confirmed successor and redirects pending 
 // Why: a cancellation at an approval boundary needs no new invocation.
 test("parent cancellation cleans up a parked approval", async () => {
   const f = fixture();
-  keepWorking(f);
-  f.fakes["session.runTurn.v1"] = async (i) => completion(i, "approval_requested");
+  keepWorking(f, "approval_requested");
   f.hooks.transition = async (i) => {
     if (i.toState === "awaiting_approval") await lab.handle(f).cancel();
   };
@@ -413,7 +421,14 @@ for (const late of [false, true])
     let read: string | undefined;
     f.fakes["session.readTurn.v1"] = async (i) => {
       read = i.checkpointId;
-      return { ...i, askIds: [], checkIns: [], failureObservations: [], resultRef: "winner-result" };
+      return {
+        ...i,
+        turnOutcome: "result",
+        askIds: [],
+        checkIns: [],
+        failureObservations: [],
+        resultRef: "winner-result",
+      };
     };
     f.hooks.transition = async (i) => {
       if (i.toState === "stopped") await command(f, "cancel");
@@ -469,6 +484,7 @@ test("counts all committed failure signatures across histories", async () => {
       targetId: "target",
       resultRef: "observation",
     })),
+    turnOutcome: i.logicalTurn.logicalTurnSeq === 2 ? "result" : "continue",
     ...(i.logicalTurn.logicalTurnSeq === 2 ? { resultRef: "result" } : {}),
   });
   const { histories } = await lab.run(f);
@@ -658,7 +674,7 @@ test("cancels before any attempt exists", async () => {
   assert.equal((await lab.run(f)).result.variant, "cancelled");
 });
 
-function winner(f: Fixture, asks: string[] = []) {
+function winner(f: Fixture, outcome: "continue" | "approval_requested" | "waiting_for" = "continue") {
   f.fakes["session.abandonTurn.v1"] = async ({ logicalTurn }) => ({
     variant: "already_committed",
     logicalTurn,
@@ -668,7 +684,8 @@ function winner(f: Fixture, asks: string[] = []) {
     ...i,
     checkIns: [],
     failureObservations: [],
-    askIds: i.checkpointId === "winner" ? asks : [],
+    turnOutcome: i.checkpointId === "winner" ? outcome : "result",
+    askIds: i.checkpointId === "winner" && outcome === "waiting_for" ? ["ask"] : [],
     ...(i.logicalTurn.logicalTurnSeq > 1 ? { resultRef: "result" } : {}),
   });
 }
@@ -902,7 +919,7 @@ test("fails over when the journal host disappears", async () => {
 // Why: a winning commit can open an ask while a stop is being applied.
 test("drains committed asks before new work after resume", async () => {
   const f = fixture();
-  winner(f, ["ask"]);
+  winner(f, "waiting_for");
   let resolved = false;
   f.fakes["messaging.resolveWait.v1"] = async () => {
     resolved = true;
@@ -964,6 +981,7 @@ for (const named of [false, true])
                 ...(named ? { triggerId: sourceId } : {}),
               }))
             : [],
+        turnOutcome: n === final ? "result" : "continue",
         ...(n === final ? { resultRef: "result" } : {}),
       };
     };
@@ -1022,6 +1040,7 @@ test("retains accepted advice until its turn commits", async () => {
     askIds: [],
     checkIns: [],
     failureObservations: [],
+    turnOutcome: i.logicalTurn.logicalTurnSeq === 3 ? "result" : "continue",
     ...(i.logicalTurn.logicalTurnSeq === 3 ? { resultRef: "result" } : {}),
   });
   const inbox = await parent(1);
@@ -1049,4 +1068,120 @@ test("reports recovery failure once after fresh abandonment", async () => {
       : { variant: "auth_isolation_unsupported", credentialIsolationEvidenceRef: "proof" };
   assert.deepEqual((await lab.run(f)).result, { variant: "failed", cause: "recovery_exhausted", runId: f.start.runId });
   assert.equal(f.abandonments.length, 1);
+});
+
+// Why: a timed gate survives loss of ordinary work and release must wake the abandoned objective.
+test("holds normal work across fresh rehydration until the timed gate opens", async () => {
+  const f = fixture("slow-loss");
+  loseTurn(f);
+  nonNative(f);
+  const inbox = await parent(1);
+  let beforeRelease = 0;
+  const { result } = await lab.run(f, async () => {
+    const messages: unknown = await inbox.result();
+    assert.ok(Array.isArray(messages));
+    assert.equal(messages[0]?.trigger, "every_minutes");
+    await lab.env.sleep("2 minutes");
+    beforeRelease = f.executions.length;
+    if (beforeRelease === 1) await gate(f, "timed", "release");
+  });
+  assert.equal(beforeRelease, 1);
+  assert.equal(result.variant, "completed");
+  assert.deepEqual(
+    f.executions.map((i) => i.logicalTurn.logicalTurnSeq),
+    [1, 2],
+  );
+});
+
+// Why: a committed checkpoint can defer replacement until admission. No owner requested a stop.
+for (const cause of ["failover_decided", "auth_isolation_unsupported", "provision_failed"] as const)
+  test(`deferred provisioning ends with ${cause}`, async () => {
+    const f = fixture();
+    loseTurn(f);
+    nonNative(f);
+    winner(f);
+    const assemble = f.fakes["session.recordAssembly.v1"];
+    assert.ok(assemble);
+    if (cause === "failover_decided") {
+      f.fakes["scheduling.chooseProfile.v1"] = async ({ fence }) =>
+        fence.generation === 1 ? { ...selected, skipped: [] } : { variant: "no_eligible_profile", skipped: [] };
+    } else {
+      f.fakes["session.recordAssembly.v1"] = async (i) =>
+        i.fence.generation === 1
+          ? assemble(i)
+          : { refused: true, errors: [{ variant: cause === "provision_failed" ? "invalid_assembly" : cause }] };
+    }
+    f.hooks.transition = async (i) => {
+      if (i.toState === "stopped") await command(f, "cancel");
+    };
+    const { result } = await lab.run(f);
+    assert.ok(!states(f).includes("stopped"));
+    assert.deepEqual(result, {
+      variant: cause === "failover_decided" ? "superseded" : "failed",
+      cause,
+      runId: f.start.runId,
+    });
+    assert.equal(f.executions.length, 1);
+    assert.equal(f.releases.length, cause === "failover_decided" ? 2 : 3);
+  });
+
+// Why: the winning checkpoint may require approval even when it contains no asks or task result.
+for (const route of ["recovery", "empty disclosure", "stop and resume"])
+  test(`honors committed approval after ${route}`, async () => {
+    const f = fixture();
+    winner(f, "approval_requested");
+    if (route === "recovery") {
+      nonNative(f);
+      loseTurn(f);
+    } else if (route === "empty disclosure") denyFirst(f);
+    const resumed = Promise.withResolvers<void>();
+    f.hooks.transition = async (i) => {
+      if (i.toState === "awaiting_approval") await command(f, "cancel");
+      if (route !== "stop and resume") return;
+      if (i.toState === "in_turn" && !states(f).includes("stopped")) await command(f, "stop");
+      if (i.toState === "stopped") await command(f, "resume");
+      if (i.fromState === "stopped" && i.toState === "idle") resumed.resolve();
+    };
+    const { result } = await lab.run(f, async () => {
+      if (route !== "stop and resume") return;
+      await resumed.promise;
+      await lab.env.sleep("1 minute");
+      if (!f.commits.length) await command(f, "cancel");
+    });
+    assert.equal(result.variant, "cancelled");
+    assert.equal(states(f).filter((s) => s === "admitting").length, 1);
+    if (route !== "stop and resume") assert.ok(states(f).includes("awaiting_approval"));
+  });
+
+// Why: the journal and the checkpoint must agree even when neither has a result reference.
+test("rejects a conflicting committed approval", async () => {
+  const f = fixture();
+  keepWorking(f, "approval_requested");
+  f.fakes["session.runTurn.v1"] = async (i) => completion(i, "continue");
+  f.hooks.transition = async (i) => {
+    if (i.toState === "admitting" && f.commits.length) await command(f, "cancel");
+  };
+  await assert.rejects(lab.run(f), { name: "WorkflowFailedError" });
+  assert.equal(f.commits.length, 1);
+});
+
+// Why: losing eligibility before the first grant cannot authorize a stop either.
+test("rechecks an ineligible initial profile on settings activation", async () => {
+  const f = fixture();
+  const checked = Promise.withResolvers<void>();
+  let eligible = false;
+  f.fakes["scheduling.chooseProfile.v1"] = async () => {
+    checked.resolve();
+    return eligible ? { ...selected, skipped: [] } : { variant: "no_eligible_profile", skipped: [] };
+  };
+  f.hooks.transition = async (i) => {
+    if (i.toState === "stopped") await command(f, "cancel");
+  };
+  const { result } = await lab.run(f, async () => {
+    await checked.promise;
+    eligible = true;
+    await lab.handle(f).signal("session.snapshotActivated.v1", { projectId, eventId: "new" });
+  });
+  assert.ok(!states(f).includes("stopped"));
+  assert.equal(result.variant, "completed");
 });

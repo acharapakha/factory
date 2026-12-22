@@ -114,6 +114,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   let commits = 0,
     recoveries = 0;
   let resultRef: string | undefined;
+  let approvalPending = false;
   let successorRunId: wire.RunId | undefined;
   let polling: Extract<wire.ProfileChoice, { variant: "binding_exhausted" }> | undefined;
   let misses = 0;
@@ -190,9 +191,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     session = undefined;
   }
-  async function read(key: wire.ReadTurnRequest) {
+  async function read(key: wire.ReadTurnRequest, expected?: wire.CommittedTurn["turnOutcome"]) {
     const committed = await io.readTurn(key);
-    requireValid(settings);
+    requireValid(settings && committed.turnOutcome);
+    if (expected !== undefined) requireValid(committed.turnOutcome === expected);
+    approvalPending = committed.turnOutcome === "approval_requested";
     commits++;
     recoveries = 0;
     pending.mailbox = true;
@@ -207,8 +210,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     requireValid(turn);
     const { turn: logicalTurn, fence } = turn.state;
     const disposition = await io.abandonTurn({ logicalTurn, fence, event });
+    let committed: wire.CommittedTurn | undefined;
     if (disposition.variant === "already_committed")
-      await read({ logicalTurn, checkpointId: disposition.checkpointId });
+      committed = await read({ logicalTurn, checkpointId: disposition.checkpointId });
     else {
       requireValid(
         disposition.event === event &&
@@ -217,7 +221,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       await boundaryIO.close(logicalTurn);
     }
     turn = undefined;
-    return disposition;
+    return committed;
   }
   async function move(event: runs.RunEvent, cause: Cause = { causation: { variant: "root", correlationId: runId } }) {
     const next = runs.runTransition(state, event);
@@ -405,15 +409,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           choice.profileId !== start.profileId
         ) {
           if (resume) return move({ type: "resume_explicit", providerEligible: false }, resume);
-          if (recovering || state.tag === "suspended") return move({ type: "failover_decided" });
           if (choice?.variant === "binding_exhausted" && (state.tag === "requested" || state.tag === "admitting")) {
             polling = choice;
             return move({ type: "binding_exhausted" });
           }
-          return move(
-            { type: "stop_authorized" },
-            resolution.variant === "parked" ? { causeRef: resolution.evidenceRef } : undefined,
-          );
+          if (replacing) return move({ type: "failover_decided" });
+          if (state.tag === "provisioning") return move({ type: "provision_failed" });
+          // Before the first grant, wait for a settings change or a real command.
+          await condition(wake);
+          return;
         }
         requireValid(resolution.variant === "resolved");
         const hostId = recovering ? previous?.hostId : await admit(current, choice);
@@ -443,7 +447,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         if (!replacing) return move({ type: result });
         if (result === "sandbox_ready") return current;
         if (recovering) return exhausted();
-        return move({ type: state.tag === "suspended" ? "failover_decided" : "stop_authorized" });
+        return move({ type: state.tag === "suspended" ? "failover_decided" : result });
       } catch (error) {
         const cause = failure(error);
         if (!(cause instanceof ApplicationFailure && cause.type === "stale_revision")) throw error;
@@ -495,8 +499,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const outcome = result.turnOutcome;
     turn.step({ type: "turn_committed", outcome });
     await move({ type: "turn_committed", outcome }, { causeRef: stored.checkpointId });
-    const committed = await read({ logicalTurn, checkpointId: stored.checkpointId });
-    requireValid((outcome === "result") === (committed.resultRef !== undefined));
+    await read({ logicalTurn, checkpointId: stored.checkpointId }, outcome);
     turn = undefined;
   }
 
@@ -522,12 +525,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     return move({ type: "recovery_exhausted" });
   }
 
-  async function settled(logicalTurn: wire.LogicalTurn, checkpointId: string) {
+  async function settled({ logicalTurn, checkpointId, turnOutcome }: wire.CommittedTurn) {
     if (state.tag === "recovering") await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
-    await move(
-      { type: "turn_committed", outcome: resultRef ? "result" : pending.asks.length ? "waiting_for" : "continue" },
-      { causeRef: checkpointId },
-    );
+    await move({ type: "turn_committed", outcome: turnOutcome }, { causeRef: checkpointId });
   }
 
   async function recover() {
@@ -593,13 +593,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     }
     const collection = pending.collection;
     if (continuation === "fresh_rehydration") {
-      const disposition = await abandon(continuation);
-      if (disposition.variant === "already_committed") return settled(logicalTurn, disposition.checkpointId);
+      const committed = await abandon(continuation);
+      if (committed) return settled(committed);
     }
     const sealed = continuation === "adopt_completed_journal";
     const replacement = sealed && patched("commit-sealed-before-provision") ? current : await setup({ current });
     if (!replacement || interrupted()) return;
-    if (collection && continuation === "fresh_rehydration") {
+    if (continuation === "fresh_rehydration" && (collection || pending.due.length)) {
+      if (!collection) pending.mailbox = true;
       await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
       return move({ type: "turn_abandoned", waitingFor: false });
     }
@@ -642,9 +643,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       turn.step({ type: "inbox_empty", objectiveWaiting: pending.asks.length > 0 });
       const waitingFor = turn.state.tag === "awaiting_input_handoff";
       if (withdrawn()) pending.mailbox = true;
-      const disposition = await abandon("nothing_presented");
-      if (disposition.variant === "already_committed")
-        return settled(disposition.logicalTurn, disposition.checkpointId);
+      const committed = await abandon("nothing_presented");
+      if (committed) return settled(committed);
       return move({ type: "turn_abandoned", waitingFor });
     }
     await boundaryIO.observe(settings, true);
@@ -808,6 +808,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         continue;
       }
       if (pending.dirty) await snapshot("next_turn");
+      // Resume returns to idle. It cannot grant an outstanding approval.
+      if (state.tag === "idle" && approvalPending) {
+        await condition(wake);
+        continue;
+      }
       if (state.tag === "awaiting_input" || (state.tag === "idle" && pending.asks.length)) {
         requireValid(settings);
         const { deadline, expired } = await boundaryIO.waits(settings);

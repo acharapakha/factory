@@ -2,6 +2,7 @@ import {
   condition,
   defineSignal,
   setHandler,
+  sleep,
   type WorkflowInterceptorsFactory,
   workflowInfo,
 } from "@temporalio/workflow";
@@ -32,6 +33,12 @@ export const interceptors: WorkflowInterceptorsFactory = () => ({
       scheduleActivity(input, next) {
         if (workflowInfo().workflowId === "run/unreachable" && input.options.scheduleToStartTimeout === "60s")
           return next({ ...input, options: { ...input.options, scheduleToStartTimeout: "1s" } });
+        // Let the active-time check-in fire before the workflow learns of the loss.
+        if (workflowInfo().workflowId === "run/slow-loss" && input.activityType === "session.runTurn.v1")
+          return next(input).catch(async (error: unknown) => {
+            await sleep("46m");
+            throw error;
+          });
         return next(input);
       },
     },
