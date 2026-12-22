@@ -140,3 +140,64 @@ test("the generated validators give the gate's schema verdict on every family fi
   }
   assert.ok(count >= 40, `only ${count} fixtures`);
 });
+
+// Why: Content is a template with no fixtures of its own; a field that instantiates it must accept a
+// value typed with the hand-written Content<T> (so the TS generic and the YAML template agree) and
+// reject a wrong argument or a cross-project reference inside it.
+test("a Content<Instant> field accepts a typed Content value, by value or by reference, and rejects a bad one", () => {
+  withCopy((dir) => {
+    mkdirSync(join(dir, "schemas", "t"));
+    writeFileSync(
+      join(dir, "schemas", "t", "Note.schema.yaml"),
+      [
+        "$schema: https://json-schema.org/draft/2020-12/schema",
+        "$id: urn:factory:t:Note:1",
+        "type: object",
+        "additionalProperties: false",
+        "required: [projectId, at]",
+        "properties:",
+        '  projectId: { $ref: "urn:factory:common:ProjectId:1" }',
+        '  at: { x-factory-generic: { of: Content, arg: "urn:factory:common:Instant:1" } }',
+        "",
+      ].join("\n"),
+    );
+    const labels = { untrusted: true, sensitive: false, uSources: ["prov-1"], sSources: [] };
+    const inline: contracts.Content<contracts.Instant> = {
+      value: { variant: "inline", data: "2026-12-22T10:00:00.000Z" },
+      labels,
+      provenanceRef: "prov-1",
+      disclosureScopeRef: "ds-1",
+    };
+    const byRef: contracts.Content<contracts.Instant> = {
+      ...inline,
+      value: {
+        variant: "ref",
+        ref: {
+          projectId: "proj-1" as contracts.ProjectId,
+          kind: "artifact",
+          id: "art-1",
+          schemaId: "urn:factory:common:Instant:1",
+          labels,
+          provenanceRef: "prov-1",
+        },
+      },
+      released: "rr-1",
+    };
+    const write = (kind: string, file: string, body: object): void => {
+      mkdirSync(join(dir, "fixtures", kind, "t", "Note"), { recursive: true });
+      writeFileSync(join(dir, "fixtures", kind, "t", "Note", file), JSON.stringify(body));
+    };
+    write("valid", "inline.json", { value: { projectId: "proj-1", at: inline } });
+    write("valid", "by-ref.json", { projectId: "proj-1", value: { projectId: "proj-1", at: byRef } });
+    write("invalid", "bad-arg.json", {
+      rejectedBy: "schema",
+      value: { projectId: "proj-1", at: { ...inline, value: { variant: "inline", data: "today" } } },
+    });
+    write("invalid", "cross-project.json", {
+      rejectedBy: "ref-in-project",
+      projectId: "proj-2",
+      value: { projectId: "proj-2", at: byRef },
+    });
+    assert.deepEqual(fixtureFindings(dir), { code: 0, findings: [] });
+  });
+});
