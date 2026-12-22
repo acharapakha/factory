@@ -135,5 +135,5 @@ try {
     process.exitCode = 1;
   }
 } finally {
-  closeBundleWorker();
+  await closeBundleWorker();
 }

@@ -1,4 +1,3 @@
-import { type ChildProcess, fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -16,10 +15,12 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, extname, join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { field, identifierName, PARSED, parse, patternNames, stringValue, typeOf, unwrap } from "./ast.ts";
 import type { BundleRequest, BundleResult } from "./bundle-worker.ts";
 import { type CharterFrontMatter, validCharters } from "./charter.ts";
 import type { Finding } from "./checks.ts";
+import { request as askWorker } from "./worker.ts";
 import type { Unit } from "./workspace.ts";
 
 /**
@@ -525,86 +526,32 @@ interface Entry {
   readonly file: string;
 }
 
-interface WorkerHandle {
-  readonly child: ChildProcess;
-  stderr: string;
-}
-
-let activeWorker: WorkerHandle | undefined;
+// A nested thread is terminated with its fixture worker, even if the latter
+// cannot run a finally block. Keep webpack warm between requests.
+let activeWorker: Worker | undefined;
 let workerQueue: Promise<void> = Promise.resolve();
 
-/** Lazily starts a persistent bundle worker for this process/thread and kills it on exit. */
-function getWorker(): WorkerHandle {
-  if (activeWorker?.child.connected === true && activeWorker.child.exitCode === null) {
-    return activeWorker;
-  }
-  const child = fork(WORKER, [], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
-  const handle: WorkerHandle = { child, stderr: "" };
-  child.stderr?.setEncoding("utf8");
-  child.stderr?.on("data", (chunk: string) => {
-    handle.stderr += chunk;
-  });
-  child.once("exit", () => {
-    if (activeWorker === handle) activeWorker = undefined;
-  });
-  child.unref();
-  activeWorker = handle;
-  return handle;
-}
-
-process.once("exit", () => {
-  activeWorker?.child.kill();
-});
-
-/** Closes the persistent bundle worker if one was started in this process/thread. */
-export function closeBundleWorker(): void {
-  const handle = activeWorker;
+export async function closeBundleWorker(): Promise<void> {
+  const worker = activeWorker;
   activeWorker = undefined;
-  if (handle === undefined) return;
-  handle.child.stderr?.destroy();
-  if (handle.child.connected) handle.child.disconnect();
-  else handle.child.kill();
+  await worker?.terminate();
 }
 
 function sendBundleRequest(request: BundleRequest): Promise<BundleResult[]> {
   const run = async (): Promise<BundleResult[]> => {
-    const handle = getWorker();
-    handle.stderr = "";
-    const { child } = handle;
-    child.ref();
+    activeWorker ??= new Worker(WORKER);
+    const worker = activeWorker;
+    worker.ref();
     try {
-      const reply = await new Promise<unknown>((resolveReply, rejectReply) => {
-        const cleanup = (): void => {
-          child.off("message", onMessage);
-          child.off("error", onError);
-          child.off("exit", onExit);
-        };
-        const onMessage = (message: unknown): void => {
-          cleanup();
-          resolveReply(message);
-        };
-        const onError = (error: Error): void => {
-          cleanup();
-          if (activeWorker === handle) activeWorker = undefined;
-          rejectReply(error);
-        };
-        const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
-          cleanup();
-          if (activeWorker === handle) activeWorker = undefined;
-          rejectReply(new Error(`the bundle worker exited with ${String(code ?? signal)}: ${handle.stderr.trim()}`));
-        };
-        child.once("message", onMessage);
-        child.once("error", onError);
-        child.once("exit", onExit);
-        child.send(request, (error) => {
-          if (error !== null) onError(error);
-        });
-      });
+      const reply = await askWorker(worker, request, "bundle worker", 10_000);
       const workerError = field(reply, "error");
       if (typeof workerError === "string") throw new Error(workerError);
       return parseResults(field(reply, "results"));
+    } catch (error) {
+      await closeBundleWorker();
+      throw error;
     } finally {
-      child.unref();
+      worker.unref();
     }
   };
   const next = workerQueue.then(run, run);
@@ -615,7 +562,7 @@ function sendBundleRequest(request: BundleRequest): Promise<BundleResult[]> {
   return next;
 }
 
-/** Bundles each entry in a persistent child process. Workspace units resolve by package name through a temporary folder of links. */
+/** Bundles each entry in a persistent worker thread. Workspace units resolve by package name through a temporary folder of links. */
 async function bundleEntries(
   root: string,
   units: readonly Unit[],

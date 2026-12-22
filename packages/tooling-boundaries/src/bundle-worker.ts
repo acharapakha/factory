@@ -1,5 +1,5 @@
-// Child process of check C7: bundles each workflow zone with Temporal's real bundler and
-// replies over Node IPC with the files webpack resolved into each bundle. It runs apart
+// Worker thread of check C7: bundles each workflow zone with Temporal's real bundler and
+// replies over its message port with the files webpack resolved into each bundle. It runs apart
 // from the gate so `boundaries check` never loads the bundler and stays alive across calls
 // in a fixture run so webpack is not cold-started per fixture.
 //
@@ -7,6 +7,7 @@
 // path of the zone's `./workflows` export target and `modules` are extra folders to resolve packages from.
 // reply: `{ results: [{ zone, entry, modules: [absolute path], others: [module], error? }] }` or `{ error }`.
 
+import { parentPort } from "node:worker_threads";
 import { bundleWorkflowCode, DefaultLogger } from "@temporalio/worker";
 
 type Hook = NonNullable<NonNullable<Parameters<typeof bundleWorkflowCode>[0]>["webpackConfigHook"]>;
@@ -114,18 +115,16 @@ function isRequest(value: unknown): value is BundleRequest {
   );
 }
 
-process.on("disconnect", () => {
-  process.exit(0);
-});
-
-process.on("message", async (message: unknown) => {
+const port = parentPort;
+if (port === null) throw new Error("bundle-worker requires a parent port");
+port.on("message", async (message: unknown) => {
   if (!isRequest(message)) {
-    process.send?.({ error: "bundle-worker: expected { zones: [{ zone, entry }], modules: [dir] }" });
+    port.postMessage({ error: "bundle-worker: expected { zones: [{ zone, entry }], modules: [dir] }" });
     return;
   }
   try {
-    process.send?.({ results: await bundle(message) });
+    port.postMessage({ results: await bundle(message) });
   } catch (error) {
-    process.send?.({ error: error instanceof Error ? error.message : String(error) });
+    port.postMessage({ error: error instanceof Error ? error.message : String(error) });
   }
 });

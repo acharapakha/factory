@@ -1,5 +1,4 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { closeBundleWorker } from "./bundle.ts";
 import { type Fixture, type FixtureMode, type FixtureResult, runFixture } from "./fixtures.ts";
 import { seedCanaryCache } from "./purity.ts";
 
@@ -9,8 +8,7 @@ export interface FixtureWorkerData {
   readonly canaryCache: readonly (readonly [string, readonly string[]])[];
 }
 
-export type FixtureWorkerRequest =
-  { readonly kind: "run"; readonly index: number; readonly fixture: Fixture } | { readonly kind: "close" };
+export type FixtureWorkerRequest = { readonly index: number; readonly fixture: Fixture };
 
 export type FixtureWorkerReply =
   | { readonly kind: "ok"; readonly index: number; readonly results: readonly FixtureResult[] }
@@ -32,11 +30,6 @@ const data = workerData;
 seedCanaryCache(data.canaryCache);
 
 parentPort.on("message", async (message: FixtureWorkerRequest) => {
-  if (message.kind === "close") {
-    closeBundleWorker();
-    parentPort?.close();
-    return;
-  }
   try {
     const results = await runFixture(data.dir, message.fixture, data.modes);
     const reply: FixtureWorkerReply = { kind: "ok", index: message.index, results };

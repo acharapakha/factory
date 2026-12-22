@@ -21,6 +21,7 @@ import type { FixtureWorkerData, FixtureWorkerReply, FixtureWorkerRequest } from
 import { type GateRun, runGate } from "./gate.ts";
 import { render } from "./generate.ts";
 import { canaryCacheEntries } from "./purity.ts";
+import { request } from "./worker.ts";
 import { DEPENDENCY_FIELDS, discover } from "./workspace.ts";
 
 /** The fixtures shipped with this package. */
@@ -191,7 +192,7 @@ function refuseSymlinks(path: string): void {
 
 const rulesOf = (findings: readonly { rule: string }[]): string => [...new Set(findings.map((f) => f.rule))].join(", ");
 
-/** Materializes one fixture tree and evaluates its requested modes in a single gate run. */
+/** Materializes one fixture tree and evaluates its requested modes independently. */
 export async function runFixture(
   dir: string,
   fixture: Fixture,
@@ -212,18 +213,9 @@ export async function runFixture(
       const ok = outcome?.kind === "passed";
       return [{ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` }];
     }
-    // Each check in runGate is read-only and independent, so one gate run proves both the
-    // fixture's own check alone (isolated) and the whole gate (combined) without running
-    // the fixture's own check twice over the same tree.
-    const checks = wantCombined
-      ? CHECK_RUN.includes(fixture.check)
-        ? CHECK_RUN
-        : [...CHECK_RUN, fixture.check]
-      : [fixture.check];
-    const run = await runGate(root, checks);
     const out: FixtureResult[] = [];
     if (wantIsolated) {
-      const outcome = run.outcomes.find((o) => o.check === fixture.check);
+      const outcome = (await runGate(root, [fixture.check])).outcomes[0];
       const ok =
         outcome?.kind === "failed" &&
         outcome.findings.every((f) => f.rule === fixture.rule) &&
@@ -233,6 +225,8 @@ export async function runFixture(
       out.push({ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` });
     }
     if (wantCombined) {
+      const checks = CHECK_RUN.includes(fixture.check) ? CHECK_RUN : [...CHECK_RUN, fixture.check];
+      const run = await runGate(root, checks);
       const findings = run.outcomes.flatMap((o) => (o.kind === "failed" ? o.findings : []));
       const ok = run.state === "failed" && findings.some((f) => f.rule === fixture.rule);
       out.push({
@@ -266,12 +260,6 @@ async function runFixturesParallel(
   modes: readonly FixtureMode[],
 ): Promise<FixtureResult[]> {
   const concurrency = Math.min(availableParallelism(), MAX_FIXTURE_WORKERS, fixtures.length);
-  if (concurrency <= 1 || fixtures.length <= 2) {
-    const out: FixtureResult[] = [];
-    for (const fixture of fixtures) out.push(...(await runFixture(dir, fixture, modes)));
-    return out;
-  }
-
   const queue = fixtures
     .map((fixture, index) => ({ fixture, index }))
     .sort((a, b) => scheduleWeight(a.fixture.check) - scheduleWeight(b.fixture.check) || a.index - b.index);
@@ -281,44 +269,46 @@ async function runFixturesParallel(
   let next = 0;
   let firstError: Error | undefined;
 
-  const spawnOne = (): Promise<void> =>
-    new Promise<void>((resolveWorker) => {
-      const worker = new Worker(FIXTURE_WORKER, { workerData });
-      const dispatch = (): void => {
-        if (firstError !== undefined || next >= queue.length) {
-          const close: FixtureWorkerRequest = { kind: "close" };
-          worker.postMessage(close);
-          return;
+  async function spawnOne(): Promise<void> {
+    // Own the whole scratch directory here so forced termination also cleans up C4 and C7.
+    const temp = mkdtempSync(join(tmpdir(), "boundaries-worker-"));
+    try {
+      const worker = new Worker(FIXTURE_WORKER, { workerData, env: { ...process.env, TMPDIR: temp } });
+      try {
+        while (firstError === undefined) {
+          const item = queue[next++];
+          if (item === undefined) break;
+          const { fixture, index } = item;
+          const req: FixtureWorkerRequest = { fixture, index };
+          const reply = await request<FixtureWorkerReply>(worker, req, `fixture worker for ${fixture.name}`, 20_000);
+          if (reply.kind === "error") throw new Error(reply.message);
+          const expected = modes.filter((mode) => mode === "isolated" || fixture.rule !== undefined);
+          if (
+            reply.index !== index ||
+            reply.results.length !== expected.length ||
+            !expected.every((mode) => reply.results.some((r) => r.name === fixture.name && r.mode === mode))
+          ) {
+            throw new Error(`fixture worker returned incomplete or unexpected results for ${fixture.name}`);
+          }
+          byIndex[index] = reply.results;
         }
-        const item = queue[next++];
-        if (item === undefined) return;
-        const req: FixtureWorkerRequest = { kind: "run", index: item.index, fixture: item.fixture };
-        worker.postMessage(req);
-      };
-      worker.on("message", (reply: FixtureWorkerReply) => {
-        if (reply.kind === "ok") {
-          byIndex[reply.index] = reply.results;
-        } else if (firstError === undefined) {
-          firstError = new Error(reply.message);
-        }
-        dispatch();
-      });
-      worker.once("error", (error: unknown) => {
-        const err = error instanceof Error ? error : new Error(String(error));
-        if (firstError === undefined) firstError = err;
-      });
-      worker.once("exit", (code) => {
-        if (code !== 0 && firstError === undefined) {
-          firstError = new Error(`fixture worker exited with code ${String(code)}`);
-        }
-        resolveWorker();
-      });
-      dispatch();
-    });
+      } finally {
+        await worker.terminate();
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
 
-  await Promise.all(Array.from({ length: concurrency }, spawnOne));
+  await Promise.all(
+    Array.from({ length: concurrency }, () =>
+      spawnOne().catch((error: unknown) => {
+        firstError ??= error instanceof Error ? error : new Error(String(error));
+      }),
+    ),
+  );
   if (firstError !== undefined) throw firstError;
-  return byIndex.flatMap((list) => list ?? []);
+  return byIndex.flat();
 }
 
 /**
@@ -340,6 +330,8 @@ export async function runFixtures(dir: string, modes: readonly FixtureMode[]): P
     } finally {
       rmSync(cleanRoot, { recursive: true, force: true });
     }
+    const unavailable = clean.outcomes.find((outcome) => outcome.kind === "unavailable");
+    if (unavailable) throw new Error(`clean tree: ${unavailable.check} unavailable: ${unavailable.reason}`);
     results.push({
       name: "clean",
       mode: "clean",
@@ -364,6 +356,6 @@ export async function runFixtures(dir: string, modes: readonly FixtureMode[]): P
     }
     return results;
   } finally {
-    closeBundleWorker();
+    await closeBundleWorker();
   }
 }

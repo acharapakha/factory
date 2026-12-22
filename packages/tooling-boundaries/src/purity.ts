@@ -208,7 +208,7 @@ function lint(cwd: string, paths: readonly string[]): { status: number; diagnost
   const run = spawnSync(
     process.execPath,
     [biome, "lint", "--reporter=rdjson", "--max-diagnostics=none", "--diagnostic-level=error", ...paths],
-    { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+    { cwd, timeout: 8000, killSignal: "SIGKILL", encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
   if (run.error !== undefined) throw run.error;
   if (run.status !== 0 && run.status !== 1)
