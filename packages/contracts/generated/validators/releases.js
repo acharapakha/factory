@@ -9350,9 +9350,15 @@ const schema141 = {
     contractMajors: {
       type: "object",
       description: "The contract major the item runs against, per contract family.",
-      "x-factory-map": { key: "^[a-z][a-z0-9-]{0,63}$" },
+      "x-factory-map": { key: "^(?!(?:actor|generation|fence|labels|approvals)$)[a-z][a-z0-9-]{0,63}$" },
       additionalProperties: false,
-      patternProperties: { "^[a-z][a-z0-9-]{0,63}$": { type: "integer", minimum: 1, maximum: 9007199254740991 } },
+      patternProperties: {
+        "^(?!(?:actor|generation|fence|labels|approvals)$)[a-z][a-z0-9-]{0,63}$": {
+          type: "integer",
+          minimum: 1,
+          maximum: 9007199254740991,
+        },
+      },
     },
     cohort: { $ref: "urn:factory:releases:Cohort:1" },
     followPolicyRef: { $ref: "urn:factory:common:Id:1" },
@@ -9360,7 +9366,7 @@ const schema141 = {
     admittedAt: { $ref: "urn:factory:common:Instant:1" },
   },
 };
-const pattern105 = new RegExp("^[a-z][a-z0-9-]{0,63}$", "u");
+const pattern105 = new RegExp("^(?!(?:actor|generation|fence|labels|approvals)$)[a-z][a-z0-9-]{0,63}$", "u");
 function validate48(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -9783,7 +9789,7 @@ function validate48(
               const err23 = {
                 instancePath: instancePath + "/contractMajors/" + key2.replace(/~/g, "~0").replace(/\//g, "~1"),
                 schemaPath:
-                  "#/properties/contractMajors/patternProperties/%5E%5Ba-z%5D%5Ba-z0-9-%5D%7B0%2C63%7D%24/type",
+                  "#/properties/contractMajors/patternProperties/%5E(%3F!(%3F%3Aactor%7Cgeneration%7Cfence%7Clabels%7Capprovals)%24)%5Ba-z%5D%5Ba-z0-9-%5D%7B0%2C63%7D%24/type",
                 keyword: "type",
                 params: { type: "integer" },
                 message: "must be integer",
@@ -9800,7 +9806,7 @@ function validate48(
                 const err24 = {
                   instancePath: instancePath + "/contractMajors/" + key2.replace(/~/g, "~0").replace(/\//g, "~1"),
                   schemaPath:
-                    "#/properties/contractMajors/patternProperties/%5E%5Ba-z%5D%5Ba-z0-9-%5D%7B0%2C63%7D%24/maximum",
+                    "#/properties/contractMajors/patternProperties/%5E(%3F!(%3F%3Aactor%7Cgeneration%7Cfence%7Clabels%7Capprovals)%24)%5Ba-z%5D%5Ba-z0-9-%5D%7B0%2C63%7D%24/maximum",
                   keyword: "maximum",
                   params: { comparison: "<=", limit: 9007199254740991 },
                   message: "must be <= 9007199254740991",
@@ -9816,7 +9822,7 @@ function validate48(
                 const err25 = {
                   instancePath: instancePath + "/contractMajors/" + key2.replace(/~/g, "~0").replace(/\//g, "~1"),
                   schemaPath:
-                    "#/properties/contractMajors/patternProperties/%5E%5Ba-z%5D%5Ba-z0-9-%5D%7B0%2C63%7D%24/minimum",
+                    "#/properties/contractMajors/patternProperties/%5E(%3F!(%3F%3Aactor%7Cgeneration%7Cfence%7Clabels%7Capprovals)%24)%5Ba-z%5D%5Ba-z0-9-%5D%7B0%2C63%7D%24/minimum",
                   keyword: "minimum",
                   params: { comparison: ">=", limit: 1 },
                   message: "must be >= 1",
@@ -13173,6 +13179,7 @@ const schema196 = {
     decision: { type: "string", enum: ["retire", "blocked"] },
   },
 };
+const pattern148 = new RegExp("^[a-z][a-z0-9-]{0,63}$", "u");
 const schema198 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:inventory:ContractConsumer:1",
@@ -13349,7 +13356,7 @@ function validate63(
     if (data.family !== undefined) {
       let data0 = data.family;
       if (typeof data0 === "string") {
-        if (!pattern105.test(data0)) {
+        if (!pattern148.test(data0)) {
           const err7 = {
             instancePath: instancePath + "/family",
             schemaPath: "#/properties/family/pattern",
@@ -14553,7 +14560,7 @@ function validate62(
     if (data.family !== undefined) {
       let data0 = data.family;
       if (typeof data0 === "string") {
-        if (!pattern105.test(data0)) {
+        if (!pattern148.test(data0)) {
           const err10 = {
             instancePath: instancePath + "/family",
             schemaPath: "#/properties/family/pattern",
@@ -18616,10 +18623,10 @@ const schema243 = {
     contractVersions: {
       type: "object",
       description: "The exact contract version negotiated, per contract family.",
-      "x-factory-map": { key: "^[a-z][a-z0-9-]{0,63}$" },
+      "x-factory-map": { key: "^(?!(?:actor|generation|fence|labels|approvals)$)[a-z][a-z0-9-]{0,63}$" },
       additionalProperties: false,
       patternProperties: {
-        "^[a-z][a-z0-9-]{0,63}$": {
+        "^(?!(?:actor|generation|fence|labels|approvals)$)[a-z][a-z0-9-]{0,63}$": {
           type: "string",
           pattern: "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$",
         },
@@ -19853,7 +19860,7 @@ function validate85(
                 const err70 = {
                   instancePath: instancePath + "/contractVersions/" + key2.replace(/~/g, "~0").replace(/\//g, "~1"),
                   schemaPath:
-                    "#/properties/contractVersions/patternProperties/%5E%5Ba-z%5D%5Ba-z0-9-%5D%7B0%2C63%7D%24/pattern",
+                    "#/properties/contractVersions/patternProperties/%5E(%3F!(%3F%3Aactor%7Cgeneration%7Cfence%7Clabels%7Capprovals)%24)%5Ba-z%5D%5Ba-z0-9-%5D%7B0%2C63%7D%24/pattern",
                   keyword: "pattern",
                   params: { pattern: "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$" },
                   message:
@@ -19870,7 +19877,7 @@ function validate85(
               const err71 = {
                 instancePath: instancePath + "/contractVersions/" + key2.replace(/~/g, "~0").replace(/\//g, "~1"),
                 schemaPath:
-                  "#/properties/contractVersions/patternProperties/%5E%5Ba-z%5D%5Ba-z0-9-%5D%7B0%2C63%7D%24/type",
+                  "#/properties/contractVersions/patternProperties/%5E(%3F!(%3F%3Aactor%7Cgeneration%7Cfence%7Clabels%7Capprovals)%24)%5Ba-z%5D%5Ba-z0-9-%5D%7B0%2C63%7D%24/type",
                 keyword: "type",
                 params: { type: "string" },
                 message: "must be string",

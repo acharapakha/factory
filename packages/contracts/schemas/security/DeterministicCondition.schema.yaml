@@ -11,6 +11,9 @@ properties:
   variant: { $ref: "urn:factory:common:Id:1" }
   parameters:
     type: object
-    description: Named string parameters; any name, as the condition defines it.
-    x-factory-map: { key: "^[\\s\\S]*$" }
+    description: >-
+      Named string parameters; any name the condition defines, except an authority field, which trusted code
+      derives and a condition cannot set.
+    x-factory-map:
+      { key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[\\s\\S]*$" }
     additionalProperties: { type: string }

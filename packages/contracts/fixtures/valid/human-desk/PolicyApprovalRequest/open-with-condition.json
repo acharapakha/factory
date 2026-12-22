@@ -1,0 +1,75 @@
+{
+  "value": {
+    "variant": "open",
+    "scope": {
+      "projectId": "proj-1",
+      "itemId": "item-1"
+    },
+    "authorizationRef": "authz-1",
+    "proposalRef": "prop-1",
+    "approvalScope": {
+      "approvalId": "appr-1",
+      "kind": "gate",
+      "actorRef": {
+        "instanceId": "inst-1",
+        "actorId": "owner-1",
+        "kind": "run"
+      },
+      "approverEligibilityRef": "elig-1",
+      "policyRevision": "pol-3",
+      "riskTier": "T3",
+      "evidenceRefs": ["ev-1"],
+      "evidenceDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+      "steps": [
+        {
+          "operationKey": "op-0001",
+          "stepId": "push",
+          "action": "vcs.push",
+          "targetRef": {
+            "system": "vcs",
+            "object": "example-org/example-repo#42"
+          },
+          "audience": "sha256:61ce62d8048af5878063323f3d0c278ee88908a7b25248eeedb31f1f9fd5913d",
+          "finalRepresentationDigest": "sha256:dedd592a2b5f571a8c6ce0b5e2c9e0309151f9b57439b52da7ae2cd86340b29e",
+          "evidenceDigest": "sha256:ed8b930cb9a2b84cd723eb6a9bd131daf3a15c5d5fdc05f46e37d3900b251eb0",
+          "conditions": [
+            {
+              "variant": "ci_green",
+              "parameters": {
+                "head": "abc123"
+              }
+            }
+          ],
+          "maximumInvocations": 1,
+          "stepScopeDigest": "sha256:7e995c21d57e137e5546879f3edd87d52736966b446c86c5ddf4959c0ce57e54"
+        },
+        {
+          "operationKey": "op-0001",
+          "stepId": "merge",
+          "action": "vcs.pull_request.merge",
+          "targetRef": {
+            "system": "vcs",
+            "object": "example-org/example-repo#42"
+          },
+          "audience": "sha256:61ce62d8048af5878063323f3d0c278ee88908a7b25248eeedb31f1f9fd5913d",
+          "finalRepresentationDigest": "sha256:dedd592a2b5f571a8c6ce0b5e2c9e0309151f9b57439b52da7ae2cd86340b29e",
+          "evidenceDigest": "sha256:ed8b930cb9a2b84cd723eb6a9bd131daf3a15c5d5fdc05f46e37d3900b251eb0",
+          "conditions": [
+            {
+              "variant": "ci_green",
+              "parameters": {
+                "head": "0123456789abcdef0123456789abcdef01234567"
+              }
+            },
+            {
+              "variant": "approver_is_not_author"
+            }
+          ],
+          "maximumInvocations": 1,
+          "stepScopeDigest": "sha256:d4483e45955132681581314ca8d9ee1efcf4bfab94fb1ad1b333bcf1dc865e57"
+        }
+      ],
+      "scopeDigest": "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+    }
+  }
+}

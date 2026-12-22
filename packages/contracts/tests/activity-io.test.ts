@@ -8,9 +8,13 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
+import { authorityFields, closureGaps, type Published } from "../scripts/authority.ts";
+import { expand } from "../scripts/generate.ts";
+import { type JsonObject, loadSchemas } from "../scripts/schemas.ts";
 import * as contracts from "../src/index.ts";
 
-const SCHEMAS = join(resolve(import.meta.dirname, ".."), "schemas");
+const PACKAGE = resolve(import.meta.dirname, "..");
+const SCHEMAS = join(PACKAGE, "schemas");
 
 /** Each activity, child workflow, signal and Update: its input and result shape names (void: none). */
 const DECLARATIONS: readonly (readonly [string, string, readonly string[]])[] = [
@@ -95,38 +99,6 @@ function authored(): ReadonlyMap<string, Readonly<Record<string, unknown>>> {
   return byName;
 }
 
-/** The authored schemas by $id, so a walk can follow a reference. */
-function byId(schemas: ReadonlyMap<string, Readonly<Record<string, unknown>>>): ReadonlyMap<string, unknown> {
-  return new Map([...schemas.values()].map((s) => [String(s.$id), s]));
-}
-
-/**
- * Paths of nodes that admit an arbitrary value: no type, $ref, const, enum, union or generic, or an
- * array with no item schema. Follows each $ref once, so a referenced shape is checked too.
- */
-function untyped(node: unknown, path: string, ids: ReadonlyMap<string, unknown>, seen: Set<string>): string[] {
-  if (Array.isArray(node)) return node.flatMap((n, i) => untyped(n, `${path}/${i}`, ids, seen));
-  if (!isRecord(node)) return [];
-  const found: string[] = [];
-  const typed = ["type", "$ref", "const", "enum", "oneOf", "x-factory-generic"].some((k) => node[k] !== undefined);
-  if (!typed) found.push(path === "" ? "/" : path);
-  if (node.type === "array" && node.items === undefined) found.push(`${path}/items`);
-  const ref = node.$ref;
-  if (typeof ref === "string" && !seen.has(ref)) {
-    seen.add(ref);
-    found.push(...untyped(ids.get(ref), `${path}->${ref}`, ids, seen));
-  }
-  const props = node.properties;
-  if (isRecord(props)) {
-    for (const [k, v] of Object.entries(props)) found.push(...untyped(v, `${path}/${k}`, ids, seen));
-  }
-  for (const key of ["items", "additionalProperties"]) {
-    if (isRecord(node[key])) found.push(...untyped(node[key], `${path}/${key}`, ids, seen));
-  }
-  if (Array.isArray(node.oneOf)) found.push(...untyped(node.oneOf, `${path}/oneOf`, ids, seen));
-  return found;
-}
-
 // Why: a declaration whose input or result has no schema cannot be checked at the activity boundary,
 // so a worker could accept or return any value.
 test("every declared input and result resolves to a schema with a generated validator", () => {
@@ -141,11 +113,62 @@ test("every declared input and result resolves to a schema with a generated vali
   assert.deepEqual(missing, []);
 });
 
-// Why: an untyped node is a `payload: unknown` by another name; it lets arbitrary data cross the boundary.
-test("no node of an activity input or result admits an arbitrary value", () => {
-  const schemas = authored();
+/** The published (expanded) form of every authored schema, by $id. */
+function published(): Published {
+  return new Map(expand(loadSchemas(PACKAGE).schemas).map((s) => [String(s.schema.$id), s.schema]));
+}
+
+/** The $id of an authored schema, by name. */
+function idOf(schemas: Published, name: string): string {
+  const found = [...schemas.values()].find((s) => s.title === name);
+  assert.ok(found !== undefined, name);
+  return String(found.$id);
+}
+
+// Why: an untyped node, an open map or an unpinned generic is a `payload: unknown` by another name; it lets
+// arbitrary data cross the activity boundary.
+test("no activity input or result, through its references, admits an arbitrary value", () => {
+  const schemas = published();
   const names = new Set(DECLARATIONS.flatMap(([, input, results]) => [input, ...results]));
-  const ids = byId(schemas);
-  const open = [...names].flatMap((n) => untyped(schemas.get(n), "", ids, new Set()).map((p) => `${n}${p}`));
-  assert.deepEqual(open, []);
+  assert.deepEqual(
+    [...names].flatMap((n) => closureGaps(schemas, idOf(schemas, n))),
+    [],
+  );
+});
+
+// Why: the closure check must catch each escape it names, or the test above proves nothing.
+test("the closure check refuses an open map, a typed additionalProperties, an untyped node and an unpinned generic", () => {
+  const T = "urn:factory:t";
+  const shape = (name: string, body: JsonObject): [string, JsonObject] => [
+    `${T}:${name}:1`,
+    { $id: `${T}:${name}:1`, title: name, ...body },
+  ];
+  const schemas: Published = new Map([
+    shape("Open", { type: "object", additionalProperties: { type: "string" } }),
+    shape("Untyped", { type: "object", additionalProperties: false, properties: { x: { description: "any" } } }),
+    shape("Items", { type: "array" }),
+    shape("Arg", { type: "string" }),
+    shape("Other", { type: "string" }),
+    shape("BoxOfArg", {
+      type: "object",
+      additionalProperties: false,
+      properties: { schemaId: { const: `${T}:Other:1` } },
+    }),
+    shape("UsesBox", { type: "object", additionalProperties: false, properties: { b: { $ref: `${T}:BoxOfArg:1` } } }),
+  ]);
+  for (const name of ["Open", "Untyped", "Items", "UsesBox"]) {
+    assert.notDeepEqual(closureGaps(schemas, `${T}:${name}:1`), [], name);
+  }
+});
+
+// Why: an activity input that admits an authority field through a map key or an open object lets the caller
+// choose its own actor, project, fence, labels or approvals (the tool catalogue's input-authority rule).
+// Fields the design declares by name (a fence, a project) are the declared inputs and stay allowed.
+test("no activity input admits an authority field through a pattern or an open object", () => {
+  const schemas = published();
+  const inputs = new Set(DECLARATIONS.map(([, input]) => input));
+  assert.deepEqual(
+    [...inputs].flatMap((n) => authorityFields(schemas, idOf(schemas, n), { byName: false })),
+    [],
+  );
 });

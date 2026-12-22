@@ -3030,14 +3030,24 @@ const schema84 = {
     variant: { $ref: "urn:factory:common:Id:1" },
     parameters: {
       type: "object",
-      description: "Named string parameters; any name, as the condition defines it.",
-      "x-factory-map": { key: "^[\\s\\S]*$" },
+      description:
+        "Named string parameters; any name the condition defines, except an authority field, which trusted code derives and a condition cannot set.",
+      "x-factory-map": {
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[\\s\\S]*$",
+      },
       additionalProperties: false,
-      patternProperties: { "^[\\s\\S]*$": { type: "string" } },
+      patternProperties: {
+        "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[\\s\\S]*$": {
+          type: "string",
+        },
+      },
     },
   },
 };
-const pattern48 = new RegExp("^[\\s\\S]*$", "u");
+const pattern48 = new RegExp(
+  "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[\\s\\S]*$",
+  "u",
+);
 function validate41(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -3144,7 +3154,8 @@ function validate41(
             if (typeof data1[key2] !== "string") {
               const err5 = {
                 instancePath: instancePath + "/parameters/" + key2.replace(/~/g, "~0").replace(/\//g, "~1"),
-                schemaPath: "#/properties/parameters/patternProperties/%5E%5B%5Cs%5CS%5D*%24/type",
+                schemaPath:
+                  "#/properties/parameters/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)%5B%5Cs%5CS%5D*%24/type",
                 keyword: "type",
                 params: { type: "string" },
                 message: "must be string",

@@ -39,9 +39,10 @@ function findings(root: string, check = "tools"): { readonly code: number | null
 }
 
 /** Runs `check --only tools` on a copy whose tools.yaml has `from` replaced by `to`. */
-function withTools(from: string, to: string): ReturnType<typeof findings> {
+function withTools(from: string, to: string, edit?: (dir: string) => void): ReturnType<typeof findings> {
   const dir = copyOfPackage();
   try {
+    edit?.(dir);
     const text = readFileSync(join(dir, TOOLS), "utf8");
     assert.ok(text.includes(from), `tools.yaml holds ${from}`);
     writeFileSync(join(dir, TOOLS), text.replace(from, to));
@@ -108,11 +109,18 @@ test("serving a tool whose input holds an authority field fails the tools check"
 });
 
 // Why: an input can admit an authority field without naming it: here through a map whose key pattern matches
-// projectId and labels ({"variant":"x","parameters":{"projectId":"other","labels":"x"}} validates).
+// projectId and labels (a condition whose parameters take any name).
 test("serving a tool whose input admits an authority field by pattern fails the tools check", () => {
+  const condition = join("schemas", "security", "DeterministicCondition.schema.yaml");
   const r = withTools(
     "  - name: evidence_read\n    pending: true\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:EvidenceReadInput:1\n    outputSchemaId: urn:factory:tools:EvidenceView:1\n",
     "  - name: evidence_read\n    version: 1.0.0\n    inputSchemaId: urn:factory:security:DeterministicCondition:1\n    outputSchemaId: urn:factory:tools:AssessmentOutcome:1\n",
+    (dir) => {
+      const text = readFileSync(join(dir, condition), "utf8");
+      const open = text.replace(/key: "[^"]*"/, 'key: "^[\\\\s\\\\S]*$"');
+      assert.notEqual(open, text, "the condition's parameters are a map");
+      writeFileSync(join(dir, condition), open);
+    },
   );
   assert.equal(r.code, 1);
   assert.deepEqual(r.found, ["input-authority mcp/tools.yaml"]);
