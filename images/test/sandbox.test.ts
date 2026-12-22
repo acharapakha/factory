@@ -579,14 +579,13 @@ const agyRules = exceptionsOf("sandbox-agy");
 const withRules = (rules: readonly Exception[]) => ({ exceptions: { ...profile.exceptions, "sandbox-agy": rules } });
 const extraRule = { seccompAllow: { names: ["ptrace", "unshare", "clone3", "mount"] }, reason: "extra" };
 const { limits, runtimeMounts, configRewrite } = profile;
-const weakened: [string, Partial<Profile>][] = [
+const weakened: [string, object][] = [
   ["missing masks", { runtimeMounts: { ...runtimeMounts, masked: ["/nonexistent"] } }],
   ["missing read-only paths", { runtimeMounts: { ...runtimeMounts, readOnly: ["/nonexistent"] } }],
   ["higher pids", { limits: { ...limits, pids: 65536 } }],
   ["higher memory", { limits: { ...limits, memory: "64g" } }],
   ["more CPUs", { limits: { ...limits, cpus: 32 } }],
   ["larger shm", { limits: { ...limits, shm: "16g" } }],
-  ["missing rewrites", { configRewrite: { ...configRewrite, files: { ...configRewrite.files, "sandbox-codex": [] } } }],
   [
     "missing immutable files",
     { configRewrite: { ...configRewrite, immutable: { ...configRewrite.immutable, "sandbox-claude": [] } } },
@@ -594,9 +593,25 @@ const weakened: [string, Partial<Profile>][] = [
   ["an extra syscall rule", withRules([...agyRules, extraRule])],
   ["reordered rules", withRules(agyRules.toReversed())],
   ["a truncated rule list", withRules(agyRules.slice(0, -1))],
+  ["an exception for sandbox-codex", { exceptions: { ...profile.exceptions, "sandbox-codex": agyRules.slice(0, 1) } }],
 ];
+for (const image of IMAGES) {
+  const { [image]: rewrites, ...remainingFiles } = configRewrite.files;
+  const files = rewrites.length === 0 ? remainingFiles : { ...remainingFiles, [image]: rewrites.slice(0, -1) };
+  weakened.push([`a truncated rewrite list for ${image}`, { configRewrite: { ...configRewrite, files } }]);
+}
 for (const [i, rule] of agyRules.entries()) {
   const replace = (replacement: Exception) => withRules(agyRules.with(i, replacement));
+  if (i === 0) {
+    const extraProperty = { ...rule, unexpected: true };
+    weakened.push(["an extra property on an exception entry", replace(extraProperty)]);
+  }
+  if ("appArmor" in rule) {
+    weakened.push(["an unconfined AppArmor exception", replace({ ...rule, appArmor: "unconfined" })]);
+  }
+  if ("unmaskPaths" in rule) {
+    weakened.push(["an exception unmasking the root path", replace({ ...rule, unmaskPaths: "/" })]);
+  }
   if ("seccompNarrow" in rule) {
     const zero = [{ index: 0, value: 0, valueTwo: 0, op: "SCMP_CMP_MASKED_EQ" }] as const;
     weakened.push(

@@ -1,0 +1,35 @@
+schemaVersion: 1
+presetId: observe
+description: Read-only observation mode with all external writes and tainted CI denied.
+widenRelativeToSupervised: false
+denyAllExternalWrites: true
+egressProfile: standard
+policyValues:
+  project.ship_gate.policy: always_ask
+  ci.tainted_mode: deny
+  research.sensitive_web: deny
+  policy.research.mode: code_first
+  policy.approval.t2_quorum_allowed: false
+  approvals.approver: owner
+  taint.pinned_dependencies: untrusted
+  secrets.on_detect: quarantine
+workSettingValues:
+  project.attach.interactive_allowed: false
+  project.intake.untrusted_comments: quote_as_data
+extraHardDeny:
+  - effect:git_push
+  - effect:open_pr
+  - effect:update_pr
+  - effect:merge
+  - effect:deploy
+  - effect:plan_publication
+  - effect:artifact_publish
+  - effect:tracker_update
+  - effect:release
+  - tool:propose_git_push
+  - tool:propose_open_pr
+  - tool:propose_plan_publication
+  - tool:propose_artifact_publish
+  - tool:propose_deploy
+  - tool:propose_release
+tierOverrides: {}

@@ -1,6 +1,7 @@
 // The work domain's entry: its machines' transition functions, their state and event types, the effects
 // they ask for, routing with its edge counters, lineage depth and the wait-for cycle check. All pure.
 
+export type { InvalidTransition } from "@acharapakha/factory-kernel";
 export {
   type AdmissionRejection,
   type AdmittedItem,
@@ -29,7 +30,6 @@ export {
   type WaitCycle,
   type WaitForEdge,
 } from "./lineage.ts";
-export type { InvalidTransition } from "./machine.ts";
 export {
   type ChosenBy,
   candidateEdges,
