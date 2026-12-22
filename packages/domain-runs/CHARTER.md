@@ -2,26 +2,44 @@
 kind: domain
 name: runs
 purpose: The rules of one agent run, its attempts and its turns, independent of any provider.
+owner: core
 imports: [kernel, contracts]
 external: []
+machines: [run, run_fence, logical_turn, turn_execution, attach_session, credential_probe, provider_health]
 ---
 
 # domain-runs (domain)
 
-Purpose: The rules of one agent run, its attempts and its turns, independent of any provider.
+Decides how a run of an assignment proceeds: provisioning, turns, waiting, attachment, recovery, failover, completion. Defines the provider-neutral event model every worker runtime maps onto, the logical-turn identity and the fencing rule. It exists so every provider behaves the same to the rest of the factory, and the workflow that runs a run only interprets decisions and never makes them.
 
 ## Boundary
 
-Owns nothing yet. It may import only what its front matter lists in `imports` and `external`.
+- **Owns:** runs, attempts, the turn sub-machine, logical turns (`LogicalTurn = (projectId, assignmentId, logicalTurnSeq)`), fences (`Fence = (runId, attemptId, generation)`), turn slots as run state (which states hold one), session references and assemblies, runtime capabilities, the binding walk, check-in triggers, runtime error classes.
+- **Does not own:** stages or work types (`work`), messages and deliveries (`channel`), allocation of sequence numbers or attempt IDs (the control plane allocates; this domain only validates), process start (adapters), executing its effects (the workflow and the control activities).
+- **May import:** `kernel`, `contracts`. Pure: no I/O, no Temporal, no SQL, no clock, randomness or locale (C4).
 
 ## Interface
 
-- `.`: empty so far.
+Entry `.` only.
+
+- `runTransition`, `turnExecutionTransition`, `logicalTurnTransition`, `runFenceTransition`: kernel `Transition<State, Event, RunsEffect, "invalid_transition">`, one per machine file, each driven by its generated table (`src/machines/*.generated.ts`, `sim gen`) and typed builders. An event a state does not accept, or whose guards are all false, returns `rejected: "invalid_transition"` with the state and event; it is never a silent no-op.
+- Guards are computed from the state and the event's data (`providerEligible`, `outcome`, `ownerInput`, the run fence read under its lock); a caller never passes a guard value.
+- `RunsEffect` is data: release the turn slot, forward an interrupt to the turn, release the attach view, close open waits, request a successor, run, commit or abandon a turn, record a refused delivery or a refused commit, record a fence bump. The interpreter executes them and feeds results back as events.
+- `holdsTurnSlot(tag)`: true for `provisioning`, `admitting`, `in_turn`, `recovering`, `stopping`. Every transition out of one of them into any other state emits `release_turn_slot`.
+- `isCurrent(current: Fence, presented: Fence): boolean`: same run, attempt and generation.
+- Invariants: stop, cancel and `run_fenced` are accepted in every non-final run state and every non-final turn substate; an interrupted turn emits `abandon_turn` (`stop_or_cancel`); `logical_turn` has no edge out of `committed`; a later interrupt in `stopping` replaces the pending disposition; a failover is a new run linked to its predecessor, never a reused run.
+- Still to come, each with its own change: `recoveryPlan` and `continuation` (recovery after a crash mid-turn), `nextProfile`, `checkInDue`, `classifyRuntimeError`, and the typed code of `attach_session`, `credential_probe` and `provider_health` (their machine files and tables are already here).
 
 ## State
 
-none
+Machines `run`, `run_fence`, `logical_turn`, `turn_execution`, `attach_session`, `credential_probe`, `provider_health` (files in `machines/`, tables generated into `src/machines/`).
 
 ## Language
 
-none yet
+- **Run**: one execution of an assignment on one provider, with one session assembly. _Avoid_: job, session.
+- **Attempt**: one process of a run; starting one bumps the fence. _Avoid_: retry.
+- **Fence**: the run's current `(runId, attemptId, generation)`; a write under any other is `attempt_superseded`.
+- **Logical turn**: the identity of one turn of an assignment, reserved before presentation and kept across attempts and successor runs. _Avoid_: step.
+- **Turn slot**: the scheduling capacity a run holds while it can run model work.
+- **Interrupt**: an authorized stop, a cancel, or a fence bump that is not a recovery (`run_fenced`).
+- **Successor**: a new run of the same assignment that replaces a stopped, fenced or failed-over run.
