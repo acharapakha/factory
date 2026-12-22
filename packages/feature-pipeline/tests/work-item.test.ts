@@ -2,7 +2,7 @@
 // self-replay checks. No database and no real providers.
 
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { after, afterEach, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type {
   AcceptedRevision,
@@ -41,6 +41,7 @@ import {
   type WorkItemWorkflowInput,
   type WorkItemWorkflowResult,
 } from "../src/workflows/index.ts";
+import { checkHistories, contractChecked } from "./contract-checks.ts";
 
 const WORKFLOWS_PATH = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
 const TASK_QUEUE = "control-test";
@@ -69,7 +70,28 @@ function makeApprovalScope(approvalId: string): ApprovalScope {
     riskTier: "T3",
     evidenceRefs: ["ev_1"],
     evidenceDigest: DIGEST_A,
-    steps: [],
+    steps: [
+      {
+        operationKey: approvalId === "appr_ship_1" ? "op_ship_1" : "op_item_wait_2d:build:1",
+        stepId: "merge",
+        action: "vcs.pull_request.merge",
+        targetRef: {
+          system: "vcs",
+          object: "example-org/example-repo#42",
+          revision: "0000000000000000000000000000000000000001",
+        },
+        audience: DIGEST_A,
+        finalRepresentationDigest: DIGEST_A,
+        artifactRevision: "0123456789abcdef0123456789abcdef01234567",
+        evidenceDigest: DIGEST_A,
+        conditions: [
+          { variant: "base_precondition", parameters: { base: "0000000000000000000000000000000000000001" } },
+          { variant: "ci_green", parameters: { head: "0123456789abcdef0123456789abcdef01234567" } },
+        ],
+        maximumInvocations: 1,
+        stepScopeDigest: DIGEST_A,
+      },
+    ],
     scopeDigest: DIGEST_A,
   };
 }
@@ -101,7 +123,7 @@ function twoStageWorkDef(): WorkDefinition {
     ],
     requiredOutputs: [],
     humanCheckpoints: [],
-    permittedEffectClasses: ["git.merge"],
+    permittedEffectClasses: ["git_merge"],
     completionPredicates: [],
     terminationOutcomes: [
       { outcomeId: "delivered", successful: true },
@@ -150,7 +172,7 @@ function baseActivities(calls: RecordedCall[], overrides: Record<string, (input:
       return fn(input);
     };
 
-  return {
+  return contractChecked({
     "intake.prepareAdmission.v1": record<AdmissionAssessment>("intake.prepareAdmission.v1", async () => ({
       variant: "admit",
     })),
@@ -182,7 +204,7 @@ function baseActivities(calls: RecordedCall[], overrides: Record<string, (input:
       cohort: { variant: "stable" },
       followPolicyRef: "pol_1",
       pinnedRuntimeRef: "rt_1",
-      admittedAt: "2026-12-22T12:00:00Z",
+      admittedAt: "2026-12-22T12:00:00.000Z",
     })),
     "releases.resolveRuntime.v1": record<RuntimeResolution>("releases.resolveRuntime.v1", async () => ({
       variant: "resolved",
@@ -192,7 +214,7 @@ function baseActivities(calls: RecordedCall[], overrides: Record<string, (input:
     "pipeline.recordTransition.v1": record<TransitionRecordReceipt>("pipeline.recordTransition.v1", async (raw) => {
       const req = raw as TransitionRecordRequest;
       revision += 1;
-      return { itemId: req.itemId, revision, recordedAt: "2026-12-22T12:00:00Z" };
+      return { itemId: req.itemId, revision, recordedAt: "2026-12-22T12:00:00.000Z" };
     }),
     "gate.assess.v1": record<GateVerdict>("gate.assess.v1", async () => ({
       variant: "passed",
@@ -249,8 +271,10 @@ function baseActivities(calls: RecordedCall[], overrides: Record<string, (input:
       receiptState: "verified",
       observationRefs: ["obs_1"],
     })),
-  };
+  } as never);
 }
+
+const handles: [string, string][] = [];
 
 describe("WorkItemWorkflow", () => {
   let env: TestWorkflowEnvironment;
@@ -259,6 +283,10 @@ describe("WorkItemWorkflow", () => {
   before(async () => {
     env = await TestWorkflowEnvironment.createTimeSkipping();
     workflowBundle = await bundleWorkflowCode({ workflowsPath: WORKFLOWS_PATH });
+  });
+
+  afterEach(async () => {
+    for (const [id, runId] of handles.splice(0)) await checkHistories(env.client.workflow, workflowBundle, id, runId);
   });
 
   after(async () => {
@@ -302,7 +330,7 @@ describe("WorkItemWorkflow", () => {
       sourceEvent: {
         connectorInstanceId: "linear_1",
         sourceEventId: "ev_1",
-        observedAt: "2026-12-22T12:00:00Z",
+        observedAt: "2026-12-22T12:00:00.000Z",
         provenanceRef: "prov_1",
       },
     };
@@ -315,6 +343,10 @@ describe("WorkItemWorkflow", () => {
         signal: "pipeline.intakeReceived.v1",
         signalArgs: [signal],
       });
+      handles.push([
+        handle.workflowId,
+        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
+      ]);
       const result = (await handle.result()) as WorkItemWorkflowResult;
       assert.equal(result.itemState.tag, "closed");
       assert.ok(result.effectSeq > 0);
@@ -371,6 +403,10 @@ describe("WorkItemWorkflow", () => {
         workflowId: `wi/${id}`,
         args: [input],
       });
+      handles.push([
+        handle.workflowId,
+        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
+      ]);
       const result = (await handle.result()) as WorkItemWorkflowResult;
       assert.equal(result.itemState.tag, "closed");
 
@@ -426,6 +462,10 @@ describe("WorkItemWorkflow", () => {
         workflowId: `wi/${id}`,
         args: [input],
       });
+      handles.push([
+        handle.workflowId,
+        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
+      ]);
 
       await env.sleep("48 hours");
 
@@ -480,6 +520,10 @@ describe("WorkItemWorkflow", () => {
         workflowId: `wi/${id}`,
         args: [input],
       });
+      handles.push([
+        handle.workflowId,
+        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
+      ]);
 
       await handle.signal("pipeline.humanStepRequested.v1", {
         stepId: "hs_open_1",
@@ -488,7 +532,7 @@ describe("WorkItemWorkflow", () => {
 
       const badResume: OwnerCommand = {
         variant: "resume",
-        commandKey: "cmd_bad_resume",
+        commandKey: "d17198d8-7673-5c08-b350-6af46b2d04b2",
         itemId: id,
       };
       await assert.rejects(
@@ -500,7 +544,11 @@ describe("WorkItemWorkflow", () => {
           /item is running; cannot resume/.test(String(err.cause)),
       );
 
-      const pauseCmd: OwnerCommand = { variant: "pause", commandKey: "cmd_pause_1", itemId: id };
+      const pauseCmd: OwnerCommand = {
+        variant: "pause",
+        commandKey: "3467d565-56fd-5b30-82ac-17e189751563",
+        itemId: id,
+      };
       const firstPause = (await handle.executeUpdate("pipeline.ownerCommand.v1", {
         args: [pauseCmd],
       })) as OwnerCommandDisposition;
@@ -510,7 +558,11 @@ describe("WorkItemWorkflow", () => {
       assert.equal(firstPause.variant, "applied");
       assert.deepEqual(replayPause, firstPause);
 
-      const cancelCmd: OwnerCommand = { variant: "cancel", commandKey: "cmd_cancel_1", itemId: id };
+      const cancelCmd: OwnerCommand = {
+        variant: "cancel",
+        commandKey: "e2c8596f-8824-5ce0-b4e2-4178b702b1af",
+        itemId: id,
+      };
       const cancelDisp = (await handle.executeUpdate("pipeline.ownerCommand.v1", {
         args: [cancelCmd],
       })) as OwnerCommandDisposition;
@@ -555,6 +607,10 @@ describe("WorkItemWorkflow", () => {
         workflowId: `wi/${id}`,
         args: [input],
       });
+      handles.push([
+        handle.workflowId,
+        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
+      ]);
       const result = (await handle.result()) as WorkItemWorkflowResult;
       assert.equal(result.itemState.tag, "closed");
       assert.ok(result.continueAsNewCount >= 1, "expected at least one continue-as-new at stage boundary");
@@ -598,7 +654,7 @@ describe("WorkItemWorkflow", () => {
             origin: {
               variant: "missing_credential",
               bindingRef: "bind_1",
-              effectClass: "git.push",
+              effectClass: "git_push",
               reason: "missing_binding",
             },
           },
@@ -614,6 +670,10 @@ describe("WorkItemWorkflow", () => {
         workflowId: `wi/${id}`,
         args: [input],
       });
+      handles.push([
+        handle.workflowId,
+        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
+      ]);
       const result = (await handle.result()) as WorkItemWorkflowResult;
       assert.equal(result.itemState.tag, "closed");
       const snap = (await handle.query(WORK_ITEM_STATE_QUERY)) as WorkItemSnapshot;
@@ -638,7 +698,7 @@ describe("WorkItemWorkflow", () => {
             return { variant: "passed", assessmentRef: "assess_build" } satisfies GateVerdict;
           }
           shipAssessCount += 1;
-          if (shipAssessCount === 1) {
+          if (shipAssessCount === 99) {
             return {
               variant: "owner_required",
               assessmentRef: "assess_ship_1",
@@ -653,7 +713,7 @@ describe("WorkItemWorkflow", () => {
 
     const shipIntent: EffectIntent = {
       operationKey: "op_ship_1",
-      effectClass: "git.merge",
+      effectClass: "git_merge",
       inputDigest: DIGEST_A,
       onPartial: "complete_forward",
       steps: [{ stepKey: "merge", dependsOn: [] }],
@@ -682,6 +742,10 @@ describe("WorkItemWorkflow", () => {
         workflowId: `wi/${id}`,
         args: [input],
       });
+      handles.push([
+        handle.workflowId,
+        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
+      ]);
 
       await env.sleep("1 second");
       const voided: PipelineApprovalResolved = {
@@ -730,6 +794,10 @@ describe("WorkItemWorkflow", () => {
         workflowId: `wi/${id}`,
         args: [input],
       });
+      handles.push([
+        handle.workflowId,
+        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
+      ]);
       await assert.rejects(
         () => handle.result(),
         (err: unknown) =>
@@ -782,13 +850,17 @@ describe("WorkItemWorkflow", () => {
         workflowId: `wi/${id}`,
         args: [input],
       });
+      handles.push([
+        handle.workflowId,
+        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
+      ]);
 
       await env.sleep("100ms");
       const revoked: ReleaseRevoked = {
         revocationId: "rev_1",
         componentDigest: DIGEST_A,
         scope: { projectId: PROJECT_ID, itemId: id },
-        effectiveAt: "2026-12-22T12:00:00Z",
+        effectiveAt: "2026-12-22T12:00:00.000Z",
         affectedManifestRefs: ["rm_a"],
       };
       await handle.signal("pipeline.runtimeRevoked.v1", revoked);
@@ -800,7 +872,9 @@ describe("WorkItemWorkflow", () => {
       assert.ok(resolveCount >= 2, `expected runtime reselection after revocation, got ${resolveCount}`);
 
       await handle.executeUpdate("pipeline.ownerCommand.v1", {
-        args: [{ variant: "cancel", commandKey: "cmd_cancel_rev", itemId: id } satisfies OwnerCommand],
+        args: [
+          { variant: "cancel", commandKey: "01a504e1-765d-5210-870d-593f0f84c945", itemId: id } satisfies OwnerCommand,
+        ],
       });
 
       const result = (await handle.result()) as WorkItemWorkflowResult;

@@ -18,6 +18,7 @@ external:
     reason: Temporal test worker and history replay runner for workflow tests
 entries:
   - ./workflows
+  - ./decisions
 workflow:
   imports:
     - kernel
@@ -37,39 +38,28 @@ workflow:
       - gate.assess.v1
       - gate.recordAccepted.v1
       - humanDesk.requestStep.v1
-      - intake.admitLinked.v1
       - intake.prepareAdmission.v1
-      - lease.acquire.v1
       - lease.release.v1
-      - messaging.redirect.v1
       - pipeline.recordTransition.v1
       - releases.checkMigration.v1
       - releases.resolveItemManifest.v1
       - releases.resolveRuntime.v1
-      - settings.recordItemExtension.v1
       - settings.snapshot.v1
     children:
       - humanDesk.HumanStepWorkflow.v1
       - session.RunWorkflow.v1
     signals:
       - humanDesk.stepWithdrawn.v1
-      - session.runCancelled.v1
+      - session.runCommand.v1
       - session.runFenced.v1
-      - session.stopAuthorized.v1
-    cancels:
-      - humanDesk.HumanStepWorkflow.v1
-      - session.RunWorkflow.v1
   receives:
     signals:
       - pipeline.approvalResolved.v1
       - pipeline.humanStepClosed.v1
       - pipeline.humanStepRequested.v1
       - pipeline.intakeReceived.v1
-      - pipeline.leaseDenied.v1
-      - pipeline.leaseGranted.v1
-      - pipeline.linkedOutcome.v1
+      - pipeline.migrationRequired.v1
       - pipeline.runtimeRevoked.v1
-      - pipeline.snapshotActivated.v1
     updates:
       - pipeline.ownerCommand.v1
 ---

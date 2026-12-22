@@ -1,18 +1,24 @@
-// Public workflow types, query names, and continuation state for WorkItemWorkflow.
+// What WorkItemWorkflow takes, keeps and shows. Its whole state is one plain JSON object, so
+// continue-as-new carries all of it and a new field cannot be forgotten.
 
 import type {
-  AssessmentInput,
+  EffectProposal,
+  HumanStepClosedSignal,
   HumanStepRefusal,
   HumanStepRequest,
   Id,
-  Instant,
+  MigrationDisposition,
+  MigrationRequiredSignal,
+  OwnerCommand,
   OwnerCommandDisposition,
+  PipelineApprovalResolved,
+  ReleaseRevoked,
+  StageBinding,
   WorkDefinition,
 } from "@acharapakha/factory-contracts";
-import type { EffectIntent } from "@acharapakha/factory-domain-effects";
+import type { OperationPlan } from "@acharapakha/factory-domain-effects";
 import type {
   EdgeCounters,
-  EdgeExtension,
   IntakeRecordRef,
   IntakeState,
   ItemState,
@@ -21,130 +27,115 @@ import type {
 } from "@acharapakha/factory-domain-work";
 import type { AssignmentId, ItemId, ProjectId, RunId } from "@acharapakha/factory-kernel";
 
-/** Read-only query returning the open recovery cursor `{ effectSeq, awaitingEvidenceIds }`. */
+/** Query: the open recovery cursor. */
 export const WORK_ITEM_CURSOR_QUERY = "pipeline.cursor.v1";
-
-/** Read-only query returning the workflow's current snapshot for status and tests. */
+/** Query: the workflow's state, for status and tests. */
 export const WORK_ITEM_STATE_QUERY = "pipeline.state.v1";
 
-/** One task inside a stage's execution plan. */
-export interface StageTaskPlan {
+export interface TaskPlan {
   readonly taskId: AssignmentId;
-  readonly role: string;
   readonly provider: string;
   readonly profileId: Id;
   readonly dependsOn?: readonly AssignmentId[];
-  readonly verificationHold?: boolean;
+  /** A setup step only a human can do, asked for when the task first starts. */
+  readonly humanSetup?: HumanStepRequest["origin"];
 }
 
-/** Execution plan for a stage traversal: tasks, optional fan-out, ship effect, or human-step request. */
-export interface StageExecutionPlan {
+/** The ship stage's effect operation: its proposal without the identities the workflow adds. */
+export interface ShipOperation extends Omit<EffectProposal, "commandId" | "scope"> {
+  /** The step whose completion makes the merged revision. */
+  readonly mergeStepId: Id;
+}
+
+export interface StagePlan {
+  readonly gates: StageBinding["gates"];
+  readonly tasks: readonly TaskPlan[];
+  /** The stage plans its tasks before running them. */
   readonly fanOut?: boolean;
-  readonly tasks: readonly StageTaskPlan[];
-  readonly shipOperation?: EffectIntent;
-  readonly requestHumanStep?: HumanStepRequest;
+  /** Present exactly when `gates` holds `ship_gate`. */
+  readonly ship?: ShipOperation;
 }
 
-/** Recovery cursor served by `pipeline.cursor.v1` and preserved across continue-as-new. */
+interface ItemConfig {
+  readonly projectId: ProjectId;
+  readonly itemId: ItemId;
+  readonly correlationId: Id;
+  readonly workDefinition: WorkDefinition;
+  readonly stagePlans: Readonly<Record<string, StagePlan>>;
+  /** By runtime manifest: the evidence that it is compatible with the item. A runtime without any never runs. */
+  readonly compatibilityEvidence: Readonly<Record<string, Id>>;
+  readonly lineageDepth: number;
+  readonly riskRef: Id;
+  /** How sure triage is of the work type; below the threshold the item waits in `awaiting_type`. */
+  readonly typeConfidence: { readonly value: number; readonly threshold: number };
+  readonly observeWindowMs: number;
+  readonly historySoftLimit: number;
+}
+
+export interface WorkItemStart extends ItemConfig {
+  readonly kind: "start";
+  readonly intake: IntakeRecordRef;
+  /** The items waiting on this one. */
+  readonly waiters: readonly ItemId[];
+}
+
+/** The approval the ship gate waits for or acts under. */
+export interface Approval {
+  readonly approvalId: Id;
+  readonly scopeDigest: PipelineApprovalResolved["scopeDigest"];
+  readonly state: "pending" | PipelineApprovalResolved["state"];
+  readonly voidCause?: PipelineApprovalResolved["voidCause"];
+}
+
+export type MigrationTarget = Pick<MigrationRequiredSignal, "targetManifestRef" | "planRef">;
+
+export interface WorkItemState extends ItemConfig {
+  intake: IntakeState;
+  item: ItemState;
+  /** The last revision a recorded transition returned. */
+  revision: number | null;
+  /** The contract calls, child starts and signals made so far; never reset. */
+  effectSeq: number;
+  itemManifestRef: Id | null;
+  nextStageId: string;
+  traversalSeq: number;
+  edgeCounters: EdgeCounters;
+  previousRuntime: string | null;
+  stage: StageState | null;
+  /** The current traversal's tasks. Slots, leases and human-step waiters follow from their states. */
+  tasks: Record<AssignmentId, TaskState>;
+  /** The open run children, each owned by one assignment. */
+  runs: Record<RunId, AssignmentId>;
+  /** The run a revocation ended, which the assignment's next run succeeds. */
+  revokedRuns: Record<AssignmentId, RunId>;
+  /** Closures that arrived before the request for their step. */
+  earlyClosures: HumanStepClosedSignal[];
+  approval: Approval | null;
+  /** The effect operation of the current ship stage. */
+  operation: OperationPlan | null;
+  revocations: ReleaseRevoked[];
+  migration: MigrationTarget | null;
+  lastMigration: MigrationDisposition | null;
+  /** Every owner command by its key, reserved when it arrives; `answer` is null until it ran. */
+  commands: Record<string, { readonly command: OwnerCommand; readonly answer: OwnerCommandDisposition | null }>;
+  /** An owner stop reached the runs, so a resume must reach them too. */
+  runsStopped: boolean;
+  lastRefusal: HumanStepRefusal | null;
+  /** Why the last stage escalated or the item stopped. */
+  lastEscalation: string | null;
+  continuedRuns: number;
+}
+
+export type WorkItemInput = WorkItemStart | { readonly kind: "continue"; readonly state: WorkItemState };
+
 export interface WorkflowCursor {
   readonly effectSeq: number;
   readonly awaitingEvidenceIds: readonly Id[];
 }
 
-/** Ordered check-in queue entry preserved across continue-as-new. */
-export interface CheckInQueueItem {
-  readonly dedupeKey: string;
-  readonly triggerId: Id;
-  readonly trigger: AssessmentInput["trigger"];
-  readonly runId?: RunId;
-  readonly askId?: Id;
-  readonly deadlineAt?: Instant;
-  readonly actionId?: Id;
-}
+export type WorkItemSnapshot = Readonly<WorkItemState> & { readonly heldTurnSlots: number };
 
-/** Absolute timer deadline preserved across continue-as-new. */
-export interface WorkflowDeadline {
-  readonly kind: "observe_window" | "check_in" | "approval" | "hold";
-  readonly atMs: number;
-}
-
-/** Snapshot returned by `pipeline.state.v1`. */
-export interface WorkItemSnapshot {
-  readonly itemState: ItemState;
-  readonly intakeState: IntakeState | null;
-  readonly stageState: StageState | null;
-  readonly tasks: readonly TaskState[];
-  readonly heldTurnSlots: number;
-  readonly effectSeq: number;
-  readonly awaitingEvidenceIds: readonly Id[];
-  readonly openHumanSteps: readonly Id[];
-  readonly edgeCounters: EdgeCounters;
-  readonly extensions: readonly EdgeExtension[];
-  readonly checkInQueue: readonly CheckInQueueItem[];
-  readonly revocationDeferred: boolean;
-  readonly lastRefusal: HumanStepRefusal | null;
-  readonly continueAsNewCount: number;
-}
-
-/** Serializable state carried across stage-boundary continue-as-new. */
-export interface WorkItemContinuationState {
-  readonly projectId: ProjectId;
-  readonly itemId: ItemId;
-  readonly correlationId: Id;
-  readonly workDefinition: WorkDefinition;
-  readonly stagePlans: Readonly<Record<string, StageExecutionPlan>>;
-  readonly intakeState: IntakeState | null;
-  readonly itemState: ItemState;
-  readonly itemManifestRef: Id;
-  readonly pinnedRuntimeRef: Id | null;
-  readonly nextStageId: string;
-  readonly traversalSeq: number;
-  readonly previousRuntimeDigest: string | null;
-  readonly edgeCounters: EdgeCounters;
-  readonly extensions: readonly EdgeExtension[];
-  readonly effectSeq: number;
-  readonly awaitingEvidenceIds: readonly Id[];
-  readonly openHumanSteps: readonly Id[];
-  readonly committedOutputs: readonly string[];
-  readonly appliedCommands: readonly { readonly commandKey: string; readonly disposition: OwnerCommandDisposition }[];
-  readonly checkInQueue: readonly CheckInQueueItem[];
-  readonly seenCheckInKeys: readonly string[];
-  readonly deadlines: readonly WorkflowDeadline[];
-  readonly lastRefusal: HumanStepRefusal | null;
-  readonly observeWindowMs: number;
-  readonly historySoftLimit: number;
-  readonly continueAsNewCount: number;
-}
-
-export type WorkItemWorkflowInput =
-  | {
-      readonly kind: "start";
-      readonly projectId: ProjectId;
-      readonly itemId: ItemId;
-      readonly workDefinition: WorkDefinition;
-      readonly stagePlans: Readonly<Record<string, StageExecutionPlan>>;
-      readonly intake?: {
-        readonly record: IntakeRecordRef;
-        readonly awaitSignal?: boolean;
-        readonly lineageDepth?: number;
-      };
-      readonly triage?: {
-        readonly confidence: number;
-        readonly confidenceThreshold: number;
-      };
-      readonly waiters?: readonly ItemId[];
-      readonly observeWindowMs?: number;
-      readonly historySoftLimit?: number;
-      readonly correlationId: Id;
-    }
-  | {
-      readonly kind: "continue";
-      readonly state: WorkItemContinuationState;
-    };
-
-export interface WorkItemWorkflowResult {
-  readonly itemState: ItemState;
-  readonly effectSeq: number;
-  readonly edgeCounters: EdgeCounters;
-  readonly continueAsNewCount: number;
-}
+export type WorkItemResult = Pick<
+  WorkItemState,
+  "intake" | "item" | "effectSeq" | "edgeCounters" | "continuedRuns" | "lastEscalation"
+>;

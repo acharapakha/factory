@@ -63,9 +63,16 @@ messaging:
     - session.mailboxReady.v1
 pipeline:
   implementer:
+    - pipeline.leaseDenied.v1
+    - pipeline.leaseGranted.v1
+    - pipeline.linkedOutcome.v1
     - pipeline.recordTransition.v1
+    - pipeline.snapshotActivated.v1
   caller:
+    - intake.admitLinked.v1
     - knowledge.recordAdr.v1
+    - lease.acquire.v1
+    - messaging.redirect.v1
     - pipeline.linkedOutcome.v1
     - pipeline.ownerCommand.v1
     - publication.plan.v1
@@ -75,6 +82,12 @@ pipeline:
     - remediation.rebuildDerived.v1
     - remediation.tombstone.v1
     - remediation.verifyRotation.v1
+    - settings.recordItemExtension.v1
+  receiver:
+    - pipeline.leaseDenied.v1
+    - pipeline.leaseGranted.v1
+    - pipeline.linkedOutcome.v1
+    - pipeline.snapshotActivated.v1
 projects:
   implementer:
     - projects.create.v1
