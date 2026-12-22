@@ -459,6 +459,9 @@ importers:
 
   packages/testkit:
     dependencies:
+      '@acharapakha/factory-connectors':
+        specifier: workspace:*
+        version: link:../connectors
       '@acharapakha/factory-contracts':
         specifier: workspace:*
         version: link:../contracts

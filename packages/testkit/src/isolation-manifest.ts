@@ -52,6 +52,15 @@ required.push(
   "relay recovers consumer results and commits receipts with delivery",
 );
 
+required.push(
+  "approval waiters and successors stay with one item and project",
+  "one owner session may spend a matching approval proof once before expiry",
+  "privileged grants require the cited local owner text and bound command",
+  "step-up survives restart and refuses a regressing database clock",
+  "step-up conformance: PostgreSQL",
+  "approval reservations serialize per step and settle only on definite results",
+);
+
 // Promote the session cases together so a partial run cannot certify this group.
 required.push(
   "assemblies pin run identity, launch content and per-head change summaries",
