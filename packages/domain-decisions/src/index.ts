@@ -1,0 +1,28 @@
+export { assessGate } from "./assess-gate.ts";
+export { gateAssessmentTransition, startGateAssessment } from "./gate-assessment.ts";
+export type {
+  AmendmentApproverRole,
+  BlockingRuleId,
+  BranchExpectation,
+  GateAssessmentEffect,
+  GateAssessmentEvent,
+  GateAssessmentState,
+  GateBranchFacts,
+  GateCiFacts,
+  GateContractAmendment,
+  GateFacts,
+  GateFinding,
+  GateInputBinding,
+  GatePathJustification,
+  GateQuestionResult,
+  GateRuleFinding,
+  GateRuleId,
+  GateScopeFacts,
+  GateSteer,
+  GateSteerFacts,
+  GateSteerState,
+  GateValidationFacts,
+  InvalidTransition,
+  MissingEvidence,
+  OwnerRuleId,
+} from "./types.ts";

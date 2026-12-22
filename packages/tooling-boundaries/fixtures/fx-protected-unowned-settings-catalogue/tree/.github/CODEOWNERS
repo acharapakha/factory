@@ -10,4 +10,5 @@
 /packages/contracts/scripts/frozen.ts @fixture-owner
 /scripts/public-text.ts @fixture-owner
 /packages/domain-policy/** @fixture-owner
+/packages/domain-decisions/** @fixture-owner
 /pnpm-workspace.yaml @fixture-owner

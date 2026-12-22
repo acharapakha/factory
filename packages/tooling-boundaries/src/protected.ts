@@ -12,6 +12,7 @@ export const PROTECTED_GLOBS = [
   "**/CHARTER.md",
   "packages/tooling-boundaries/**",
   "packages/domain-policy/**",
+  "packages/domain-decisions/**",
   ".dependency-cruiser.cjs",
   "biome.json",
   "pnpm-workspace.yaml",
