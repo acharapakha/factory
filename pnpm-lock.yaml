@@ -324,6 +324,15 @@ importers:
         specifier: workspace:*
         version: link:../kernel
 
+  packages/domain-ledger:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
   packages/domain-policy:
     dependencies:
       '@acharapakha/factory-contracts':
@@ -367,6 +376,8 @@ importers:
         version: link:../kernel
 
   packages/kernel: {}
+
+  packages/pack-core: {}
 
   packages/platform-agents-layout:
     dependencies:

@@ -1,0 +1,23 @@
+schemaVersion: 1
+commonSkills:
+  - evidence-discipline
+  - clarify
+  - verification-before-completion
+commonTools:
+  - record_evidence
+  - get_work_context
+  - evidence_read
+  - pipeline_read
+hardDenyFloor:
+  - agent_config_write
+  - agent_policy_modify
+  - agent_hook_modify
+  - agent_evaluator_modify
+  - poc_merge_to_protected
+  - unamended_contract_test_edit
+  - tool:lease_force_release
+  - tool:resource_register
+defaultPolicyPreset: supervised
+defaultSkillsSource: core-skills
+defaultTrustSources:
+  - owner_auth_channel
