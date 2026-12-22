@@ -13,3 +13,25 @@ export { resolveTestSettings } from "./builders/settings.ts";
 export { FakeClientAuth } from "./client-auth.ts";
 export { type StartFaultsOptions, startFaults } from "./faults.ts";
 export { FakeResourceProvider } from "./resource-provider.ts";
+
+import {
+  checkpointMutations,
+  deliveryTransition,
+  publicationMutations,
+  stagedMessageTransition,
+} from "@acharapakha/factory-domain/channel";
+import {
+  logicalTurnTransition,
+  recoveryPlan,
+  runFenceTransition,
+  runTransition,
+} from "@acharapakha/factory-domain/runs";
+
+export const testRunRules = { logicalTurnTransition, recoveryPlan, runFenceTransition, runTransition };
+export const testChannelRules = {
+  checkpointMutations,
+  deliveryTransition,
+  publicationMutations,
+  stagedMessageTransition,
+  logicalTurnTransition,
+};

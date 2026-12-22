@@ -3,6 +3,7 @@ kind: testkit
 name: testkit
 purpose: "Test support: named fault points for crash fixtures and builders for lifecycle values."
 imports: [contracts, domain-releases, domain-settings, domain-work, platform-fault-hook, ports]
+domains: [domain-runs, domain-channel]
 external: []
 entries: [".", "./isolation-manifest"]
 ---
@@ -33,3 +34,5 @@ Test support for the run lifecycle: arming one fault point of `platform-fault-ho
 ## State
 
 Whether `startFaults` has run, and whether its point is still armed, in module memory.
+
+The live storage proofs pass the domain functions in `testRunRules` and `testChannelRules` to the same repository seams as control.
