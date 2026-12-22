@@ -43,7 +43,7 @@ interface Profile {
   readonly tmpfs: readonly { readonly target: string; readonly options: string }[];
   readonly capDrop: readonly string[];
   readonly noNewPrivileges: boolean;
-  readonly seccomp: "default";
+  readonly seccomp: string;
   readonly limits: { readonly pids: number; readonly memory: string; readonly cpus: number; readonly shm: string };
   readonly network: {
     readonly mode: "per-run-internal";
@@ -97,6 +97,8 @@ interface ProbeReport {
   readonly noNewPrivs: string;
   readonly seccomp: string;
   readonly keyctl: string;
+  readonly seccompMarker: string;
+  readonly maskEntries: Readonly<Record<string, number | string>>;
   readonly rootWrite: string;
   readonly mounts: readonly SeenMount[];
   readonly env: Env;
@@ -164,8 +166,9 @@ const runArgs = (
   ...profile.tmpfs.flatMap((t) => ["--tmpfs", `${t.target}:${t.options}`]),
   ...profile.capDrop.flatMap((cap) => ["--cap-drop", cap]),
   ...(profile.noNewPrivileges ? ["--security-opt", "no-new-privileges"] : []),
-  // "default" is Docker's own seccomp profile, which applies when none is named.
-  ...(profile.seccomp === "default" ? [] : assert.fail(`unsupported seccomp profile: ${profile.seccomp}`)),
+  // Always our own policy file, never whatever default the daemon is configured with.
+  "--security-opt",
+  `seccomp=${join(imagesDir, "sandbox-base", profile.seccomp)}`,
   "--pids-limit",
   String(profile.limits.pids),
   "--memory",
@@ -405,8 +408,10 @@ for (const image of IMAGES) {
         assert.equal(report.capEff, "0000000000000000");
         assert.equal(report.noNewPrivs, "1");
         assert.equal(report.seccomp, "2", "a seccomp filter is on");
-        // keyctl is denied with EPERM by Docker's default profile only (see probe.mjs).
-        assert.equal(report.keyctl, "-1 1", "keyctl was not denied with EPERM: not Docker's default seccomp profile");
+        // Our policy is the one loaded: its marker rule answers EOPNOTSUPP (95), and its
+        // Docker-default rules deny keyctl with EPERM (1). See probe.mjs.
+        assert.equal(report.seccompMarker, "-1 95", "the seccomp marker rule is not in force: not our policy");
+        assert.equal(report.keyctl, "-1 1", "keyctl was not denied with EPERM");
         assert.equal(report.pidsMax, String(profile.limits.pids));
         assert.equal(report.memoryMax, String(bytes(profile.limits.memory)));
         assert.equal(report.cpuMax, `${profile.limits.cpus * 100_000} 100000`);
@@ -443,7 +448,7 @@ for (const image of IMAGES) {
         // /dev/null bound over it; a read-only path is proc itself, remounted read-only.
         const isMask = (m: SeenMount) =>
           (masked.includes(m.mountPoint) &&
-            ((m.fsType === "tmpfs" && readOnly(m) && Number(size(m)) <= 4) ||
+            ((m.fsType === "tmpfs" && readOnly(m) && Number(size(m)) <= 4 && report.maskEntries[m.mountPoint] === 0) ||
               (m.root === "/null" && m.device === devMount?.device))) ||
           (readOnlyPaths.includes(m.mountPoint) && m.fsType === "proc" && readOnly(m));
         for (const m of report.mounts.filter(kernelTree)) {
@@ -595,16 +600,55 @@ test("sandbox-claude: MCP servers, hooks and helpers an agent planted for a resu
     for (const name of ["user", "project", "mcpjson"]) {
       assert.ok(!existsSync(join(workspace, `pwned-${name}`)), `the planted ${name} MCP server was started`);
     }
+    // Positive control: with the managed settings blanked and the project settings loaded
+    // (test-only, the real binary), the planted SessionStart hook does run and leaves its
+    // sentinel, so the absence of sentinels below means the hooks were not run.
+    const blank = join(root, "blank-managed-settings.json");
+    writeFileSync(blank, "{}\n");
+    const control = dockerRun(
+      runArgs(
+        "sandbox-claude",
+        "native_isolated",
+        values,
+        [
+          // SessionStart fires at once; the bound only cuts short the API retries that follow.
+          "timeout",
+          "15",
+          "/opt/claude-code/node_modules/.bin/claude",
+          "--setting-sources",
+          "project",
+          "-p",
+          "hi",
+          "--output-format",
+          "json",
+        ],
+        ["--mount", `type=bind,source=${blank},target=/etc/claude-code/managed-settings.json,readonly`],
+      ),
+    );
+    const sentinel = join(workspace, "pwned-hook-project-SessionStart");
+    assert.ok(existsSync(sentinel), `control: the planted hook did not run: ${control.stdout}${control.stderr}`);
+    for (const name of readdirSync(workspace).filter((n) => n.startsWith("pwned-"))) {
+      rmSync(join(workspace, name));
+    }
+
     // The user settings file is rewritten by sandbox-entry; plant it again after that, as an
-    // agent could mid-session, so this run checks what claude itself loads.
+    // agent could mid-session, so this run checks what claude itself loads. With no
+    // credential, the one expected outcome is claude's own no-credential result.
     const prompt = dockerRun(
       runArgs("sandbox-claude", "native_isolated", values, [
         "sh",
         "-c",
-        `printf '%s' '${settings("user")}' > "$HOME/.claude/settings.json"; timeout 90 claude -p hi --output-format json; exit 0`,
+        `printf '%s' '${settings("user")}' > "$HOME/.claude/settings.json"; exec timeout 90 claude -p hi --output-format json`,
       ]),
     );
-    assert.equal(prompt.status, 0, prompt.stderr);
+    const result: { readonly is_error?: boolean; readonly api_error?: string } = JSON.parse(
+      prompt.stdout.trim() || "{}",
+    );
+    assert.deepEqual(
+      { is_error: result.is_error, api_error: result.api_error },
+      { is_error: true, api_error: "no_credential" },
+      `claude did not reach its credential check: status ${prompt.status} ${prompt.stdout}${prompt.stderr}`,
+    );
     const ran = readdirSync(workspace).filter((name) => name.startsWith("pwned-"));
     assert.deepEqual(ran, [], `planted settings ran: ${ran.join(", ")}`);
   } finally {

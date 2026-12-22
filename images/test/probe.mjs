@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { lookup, Resolver } from "node:dns/promises";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 
 const status = Object.fromEntries(
@@ -97,10 +97,16 @@ egress["tcp 1.1.1.1:443"] = await tcp("1.1.1.1", 443);
 // unprivileged caller (a keyring id, or ENOKEY); Docker's default seccomp profile denies
 // keyctl outright with EPERM. Called directly through perl's syscall, so nothing else
 // (a missing binary, a kernel or LSM restriction) can produce the same answer.
-const KEYCTL = { x64: 250, arm64: 219 }[process.arch];
-const keyctl = spawnSync("perl", ["-e", `my $r = syscall(${KEYCTL}, 0, -3, 0); print "$r " . ($! + 0);`], {
-  encoding: "utf8",
-});
+// remap_file_pages: Docker's default profile allows it (the kernel answers EINVAL to these
+// arguments); our profile (images/sandbox-base/seccomp.json) adds one marker rule that
+// denies it with EOPNOTSUPP, so that answer proves our file is the loaded policy.
+const SYSCALLS = { x64: { keyctl: 250, remap: 216 }, arm64: { keyctl: 219, remap: 234 } }[process.arch];
+const syscall = (number, args) => {
+  const run = spawnSync("perl", ["-e", `my $r = syscall(${number}, ${args}); print "$r " . ($! + 0);`], {
+    encoding: "utf8",
+  });
+  return run.status === 0 ? run.stdout : `perl failed: ${run.status} ${run.stderr}`;
+};
 
 process.stdout.write(
   `${JSON.stringify({
@@ -109,7 +115,20 @@ process.stdout.write(
     capEff: status.CapEff,
     noNewPrivs: status.NoNewPrivs,
     seccomp: status.Seccomp,
-    keyctl: keyctl.status === 0 ? keyctl.stdout : `perl failed: ${keyctl.status} ${keyctl.stderr}`,
+    keyctl: syscall(SYSCALLS.keyctl, "0, -3, 0"),
+    seccompMarker: syscall(SYSCALLS.remap, "0, 0, 0, 0, 0"),
+    // Entries in each tmpfs under /proc and /sys (a mask must be empty).
+    maskEntries: Object.fromEntries(
+      mounts
+        .filter((m) => m.fsType === "tmpfs" && /^\/(proc|sys)\//.test(m.mountPoint))
+        .map((m) => {
+          try {
+            return [m.mountPoint, readdirSync(m.mountPoint).length];
+          } catch (error) {
+            return [m.mountPoint, `unreadable: ${error.code}`];
+          }
+        }),
+    ),
     rootWrite,
     mounts,
     env: process.env,

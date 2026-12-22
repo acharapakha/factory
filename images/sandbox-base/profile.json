@@ -11,7 +11,7 @@
   ],
   "capDrop": ["ALL"],
   "noNewPrivileges": true,
-  "seccomp": "default",
+  "seccomp": "seccomp.json",
   "limits": {
     "pids": 1024,
     "memory": "4g",

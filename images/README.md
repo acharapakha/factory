@@ -19,4 +19,6 @@ images/build.sh                         # builds all four as <name>:local; pushe
 node --test images/test/sandbox.test.ts # starts each with the profile and checks it from inside, against a host-side observer
 ```
 
+`sandbox-base/seccomp.json` is Docker's default profile (moby/profiles `seccomp/v0.3.0`, `seccomp/default.json`) plus one marker rule: `remap_file_pages` fails with EOPNOTSUPP. The runtime always loads this file, never a daemon default, and the test checks the marker. To bump it, take the new upstream file and apply the same `jq` edit (drop `remap_file_pages` from the first allow rule, append the marker rule).
+
 Bumping a CLI: edit `package.json`, then `npm install --package-lock-only --ignore-scripts` in that folder (Dependabot does this weekly). For agy, update the version and both sha512 values in its `Dockerfile` from `manifests/linux_amd64.json` and `manifests/linux_arm64.json`.
