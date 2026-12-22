@@ -362,7 +362,7 @@ export async function checkImports(root: string, units: readonly Unit[]): Promis
   // Module paths are reported relative to the base folder, with symlinks resolved.
   const base = realpathSync(root);
   // Twice: an `exports` map can send the type checker and Node to different files, and
-  // either one may break a rule. The graph walk and the source checks read Node's view.
+  // either one may break a rule. Database entries also check aliases under both conditions.
   const run = async (conditionNames: readonly string[]): Promise<ICruiseResult> => {
     const result = await cruise(
       units.map((unit) => unit.dir),
@@ -391,7 +391,7 @@ export async function checkImports(root: string, units: readonly Unit[]): Promis
     return { check: "C3", rule: name, file: violation.from, detail: `${describe(violation)}. ${FIX[name]}` };
   });
   const reported = new Set([...violations.values()].map((v) => `${v.from}\0${v.to}`));
-  const graph = checkGraph({ units, charters, edges: edgesOf(output), reported });
+  const graph = checkGraph({ units, charters, edges: edgesOf(output), typeEdges: edgesOf(types), reported });
   const files = output.modules.map((module) => module.source);
   return [
     ...imports,

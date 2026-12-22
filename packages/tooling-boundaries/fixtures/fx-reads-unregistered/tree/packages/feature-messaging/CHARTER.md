@@ -3,7 +3,7 @@ kind: feature
 name: messaging
 purpose: A fixture unit of kind feature.
 tables:
-  owns: [deliveries]
+  owns: [deliveries, messages, staged_messages, asks, spawn_intents]
   reads: [nonexistent]
 ---
 

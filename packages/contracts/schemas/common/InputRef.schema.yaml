@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:InputRef:1
+title: InputRef
+description: >-
+  A caller-supplied reference to a stored object within the authenticated session's project; the host
+  resolves it to a Ref with its project, labels and provenance.
+type: object
+additionalProperties: false
+required: [kind, id]
+properties:
+  kind: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  id: { $ref: "urn:factory:common:Id:1" }
+  revision: { $ref: "urn:factory:common:Id:1" }
+  digest: { $ref: "urn:factory:common:Digest:1" }

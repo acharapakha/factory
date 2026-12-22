@@ -8,7 +8,7 @@ tables:
   appends: [outbox]
   co_writes:
     activity: session.commitTurn
-    tables: [deliveries]
+    tables: [deliveries, messages, staged_messages, asks, spawn_intents]
     owner: messaging
     reason: "the fixture's one co-write"
 activities:
