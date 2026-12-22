@@ -4242,7 +4242,7 @@
       "dataDigest": "sha256:b3537327ca9f5282e2a6fac5f8234111b490fd1a49f10a3f947d028f7ae9d8d2",
       "aggregate": "desk_entry",
       "producer": "human-desk",
-      "consumers": ["gateway"]
+      "consumers": ["api"]
     },
     {
       "type": "factory.lease.denied.v1",

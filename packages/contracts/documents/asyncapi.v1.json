@@ -3049,7 +3049,7 @@
         "x-factory-version": "1.0.0",
         "x-factory-aggregate": "desk_entry",
         "x-factory-producer": "human-desk",
-        "x-factory-consumers": ["gateway"]
+        "x-factory-consumers": ["api"]
       },
       "factory.run.attach_changed.v1": {
         "name": "factory.run.attach_changed.v1",
