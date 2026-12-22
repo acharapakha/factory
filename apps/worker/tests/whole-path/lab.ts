@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   ActivityContractError,
@@ -12,12 +13,12 @@ import {
   validateAssignmentId,
   validateItemId,
   validateProjectId,
+  validateWorkTypePackEntry,
   type WorkDefinition,
 } from "@acharapakha/factory-contracts";
-import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ItemId, ProjectId } from "@acharapakha/factory-contracts/kernel";
 import { activities, activityNames } from "@acharapakha/factory-contracts/temporal";
-import type { ShipOperation, WorkItemResult, WorkItemStart } from "@acharapakha/factory-features/pipeline/workflows";
+import type { WorkItemResult, WorkItemStart } from "@acharapakha/factory-features/pipeline/workflows";
 import {
   buildRoute,
   bundleWorkflows,
@@ -28,10 +29,11 @@ import {
   type StartedWorkflow,
 } from "@acharapakha/factory-platform/temporal";
 import { TestWorkflowEnvironment, TimeSkippingWorkflowClient } from "@temporalio/testing";
+import { parse } from "yaml";
 import { AT } from "./item-stand-ins.ts";
 import { HOST, PROFILE, PROVIDER } from "./run-stand-ins.ts";
 import type { Line } from "./table.ts";
-import { type ApprovalRow, World } from "./world.ts";
+import { type ApprovalRow, type TurnRow, World } from "./world.ts";
 
 function checked<T extends string>(id: string, valid: (value: unknown) => value is T): T {
   assert.ok(valid(id), `${id} is not a valid ID`);
@@ -41,58 +43,14 @@ function checked<T extends string>(id: string, valid: (value: unknown) => value 
 /** Longer than any step here takes. A workflow that waits for ever then fails its test instead of the whole job. */
 const LIMIT_MS = 20_000;
 
-/** implement → ship → delivered. No outputs, checkpoints or predicates: the item workflow records none. */
-const WORK_TYPE: WorkDefinition = {
-  schemaVersion: 1,
-  typeId: "ticket",
-  version: "1.0.0",
-  initialStage: "implement",
-  stages: [{ stageId: "implement" }, { stageId: "ship" }],
-  edges: [
-    { edgeId: "to-ship", from: "implement", onOutcome: "passed", to: { variant: "stage", stageId: "ship" } },
-    { edgeId: "done", from: "ship", onOutcome: "passed", to: { variant: "terminate", outcomeId: "delivered" } },
-  ],
-  requiredOutputs: [],
-  humanCheckpoints: [],
-  permittedEffectClasses: ["merge"],
-  completionPredicates: [],
-  terminationOutcomes: [{ outcomeId: "delivered", successful: true }],
-  linkedAdmissionRules: [],
-  limits: { maxTransitions: 10 },
-  lineageRules: { maximumDepth: 3 },
-};
-
-function shipOperation(itemId: string): ShipOperation {
-  const step = (stepId: string, dependsOn: string[]): ShipOperation["steps"][number] => ({
-    stepId,
-    dependsOn,
-    targetRef: `target-${stepId}`,
-    expectedTargetState: `${stepId}-done`,
-    inputDigest: digest({ itemId, stepId }),
-    destination: {
-      effectClass: stepId,
-      connectorInstanceId: "vcs-1",
-      targetRef: `target-${stepId}`,
-      audience: "repository",
-      reach: "outside",
-      shipping: true,
-      triggersExecutor: "unknown",
-      factsRevision: "facts-1",
-      checkedAt: AT,
-    },
-    probeContract: "probe-1",
-    actionContract: "action-1",
-    completionContract: "completion-1",
-  });
-  return {
-    operationKey: `ship-${itemId}`,
-    effectClass: "merge",
-    inputDigest: digest({ ship: itemId }),
-    onPartial: "complete_forward",
-    steps: [step("push", []), step("pull_request", ["push"]), step("merge", ["pull_request"])],
-    mergeStepId: "merge",
-  };
+/** The type the first real tickets run with, as the ticket pack ships it. */
+function shippedType(): WorkDefinition {
+  const file = new URL("../../../../packages/packs/pack-ticket/work-types/ticket-first.yaml", import.meta.url);
+  const entry: unknown = parse(readFileSync(file, "utf8"));
+  assert.ok(validateWorkTypePackEntry(entry));
+  return entry.definition;
 }
+const WORK_TYPE = shippedType();
 
 const itemStart = (projectId: ProjectId, itemId: ItemId): WorkItemStart => ({
   kind: "start",
@@ -112,12 +70,11 @@ const itemStart = (projectId: ProjectId, itemId: ItemId): WorkItemStart => ({
         },
       ],
     },
-    ship: { gates: ["ship_gate"], tasks: [], ship: shipOperation(itemId) },
+    ship: { gates: ["ship_gate"], tasks: [] },
   },
   intake: { projectId, sourceConnectorId: "tickets-1", sourceObjectId: `ticket-${itemId}` },
   lineageDepth: 0,
   riskRef: "risk-1",
-  typeConfidence: { value: 1, threshold: 0.5 },
   waiters: [],
   observeWindowMs: 60 * 60 * 1000,
   historySoftLimit: 10_000,
@@ -143,7 +100,9 @@ function bindTable(table: readonly Line[], world: World): ImplementedActivity[] 
   assert.equal(named.size, table.length, "the table names an activity twice");
   return activityNames.map((name) => {
     const unnamed = () => implementActivity(name, async () => world.refuse(`${name} was called, but has no line`));
-    return watched(named.get(name)?.bind(world) ?? unnamed(), world);
+    const bound = named.get(name)?.bind(world) ?? unnamed();
+    assert.equal(bound.name, name, "a line binds another activity than it names");
+    return watched(bound, world);
   });
 }
 
@@ -258,6 +217,26 @@ export class Ticket {
       assert.fail(`still waiting after ${LIMIT_MS} ms; last calls: ${this.world.calls.slice(-6).join(", ")}`),
     );
     return Promise.race([answer, late]);
+  }
+
+  /** The next turn a run commits. */
+  committed(): Promise<TurnRow> {
+    return this.#within(this.world.turnCommitted.next());
+  }
+
+  /** What messaging does for a run that has mail: the run may take its next turn. */
+  async mail(): Promise<void> {
+    const [run] = this.world.runs.values();
+    const { runId, work } = this.world.known(run, "the item's run");
+    await dispatchSink(() => this.#client).dispatch({
+      kind: "signal",
+      route: buildRoute({ kind: "run", projectId: this.world.projectId, runId }),
+      signal: "session.mailboxReady.v1",
+      payload: {
+        projectId: this.world.projectId,
+        recipientAssignmentId: checked(work?.assignmentId ?? "", validateAssignmentId),
+      },
+    });
   }
 
   /** What the human desk does with a decision: it is stored, then the item is told. */

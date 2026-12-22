@@ -387,7 +387,8 @@ export function nextStage(
     ...(exit.result === "shipped" ? { shipOperation: "complete" } : {}),
   });
   const { outcome } = resolved;
-  const reason = exit.result === "escalated" ? exit.reason : resolved.reason;
+  // What was found says more than the name of the outcome or of the end it leads to.
+  const reason = ("reason" in exit ? exit.reason : undefined) ?? resolved.reason;
   const stop = (why: string) => ({ to: "stopped", reason: why, counters }) as const;
   const routed = route({ def, stageId: exited.traversal.stageId, outcome, counters, extensions: [] });
   if (!routed.ok || routed.value.decision === "choose") return stop("route_needs_a_choice");
@@ -400,11 +401,7 @@ export function nextStage(
     case "terminate": {
       const { outcomeId } = edge.to;
       const successful = def.definition.terminationOutcomes.some((o) => o.outcomeId === outcomeId && o.successful);
-      if (!successful) {
-        // What was found says more than the name of the end it led to.
-        const found = "reason" in exit ? exit.reason : undefined;
-        return { to: "stopped", reason: found ?? outcomeId, counters: counted };
-      }
+      if (!successful) return { to: "stopped", reason, counters: counted };
       // Only a stage that passed its assessment delivers, and a ship stage passes only as `shipped`.
       return outcome === "passed" && "evidence" in exit && exit.evidence !== undefined
         ? { to: "delivered", evidence: exit.evidence, counters: counted }
