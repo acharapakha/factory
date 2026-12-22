@@ -101,6 +101,7 @@ export function receiptStore(stateDir: string, baseUrl: string) {
 
   async function publish(intent: Intent): Promise<void> {
     const path = file(intent.commandId);
+    // Temporary files left by a crash are harmless leftovers. Reads use the published path.
     const temp = join(scope, `.${randomUUID()}.tmp`);
     const handle = await open(temp, "wx", 0o600);
     try {

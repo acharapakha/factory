@@ -53,7 +53,7 @@ function receiptOutcome(receipt: Awaited<ReturnType<Client["awaitDisposition"]>>
     case "applied": {
       if (!receipt.resultingRef) return { status: "refused", code: "receipt_mismatch", commandId: intent.commandId };
       const { kind, id } = receipt.resultingRef;
-      return { status: "accepted", commandId: intent.commandId, project: intent.project, result: { kind, id } };
+      return { status: "applied", commandId: intent.commandId, project: intent.project, result: { kind, id } };
     }
     case "declined":
       return { status: "declined", code: receipt.decline?.code ?? "receipt_mismatch", commandId: intent.commandId };
@@ -62,24 +62,22 @@ function receiptOutcome(receipt: Awaited<ReturnType<Client["awaitDisposition"]>>
   }
 }
 
-export function createCommands(
-  binding: () => Binding,
-  { requestMs = 30_000, dispositionMs = 2_000, makeClient = createClient, openStore = receiptStore } = {},
-) {
+export function createCommands(binding: () => Binding, { requestMs = 30_000, dispositionMs = 2_000 } = {}) {
   const request = { timeoutMs: requestMs };
   const wait = { timeoutMs: dispositionMs };
 
   function context() {
     const { stateDir, baseUrl, token } = binding();
     const base = new URL(baseUrl).href.replace(/\/$/, "");
-    const client = (projectId?: string) =>
-      makeClient({
+    const client = (projectId?: string, beforeSend?: () => Promise<void>) =>
+      createClient({
         baseUrl: base,
         token,
         ...(projectId === undefined ? {} : { projectId }),
+        ...(beforeSend === undefined ? {} : { beforeSend }),
         onDeprecation: () => {},
       });
-    return { client, store: openStore(stateDir, base) };
+    return { client, store: receiptStore(stateDir, base) };
   }
 
   async function discover(
@@ -102,6 +100,16 @@ export function createCommands(
       throw new Refusal("operation_unavailable");
     }
     return { client: scoped, project: selected };
+  }
+
+  async function resolveReceipt(client: Client, receipt: Receipt, intent: Intent, call: CallOptions): Promise<Outcome> {
+    const outcome = receiptOutcome(receipt, intent);
+    if (outcome.status !== "pending") return outcome;
+    try {
+      return receiptOutcome(await client.awaitDisposition(intent.commandId, call), intent);
+    } catch (error) {
+      return knownFailure(error, intent.commandId) ?? outcome;
+    }
   }
 
   return {
@@ -129,17 +137,24 @@ export function createCommands(
         const { client: makeClient, store } = context();
         const { client, project } = await discover(makeClient, command.project, [operation, "GetCommand"]);
         const intent = { commandId, operation, project, digest: fingerprint };
-        await store.remember(intent);
-
+        let recorded = false;
+        const submission = makeClient(project, async () => {
+          await store.remember(intent);
+          recorded = true;
+        });
         try {
           // A repeat invocation explicitly retries this same ID and input. The server owns deduplication.
-          const receipt = await command.send(client, commandId as Receipt["commandId"], input, request);
-          const outcome = receiptOutcome(receipt, intent);
-          return outcome.status === "pending"
-            ? receiptOutcome(await client.awaitDisposition(commandId, wait), intent)
-            : outcome;
+          const receipt = await command.send(submission, commandId as Receipt["commandId"], input, request);
+          return await resolveReceipt(client, receipt, intent, wait);
         } catch (error) {
-          return knownFailure(error, commandId) ?? { status: "pending", commandId };
+          const failure = knownFailure(error, commandId);
+          if (failure) return failure;
+          if (recorded) return { status: "unknown", commandId };
+          return {
+            status: "refused",
+            code: error instanceof TypeError ? "invalid_request" : "request_failed",
+            commandId,
+          };
         }
       } catch (error) {
         return knownFailure(error, commandId) ?? { status: "refused", code: "request_failed", commandId };
@@ -151,13 +166,15 @@ export function createCommands(
       try {
         const { client: makeClient, store } = context();
         const intent = await store.lookup(commandId);
-        if (!intent) throw new Refusal("command_not_stored");
+        if (!intent) return { status: "unknown", commandId };
         if (project !== undefined && project !== intent.project) throw new Refusal("receipt_mismatch");
-        const { client } = await discover(makeClient, intent.project, ["GetCommand"]);
         try {
-          return receiptOutcome(await client.awaitDisposition(commandId, wait), intent);
+          const { client } = await discover(makeClient, intent.project, ["GetCommand"]);
+          const call = { signal: AbortSignal.timeout(dispositionMs) };
+          const receipt = await client.getCommand(commandId, call);
+          return await resolveReceipt(client, receipt, intent, call);
         } catch (error) {
-          return knownFailure(error, commandId) ?? { status: "pending", commandId };
+          return knownFailure(error, commandId) ?? { status: "unknown", commandId };
         }
       } catch (error) {
         return knownFailure(error, commandId) ?? { status: "refused", code: "request_failed", commandId };

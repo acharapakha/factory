@@ -15,7 +15,7 @@ export interface Io {
 export type Outcome =
   | { readonly status: "ok"; readonly data: object; readonly text: string }
   | {
-      readonly status: "accepted";
+      readonly status: "applied";
       readonly commandId: string;
       readonly project: string;
       readonly result: { readonly kind: string; readonly id: string };
@@ -28,7 +28,7 @@ export type Outcome =
       readonly projects?: readonly string[] | undefined;
     }
   | { readonly status: "usage"; readonly message: string }
-  | { readonly status: "pending"; readonly commandId: string };
+  | { readonly status: "pending" | "unknown"; readonly commandId: string };
 
 export interface Verb {
   readonly name: string;
@@ -47,7 +47,7 @@ export interface Verb {
   }): Promise<Outcome>;
 }
 
-const EXIT = { ok: 0, accepted: 0, refused: 1, declined: 1, usage: 2, pending: 3 } as const;
+const EXIT = { ok: 0, applied: 0, refused: 1, declined: 1, usage: 2, pending: 3, unknown: 3 } as const;
 
 /** Options every command takes, before the verb or after it. */
 const GLOBALS = {
@@ -173,7 +173,7 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             if (json) writeLine(io.out, JSON.stringify(outcome.data));
             else writeBlock(io.out, outcome.text);
             break;
-          case "accepted": {
+          case "applied": {
             const {
               status,
               commandId,
@@ -184,13 +184,23 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
               io.out,
               json
                 ? JSON.stringify({ status, commandId, project, result: { kind, id } })
-                : `Accepted: ${commandId} (${project}). Result: ${kind} ${id}.`,
+                : `Applied: ${commandId} (${project}). Result: ${kind} ${id}.`,
             );
             break;
           }
           case "pending": {
             const { status, commandId } = outcome;
             writeLine(io.out, json ? JSON.stringify({ status, commandId }) : `Pending: ${commandId}`);
+            break;
+          }
+          case "unknown": {
+            const { status, commandId } = outcome;
+            writeLine(
+              io.out,
+              json
+                ? JSON.stringify({ status, commandId })
+                : `the outcome is unknown, the command may not have arrived; check with "factory command ${commandId}", or send the same command again with the same ID.`,
+            );
             break;
           }
           case "refused":

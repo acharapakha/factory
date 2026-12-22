@@ -81,10 +81,10 @@ async function fixture(t: TestContext) {
       // A hung request need not have reached intake. A dropped response can follow a commit.
       if (mode === "timeout") return;
       if (old === undefined) commands.set(commandId, body);
-      if (mode === "lost") return res.destroy();
     } else if (mode === "revoked" || !commands.has(commandId)) {
       return problem(res, "access_denied", 404);
     }
+    if (mode === "lost") return res.destroy();
     const disposition = mode === "pending" || mode === "revoked" ? "accepted" : mode === "declined" ? mode : "applied";
     return json(
       res,
@@ -197,7 +197,7 @@ test("a lost reply leaves a private record, recoverable by ID or by replaying th
   f.setMode("lost");
   const first = await f.send("cmd-lost");
   assert.equal(first.status, 3, first.stderr);
-  assert.deepEqual(JSON.parse(first.stdout), { status: "pending", commandId: "cmd-lost" });
+  assert.deepEqual(JSON.parse(first.stdout), { status: "unknown", commandId: "cmd-lost" });
   assert.equal(first.stderr, "");
   assert.equal(f.posted[0]?.recorded, true);
   const [file] = await recordFiles(f.stateDir);
@@ -218,7 +218,7 @@ test("a lost reply leaves a private record, recoverable by ID or by replaying th
   const found = await f.lookup("cmd-lost");
   assert.equal(found.status, 0, found.stderr);
   assert.deepEqual(JSON.parse(found.stdout), {
-    status: "accepted",
+    status: "applied",
     commandId: "cmd-lost",
     project: "proj-1",
     result: { kind: "draft", id: "draft-1" },
@@ -238,15 +238,63 @@ test("submission and disposition timeouts preserve the ID and use the same conte
   f.setMode("timeout");
   const uncertain = await f.send("cmd-timeout");
   assert.equal(uncertain.status, 3, uncertain.stderr);
-  assert.equal(JSON.parse(uncertain.stdout).commandId, "cmd-timeout");
+  assert.deepEqual(JSON.parse(uncertain.stdout), { status: "unknown", commandId: "cmd-timeout" });
   f.setMode("pending");
   const pending = await f.send("cmd-timeout", REVISION, []);
   assert.equal(pending.status, 3, pending.stderr);
   assert.equal(pending.stdout, "Pending: cmd-timeout\n");
   assert.deepEqual(f.posted[0], f.posted[1]);
   assert.ok(f.paths.includes(`${PROJECT}/commands/cmd-timeout`));
+  const found = await f.lookup("cmd-timeout");
+  assert.equal(found.status, 3, found.stderr);
+  assert.deepEqual(JSON.parse(found.stdout), { status: "pending", commandId: "cmd-timeout" });
   f.setMode("applied");
-  assert.equal((await f.lookup("cmd-timeout", [])).stdout, "Accepted: cmd-timeout (proj-1). Result: draft draft-1.\n");
+  assert.equal((await f.lookup("cmd-timeout", [])).stdout, "Applied: cmd-timeout (proj-1). Result: draft draft-1.\n");
+});
+
+test("lookup reports unknown and gives recovery instructions when no reply arrives", async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.send("cmd-lost")).status, 0);
+  f.setMode("lost");
+  const result = await f.lookup("cmd-lost", []);
+  assert.deepEqual(result, {
+    status: 3,
+    stdout:
+      'the outcome is unknown, the command may not have arrived; check with "factory command cmd-lost", or send the same command again with the same ID.\n',
+    stderr: "",
+  });
+});
+
+test("a lookup without a local record reports unknown", async (t) => {
+  const f = await fixture(t);
+  assert.deepEqual(await f.lookup("cmd-missing"), {
+    status: 3,
+    stdout: '{"status":"unknown","commandId":"cmd-missing"}\n',
+    stderr: "",
+  });
+  assert.deepEqual(f.paths, []);
+});
+
+test("a server-confirmed change is applied in text and JSON", async (t) => {
+  const f = await fixture(t);
+  const result = await f.send("cmd-applied", REVISION, []);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "Applied: cmd-applied (proj-1). Result: draft draft-1.\n");
+  const found = await f.lookup("cmd-applied");
+  assert.equal(found.status, 0, found.stderr);
+  assert.equal(JSON.parse(found.stdout).status, "applied");
+});
+
+test("invalid SDK input is refused before storing an ID, which corrected input can reuse", async (t) => {
+  const f = await fixture(t);
+  const invalid = await f.send("cmd-invalid", "bad revision");
+  assert.deepEqual(
+    { status: invalid.status, posted: f.posted.length, records: await recordFiles(f.stateDir) },
+    { status: 1, posted: 0, records: [] },
+  );
+  assert.equal(JSON.parse(invalid.stderr).code, "invalid_request");
+  assert.equal((await f.send("cmd-invalid")).status, 0);
+  assert.equal(f.posted[0]?.recorded, true);
 });
 
 test("server conflicts and declined receipts use fixed text in both formats", async (t) => {

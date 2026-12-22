@@ -27,7 +27,6 @@ const MESSAGES = new Map<string, string>([
   ["client_unconfigured", "Set FACTORY_API_URL to the API address."],
   ["operation_unavailable", "This operation is unavailable in the selected project."],
   ["receipt_store_unavailable", "The local receipt store is unavailable."],
-  ["command_not_stored", "There is no local record for this command ID."],
   ["receipt_mismatch", "The receipt does not match the stored command."],
   ["request_failed", "The API request failed."],
 ]);
