@@ -1,0 +1,11 @@
+# Fixture: the packages/contracts/settings/keys.yaml line is missing, so C10 must fail.
+**/CHARTER.md @fixture-owner
+/packages/tooling-boundaries/** @fixture-owner
+/.dependency-cruiser.cjs @fixture-owner
+/biome.json @fixture-owner
+/packages/contracts/schemas/** @fixture-owner
+/.github/** @fixture-owner
+/evals/** @fixture-owner
+/packages/contracts/published/** @fixture-owner
+/packages/contracts/scripts/frozen.ts @fixture-owner
+/scripts/public-text.ts @fixture-owner

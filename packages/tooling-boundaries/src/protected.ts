@@ -14,6 +14,10 @@ export const PROTECTED_GLOBS = [
   ".dependency-cruiser.cjs",
   "biome.json",
   "packages/contracts/schemas/**",
+  "packages/contracts/published/**",
+  "packages/contracts/scripts/frozen.ts",
+  "packages/contracts/settings/keys.yaml",
+  "scripts/public-text.ts",
   ".github/**",
   "evals/**",
 ] as const;
