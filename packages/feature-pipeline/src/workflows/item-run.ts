@@ -4,6 +4,8 @@
 import type {
   BoundIntakeSignal,
   HumanStepClosedSignal,
+  HumanStepRefusal,
+  HumanStepRequest,
   Id,
   OwnerCommand,
   OwnerCommandDisposition,
@@ -73,6 +75,8 @@ export class ItemRun {
   readonly #inbox: { readonly rank: Rank; readonly job: () => Promise<void> }[] = [];
   /** A revocation took the stage back to selecting its runtime, and the traversal has not yet noticed. */
   #revoked = false;
+  /** The setup requests the desk has not answered yet. */
+  #setupRequests = 0;
 
   constructor(state: WorkItemState) {
     this.state = state;
@@ -262,9 +266,9 @@ export class ItemRun {
       throw ApplicationFailure.nonRetryable(`cleanup failed for ${failed.join(", ")}`, "cleanup_failed");
   }
 
-  /** Every run child has closed. A stage is not left before, so no run outlives its owner. */
+  /** Every run child has closed and every setup request is answered. No stage or restart comes before. */
   joinRuns(): Promise<void> {
-    return this.waitUntil(() => this.openRuns().length === 0);
+    return this.waitUntil(() => this.openRuns().length === 0 && !this.asksForSetup());
   }
 
   /**
@@ -344,9 +348,47 @@ export class ItemRun {
     return this.state.workDefinition.stages.find((s) => s.stageId === stageId)?.verificationHold?.maxWaitHoldMs;
   }
 
+  asksForSetup(): boolean {
+    return this.#setupRequests > 0;
+  }
+
+  owesSetup(assignmentId: AssignmentId): boolean {
+    return Object.hasOwn(this.state.setups, assignmentId);
+  }
+
+  /** The answer is handled even when a revocation or cancel ends this wait first, so the step is then withdrawn. */
+  async requestSetup(request: HumanStepRequest): Promise<void> {
+    this.#setupRequests += 1;
+    const answered = this.call
+      .requestHumanStep(request)
+      .then((answer) => this.post("step", () => this.#setupAnswered(request.assignmentId, answer)))
+      .finally(() => {
+        this.#setupRequests -= 1;
+      });
+    await this.during(answered);
+  }
+
+  async #setupAnswered(assignmentId: AssignmentId, answer: { stepId: Id } | HumanStepRefusal): Promise<void> {
+    const { setups } = this.state;
+    if ("refused" in answer) {
+      this.state.lastRefusal = answer;
+      delete setups[assignmentId];
+      return;
+    }
+    const { stepId } = answer;
+    if (this.#ended(assignmentId, stepId)?.by === "closed") {
+      delete setups[assignmentId];
+      return;
+    }
+    setups[assignmentId] = { stepId };
+    // The desk's own answer, unlike a late signal, makes the task a waiter again.
+    this.#forget(assignmentId, stepId);
+    await this.openHumanStep(stepId, assignmentId);
+  }
+
   /** A task waits for a step: the step's workflow runs (this item may be its second waiter) and the task waits. */
   async openHumanStep(stepId: Id, assignmentId: AssignmentId): Promise<void> {
-    if (this.#waitsFor(assignmentId, stepId) || this.#isClosed(assignmentId, stepId)) return;
+    if (this.#waitsFor(assignmentId, stepId) || this.#ended(assignmentId, stepId)) return;
     const { projectId, itemId, runs, tasks } = this.state;
     this.state.effectSeq += 1;
     try {
@@ -373,14 +415,27 @@ export class ItemRun {
   async closeHumanStep(closed: HumanStepClosedSignal): Promise<void> {
     const { assignmentId, outcome } = closed;
     const { stepId } = outcome;
-    if (this.#isClosed(assignmentId, stepId)) return;
-    this.state.closedSteps.push({ assignmentId, stepId });
-    if (!this.#waitsFor(assignmentId, stepId)) return;
+    const { setups } = this.state;
+    const waits = this.#waitsFor(assignmentId, stepId);
+    // A step that was done as its waiter was withdrawn is still done; a cancelled one settles only an open wait.
+    if (setups[assignmentId]?.stepId === stepId && (waits || outcome.variant === "done")) delete setups[assignmentId];
+    if (outcome.variant === "done") this.#forget(assignmentId, stepId);
+    this.#end(assignmentId, stepId, "closed");
+    if (!waits) return;
     await this.task(assignmentId, { type: outcome.variant === "done" ? "human_step_done" : "human_step_cancelled" });
   }
 
-  #isClosed(assignmentId: AssignmentId, stepId: Id): boolean {
-    return this.state.closedSteps.some((closed) => closed.assignmentId === assignmentId && closed.stepId === stepId);
+  #ended(assignmentId: AssignmentId, stepId: Id): WorkItemState["endedSteps"][number] | undefined {
+    return this.state.endedSteps.find((ended) => ended.assignmentId === assignmentId && ended.stepId === stepId);
+  }
+
+  #forget(assignmentId: AssignmentId, stepId: Id): void {
+    const { endedSteps } = this.state;
+    this.state.endedSteps = endedSteps.filter((s) => s.assignmentId !== assignmentId || s.stepId !== stepId);
+  }
+
+  #end(assignmentId: AssignmentId, stepId: Id, by: "closed" | "withdrawn"): void {
+    if (this.#ended(assignmentId, stepId) === undefined) this.state.endedSteps.push({ assignmentId, stepId, by });
   }
 
   #waitsFor(assignmentId: AssignmentId, stepId: Id): boolean {
@@ -390,6 +445,7 @@ export class ItemRun {
   }
 
   #withdraw(stepId: Id, assignmentId: AssignmentId): Promise<void> {
+    this.#end(assignmentId, stepId, "withdrawn");
     return this.#signal(() => signalExternal("humanDesk.stepWithdrawn.v1", `hs/${stepId}`, { stepId, assignmentId }));
   }
 

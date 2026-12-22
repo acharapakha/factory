@@ -36,7 +36,7 @@ export interface TaskPlan {
   readonly provider: string;
   readonly profileId: Id;
   readonly dependsOn?: readonly AssignmentId[];
-  /** A setup step only a human can do, asked for when the task first starts. */
+  /** A setup step only a human can do, asked for when the task starts, until it is settled. */
   readonly humanSetup?: HumanStepRequest["origin"];
 }
 
@@ -107,8 +107,10 @@ export interface WorkItemState extends ItemConfig {
   runs: Record<RunId, AssignmentId>;
   /** The run a revocation ended, which the assignment's next run succeeds. */
   revokedRuns: Record<AssignmentId, RunId>;
-  /** The human steps already closed for an assignment: a late or repeated request for one starts no wait. */
-  closedSteps: HumanStepRequestedSignal[];
+  /** The setup steps tasks still owe, whichever run asks: gone once a human ended the step or the desk refused it. */
+  setups: Record<AssignmentId, { readonly stepId: Id | null }>;
+  /** The waits already over for an assignment, closed or withdrawn: a late or repeated request starts none again. */
+  endedSteps: (HumanStepRequestedSignal & { readonly by: "closed" | "withdrawn" })[];
   approval: Approval | null;
   /** The effect operation of the current ship stage. */
   operation: OperationPlan | null;

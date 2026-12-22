@@ -95,9 +95,11 @@ workflow:
 
 - **One writer, one order.** Handlers put jobs in an inbox. At its waits, also while paused, the workflow runs them one at a time: revocations and owner commands first, then human steps, then run results.
 - **Ownership follows from state.** Held slots are the running tasks, waiters are the tasks waiting for a step, and each change of a task owes at most one lease release.
-- **A ship stage passes one way:** the approval with the asked ID and digest, a dispatch under it, a probe that finds each step's effect on its own target, and a stored acceptance. An approval ID is asked for once in the item's life. Everything else reworks or stops the item.
+- **A ship stage passes one way:** the approval with the asked ID and digest, a dispatch under it, a probe that finds each step's effect on its own target, and a stored acceptance that names the same approval. An approval ID is asked for once in the item's life. Everything else reworks or stops the item.
+- **A setup step is owed by the task, not its run.** It is asked for until a human ended the step or the desk refused it, also for a run that replaces a revoked one, and no result counts before.
+- **A wait that is over stays over.** A late request for a step already closed or withdrawn for that assignment starts none.
 - **Refused at the start:** a plan with gates, outputs or checkpoints that no declared call can assess or commit.
 
 ## State
 
-One plain object, passed whole to continue-as-new: intake, item, stage and task states, open runs, the approval and the effect operation, the approvals used, the human steps closed, pending migrations, owner commands with their answers, edge counters and `effectSeq`. Continue-as-new waits for every handler and has no run open.
+One plain object, passed whole to continue-as-new: intake, item, stage and task states, open runs, the approval and the effect operation, the approvals used, the setup steps owed, the waits for human steps that are over, pending migrations, owner commands with their answers, edge counters and `effectSeq`. Continue-as-new waits for every handler and has no run open.

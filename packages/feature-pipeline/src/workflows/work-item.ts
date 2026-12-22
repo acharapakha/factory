@@ -52,7 +52,8 @@ function initialState(start: WorkItemStart, initialStage: string): WorkItemState
     tasks: {},
     runs: {},
     revokedRuns: {},
-    closedSteps: [],
+    setups: {},
+    endedSteps: [],
     approval: null,
     operation: null,
     usedApprovals: [],
@@ -166,7 +167,8 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   if (state.item.tag === "cancelled" && state.operation?.tag === "in_progress") {
     state.lastEscalation = "cancelled_with_ship_operation_in_progress";
   }
-  await run.settle(() => run.openRuns().length === 0 && allHandlersFinished());
+  // The item has ended for everyone else; it stays only to close its runs and withdraw a step the desk still opens.
+  await run.settle(() => run.openRuns().length === 0 && !run.asksForSetup() && allHandlersFinished());
   const { item, effectSeq, edgeCounters, continuedRuns, lastEscalation } = state;
   return { intake: state.intake, item, effectSeq, edgeCounters, continuedRuns, lastEscalation };
 }

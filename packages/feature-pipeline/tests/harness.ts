@@ -168,6 +168,19 @@ export const RELEASED = {
   quarantinedResourceIds: [],
 };
 
+/** A stored acceptance, without the approval it is of. */
+export const ACCEPTED = {
+  revisionRef: "rev-1",
+  target: { system: "vcs", object: "example-org/example-repo:main", revision: "2".repeat(40) },
+  revisionDigest: DIGEST,
+  approver: { instanceId: "inst-1", kind: "human" as const, actorId: "owner-1" },
+  policyRevision: "pol-1",
+  evidenceRefs: ["ev-1"],
+  changeSetLabels: LABELS,
+  parents: [],
+  snapshotLabels: { untrusted: true, sensitive: true, uSources: ["ev-1"], sSources: ["ev-1"] },
+};
+
 /** The answers of a healthy factory. The broker's receipts are `observed`: only a probe verifies. */
 function healthy(): Fakes {
   let revision = 0;
@@ -228,18 +241,7 @@ function healthy(): Fakes {
       observationRefs: [],
       completionEvidenceRef: "ev-probe",
     }),
-    "gate.recordAccepted.v1": async ({ approvalId }) => ({
-      revisionRef: "rev-1",
-      target: { system: "vcs", object: "example-org/example-repo:main", revision: "2".repeat(40) },
-      revisionDigest: DIGEST,
-      integrityDecisionRef: approvalId,
-      approver: { instanceId: "inst-1", kind: "human", actorId: "owner-1" },
-      policyRevision: "pol-1",
-      evidenceRefs: ["ev-1"],
-      changeSetLabels: LABELS,
-      parents: [],
-      snapshotLabels: { untrusted: true, sensitive: true, uSources: ["ev-1"], sSources: ["ev-1"] },
-    }),
+    "gate.recordAccepted.v1": async ({ approvalId }) => ({ ...ACCEPTED, integrityDecisionRef: approvalId }),
   };
 }
 
@@ -431,6 +433,18 @@ export class Item {
   /** The signals the item sent so far, in order. */
   async sent(): Promise<Sent[]> {
     return sentSignals(await this.#handle.fetchHistory());
+  }
+
+  /** Waits until the item withdrew from the step and the step's workflow, having no other waiter, ended. */
+  async withdrawn(stepId: string): Promise<void> {
+    for (let tries = 0; tries < 100; tries += 1) {
+      const told = (await this.sent()).some(
+        ({ to, name }) => to === `hs/${stepId}` && name === "humanDesk.stepWithdrawn.v1",
+      );
+      if (told && (await this.child(`hs/${stepId}`)) === "COMPLETED") return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.fail(`the item never withdrew from ${stepId}`);
   }
 
   /** How the child ended, or "open". */

@@ -22,6 +22,9 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     plan.tasks.map(({ taskId }) => [taskId, { tag: "pending", assignmentId: taskId }] as const),
   );
   state.revokedRuns = {};
+  state.setups = Object.fromEntries(
+    plan.tasks.flatMap(({ taskId, humanSetup }) => (humanSetup === undefined ? [] : [[taskId, { stepId: null }]])),
+  );
   state.approval = null;
   state.operation = null;
   state.stage = {
@@ -159,12 +162,24 @@ async function startTask(run: ItemRun, plan: TaskPlan, runtime: StageRuntime): P
   if (state.tasks[taskId]?.tag === "pending") await run.task(taskId, { type: "deps_satisfied" });
   const task = state.tasks[taskId];
   if (task?.tag !== "ready") return;
+  const { projectId, itemId, traversalId } = runtime;
+  /** Asks for the setup step while the task owes it. */
+  const settleSetup = async (runId: RunId): Promise<void> => {
+    if (humanSetup === undefined || !run.owesSetup(taskId)) return;
+    await run.requestSetup({
+      scope: { projectId, itemId, traversalId, assignmentId: taskId, runId },
+      assignmentId: taskId,
+      commandId: newCommandId(),
+      origin: humanSetup,
+    });
+  };
   // A run that outlived the wait goes on; otherwise a new one succeeds it.
   if (task.runId !== null && state.runs[task.runId] !== undefined) {
+    // The task stays ready meanwhile, so the end of its run cannot finish it.
+    if (run.owesSetup(taskId)) return settleSetup(task.runId);
     await run.task(taskId, { type: "run_started", runId: task.runId });
     return;
   }
-  const { projectId, itemId, traversalId } = runtime;
   const revoked = state.revokedRuns[taskId];
   const predecessor =
     task.runId !== null
@@ -194,17 +209,7 @@ async function startTask(run: ItemRun, plan: TaskPlan, runtime: StageRuntime): P
   state.runs[runId] = taskId;
   await run.task(taskId, { type: "run_started", runId });
   try {
-    if (humanSetup === undefined || predecessor !== undefined) return;
-    const step = await run.during(
-      run.call.requestHumanStep({
-        scope: { projectId, itemId, traversalId, assignmentId: taskId, runId },
-        assignmentId: taskId,
-        commandId: newCommandId(),
-        origin: humanSetup,
-      }),
-    );
-    if ("refused" in step) state.lastRefusal = step;
-    else await run.openHumanStep(step.stepId, taskId);
+    await settleSetup(runId);
   } finally {
     // Only now: a run that ended meanwhile must not finish its task before the wait it needs has begun.
     run.follow(runId, child.result());
