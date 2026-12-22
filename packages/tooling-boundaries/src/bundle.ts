@@ -182,9 +182,11 @@ function folder(body: readonly unknown[], length: number): Folder {
         const id = field(declarator, "id");
         const name = identifierName(id);
         const init = field(declarator, "init");
-        if (kind === "const" && name !== undefined && init !== undefined && init !== null)
-          consts.set(name, [...(consts.get(name) ?? []), init]);
-        else bindAll(patternNames(id));
+        if (kind === "const" && name !== undefined && init !== undefined && init !== null) {
+          const inits = consts.get(name);
+          if (inits === undefined) consts.set(name, [init]);
+          else inits.push(init);
+        } else bindAll(patternNames(id));
       }
     }
     if (type === "CatchClause") bindAll(patternNames(field(node, "param")));
@@ -227,10 +229,11 @@ function folder(body: readonly unknown[], length: number): Folder {
     return values.every((v): v is readonly string[] => v !== undefined) ? values : undefined;
   };
   function fold(node: unknown): readonly string[] | undefined {
-    if (over || ++steps > maxSteps) return exceed();
+    if (over) return undefined;
     const expression = unwrap(node);
     if (typeof expression !== "object" || expression === null) return undefined;
     if (memo.has(expression)) return memo.get(expression);
+    if (++steps > maxSteps) return exceed();
     if (active.has(expression)) return undefined; // A cycle never settles to a constant.
     active.add(expression);
     const value = compute(expression);
