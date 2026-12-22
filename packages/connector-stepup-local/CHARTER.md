@@ -21,11 +21,13 @@ Verifies one-time codes locally for approvals bound to a digest. It implements t
 
 ## Interface
 
-- `localStepUp({ seed, recoveryHashes, store, now? })` returns a `StepUp` for one owner. Supply the seed as raw bytes and the SHA-256 hashes of high-entropy recovery codes as lower-case hex. Invalid credentials throw a value-free `RangeError`. The clock defaults to `Date.now`.
+- `localStepUp({ seed, recoveryHashes, store, now?, monotonicNow? })` returns a `StepUp` for one owner. Supply the seed as raw bytes and the SHA-256 hashes of high-entropy recovery codes as lower-case hex. Invalid credentials throw a value-free `RangeError`. Wall time defaults to `Date.now` and drives TOTP. Elapsed time defaults to `process.hrtime.bigint()` converted to whole milliseconds. All bindings sharing a store must use the same reliable monotonic time base for its entire lifetime.
 - Six ASCII digits select RFC 6238 with HMAC-SHA-1 and a 30-second step. The previous, current and next steps are eligible. Other answers are checked against recovery hashes. A successful answer consumes the matched step or recovery hash across all challenges for this owner.
-- Each challenge lasts five minutes. Opening a challenge removes expired entries. The owner's fifth consecutive failure closes all pending challenges and blocks issue and verification for fifteen minutes. Only that result sets `notifyOwner`. Times are whole milliseconds since the epoch.
+- A challenge expires when either clock advances five minutes from issue. Opening a challenge removes expired entries. If wall time moves backwards by any amount between calls to `challenge` or `verify`, close all pending challenges before handling the call and use the corrected time as the new baseline. Keep the failure count, lock and spent credentials. A fresh challenge can be issued immediately if unlocked.
+- The owner's fifth consecutive failure closes all pending challenges and blocks issue and verification for fifteen monotonic minutes. Only that result sets `notifyOwner`. Each `lockedUntil` projects the remaining duration onto current wall time in epoch milliseconds. A wall clock change cannot alter the duration. Invalid clocks or a regressing monotonic source fail closed.
+- `health()` checks readiness without advancing clock readings or expiring state.
 - No call logs or returns a seed, code or recovery hash.
 
 ## State
 
-Use one `StepUpStore` per owner across calls. Its `transact` serializes access to pending challenges, the owner’s consecutive failure count, the lock deadline, used steps and spent recovery hashes. Successful verification or lock expiry resets the count. Storage errors fail closed. `memoryStepUpStore()` is for tests only and loses state at restart.
+Use one `StepUpStore` per owner across calls. Its `transact` serializes issue and verification across all challenges, clock readings, failures, the lock deadline, used steps and spent recovery hashes. Commit changes together before returning even an error result, since a wrong answer spends an attempt. Discard changes on exceptions or commit failure and retry only from a fresh snapshot. Successful verification or lock expiry resets the count. Storage errors fail closed. `memoryStepUpStore()` is for tests only and loses state at restart.

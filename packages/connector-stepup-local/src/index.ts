@@ -9,6 +9,7 @@ interface Pending {
   readonly approvalId: string;
   readonly aggregateDigest: string;
   readonly issuedAt: number;
+  readonly issuedTick: number;
 }
 
 interface OwnerState {
@@ -16,26 +17,42 @@ interface OwnerState {
   readonly usedSteps: Set<number>;
   readonly usedRecoveryHashes: Set<string>;
   failures: number;
-  lockedUntil: number;
+  unlockTick: number;
+  lastWall: number;
+  lastTick: number;
 }
 
-/** One owner. Serialize calls and commit all changes together before returning the result. */
+/** Serialize every call for one owner. Commit even error results (a guess spent an attempt).
+ * On exception or commit failure discard the snapshot. Retries start from fresh committed state. */
 export interface StepUpStore {
   transact<T>(operation: (state: OwnerState) => T): Promise<T>;
 }
 
-/** Test storage. The callback runs synchronously, with no yield between lookup and consumption. */
+/** Test storage. Queue the whole transaction, including the yield before commit. */
 export function memoryStepUpStore(): StepUpStore {
-  const state: OwnerState = {
+  let state: OwnerState = {
     pending: new Map(),
     usedSteps: new Set(),
     usedRecoveryHashes: new Set(),
     failures: 0,
-    lockedUntil: 0,
+    unlockTick: 0,
+    lastWall: 0,
+    lastTick: 0,
   };
+  let tail = Promise.resolve();
   return {
-    async transact(operation) {
-      return operation(state);
+    transact(operation) {
+      const result = tail.then(async () => {
+        const draft = structuredClone(state);
+        const value = await operation(draft);
+        state = draft;
+        return value;
+      });
+      tail = result.then(
+        () => undefined,
+        () => undefined,
+      );
+      return result;
     },
   };
 }
@@ -47,6 +64,8 @@ export interface LocalStepUpOptions {
   readonly store: StepUpStore;
   /** Whole milliseconds since the epoch. */
   readonly now?: () => number;
+  /** Monotonic milliseconds on a common time base for the lifetime of the owner store. */
+  readonly monotonicNow?: () => number;
 }
 
 const failure = (error: StepUpError): StepUpResult<never> => ({ ok: false, error });
@@ -72,7 +91,17 @@ function matchedStep(seed: Uint8Array, code: string, now: number): number | unde
   return match;
 }
 
-export function localStepUp({ seed, recoveryHashes, store, now = Date.now }: LocalStepUpOptions): StepUp {
+function expired(pending: Pending, wall: number, tick: number) {
+  return tick - pending.issuedTick >= TTL_MS || wall - pending.issuedAt >= TTL_MS;
+}
+
+export function localStepUp({
+  seed,
+  recoveryHashes,
+  store,
+  now = Date.now,
+  monotonicNow = () => Number(process.hrtime.bigint() / 1_000_000n),
+}: LocalStepUpOptions): StepUp {
   if (!(seed instanceof Uint8Array) || seed.length < 16 || !Array.isArray(recoveryHashes))
     throw new RangeError("invalid step-up credentials");
   const key = Buffer.from(seed);
@@ -101,28 +130,46 @@ export function localStepUp({ seed, recoveryHashes, store, now = Date.now }: Loc
     return { method: "recovery" };
   }
 
-  async function run<T>(operation: (state: OwnerState, at: number) => StepUpResult<T>): Promise<StepUpResult<T>> {
+  async function run<T>(
+    operation: (state: OwnerState, at: number, tick: number) => StepUpResult<T>,
+  ): Promise<StepUpResult<T>> {
     try {
       return await store.transact((state) => {
         const at = now();
-        if (!isTime(at) || !isTime(at + LOCK_MS) || !isTime(state.lockedUntil))
+        const tick = monotonicNow();
+        if (!isTime(at) || !isTime(at + LOCK_MS) || !isTime(tick) || !isTime(tick + LOCK_MS))
           return failure({ kind: "invalid_input" });
         if (
+          !isTime(state.lastWall) ||
+          !isTime(state.lastTick) ||
+          tick < state.lastTick ||
+          !isTime(state.unlockTick) ||
+          state.unlockTick > tick + LOCK_MS ||
           !Number.isInteger(state.failures) ||
           state.failures < 0 ||
           state.failures > MAX_FAILURES ||
-          (state.failures === MAX_FAILURES) !== state.lockedUntil > 0
+          (state.failures === MAX_FAILURES) !== state.unlockTick > 0
         )
           return failure({ kind: "unavailable" });
-        if (state.lockedUntil > 0 && at >= state.lockedUntil) {
-          state.failures = 0;
-          state.lockedUntil = 0;
-        }
-        return operation(state, at);
+        return operation(state, at, tick);
       });
     } catch {
       return failure({ kind: "unavailable" });
     }
+  }
+
+  function update<T>(operation: (state: OwnerState, at: number, tick: number) => StepUpResult<T>) {
+    return run<T>((state, at, tick) => {
+      // Rebase immediately after invalidation. A single future reading must not block new challenges.
+      if (at < state.lastWall) state.pending.clear();
+      state.lastWall = at;
+      state.lastTick = tick;
+      if (state.unlockTick > 0 && tick >= state.unlockTick) {
+        state.failures = 0;
+        state.unlockTick = 0;
+      }
+      return operation(state, at, tick);
+    });
   }
 
   return {
@@ -132,28 +179,35 @@ export function localStepUp({ seed, recoveryHashes, store, now = Date.now }: Loc
       return result.ok ? { status: "ok" } : { status: "unavailable", reason: "step-up unavailable" };
     },
     challenge(approvalId, aggregateDigest) {
-      return run<ChallengeId>((state, at) => {
+      return update<ChallengeId>((state, at, tick) => {
         if (!isText(approvalId) || !isText(aggregateDigest)) return failure({ kind: "invalid_input" });
-        if (at < state.lockedUntil)
-          return failure({ kind: "locked", lockedUntil: state.lockedUntil, notifyOwner: false });
+        if (tick < state.unlockTick)
+          return failure({ kind: "locked", lockedUntil: at + (state.unlockTick - tick), notifyOwner: false });
         for (const [id, pending] of state.pending) {
-          if (at - pending.issuedAt >= TTL_MS) state.pending.delete(id);
+          if (expired(pending, at, tick)) state.pending.delete(id);
         }
         const id = randomUUID();
-        state.pending.set(id, { approvalId, aggregateDigest, issuedAt: at });
+        state.pending.set(id, { approvalId, aggregateDigest, issuedAt: at, issuedTick: tick });
         return { ok: true, value: id };
       });
     },
     verify(challengeId, code, expectedDigest) {
-      return run<StepUpRef>((state, at) => {
+      return update<StepUpRef>((state, at, tick) => {
         const pending = state.pending.get(challengeId);
         if (!pending) return failure({ kind: "challenge_closed" });
-        if (at < state.lockedUntil)
-          return failure({ kind: "locked", lockedUntil: state.lockedUntil, notifyOwner: false });
+        if (tick < state.unlockTick)
+          return failure({ kind: "locked", lockedUntil: at + (state.unlockTick - tick), notifyOwner: false });
         const { approvalId, aggregateDigest, issuedAt } = pending;
-        if (!isText(approvalId) || !isText(aggregateDigest) || !isTime(issuedAt) || at < issuedAt)
+        if (
+          !isText(approvalId) ||
+          !isText(aggregateDigest) ||
+          !isTime(issuedAt) ||
+          at < issuedAt ||
+          !isTime(pending.issuedTick) ||
+          tick < pending.issuedTick
+        )
           return failure({ kind: "invalid_input" });
-        if (at - issuedAt >= TTL_MS) {
+        if (expired(pending, at, tick)) {
           state.pending.delete(challengeId);
           return failure({ kind: "challenge_expired" });
         }
@@ -169,8 +223,8 @@ export function localStepUp({ seed, recoveryHashes, store, now = Date.now }: Loc
         if (state.failures < MAX_FAILURES)
           return failure({ kind: "invalid_code", attemptsLeft: MAX_FAILURES - state.failures });
         state.pending.clear();
-        state.lockedUntil = at + LOCK_MS;
-        return failure({ kind: "locked", lockedUntil: state.lockedUntil, notifyOwner: true });
+        state.unlockTick = tick + LOCK_MS;
+        return failure({ kind: "locked", lockedUntil: at + LOCK_MS, notifyOwner: true });
       });
     },
   };

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { inspect } from "node:util";
-import { localStepUp, memoryStepUpStore } from "@acharapakha/factory-connector-stepup-local";
+import { localStepUp, memoryStepUpStore, type StepUpStore } from "@acharapakha/factory-connector-stepup-local";
 import type { StepUp, StepUpResult } from "@acharapakha/factory-ports/step-up";
 import { stepUpConformance } from "@acharapakha/factory-ports/step-up/conformance";
 
@@ -14,7 +14,11 @@ const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const recoveryHashes = [hash(recovery), hash("fixture-recovery-two")];
 const options = () => ({ seed, recoveryHashes, store: memoryStepUpStore(), now: () => 59_000 });
 
-stepUpConformance("connector-stepup-local", async (now) => localStepUp({ ...options(), now }), "081804");
+stepUpConformance("connector-stepup-local", async (now) => localStepUp({ ...options(), now, monotonicNow: now }), {
+  validCode: "081804",
+  otherCode: recovery,
+  seed,
+});
 
 function value<T>(result: StepUpResult<T>): T {
   if (!result.ok) assert.fail("expected success");
@@ -122,9 +126,9 @@ test("fails closed on invalid times and a clock before issue", async () => {
     assert.deepEqual(await port.challenge("ap-1", digest), { ok: false, error: { kind: "invalid_input" } });
   }
   now = 58_999;
-  assert.deepEqual(await port.verify(id, recovery, digest), { ok: false, error: { kind: "invalid_input" } });
+  assert.equal((await port.verify(id, recovery, digest)).ok, false);
   now = 59_000;
-  value(await port.verify(id, recovery, digest));
+  assert.deepEqual(await port.verify(id, recovery, digest), closed);
 });
 
 // Why: neither a failed commit nor an exception containing a secret may reach callers as proof or diagnostic text.
@@ -172,4 +176,133 @@ test("no seed, answer or recovery hash appears in output or return values", asyn
     assert.equal(text.includes(secret), false);
   }
   for (const write of writes) assert.equal(write.mock.callCount(), 0);
+});
+
+const closed = { ok: false, error: { kind: "challenge_closed" } };
+function controlled() {
+  const clock = { wall: 2_000_000_000_000, elapsed: 0 };
+  const config = { ...options(), now: () => clock.wall, monotonicNow: () => clock.elapsed };
+  return { clock, port: localStepUp(config), other: localStepUp(config), store: config.store };
+}
+
+async function lock(port: StepUp) {
+  const id = await issue(port);
+  for (let count = 0; count < 4; count++) assert.equal((await port.verify(id, "", digest)).ok, false);
+  const last = await port.verify(id, "", digest);
+  assert.ok(!last.ok && last.error.kind === "locked" && last.error.notifyOwner);
+}
+
+for (const jump of [1, 300_000_000_000]) {
+  // Why: a correction within the lifetime and a correction before issue invalidate every pending challenge.
+  test(`a backwards step of ${jump} ms closes pending challenges without resetting attempts`, async () => {
+    const { clock, port, other } = controlled();
+    const id = await issue(port);
+    clock.wall += 1000;
+    clock.elapsed += 1000;
+    const second = await issue(port);
+    await port.verify(id, "", digest);
+    clock.wall -= jump;
+    const fresh = await issue(other);
+    assert.deepEqual(await port.verify(id, recovery, digest), closed);
+    assert.deepEqual(await port.verify(fresh, "", digest), {
+      ok: false,
+      error: { kind: "invalid_code", attemptsLeft: 3 },
+    });
+    clock.wall += jump;
+    assert.deepEqual(await port.verify(second, recovery, digest), closed);
+  });
+
+  // Why: neither direction can alter the time remaining, even if the fifth failure used a false wall time.
+  test(`a wall correction of ${jump} ms preserves the elapsed lock deadline`, async () => {
+    const { clock, port, other } = controlled();
+    await lock(port);
+    clock.wall -= jump;
+    const deadline = clock.wall + 900_000;
+    const blocked = { ok: false, error: { kind: "locked", lockedUntil: deadline, notifyOwner: false } };
+    assert.deepEqual(await other.challenge("ap", digest), blocked);
+    clock.elapsed = 899_999;
+    clock.wall += 899_999;
+    assert.deepEqual(await port.challenge("ap", digest), blocked);
+    clock.elapsed++;
+    clock.wall++;
+    await issue(other);
+  });
+}
+
+// Why: verify itself can be the first call to see a regression inside the original lifetime.
+test("verification closes every challenge on a small rollback and permits fresh proof", async () => {
+  const { clock, port, other } = controlled();
+  const id = await issue(port);
+  clock.wall += 1000;
+  clock.elapsed += 1000;
+  const second = await issue(port);
+  clock.wall--;
+  assert.deepEqual(await other.verify(id, recovery, digest), closed);
+  clock.wall++;
+  assert.deepEqual(await port.verify(second, recovery, digest), closed);
+  value(await port.verify(await issue(port), recovery, digest));
+});
+
+// Why: a transient future reading must neither unlock nor poison subsequent requests.
+test("a forward spike cannot end a lock early", async () => {
+  const { clock, port } = controlled();
+  await lock(port);
+  clock.wall += 300_000_000_000;
+  assert.equal((await port.challenge("ap", digest)).ok, false);
+  clock.wall -= 300_000_000_000;
+  assert.equal((await port.challenge("ap", digest)).ok, false);
+  clock.elapsed += 900_000;
+  await issue(port);
+});
+
+// Why: no intervening call is needed to enforce a challenge lifetime.
+test("elapsed time expires a challenge even when wall time stalls", async () => {
+  const { clock, port } = controlled();
+  const id = await issue(port);
+  clock.elapsed += 300_000;
+  assert.deepEqual(await port.verify(id, recovery, digest), { ok: false, error: { kind: "challenge_expired" } });
+});
+
+// Why: probing readiness is never allowed to expire a lock or advance either clock in storage.
+test("health leaves expired and active lock state untouched", async () => {
+  const { clock, port, store } = controlled();
+  await lock(port);
+  const snapshot = () => store.transact((state) => structuredClone(state));
+  const before = await snapshot();
+  clock.wall += 900_000;
+  assert.deepEqual(await port.health(), { status: "ok" });
+  assert.deepEqual(await snapshot(), before);
+  clock.wall -= 900_000;
+  assert.equal((await port.challenge("ap", digest)).ok, false);
+  clock.elapsed += 900_000;
+  assert.deepEqual(await port.health(), { status: "ok" });
+  assert.deepEqual(await snapshot(), before);
+});
+
+// Why: a failed commit must leave the challenge, credential and attempt count available for retry.
+test("a failed commit discards changes made by verification", async () => {
+  const config = options();
+  let abort = false;
+  let changed = false;
+  const store: StepUpStore = {
+    transact(operation) {
+      return config.store.transact((state) => {
+        const result = operation(state);
+        if (abort) {
+          changed = state.pending.size === 0 && state.usedRecoveryHashes.has(hash(recovery)) && state.failures === 0;
+          throw new Error(recovery);
+        }
+        return result;
+      });
+    },
+  };
+  const port = localStepUp({ ...config, store });
+  const id = await issue(port);
+  await port.verify(id, "", digest);
+  abort = true;
+  assert.deepEqual(await port.verify(id, recovery, digest), { ok: false, error: { kind: "unavailable" } });
+  assert.ok(changed);
+  abort = false;
+  assert.deepEqual(await port.verify(id, "", digest), { ok: false, error: { kind: "invalid_code", attemptsLeft: 3 } });
+  value(await port.verify(id, recovery, digest));
 });
