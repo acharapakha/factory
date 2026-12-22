@@ -3,7 +3,7 @@
 // event a state does not list is refused, and a final check maps to exactly one event.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { FinalCheck } from "@acharapakha/factory-contracts";
+import type { ApprovalScope, ApprovalStepScope, FinalCheck } from "@acharapakha/factory-contracts";
 import {
   type AuthorizationEffect,
   type AuthorizationEvent,
@@ -12,13 +12,18 @@ import {
   type FinalCheckEventType,
   finalCheckEvent,
   type InvocationKey,
+  type InvocationRow,
   type Requirement,
   receiveRequest,
 } from "../src/index.ts";
 import { machineRows } from "./machine-file.ts";
-import { entry, MERGE, OPEN_PR, PUSH, PUSH_ENTRY } from "./machine-fixtures.ts";
+import { approvalScope, entry, MERGE, OPEN_PR, PUSH, PUSH_ENTRY, row } from "./machine-fixtures.ts";
 
 const REV = "policy-1";
+const OTHER_PAYLOAD = entry(
+  { ...PUSH, finalRepresentationDigest: `sha256:${"9".repeat(64)}` },
+  PUSH_ENTRY.stepScopeDigest,
+);
 const INV: InvocationKey = { approvalId: "apr-1", stepScopeDigest: PUSH_ENTRY.stepScopeDigest };
 const step = PUSH;
 
@@ -56,13 +61,13 @@ const EVENTS = {
   checks_pass: { type: "checks_pass" },
   checks_fail_reviewable: { type: "checks_fail_reviewable", check: "secret_scan" },
   checks_fail_final: { type: "checks_fail_final", check: "destination" },
-  approved: { type: "approved", approvalId: "apr-1", scope: PUSH_ENTRY },
+  approved: { type: "approved", approval: approvalScope(), rows: [] },
   approval_denied: { type: "approval_denied" },
   approval_expired: { type: "approval_expired" },
   approval_voided: { type: "approval_voided" },
   dispatch_requested: { type: "dispatch_requested" },
   final_check_allowed: { type: "final_check_allowed" },
-  final_check_reassessment_required: { type: "final_check_reassessment_required" },
+  final_check_reassessment_required: { type: "final_check_reassessment_required", policyRevision: "policy-2" },
   final_check_denied: { type: "final_check_denied" },
   final_check_condition_unmet: { type: "final_check_condition_unmet" },
   dispatch_ended_without_effect: { type: "dispatch_ended_without_effect", reserved: true },
@@ -184,7 +189,7 @@ const ROWS: Readonly<Record<string, Row>> = {
   "rechecking.final_check_reassessment_required.evaluated": {
     from: STATES.rechecking,
     event: EVENTS.final_check_reassessment_required,
-    to: STATES.evaluated,
+    to: { ...STATES.evaluated, policyRevision: "policy-2" },
     effects: [{ kind: "void_approval", approvalId: "apr-1" }],
   },
   "rechecking.final_check_denied.denied": {
@@ -200,11 +205,7 @@ const ROWS: Readonly<Record<string, Row>> = {
   },
   "approval_pending.approved.denied": {
     from: STATES.approval_pending,
-    event: {
-      type: "approved",
-      approvalId: "apr-1",
-      scope: entry({ ...PUSH, finalRepresentationDigest: `sha256:${"9".repeat(64)}` }, PUSH_ENTRY.stepScopeDigest),
-    },
+    event: { type: "approved", approval: approvalScope({ steps: [OTHER_PAYLOAD] }), rows: [] },
     ...denied({ reason: "digest_changed" }),
   },
   "authorized.effect_observed.consumed": {
@@ -301,31 +302,42 @@ test("decide: every requirement reaches the design's outcome, and a floor always
   }
 });
 
-// Why: an approval allows only the exact step it scoped; any other digest, step or target must be denied,
-// or one approval could be spent on a different effect.
-test("approved: only the scope of exactly this step allows it; a changed digest or another step is denied", () => {
-  const cases = [
-    [PUSH_ENTRY, "allowed"],
+// Why: an approval allows only through its own free entry for this exact step; another digest, step, target
+// or an entry at its limit must be denied, or one approval could be spent twice or on a different effect.
+test("approved: only a free entry of this approval for exactly this step allows it", () => {
+  const only = (e: ApprovalStepScope) => approvalScope({ steps: [e] });
+  const cases: readonly [ApprovalScope, readonly InvocationRow[], string][] = [
+    [only(PUSH_ENTRY), [], "allowed"],
+    [only(OTHER_PAYLOAD), [], "digest_changed"],
+    [only(entry(MERGE, PUSH_ENTRY.stepScopeDigest)), [], "scope_mismatch"],
+    [only(entry(OPEN_PR, PUSH_ENTRY.stepScopeDigest)), [], "scope_mismatch"],
     [
-      entry({ ...PUSH, finalRepresentationDigest: `sha256:${"9".repeat(64)}` }, PUSH_ENTRY.stepScopeDigest),
-      "digest_changed",
-    ],
-    [entry(MERGE, PUSH_ENTRY.stepScopeDigest), "scope_mismatch"],
-    [entry(OPEN_PR, PUSH_ENTRY.stepScopeDigest), "scope_mismatch"],
-    [
-      entry({ ...PUSH, targetRef: { ...PUSH.targetRef, object: "refs/heads/main" } }, PUSH_ENTRY.stepScopeDigest),
+      only(entry({ ...PUSH, targetRef: { ...PUSH.targetRef, object: "refs/heads/main" } }, PUSH_ENTRY.stepScopeDigest)),
+      [],
       "scope_mismatch",
     ],
-    [
-      entry({ ...PUSH, targetRef: { system: "git", object: PUSH.targetRef.object } }, PUSH_ENTRY.stepScopeDigest),
-      "scope_mismatch",
-    ],
-    [entry({ ...PUSH, operationKey: "op-head-2" }, PUSH_ENTRY.stepScopeDigest), "scope_mismatch"],
-  ] as const;
-  for (const [scope, outcome] of cases) {
-    const s = next(STATES.approval_pending, { type: "approved", approvalId: "apr-1", scope }).state;
-    assert.equal(s.tag === "denied" ? s.denial.reason : s.tag, outcome, JSON.stringify(scope.targetRef));
+    [only(entry({ ...PUSH, operationKey: "op-head-2" }, PUSH_ENTRY.stepScopeDigest)), [], "scope_mismatch"],
+    [only(PUSH_ENTRY), [row("apr-1", PUSH_ENTRY, "consumed")], "at_limit"],
+    [only(PUSH_ENTRY), [row("apr-1", PUSH_ENTRY, "reserved")], "at_limit"],
+    [only(PUSH_ENTRY), [row("apr-1", PUSH_ENTRY, "released"), row("apr-9", PUSH_ENTRY, "consumed")], "allowed"],
+  ];
+  for (const [approval, rows, outcome] of cases) {
+    const s = next(STATES.approval_pending, { type: "approved", approval, rows }).state;
+    assert.equal(s.tag === "denied" ? s.denial.reason : s.tag, outcome, JSON.stringify([approval.steps[0], rows]));
   }
+  const other = next(STATES.approval_pending, {
+    type: "approved",
+    approval: approvalScope({ approvalId: "apr-7" }),
+    rows: [],
+  });
+  assert.deepEqual(
+    other.state.tag === "allowed" && other.state.invocation,
+    {
+      approvalId: "apr-7",
+      stepScopeDigest: PUSH_ENTRY.stepScopeDigest,
+    },
+    "the invocation is keyed by the approval that allowed it",
+  );
 });
 
 // Why: a reservation is given back only when the attempt reserved one under an approval; releasing one that
@@ -389,16 +401,26 @@ test("finalCheckEvent: one event per check; condition_unmet only when conditions
   const cases: readonly [Partial<FinalCheck>, FinalCheckEventType][] = [
     [{}, "final_check_allowed"],
     [{ result: "reassessment_required", digestMatches: false }, "final_check_reassessment_required"],
+    [{ result: "reassessment_required", revocationClear: false }, "final_check_denied"],
+    [{ result: "reassessment_required", generationValid: false }, "final_check_denied"],
     [{ result: "denied" }, "final_check_denied"],
     [{ result: "denied", conditionsSatisfied: false }, "final_check_condition_unmet"],
     [{ result: "denied", conditionsSatisfied: false, revocationClear: false }, "final_check_denied"],
     [{ result: "denied", approvalValid: false }, "final_check_denied"],
     [{ result: "allowed", digestMatches: false }, "final_check_denied"],
     [{ result: "allowed", generationValid: false }, "final_check_denied"],
-    [{ result: "allowed", conditionsSatisfied: false }, "final_check_condition_unmet"],
+    [{ result: "allowed", conditionsSatisfied: false }, "final_check_denied"],
   ];
   for (const [fields, event] of cases)
-    assert.equal(finalCheckEvent({ ...CHECK, ...fields }), event, JSON.stringify(fields));
+    assert.equal(finalCheckEvent({ ...CHECK, ...fields }).type, event, JSON.stringify(fields));
+});
+
+// Why: a reassessment re-evaluates under the revision the final check ran against, not the stale one.
+test("finalCheckEvent: a reassessment carries the check's policy revision", () => {
+  assert.deepEqual(finalCheckEvent({ ...CHECK, result: "reassessment_required", policyRevision: "policy-5" }), {
+    type: "final_check_reassessment_required",
+    policyRevision: "policy-5",
+  });
 });
 
 // Why: the entry point builds the only legal start, so no caller can open an authorization mid-way.

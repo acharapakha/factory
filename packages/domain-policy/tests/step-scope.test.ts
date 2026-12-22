@@ -36,6 +36,7 @@ test("each step matches only its own entry; any other step, target or digest is 
     { ...PUSH, targetRef: { ...PUSH.targetRef, system: "tracker" } },
     { ...PUSH, targetRef: { ...PUSH.targetRef, revision: "rev-2" } },
     { ...PUSH, targetRef: { system: "git", object: PUSH.targetRef.object } },
+    { ...PUSH, targetRef: { system: "git", object: PUSH.targetRef.object, revision: "rev-9" } },
     { ...OPEN_PR, targetRef: { ...OPEN_PR.targetRef, revision: "rev-1" } },
   ];
   for (const step of mismatches) {

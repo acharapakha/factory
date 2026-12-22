@@ -2,7 +2,7 @@
 // where, and in which order guards are tried) is generated from machines/authorization.machine.json;
 // this file holds each state's data, each guard's condition and what each transition emits.
 
-import type { ApprovalStepScope, Digest, FinalCheck } from "@acharapakha/factory-contracts";
+import type { ApprovalScope, Digest, FinalCheck } from "@acharapakha/factory-contracts";
 import { err, ok, type Transition } from "@acharapakha/factory-kernel";
 import { type Builder, bind } from "./machine.ts";
 import {
@@ -13,7 +13,7 @@ import {
   type FromOf,
   type ToOf,
 } from "./machines/authorization.generated.ts";
-import { isScopeOf, type StepFacts } from "./step-scope.ts";
+import { type InvocationRow, isScopeOf, matchStepScope, type StepFacts } from "./step-scope.ts";
 
 /** The invocation record an approved step draws on: (approvalId, stepScopeDigest). */
 export interface InvocationKey {
@@ -31,6 +31,7 @@ export type RejectionReason = "unauthenticated" | "attempt_superseded";
  * - `undecidable`: no decision rule held (fails closed);
  * - `check_failed`: a deterministic check failed for good (`check` names it);
  * - `digest_changed`, `scope_mismatch`: the approval does not cover this exact step;
+ * - `at_limit`: the approval's entry for this step has no invocation left;
  * - `approval_denied`, `approval_expired`, `approval_voided`: the approval closed without consent;
  * - `final_check_denied`: any failed final check except an unmet condition alone;
  * - `condition_unmet`: only a declared condition of the step scope failed; the approval stands.
@@ -38,7 +39,7 @@ export type RejectionReason = "unauthenticated" | "attempt_superseded";
 export type DenialReason =
   | { readonly reason: "hard_deny" | "acl_deny" | "no_approver" | "undecidable" }
   | { readonly reason: "check_failed"; readonly check: string }
-  | { readonly reason: "digest_changed" | "scope_mismatch" }
+  | { readonly reason: "digest_changed" | "scope_mismatch" | "at_limit" }
   | { readonly reason: "approval_denied" | "approval_expired" | "approval_voided" }
   | { readonly reason: "final_check_denied" | "condition_unmet" };
 
@@ -87,19 +88,26 @@ export type AuthorizationEvent =
   | { readonly type: "checks_pass" }
   | { readonly type: "checks_fail_reviewable"; readonly check: string }
   | { readonly type: "checks_fail_final"; readonly check: string }
-  /** The approval reached `approved`; `scope` is the entry the broker matched for this step. */
-  | { readonly type: "approved"; readonly approvalId: string; readonly scope: ApprovalStepScope }
+  /**
+   * The approval reached `approved`. `approval` is its whole scope and `rows` its invocation rows: the
+   * step is allowed only through an entry of that approval that is exactly this step and still free.
+   */
+  | { readonly type: "approved"; readonly approval: ApprovalScope; readonly rows: readonly InvocationRow[] }
   | { readonly type: "approval_denied" }
   | { readonly type: "approval_expired" }
   | { readonly type: "approval_voided" }
   | { readonly type: "dispatch_requested" }
   | { readonly type: "final_check_allowed" }
-  | { readonly type: "final_check_reassessment_required" }
+  /** `policyRevision`: the current revision, which the request is evaluated against again. */
+  | { readonly type: "final_check_reassessment_required"; readonly policyRevision: string }
   | { readonly type: "final_check_denied" }
   | { readonly type: "final_check_condition_unmet" }
   /** `reserved`: the attempt reached `dispatch.started` and so reserved an invocation, now given back. */
   | { readonly type: "dispatch_ended_without_effect"; readonly reserved: boolean }
   | { readonly type: "effect_observed" };
+
+/** The events a final check sends; build them only with `finalCheckEvent`. */
+export type FinalCheckEvent = Extract<AuthorizationEvent, { readonly type: FinalCheckEventType }>;
 
 export type FinalCheckEventType =
   "final_check_allowed" | "final_check_reassessment_required" | "final_check_denied" | "final_check_condition_unmet";
@@ -142,8 +150,8 @@ const evaluated = (s: Evaluated): Evaluated => ({ step: s.step, policyRevision: 
 const cleared = (s: Cleared): Cleared =>
   s.invocation === undefined ? evaluated(s) : { ...evaluated(s), invocation: s.invocation };
 
-/** A matched entry with the digest the step transmits now: the approval covers it. */
-const covers = (s: StateAt<"approval_pending">, e: Ev<"approved">): boolean => isScopeOf(e.scope, s.step);
+/** The approval's free entry that is exactly this step, or why there is none. */
+const covering = (s: StateAt<"approval_pending">, e: Ev<"approved">) => matchStepScope(e.approval, s.step, e.rows);
 
 /** A floor always needs a human approval, so it bars both automatic routes. */
 const guards: Readonly<Record<AuthorizationGuard, (state: AuthorizationState, event: AuthorizationEvent) => boolean>> =
@@ -154,7 +162,7 @@ const guards: Readonly<Record<AuthorizationGuard, (state: AuthorizationState, ev
     deterministic_eligible: (_, e) => e.type === "decide" && e.need === "deterministic" && !e.floor,
     floor_no_approver: (_, e) => e.type === "decide" && e.floor && !e.approverConfigured,
     approval_needed: (_, e) => e.type === "decide" && (e.need === "approval" || e.floor) && e.approverConfigured,
-    digest_unchanged: (s, e) => s.tag === "approval_pending" && e.type === "approved" && covers(s, e),
+    digest_unchanged: (s, e) => s.tag === "approval_pending" && e.type === "approved" && covering(s, e).ok,
   };
 
 const build: { readonly [K in Id]: Build<K> } = {
@@ -192,20 +200,27 @@ const build: { readonly [K in Id]: Build<K> } = {
     effects: [{ kind: "open_approval" }],
   }),
   "det_checking.checks_fail_final.denied": ({ step }, { check }) => deny(step, { reason: "check_failed", check }),
-  "approval_pending.approved.allowed": (s, e) => ({
-    state: {
-      tag: "allowed",
-      ...evaluated(s),
-      invocation: { approvalId: e.approvalId, stepScopeDigest: e.scope.stepScopeDigest },
-    },
-    effects: [{ kind: "record_decision", decision: "allowed" }],
-  }),
-  "approval_pending.approved.denied": ({ step }, { scope }) =>
-    deny(step, {
-      reason: isScopeOf({ ...scope, finalRepresentationDigest: step.finalRepresentationDigest }, step)
-        ? "digest_changed"
-        : "scope_mismatch",
-    }),
+  "approval_pending.approved.allowed": (s, e) => {
+    const hit = covering(s, e);
+    if (!hit.ok) throw new Error(`approved without a free entry for ${s.step.stepId}: ${hit.error}`);
+    return {
+      state: {
+        tag: "allowed",
+        ...evaluated(s),
+        invocation: { approvalId: e.approval.approvalId, stepScopeDigest: hit.value.stepScopeDigest },
+      },
+      effects: [{ kind: "record_decision", decision: "allowed" }],
+    };
+  },
+  "approval_pending.approved.denied": (s, e) => {
+    const hit = covering(s, e);
+    const sameStepOtherDigest = e.approval.steps.some((entry) =>
+      isScopeOf({ ...entry, finalRepresentationDigest: s.step.finalRepresentationDigest }, s.step),
+    );
+    const reason =
+      !hit.ok && hit.error === "at_limit" ? "at_limit" : sameStepOtherDigest ? "digest_changed" : "scope_mismatch";
+    return deny(s.step, { reason });
+  },
   "approval_pending.approval_denied.denied": ({ step }) => deny(step, { reason: "approval_denied" }),
   "approval_pending.approval_expired.denied": ({ step }) => deny(step, { reason: "approval_expired" }),
   "approval_pending.approval_voided.denied": ({ step }) => deny(step, { reason: "approval_voided" }),
@@ -217,8 +232,8 @@ const build: { readonly [K in Id]: Build<K> } = {
     state: { tag: "authorized", ...cleared(s) },
     effects: [{ kind: "hand_to_receipt" }],
   }),
-  "rechecking.final_check_reassessment_required.evaluated": (s) => ({
-    state: { tag: "evaluated", ...evaluated(s) },
+  "rechecking.final_check_reassessment_required.evaluated": (s, { policyRevision }) => ({
+    state: { tag: "evaluated", step: s.step, policyRevision },
     effects: s.invocation === undefined ? [] : [{ kind: "void_approval", approvalId: s.invocation.approvalId }],
   }),
   "rechecking.final_check_denied.denied": ({ step }) => deny(step, { reason: "final_check_denied" }),
@@ -251,6 +266,9 @@ export const authorize: Transition<
   return next === null ? err({ rejected: "invalid_transition", state, event }) : ok(next);
 };
 
+type CheckField = { [K in keyof FinalCheck]-?: FinalCheck[K] extends boolean ? K : never }[keyof FinalCheck];
+
+/** Every boolean check field of `FinalCheck`. */
 const CHECK_FIELDS = [
   "generationValid",
   "targetPreconditionsMatch",
@@ -259,18 +277,30 @@ const CHECK_FIELDS = [
   "conditionsSatisfied",
   "revocationClear",
   "approvalValid",
-] as const satisfies readonly (keyof FinalCheck)[];
+] as const satisfies readonly CheckField[];
+
+/** A boolean field added to `FinalCheck` fails typecheck here until it is listed above. */
+const everyCheckListed: [Exclude<CheckField, (typeof CHECK_FIELDS)[number]>] extends [never] ? true : never = true;
+void everyCheckListed;
 
 /**
- * The one event a final check sends the authorization. `allowed` counts only when every check field
- * holds; otherwise it is a denial. A denial whose only false field is `conditionsSatisfied` is
- * `final_check_condition_unmet` (the approval stands); any other denial is `final_check_denied`.
+ * The one event a final check sends the authorization (a reassessment carries the check's policy revision):
+ * - a revocation or a stale fence is always `final_check_denied`, whatever the result says;
+ * - `reassessment_required` otherwise returns the request to evaluation;
+ * - `allowed` counts only when every check field holds; an `allowed` result with a false field is malformed
+ *   and is `final_check_denied`;
+ * - a `denied` result whose only false field is `conditionsSatisfied` is `final_check_condition_unmet` (the
+ *   approval stands); any other denial is `final_check_denied`.
  */
-export function finalCheckEvent(check: FinalCheck): FinalCheckEventType {
-  if (check.result === "reassessment_required") return "final_check_reassessment_required";
+export function finalCheckEvent(check: FinalCheck): FinalCheckEvent {
+  if (!check.revocationClear || !check.generationValid) return { type: "final_check_denied" };
+  if (check.result === "reassessment_required") {
+    return { type: "final_check_reassessment_required", policyRevision: check.policyRevision };
+  }
   const failed = CHECK_FIELDS.filter((f) => !check[f]);
-  if (failed.length === 0 && check.result === "allowed") return "final_check_allowed";
-  return failed.length === 1 && failed[0] === "conditionsSatisfied"
-    ? "final_check_condition_unmet"
-    : "final_check_denied";
+  if (check.result === "allowed") return { type: failed.length === 0 ? "final_check_allowed" : "final_check_denied" };
+  return {
+    type:
+      failed.length === 1 && failed[0] === "conditionsSatisfied" ? "final_check_condition_unmet" : "final_check_denied",
+  };
 }

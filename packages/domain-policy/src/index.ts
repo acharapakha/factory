@@ -16,6 +16,7 @@ export {
   type AuthorizationState,
   authorize,
   type DenialReason,
+  type FinalCheckEvent,
   type FinalCheckEventType,
   finalCheckEvent,
   type IdentityCheck,
