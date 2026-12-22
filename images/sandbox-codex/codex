@@ -1,0 +1,21 @@
+#!/bin/sh
+# Keep the override ahead of every subcommand, including exec resume. A second config
+# override can win. Refuse config and profile options, including attached and clustered forms.
+set -eu
+# The profile entrypoint accepts only this launcher, then runs the base rewrite hook.
+if [ "${0##*/}" = sandbox-entry ]; then
+  case ${1-} in
+    codex | /usr/local/bin/codex) shift ;;
+    *) echo "sandbox-codex: expected codex launcher" >&2; exit 2 ;;
+  esac
+  exec /usr/local/bin/sandbox-rewrite /usr/local/bin/codex "$@"
+fi
+for arg in "$@"; do
+  case $arg in
+    -[cp]* | -[!-]*[cp]* | --config | --config=* | --profile | --profile=* | --search | --search=* | --enable | --enable=*)
+      echo "sandbox-codex: web search and config overrides are fixed by the image" >&2
+      exit 2
+      ;;
+  esac
+done
+exec /opt/codex/node_modules/.bin/codex -c 'web_search="disabled"' "$@"

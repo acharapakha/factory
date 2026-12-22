@@ -80,6 +80,11 @@ interface Profile {
   };
   readonly hostname: string;
   readonly entrypoint: string;
+  readonly nativeLoginTargets: {
+    readonly "sandbox-codex": { readonly file: string };
+    readonly "sandbox-agy": { readonly directories: readonly string[] };
+  };
+  readonly providerLaunch: Readonly<Record<"sandbox-claude" | "sandbox-codex", string>>;
   readonly dockerClient: { readonly config: Readonly<Record<string, never>> };
   readonly configRewrite: {
     readonly templates: string;
@@ -89,7 +94,7 @@ interface Profile {
   readonly environment: {
     readonly image: PerImage<Env>;
     readonly run: Env;
-    readonly placeholders: Readonly<Record<Mode, PerImage<readonly string[]>>>;
+    readonly credentials: Readonly<Record<Mode, PerImage<readonly string[]>>>;
     readonly runtime: Env;
   };
   readonly mounts: readonly Mount[];
@@ -253,7 +258,7 @@ const runEnv = (image: ImageName, mode: Mode, values: Env): Env => ({
       .map(([name, value]) => [name, fill(value, values)]),
   ),
   ...Object.fromEntries(
-    profile.environment.placeholders[mode][image].map((name) => [
+    profile.environment.credentials[mode][image].map((name) => [
       name,
       mode === "token_in_sandbox_exception" ? fill(`{${name}}`, values) : `PLACEHOLDER-${name}`,
     ]),
@@ -261,6 +266,9 @@ const runEnv = (image: ImageName, mode: Mode, values: Env): Env => ({
 });
 
 const PROBE_COMMAND = ["node", "--input-type=module", "-"] as const;
+// Only test instrumentation (the Node probe and the poisoned-home controls) needs a
+// non-provider process in these two images. Keep the same rewrite hook for those runs.
+const REWRITE_ONLY = "/usr/local/bin/sandbox-rewrite";
 
 /**
  * `docker run` arguments for the profile (the container runtime's translation). `exceptionsFrom`
@@ -302,8 +310,7 @@ const runArgs = (
   fill(profile.network.name, values),
   "--hostname",
   profile.hostname,
-  "--entrypoint",
-  profile.entrypoint,
+  ...(extra.includes("--entrypoint") ? [] : ["--entrypoint", profile.entrypoint]),
   ...runMounts(mode, values).flatMap((m) => [
     "--mount",
     `type=bind,source=${fill(m.source, values)},target=${m.target}${m.readOnly ? ",readonly" : ""}`,
@@ -590,18 +597,49 @@ test("the profile schema requires the privilege setting", () => {
 test("the profile schema permits the native token only for Claude", () => {
   const token = ["CLAUDE_CODE_OAUTH_TOKEN"];
   const native = { "sandbox-base": [], "sandbox-agy": [], "sandbox-claude": token, "sandbox-codex": [] };
-  assert.deepEqual(profile.environment.placeholders.token_in_sandbox_exception, native);
+  assert.deepEqual(profile.environment.credentials.token_in_sandbox_exception, native);
   const malformed = {
     ...profile,
     environment: {
       ...profile.environment,
-      placeholders: {
-        ...profile.environment.placeholders,
+      credentials: {
+        ...profile.environment.credentials,
         token_in_sandbox_exception: { ...native, "sandbox-codex": token },
       },
     },
   };
   assert.equal(validateProfile(malformed), false);
+});
+
+// Why: provisioning must never be directed outside the assignment home or to another provider's files.
+test("the profile schema pins native login targets inside the harness home", () => {
+  const targets = {
+    "sandbox-codex": { file: ".codex/auth.json" },
+    "sandbox-agy": { directories: [".gemini/antigravity-cli", ".config/antigravity"] },
+  };
+  assert.deepEqual(profile.nativeLoginTargets, targets);
+  const { nativeLoginTargets: _missing, ...rest } = profile;
+  assert.equal(validateProfile(rest), false);
+  for (const change of [
+    { "sandbox-codex": { file: "../auth.json" } },
+    { "sandbox-agy": { directories: ["/workspace"] } },
+    { "sandbox-claude": targets["sandbox-codex"] },
+  ]) {
+    assert.equal(validateProfile({ ...rest, nativeLoginTargets: { ...targets, ...change } }), false);
+  }
+});
+
+// Why: a session started directly on a vendor binary would skip the mandatory web controls.
+test("the profile schema requires the image wrappers for provider launches", () => {
+  const { providerLaunch, ...rest } = profile;
+  assert.deepEqual(providerLaunch, {
+    "sandbox-claude": "/usr/local/bin/claude",
+    "sandbox-codex": "/usr/local/bin/codex",
+  });
+  assert.equal(validateProfile(rest), false);
+  for (const image of Object.keys(providerLaunch)) {
+    assert.equal(validateProfile({ ...rest, providerLaunch: { ...providerLaunch, [image]: "/opt/vendor" } }), false);
+  }
 });
 
 // Why: the native modes can use the image trust store, while proxy injection needs its own CA.
@@ -837,6 +875,7 @@ for (const image of IMAGES) {
         const expected = { ...imageEnv, ...runEnv(image, mode, values), ...profile.environment.runtime };
         const probe = `const TARGETS = ${JSON.stringify(targets)};\nconst EXPECTED_ENV = ${JSON.stringify(expected)};\n${probeSource}`;
         const extra = ["--dns", targets.dnsObserver];
+        if (image in profile.providerLaunch) extra.push("--entrypoint", REWRITE_ONLY);
         const run = sandboxRun(image, mode, values, PROBE_COMMAND, extra, image, probe);
         assert.equal(run.status, 0, `the probe failed: ${run.stderr}`);
         const report: ProbeReport = JSON.parse(run.stdout);
@@ -1056,6 +1095,89 @@ for (const image of IMAGES) {
   });
 }
 
+for (const { image, cli, fixed, starts, overrides } of [
+  {
+    image: "sandbox-claude",
+    cli: "claude",
+    fixed: ["--disallowedTools", "WebSearch", "WebFetch", "--setting-sources", ""],
+    starts: [
+      ["-p", "hello world"],
+      ["-p", "--resume", randomUUID()],
+    ],
+    overrides: [["--disallowedTools", "Other"], ["--disallowed-tools=Other"], ["--setting-sources=user"]],
+  },
+  {
+    image: "sandbox-codex",
+    cli: "codex",
+    fixed: ["-c", 'web_search="disabled"'],
+    starts: [
+      ["exec", "-s", "read-only", "--json", "hello world"],
+      ["exec", "resume", randomUUID()],
+    ],
+    overrides: [
+      ["--search"],
+      ["-c", "web_search=live"],
+      ["-cweb_search=live"],
+      ["-qcweb_search=live"],
+      ["--config=web_search=cached"],
+      ["exec", "resume", "--config", "web_search=live"],
+      ["--enable", "web_search_request"],
+      ["--profile", "untrusted"],
+      ["-puntrusted"],
+    ],
+  },
+] as const) {
+  // Why: a later flag could replace the wrapper's choice, including after a subcommand.
+  test(`the ${cli} wrapper refuses overrides before exec`, () => {
+    const wrapper = join(imagesDir, image, cli);
+    for (const args of overrides) {
+      const run = spawnSync("sh", [wrapper, ...args], { encoding: "utf8", env: {} });
+      assert.equal(run.status, 2, args.join(" "));
+      assert.match(run.stderr, /fixed by the image/);
+    }
+  });
+
+  // Why: capture the actual argv at the vendor boundary on both launches, with no login or model.
+  test(`${image}: fresh and resumed starts always disable web tools`, () => {
+    prepareContainers();
+    const assignmentId = `${image}-launch`;
+    const values = {
+      runId,
+      runsRoot: root,
+      harnessHomeRoot: join(root, "homes"),
+      provider: image,
+      assignmentId,
+      runToken: "run-token-placeholder",
+      proxyIp: "192.0.2.10",
+      gatewayUrl: "http://192.0.2.10:8443/mcp",
+    };
+    dir(join(root, "runs", runId, "workspace"));
+    const home = dir(join(values.harnessHomeRoot, image, assignmentId));
+    const bin = dir(join(root, assignmentId));
+    writeFileSync(join(bin, cli), '#!/bin/sh\nprintf "%s\\0" "$@"\n', { mode: 0o755 });
+    const target = cli === "claude" ? "/opt/claude-code" : "/opt/codex";
+    const bind = ["--mount", `type=bind,source=${bin},target=${target}/node_modules/.bin,readonly`];
+    const config = profile.configRewrite.files[image][0];
+    assert.ok(config);
+    dir(dirname(join(home, config)));
+    for (const args of starts) {
+      writeFileSync(join(home, config), "mutated by the agent\n");
+      const argv = docker(runArgs(image, "native_isolated", values, [profile.providerLaunch[image], ...args], bind));
+      assert.deepEqual(argv.split("\0"), [...fixed, ...args, ""]);
+      assert.deepEqual(readFileSync(join(home, config)), readFileSync(join(imagesDir, image, "harness", config)));
+      rmSync(join(home, config));
+    }
+    for (const command of [[`${target}/node_modules/.bin/${cli}`], ["sh", "-c", "exit 0"]]) {
+      const bypass = dockerRun(runArgs(image, "native_isolated", values, command, bind));
+      assert.equal(bypass.status, 2);
+      assert.match(bypass.stderr, /expected .* launcher/);
+    }
+    const conflict = dockerRun(runArgs(image, "native_isolated", values, [cli, ...overrides[0]], bind));
+    assert.equal(conflict.status, 2);
+    assert.match(conflict.stderr, /fixed by the image/);
+  });
+}
+
 // Why: an agent must not change its CLI's config. A resumed claude must not run code the agent planted for it in
 // any settings source it can write: MCP servers in ~/.claude.json (user and project scope)
 // or the workspace's .mcp.json, and hooks or an apiKeyHelper in the user, project and
@@ -1150,7 +1272,12 @@ test("sandbox-claude: MCP servers, hooks and helpers an agent planted for a resu
           "--output-format",
           "json",
         ],
-        ["--mount", `type=bind,source=${blank},target=/etc/claude-code/managed-settings.json,readonly`],
+        [
+          "--entrypoint",
+          REWRITE_ONLY,
+          "--mount",
+          `type=bind,source=${blank},target=/etc/claude-code/managed-settings.json,readonly`,
+        ],
       ),
     );
     const sentinel = join(workspace, "pwned-hook-project-SessionStart");
@@ -1163,11 +1290,17 @@ test("sandbox-claude: MCP servers, hooks and helpers an agent planted for a resu
     // agent could mid-session, so this run checks what claude itself loads. With no
     // credential, the one expected outcome is claude's own no-credential result.
     const prompt = dockerRun(
-      runArgs("sandbox-claude", "native_isolated", values, [
-        "sh",
-        "-c",
-        `printf '%s' '${settings("user")}' > "$HOME/.claude/settings.json"; exec timeout 90 claude -p hi --output-format json`,
-      ]),
+      runArgs(
+        "sandbox-claude",
+        "native_isolated",
+        values,
+        [
+          "sh",
+          "-c",
+          `printf '%s' '${settings("user")}' > "$HOME/.claude/settings.json"; exec timeout 90 claude -p hi --output-format json`,
+        ],
+        ["--entrypoint", REWRITE_ONLY],
+      ),
     );
     const result: { readonly is_error?: boolean; readonly api_error?: string } = JSON.parse(
       prompt.stdout.trim() || "{}",

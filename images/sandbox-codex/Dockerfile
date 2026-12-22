@@ -7,8 +7,11 @@ USER root
 COPY package.json package-lock.json /opt/codex/
 RUN npm ci --prefix /opt/codex --omit=dev --no-audit --no-fund --ignore-scripts \
  && npm cache clean --force \
- && ln -s /opt/codex/node_modules/.bin/codex /usr/local/bin/codex \
- && codex --version \
+ && /opt/codex/node_modules/.bin/codex --version \
  && test -z "$(find / -xdev -type f -perm /6000)"
 COPY harness/ /etc/factory/harness/
+COPY --chmod=0755 codex /usr/local/bin/codex
+RUN mv /usr/local/bin/sandbox-entry /usr/local/bin/sandbox-rewrite \
+ && ln -s codex /usr/local/bin/sandbox-entry
+CMD ["codex"]
 USER 10001:10001
