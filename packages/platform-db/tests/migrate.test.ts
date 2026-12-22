@@ -61,16 +61,32 @@ test("classifies only a complete ordered history as ready", () => {
 
 // A mistaken manifest must not approve a wider role just because its grants match the live catalog.
 test("rejects declarations that lift the service role floors", () => {
+  const plan = (grant: string[]) => migrationPlan([{ tables: {}, facts: [["grant", ...grant]] }]);
   for (const grant of [
-    ["turns", "factory_app", "DELETE"],
-    ["turns", "factory_app", "UPDATE"],
-    ["turns", "factory_proxy", "INSERT"],
-    ["turns", "public", "SELECT"],
-    ["tombstone", "factory_app", "EXECUTE"],
-    ["lookup_run_token", "factory_ingress", "EXECUTE"],
-    ["auth", "factory_app", "CREATE"],
+    ["table", "public", "turns", "", "factory_app", "DELETE"],
+    ["table", "public", "turns", "", "factory_app", "UPDATE"],
+    ["table", "public", "turns", "", "factory_proxy", "INSERT"],
+    ["table", "public", "turns", "", "public", "SELECT"],
+    ["function", "public", "tombstone", "", "factory_app", "EXECUTE"],
+    ["function", "auth", "lookup_run_token", "bytea", "factory_ingress", "EXECUTE"],
+    ["function", "public", "lookup_run_token", "bytea", "factory_app", "EXECUTE"],
+    ["schema", "", "auth", "", "factory_app", "CREATE"],
+    ["table", "public", "auth", "", "factory_app", "USAGE"],
+    ["table", "public", "turns.project_id", "", "factory_app", "UPDATE"],
+    ["schema_migrations.phase", "factory_app", "UPDATE"],
+    ["table", "public", "schema_migrations", "", "factory_app", "INSERT"],
+    ["column", "public", "schema_migrations", "phase", "factory_app", "UPDATE"],
+    ["column", "public", "schema_migrations", "phase", "factory_app", "INSERT"],
+    ["column", "public", "schema_migrations", "phase", "factory_app", "SELECT"],
+    ["table", "public", "migration_progress", "", "factory_app", "SELECT"],
+    ["table", "public", "migration_progress", "", "factory_app", "INSERT"],
+    ["column", "public", "migration_progress", "copied", "factory_app", "UPDATE"],
+    ["column", "public", "migration_progress", "copied", "factory_app", "SELECT"],
   ])
-    assert.throws(() => migrationPlan([{ tables: {}, facts: [["grant", ...grant]] }]), /Invalid migration/);
+    assert.throws(() => plan(grant), /Invalid migration/, grant.join(" "));
+  assert.doesNotThrow(() => plan(["table", "public", "schema_migrations", "", "factory_proxy", "SELECT"]));
+  assert.doesNotThrow(() => plan(["column", "public", "turns", "project_id", "factory_app", "UPDATE"]));
+  assert.doesNotThrow(() => plan(["function", "public", "tombstone", "", "factory_remediation_svc", "EXECUTE"]));
 });
 
 // A machine payload or unrecognized migration directive must not disappear during compilation.
@@ -84,11 +100,17 @@ test("rejects undeclared fields in migration definitions", () => {
 // Both callers need the lookup. A registry edit that omits one cannot redefine readiness.
 test("requires both lookup grants even when a migration forgets one", () => {
   const grants = ["factory_app", "factory_proxy"].flatMap((role) => [
-    ["grant", "auth", role, "USAGE"],
-    ["grant", "lookup_run_token", role, "EXECUTE"],
+    ["grant", "schema", "", "auth", "", role, "USAGE"],
+    ["grant", "function", "auth", "lookup_run_token", "bytea", role, "EXECUTE"],
   ]);
   const lookup = ["function", "auth", "lookup_run_token", "bytea", "boolean", "SELECT false"];
   assert.doesNotThrow(() => migrationPlan([{ tables: {}, facts: [lookup, ...grants] }]));
+  for (const wrong of [
+    ["function", "public", "lookup_run_token", "bytea", "boolean", "SELECT false"],
+    ["function", "auth", "lookup_run_token", "uuid", "boolean", "SELECT false"],
+  ]) {
+    assert.throws(() => migrationPlan([{ tables: {}, facts: [wrong, ...grants] }]), /Invalid migration/);
+  }
   for (const missing of grants) {
     assert.throws(
       () => migrationPlan([{ tables: {}, facts: [lookup, ...grants.filter((g) => g !== missing)] }]),

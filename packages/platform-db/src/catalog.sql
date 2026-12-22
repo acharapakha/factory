@@ -5,11 +5,14 @@ with namespaces as (
   select c.*, n.nspname from pg_class c join namespaces n on n.oid=c.relnamespace
 ), routines as (
   select p.*, n.nspname from pg_proc p join namespaces n on n.oid=p.pronamespace
-), privileges as (
-  select relname::text as object, relacl as acl from relations
-  union all select c.relname||'.'||a.attname,a.attacl from relations c join pg_attribute a on c.oid=a.attrelid
-  union all select proname,coalesce(proacl,acldefault('f',proowner)) from routines
-  union all select nspname,nspacl from namespaces
+), privileges(kind, namespace, object, detail, acl) as (
+  select case relkind when 'r' then 'table' when 'v' then 'view' end, nspname::text, relname::text, ''::text, relacl
+    from relations
+  union all select 'column',c.nspname,c.relname,a.attname::text,a.attacl
+    from relations c join pg_attribute a on c.oid=a.attrelid
+  union all select 'function',nspname,proname,pg_get_function_identity_arguments(oid),coalesce(proacl,acldefault('f',proowner))
+    from routines
+  union all select 'schema','',nspname,'',nspacl from namespaces
 )
 select case when nspowner='factory_migrator'::regrole then array['schema',nspname::text] end as fact from namespaces
 union all
@@ -37,7 +40,7 @@ select case when k.convalidated and k.conenforced and not k.condeferrable and no
     join pg_attribute a on a.attrelid=k.conrelid and a.attnum=num) cols
   cross join lateral (select string_agg(a.attname, ', ' order by i) names from unnest(k.confkey) with ordinality u(num,i)
     join pg_attribute a on a.attrelid=k.confrelid and a.attnum=num) refs
-  where k.contype<>'n'
+  where k.contype<>'n' or not k.convalidated or not k.conenforced
 union all
 select case when i.indisvalid and i.indisready and i.indislive and i.indisprimary
   then array['index',c.relname::text,pg_get_indexdef(i.indexrelid)] end
@@ -50,11 +53,16 @@ union all
 select case when p.proowner='factory_migrator'::regrole and p.prosecdef and p.prokind='f'
   and p.proconfig=array['search_path=pg_catalog, pg_temp'] and p.prolang=(select oid from pg_language where lanname='sql')
   and not p.proretset and p.prosqlbody is null and not p.proleakproof and p.provolatile='v' and not p.proisstrict and p.pronargdefaults=0
-  then array['function',p.nspname::text,p.proname::text,oidvectortypes(p.proargtypes),pg_get_function_result(p.oid),p.prosrc] end from routines p
+  then array['function',p.nspname::text,p.proname::text,pg_get_function_arguments(p.oid),pg_get_function_result(p.oid),p.prosrc] end from routines p
 union all
 select case when not x.is_grantable and x.grantor='factory_migrator'::regrole
-  then array['grant',object,case when x.grantee=0 then 'public' else pg_get_userbyid(x.grantee)::text end,x.privilege_type] end
+  then array['grant',kind,namespace,object,detail,
+    case when x.grantee=0 then 'public' else pg_get_userbyid(x.grantee)::text end,x.privilege_type] end
   from privileges cross join lateral aclexplode(acl) x where x.grantee<>'factory_migrator'::regrole
+union all
+select null from pg_event_trigger
+union all
+select null from pg_largeobject_metadata
 union all
 select null from pg_trigger t join relations c on t.tgrelid=c.oid where not t.tgisinternal or t.tgenabled<>'O'
 union all

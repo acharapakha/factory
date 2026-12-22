@@ -15,8 +15,10 @@ select session_user=$2 and current_user=$2 and current_database()=$3
   and (select count(*) from roles)=cardinality($1::text[])
   and not exists (select from roles where not rolcanlogin or rolsuper or rolbypassrls or rolcreaterole or rolcreatedb or rolreplication)
   and not exists (select from pg_auth_members join roles r on r.oid in (member,roleid))
+  and not exists (select from pg_parameter_acl p cross join lateral aclexplode(p.paracl) x
+    where x.grantee=0 or x.grantee in (select oid from roles))
   and not exists (select from pg_db_role_setting s where s.setrole in (select oid from roles)
-    or (s.setrole=0 and s.setdatabase=(select oid from pg_database where datname=current_database())))
+    or (s.setrole=0 and s.setdatabase in (0,(select oid from pg_database where datname=current_database()))))
   and not exists (select from pg_shdepend d join roles r on d.refobjid=r.oid
     where d.deptype='o' and d.refclassid='pg_authid'::regclass and r.rolname<>'factory_migrator')
   and (select datdba='factory_migrator'::regrole from pg_database where datname=current_database())
@@ -45,7 +47,11 @@ const catalog = readFileSync(new URL("./catalog.sql", import.meta.url), "utf8");
 const expression = "(project_id = (NULLIF(current_setting('app.project_id'::text, true), ''::text))::uuid)";
 
 export async function checkCatalog(client: Client, steps: Steps) {
-  const expected = [["schema", "public"], ["grant", "public", "public", "USAGE"], ...steps.flatMap((s) => s.facts)];
+  const expected = [
+    ["schema", "public"],
+    ["grant", "schema", "", "public", "", "public", "USAGE"],
+    ...steps.flatMap((s) => s.facts),
+  ];
   if (steps.length) expected.push(["private functions"]);
   const actual = (await client.query(catalog, [expression])).rows.map((r) => r.fact);
   const sorted = (facts: readonly unknown[]) => facts.map((f) => JSON.stringify(f)).sort();
