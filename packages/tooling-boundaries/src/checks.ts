@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { emptySections, parseCharter } from "./charter.ts";
-import { DEV_ONLY_KINDS, type Unit } from "./workspace.ts";
+import { DEPENDENCY_FIELDS, DEV_ONLY_KINDS, type Unit } from "./workspace.ts";
 
 /** The checks implemented so far. */
 export const CHECKS = ["C1", "C9"] as const;
@@ -74,8 +74,6 @@ export function checkCharters(root: string, units: readonly Unit[]): Finding[] {
   return findings;
 }
 
-const RUNTIME_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies"] as const;
-
 /** C9: no unit lists a dev-only unit (tooling, testkit) as a runtime dependency. */
 export function checkDevOnlyDependencies(units: readonly Unit[]): Finding[] {
   const devOnly = new Map<string, string>();
@@ -86,7 +84,7 @@ export function checkDevOnlyDependencies(units: readonly Unit[]): Finding[] {
   }
   const findings: Finding[] = [];
   for (const unit of units) {
-    for (const field of RUNTIME_FIELDS) {
+    for (const field of DEPENDENCY_FIELDS) {
       for (const dependency of Object.keys(unit.manifest[field] ?? {})) {
         const kind = devOnly.get(dependency);
         if (kind === undefined) continue;

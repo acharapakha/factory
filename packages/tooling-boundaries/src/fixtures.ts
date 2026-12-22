@@ -1,6 +1,6 @@
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CHECKS, type CheckId, RULES, type Rule } from "./checks.ts";
 import { runGate } from "./gate.ts";
@@ -52,7 +52,12 @@ function readFixture(dir: string, name: string): Fixture {
 function materialize(dir: string, fixture: Fixture): string {
   const root = mkdtempSync(join(tmpdir(), `boundaries-${fixture.name}-`));
   cpSync(join(dir, "clean"), root, { recursive: true });
-  for (const path of fixture.remove) rmSync(join(root, path), { recursive: true });
+  for (const path of fixture.remove) {
+    const target = resolve(root, path);
+    if (!target.startsWith(`${root}${sep}`))
+      throw new Error(`${fixture.name}/fixture.json: remove path ${path} leaves the tree`);
+    rmSync(target, { recursive: true });
+  }
   const overlay = join(dir, fixture.name, "tree");
   if (existsSync(overlay)) cpSync(overlay, root, { recursive: true });
   return root;

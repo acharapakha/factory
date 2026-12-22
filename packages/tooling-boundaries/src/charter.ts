@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import { Ajv, type SchemaObject } from "ajv";
 import { parseDocument } from "yaml";
-import type { Kind } from "./workspace.ts";
+import { KINDS, type Kind } from "./workspace.ts";
 
 /** The front matter fields C1 relies on. The schema file is the full definition. */
 export interface CharterFrontMatter {
@@ -19,6 +19,10 @@ export interface Charter {
 
 const schema: unknown = JSON.parse(readFileSync(new URL("./charter.schema.json", import.meta.url), "utf8"));
 if (typeof schema !== "object" || schema === null) throw new Error("charter.schema.json is not an object");
+// The schema's kind list and KINDS must agree, or C1 and the folder rules would drift apart.
+const schemaKinds: unknown = Reflect.get(Reflect.get(Reflect.get(schema, "properties") ?? {}, "kind") ?? {}, "enum");
+if (JSON.stringify(schemaKinds) !== JSON.stringify(KINDS))
+  throw new Error("charter.schema.json kind enum differs from KINDS");
 const validate = new Ajv({ allErrors: true }).compile<CharterFrontMatter>(schema as SchemaObject);
 
 /** Splits `---` front matter from the body and validates it against the charter schema. */

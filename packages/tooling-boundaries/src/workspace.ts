@@ -64,6 +64,28 @@ export function placementOf(dir: string): Placement {
   };
 }
 
+export const DEPENDENCY_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies"] as const;
+
+/** Keeps the manifest fields the checks read, each checked for its shape. */
+function readManifest(data: unknown): Result<PackageManifest, string> {
+  if (typeof data !== "object" || data === null) return err("not a JSON object");
+  const name: unknown = Reflect.get(data, "name");
+  if (name !== undefined && typeof name !== "string") return err('"name" is not a string');
+  const manifest: { -readonly [K in keyof PackageManifest]: PackageManifest[K] } = {};
+  if (name !== undefined) manifest.name = name;
+  for (const field of DEPENDENCY_FIELDS) {
+    const value: unknown = Reflect.get(data, field);
+    if (value === undefined) continue;
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return err(`"${field}" is not an object`);
+    const entries = Object.entries(value);
+    if (!entries.every((pair): pair is [string, string] => typeof pair[1] === "string")) {
+      return err(`"${field}" has a version that is not a string`);
+    }
+    manifest[field] = Object.fromEntries(entries);
+  }
+  return ok(manifest);
+}
+
 /**
  * Lists the workspace packages the way pnpm does for `<dir>/*` patterns. Any other
  * pattern form is refused rather than guessed, so the checks never silently skip a package.
@@ -87,9 +109,9 @@ export function discover(root: string): Result<readonly Unit[], string> {
       const manifestPath = join(areaPath, entry.name, "package.json");
       if (!entry.isDirectory() || !existsSync(manifestPath)) continue;
       const dir = `${area}/${entry.name}`;
-      const manifest: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
-      if (typeof manifest !== "object" || manifest === null) return err(`${dir}/package.json is not an object`);
-      units.push({ dir, folder: entry.name, placement: placementOf(dir), manifest });
+      const manifest = readManifest(JSON.parse(readFileSync(manifestPath, "utf8")));
+      if (!manifest.ok) return err(`${dir}/package.json: ${manifest.error}`);
+      units.push({ dir, folder: entry.name, placement: placementOf(dir), manifest: manifest.value });
     }
   }
   units.sort((a, b) => a.dir.localeCompare(b.dir));
