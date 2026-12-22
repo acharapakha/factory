@@ -22,10 +22,10 @@ Develop with Node 26 (`.nvmrc`) and pnpm: `pnpm install`, then `pnpm run lint`, 
 
 ## Local stack
 
-`deploy/local/` runs the factory's backing services on your machine with Docker (OrbStack, Docker Desktop or Colima): Postgres, Temporal with its UI, NATS with JetStream, and Jaeger for OpenTelemetry traces. It is for development only.
+`deploy/local/` runs the factory's backing services on your machine with Docker (OrbStack on macOS, Docker Engine on Linux): Postgres, Temporal with its UI, NATS with JetStream, and Jaeger for OpenTelemetry traces. It is for development only.
 
 - `pnpm stack:up` starts them and waits until each is healthy.
-- `pnpm stack:check` proves each one works.
+- `pnpm stack:check` proves each one works, and probes who can reach what from temporary containers that it removes again.
 - `pnpm stack:logs` tails or prints container logs (pass a service name to filter).
 - `pnpm stack:down` stops and removes containers and networks while keeping data volumes.
 - `pnpm stack:reset` stops and removes the project's containers, networks, volumes and `deploy/local/.runtime/<project>/`.
@@ -33,12 +33,29 @@ Develop with Node 26 (`.nvmrc`) and pnpm: `pnpm install`, then `pnpm run lint`, 
 The defaults need no setup. Once it is up: Temporal UI at <http://localhost:8080>, Jaeger at <http://localhost:16686>, OTLP at `localhost:4317` (gRPC) and `localhost:4318` (HTTP).
 
 - **Settings:** to change ports or the dev-only credentials, copy `deploy/local/.env.example` to `deploy/local/.env`. Shell variables override it.
-- **Overlays.** All five commands run Compose from `deploy/local`. Set `COMPOSE_FILE=compose.yaml:overlay.yaml` in that directory's `.env` to include both files. Bind every published port to `127.0.0.1`.
+- **Overlays.** All five commands run Compose from `deploy/local`. Set `COMPOSE_FILE=compose.yaml:overlay.yaml` in that directory's `.env` to include both files. Bind every published port to `127.0.0.1`. `stack:check` fails on a service or network it does not know; add its rules to `check-compose.ts` first.
 - **Reset.** Keep Compose's default `<project>_<volume>` names for managed volumes. Declare shared volumes as external. Reset refuses to remove a managed volume with a different name or a missing or mismatched project label.
 - **Several checkouts:** give each its own `COMPOSE_PROJECT_NAME` and ports. Otherwise they share one set of containers and volumes.
 - **Postgres roles:** each service has its own least-privilege role. An existing volume moves to them, with its data, on the next `pnpm stack:up`.
 - **Jaeger tracing:** uses ephemeral Badger storage on a 1 GiB `/tmp` tmpfs with a 7-day (`168h`) per-span API visibility TTL and a shared `trace-gate` admission limit (20,000 spans / 32 MiB across OTLP gRPC and HTTP, 1 MiB per request). TTL expiry hides spans from queries, while residual bytes can remain in Badger's active tmpfs file until restart. Jaeger has no delete-by-trace-ID API; to erase traces or reset an exhausted budget, run `deploy/local/jaeger/purge.sh` (stops admission, restarts Jaeger to wipe `/tmp`, verifies the empty store, resets the budget, and restarts `trace-gate`).
 - **Dev only:** every password has a public default, which is acceptable only for a local stack.
+
+### What the local networks protect
+
+- **Both engines:** services on internal networks only (the future `api`, `supervisor` and `migrate`) cannot reach Temporal, the host or the internet. A sandbox reaches nothing but its egress proxy.
+- **Linux Docker Engine** also keeps unrelated networks apart.
+- **OrbStack does not.** A container with any normal network can reach published ports, other bridges and every service on the Mac's loopback. So the future runner can open Postgres and NATS sockets, and the proxy can reach Temporal. Database roles, NATS accounts and run tokens are the protection there. Local Temporal and its UI have no login.
+- Trust the machine, everyone with access to the Docker socket and every container on a normal network. The default passwords stop nobody, so override them before using real data.
+- `stack:check` supports these two engines. On another one its network stage fails and says so.
+
+**A model server on the host** (for example `llama-server`) is `host.docker.internal:<port>` from a container. Never bind it to `0.0.0.0`, a LAN or a VPN address.
+
+- OrbStack: bind it to `127.0.0.1`.
+- Linux: add `extra_hosts: ["host.docker.internal:host-gateway"]` to the service, and bind the server to that gateway address (`docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'`). A firewall must let containers reach it.
+
+**Check on your own machine** with `pnpm stack:up && pnpm stack:check` before relying on the stack, and again after a Docker or OrbStack upgrade. CI covers Linux only.
+
+**Secrets:** `deploy/local/.runtime/` holds only the generated NATS provisioning credentials. The file-based secret store needs a root of its own outside the checkout, owned by the service's user with mode `0700` ([its charter](packages/connector-secrets-file/CHARTER.md)).
 
 Skills and the tools they call live in [acharapakha/skills](https://github.com/acharapakha/skills).
 
