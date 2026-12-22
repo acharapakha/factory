@@ -17,6 +17,12 @@ external:
     }
   - { name: json-schema-to-typescript, verdict: direct, reason: "standard schema-to-type generator", dev: true }
   - { name: yaml, verdict: direct, reason: "authoring format parser", dev: true }
+  - {
+      name: acorn,
+      verdict: direct,
+      reason: "standard JavaScript parser; rewrites the require calls of generated validators",
+      dev: true,
+    }
   - { name: "@asyncapi/specs", verdict: direct, reason: "official AsyncAPI 3 meta-schemas", dev: true }
 entries: [".", "./temporal", "./sdk", "./digest"]
 ---

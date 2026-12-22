@@ -3,7 +3,7 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parse } from "yaml";
+import { parseDocument, visit } from "yaml";
 import type { Finding } from "./checks.ts";
 
 /** A JSON value as parsed from YAML's core schema. */
@@ -14,6 +14,46 @@ export interface JsonObject {
 
 export function isObject(value: Json | undefined): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The subschemas of a schema node, with their JSON pointers: only the keyword positions the profile
+ * allows to hold schemas. Literal data (const, enum, examples) and property names are never walked.
+ * The lint, expand, bundle and the type pre-pass all traverse through this one definition.
+ */
+export function subschemas(node: JsonObject, path: string): [string, JsonObject][] {
+  const all: [string, Json | undefined][] = [
+    ...Object.entries(isObject(node.properties) ? node.properties : {}).map(([k, v]): [string, Json] => [
+      `${path}/properties/${k}`,
+      v,
+    ]),
+    ...Object.entries(isObject(node.patternProperties) ? node.patternProperties : {}).map(([k, v]): [string, Json] => [
+      `${path}/patternProperties/${k}`,
+      v,
+    ]),
+    [`${path}/additionalProperties`, node.additionalProperties],
+    [`${path}/items`, node.items],
+    ...(Array.isArray(node.oneOf) ? node.oneOf : []).map((v, i): [string, Json] => [`${path}/oneOf/${i}`, v]),
+  ];
+  return all.filter((entry): entry is [string, JsonObject] => isObject(entry[1]));
+}
+
+/** Rewrites a schema: `fn` sees each schema node (the same positions as `subschemas`) before its children. */
+export function mapSchema(node: JsonObject, fn: (node: JsonObject) => JsonObject): JsonObject {
+  const n = fn(node);
+  const sub = (v: Json): Json => (isObject(v) ? mapSchema(v, fn) : v);
+  const dict = (v: Json | undefined): Json | undefined =>
+    isObject(v) ? Object.fromEntries(Object.entries(v).map(([k, child]) => [k, sub(child)])) : v;
+  const out: Record<string, Json> = { ...n };
+  const set = (key: string, value: Json | undefined): void => {
+    if (value !== undefined) out[key] = value;
+  };
+  set("properties", dict(n.properties));
+  set("patternProperties", dict(n.patternProperties));
+  set("additionalProperties", n.additionalProperties === undefined ? undefined : sub(n.additionalProperties));
+  set("items", n.items === undefined ? undefined : sub(n.items));
+  set("oneOf", Array.isArray(n.oneOf) ? n.oneOf.map(sub) : n.oneOf);
+  return out;
 }
 
 /** A parsed YAML value that is plain JSON: YAML's `.nan` and `.inf` are not. */
@@ -97,14 +137,29 @@ export function loadSchemas(root: string): {
         );
         continue;
       }
-      let parsed: unknown;
-      try {
-        parsed = parse(readFileSync(join(familyDir, entry.name), "utf8"), { uniqueKeys: true, prettyErrors: false });
-      } catch (e) {
-        const message = (e instanceof Error ? e.message : String(e)).split("\n")[0] ?? "";
+      const doc = parseDocument(readFileSync(join(familyDir, entry.name), "utf8"), {
+        uniqueKeys: true,
+        prettyErrors: false,
+      });
+      const error = doc.errors[0];
+      if (error !== undefined) {
+        const message = error.message.split("\n")[0] ?? "";
         findings.push(finding("parse", file, `the YAML does not parse: ${message}`, "Fix the YAML"));
         continue;
       }
+      // Aliases can build cycles and share nodes; a schema file spells every value out.
+      let aliased = false;
+      visit(doc, {
+        Alias() {
+          aliased = true;
+          return visit.BREAK;
+        },
+      });
+      if (aliased) {
+        findings.push(finding("parse", file, "the YAML uses an alias (*name)", "Write the value out in full"));
+        continue;
+      }
+      const parsed: unknown = doc.toJS();
       if (!isJson(parsed) || !isObject(parsed)) {
         findings.push(
           finding(

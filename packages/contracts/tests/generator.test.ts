@@ -3,13 +3,23 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import type { ProjectId } from "@acharapakha/factory-kernel";
 import { type Envelope, type Probe, validateEnvelope, validateProbe } from "../fixtures/generator/generated/index.ts";
-import { bundle, toEsm } from "../scripts/generate.ts";
+import { bundle, expand, toEsm } from "../scripts/generate.ts";
 import type { Authored } from "../scripts/schemas.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
@@ -42,7 +52,28 @@ function withCopyOfSet(body: (dir: string) => void): void {
 // so a rule that never fires or fires on its neighbours' fixtures is caught.
 test("each profile rule fails its own fixture and nothing else", () => {
   const dirs = readdirSync(NEGATIVE).sort();
-  assert.ok(dirs.length >= 15, `expected a fixture per rule, found ${dirs.length}`);
+  assert.deepEqual([...new Set(dirs.map((d) => d.split(".")[0]))].sort(), [
+    "annotation-placement",
+    "annotation-unknown",
+    "brand-pattern",
+    "closed-objects",
+    "file-name",
+    "format-closed",
+    "id-matches-path",
+    "instant-pattern",
+    "keyword-not-allowed",
+    "meta-schema",
+    "name-unique",
+    "no-exclusive-bounds",
+    "no-local-defs",
+    "parse",
+    "pattern-invalid",
+    "ref-alone",
+    "ref-unresolved",
+    "root-only",
+    "tagged-unions-only",
+    "type-single",
+  ]);
   for (const dir of dirs) {
     const rule = dir.split(".")[0];
     const r = findings(["check", "--only", "profile", "--root", join(NEGATIVE, dir)]);
@@ -69,6 +100,7 @@ test("the generated validators accept the valid fixtures and reject each invalid
     note: null,
     retryAfterMs: 0,
     labels: { "a-b": "€😀" },
+    literal: { "x-factory-open": true, enum: ["a"], $ref: "urn:factory:common:Instant:1" },
   };
   assert.equal(validateEnvelope(valid), true);
   assert.equal(validateProbe(present), true);
@@ -89,6 +121,7 @@ test("the generated validators accept the valid fixtures and reject each invalid
     ["duplicate set entry", { ...valid, probe: { ...present, tags: ["a", "a"] } }, "uniqueItems"],
     ["string too long", { ...valid, probe: { ...present, tags: ["x".repeat(17)] } }, "maxLength"],
     ["absent is not null", { ...valid, source: null }, "type"],
+    ["literal data is exact", { ...valid, literal: { "x-factory-open": true, enum: ["b"] } }, "const"],
   ];
   for (const [name, data, keyword] of invalid) {
     assert.equal(validateEnvelope(data), false, name);
@@ -161,6 +194,18 @@ test("adding a schema to one family leaves the other family's validators unchang
   });
 });
 
+// Why: freshness must not pass a generated/ that holds something other than generated regular files.
+test("a symlink inside generated/, or a symlinked generated/, fails freshness", () => {
+  withCopyOfSet((dir) => {
+    symlinkSync("index.ts", join(dir, "generated", "link.ts"));
+    assert.deepEqual(findings(["check", "--only", "freshness", "--root", dir]).rules, ["not-a-file"]);
+    rmSync(join(dir, "generated", "link.ts"));
+    renameSync(join(dir, "generated"), join(dir, "real"));
+    symlinkSync("real", join(dir, "generated"));
+    assert.deepEqual(findings(["check", "--only", "freshness", "--root", dir]).rules, ["not-a-file"]);
+  });
+});
+
 // Why: a wrong --root must not wipe committed output and report success.
 test("generate refuses a root without a schemas folder", () => {
   const dir = mkdtempSync(join(tmpdir(), "contracts-empty-"));
@@ -208,9 +253,12 @@ test("the ESM rewrite turns each require into one import, and fails on a leftove
   assert.match(out, /^import \* as req1__ns from "ajv\/dist\/runtime\/equal\.js";$/m);
   assert.match(out, /const f = req0\["date-time"\];const g = req0\.uri;const h = req1\.default;/);
 
-  assert.throws(() => toEsm("const x = require('single-quoted');"), /still holds require\(/);
-  // Schema text inside a string literal is data, not a call: a description may say require("x").
-  assert.doesNotThrow(() => toEsm('const s = {"description":"Do not require(\\"x\\") or require(y)"};'));
+  assert.throws(() => toEsm("const m = 'x'; const x = require(m);"), /still holds require\(/);
+  // Schema data is not code: strings that spell require( stay as they are, imports come only from calls.
+  const data = 'const e = ["require(", ")"]; const d = "Do not require(\\"x\\")";';
+  const kept = toEsm(`${data}const h = require("ajv/dist/runtime/equal").default;`);
+  assert.ok(kept.includes(data), kept);
+  assert.equal(kept.match(/^import /gm)?.length, 1);
 });
 
 // Why: oasdiff refuses urn: references (P03-T01 d), so the bundled form must hold none, and no
@@ -245,4 +293,27 @@ test("bundle turns URN references into component references and drops $id", () =
     },
   });
   assert.throws(() => bundle([schema("a", "Same", {}), schema("b", "Same", {})]), /both bundle as Same_v1/);
+});
+
+// Why: expand and bundle rewrite schemas; literal values (const, enum, examples) that happen to look
+// like schemas, and property names that look like keywords, are data and must come out unchanged.
+test("expand and bundle leave literal data and property names alone", () => {
+  const literal = { "x-factory-open": true, enum: ["a"], $ref: "urn:factory:common:Instant:1" };
+  const shape: Authored = {
+    file: "schemas/t/Shape.schema.yaml",
+    family: "t",
+    name: "Shape",
+    schema: JSON.parse(
+      JSON.stringify({
+        $id: "urn:factory:t:Shape:1",
+        type: "object",
+        additionalProperties: false,
+        properties: { enum: { const: literal }, $ref: { type: "string", examples: [literal] } },
+      }),
+    ),
+  };
+  const [expanded] = expand([shape]);
+  assert.deepEqual(expanded?.schema, shape.schema);
+  const bundled = bundle([shape]).Shape_v1;
+  assert.deepEqual(bundled?.properties, shape.schema.properties);
 });

@@ -1,4 +1,4 @@
-import type { ProjectId } from "@acharapakha/factory-kernel";
+import type { ProjectId as Kernel_ProjectId } from "@acharapakha/factory-kernel";
 import type { Instant } from "../common/Instant.ts";
 
 /**
@@ -12,7 +12,7 @@ export type Probe =
     }
   | {
       variant: "present";
-      projectId: ProjectId;
+      projectId: Kernel_ProjectId;
       tags: string[];
     }
   | {

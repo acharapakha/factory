@@ -2,9 +2,13 @@ import * as req0__ns from "ajv/dist/runtime/ucs2length.js";
 
 const req0 = req0__ns.default ?? req0__ns;
 
-import * as req1__ns from "../../src/formats.ts";
+import * as req1__ns from "ajv/dist/runtime/equal.js";
 
 const req1 = req1__ns.default ?? req1__ns;
+
+import * as req2__ns from "../../src/formats.ts";
+
+const req2 = req2__ns.default ?? req2__ns;
 ("use strict");
 export const validateEnvelope = validate20;
 const schema31 = {
@@ -27,6 +31,8 @@ const schema31 = {
     },
     retryAfterMs: { type: "integer", minimum: 0, maximum: 9007199254740991 },
     amount: {
+      title: "Channel",
+      $comment: "A nested title equal to an imported name must not clash with it.",
       type: "object",
       additionalProperties: false,
       required: ["amount", "currency"],
@@ -41,6 +47,11 @@ const schema31 = {
       additionalProperties: false,
       patternProperties: { "^[a-z][a-z0-9-]*$": { type: "string", examples: ["€😀"] } },
     },
+    owner: { $ref: "urn:factory:common:ProjectId:1" },
+    literal: {
+      $comment: "Literal data that looks like schema keywords stays as written.",
+      const: { "x-factory-open": true, enum: ["a"], $ref: "urn:factory:common:Instant:1" },
+    },
     attempts: { type: "array", items: { type: "integer" }, minItems: 1, maxItems: 3 },
   },
 };
@@ -52,10 +63,19 @@ const schema32 = {
   "x-factory-open": true,
   "x-extensible-enum": ["web", "cli"],
 };
+const schema35 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:common:ProjectId:1",
+  description: "A schema named like the kernel brand it carries.",
+  type: "string",
+  pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+  "x-factory-brand": "ProjectId",
+};
 const func1 = Object.prototype.hasOwnProperty;
 const func2 = req0.default;
-const formats0 = req1.uuid;
-const formats2 = req1.uri;
+const func0 = req1.default;
+const formats0 = req2.uuid;
+const formats2 = req2.uri;
 const schema33 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:sample:Probe:1",
@@ -94,7 +114,7 @@ const schema34 = {
   format: "date-time",
   pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
 };
-const formats4 = req1["date-time"];
+const formats4 = req2["date-time"];
 const pattern4 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
 const pattern5 = new RegExp("^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
 function validate21(
@@ -1078,16 +1098,16 @@ function validate20(
         errors++;
       }
     }
-    if (data.attempts !== undefined) {
-      let data11 = data.attempts;
-      if (Array.isArray(data11)) {
-        if (data11.length > 3) {
+    if (data.owner !== undefined) {
+      let data11 = data.owner;
+      if (typeof data11 === "string") {
+        if (!pattern5.test(data11)) {
           const err26 = {
-            instancePath: instancePath + "/attempts",
-            schemaPath: "#/properties/attempts/maxItems",
-            keyword: "maxItems",
-            params: { limit: 3 },
-            message: "must NOT have more than 3 items",
+            instancePath: instancePath + "/owner",
+            schemaPath: "urn:factory:common:ProjectId:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
           };
           if (vErrors === null) {
             vErrors = [err26];
@@ -1096,8 +1116,59 @@ function validate20(
           }
           errors++;
         }
-        if (data11.length < 1) {
-          const err27 = {
+      } else {
+        const err27 = {
+          instancePath: instancePath + "/owner",
+          schemaPath: "urn:factory:common:ProjectId:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err27];
+        } else {
+          vErrors.push(err27);
+        }
+        errors++;
+      }
+    }
+    if (data.literal !== undefined) {
+      if (!func0(data.literal, schema31.properties.literal.const)) {
+        const err28 = {
+          instancePath: instancePath + "/literal",
+          schemaPath: "#/properties/literal/const",
+          keyword: "const",
+          params: { allowedValue: schema31.properties.literal.const },
+          message: "must be equal to constant",
+        };
+        if (vErrors === null) {
+          vErrors = [err28];
+        } else {
+          vErrors.push(err28);
+        }
+        errors++;
+      }
+    }
+    if (data.attempts !== undefined) {
+      let data13 = data.attempts;
+      if (Array.isArray(data13)) {
+        if (data13.length > 3) {
+          const err29 = {
+            instancePath: instancePath + "/attempts",
+            schemaPath: "#/properties/attempts/maxItems",
+            keyword: "maxItems",
+            params: { limit: 3 },
+            message: "must NOT have more than 3 items",
+          };
+          if (vErrors === null) {
+            vErrors = [err29];
+          } else {
+            vErrors.push(err29);
+          }
+          errors++;
+        }
+        if (data13.length < 1) {
+          const err30 = {
             instancePath: instancePath + "/attempts",
             schemaPath: "#/properties/attempts/minItems",
             keyword: "minItems",
@@ -1105,17 +1176,17 @@ function validate20(
             message: "must NOT have fewer than 1 items",
           };
           if (vErrors === null) {
-            vErrors = [err27];
+            vErrors = [err30];
           } else {
-            vErrors.push(err27);
+            vErrors.push(err30);
           }
           errors++;
         }
-        const len0 = data11.length;
+        const len0 = data13.length;
         for (let i0 = 0; i0 < len0; i0++) {
-          let data12 = data11[i0];
-          if (!(typeof data12 == "number" && !(data12 % 1) && !isNaN(data12) && isFinite(data12))) {
-            const err28 = {
+          let data14 = data13[i0];
+          if (!(typeof data14 == "number" && !(data14 % 1) && !isNaN(data14) && isFinite(data14))) {
+            const err31 = {
               instancePath: instancePath + "/attempts/" + i0,
               schemaPath: "#/properties/attempts/items/type",
               keyword: "type",
@@ -1123,15 +1194,15 @@ function validate20(
               message: "must be integer",
             };
             if (vErrors === null) {
-              vErrors = [err28];
+              vErrors = [err31];
             } else {
-              vErrors.push(err28);
+              vErrors.push(err31);
             }
             errors++;
           }
         }
       } else {
-        const err29 = {
+        const err32 = {
           instancePath: instancePath + "/attempts",
           schemaPath: "#/properties/attempts/type",
           keyword: "type",
@@ -1139,15 +1210,15 @@ function validate20(
           message: "must be array",
         };
         if (vErrors === null) {
-          vErrors = [err29];
+          vErrors = [err32];
         } else {
-          vErrors.push(err29);
+          vErrors.push(err32);
         }
         errors++;
       }
     }
   } else {
-    const err30 = {
+    const err33 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -1155,9 +1226,9 @@ function validate20(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err30];
+      vErrors = [err33];
     } else {
-      vErrors.push(err30);
+      vErrors.push(err33);
     }
     errors++;
   }

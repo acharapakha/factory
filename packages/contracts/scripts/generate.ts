@@ -2,16 +2,26 @@
 // and the freshness check that compares its output with the committed generated/. Dev-only.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
+import { parse as parseJs } from "acorn";
 import { _, Ajv2020 } from "ajv/dist/2020.js";
 import standaloneModule from "ajv/dist/standalone/index.js";
 import { compile } from "json-schema-to-typescript";
 import type { Finding } from "./checks.ts";
 import { ANNOTATIONS, FORMATS, lintSchemas } from "./profile.ts";
-import { type Authored, isObject, type Json, type JsonObject, loadSchemas, parseId } from "./schemas.ts";
+import { type Authored, isObject, type JsonObject, loadSchemas, mapSchema, parseId } from "./schemas.ts";
 
 // Ajv's standalone module is CommonJS: its module.exports is the function, and `.default` points at it too.
 const standalone = standaloneModule.default;
@@ -34,16 +44,6 @@ function idOf(s: Authored): string {
   return String(s.schema.$id);
 }
 
-/** Deep map over a JSON value: `fn` sees each object first and may replace it. */
-function mapObjects(value: JsonObject, fn: (node: JsonObject) => JsonObject): JsonObject;
-function mapObjects(value: Json, fn: (node: JsonObject) => JsonObject): Json;
-function mapObjects(value: Json, fn: (node: JsonObject) => JsonObject): Json {
-  if (Array.isArray(value)) return value.map((v) => mapObjects(v, fn));
-  if (!isObject(value)) return value;
-  const node = fn(value);
-  return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, mapObjects(v, fn)]));
-}
-
 /**
  * Step 3, expand, into the published form:
  * - a declared map (`x-factory-map` with `additionalProperties: <value>`) becomes
@@ -55,7 +55,7 @@ function mapObjects(value: Json, fn: (node: JsonObject) => JsonObject): Json {
  */
 export function expand(schemas: readonly Authored[]): Authored[] {
   return schemas.map((s) => {
-    const schema = mapObjects(s.schema, (node) => {
+    const schema = mapSchema(s.schema, (node) => {
       if (node["x-factory-generic"] !== undefined) {
         throw new GenerationError(
           `${s.file}: x-factory-generic is not expanded yet; the generic templates arrive with P03-T05`,
@@ -96,7 +96,7 @@ export function bundle(schemas: readonly Authored[]): Record<string, JsonObject>
     }
     owner.set(name, s.file);
     const { $id: _id, $schema: _schema, ...rest } = s.schema;
-    out[name] = mapObjects(rest, (node) =>
+    out[name] = mapSchema(rest, (node) =>
       typeof node.$ref === "string" ? { ...node, $ref: `#/components/schemas/${componentName(node.$ref)}` } : node,
     );
   }
@@ -114,7 +114,7 @@ async function emitTypes(schemas: readonly Authored[]): Promise<Map<string, stri
       imports.set(module, names);
     };
     const used = new Map<string, string>();
-    const prepared = mapObjects(s.schema, (node) => {
+    const prepared = mapSchema(s.schema, (node) => {
       if (typeof node.$ref === "string") {
         const p = parseId(node.$ref);
         if (p === undefined) throw new GenerationError(`${s.file}: ${node.$ref} is not a schema URN`);
@@ -128,11 +128,29 @@ async function emitTypes(schemas: readonly Authored[]): Promise<Map<string, stri
       }
       const brand = node["x-factory-brand"];
       if (typeof brand === "string") {
-        need(KERNEL, brand);
-        return { ...node, tsType: brand };
+        // Aliased: a schema may share its name with the brand it carries. PascalCase names have no "_".
+        need(KERNEL, `${brand} as Kernel_${brand}`);
+        return { ...node, tsType: `Kernel_${brand}` };
       }
       if (node["x-factory-open"] === true && Array.isArray(node.enum)) {
         return { ...node, tsType: [...node.enum.map((v) => JSON.stringify(v)), "(string & {})"].join(" | ") };
+      }
+      // Literal values are data: json-schema-to-typescript would otherwise read a "$ref" inside a
+      // const or enum as a reference. Non-primitive literals become their JSON spelled as a TS type.
+      const literals = node.const !== undefined ? [node.const] : Array.isArray(node.enum) ? node.enum : [];
+      if (literals.some((v) => typeof v === "object" && v !== null)) {
+        const { const: _const, enum: _enum, examples: _examples, ...rest } = node;
+        return { ...rest, tsType: literals.map((v) => JSON.stringify(v)).join(" | ") };
+      }
+      if (node.examples !== undefined) {
+        const { examples: _examples, ...rest } = node;
+        return rest;
+      }
+      // A nested title would become its own declaration and could clash with an imported name;
+      // only the root names a declaration.
+      if (node !== s.schema && node.title !== undefined) {
+        const { title: _title, ...rest } = node;
+        return rest;
       }
       return node;
     });
@@ -155,30 +173,72 @@ async function emitTypes(schemas: readonly Authored[]): Promise<Map<string, stri
   return files;
 }
 
-/**
- * The code of a generated module with the contents of its double-quoted string literals blanked.
- * Ajv writes every literal (schemas, messages, patterns) with JSON.stringify, so `"` opens and closes
- * them and an escaped `\"` never does. This keeps schema text such as a description out of the check.
- */
-function codeOutsideStrings(source: string): string {
-  return source.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+/** A `require(<string literal>)` call in generated code: where it sits and what it loads. */
+interface RequireCall {
+  readonly start: number;
+  readonly end: number;
+  readonly module: string | undefined;
+}
+
+/** Every call of `require` in a module, found by parsing it: string data that spells require( is not a call. */
+function requireCalls(source: string): RequireCall[] {
+  const calls: RequireCall[] = [];
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const v of value) visit(v);
+      return;
+    }
+    if (typeof value !== "object" || value === null) return;
+    if (
+      "type" in value &&
+      value.type === "CallExpression" &&
+      "callee" in value &&
+      typeof value.callee === "object" &&
+      value.callee !== null &&
+      "name" in value.callee &&
+      value.callee.name === "require" &&
+      "start" in value &&
+      typeof value.start === "number" &&
+      "end" in value &&
+      typeof value.end === "number" &&
+      "arguments" in value &&
+      Array.isArray(value.arguments)
+    ) {
+      const [arg, ...rest] = value.arguments;
+      const literal =
+        rest.length === 0 && typeof arg === "object" && arg !== null && "value" in arg && typeof arg.value === "string"
+          ? arg.value
+          : undefined;
+      calls.push({ start: value.start, end: value.end, module: literal });
+    }
+    for (const child of Object.values(value)) visit(child);
+  };
+  visit(parseJs(source, { ecmaVersion: "latest", sourceType: "module" }));
+  return calls;
 }
 
 /**
- * Turns Ajv's standalone output into ESM: every `require("<m>")` expression (not statement: formats
- * appear as `require(...)["date-time"]`) becomes a hoisted static import, and `ajv/dist/runtime/*`
- * gets its `.js`. Throws if any `require(` is left in code, outside string literals (§8.3 step 6).
+ * Turns Ajv's standalone output into ESM: every `require("<m>")` call expression (not statement:
+ * formats appear as `require(...)["date-time"]`) becomes a hoisted static import, and
+ * `ajv/dist/runtime/*` gets its `.js`. Throws on a call it cannot rewrite (§8.3 step 6).
  */
 export function toEsm(source: string): string {
   const names = new Map<string, string>(); // module specifier -> binding
-  // Inside a JSON.stringify literal every quote is escaped, so this only matches calls in code.
-  const body = source.replace(/require\("([^"\\]+)"\)/g, (_match, module: string) => {
-    const spec = module.startsWith("ajv/dist/runtime/") && !module.endsWith(".js") ? `${module}.js` : module;
-    const name = names.get(spec) ?? `req${names.size}`;
-    names.set(spec, name);
-    return name;
-  });
-  if (/\brequire\s*\(/.test(codeOutsideStrings(body))) {
+  const calls = requireCalls(source)
+    .sort((a, b) => a.start - b.start)
+    .map((call) => {
+      const m = call.module;
+      if (m === undefined) {
+        throw new GenerationError("the standalone validator code still holds require( with a non-literal argument");
+      }
+      const spec = m.startsWith("ajv/dist/runtime/") && !m.endsWith(".js") ? `${m}.js` : m;
+      const name = names.get(spec) ?? `req${names.size}`;
+      names.set(spec, name);
+      return { ...call, name };
+    });
+  let body = source;
+  for (const call of calls.reverse()) body = `${body.slice(0, call.start)}${call.name}${body.slice(call.end)}`;
+  if (requireCalls(body).length > 0) {
     throw new GenerationError("the standalone validator code still holds require( after the ESM rewrite");
   }
   const imports = [...names].map(
@@ -257,15 +317,18 @@ function writeTree(dir: string, files: ReadonlyMap<string, string>): void {
   }
 }
 
-function readTree(dir: string): Map<string, string> {
+/** The regular files under `dir`, and the paths of anything else (symlinks, sockets) found there. */
+function readTree(dir: string): { readonly files: Map<string, string>; readonly odd: string[] } {
   const files = new Map<string, string>();
-  if (!existsSync(dir)) return files;
+  const odd: string[] = [];
+  if (!existsSync(dir)) return { files, odd };
   for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
     const path = join(entry.parentPath, entry.name);
-    files.set(relative(dir, path).split("\\").join("/"), readFileSync(path, "utf8"));
+    const rel = relative(dir, path).split("\\").join("/");
+    if (entry.isFile()) files.set(rel, readFileSync(path, "utf8"));
+    else if (!entry.isDirectory()) odd.push(rel);
   }
-  return files;
+  return { files, odd };
 }
 
 /**
@@ -287,7 +350,7 @@ function format(files: ReadonlyMap<string, string>): Map<string, string> {
       },
     );
     if (r.status !== 0) throw new GenerationError(`biome check --write failed: ${r.stderr || r.stdout}`);
-    return readTree(dir);
+    return readTree(dir).files;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -342,8 +405,17 @@ export async function freshness(root: string): Promise<readonly Finding[]> {
     ];
   }
   const want = await generateFrom(schemas);
-  const have = readTree(join(root, "generated"));
-  const findings: Finding[] = [];
+  const out = join(root, "generated");
+  const notAFile = (file: string): Finding => ({
+    check: "freshness",
+    rule: "not-a-file",
+    file,
+    what: "generated/ holds only directories and regular files the generator writes",
+    fix: 'Remove it, then run "pnpm --filter @acharapakha/factory-contracts run generate"',
+  });
+  if (existsSync(out) && lstatSync(out).isSymbolicLink()) return [notAFile("generated")];
+  const { files: have, odd } = readTree(out);
+  const findings: Finding[] = odd.sort().map((path) => notAFile(`generated/${path}`));
   for (const path of [...new Set([...want.keys(), ...have.keys()])].sort()) {
     const file = `generated/${path}`;
     const w = want.get(path);

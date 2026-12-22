@@ -1,4 +1,5 @@
 import type { Channel } from "../common/Channel.ts";
+import type { ProjectId } from "../common/ProjectId.ts";
 import type { Probe } from "../sample/Probe.ts";
 
 /**
@@ -18,6 +19,8 @@ export interface Envelope {
   labels: {
     [k: string]: string | undefined;
   };
+  owner?: ProjectId;
+  literal?: { "x-factory-open": true; enum: ["a"]; $ref: "urn:factory:common:Instant:1" };
   /**
    * @minItems 1
    * @maxItems 3

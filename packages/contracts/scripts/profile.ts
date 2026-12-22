@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import type { Finding } from "./checks.ts";
-import { type Authored, isObject, type Json, type JsonObject, loadSchemas, parseId } from "./schemas.ts";
+import { type Authored, isObject, type JsonObject, loadSchemas, parseId, subschemas } from "./schemas.ts";
 
 export const DIALECT = "https://json-schema.org/draft/2020-12/schema";
 
@@ -233,25 +233,7 @@ function lintNode(
 
   lintUnion(node, path, report);
 
-  for (const [childPath, child] of children(node, path)) lintNode(child, childPath, false, report);
-}
-
-/** The subschemas of a node that the profile allows, with their JSON pointers. */
-function children(node: JsonObject, path: string): [string, JsonObject][] {
-  const all: [string, Json | undefined][] = [
-    ...Object.entries(isObject(node.properties) ? node.properties : {}).map(([k, v]): [string, Json] => [
-      `${path}/properties/${k}`,
-      v,
-    ]),
-    ...Object.entries(isObject(node.patternProperties) ? node.patternProperties : {}).map(([k, v]): [string, Json] => [
-      `${path}/patternProperties/${k}`,
-      v,
-    ]),
-    [`${path}/additionalProperties`, node.additionalProperties],
-    [`${path}/items`, node.items],
-    ...(Array.isArray(node.oneOf) ? node.oneOf : []).map((v, i): [string, Json] => [`${path}/oneOf/${i}`, v]),
-  ];
-  return all.filter((entry): entry is [string, JsonObject] => isObject(entry[1]));
+  for (const [childPath, child] of subschemas(node, path)) lintNode(child, childPath, false, report);
 }
 
 /** Each annotation sits where §6.3 says it means something. */
@@ -269,11 +251,11 @@ function lintPlacement(
   if (node["x-factory-set"] !== undefined && (node.type !== "array" || node.uniqueItems !== true)) {
     misplaced("x-factory-set", "an array with uniqueItems: true");
   }
-  if (
-    node["x-factory-open"] !== undefined &&
-    !(Array.isArray(node.enum) && node.enum.every((v) => typeof v === "string"))
-  ) {
-    misplaced("x-factory-open", "a string enum");
+  const stringEnum =
+    node.type === "string" && Array.isArray(node.enum) && node.enum.every((v) => typeof v === "string");
+  if (node["x-factory-open"] !== undefined && !stringEnum) {
+    // An open enum loses its enum in the published form, so type: string is what still constrains it.
+    misplaced("x-factory-open", "type: string with a string enum");
   }
   if (node["x-factory-map"] !== undefined && node.type !== "object") {
     misplaced("x-factory-map", "type: object");
@@ -319,7 +301,7 @@ function lintUnion(node: JsonObject, path: string, report: (rule: string, what: 
 /** Every `$ref` in a schema's subschemas (not inside examples, const or enum values), with its pointer. */
 function refs(node: JsonObject, path: string): [string, string][] {
   const own: [string, string][] = typeof node.$ref === "string" ? [[path, node.$ref]] : [];
-  return [...own, ...children(node, path).flatMap(([p, child]) => refs(child, p))];
+  return [...own, ...subschemas(node, path).flatMap(([p, child]) => refs(child, p))];
 }
 
 /** Meta-schema, §6.1 rules and validity for loaded schemas. */

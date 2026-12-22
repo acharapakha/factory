@@ -16,6 +16,8 @@ properties:
     minLength: 1
   retryAfterMs: { type: integer, minimum: 0, maximum: 9007199254740991 }
   amount:
+    title: Channel
+    $comment: A nested title equal to an imported name must not clash with it.
     type: object
     additionalProperties: false
     required: [amount, currency]
@@ -26,6 +28,10 @@ properties:
     type: object
     x-factory-map: { key: "^[a-z][a-z0-9-]*$" }
     additionalProperties: { type: string, examples: ["€😀"] }
+  owner: { $ref: "urn:factory:common:ProjectId:1" }
+  literal:
+    $comment: Literal data that looks like schema keywords stays as written.
+    const: { x-factory-open: true, enum: [a], $ref: "urn:factory:common:Instant:1" }
   attempts:
     type: array
     items: { type: integer }
