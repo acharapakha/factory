@@ -114,7 +114,7 @@ services:
       start_period: 30s
       retries: 60
 
-  # One-shot: registers the Temporal namespace (default: "default") once the server answers, then exits.
+  # One-shot: ensures the configured namespace and factory's ProjectId search attribute.
   temporal-namespace:
     <<: *no-caps
     image: temporalio/admin-tools:1.33.0@sha256:6a92ffde3fd4d949204e3216b0c749bcc536b2902ec808ea665059762fcca27f

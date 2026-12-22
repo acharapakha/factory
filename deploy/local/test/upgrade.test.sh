@@ -8,10 +8,10 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 COMPOSE_PROJECT_NAME="upgrade-test-$(openssl rand -hex 8)"
 export COMPOSE_PROJECT_NAME
 # Port 0: Docker picks a free one, so this runs next to a live stack.
-export POSTGRES_PORT=0 TEMPORAL_PORT=0
+export POSTGRES_PORT=0 TEMPORAL_PORT=0 TEMPORAL_UI_PORT=0
 new=(docker compose -f "$here/compose.yaml")
 old=("${new[@]}" -f "$here/test/superuser-stack.yaml")
-services=(postgres temporal)
+services=(postgres temporal temporal-ui)
 
 fail() {
   printf 'FAIL  upgrade: %s\n' "$1" >&2
@@ -45,6 +45,11 @@ check_roles() {
     -v "$here/postgres/check-roles.sh:/check-roles.sh:ro" postgres-bootstrap /check-roles.sh ||
     fail "role checks failed on the upgraded volume"
 }
+check_retention() {
+  local namespace
+  namespace="$(cli operator namespace describe -n factory --output json)" || fail "namespace 'factory' is missing"
+  [[ "$namespace" == *'"604800s"'* ]] || fail "namespace 'factory' does not keep workflows for 7 days: $namespace"
+}
 
 "${old[@]}" up -d --wait --wait-timeout 300 postgres temporal || fail "the superuser stack did not start"
 "${old[@]}" run --rm --no-deps -T temporal-namespace >/dev/null || fail "fixture: could not register the namespace"
@@ -62,9 +67,14 @@ closed_before="$(history seed-closed)"
 [[ "$open_before" == *WORKFLOW_EXECUTION_STARTED* && "$closed_before" == *WORKFLOW_EXECUTION_TERMINATED* ]] ||
   fail "fixture: the seeded workflows have no history"
 
-# Only the database and Temporal participate in the migration.
+# Another retention, which the upgrade must repair.
+retry cli operator namespace update -n factory --retention 24h
+
+# Only the database and Temporal take part in the migration. The UI is started because
+# it waits for the namespace job, which repairs the retention.
 "${new[@]}" up -d --wait --wait-timeout 300 "${services[@]}" || fail "the upgraded stack did not start"
 check_roles
+check_retention
 
 after="$(visibility_version)"
 [[ "$before" != "$after" ]] || fail "no schema migration ran (still $after); move the fixture to an older Temporal"
@@ -98,6 +108,7 @@ state() { "${new[@]}" ps -a --format '{{.State}} {{.ExitCode}}' "$1"; }
 # With the right password the bootstrap runs again on the converted volume, and all still passes.
 "${new[@]}" up -d --wait --wait-timeout 300 "${services[@]}" || fail "the second bootstrap run failed"
 check_roles
+check_retention
 retry history seed-closed
 [[ "$(history seed-closed)" == "$closed_before" ]] || fail "workflow history changed in the second bootstrap run"
 echo "ok    upgrade: superuser volume moved to roles, visibility schema $before -> $after as temporal, workflows intact"
