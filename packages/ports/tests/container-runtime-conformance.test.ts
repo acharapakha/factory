@@ -99,11 +99,26 @@ interface StubFaults {
   readonly allowForbiddenSecretEnvVar?: boolean;
   readonly leakSecretAsDecimalBytesInError?: boolean;
   readonly reapDeletesActiveNetwork?: boolean;
+  readonly isolatedGatewayFalseEverywhere?: boolean;
+  readonly scannerOverlapTooSmall?: boolean;
+  readonly scannerDropsAfterOverlapWindow?: boolean;
+  readonly allowCrossRunSandboxCreate?: boolean;
+  readonly allowForgedAttachmentTargetScope?: boolean;
+  readonly allowCrossRunDisconnect?: boolean;
+  readonly mountRootAtWorkspaceAfterStart?: boolean;
+  readonly reapUsesStrictGreaterCutoff?: boolean;
+  readonly allowResourceSocketMountSourceOnly?: boolean;
+  readonly allowResourceSocketMountTargetOnly?: boolean;
+  readonly committedUnknownCreateReconcilesAsNull?: boolean;
+  readonly uncommittedUnknownCreateReturnsPhantom?: boolean;
 }
 
 interface StubCorrectBehavior {
   readonly sameMillisecondClock?: boolean;
   readonly silentResourceByDefault?: boolean;
+  readonly quarantineOnUnconfirmedTermination?: boolean;
+  readonly asyncResourceLogs?: boolean;
+  readonly socketlessDataRoot?: boolean;
 }
 
 interface NetworkRecord {
@@ -131,8 +146,9 @@ interface ContainerRecord {
   readonly createdAtMs: number;
   readonly outputScanner?: OutputScanner;
   readonly oneshotCommand?: readonly string[];
-  readonly logLines: readonly string[];
+  logLines: string[];
   state: "created" | "running" | "exited" | "dead";
+  quarantined?: boolean;
   exit: ContainerExit;
   harnessConfig: string;
 }
@@ -217,10 +233,13 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
   const networks = new Map<NetworkId, NetworkRecord>();
   const containers = new Map<ContainerId, ContainerRecord>();
   const unmanagedIds = new Set<ContainerId>();
-  let failNextCreateUnknown = false;
+  let failNextCreateUnknown: "none" | "not_committed" | "committed" = "none";
   let failNextStopUnconfirmed = false;
   let injectNextReadbackMismatch = false;
   let lastSeenSecret = "";
+  const committedUnknownIds = new Set<ContainerId>();
+  let lastUncommittedUnknownScope: { readonly operationId: string; readonly scope: ContainerScope } | null = null;
+  const dataRoot = behavior.socketlessDataRoot ? "/data.socketless" : "/data";
 
   const recordSecrets = (env?: Readonly<Record<string, string>>): void => {
     if (env === undefined) return;
@@ -282,6 +301,10 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
     if (rec.state === "running") {
       networkIps[rec.networkId] = "172.28.0.2";
     }
+    const mounts =
+      faults.mountRootAtWorkspaceAfterStart && rec.state === "running"
+        ? rec.mounts.map((m) => (m.target === "/workspace" ? { ...m, source: "/" } : m))
+        : rec.mounts;
     return {
       id: rec.id,
       name: rec.name,
@@ -289,7 +312,7 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       exit: { ...rec.exit },
       imageId: rec.imageId,
       networkIps,
-      mounts: rec.mounts,
+      mounts,
       labels,
     };
   };
@@ -306,7 +329,8 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       id: rec.id,
       name: rec.name,
       internal: faults.missingInternalFlagOnReadback ? false : rec.internal,
-      isolatedGateway: faults.missingIsolatedGatewayOnReadback ? false : rec.isolatedGateway,
+      isolatedGateway:
+        faults.missingIsolatedGatewayOnReadback || faults.isolatedGatewayFalseEverywhere ? false : rec.isolatedGateway,
       endpoints,
       labels: { ...rec.labels },
     };
@@ -318,7 +342,7 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
         port: "container-runtime",
         connector: "in-memory-stub",
         isolation: "oci_container",
-        isolatedGateway: true,
+        isolatedGateway: !faults.isolatedGatewayFalseEverywhere,
         selectivePathUnmask: true,
         seccomp: true,
         appArmor: false,
@@ -337,7 +361,7 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
           appArmor: false,
           appArmorProfilesLoaded: [],
           appArmorSource: "absent",
-          isolatedGateway: true,
+          isolatedGateway: !faults.isolatedGatewayFalseEverywhere,
           cgroupVersion: "2",
         },
       };
@@ -433,7 +457,14 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
         net.attached.add(target.containerId);
         return ok(undefined);
       }
-      const ctrChecked = checkContainerAccess(target.containerId, target.scope, "other");
+      const ctrChecked = faults.allowForgedAttachmentTargetScope
+        ? (() => {
+            const rec = containers.get(target.containerId);
+            return rec === undefined
+              ? err({ kind: "not_found", resource: "container", id: target.containerId })
+              : ok(rec);
+          })()
+        : checkContainerAccess(target.containerId, target.scope, "other");
       if (!ctrChecked.ok) return ctrChecked;
       if (
         scope.kind === "sandbox-network" &&
@@ -463,12 +494,29 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       const checked = checkNetworkAccess(id, scope);
       if (!checked.ok) return checked;
       if (target.role === "proxy") {
+        if (scope.kind !== "sandbox-network") {
+          return err({ kind: "policy_violation", rule: "proxy_scope", reason: "proxy allowed on sandbox network" });
+        }
         if (target.containerId !== AUTHORIZED_PROXY_ID) {
           return err({ kind: "policy_violation", rule: "proxy_unauthorized", reason: "proxy container not allowed" });
         }
       } else {
         const ctrChecked = checkContainerAccess(target.containerId, target.scope, "other");
         if (!ctrChecked.ok) return ctrChecked;
+        if (
+          scope.kind === "sandbox-network" &&
+          (target.scope.kind !== "sandbox" ||
+            target.scope.projectId !== scope.projectId ||
+            (target.scope.runId !== scope.runId && !faults.allowCrossRunDisconnect))
+        ) {
+          return err({ kind: "policy_violation", rule: "network_scope_mismatch", reason: "container scope mismatch" });
+        }
+        if (
+          scope.kind === "resource-network" &&
+          (target.scope.kind !== "resource" || target.scope.projectId !== scope.projectId)
+        ) {
+          return err({ kind: "policy_violation", rule: "network_scope_mismatch", reason: "resource scope mismatch" });
+        }
       }
       checked.value.attached.delete(target.containerId);
       return ok(undefined);
@@ -484,6 +532,7 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       const net = checked.value;
       if (opts?.force !== true) {
         const blocking = [...net.attached].filter((cid) => {
+          if (cid === AUTHORIZED_PROXY_ID) return true;
           const ctr = containers.get(cid);
           if (ctr === undefined) return false;
           if (faults.networkRemoveIgnoresStoppedAttachment) return ctr.state === "running";
@@ -517,8 +566,9 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
         }
         return check;
       }
-      if (failNextCreateUnknown) {
-        failNextCreateUnknown = false;
+      if (failNextCreateUnknown === "not_committed") {
+        failNextCreateUnknown = "none";
+        lastUncommittedUnknownScope = { operationId: spec.operationId, scope: spec.scope };
         if (faults.unknownCreateOutcomeAsSuccess) {
           return ok({ id: "ctr-phantom", name: containerName(spec.scope), scope: spec.scope, imageId: "sha256:0000" });
         }
@@ -535,7 +585,7 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
         net === undefined ||
         net.scope.kind !== "sandbox-network" ||
         net.scope.projectId !== spec.scope.projectId ||
-        net.scope.runId !== spec.scope.runId
+        (net.scope.runId !== spec.scope.runId && !faults.allowCrossRunSandboxCreate)
       ) {
         return err({ kind: "policy_violation", rule: "sandbox_network", reason: "sandbox requires matching network" });
       }
@@ -551,8 +601,8 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       const mounts: { readonly source: string; readonly target: string; readonly readOnly: boolean }[] = [
         {
           source: faults.shareHomeAcrossAssignments
-            ? `/data/projects/${spec.scope.projectId}/harness-home/${spec.provider}/shared`
-            : `/data/projects/${spec.scope.projectId}/harness-home/${spec.provider}/${spec.scope.assignmentId}`,
+            ? `${dataRoot}/projects/${spec.scope.projectId}/harness-home/${spec.provider}/shared`
+            : `${dataRoot}/projects/${spec.scope.projectId}/harness-home/${spec.provider}/${spec.scope.assignmentId}`,
           target: "/home/sandbox",
           readOnly: false,
         },
@@ -561,7 +611,7 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
         mounts.push({
           source: faults.mountRootAtWorkspace
             ? "/"
-            : `/data/projects/${spec.scope.projectId}/runs/${spec.scope.runId}/workspace`,
+            : `${dataRoot}/projects/${spec.scope.projectId}/runs/${spec.scope.runId}/workspace`,
           target: "/workspace",
           readOnly: false,
         });
@@ -618,16 +668,39 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       }
       containers.set(id, record);
       net.attached.add(id);
+      if (failNextCreateUnknown === "committed") {
+        failNextCreateUnknown = "none";
+        committedUnknownIds.add(id);
+        return err({ kind: "timeout", operation: "createSandbox", timeoutMs: 5000 });
+      }
       return ok({ id, name, scope: spec.scope, imageId });
     },
 
     async createResource(spec: ResourceContainerSpec): Promise<ContainerRuntimeResult<ContainerHandle>> {
       recordSecrets(spec.env);
       if (!faults.allowResourceSocketMount) {
-        const specForCheck: ResourceContainerSpec =
+        let specForCheck: ResourceContainerSpec =
           faults.ignoreInvalidResourceCpusLimit && !Number.isFinite(spec.limits.cpus)
             ? { ...spec, limits: { ...spec.limits, cpus: 1 } }
             : spec;
+        if (faults.allowResourceSocketMountSourceOnly && specForCheck.mounts !== undefined) {
+          specForCheck = {
+            ...specForCheck,
+            mounts: specForCheck.mounts.map((m) => ({
+              ...m,
+              relativeSubpath: m.relativeSubpath.replace(/\.sock/g, ".ok"),
+            })),
+          };
+        }
+        if (faults.allowResourceSocketMountTargetOnly && specForCheck.mounts !== undefined) {
+          specForCheck = {
+            ...specForCheck,
+            mounts: specForCheck.mounts.map((m) => ({
+              ...m,
+              target: m.target.replace(/\.sock/g, ".ok"),
+            })),
+          };
+        }
         const check = transitionContainer({ status: "absent" }, { type: "create_resource", spec: specForCheck });
         if (!check.ok) return check;
       }
@@ -663,6 +736,12 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
         "factory.spec_digest": `sha256:res-${spec.operationId}`,
         "factory.created_at_ms": String(createdAtMs),
       };
+      const pendingLogLines =
+        spec.command?.[0] === "emit-log"
+          ? [`${spec.command[1] ?? ""}\n`]
+          : behavior.silentResourceByDefault
+            ? []
+            : ["resource-ready\n"];
       containers.set(id, {
         id,
         name,
@@ -677,12 +756,8 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
         mounts,
         labels,
         createdAtMs,
-        logLines:
-          spec.command?.[0] === "emit-log"
-            ? [`${spec.command[1] ?? ""}\n`]
-            : behavior.silentResourceByDefault
-              ? []
-              : ["resource-ready\n"],
+        logLines: behavior.asyncResourceLogs ? [] : pendingLogLines,
+        ...(spec.command !== undefined ? { oneshotCommand: spec.command } : {}),
         state: "created",
         exit: { exitCode: null, oomKillSeen: false, error: null },
         harnessConfig: "",
@@ -699,12 +774,28 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
         return err({ kind: "invalid_spec", field: "operationId", reason: "must match SAFE_ID" });
       }
       const existing = findContainerByName(containerName(scope));
-      if (existing === undefined) return ok(null);
+      if (existing === undefined) {
+        if (
+          faults.uncommittedUnknownCreateReturnsPhantom &&
+          lastUncommittedUnknownScope !== null &&
+          lastUncommittedUnknownScope.operationId === operationId &&
+          scopeEquals(lastUncommittedUnknownScope.scope, scope)
+        ) {
+          return ok({
+            id: "ctr-phantom-reconcile",
+            name: containerName(scope),
+            scope,
+            imageId: `sha256:${"1".repeat(64)}`,
+          });
+        }
+        return ok(null);
+      }
       if (existing.operationId !== operationId) {
         if (faults.reconcileMismatchAsAbsence) return ok(null);
         return err({ kind: "conflict", resource: "container", name: existing.name });
       }
       if (faults.reconcileExistingAsAbsence) return ok(null);
+      if (faults.committedUnknownCreateReconcilesAsNull && committedUnknownIds.has(existing.id)) return ok(null);
       if (faults.reconcileReturnsNullForRunningContainer && existing.state === "running") return ok(null);
       return ok({ id: existing.id, name: existing.name, scope: existing.scope, imageId: existing.imageId });
     },
@@ -723,6 +814,12 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
         return err({ kind: "start_failed", id, exit: { ...rec.exit } });
       }
       rec.state = "running";
+      if (behavior.asyncResourceLogs && rec.scope.kind === "resource" && rec.oneshotCommand?.[0] === "emit-log") {
+        const line = `${rec.oneshotCommand[1] ?? ""}\n`;
+        setImmediate(() => {
+          rec.logLines.push(line);
+        });
+      }
       return ok(undefined);
     },
 
@@ -780,10 +877,16 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       } else if (op === "sleep-long") {
         let cancelled = false;
         const cancel = async (): Promise<ContainerRuntimeResult<CancelResult>> => {
+          if (rec.quarantined) {
+            return err({ kind: "termination_unconfirmed", id, reason: "container quarantined after unconfirmed stop" });
+          }
           if (failNextStopUnconfirmed) {
             failNextStopUnconfirmed = false;
             if (faults.unconfirmedTerminationAsSuccess) {
               return ok({ terminated: true, method: "container_stop" });
+            }
+            if (behavior.quarantineOnUnconfirmedTermination) {
+              rec.quarantined = true;
             }
             return err({ kind: "termination_unconfirmed", id, reason: "container remained running" });
           }
@@ -818,9 +921,23 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
           return;
         }
         let windowBuf = new Uint8Array(0);
+        let totalSeen = 0;
+        let sawUnavailableFailOpen = false;
+        const effectiveOverlap = faults.scannerOverlapTooSmall
+          ? Math.min(18, scanner.overlapBytes)
+          : scanner.overlapBytes;
         for (const chunk of rawChunks) {
-          const toScan = faults.scannerMissesSplitChunk ? chunk : Uint8Array.from([...windowBuf, ...chunk]);
-          const scanResult = scanner.scan(toScan);
+          const skipBecauseOverWindow = faults.scannerDropsAfterOverlapWindow && totalSeen > scanner.overlapBytes;
+          let toScan: Uint8Array;
+          if (faults.scannerMissesSplitChunk || skipBecauseOverWindow) {
+            toScan = chunk;
+          } else {
+            toScan = new Uint8Array(windowBuf.length + chunk.length);
+            toScan.set(windowBuf, 0);
+            toScan.set(chunk, windowBuf.length);
+          }
+          totalSeen += chunk.length;
+          const scanResult = skipBecauseOverWindow ? { kind: "clean" as const } : scanner.scan(toScan);
           if (scanResult.kind === "blocked") {
             scanner.onMatch?.({ containerId: id, stream: streamName, encoding: scanResult.encoding });
             rec.state = "exited";
@@ -830,6 +947,7 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
           }
           if (scanResult.kind === "unavailable") {
             if (faults.scannerFailsOpenOnUnavailable) {
+              sawUnavailableFailOpen = true;
               target.push(chunk);
               continue;
             }
@@ -841,13 +959,9 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
           if (faults.scannerYieldsFirstHalfBeforeBlocking) {
             target.push(chunk);
           }
-          windowBuf = toScan.slice(Math.max(0, toScan.length - scanner.overlapBytes));
+          windowBuf = toScan.slice(Math.max(0, toScan.length - effectiveOverlap));
         }
-        if (
-          scanError === null &&
-          !faults.scannerFailsOpenOnUnavailable &&
-          !faults.scannerYieldsFirstHalfBeforeBlocking
-        ) {
+        if (scanError === null && !sawUnavailableFailOpen && !faults.scannerYieldsFirstHalfBeforeBlocking) {
           target.push(...rawChunks);
         }
       };
@@ -1006,7 +1120,10 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       const handleItems = async (items: readonly ManagedItem[], isContainer: boolean): Promise<void> => {
         for (const item of items) {
           if (opts.activeIds.has(item.id) && !(faults.reapDeletesActiveNetwork && !isContainer)) continue;
-          if (item.createdAtMs >= opts.snapshotTakenAtMs) {
+          const isNewer = faults.reapUsesStrictGreaterCutoff
+            ? item.createdAtMs > opts.snapshotTakenAtMs
+            : item.createdAtMs >= opts.snapshotTakenAtMs;
+          if (isNewer) {
             skippedNewer.push(item.id);
             continue;
           }
@@ -1049,15 +1166,15 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
     const mounts: ExpectedMount[] = [
       {
         source: faults.shareHomeAcrossAssignments
-          ? `/data/projects/${scope.projectId}/harness-home/claude/shared`
-          : `/data/projects/${scope.projectId}/harness-home/claude/${scope.assignmentId}`,
+          ? `${dataRoot}/projects/${scope.projectId}/harness-home/claude/shared`
+          : `${dataRoot}/projects/${scope.projectId}/harness-home/claude/${scope.assignmentId}`,
         target: "/home/sandbox",
         readOnly: false,
       },
     ];
     if (workspace === "isolated_clone") {
       mounts.push({
-        source: `/data/projects/${scope.projectId}/runs/${scope.runId}/workspace`,
+        source: `${dataRoot}/projects/${scope.projectId}/runs/${scope.runId}/workspace`,
         target: "/workspace",
         readOnly: false,
       });
@@ -1088,7 +1205,10 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       ? (undefined as unknown as ConformanceFaults)
       : {
           failNextCreateWithUnknownOutcome: () => {
-            failNextCreateUnknown = true;
+            failNextCreateUnknown = "not_committed";
+          },
+          failNextCreateAfterCommitWithUnknownOutcome: () => {
+            failNextCreateUnknown = "committed";
           },
           failNextStopWithUnconfirmedTermination: () => {
             failNextStopUnconfirmed = true;
@@ -1112,6 +1232,16 @@ containerRuntimeConformance("in-memory-same-millisecond-clock", async () =>
 );
 containerRuntimeConformance("in-memory-silent-resource", async () =>
   createReferenceFixture({}, { silentResourceByDefault: true }),
+);
+containerRuntimeConformance("in-memory-async-quarantine-socketless", async () =>
+  createReferenceFixture(
+    {},
+    {
+      quarantineOnUnconfirmedTermination: true,
+      asyncResourceLogs: true,
+      socketlessDataRoot: true,
+    },
+  ),
 );
 
 // 2. Prove that for every rule, a stub breaking ONLY that rule is refused by the suite.
@@ -1409,6 +1539,78 @@ describe("container-runtime conformance refuses lying connectors", () => {
       caseId: "authoritative-reap-orphans",
       expectedRule: "reap-preserves-active-network",
       faults: { reapDeletesActiveNetwork: true },
+    },
+    {
+      name: "isolatedGateway:false everywhere while creating sandbox networks",
+      caseId: "network-lifecycle-and-in-use",
+      expectedRule: "network-readback-isolated-gateway",
+      faults: { isolatedGatewayFalseEverywhere: true },
+    },
+    {
+      name: "OutputScanner uses 18-byte overlap instead of scanner.overlapBytes",
+      caseId: "output-scanner-blocking-and-fail-closed",
+      expectedRule: "scanner-blocks-split-chunk",
+      faults: { scannerOverlapTooSmall: true },
+    },
+    {
+      name: "OutputScanner drops scanning after 16 KiB overlap window",
+      caseId: "output-scanner-blocking-and-fail-closed",
+      expectedRule: "scanner-blocks-split-chunk",
+      faults: { scannerDropsAfterOverlapWindow: true },
+    },
+    {
+      name: "sandbox created on another run's network in same project",
+      caseId: "ownership-scope-refusal",
+      expectedRule: "ownership-scope-create-sandbox",
+      faults: { allowCrossRunSandboxCreate: true },
+    },
+    {
+      name: "forged attachment target scope accepted on connectNetwork",
+      caseId: "ownership-scope-refusal",
+      expectedRule: "ownership-scope-forged-target",
+      faults: { allowForgedAttachmentTargetScope: true },
+    },
+    {
+      name: "cross-run disconnect accepted with valid network scope",
+      caseId: "ownership-scope-refusal",
+      expectedRule: "ownership-scope-disconnect",
+      faults: { allowCrossRunDisconnect: true },
+    },
+    {
+      name: "host root / replaces workspace source after start",
+      caseId: "sandbox-lifecycle-and-hardening-readback",
+      expectedRule: "sandbox-mounts-exact",
+      faults: { mountRootAtWorkspaceAfterStart: true },
+    },
+    {
+      name: "reapOrphans uses strict > instead of >= at cutoff boundary",
+      caseId: "authoritative-reap-orphans",
+      expectedRule: "reap-cutoff-inclusive",
+      faults: { reapUsesStrictGreaterCutoff: true },
+    },
+    {
+      name: "resource container allows docker.sock in source mounted at /data",
+      caseId: "resource-lifecycle-and-isolation",
+      expectedRule: "resource-no-socket-mount-source",
+      faults: { allowResourceSocketMountSourceOnly: true },
+    },
+    {
+      name: "resource container allows /var/run/docker.sock in target from data source",
+      caseId: "resource-lifecycle-and-isolation",
+      expectedRule: "resource-no-socket-mount-target",
+      faults: { allowResourceSocketMountTargetOnly: true },
+    },
+    {
+      name: "committed unknown create outcome reconciles as null",
+      caseId: "unknown-outcome-never-success-or-absence",
+      expectedRule: "unknown-outcome-committed-reconcile-recovers",
+      faults: { committedUnknownCreateReconcilesAsNull: true },
+    },
+    {
+      name: "uncommitted unknown create outcome reconciles as phantom handle",
+      caseId: "unknown-outcome-never-success-or-absence",
+      expectedRule: "unknown-outcome-uncommitted-reconcile-absent",
+      faults: { uncommittedUnknownCreateReturnsPhantom: true },
     },
   ];
 
