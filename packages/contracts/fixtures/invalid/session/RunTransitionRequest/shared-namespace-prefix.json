@@ -1,0 +1,16 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "workflowId": "proj-1/run/run-1",
+    "effectSeq": 0,
+    "fromState": "stopping",
+    "toState": "stopped",
+    "causation": {
+      "variant": "command",
+      "commandId": "cmd-1",
+      "correlationId": "cor-1"
+    }
+  },
+  "rejectedBy": "schema"
+}

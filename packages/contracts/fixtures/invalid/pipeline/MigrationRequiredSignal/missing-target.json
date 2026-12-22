@@ -1,0 +1,9 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "triggerRef": "retirement-1",
+    "planRef": "plan-1"
+  },
+  "rejectedBy": "migration-plan-pair"
+}
