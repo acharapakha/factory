@@ -46,13 +46,13 @@ In the connector manifest these are the fields `reach_floor`, `shipping` and `ca
 
 **Rendering.** Each effect port (not every port) implements `render(destination, body)`: remote resources and active markup removed, plain text as fallback; the approval digest covers the rendered output.
 
-**Declaration format.** `EffectDeclaration` (in `contracts`) carries `reach_floor`, `shipping`, `caller_controlled`, `live_facts`, a `triggers_executor` probe with a fixed `on_unknown: project_active`, the receipt probe and tier. It also carries `absenceAuthoritativeAfter` (a duration, or `never`): the settle time after which the receipt probe may report `absent{authoritative: true}`. Only an authoritative absence permits a retry. An absence reached from an uncertain dispatch releases the reserved invocation; after an observed effect the invocation stays consumed, so the retry needs a fresh authorization. Its use belongs to the planned ADR `effect-operations`.
+**Declaration format.** `EffectDeclaration` (in `contracts`) carries `reach_floor`, `shipping`, `caller_controlled`, `live_facts`, a `triggers_executor` probe with a fixed `on_unknown: project_active`, the receipt probe and tier. It also carries `absenceAuthoritativeAfter` (a duration, or `never`): the settle time after which the receipt probe may report `absent{authoritative: true}`. Only an authoritative absence permits a retry. An absence reached from an uncertain dispatch releases the reserved invocation; after an observed effect the invocation stays consumed, so the retry needs a fresh authorization. Its use belongs to the ADR-0023 `effect-operations`.
 
 ## Alternatives considered
 
 - **Two-value classification** (private destination versus external). Rejected: it misses that an in-boundary write can trigger an executor that carries bytes out.
 - **Trusting a declared runner list as proof of containment.** Rejected: a declaration proves nothing.
-- **"In-boundary goes ahead"** for tainted CI-triggering writes. Kept as a recorded, unshipped alternative; it belongs to the planned ADR `tainted-ship-order`.
+- **"In-boundary goes ahead"** for tainted CI-triggering writes. Kept as a recorded, unshipped alternative; it belongs to the ADR-0031 `tainted-ship-order`.
 - **Letting the proposal classify itself, or a connector set a weaker unknown default.** Rejected.
 
 ## Consequences

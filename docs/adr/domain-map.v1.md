@@ -48,7 +48,7 @@ Many agents change one TypeScript monorepo in parallel. Without fixed unit kinds
 | `activities/host`      | `apps/runner`                                   | `platform-db`: the runner holds **no database credentials** |
 | `api`                  | a non-worker app (`api`, `proxy`, `supervisor`) | `platform-temporal`: no API handler holds a Temporal client |
 
-**The one multi-feature write.** The turn checkpoint is a single control activity, `session.commitTurn.v1`. It is the only unit with a declared `tables.co_writes` exception, over five tables: `deliveries`, `messages`, `staged_messages`, `asks`, `spawn_intents`. A generated type confines that write to one module. Turn reservation (`session.reserveTurn.v1`) and abandonment (`session.abandonTurn.v1`) write only `turns`, which `session` owns; `messaging` marks the staged rows of an abandoned turn in its own write. The checkpoint itself is the planned ADR `turn-checkpoint`.
+**The one multi-feature write.** The turn checkpoint is a single control activity, `session.commitTurn.v1`. It is the only unit with a declared `tables.co_writes` exception, over five tables: `deliveries`, `messages`, `staged_messages`, `asks`, `spawn_intents`. A generated type confines that write to one module. Turn reservation (`session.reserveTurn.v1`) and abandonment (`session.abandonTurn.v1`) write only `turns`, which `session` owns; `messaging` marks the staged rows of an abandoned turn in its own write. The checkpoint itself is the ADR-0022 `turn-checkpoint`.
 
 **Names.** Activities, signals and Updates are named `family.operation.v1`; the contract catalogue (ADR-0010) owns the final names. Resolved ones used here: `session.reserveTurn`, `session.abandonTurn`, `session.recordAssembly`, `messaging.present`, `messaging.scanMailbox`, `humanDesk.observeStep` (the only emitter of `external.observed`), and the plural `releases.*` family for every release and promotion activity. The outbox kinds are `wake` and `dispatch`.
 
@@ -59,7 +59,7 @@ Many agents change one TypeScript monorepo in parallel. Without fixed unit kinds
 - **A generic `operations` feature.** Rejected: promotion, recovery and accounting change for different reasons, have different callers, and two own a workflow. Split into three features.
 - **`effects` inside `work` or `policy`.** Rejected: in `work` it would teach `work` about external systems; in `policy` it would mix authority with observation.
 - **`messaging` owns the checkpoint.** Rejected: it would move turn facts into `messaging`. `messaging` keeps staging, addressing, delivery and the mailbox scan; the checkpoint applies `domain-channel` transitions, not rules of its own.
-- **A Temporal client in `apps/api` behind an authorizer.** Rejected: an `api` zone importing Temporal. A handler commits a command receipt and an outbox `dispatch` row; the worker's relay issues the Update (planned ADR `command-dispatch`).
+- **A Temporal client in `apps/api` behind an authorizer.** Rejected: an `api` zone importing Temporal. A handler commits a command receipt and an outbox `dispatch` row; the worker's relay issues the Update (ADR-0027 `command-dispatch`).
 - **A port per concern** (secret scanner, credential probe, renderer, message store, quota probe). Folded away; see ADR-0004.
 
 ## Consequences
