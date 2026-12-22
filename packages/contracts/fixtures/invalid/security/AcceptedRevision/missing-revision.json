@@ -21,7 +21,7 @@
       "uSources": [],
       "sSources": []
     },
-    "parents": [],
+    "parents": ["rev-0"],
     "snapshotLabels": {
       "untrusted": false,
       "sensitive": false,

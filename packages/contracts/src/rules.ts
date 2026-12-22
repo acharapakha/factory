@@ -5,8 +5,10 @@
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
-import { SHIP_RULES, shipRules } from "./rules-ship.ts";
+import { checkAcceptedRevisionLabels, SHIP_RULES, shipRules } from "./rules-ship.ts";
 import { WORK_RULES, workRules } from "./rules-work.ts";
+
+export { checkAcceptedRevisionLabels };
 
 /** The rules, by the names findings and the catalogue use. */
 export const RULES = [
@@ -77,6 +79,11 @@ export interface RuleContext {
    * Without it, every project ID in the value must equal the first one (in document order).
    */
   readonly projectId?: string;
+  /**
+   * The schema $id the root value was validated against, when known. Rules whose target shape shares
+   * its fields with another schema use this to apply only to that schema.
+   */
+  readonly schemaId?: string;
   /**
    * Counts the steps the graph rules take (edge visits, onCap traversals, dominator hops), so a test can hold them
    * to a budget linear in the input. The rules only add to `steps`.
@@ -333,8 +340,8 @@ function stepsDistinct(node: Readonly<Record<string, unknown>>, path: string): R
 
 /**
  * An approval's kind decides its shape (`kind` beside `steps` and `scopeDigest`): an action approval covers
- * exactly one step and expires; a gate has no action kind and no time expiry. So a release, which is an
- * action, cannot pass as a gate.
+ * exactly one step and expires; a gate has no action kind, no time expiry and riskTier T3. So a release,
+ * which is an action, cannot pass as a gate, and a gate cannot be downgraded below step-up tier T3.
  */
 function approvalKind(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   const { kind, steps } = node;
@@ -343,6 +350,7 @@ function approvalKind(node: Readonly<Record<string, unknown>>, path: string): Ru
   if (kind === "gate") {
     if (node.actionKind !== undefined) return violation("a gate approval has an actionKind");
     if (node.expiresAt !== undefined) return violation("a gate approval has an expiresAt; gates never expire by time");
+    if (node.riskTier !== "T3") return violation(`a gate approval has riskTier ${String(node.riskTier)}, not T3`);
     return [];
   }
   if (steps.length !== 1) return violation(`an action approval covers ${steps.length} steps, not exactly one`);
@@ -1262,7 +1270,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...toolAudience(node, path),
       ...usageCorrection(node, path),
       ...toolPrivileged(node, path),
-      ...shipRules(node, path),
+      ...shipRules(node, path, context.schemaId),
       ...workRules(node, path, context.meter),
     ]) {
       out.push(violation);

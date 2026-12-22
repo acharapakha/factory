@@ -29,7 +29,17 @@
         "findingIds": []
       }
     ],
-    "findings": [],
+    "findings": [
+      {
+        "findingId": "f-1",
+        "rule": "inputs_unbound",
+        "effect": "blocks",
+        "code": "inputs_unbound",
+        "subjects": ["change_set"],
+        "subjectCount": 1,
+        "evidenceRefs": []
+      }
+    ],
     "ci": "missing",
     "verdict": "failed",
     "labels": {

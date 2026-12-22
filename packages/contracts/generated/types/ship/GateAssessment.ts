@@ -38,6 +38,7 @@ export interface GateAssessment {
   }[];
   ci: "green" | "red" | "running" | "deferred" | "missing";
   verdict: "passed" | "failed" | "owner_required";
+  previousApprovalId?: Id;
   approvalId?: Id;
   scopeDigest?: Digest;
   labels: Labels;

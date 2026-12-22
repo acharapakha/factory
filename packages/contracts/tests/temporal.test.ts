@@ -17,8 +17,10 @@ import { buildTemporal } from "../scripts/temporal.ts";
 import { digest } from "../src/digest.ts";
 import {
   ActivityContractError,
+  checkSignal,
   implementActivity,
   registerActivities,
+  SignalContractError,
   validateAttemptRequest,
   validateFence,
   validateLogicalTurn,
@@ -828,6 +830,10 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
     }
   }
   assert.deepEqual(missingRequestIdentity, []);
+
+  // Pipeline approval resolution uses its own schema name so it stays distinct from releases.ApprovalResolved.
+  assert.equal(declById.get("pipeline.approvalResolved.v1")?.input, "urn:factory:pipeline:PipelineApprovalResolved:1");
+  assert.equal(declById.get("releases.approvalResolved.v1")?.input, "urn:factory:releases:ApprovalResolved:1");
 });
 
 // Why: workflow bundles import `./temporal`; any runtime import or re-export (validators, node:*,
@@ -1121,4 +1127,135 @@ test("implementActivity rejects inherited properties and non-plain values on inp
       return true;
     },
   );
+});
+
+// Why: implementActivity must enforce cross-field rules as well as schemas on inputs and outputs,
+// and must scope schema-specific rules so a voided human-desk ApprovalRef still passes.
+test("implementActivity enforces cross-field rules without falsely rejecting voided ApprovalRef", async () => {
+  const gateAssess = implementActivity("gate.assess.v1", async () => ({
+    variant: "failed" as const,
+    assessmentRef: "assess-1",
+    reasonCode: "ci_failed" as const,
+  }));
+  // Passes GateAssessmentInput schema, but fails gate-scope (ship gate missing traversalId).
+  await assert.rejects(
+    () =>
+      gateAssess.run({
+        gateKind: "ship",
+        scope: { projectId: "proj-1" as unknown as never, itemId: "item-1" as unknown as never },
+        operationKey: "op-1",
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof ActivityContractError);
+      assert.equal(err.code, "invalid_request");
+      assert.ok(err.details.some((d) => d.includes("gate-scope")));
+      return true;
+    },
+  );
+
+  // approval.request.v1 returning a voided human-desk ApprovalRef (no voidCause) must pass.
+  const requestApproval = implementActivity("approval.request.v1", async () => ({
+    approvalId: "appr-1",
+    scopeDigest: "sha256:7777777777777777777777777777777777777777777777777777777777777777" as const,
+    state: "voided" as const,
+  }));
+  const ref = await requestApproval.run({
+    variant: "open",
+    scope: { projectId: "proj-1" as unknown as never, itemId: "item-1" as unknown as never },
+    authorizationRef: "authz-1",
+    proposalRef: "prop-1",
+    approvalScope: {
+      approvalId: "appr-1",
+      kind: "gate",
+      actorRef: { instanceId: "inst-1", actorId: "ship-service", kind: "service" },
+      approverEligibilityRef: "elig-1",
+      policyRevision: "pol-3",
+      riskTier: "T3",
+      evidenceRefs: ["ev-1"],
+      evidenceDigest: "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+      steps: [
+        {
+          operationKey: "op-1",
+          stepId: "merge",
+          action: "vcs.pull_request.merge",
+          targetRef: { system: "vcs", object: "example-org/example-repo#42" },
+          audience: "sha256:61ce62d8048af5878063323f3d0c278ee88908a7b25248eeedb31f1f9fd5913d",
+          finalRepresentationDigest: "sha256:dedd592a2b5f571a8c6ce0b5e2c9e0309151f9b57439b52da7ae2cd86340b29e",
+          evidenceDigest: "sha256:ed8b930cb9a2b84cd723eb6a9bd131daf3a15c5d5fdc05f46e37d3900b251eb0",
+          conditions: [],
+          maximumInvocations: 1,
+          stepScopeDigest: "sha256:d4483e45955132681581314ca8d9ee1efcf4bfab94fb1ad1b333bcf1dc865e57",
+        },
+      ],
+      scopeDigest: "sha256:782e626558d777a39965c253e044496d62b7049e88752f96d9bd31a011e5593a",
+    },
+  });
+  assert.equal(ref.state, "voided");
+});
+
+// Why: received Temporal signals must be checked for both schema and cross-field rules together;
+// a voided pipeline.approvalResolved.v1 without voidCause must fail, while a voided
+// releases.approvalResolved.v1 without voidCause must pass.
+test("checkSignal validates received signals against schema and cross-field rules together", () => {
+  const digest = "sha256:7777777777777777777777777777777777777777777777777777777777777777";
+
+  // Valid voided pipeline signal with voidCause passes and returns plain typed data.
+  const okPipeline = checkSignal(signals["pipeline.approvalResolved.v1"], {
+    approvalId: "appr-1",
+    scopeDigest: digest,
+    state: "voided",
+    voidCause: "revoked",
+  });
+  assert.equal(okPipeline.state, "voided");
+  assert.equal(okPipeline.voidCause, "revoked");
+
+  // Valid voided releases signal without voidCause passes.
+  const okRelease = checkSignal(signals["releases.approvalResolved.v1"], {
+    approvalId: "appr-1",
+    scopeDigest: digest,
+    state: "voided",
+  });
+  assert.equal(okRelease.state, "voided");
+
+  // Pipeline signal voided without voidCause passes schema alone, but checkSignal rejects it by rule.
+  assert.throws(
+    () =>
+      checkSignal(signals["pipeline.approvalResolved.v1"], {
+        approvalId: "appr-1",
+        scopeDigest: digest,
+        state: "voided",
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof SignalContractError);
+      assert.equal(err.code, "invalid_signal");
+      assert.equal(err.nonRetryable, true);
+      assert.equal(err.signal, "pipeline.approvalResolved.v1");
+      assert.ok(err.details.some((d) => d.includes("approval-void-cause")));
+      return true;
+    },
+  );
+
+  // Pipeline signal approved with voidCause fails by rule.
+  assert.throws(
+    () =>
+      checkSignal("pipeline.approvalResolved.v1", {
+        approvalId: "appr-1",
+        scopeDigest: digest,
+        state: "approved",
+        voidCause: "revoked",
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof SignalContractError);
+      assert.ok(err.details.some((d) => d.includes("approval-void-cause")));
+      return true;
+    },
+  );
+
+  // Schema failure and inherited properties are rejected as SignalContractError.
+  assert.throws(
+    () => checkSignal(signals["pipeline.approvalResolved.v1"], { approvalId: "appr-1" }),
+    SignalContractError,
+  );
+  const inherited: unknown = Object.create({ approvalId: "appr-1", scopeDigest: digest, state: "approved" });
+  assert.throws(() => checkSignal(signals["pipeline.approvalResolved.v1"], inherited), SignalContractError);
 });

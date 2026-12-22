@@ -6862,7 +6862,7 @@ const schema124 = {
   title: "StepScopeFacts",
   $comment: "lifecycle: draft. Final fields set by the ship gate; moves to published when reviewed.",
   description:
-    "Resolved scope facts and live code-host observations stored by the broker for one planned effect step, so the ship gate can build each ApprovalStepScope without trusting caller-supplied fields.",
+    "Resolved scope facts and live code-host observations stored by the broker for one planned effect step, so the ship gate can build each ApprovalStepScope without trusting caller-supplied fields. A green checks observation carries its evidenceRef (rule step-checks-evidence in src/rules-ship.ts).",
   type: "object",
   additionalProperties: false,
   required: [

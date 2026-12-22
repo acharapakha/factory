@@ -2,8 +2,18 @@
 // checkRules in the "." entry.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { test } from "node:test";
-import { checkRules } from "@acharapakha/factory-contracts";
+import {
+  type AcceptedRevision,
+  checkAcceptedRevisionLabels,
+  checkRules,
+  type GateVerdict,
+  type StepScopeFacts,
+  validateGateAssessment,
+} from "@acharapakha/factory-contracts";
+import { digest, verifyApprovalScopeDigest } from "@acharapakha/factory-contracts/digest";
 
 const DIGEST_A = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
 const DIGEST_B = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
@@ -170,70 +180,157 @@ test("gate-question-answer rejects mismatched question answers and non-undetermi
   );
 });
 
-// Why: a gate assessment's verdict must match its findings so a failed gate cannot hide why it
-// failed and an owner_required verdict cannot carry a blocking finding or omit owner reasons.
-test("gate-verdict-findings enforces finding consistency for failed and owner_required assessments", () => {
-  const failedUnbound = baseAssessment({
-    baseRevision: undefined,
-    headRevision: undefined,
-    policyVersion: undefined,
-    findings: [],
-    verdict: "failed",
-    approvalId: undefined,
-    scopeDigest: undefined,
-  });
-  assert.deepEqual(checkRules(failedUnbound), []);
+// Why: a gate assessment's verdict must satisfy the verdict table across findings, CI states,
+// revisions and labels; inputs_unbound must be an explicit blocking finding, never inferred from
+// absent revisions.
+test("gate-verdict-findings enforces every combination of verdict, findings, CI, revisions and labels", () => {
+  const ownerFinding = {
+    findingId: "f-o1",
+    rule: "O1",
+    effect: "asks_owner",
+    code: "policy_always_ask",
+    subjects: [],
+    subjectCount: 0,
+    evidenceRefs: ["ev-1"],
+  };
+  const blockingFinding = {
+    findingId: "f-b3",
+    rule: "B3",
+    effect: "blocks",
+    code: "ci_failed",
+    subjects: [],
+    subjectCount: 0,
+    evidenceRefs: ["ev-1"],
+  };
+  const unboundFinding = {
+    findingId: "f-u1",
+    rule: "inputs_unbound",
+    effect: "blocks",
+    code: "inputs_unbound",
+    subjects: ["change_set"],
+    subjectCount: 1,
+    evidenceRefs: [],
+  };
+  const fakeUnboundOwner = {
+    findingId: "f-uo",
+    rule: "O7",
+    effect: "asks_owner",
+    code: "inputs_unbound",
+    subjects: ["change_set"],
+    subjectCount: 1,
+    evidenceRefs: [],
+  };
 
-  const failedWithoutBlocker = baseAssessment({
-    verdict: "failed",
-    approvalId: undefined,
-    scopeDigest: undefined,
-  });
-  assert.deepEqual(
-    checkRules(failedWithoutBlocker).map((v) => v.rule),
-    ["gate-verdict-findings"],
-  );
+  const findingCases = [
+    { name: "none", findings: [], hasBlock: false, hasOwner: false, hasUnbound: false },
+    { name: "owner", findings: [ownerFinding], hasBlock: false, hasOwner: true, hasUnbound: false },
+    { name: "block", findings: [blockingFinding], hasBlock: true, hasOwner: false, hasUnbound: false },
+    { name: "unbound", findings: [unboundFinding], hasBlock: true, hasOwner: false, hasUnbound: true },
+    {
+      name: "owner+block",
+      findings: [ownerFinding, blockingFinding],
+      hasBlock: true,
+      hasOwner: true,
+      hasUnbound: false,
+    },
+    { name: "fake-unbound-owner", findings: [fakeUnboundOwner], hasBlock: false, hasOwner: true, hasUnbound: false },
+  ] as const;
 
-  const ownerWithBlocker = baseAssessment({
-    findings: [
-      {
-        findingId: "f-1",
-        rule: "B3",
-        effect: "blocks",
-        code: "ci_failed",
-        subjects: [],
-        subjectCount: 0,
-        evidenceRefs: ["ev-1"],
-      },
-      {
-        findingId: "f-2",
-        rule: "O1",
-        effect: "asks_owner",
-        code: "policy_always_ask",
-        subjects: [],
-        subjectCount: 0,
-        evidenceRefs: ["ev-1"],
-      },
-    ],
-    verdict: "owner_required",
-  });
-  assert.deepEqual(
-    checkRules(ownerWithBlocker).map((v) => v.rule),
-    ["gate-verdict-findings"],
-  );
+  const ciCases = ["green", "deferred", "running", "missing", "red"] as const;
+
+  const revCases = [
+    {
+      name: "both",
+      baseRevision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      headRevision: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      both: true,
+    },
+    { name: "no-base", baseRevision: undefined, headRevision: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", both: false },
+    { name: "no-head", baseRevision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", headRevision: undefined, both: false },
+    { name: "neither", baseRevision: undefined, headRevision: undefined, both: false },
+  ] as const;
+
+  const labelCases = [
+    { name: "clean", labels: CLEAN_LABELS, untrusted: false },
+    {
+      name: "sensitive",
+      labels: { untrusted: false, sensitive: true, uSources: [], sSources: ["s-1"] },
+      untrusted: false,
+    },
+    {
+      name: "untrusted",
+      labels: { untrusted: true, sensitive: false, uSources: ["u-1"], sSources: [] },
+      untrusted: true,
+    },
+  ] as const;
+
+  const verdicts = ["passed", "owner_required", "failed"] as const;
+
+  let checked = 0;
+  for (const verdict of verdicts) {
+    for (const f of findingCases) {
+      for (const ci of ciCases) {
+        for (const rev of revCases) {
+          for (const lbl of labelCases) {
+            const assessment = baseAssessment({
+              verdict,
+              findings: f.findings,
+              ci,
+              baseRevision: rev.baseRevision,
+              headRevision: rev.headRevision,
+              labels: lbl.labels,
+              approvalId: verdict === "owner_required" ? "appr-1" : undefined,
+              scopeDigest: verdict === "owner_required" ? DIGEST_D : undefined,
+            });
+            let expectedValid: boolean;
+            if (verdict === "passed") {
+              expectedValid =
+                !f.hasBlock && !f.hasOwner && (ci === "green" || ci === "deferred") && rev.both && !lbl.untrusted;
+            } else if (verdict === "owner_required") {
+              expectedValid = !f.hasBlock && f.hasOwner && ci !== "red" && rev.both;
+            } else {
+              expectedValid = f.hasBlock && (rev.both || f.hasUnbound);
+            }
+            const violations = checkRules(assessment);
+            const label = `${verdict} / findings=${f.name} / ci=${ci} / rev=${rev.name} / labels=${lbl.name}`;
+            if (expectedValid) {
+              assert.deepEqual(violations, [], `expected valid: ${label}`);
+            } else {
+              assert.ok(violations.length > 0, `expected rejection: ${label}`);
+              assert.ok(
+                violations.every((v) => v.rule === "gate-verdict-findings"),
+                `expected only gate-verdict-findings for ${label}, got ${violations.map((v) => v.rule).join(", ")}`,
+              );
+            }
+            checked += 1;
+          }
+        }
+      }
+    }
+  }
+  assert.equal(checked, 3 * 6 * 5 * 4 * 3);
 });
 
-// Why: pipeline approval resolution carries voidCause if and only if state is voided, so workflows
-// can distinguish owner withdrawals from other voids without guessing.
-test("approval-void-cause requires voidCause on voided resolutions and forbids it otherwise", () => {
-  assert.deepEqual(
-    checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "voided", voidCause: "revoked" }),
-    [],
-  );
-  assert.deepEqual(checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "approved" }), []);
+// Why: pipeline approval resolution carries voidCause if and only if state is voided, while
+// releases.ApprovalResolved and human-desk.ApprovalRef share the same fields and have no voidCause.
+test("approval-void-cause requires voidCause on voided pipeline resolutions only and forbids it on non-voided states", () => {
+  const pipelineSchema = { schemaId: "urn:factory:pipeline:PipelineApprovalResolved:1" };
+  const releaseSchema = { schemaId: "urn:factory:releases:ApprovalResolved:1" };
+  const refSchema = { schemaId: "urn:factory:human-desk:ApprovalRef:1" };
 
   assert.deepEqual(
-    checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "voided" }).map((v) => v.rule),
+    checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "voided", voidCause: "revoked" }, pipelineSchema),
+    [],
+  );
+  assert.deepEqual(checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "approved" }, pipelineSchema), []);
+
+  // Voided release resolution and human-desk ApprovalRef carry no voidCause and must pass.
+  assert.deepEqual(checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "voided" }, releaseSchema), []);
+  assert.deepEqual(checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "voided" }, refSchema), []);
+  assert.deepEqual(checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "voided" }), []);
+
+  assert.deepEqual(
+    checkRules({ approvalId: "appr-1", scopeDigest: DIGEST_D, state: "voided" }, pipelineSchema).map((v) => v.rule),
     ["approval-void-cause"],
   );
   assert.deepEqual(
@@ -242,4 +339,211 @@ test("approval-void-cause requires voidCause on voided resolutions and forbids i
     ),
     ["approval-void-cause"],
   );
+});
+
+// Why: an accepted revision never clears labels; its snapshotLabels must keep every label and
+// source of its parents and changeSetLabels, and unknown ancestry (empty or missing parent) must
+// count as both untrusted and sensitive.
+test("accepted-revision-labels enforces label join with parents and change set, and conservative unknown ancestry", () => {
+  const makeRevision = (overrides: Partial<AcceptedRevision> = {}): AcceptedRevision => ({
+    revisionRef: "rev-2",
+    target: {
+      system: "vcs",
+      object: "example-org/example-repo:main",
+      revision: "0000000000000000000000000000000000000002",
+    },
+    revisionDigest: DIGEST_A,
+    integrityDecisionRef: "appr-1",
+    approver: { instanceId: "inst-1", actorId: "owner-1", kind: "human" },
+    policyRevision: "pol-3",
+    evidenceRefs: ["ev-1", "ev-merge-1", "assess-1"],
+    changeSetLabels: CLEAN_LABELS,
+    parents: ["rev-1"],
+    snapshotLabels: CLEAN_LABELS,
+    ...overrides,
+  });
+
+  const untrustedChange = { untrusted: true, sensitive: false, uSources: ["u-1"], sSources: [] };
+  const sensitiveParentLabels = { untrusted: false, sensitive: true, uSources: [], sSources: ["s-1"] };
+  const joinedLabels = { untrusted: true, sensitive: true, uSources: ["u-1"], sSources: ["s-1"] };
+  const unknownBaselineLabels = {
+    untrusted: true,
+    sensitive: true,
+    uSources: ["ev-merge-1"],
+    sSources: ["ev-merge-1"],
+  };
+
+  // Single-value: dropping changeSetLabels flag or source is rejected.
+  assert.deepEqual(
+    checkRules(makeRevision({ changeSetLabels: untrustedChange, snapshotLabels: CLEAN_LABELS })).map((v) => v.rule),
+    ["accepted-revision-labels"],
+  );
+  assert.deepEqual(
+    checkRules(
+      makeRevision({
+        changeSetLabels: { untrusted: true, sensitive: false, uSources: ["u-1", "u-2"], sSources: [] },
+        snapshotLabels: { untrusted: true, sensitive: false, uSources: ["u-1"], sSources: [] },
+      }),
+    ).map((v) => v.rule),
+    ["accepted-revision-labels"],
+  );
+
+  // Single-value: parentless (unknown ancestry) must carry both untrusted and sensitive.
+  assert.deepEqual(
+    checkRules(makeRevision({ parents: [], snapshotLabels: CLEAN_LABELS })).map((v) => v.rule),
+    ["accepted-revision-labels"],
+  );
+  assert.deepEqual(
+    checkRules(makeRevision({ parents: [], snapshotLabels: untrustedChange })).map((v) => v.rule),
+    ["accepted-revision-labels"],
+  );
+  assert.deepEqual(
+    checkRules(makeRevision({ parents: [], snapshotLabels: sensitiveParentLabels })).map((v) => v.rule),
+    ["accepted-revision-labels"],
+  );
+  assert.deepEqual(checkRules(makeRevision({ parents: [], snapshotLabels: unknownBaselineLabels })), []);
+
+  // Multi-value: checkAcceptedRevisionLabels checks parent snapshotLabels join and missing parents.
+  const parent = makeRevision({
+    revisionRef: "rev-1",
+    parents: [],
+    snapshotLabels: sensitiveParentLabels,
+  });
+  const goodChild = makeRevision({
+    changeSetLabels: untrustedChange,
+    parents: ["rev-1"],
+    snapshotLabels: joinedLabels,
+  });
+  assert.deepEqual(checkAcceptedRevisionLabels(goodChild, [parent]), []);
+
+  // Child drops parent's sensitive label.
+  const droppedParent = makeRevision({
+    changeSetLabels: untrustedChange,
+    parents: ["rev-1"],
+    snapshotLabels: untrustedChange,
+  });
+  assert.deepEqual(
+    checkAcceptedRevisionLabels(droppedParent, [parent]).map((v) => v.rule),
+    ["accepted-revision-labels"],
+  );
+
+  // Missing parent record counts as unknown ancestry -> must be untrusted and sensitive.
+  const missingParentClean = makeRevision({
+    parents: ["rev-missing"],
+    snapshotLabels: CLEAN_LABELS,
+  });
+  assert.deepEqual(
+    checkAcceptedRevisionLabels(missingParentClean, []).map((v) => v.rule),
+    ["accepted-revision-labels"],
+  );
+  const missingParentConservative = makeRevision({
+    parents: ["rev-missing"],
+    snapshotLabels: unknownBaselineLabels,
+  });
+  assert.deepEqual(checkAcceptedRevisionLabels(missingParentConservative, []), []);
+});
+
+// Why: a green CI check observation in StepScopeFacts must carry an evidenceRef so the gate never
+// trusts an unbacked green status; non-green statuses may omit evidenceRef.
+test("step-checks-evidence requires evidenceRef when checks.status is green", () => {
+  const baseFacts: StepScopeFacts = {
+    operationKey: "op-1",
+    stepId: "merge",
+    action: "vcs.pull_request.merge",
+    targetRef: {
+      system: "vcs",
+      object: "example-org/example-repo#42",
+      revision: "0000000000000000000000000000000000000001",
+    },
+    audience: DIGEST_A,
+    finalRepresentationDigest: DIGEST_B,
+    artifactRevision: "0000000000000000000000000000000000000002",
+    conditions: [],
+    checks: { status: "green", evidenceRef: "ev-ci-1" },
+    observedAt: "2026-12-22T12:00:00.000Z",
+  };
+  assert.deepEqual(checkRules(baseFacts), []);
+  assert.deepEqual(
+    checkRules({ ...baseFacts, checks: { status: "green" } }).map((v) => v.rule),
+    ["step-checks-evidence"],
+  );
+  for (const status of ["red", "running", "missing"] as const) {
+    assert.deepEqual(checkRules({ ...baseFacts, checks: { status } }), [], status);
+  }
+});
+
+// Why: valid merge fixtures and accepted-revision fixtures must carry real bindings (artifact
+// revision, base precondition and ci_green) and real computed digests, never hand-typed stand-ins.
+test("valid merge and accepted-revision fixtures carry real bindings and verified digests", () => {
+  const fixturesRoot = resolve(import.meta.dirname, "..", "fixtures", "valid");
+
+  const stepFacts = (
+    JSON.parse(readFileSync(resolve(fixturesRoot, "effects", "StepScopeFacts", "merge.json"), "utf8")) as {
+      value: StepScopeFacts;
+    }
+  ).value;
+  assert.ok(stepFacts.targetRef.revision !== undefined && stepFacts.targetRef.revision.length > 0);
+  assert.ok(stepFacts.artifactRevision.length > 0);
+  assert.ok(
+    stepFacts.conditions.some(
+      (c) => c.variant === "base_precondition" && c.parameters?.base === stepFacts.targetRef.revision,
+    ),
+  );
+  assert.ok(
+    stepFacts.conditions.some((c) => c.variant === "ci_green" && c.parameters?.head === stepFacts.artifactRevision),
+  );
+  assert.equal(stepFacts.checks?.status, "green");
+  assert.ok(typeof stepFacts.checks?.evidenceRef === "string" && stepFacts.checks.evidenceRef.length > 0);
+
+  const ownerVerdict = (
+    JSON.parse(readFileSync(resolve(fixturesRoot, "ship", "GateVerdict", "owner.json"), "utf8")) as {
+      value: GateVerdict;
+    }
+  ).value;
+  assert.equal(ownerVerdict.variant, "owner_required");
+  const mergeStep = ownerVerdict.approvalScope.steps.find((s) => s.stepId === "merge");
+  assert.ok(mergeStep !== undefined);
+  assert.ok(mergeStep.targetRef.revision !== undefined && mergeStep.targetRef.revision.length > 0);
+  assert.ok(mergeStep.artifactRevision !== undefined && mergeStep.artifactRevision.length > 0);
+  assert.ok(
+    mergeStep.conditions.some(
+      (c) => c.variant === "base_precondition" && c.parameters?.base === mergeStep.targetRef.revision,
+    ),
+  );
+  assert.ok(
+    mergeStep.conditions.some((c) => c.variant === "ci_green" && c.parameters?.head === mergeStep.artifactRevision),
+  );
+  assert.equal(verifyApprovalScopeDigest(ownerVerdict.approvalScope), true);
+
+  for (const name of ["basic.json", "unrecorded-baseline.json"]) {
+    const rev = (
+      JSON.parse(readFileSync(resolve(fixturesRoot, "security", "AcceptedRevision", name), "utf8")) as {
+        value: AcceptedRevision;
+      }
+    ).value;
+    assert.equal(rev.revisionDigest, digest(rev.target), name);
+  }
+});
+
+// Why: GateAssessment carries optional previousApprovalId to link replacement assessments after a
+// void or withdrawal, while keeping documented wire bounds (1-64 char rule, snake_case code,
+// non-empty revisions and unique ID sets).
+test("GateAssessment accepts previousApprovalId and enforces its documented wire bounds", () => {
+  const withPrevious = baseAssessment({ previousApprovalId: "appr-prev-1" });
+  assert.equal(validateGateAssessment(withPrevious), true);
+
+  const longRule = baseAssessment({
+    findings: [
+      {
+        findingId: "f-1",
+        rule: "r".repeat(65),
+        effect: "asks_owner",
+        code: "policy_always_ask",
+        subjects: [],
+        subjectCount: 0,
+        evidenceRefs: ["ev-1"],
+      },
+    ],
+  });
+  assert.equal(validateGateAssessment(longRule), false);
 });

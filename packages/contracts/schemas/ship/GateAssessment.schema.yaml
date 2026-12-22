@@ -2,7 +2,10 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:ship:GateAssessment:1
 title: GateAssessment
 $comment: >-
-  lifecycle: draft. Final fields set by the ship gate; moves to published when reviewed.
+  lifecycle: draft. Final fields set by the ship gate; moves to published when reviewed. Stricter wire bounds
+  kept intentionally: baseRevision, headRevision and subjects entries are non-empty strings; rule is 1 to 64
+  characters; code is lowercase snake_case up to 64 characters; subjectCount is a non-negative safe integer
+  per the wire profile; findingIds and evidenceRefs are unique sets.
 description: >-
   The full record of one ship or deployment gate assessment, stored as the data of a gate_assessed fact.
   Cross-field rules gate-scope, gate-question-answer and gate-verdict-findings apply (src/rules-ship.ts).
@@ -58,6 +61,7 @@ properties:
           x-factory-set: true
   ci: { type: string, enum: [green, red, running, deferred, missing] }
   verdict: { type: string, enum: [passed, failed, owner_required] }
+  previousApprovalId: { $ref: "urn:factory:common:Id:1" }
   approvalId: { $ref: "urn:factory:common:Id:1" }
   scopeDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
   labels: { $ref: "urn:factory:common:Labels:1" }

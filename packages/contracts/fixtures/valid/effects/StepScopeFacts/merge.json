@@ -13,6 +13,12 @@
     "artifactRevision": "0000000000000000000000000000000000000002",
     "conditions": [
       {
+        "variant": "base_precondition",
+        "parameters": {
+          "base": "0000000000000000000000000000000000000001"
+        }
+      },
+      {
         "variant": "ci_green",
         "parameters": {
           "head": "0000000000000000000000000000000000000002"

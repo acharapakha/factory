@@ -4,7 +4,7 @@ import type { Id } from "../common/Id.ts";
 import type { Labels } from "../common/Labels.ts";
 
 /**
- * An independent, digest-bound integrity decision on one revision, so a gate need not repeat it. It clears no label for any reader, successor context or later disclosure.
+ * An independent, digest-bound integrity decision on one revision, so a gate need not repeat it. It clears no label for any reader, successor context or later disclosure: snapshotLabels keeps the join of parents' and changeSetLabels, and unknown ancestry counts as untrusted and sensitive (rule accepted-revision-labels in src/rules-ship.ts).
  */
 export interface AcceptedRevision {
   revisionRef: Id;

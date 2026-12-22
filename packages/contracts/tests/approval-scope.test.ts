@@ -12,6 +12,7 @@ import {
   type Digest,
   InvalidApprovalScope,
   verifyApprovalScopeDigest,
+  verifyApprovalScopeMetadata,
 } from "@acharapakha/factory-contracts/digest";
 
 const DIR = resolve(import.meta.dirname, "..", "fixtures", "digest", "approval-scope");
@@ -66,6 +67,8 @@ test("all approval-scope vectors give their expected digest or are rejected", ()
       "v08-includes-own-digest",
       "v09-gate-with-expiry",
       "v10-tampered-step-digest",
+      "v11-gate-non-t3",
+      "v12-action-tier-excluded",
     ],
   );
   for (const v of vectors.values()) {
@@ -84,6 +87,7 @@ test("the approval-scope vectors relate as the digest profile requires", () => {
   const d1 = expected(vectors, "v01-gate-base");
   assert.equal(expected(vectors, "v03-key-order"), d1);
   assert.equal(expected(vectors, "v07-metadata-excluded"), d1);
+  assert.equal(expected(vectors, "v12-action-tier-excluded"), expected(vectors, "v02-action-release"));
   for (const differs of ["v02-action-release", "v04-step-order", "v05-changed-policy", "v06-changed-evidence"]) {
     assert.notEqual(expected(vectors, differs), d1, differs);
   }
@@ -140,4 +144,34 @@ test("nx-approval-scope-digest-mismatch fails verifyApprovalScopeDigest alone", 
   assert.equal(verifyApprovalScopeDigest(value), false);
   const { scopeDigest: _stale, ...scopeOnly } = value;
   assert.equal(verifyApprovalScopeDigest({ ...value, scopeDigest: approvalScopeDigest(scopeOnly) }), true);
+});
+
+// Why: scopeDigest deliberately excludes approvalId, approverEligibilityRef, riskTier and
+// evidenceRefs; consumers must also call verifyApprovalScopeMetadata so a presented approval
+// cannot downgrade tier, swap eligibility, split invocation accounting or substitute evidence refs.
+test("verifyApprovalScopeMetadata compares every field excluded from scopeDigest against the stored approval", () => {
+  const vectors = loadVectors();
+  const gateStored: ApprovalScope = {
+    ...scopeInput(vectors, "v01-gate-base"),
+    evidenceRefs: ["ev-1", "ev-2"],
+    scopeDigest: expected(vectors, "v01-gate-base"),
+  };
+  const actionStored: ApprovalScope = {
+    ...scopeInput(vectors, "v02-action-release"),
+    scopeDigest: expected(vectors, "v02-action-release"),
+  };
+
+  assert.equal(verifyApprovalScopeMetadata(gateStored, gateStored), true);
+  // evidenceRefs is a set, so order differences match.
+  assert.equal(verifyApprovalScopeMetadata({ ...gateStored, evidenceRefs: ["ev-2", "ev-1"] }, gateStored), true);
+  // Changing any excluded field must fail even though scopeDigest still verifies.
+  assert.equal(verifyApprovalScopeMetadata({ ...gateStored, approvalId: "appr-other" }, gateStored), false);
+  assert.equal(verifyApprovalScopeMetadata({ ...gateStored, approverEligibilityRef: "elig-other" }, gateStored), false);
+  assert.equal(verifyApprovalScopeMetadata({ ...gateStored, evidenceRefs: ["ev-1"] }, gateStored), false);
+  assert.equal(verifyApprovalScopeMetadata({ ...gateStored, evidenceRefs: ["ev-1", "ev-3"] }, gateStored), false);
+  assert.equal(verifyApprovalScopeMetadata({ ...actionStored, riskTier: "T2" }, actionStored), false);
+
+  // Malformed or rule-violating scopes (such as a gate downgraded to T2) throw InvalidApprovalScope.
+  assert.throws(() => verifyApprovalScopeMetadata({ ...gateStored, riskTier: "T2" }, gateStored), InvalidApprovalScope);
+  assert.throws(() => verifyApprovalScopeMetadata(gateStored, { ...gateStored, riskTier: "T2" }), InvalidApprovalScope);
 });

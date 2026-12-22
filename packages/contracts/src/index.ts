@@ -15,6 +15,7 @@ export { default as formats } from "./formats.ts";
 export type { Command, Content, FactEvent, MachineCommand, MachineFactEvent } from "./generics.ts";
 export { decodeProblemCore, HTTP_STATUS, type KnownProblemCode, problemType } from "./problems.ts";
 export {
+  checkAcceptedRevisionLabels,
   checkRules,
   checkStagedAdoption,
   checkUsageCorrections,
@@ -26,3 +27,4 @@ export {
   type RuleViolation,
 } from "./rules.ts";
 export { settingsApplyPoint } from "./settings.ts";
+export { checkSignal, SignalContractError } from "./signal.ts";

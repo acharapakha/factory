@@ -2,7 +2,9 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:pipeline:PipelineApprovalResolved:1
 title: PipelineApprovalResolved
 $comment: >-
-  lifecycle: draft. Final fields set by the ship gate; moves to published when reviewed.
+  lifecycle: draft. Final fields set by the ship gate; moves to published when reviewed. Named
+  PipelineApprovalResolved rather than ApprovalResolved because schema names are globally unique across
+  families and releases already owns ApprovalResolved without voidCause.
 description: >-
   The signal pipeline.approvalResolved.v1: a work-item approval reached a final state, bound to the scope digest
   its response answered. voidCause is present if and only if state is voided (rule approval-void-cause in

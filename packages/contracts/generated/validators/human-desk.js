@@ -2938,7 +2938,7 @@ const schema70 = {
   $id: "urn:factory:security:ApprovalScope:1",
   title: "ApprovalScope",
   description:
-    "One approval decision over an immutable, ordered, non-empty list of step scopes. scopeDigest covers the whole approval and is never an invocation key: every step of a gate shares it. evidenceDigest is the digest of the whole ApprovalEvidenceBundle shown to the approver. An action approval covers one step and expires; a gate has no actionKind and no expiry; no two steps share an identity (rules approval-kind and steps-distinct in src/rules.ts).",
+    "One approval decision over an immutable, ordered, non-empty list of step scopes. scopeDigest covers the whole approval and is never an invocation key: every step of a gate shares it. evidenceDigest is the digest of the whole ApprovalEvidenceBundle shown to the approver. An action approval covers one step and expires; a gate has no actionKind, no expiry and riskTier T3; no two steps share an identity (rules approval-kind and steps-distinct in src/rules.ts).",
   type: "object",
   additionalProperties: false,
   required: [

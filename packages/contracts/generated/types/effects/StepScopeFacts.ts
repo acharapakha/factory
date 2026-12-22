@@ -5,7 +5,7 @@ import type { DeterministicCondition } from "../security/DeterministicCondition.
 import type { StepTarget } from "../security/StepTarget.ts";
 
 /**
- * Resolved scope facts and live code-host observations stored by the broker for one planned effect step, so the ship gate can build each ApprovalStepScope without trusting caller-supplied fields.
+ * Resolved scope facts and live code-host observations stored by the broker for one planned effect step, so the ship gate can build each ApprovalStepScope without trusting caller-supplied fields. A green checks observation carries its evidenceRef (rule step-checks-evidence in src/rules-ship.ts).
  */
 export interface StepScopeFacts {
   operationKey: Id;

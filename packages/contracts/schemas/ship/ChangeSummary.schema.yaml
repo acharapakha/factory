@@ -2,7 +2,9 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:ship:ChangeSummary:1
 title: ChangeSummary
 $comment: >-
-  lifecycle: draft. Final fields set by the ship gate; moves to published when reviewed.
+  lifecycle: draft. Final fields set by the ship gate; moves to published when reviewed. Stricter wire bounds
+  kept intentionally: baseRevision, headRevision and files[].path are non-empty strings; additions, deletions
+  and commitCount are non-negative safe integers per the wire profile.
 description: >-
   A change summary produced by trusted host code from the repository mirror with rename detection disabled, so
   every rename appears as a deletion and an addition.

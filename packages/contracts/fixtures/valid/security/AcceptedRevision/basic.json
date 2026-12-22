@@ -6,7 +6,7 @@
       "object": "example-org/example-repo:main",
       "revision": "0000000000000000000000000000000000000002"
     },
-    "revisionDigest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+    "revisionDigest": "sha256:d1196ee1f9146f2e9cf0b85070f0b010abaf44a041579f44945561ef83c67149",
     "integrityDecisionRef": "appr-1",
     "approver": {
       "instanceId": "inst-1",

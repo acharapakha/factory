@@ -287,7 +287,7 @@
       "family": "effects",
       "name": "StepScopeFacts",
       "major": 1,
-      "digest": "sha256:f2ed621fe53b492f2cda5aac582b66c4978a103798ec46107fa027eb7db73ce5"
+      "digest": "sha256:fa176d786ec6049502dd0644ad1f34491b5c19ff44b5a4a4e0be360a57aa8c5b"
     },
     "urn:factory:events:Aggregate:1": {
       "family": "events",
@@ -659,7 +659,7 @@
       "family": "pipeline",
       "name": "PipelineApprovalResolved",
       "major": 1,
-      "digest": "sha256:13722db63cd2edc949c692817373e2fc4ac35e6dab725e0f781e8fc95a36f510"
+      "digest": "sha256:4b484e23a5d52517d33530fe8642a4fba76022c82e64ce7c0ceeb30ec58ea512"
     },
     "urn:factory:pipeline:TransitionRecordReceipt:1": {
       "family": "pipeline",
@@ -1085,7 +1085,7 @@
       "family": "security",
       "name": "AcceptedRevision",
       "major": 1,
-      "digest": "sha256:c9135d56799ff6d8a03cd7a3dd5153170d4c125b18bfa4c0cc5aba9b6e79c0ae"
+      "digest": "sha256:1b416011ce40c4806d80a7a918811424f8adf24c8df35c8e0dd0f5d100719cdb"
     },
     "urn:factory:security:ApprovalEvidenceBundle:1": {
       "family": "security",
@@ -1103,7 +1103,7 @@
       "family": "security",
       "name": "ApprovalScope",
       "major": 1,
-      "digest": "sha256:3d913a0cf1b65a22175bfb860d79b545b98224e1e0a4f5164c98581425d28690"
+      "digest": "sha256:d265ee7395c1ca33a940b2c44ce4ea167271d497b38e3b0e786cd1241f8d3cf8"
     },
     "urn:factory:security:ApprovalStepScope:1": {
       "family": "security",
@@ -1403,13 +1403,13 @@
       "family": "ship",
       "name": "ChangeSummary",
       "major": 1,
-      "digest": "sha256:66d21cee9f6f50c4a9927595ac4770299a5599816db84583ed27be771418891f"
+      "digest": "sha256:49f43ad6ff5f4fee1ab869095e44349dcee46f3812fbc4bb0c3521c922951941"
     },
     "urn:factory:ship:GateAssessment:1": {
       "family": "ship",
       "name": "GateAssessment",
       "major": 1,
-      "digest": "sha256:ed02d77e47c001126bffdd860b81d72990f1bc0fe478d1bfd399b015f9bf1e3b"
+      "digest": "sha256:d1c663603d79c6238872da2ebcf1cdfa5e9fc454e8c1c6f2b3dabd2ec78833a3"
     },
     "urn:factory:ship:GateAssessmentInput:1": {
       "family": "ship",
@@ -1755,7 +1755,7 @@
       "inputDigest": "sha256:1063589efb4575bd410ffc788e536ce878169698a049fa87ec061f1a735b78ae",
       "output": ["urn:factory:security:AcceptedRevision:1"],
       "outputDigests": {
-        "urn:factory:security:AcceptedRevision:1": "sha256:c9135d56799ff6d8a03cd7a3dd5153170d4c125b18bfa4c0cc5aba9b6e79c0ae"
+        "urn:factory:security:AcceptedRevision:1": "sha256:1b416011ce40c4806d80a7a918811424f8adf24c8df35c8e0dd0f5d100719cdb"
       },
       "identity": "operationKey",
       "authority": "policyDecision",
@@ -2028,7 +2028,7 @@
       "callers": ["humanDesk.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:pipeline:PipelineApprovalResolved:1",
-      "inputDigest": "sha256:13722db63cd2edc949c692817373e2fc4ac35e6dab725e0f781e8fc95a36f510",
+      "inputDigest": "sha256:4b484e23a5d52517d33530fe8642a4fba76022c82e64ce7c0ceeb30ec58ea512",
       "output": [],
       "outputDigests": {},
       "identity": "operationKey",
@@ -3177,6 +3177,7 @@
   "tools": [],
   "operations": [],
   "rules": [
+    "accepted-revision-labels",
     "adoption-from-staged",
     "adoption-keeps-request",
     "approval-kind",
@@ -3237,6 +3238,7 @@
     "spend-completeness",
     "spend-members",
     "staged-in-turn",
+    "step-checks-evidence",
     "step-invocation-key",
     "step-target-bound",
     "steps-distinct",

@@ -9,7 +9,7 @@ import type { ApprovalStepScope } from "../generated/types/security/ApprovalStep
 import type { StepTarget } from "../generated/types/security/StepTarget.ts";
 import { validateCommandReceiptKey } from "../generated/validators/commands.js";
 import { validateApprovalScope, validateApprovalStepScope } from "../generated/validators/security.js";
-import { canonicalJson, type JsonValue, plainJson } from "./canonical.ts";
+import { canonicalJson, type JsonValue, plainJson, sortSet } from "./canonical.ts";
 import { checkRules } from "./rules.ts";
 
 export type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
@@ -208,6 +208,57 @@ export function verifyApprovalScopeDigest(scope: ApprovalScope): boolean {
     }
   }
   return digest(scopeDigestPayload(snapshot)) === snapshot.scopeDigest;
+}
+
+const SCOPE_DIGEST_FIELDS = [
+  "kind",
+  "actionKind",
+  "actorRef",
+  "policyRevision",
+  "expiresAt",
+  "evidenceDigest",
+  "steps",
+  "scopeDigest",
+] as const satisfies readonly (keyof ApprovalScope)[];
+
+const SCOPE_METADATA_FIELDS = [
+  "approvalId",
+  "approverEligibilityRef",
+  "riskTier",
+  "evidenceRefs",
+] as const satisfies readonly (keyof ApprovalScope)[];
+
+/** Compile-time guard: every field of ApprovalScope is covered either by scopeDigest or by metadata verification. */
+type UnaccountedScopeField = Exclude<
+  keyof ApprovalScope,
+  (typeof SCOPE_DIGEST_FIELDS)[number] | (typeof SCOPE_METADATA_FIELDS)[number]
+>;
+const _everyApprovalScopeFieldAccountedFor: [UnaccountedScopeField] extends [never] ? true : never = true;
+
+function sameStringSet(a: unknown, b: unknown): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  const sa = sortSet(a.filter((x): x is string => typeof x === "string"));
+  const sb = sortSet(b.filter((x): x is string => typeof x === "string"));
+  return sa.length === a.length && sb.length === b.length && sa.every((v, i) => v === sb[i]);
+}
+
+/**
+ * Compares a presented ApprovalScope with the stored ApprovalScope in every field that scopeDigest
+ * deliberately excludes (`approvalId`, `approverEligibilityRef`, `riskTier`, and `evidenceRefs` as
+ * a set). Throws `InvalidApprovalScope` if either scope fails schema or cross-field rules.
+ * Consumers verifying a presented approval against a stored one must call both
+ * `verifyApprovalScopeDigest` (and match `scopeDigest`) and `verifyApprovalScopeMetadata`.
+ */
+export function verifyApprovalScopeMetadata(presented: ApprovalScope, stored: ApprovalScope): boolean {
+  const p = checkedScope(presented, true);
+  const s = checkedScope(stored, true);
+  return (
+    _everyApprovalScopeFieldAccountedFor &&
+    p.approvalId === s.approvalId &&
+    p.approverEligibilityRef === s.approverEligibilityRef &&
+    p.riskTier === s.riskTier &&
+    sameStringSet(p.evidenceRefs, s.evidenceRefs)
+  );
 }
 
 /**

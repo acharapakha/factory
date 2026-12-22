@@ -11,7 +11,7 @@
     },
     "approverEligibilityRef": "elig-other",
     "policyRevision": "pol-3",
-    "riskTier": "T2",
+    "riskTier": "T3",
     "evidenceRefs": ["ev-1", "ev-2"],
     "evidenceDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
     "steps": [

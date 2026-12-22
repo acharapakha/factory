@@ -16,7 +16,7 @@ const schema31 = {
   $id: "urn:factory:security:AcceptedRevision:1",
   title: "AcceptedRevision",
   description:
-    "An independent, digest-bound integrity decision on one revision, so a gate need not repeat it. It clears no label for any reader, successor context or later disclosure.",
+    "An independent, digest-bound integrity decision on one revision, so a gate need not repeat it. It clears no label for any reader, successor context or later disclosure: snapshotLabels keeps the join of parents' and changeSetLabels, and unknown ancestry counts as untrusted and sensitive (rule accepted-revision-labels in src/rules-ship.ts).",
   type: "object",
   additionalProperties: false,
   required: [
@@ -2637,7 +2637,7 @@ const schema63 = {
   $id: "urn:factory:security:ApprovalScope:1",
   title: "ApprovalScope",
   description:
-    "One approval decision over an immutable, ordered, non-empty list of step scopes. scopeDigest covers the whole approval and is never an invocation key: every step of a gate shares it. evidenceDigest is the digest of the whole ApprovalEvidenceBundle shown to the approver. An action approval covers one step and expires; a gate has no actionKind and no expiry; no two steps share an identity (rules approval-kind and steps-distinct in src/rules.ts).",
+    "One approval decision over an immutable, ordered, non-empty list of step scopes. scopeDigest covers the whole approval and is never an invocation key: every step of a gate shares it. evidenceDigest is the digest of the whole ApprovalEvidenceBundle shown to the approver. An action approval covers one step and expires; a gate has no actionKind, no expiry and riskTier T3; no two steps share an identity (rules approval-kind and steps-distinct in src/rules.ts).",
   type: "object",
   additionalProperties: false,
   required: [

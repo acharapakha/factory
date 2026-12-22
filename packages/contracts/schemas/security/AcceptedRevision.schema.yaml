@@ -3,7 +3,9 @@ $id: urn:factory:security:AcceptedRevision:1
 title: AcceptedRevision
 description: >-
   An independent, digest-bound integrity decision on one revision, so a gate need not repeat it. It clears no
-  label for any reader, successor context or later disclosure.
+  label for any reader, successor context or later disclosure: snapshotLabels keeps the join of parents' and
+  changeSetLabels, and unknown ancestry counts as untrusted and sensitive (rule accepted-revision-labels in
+  src/rules-ship.ts).
 type: object
 additionalProperties: false
 required:
