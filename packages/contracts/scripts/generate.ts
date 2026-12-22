@@ -21,7 +21,7 @@ import standaloneModule from "ajv/dist/standalone/index.js";
 import { compile } from "json-schema-to-typescript";
 import type { Finding } from "./checks.ts";
 import { isTemplate, lintSchemas } from "./profile.ts";
-import { type Authored, isObject, type JsonObject, loadSchemas, mapSchema, parseId } from "./schemas.ts";
+import { type Authored, isObject, type JsonObject, loadSchemas, mapSchema, parseId, subschemas } from "./schemas.ts";
 import { loadSettings, settingsBlocked } from "./settings.ts";
 import { KEYS_FILE, settingsIds } from "./settings-ids.ts";
 import { ANNOTATIONS, FORMATS } from "./vocabulary.ts";
@@ -194,6 +194,32 @@ const SPELLED: ReadonlyMap<string, { readonly pattern: string; readonly ts: stri
   ["urn:factory:common:Digest:1", { pattern: "^sha256:[0-9a-f]{64}$", ts: `\`sha256:\${string}\`` }],
 ]);
 
+const TYPE_OPTIONS = {
+  bannerComment: "",
+  additionalProperties: false,
+  declareExternallyReferenced: true,
+  format: false,
+  ignoreMinAndMaxItems: true,
+  strictIndexSignatures: true,
+  unknownAny: true,
+};
+
+/** Work inside out on the prepared copy. A one-branch union makes even an object value
+ * an inline type expression. Key patterns remain the validator's responsibility. */
+async function prepareMaps(node: JsonObject): Promise<void> {
+  for (const [, child] of subschemas(node, "")) await prepareMaps(child);
+  if (!node["x-factory-map"] || !isObject(node.additionalProperties)) return;
+  if (Object.keys(node.additionalProperties).length === 0) {
+    Object.assign(node, { tsType: "Readonly<Record<string, unknown>>" });
+    return;
+  }
+  const declaration = await compile({ oneOf: [node.additionalProperties] }, "Value", TYPE_OPTIONS);
+  const prefix = "export type Value = ";
+  if (!declaration.startsWith(prefix)) throw new GenerationError("Expected a map value type alias");
+  const value = declaration.slice(prefix.length).trim();
+  Object.assign(node, { tsType: `Readonly<Record<string, ${value}>>` });
+}
+
 /** Step 5, types: one module per schema, generated/types/<family>/<Name>.ts. */
 async function emitTypes(schemas: readonly Authored[]): Promise<Map<string, string>> {
   const files = new Map<string, string>();
@@ -262,16 +288,9 @@ async function emitTypes(schemas: readonly Authored[]): Promise<Map<string, stri
       }
       return node;
     });
+    await prepareMaps(prepared);
     const { $id: _id, $schema: _schema, ...root } = prepared;
-    const ts = await compile({ ...root, title: s.name }, s.name, {
-      bannerComment: "",
-      additionalProperties: false,
-      declareExternallyReferenced: true,
-      format: false,
-      ignoreMinAndMaxItems: true,
-      strictIndexSignatures: true,
-      unknownAny: true,
-    });
+    const ts = await compile({ ...root, title: s.name }, s.name, TYPE_OPTIONS);
     const head = [...imports]
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .map(([module, names]) => `import type { ${[...names].sort().join(", ")} } from "${module}";\n`)
@@ -514,7 +533,6 @@ async function generateFrom(
 ): Promise<Map<string, string>> {
   const sorted = [...schemas].sort((a, b) => (idOf(a) < idOf(b) ? -1 : 1));
   const published = expand(sorted);
-  // Types read the authored form: a map's `additionalProperties: <value>` is already the TS index signature.
   // Templates get no type and no validator: TS uses the hand-written generic, validators the instances.
   const authored = sorted.filter((s) => !isTemplate(s.schema));
   const files = new Map([
