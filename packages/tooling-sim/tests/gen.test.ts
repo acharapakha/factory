@@ -1,0 +1,192 @@
+// Black-box tests of `sim gen` and `sim check`, run as a developer runs them: a process over a
+// temporary workspace, judged by its exit code, its output, and what the compiler says about the
+// files it wrote.
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { FIXTURES, sim, withWorkspace } from "./harness.ts";
+
+const UNIT = "packages/domain-runs";
+const MACHINES = `${UNIT}/machines`;
+const STAGED = "packages/tooling-sim/machines/domain-runs";
+
+/** Writes `<dir>/<name>.machine.json`: the fixture of that name, or `body`. */
+function placeMachine(root: string, folder: string, name: string, body?: unknown): void {
+  const dir = join(root, folder);
+  mkdirSync(dir, { recursive: true });
+  const target = join(dir, `${name}.machine.json`);
+  if (body === undefined) cpSync(join(FIXTURES, "machines", `${name}.machine.json`), target);
+  else writeFileSync(target, `${JSON.stringify(body, null, 2)}\n`);
+}
+
+function tsc(root: string, files: readonly string[]): { status: number | null; out: string } {
+  const require = createRequire(import.meta.url);
+  const pkg = require.resolve("typescript/package.json");
+  const base = join(import.meta.dirname, "../../../tsconfig.base.json");
+  const config = join(root, "tsconfig.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      extends: base,
+      compilerOptions: { noEmit: true, types: [] },
+      files: files.map((f) => join(root, f)),
+    }),
+  );
+  const run = spawnSync(process.execPath, [join(dirname(pkg), "bin/tsc"), "-p", config], { encoding: "utf8" });
+  return { status: run.status, out: run.stdout + run.stderr };
+}
+
+// Why: the generated table is what every domain builds its transition function on; if it does not
+// compile under the repo's strict settings, or its types do not narrow ids to their states, no
+// domain can use it. The consumer file is the shape a domain writes.
+test("sim gen turns a unit's machine files into tables that typecheck and narrow", async () => {
+  await withWorkspace((root) => {
+    placeMachine(root, MACHINES, "logical_turn");
+    placeMachine(root, MACHINES, "run");
+    const run = sim("gen", "--root", root);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.match(run.stdout, /wrote packages\/domain-runs\/src\/machines\/logical_turn\.generated\.ts/);
+    assert.match(run.stdout, /wrote packages\/domain-runs\/src\/machines\/run\.generated\.ts/);
+    writeFileSync(
+      join(root, UNIT, "src/use.ts"),
+      [
+        'import { LOGICAL_TURN_INITIAL, type LogicalTurnTransitionId, type ToOf, type FromOf, type EventOf } from "./machines/logical_turn.generated.ts";',
+        'import { type RunGuard, runStep } from "./machines/run.generated.ts";',
+        'export const start: "reserved" = LOGICAL_TURN_INITIAL;',
+        'export const to: ToOf<"reserved.commit.committed"> = "committed";',
+        'export const from: FromOf<"reserved.commit.committed"> = "reserved";',
+        'export const event: EventOf<"reserved.commit.committed"> = "commit";',
+        "// @ts-expect-error not a transition of the file",
+        'export const bad: LogicalTurnTransitionId = "committed.commit.reserved";',
+        'export const guard: RunGuard = "provider_eligible";',
+        'export const hit = runStep("idle", "admit_requested", (g: RunGuard) => g === "input_available_not_paused");',
+        "",
+      ].join("\n"),
+    );
+    const typed = tsc(root, [`${UNIT}/src/use.ts`]);
+    assert.equal(typed.status, 0, typed.out);
+  });
+});
+
+// Why: the step function must pick transitions exactly as the validated file does (file order,
+// first true guard, unguarded fires, unaccepted is null), or the code and the model diverge.
+test("the generated step function follows the file's order and guards", async () => {
+  await withWorkspace(async (root) => {
+    placeMachine(root, MACHINES, "logical_turn");
+    placeMachine(root, MACHINES, "pair", {
+      initial: "open",
+      states: ["open", "shut"],
+      final: ["shut"],
+      events: ["close"],
+      transitions: [
+        { from: "open", event: "close", to: "shut", guard: "forced" },
+        { from: "open", event: "close", to: "shut", guard: "asked" },
+      ],
+    });
+    assert.equal(sim("gen", "--root", root).status, 0);
+    const url = (name: string): string => pathToFileURL(join(root, UNIT, `src/machines/${name}.generated.ts`)).href;
+    const lt: unknown = await import(url("logical_turn"));
+    const pair: unknown = await import(url("pair"));
+    type StepFn = (tag: string, type: string, guard: (g: string) => boolean) => { id: string; to: string } | null;
+    const step = (mod: unknown, name: string): StepFn => {
+      assert.ok(typeof mod === "object" && mod !== null && name in mod);
+      const fn: unknown = Reflect.get(mod, name);
+      assert.ok(typeof fn === "function");
+      return (tag, type, guard) => Reflect.apply(fn, undefined, [tag, type, guard]);
+    };
+    const ltStep = step(lt, "logicalTurnStep");
+    assert.deepEqual(
+      ltStep("reserved", "commit", () => true),
+      { id: "reserved.commit.committed", to: "committed" },
+    );
+    assert.deepEqual(
+      ltStep("reserved", "commit", () => false),
+      { id: "reserved.commit.reserved", to: "reserved" },
+    );
+    assert.equal(
+      ltStep("committed", "commit", () => true),
+      null,
+    );
+    const pairStep = step(pair, "pairStep");
+    assert.deepEqual(
+      pairStep("open", "close", (g) => g === "asked"),
+      { id: "open.close.shut.when_asked", to: "shut" },
+    );
+    assert.equal(
+      pairStep("open", "close", () => false),
+      null,
+    );
+  });
+});
+
+// Why: freshness is what keeps the committed table equal to the validated file; an edited machine
+// file that nobody regenerated must stop the gate, not ship a stale table.
+test("editing a machine file without regenerating fails sim check and sim gen --check", async () => {
+  await withWorkspace((root) => {
+    placeMachine(root, MACHINES, "logical_turn");
+    assert.equal(sim("gen", "--root", root).status, 0);
+    assert.equal(sim("check", "--root", root).status, 0);
+    const file = join(root, UNIT, "machines/logical_turn.machine.json");
+    writeFileSync(file, readFileSync(file, "utf8").replaceAll('"nothing_presented"', '"nothing_shown"'));
+    const checked = sim("check", "--root", root);
+    assert.equal(checked.status, 1);
+    assert.match(
+      checked.stdout,
+      /packages\/domain-runs\/src\/machines\/logical_turn\.generated\.ts: fresh: differs from its machine file; run `sim gen`/,
+    );
+    assert.equal(sim("gen", "--check", "--root", root).status, 1);
+  });
+});
+
+// Why: machine files and scenarios go into a public repo; a description that still points at
+// private planning material must fail the gate before it is merged.
+test("a machine file that names a private design document fails sim check", async () => {
+  await withWorkspace((root) => {
+    placeMachine(root, MACHINES, "logical_turn");
+    const file = join(root, UNIT, "machines/logical_turn.machine.json");
+    const body: unknown = JSON.parse(readFileSync(file, "utf8"));
+    assert.ok(typeof body === "object" && body !== null);
+    placeMachine(root, MACHINES, "logical_turn", { ...body, description: "Logical turn, as A9.md §2 designs it." });
+    assert.equal(sim("gen", "--root", root).status, 0);
+    const checked = sim("check", "--root", root);
+    assert.equal(checked.status, 1);
+    assert.match(checked.stdout, /logical_turn\.machine\.json: public-text: remove .*"A9"/);
+  });
+});
+
+// Why: a staged file left behind once its owner unit exists becomes a second, unchecked copy of
+// the machine; the check names where it belongs.
+test("a staged machine file whose owner unit exists fails sim check", async () => {
+  await withWorkspace((root) => {
+    placeMachine(root, STAGED, "logical_turn");
+    assert.equal(sim("check", "--root", root).status, 0);
+    mkdirSync(join(root, UNIT));
+    const checked = sim("check", "--root", root);
+    assert.equal(checked.status, 1);
+    assert.match(
+      checked.stdout,
+      /logical_turn\.machine\.json: staged-placement: its owner exists; move it to packages\/domain-runs\/machines\/logical_turn\.machine\.json/,
+    );
+  });
+});
+
+// Why: a machine file the statechart tool rejects is not a validated model; check must say so.
+test("a machine file that does not validate fails sim check", async () => {
+  await withWorkspace((root) => {
+    placeMachine(root, STAGED, "orphan", {
+      initial: "a",
+      states: ["a", "b", "c"],
+      final: ["b"],
+      events: ["go"],
+      transitions: [{ from: "a", event: "go", to: "b" }],
+    });
+    const checked = sim("check", "--root", root);
+    assert.equal(checked.status, 1);
+    assert.match(checked.stdout, /orphan\.machine\.json: validate: .*"c"/);
+  });
+});
