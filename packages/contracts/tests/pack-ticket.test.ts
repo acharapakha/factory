@@ -7,7 +7,7 @@ import { validateWorkTypePackEntry } from "@acharapakha/factory-contracts";
 import { parse } from "yaml";
 
 const CONTRACTS = resolve(import.meta.dirname, "..");
-const TICKET = resolve(CONTRACTS, "../pack-ticket");
+const TICKET = resolve(CONTRACTS, "../packs/pack-ticket");
 
 // Package-scoped tests use the same authoring gate as pack contributors.
 test("the shipped ticket pack passes check-pack", () => {

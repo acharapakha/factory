@@ -1,7 +1,7 @@
 // Canonical JSON (RFC 8785) and the spelling rules applied before it. Pure: no I/O and no
 // node:crypto, so any zone may import it. Hashing lives in digest.ts.
 
-import type { Instant } from "@acharapakha/factory-kernel";
+import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import canonicalize from "canonicalize";
 import { INSTANT_PATTERN } from "./formats.ts";
 

@@ -33,7 +33,7 @@ const standalone = standaloneModule.default;
 export class GenerationError extends Error {}
 
 /** The kernel module that branded ID types come from (the `x-factory-brand` annotation). */
-const KERNEL = "@acharapakha/factory-kernel";
+const KERNEL = "@acharapakha/factory-contracts/kernel";
 
 /**
  * Where the generated validators find the format predicates, relative to generated/validators/.

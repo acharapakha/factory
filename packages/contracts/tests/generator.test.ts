@@ -18,7 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import type { ProjectId, TurnSeq } from "@acharapakha/factory-kernel";
+import type { ProjectId, TurnSeq } from "@acharapakha/factory-contracts/kernel";
 import { type Envelope, type Probe, validateEnvelope, validateProbe } from "../fixtures/generator/generated/index.ts";
 import type { Content } from "../fixtures/generator/src/generics.ts";
 import { bundle, expand, toEsm } from "../scripts/generate.ts";

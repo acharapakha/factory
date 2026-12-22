@@ -1,7 +1,7 @@
 // The `machines` check: verifies that contract state enums agree with the authoritative
 // state-machine JSON files in the repo (drift guard). Dev-only.
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { Finding } from "./checks.ts";
 import { isJson, isObject, loadSchemas } from "./schemas.ts";
@@ -45,7 +45,7 @@ function finding(rule: string, file: string, what: string, fix: string): Finding
   return { check: CHECK, rule, file, what, fix };
 }
 
-/** Finds `<machine>.machine.json` in `root/machines/` first, then across sibling `packages/`. */
+/** Finds `<machine>.machine.json` in `root/machines/` first, then in every unit of `packages/`. */
 function findMachineFile(root: string, machine: string): string | undefined {
   const filename = `${machine}.machine.json`;
   const local = join(root, "machines", filename);
@@ -54,19 +54,12 @@ function findMachineFile(root: string, machine: string): string | undefined {
   const packagesDir = dirname(root);
   if (basename(packagesDir) !== "packages" || !existsSync(packagesDir)) return undefined;
 
-  for (const pkg of readdirSync(packagesDir).sort()) {
-    const direct = join(packagesDir, pkg, "machines", filename);
-    if (existsSync(direct)) return direct;
-
-    // Also check one level down inside tooling-sim/machines/<domain>/ for staged machines.
-    const nestedRoot = join(packagesDir, pkg, "machines");
-    if (!existsSync(nestedRoot) || !statSync(nestedRoot).isDirectory()) continue;
-    for (const entry of readdirSync(nestedRoot).sort()) {
-      const candidate = join(nestedRoot, entry, filename);
-      if (existsSync(candidate)) return candidate;
-    }
-  }
-  return undefined;
+  // A unit is a package or a folder in one; tooling/sim/machines/<owner>/ holds staged machines.
+  const [found] = globSync(
+    [`*/machines/${filename}`, `*/*/machines/${filename}`, `tooling/sim/machines/*/${filename}`],
+    { cwd: packagesDir },
+  ).sort();
+  return found === undefined ? undefined : join(packagesDir, found);
 }
 
 /** Reads the `states` string array from a machine JSON file, or returns an error description. */
@@ -190,7 +183,7 @@ export function machinesCheck(root: string): readonly Finding[] {
           "missing-machine",
           schema.file,
           `cannot find ${mapping.machine}.machine.json for ${mapping.schemaId}`,
-          `Ensure ${mapping.machine}.machine.json exists in machines/ or a sibling package's machines/ directory`,
+          `Ensure ${mapping.machine}.machine.json exists in machines/ or another unit's machines/ directory`,
         ),
       );
       continue;

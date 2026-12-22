@@ -3,7 +3,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type ActorRef, validateActorRef } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { err, ok } from "@acharapakha/factory-kernel";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { DatabaseError, type PoolClient } from "pg";
 import {
   TRANSACTION_INITIAL,

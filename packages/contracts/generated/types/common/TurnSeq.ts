@@ -1,4 +1,4 @@
-import type { TurnSeq as Kernel_TurnSeq } from "@acharapakha/factory-kernel";
+import type { TurnSeq as Kernel_TurnSeq } from "@acharapakha/factory-contracts/kernel";
 
 /**
  * The sequence number of a logical turn within its assignment (kernel TurnSeq).

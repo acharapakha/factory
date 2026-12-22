@@ -1,5 +1,0 @@
-{
-  "root": true,
-  "extends": ["./packages/tooling-boundaries/generated/biome.purity.json"],
-  "linter": { "rules": { "preset": "recommended" } }
-}

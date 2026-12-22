@@ -1,0 +1,15 @@
+{
+  "name": "@fixture/contracts",
+  "private": true,
+  "sourceOnlyFixture": true,
+  "exports": {
+    "./kernel": {
+      "module-sync": "./kernel/src/runtime.ts",
+      "types": "./kernel/src/index.ts",
+      "default": "./kernel/src/index.ts"
+    }
+  },
+  "dependencies": {
+    "pg": "^8.0.0"
+  }
+}

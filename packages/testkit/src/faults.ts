@@ -1,7 +1,7 @@
 // Arms one fault point for a crash fixture. Test composition calls `startFaults` once, at process
 // start; it reads FACTORY_FAULTS and NODE_ENV and installs a handler into the inert hook that
 // production code calls. This unit is dev-only, so production artifacts never contain it.
-import { FAULT_POINTS, type FaultPointName, installFaultHandler } from "@acharapakha/factory-platform-fault-hook";
+import { FAULT_POINTS, type FaultPointName, installFaultHandler } from "@acharapakha/factory-platform/fault-hook";
 
 /** The only NODE_ENV under which a fault may be armed. Anything else, unset included, refuses. */
 const ARMABLE_ENV = "test";

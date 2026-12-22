@@ -1,4 +1,4 @@
-import type { ProjectId as Kernel_ProjectId } from "@acharapakha/factory-kernel";
+import type { ProjectId as Kernel_ProjectId } from "@acharapakha/factory-contracts/kernel";
 import type { Instant } from "../common/Instant.ts";
 
 /**

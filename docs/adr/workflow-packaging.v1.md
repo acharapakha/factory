@@ -21,7 +21,7 @@ Temporal workflow code must be deterministic and must not bundle I/O libraries. 
 
 ## Decision
 
-- A feature that owns a workflow exposes it through a `workflows` entry point in its own package: `src/workflows/index.ts`, exported as `./workflows`.
+- A feature that owns a workflow exposes it through a `workflows` entry point of its own: `src/workflows/index.ts`, exported as `./<feature>/workflows`.
 - Owners in v1: `pipeline` (`WorkItemWorkflow`), `session` (`RunWorkflow`), `human-desk` (`HumanStepWorkflow`), `promotion` (`PromotionWorkflow`), `recovery` (`ReconcileWorkflow`). There is no shared `workflows` package.
 - A feature package has no `"."` export. Its only public surface is the entry points `./workflows`, `./activities`, `./activities/host` and `./api`; any may be absent.
 - The `workflows` zone may import `kernel`, `contracts`, the domains its charter declares, and `@temporalio/workflow`. It may not import its own feature's activities, any port, connector or platform module.
@@ -34,7 +34,7 @@ Temporal workflow code must be deterministic and must not bundle I/O libraries. 
 
 ## Consequences
 
-- One package per feature, fewer packages overall, and the workflow sits next to the activities it calls by contract.
+- No extra package per workflow, and the workflow sits next to the activities it calls by contract.
 - The protection rests on three layers instead of a package edge: `exports` at typecheck, dependency-cruiser zone rules, and the real-bundle check (ADR-0002, C3, C5, C7).
 - Switching to sibling packages later is a mechanical move: the zone already has its own entry point and its own import rules.
 

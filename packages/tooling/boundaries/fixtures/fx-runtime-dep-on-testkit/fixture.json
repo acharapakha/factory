@@ -1,0 +1,4 @@
+{
+  "check": "C9",
+  "rule": "dev-only-in-runtime-deps"
+}

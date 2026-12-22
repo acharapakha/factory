@@ -1,0 +1,11 @@
+{
+  "name": "@acharapakha/factory-packs",
+  "version": "0.0.0",
+  "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "description": "The packs that ship with the factory, one folder each: data only.",
+  "scripts": {
+    "test": "pnpm --filter @acharapakha/factory-contracts run check-pack -- \"$PWD/pack-core\" && node --test --test-name-pattern='^core ' ../domain/work/tests/pack-parity.test.ts && node --test --test-name-pattern='^real pack-core ' ../contracts/tests/packs.test.ts && pnpm --filter @acharapakha/factory-contracts run check-pack -- \"$PWD/pack-ticket\" && node --test --test-name-pattern='^ticket ' ../domain/work/tests/pack-parity.test.ts && node --test ../contracts/tests/pack-ticket.test.ts"
+  }
+}

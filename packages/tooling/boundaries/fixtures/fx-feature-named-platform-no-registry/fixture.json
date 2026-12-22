@@ -1,0 +1,5 @@
+{
+  "check": "C2",
+  "rule": "tables-drift",
+  "remove": ["packages/platform-db/schema/tables.yaml"]
+}

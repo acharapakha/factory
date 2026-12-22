@@ -1,0 +1,4 @@
+{
+  "check": "C3",
+  "rule": "sql-tag-in-platform-db-only"
+}

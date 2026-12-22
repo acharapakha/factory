@@ -1,5 +1,5 @@
-import { deviceLogins, LoginError } from "@acharapakha/factory-connector-client-auth-file";
-import { fileSecretStore } from "@acharapakha/factory-connector-secrets-file";
+import { deviceLogins, LoginError } from "@acharapakha/factory-connectors/client-auth-file";
+import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 
 const logins = deviceLogins(process.env.FACTORY_LOGIN_ROOT ?? "", fileSecretStore);
 export const clientAuth = logins.clientAuth;

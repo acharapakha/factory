@@ -1,0 +1,10 @@
+{
+  "name": "@fixture/api",
+  "private": true,
+  "scripts": {
+    "start": "node --import ./tests/server.ts src/main.ts"
+  },
+  "dependencies": {
+    "@fixture/domain": "workspace:*"
+  }
+}

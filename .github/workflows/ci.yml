@@ -75,7 +75,7 @@ jobs:
             echo "local-stack=false" >> "$GITHUB_OUTPUT"
           fi
           # images: its files, the connector and port whose conformance runs on them, plus what its typecheck and setup read.
-          if grep -qE '^(images/|packages/connector-container-docker/|packages/ports/src/container-runtime/|tsconfig\.base\.json$|package\.json$|pnpm-lock\.yaml$|\.nvmrc$|\.github/actions/setup/|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
+          if grep -qE '^(images/|packages/connectors/container-docker/|packages/ports/src/container-runtime/|tsconfig\.base\.json$|package\.json$|pnpm-lock\.yaml$|\.nvmrc$|\.github/actions/setup/|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
             echo "images=true" >> "$GITHUB_OUTPUT"
           else
             echo "images=false" >> "$GITHUB_OUTPUT"
@@ -136,7 +136,7 @@ jobs:
       # The shared agent files live once in .agents; .claude only links to them.
       - run: pnpm run agents-layout
       # Check the actual CLI output here instead of rebuilding every fixture in the package tests.
-      - run: node packages/tooling-boundaries/tests/verify-fixtures.ts
+      - run: node packages/tooling/boundaries/tests/verify-fixtures.ts
       # Machine files: validate, generated tables fresh, staging, public-safe text.
       - run: pnpm run sim:check
       # Machine changes can affect the generated contract states without selecting the contracts package.
@@ -216,7 +216,7 @@ jobs:
       - name: load sandbox-agy's AppArmor profile (profile.json exceptions)
         run: sudo apparmor_parser -r -W images/sandbox-agy/apparmor
       - run: node --test images/test/sandbox.test.ts
-      - run: pnpm --filter @acharapakha/factory-connector-container-docker run conformance
+      - run: pnpm --filter @acharapakha/factory-connectors run conformance
       - name: image sizes
         if: always()
         run: docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep '^sandbox-' | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,6 +1,6 @@
 # gitleaks-version: 8.30.1
 # Default rule ids from gitleaks config/gitleaks.toml at tag v8.30.1.
-# Renew this list together with ScannerRuleId.schema.yaml when packages/platform-scan/src/pin.ts bumps GITLEAKS.version.
+# Renew this list together with ScannerRuleId.schema.yaml when packages/platform/scan/src/pin.ts bumps GITLEAKS.version.
 1password-secret-key
 1password-service-account-token
 adafruit-api-key

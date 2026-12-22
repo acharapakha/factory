@@ -1,0 +1,347 @@
+// Every choice WorkItemWorkflow makes that no domain machine makes. Pure.
+
+import type {
+  AdmissionAssessment,
+  ApprovalScope,
+  Digest,
+  GateVerdict,
+  Id,
+  LeaseReleaseActivityInput,
+  MigrationRequiredSignal,
+  OwnerCommand,
+  PipelineApprovalResolved,
+  ProblemCode,
+  ReceiptState,
+  RunOutcome,
+  StageEvidence,
+} from "@acharapakha/factory-contracts";
+import type { AssignmentId, Instant, ItemId, ProjectId, RunId } from "@acharapakha/factory-contracts/kernel";
+import { planOperation, type StepEvent } from "@acharapakha/factory-domain/effects";
+import {
+  type EdgeCounters,
+  type FindingDisposition,
+  type IntakeEvaluation,
+  type ItemState,
+  resolveRoutingOutcome,
+  route,
+  type StageState,
+  type TaskEvent,
+  type TaskState,
+  type ValidWorkType,
+} from "@acharapakha/factory-domain/work";
+import type { Approval, MigrationTarget, ShipOperation, StagePlan, TaskPlan } from "./types.ts";
+
+// Before the item starts
+
+/** Why this workflow cannot carry the item to its end, or null. Checked first, so no run is spent on it. */
+export function planProblem(def: ValidWorkType, plans: Readonly<Record<string, StagePlan>>): string | null {
+  const { stages, requiredOutputs, humanCheckpoints, completionPredicates, permittedEffectClasses } = def.definition;
+  // This workflow does not record a stage's outputs or a checkpoint, so completion could never be proved.
+  if (requiredOutputs.length + humanCheckpoints.length + completionPredicates.length > 0) {
+    return "the work type requires outputs or checkpoints, which this workflow does not record";
+  }
+  for (const { stageId } of stages) {
+    const plan = Object.hasOwn(plans, stageId) ? plans[stageId] : undefined;
+    if (plan === undefined) return `stage ${stageId} has no plan`;
+    const unsupported = plan.gates.filter((gate) => gate !== "ship_gate");
+    if (unsupported.length > 0)
+      return `stage ${stageId} needs gates this workflow does not carry: ${unsupported.join(", ")}`;
+    if (plan.gates.includes("ship_gate") !== (plan.ship !== undefined)) {
+      return `stage ${stageId} must have a ship operation exactly when it has a ship gate`;
+    }
+    if (plan.ship === undefined && plan.tasks.length === 0) return `stage ${stageId} has nothing to do`;
+    if (plan.ship !== undefined) {
+      const { effectClass, steps, mergeStepId } = plan.ship;
+      const planned = planOperation(effectIntent(plan.ship), null);
+      if (!planned.ok) return `the ship operation of stage ${stageId} is invalid: ${planned.error.problem}`;
+      if (!permittedEffectClasses.includes(effectClass)) return `the work type does not permit ${effectClass}`;
+      if (!steps.some((step) => step.stepId === mergeStepId)) return `stage ${stageId} has no step ${mergeStepId}`;
+    }
+    const problem = taskGraphProblem(plan.tasks);
+    if (problem !== null) return `stage ${stageId}: ${problem}`;
+  }
+  return null;
+}
+
+function taskGraphProblem(tasks: readonly TaskPlan[]): string | null {
+  const placed = new Set<AssignmentId>();
+  let rest = tasks;
+  while (rest.length > 0) {
+    const ready = rest.filter((task) => (task.dependsOn ?? []).every((id) => placed.has(id)));
+    if (ready.length === 0) return "a task depends on an unknown task or on itself";
+    for (const { taskId } of ready) {
+      if (placed.has(taskId)) return `task ${taskId} is planned twice`;
+      placed.add(taskId);
+    }
+    rest = rest.filter((task) => !ready.includes(task));
+  }
+  return null;
+}
+
+/** An assessment as the intake machine's evaluation. A refusal for depth holds whatever depth the caller gave. */
+export function intakeEvaluation(
+  assessment: AdmissionAssessment,
+  lineageDepth: number,
+  maxLineageDepth: number,
+): IntakeEvaluation {
+  return {
+    type: "intake_evaluated",
+    sourceInTrigger: assessment.variant !== "dismissed",
+    publicationBarrierOpen: assessment.variant === "held",
+    openBlockers: 0,
+    projectSuspended: false,
+    lineageDepth: assessment.variant === "refused_depth" ? Math.max(lineageDepth, maxLineageDepth + 1) : lineageDepth,
+    maxLineageDepth,
+  };
+}
+
+// Owner commands
+
+export interface CommandRefusal {
+  readonly code: ProblemCode;
+  readonly message: string;
+}
+
+const ENDED: readonly ItemState["tag"][] = ["delivered", "failed", "closed", "cancelled"];
+export const hasEnded = (item: ItemState): boolean => ENDED.includes(item.tag);
+
+/** Why the item refuses a command now, or null. A command this workflow cannot carry out is refused, never faked. */
+export function commandRefusal(
+  command: OwnerCommand,
+  now: {
+    readonly projectId: ProjectId;
+    readonly itemId: ItemId;
+    readonly item: ItemState;
+    readonly revision: number | null;
+    readonly runs: Readonly<Record<RunId, AssignmentId>>;
+  },
+): CommandRefusal | null {
+  const refuse = (message: string, code: ProblemCode = "invalid_request"): CommandRefusal => ({ code, message });
+  if (command.projectId !== now.projectId) return refuse("the command names another project");
+  if (command.itemId !== now.itemId) return refuse(`the command names item ${command.itemId}, not ${now.itemId}`);
+  if (command.expectedRevision !== undefined && command.expectedRevision !== String(now.revision)) {
+    return refuse(`the item is at revision ${now.revision}, not ${command.expectedRevision}`, "stale_revision");
+  }
+  const { tag } = now.item;
+  const notNow = refuse(`item is ${tag}; cannot ${command.variant}`);
+  // A command for one run leaves the item as it is.
+  if ("runId" in command && command.runId !== undefined) {
+    return Object.hasOwn(now.runs, command.runId) ? null : refuse(`the item has no open run ${command.runId}`);
+  }
+  switch (command.variant) {
+    case "pause":
+    case "stop":
+      return tag === "running" ? null : notNow;
+    case "resume":
+      return tag === "paused" ? null : notNow;
+    case "cancel":
+    case "request_migration":
+      return hasEnded(now.item) ? notNow : null;
+    case "approve":
+      return refuse("an approval takes effect only when the human desk reports it with its scope digest");
+    case "steer":
+      return refuse("this workflow does not publish a steer yet");
+    case "extend":
+      return refuse("this workflow does not record an extension yet");
+    case "confirm_type":
+      return refuse("this workflow does not confirm a type yet");
+    case "resolve_operation":
+      return refuse("this workflow does not take a decision on an operation yet");
+    default:
+      return refuse("unknown owner command");
+  }
+}
+
+/** What a migration signal asks to be checked; null when it names no plan or not what caused it. */
+export function migrationTarget(signal: MigrationRequiredSignal): MigrationTarget | null {
+  const { commandKey, triggerRef, targetManifestRef, planRef } = signal;
+  if (targetManifestRef === undefined || planRef === undefined) return null;
+  const target = { variant: "planned", targetManifestRef, planRef } as const;
+  if (commandKey !== undefined) return { checkKey: { variant: "command", commandKey }, target };
+  return triggerRef === undefined ? null : { checkKey: { variant: "trigger", triggerRef }, target };
+}
+
+/** A key names one command for good: reusing it for another is a conflict. All fields are plain values. */
+export function sameCommand(a: OwnerCommand, b: OwnerCommand): boolean {
+  const fields = (command: OwnerCommand) =>
+    JSON.stringify(Object.entries(command).sort(([x], [y]) => (x < y ? -1 : 1)));
+  return fields(a) === fields(b);
+}
+
+// Tasks and their runs
+
+/** What the stage does next with its tasks. One failure ends the stage, whatever the others are doing. */
+export function taskMove(
+  plans: readonly TaskPlan[],
+  tasks: Readonly<Record<AssignmentId, TaskState>>,
+): "failed" | "done" | "start" | "wait" {
+  if (plans.some(({ taskId }) => tasks[taskId]?.tag === "failed")) return "failed";
+  if (plans.every(({ taskId }) => tasks[taskId]?.tag === "done")) return "done";
+  return startable(plans, tasks).length > 0 ? "start" : "wait";
+}
+
+/** The tasks to move now: pending ones whose dependencies are done, and ready ones. */
+export function startable(plans: readonly TaskPlan[], tasks: Readonly<Record<AssignmentId, TaskState>>): TaskPlan[] {
+  return plans.filter(({ taskId, dependsOn = [] }) => {
+    const tag = tasks[taskId]?.tag;
+    return tag === "ready" || (tag === "pending" && dependsOn.every((id) => tasks[id]?.tag === "done"));
+  });
+}
+
+/** What a run's end means for its running task. Only a result completes it; null is a child that failed to answer. */
+export function runEnded(outcome: RunOutcome | null): TaskEvent {
+  return outcome?.variant === "completed"
+    ? { type: "result_accepted", resultRef: outcome.resultRef }
+    : { type: "failed_after_retries" };
+}
+
+/**
+ * The one lease release a task's change of state owes, or null. A run holds leases exactly while its task is
+ * `running`, and a verification hold exactly while the task waits under it, so each is released once.
+ */
+export function leaseRelease(
+  before: TaskState,
+  after: TaskState,
+  holdMaxMs: number | undefined,
+): LeaseReleaseActivityInput | null {
+  const { assignmentId } = before;
+  const holds = before.tag === "waiting_human_step" && before.verificationHold;
+  if (after.tag === "cancelled") {
+    if (before.tag !== "running" && !holds) return null;
+    const verification = holds ? { verificationRef: before.stepId } : {};
+    return { reason: "task_cancelled", assignmentId, runId: before.runId, ...verification, stageDeclaresHold: false };
+  }
+  if (holds) return { reason: "verification_done", verificationRef: before.stepId, stageDeclaresHold: false };
+  if (before.tag !== "running" || after.tag === "running") return null;
+  const { runId } = before;
+  if (after.tag === "done" || after.tag === "failed") return { reason: "run_ended", runId, stageDeclaresHold: false };
+  const wait = { reason: "run_enters_wait", assignmentId, runId } as const;
+  return after.tag === "waiting_human_step" && after.verificationHold
+    ? {
+        ...wait,
+        verificationRef: after.stepId,
+        stageDeclaresHold: true,
+        ...(holdMaxMs === undefined ? {} : { holdMaxMs }),
+      }
+    : { ...wait, stageDeclaresHold: false };
+}
+
+// The ship gate
+
+/** How a stage leaves its gates. An escalation has a finding of no kind, which routing always escalates. */
+export type GateExit =
+  | { readonly result: "clean"; readonly evidence?: StageEvidence }
+  | { readonly result: "shipped"; readonly revisionRef: Id; readonly evidence?: StageEvidence }
+  | { readonly result: "finding"; readonly findingId: Id; readonly kind: FindingDisposition }
+  | { readonly result: "escalated"; readonly findingId: Id; readonly reason: string };
+
+export const effectIntent = ({ steps, ...operation }: ShipOperation) => ({
+  operationKey: operation.operationKey,
+  effectClass: operation.effectClass,
+  inputDigest: operation.inputDigest,
+  onPartial: operation.onPartial,
+  steps: steps.map(({ stepId, dependsOn }) => ({ stepKey: stepId, dependsOn })),
+});
+
+const FAILED_GATE: Readonly<
+  Record<Extract<GateVerdict, { variant: "failed" }>["reasonCode"], FindingDisposition | null>
+> = {
+  ci_failed: "ship_condition_unmet",
+  head_moved: "local_fix",
+  validation_failed: "local_fix",
+  contract_unamended: "local_fix",
+  out_of_scope: "local_fix",
+  inputs_unbound: null,
+  unsupported_gate_kind: null,
+  merge_forbidden: null,
+};
+
+/** The owner's approval is the only authority to ship: a verdict leads to asking for it, or out of the stage. */
+export function gateDecision(
+  verdict: GateVerdict,
+  operation: ShipOperation,
+): { readonly next: "ask"; readonly scope: ApprovalScope } | { readonly next: "leave"; readonly exit: GateExit } {
+  const escalate = (reason: string) =>
+    ({ next: "leave", exit: { result: "escalated", findingId: verdict.assessmentRef, reason } }) as const;
+  switch (verdict.variant) {
+    case "failed": {
+      const kind = FAILED_GATE[verdict.reasonCode];
+      if (kind === null) return escalate(verdict.reasonCode);
+      return { next: "leave", exit: { result: "finding", findingId: verdict.assessmentRef, kind } };
+    }
+    case "passed":
+      return escalate("no_approval");
+    case "owner_required": {
+      const covered = operation.steps.every(({ stepId }) => stepScopeDigest(verdict.approvalScope, operation, stepId));
+      return covered ? { next: "ask", scope: verdict.approvalScope } : escalate("approval_scope_incomplete");
+    }
+  }
+}
+
+/** The digest of the approved scope of one step, which its dispatch consumes. */
+export function stepScopeDigest(scope: ApprovalScope, operation: ShipOperation, stepId: Id): Digest | undefined {
+  return scope.steps.find((s) => s.operationKey === operation.operationKey && s.stepId === stepId)?.stepScopeDigest;
+}
+
+/** A resolution counts only for the approval and digest waited for; once decided, only a void still changes it. */
+export function resolveApproval(current: Approval | null, resolved: PipelineApprovalResolved): Approval | null {
+  if (current?.approvalId !== resolved.approvalId || current.scopeDigest !== resolved.scopeDigest) return current;
+  const open = current.state === "pending" || (current.state === "approved" && resolved.state === "voided");
+  return open ? resolved : current;
+}
+
+/**
+ * What a dispatch's reported receipt means for the step; empty when nothing was sent. A receipt never proves
+ * the effect, so even `verified` leads to a probe, and anything unclear, or no answer (null), is ambiguous.
+ */
+export function dispatchEvents(receipt: ReceiptState | null, at: Instant): readonly StepEvent[] {
+  if (receipt === "proposed") return [];
+  if (receipt === "denied") return [{ type: "final_check_denied" }];
+  const sent: readonly StepEvent[] = [{ type: "final_check_allowed" }, { type: "dispatch_started", at }];
+  return receipt === "observed" || receipt === "verified"
+    ? [...sent, { type: "call_succeeded" }]
+    : [...sent, { type: "call_ambiguous" }, { type: "reconcile_started" }];
+}
+
+// Routing
+
+export type NextStage =
+  | { readonly to: "stage"; readonly stageId: string; readonly counters: EdgeCounters }
+  | { readonly to: "delivered"; readonly evidence: StageEvidence; readonly counters: EdgeCounters }
+  | { readonly to: "stopped"; readonly reason: string; readonly counters: EdgeCounters };
+
+/** Where an exited stage leads. A route this workflow cannot take stops the item with its reason. */
+export function nextStage(
+  def: ValidWorkType,
+  exited: Extract<StageState, { tag: "exited" }>,
+  exit: GateExit,
+  counters: EdgeCounters,
+): NextStage {
+  const resolved = resolveRoutingOutcome(exited, {
+    findings: exit.result === "finding" ? [{ findingId: exit.findingId, kind: exit.kind }] : [],
+    ...(exit.result === "shipped" ? { shipOperation: "complete" } : {}),
+  });
+  const { outcome } = resolved;
+  const reason = exit.result === "escalated" ? exit.reason : resolved.reason;
+  const stop = (why: string) => ({ to: "stopped", reason: why, counters }) as const;
+  const routed = route({ def, stageId: exited.traversal.stageId, outcome, counters, extensions: [] });
+  if (!routed.ok || routed.value.decision === "choose") return stop("route_needs_a_choice");
+  if (routed.value.decision === "escalate")
+    return stop(routed.value.reason === "no_route" ? reason : routed.value.reason);
+  const { edge, counters: counted } = routed.value;
+  switch (edge.to.variant) {
+    case "stage":
+      return { to: "stage", stageId: edge.to.stageId, counters: counted };
+    case "terminate": {
+      const { outcomeId } = edge.to;
+      const successful = def.definition.terminationOutcomes.some((o) => o.outcomeId === outcomeId && o.successful);
+      if (!successful) return { to: "stopped", reason: outcomeId, counters: counted };
+      // Only a stage that passed its assessment delivers, and a ship stage passes only as `shipped`.
+      return outcome === "passed" && "evidence" in exit && exit.evidence !== undefined
+        ? { to: "delivered", evidence: exit.evidence, counters: counted }
+        : stop("successful_end_without_a_pass");
+    }
+    default:
+      return stop(`route_to_${edge.to.variant}_unsupported`);
+  }
+}

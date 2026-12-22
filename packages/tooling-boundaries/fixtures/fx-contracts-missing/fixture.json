@@ -1,1 +1,0 @@
-{ "check": "C6", "rule": "provisional-name", "remove": ["packages/contracts/temporal"] }

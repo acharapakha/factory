@@ -206,12 +206,9 @@ importers:
 
   apps/api:
     dependencies:
-      '@acharapakha/factory-connector-client-auth-file':
+      '@acharapakha/factory-connectors':
         specifier: workspace:*
-        version: link:../../packages/connector-client-auth-file
-      '@acharapakha/factory-connector-secrets-file':
-        specifier: workspace:*
-        version: link:../../packages/connector-secrets-file
+        version: link:../../packages/connectors
       '@acharapakha/factory-contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -227,95 +224,34 @@ importers:
 
   apps/migrate:
     dependencies:
-      '@acharapakha/factory-connector-secrets-file':
+      '@acharapakha/factory-connectors':
         specifier: workspace:*
-        version: link:../../packages/connector-secrets-file
+        version: link:../../packages/connectors
       '@acharapakha/factory-platform-db':
         specifier: workspace:*
         version: link:../../packages/platform-db
 
-  packages/connector-attach-tmux:
+  packages/connectors:
     dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@acharapakha/factory-ports':
         specifier: workspace:*
         version: link:../ports
+      marked:
+        specifier: 18.4.4
+        version: 18.4.4
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
     devDependencies:
       '@xterm/headless':
         specifier: 6.0.0
         version: 6.0.0
 
-  packages/connector-client-auth-file:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-ports':
-        specifier: workspace:*
-        version: link:../ports
-
-  packages/connector-comms-cli:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-ports':
-        specifier: workspace:*
-        version: link:../ports
-
-  packages/connector-container-docker:
-    dependencies:
-      '@acharapakha/factory-ports':
-        specifier: workspace:*
-        version: link:../ports
-
-  packages/connector-github:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-ports':
-        specifier: workspace:*
-        version: link:../ports
-      yaml:
-        specifier: 2.9.1
-        version: 2.9.1
-    devDependencies:
-      marked:
-        specifier: 18.4.4
-        version: 18.4.4
-
-  packages/connector-linear:
-    dependencies:
-      '@acharapakha/factory-ports':
-        specifier: workspace:*
-        version: link:../ports
-
-  packages/connector-linear-agent:
-    dependencies:
-      '@acharapakha/factory-ports':
-        specifier: workspace:*
-        version: link:../ports
-      marked:
-        specifier: 18.4.4
-        version: 18.4.4
-
-  packages/connector-secrets-file:
-    dependencies:
-      '@acharapakha/factory-ports':
-        specifier: workspace:*
-        version: link:../ports
-
-  packages/connector-stepup-local:
-    dependencies:
-      '@acharapakha/factory-ports':
-        specifier: workspace:*
-        version: link:../ports
-
   packages/contracts:
     dependencies:
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -351,173 +287,27 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
 
-  packages/domain-channel:
+  packages/domain:
     dependencies:
       '@acharapakha/factory-contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
-
-  packages/domain-decisions:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
-
-  packages/domain-effects:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
-
-  packages/domain-handover:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
-
-  packages/domain-leases:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
-
-  packages/domain-ledger:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
-
-  packages/domain-policy:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
-
-  packages/domain-releases:
-    dependencies:
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
-
-  packages/domain-runs:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
-
-  packages/domain-settings:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
-
-  packages/domain-work:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
     devDependencies:
       yaml:
         specifier: 2.9.1
         version: 2.9.1
 
-  packages/feature-human-desk:
+  packages/features:
     dependencies:
       '@acharapakha/factory-contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@acharapakha/factory-domain-handover':
+      '@acharapakha/factory-domain':
         specifier: workspace:*
-        version: link:../domain-handover
-      '@acharapakha/factory-domain-ledger':
+        version: link:../domain
+      '@acharapakha/factory-platform':
         specifier: workspace:*
-        version: link:../domain-ledger
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@temporalio/workflow':
-        specifier: ^1.28.0
-        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
-    devDependencies:
-      '@temporalio/testing':
-        specifier: ^1.28.0
-        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
-      '@temporalio/worker':
-        specifier: ^1.28.0
-        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
-
-  packages/feature-pipeline:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-domain-effects':
-        specifier: workspace:*
-        version: link:../domain-effects
-      '@acharapakha/factory-domain-work':
-        specifier: workspace:*
-        version: link:../domain-work
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@temporalio/workflow':
-        specifier: ^1.28.0
-        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
-    devDependencies:
-      '@temporalio/testing':
-        specifier: ^1.28.0
-        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
-      '@temporalio/worker':
-        specifier: ^1.28.0
-        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
-
-  packages/feature-session:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-domain-policy':
-        specifier: workspace:*
-        version: link:../domain-policy
-      '@acharapakha/factory-domain-runs':
-        specifier: workspace:*
-        version: link:../domain-runs
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@acharapakha/factory-platform-scan':
-        specifier: workspace:*
-        version: link:../platform-scan
+        version: link:../platform
       '@acharapakha/factory-ports':
         specifier: workspace:*
         version: link:../ports
@@ -532,69 +322,19 @@ importers:
         specifier: ^1.28.0
         version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
 
-  packages/kernel: {}
+  packages/packs: {}
 
-  packages/pack-core: {}
-
-  packages/pack-ticket: {}
-
-  packages/platform-agents-layout:
-    dependencies:
-      yaml:
-        specifier: 2.9.1
-        version: 2.9.1
-
-  packages/platform-bus:
+  packages/platform:
     dependencies:
       '@acharapakha/factory-contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@acharapakha/factory-platform-otel':
-        specifier: workspace:*
-        version: link:../platform-otel
       '@nats-io/jwt':
         specifier: 0.1.0
         version: 0.1.0
       '@nats-io/transport-node':
         specifier: 3.5.0
         version: 3.5.0
-    devDependencies:
-      '@acharapakha/factory-testkit':
-        specifier: workspace:*
-        version: link:../testkit
-
-  packages/platform-db:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      pg:
-        specifier: 8.23.1
-        version: 8.23.1
-      yaml:
-        specifier: 2.9.1
-        version: 2.9.1
-    devDependencies:
-      '@acharapakha/factory-testkit':
-        specifier: workspace:*
-        version: link:../testkit
-
-  packages/platform-fault-hook: {}
-
-  packages/platform-otel:
-    dependencies:
-      '@acharapakha/factory-contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@acharapakha/factory-kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@acharapakha/factory-platform-scan':
-        specifier: workspace:*
-        version: link:../platform-scan
       '@opentelemetry/api':
         specifier: 1.9.1
         version: 1.9.1
@@ -625,12 +365,29 @@ importers:
       '@opentelemetry/sdk-trace-node':
         specifier: 2.12.2
         version: 2.12.2(@opentelemetry/api@1.9.1)
-
-  packages/platform-scan:
-    dependencies:
-      '@acharapakha/factory-kernel':
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+    devDependencies:
+      '@acharapakha/factory-testkit':
         specifier: workspace:*
-        version: link:../kernel
+        version: link:../testkit
+
+  packages/platform-db:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+    devDependencies:
+      '@acharapakha/factory-testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/ports: {}
 
@@ -639,21 +396,24 @@ importers:
       '@acharapakha/factory-contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@acharapakha/factory-domain-releases':
+      '@acharapakha/factory-domain':
         specifier: workspace:*
-        version: link:../domain-releases
-      '@acharapakha/factory-platform-fault-hook':
+        version: link:../domain
+      '@acharapakha/factory-platform':
         specifier: workspace:*
-        version: link:../platform-fault-hook
+        version: link:../platform
       '@acharapakha/factory-ports':
         specifier: workspace:*
         version: link:../ports
 
-  packages/tooling-boundaries:
+  packages/tooling:
     dependencies:
-      '@acharapakha/factory-kernel':
+      '@acharapakha/factory-contracts':
         specifier: workspace:*
-        version: link:../kernel
+        version: link:../contracts
+      '@acharapakha/statechart':
+        specifier: ^0.1.0
+        version: 0.1.0
       '@biomejs/biome':
         specifier: ^2.6.11
         version: 2.6.11
@@ -682,12 +442,6 @@ importers:
       pg:
         specifier: ^8.23.1
         version: 8.23.1
-
-  packages/tooling-sim:
-    dependencies:
-      '@acharapakha/statechart':
-        specifier: ^0.1.0
-        version: 0.1.0
 
 packages:
 

@@ -1,0 +1,4 @@
+{
+  "check": "C3",
+  "rule": "host-zone-no-db"
+}

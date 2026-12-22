@@ -1,0 +1,788 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { type TestContext, test } from "node:test";
+import {
+  type DockerRuntimeOptions,
+  dockerRuntime,
+  type EngineRequest,
+} from "@acharapakha/factory-connectors/container-docker";
+import type {
+  ContainerRuntime,
+  ContainerRuntimeResult,
+  ExecSpec,
+  ManagedItem,
+  OutputScanner,
+  SandboxCreateSpec,
+} from "@acharapakha/factory-ports/container-runtime";
+
+type Json = Record<string, unknown>;
+const isJson = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
+function json(value: unknown): Json {
+  assert.ok(isJson(value));
+  return value;
+}
+function value<T>(result: ContainerRuntimeResult<T>): T {
+  if (!result.ok) assert.fail(JSON.stringify(result.error));
+  return result.value;
+}
+function error(result: ContainerRuntimeResult<unknown>) {
+  if (result.ok) assert.fail("expected failure");
+  return result.error;
+}
+
+const imageId = `sha256:${"b".repeat(64)}`;
+const imageEnv = ["PATH=/usr/bin", "LANG=C"];
+const profileDir = resolve(import.meta.dirname, "../../../../images/sandbox-base");
+const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" } as const;
+const netScope = { kind: "sandbox-network", projectId: "p", runId: "r" } as const;
+const proxyContainerId = "f".repeat(64);
+const env = (container: Json) => {
+  const { Env } = json(container.Config);
+  assert.ok(Array.isArray(Env));
+  return Env;
+};
+const labelsOf = (item: Json | undefined) => json(item?.Labels ?? json(item?.Config).Labels);
+const clean: OutputScanner = { overlapBytes: 4, scan: () => ({ kind: "clean" }) };
+
+function frame(text: string) {
+  const header = Buffer.alloc(8);
+  header[0] = 1;
+  header.writeUInt32BE(Buffer.byteLength(text), 4);
+  return Buffer.concat([header, Buffer.from(text)]);
+}
+
+/** A daemon in memory. It echoes what it was sent, as the real one does, and `on` replaces one answer. */
+class Daemon {
+  readonly calls: string[] = [];
+  readonly containers = new Map<string, Json>();
+  readonly networks = new Map<string, Json>();
+  readonly on = new Map<string, (request: EngineRequest) => [status: number, body?: unknown]>();
+  info: Json = { ID: "engine", SecurityOptions: ["name=seccomp"] };
+  /** Changes what a container inspection reports. */
+  tamper: (container: Json) => void = () => {};
+  /** The exit code and output of an exec. The readiness check runs as an exec too. */
+  exec: (cmd: unknown[]) => { code?: number; output?: AsyncIterable<Uint8Array>; running?: boolean; seen?: Json } =
+    () => ({});
+  readonly #execs = new Map<string, { cmd: unknown[]; container: string }>();
+  readonly #probes = new Set<string>();
+  #next = 1;
+
+  readonly transport = async (request: EngineRequest) => {
+    const { method, path } = request;
+    this.calls.push(`${method} ${path}`);
+    const known = [...this.on].find(([prefix]) => `${method} ${path}`.startsWith(prefix));
+    const [statusCode, body] = known ? known[1](request) : this.#answer(request);
+    const stream = isJson(body) && Symbol.asyncIterator in body;
+    return {
+      statusCode,
+      body: stream
+        ? (body as unknown as AsyncIterable<Uint8Array>)
+        : (async function* () {
+            yield Buffer.from(JSON.stringify(body ?? null));
+          })(),
+    };
+  };
+
+  #answer({ method, path, body }: EngineRequest): [number, unknown?] {
+    const [route = "", query = ""] = path.split("?");
+    const [, kind, key = "", action] = route.split("/");
+    if (kind === "version") return [200, { Version: "28.0.0", ApiVersion: "1.48" }];
+    if (kind === "info") return [200, this.info];
+    if (kind === "images") return [200, { Id: imageId, Os: "linux", Architecture: "arm64", Config: { Env: imageEnv } }];
+    if (kind === "exec") {
+      const { cmd = [], container } = this.#execs.get(key) ?? {};
+      const run = this.exec(cmd);
+      if (action === "start") return [101, run.output ?? (async function* () {})()];
+      const ended = { Running: run.running ?? false, ExitCode: run.running ? null : (run.code ?? 0) };
+      return [200, { ID: key, ContainerID: container, Pid: 9, ...ended, ...run.seen }];
+    }
+    const store = kind === "networks" ? this.networks : this.containers;
+    if (key === "create") {
+      const request = json(body);
+      const name = `${kind === "networks" ? "" : "/"}${request.Name ?? new URLSearchParams(query).get("name")}`;
+      if ([...store.values()].some((item) => item.Name === name)) return [409, {}];
+      const Id = (this.#next++).toString(16).padStart(64, "0");
+      if (name.includes("factory-probe-")) this.#probes.add(Id).add(name);
+      if (kind === "networks") {
+        store.set(Id, { ...request, Id, IPAM: { Config: [{}] }, Containers: {} });
+        return [201, { Id }];
+      }
+      const { HostConfig, Image, NetworkingConfig: _net, ...Config } = request;
+      const { Mounts, NetworkMode } = json(HostConfig);
+      assert.ok(Array.isArray(Mounts) && typeof NetworkMode === "string");
+      const net = String(this.networks.get(NetworkMode)?.Name);
+      store.set(Id, {
+        Id,
+        Name: name,
+        Image: imageId,
+        Config: { ...Config, Image, Env: [...(Array.isArray(Config.Env) ? Config.Env : []), ...imageEnv] },
+        HostConfig: { ...json(HostConfig), CapAdd: null, IpcMode: "private", RestartPolicy: { Name: "no" } },
+        Mounts: Mounts.map((m) => ({ Type: m.Type, Source: m.Source, Destination: m.Target, RW: !m.ReadOnly })),
+        NetworkSettings: { Networks: { [net]: { NetworkID: "", IPAddress: "" } } },
+        State: { Status: "created", Running: false, OOMKilled: false, Error: "", ExitCode: 0 },
+        AppArmorProfile: "",
+      });
+      return [201, { Id }];
+    }
+    if (key === "json" || (kind === "networks" && !key))
+      return [
+        200,
+        [...store.values()].map((item) => ({
+          ...item,
+          Labels: item.Labels ?? json(item.Config).Labels,
+          Names: [item.Name],
+        })),
+      ];
+    const item = store.get(key) ?? [...store.values()].find((one) => String(one.Name).replace("/", "") === key);
+    if (!item) return [404];
+    if (method === "DELETE") {
+      store.delete(String(item.Id));
+      return [204];
+    }
+    if (method === "GET") {
+      const copy = structuredClone(item);
+      if (kind === "containers") this.tamper(copy);
+      return [200, copy];
+    }
+    const state = json(item.State ?? {});
+    if (action === "start" && kind === "containers") {
+      Object.assign(state, { Status: "running", Running: true });
+      const [endpoint] = Object.values(json(json(item.NetworkSettings).Networks));
+      Object.assign(json(endpoint), { NetworkID: json(item.HostConfig).NetworkMode });
+    }
+    if (action === "stop" || action === "kill")
+      Object.assign(state, { Status: "exited", Running: false, ExitCode: 137 });
+    if (action === "exec") {
+      const Id = (this.#next++).toString(16).padStart(64, "e");
+      const { Cmd } = json(body);
+      assert.ok(Array.isArray(Cmd));
+      this.#execs.set(Id, { cmd: Cmd, container: String(item.Id) });
+      return [201, { Id }];
+    }
+    return [action === "wait" || action === "connect" || action === "disconnect" ? 200 : 204];
+  }
+
+  /** Everything deleted, except the probes of the health check. */
+  removed = () =>
+    this.calls.filter((call) => call.startsWith("DELETE") && !this.#probes.has(call.split(/[/?]/)[2] ?? ""));
+  did = (prefix: string) => this.calls.some((call) => call.startsWith(prefix));
+}
+
+function setup(t: TestContext, extra: Partial<DockerRuntimeOptions> = {}) {
+  const dataRoot = realpathSync(mkdtempSync(join(tmpdir(), "runtime-")));
+  t.after(() => rmSync(dataRoot, { recursive: true, force: true }));
+  const project = join(dataRoot, "projects/p");
+  const home = join(project, "harness-home/agy/a");
+  for (const dir of [home, join(project, "runs/r/workspace")]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const daemon = new Daemon();
+  const options: DockerRuntimeOptions = {
+    dataRoot,
+    profileDir,
+    instanceId: "local",
+    socketPath: "/test.sock",
+    proxyContainerId,
+    keeperReadyTimeoutMs: 200,
+    imagePolicy: {
+      mode: "local_dev",
+      localTrustedImages: {
+        "sandbox-base": { tag: "base" },
+        "sandbox-agy": { tag: "agy" },
+        "sandbox-claude": { tag: "claude" },
+        "sandbox-codex": { tag: "codex" },
+      },
+    },
+    fs: { isSocket: async () => true, readdir: async () => [], readFile: async () => "" },
+    transport: daemon.transport,
+    ...extra,
+  };
+  const make = () => value(dockerRuntime(options));
+  const runtime = make();
+  return { daemon, runtime, make, home };
+}
+
+async function sandbox(runtime: ContainerRuntime, change: Partial<SandboxCreateSpec> = {}) {
+  const net = value(await runtime.createNetwork({ operationId: "net", scope: netScope }));
+  const spec: SandboxCreateSpec = {
+    operationId: "box",
+    scope,
+    provider: "agy",
+    profileClass: "sandbox-base",
+    image: "base",
+    authMode: "native_isolated",
+    workspace: "isolated_clone",
+    networkId: net.id,
+    env: { FACTORY_RUN_TOKEN: "canary-value" },
+    outputScanner: clean,
+  };
+  Object.assign(spec, change);
+  return { net, spec, box: await runtime.createSandbox(spec) };
+}
+async function running(t: TestContext) {
+  const all = setup(t);
+  const { net, box } = await sandbox(all.runtime);
+  const { id } = value(box);
+  value(await all.runtime.start(id, scope));
+  all.daemon.calls.length = 0;
+  return { ...all, net, id };
+}
+async function resource(t: TestContext) {
+  const all = setup(t);
+  const owner = { kind: "resource", projectId: "p", resourceId: "db" } as const;
+  const net = value(
+    await all.runtime.createNetwork({ operationId: "net", scope: { kind: "resource-network", projectId: "p" } }),
+  );
+  const limits = { pids: 9, memoryBytes: 1e8, cpus: 1, shmBytes: 1e6 };
+  const { id } = value(
+    await all.runtime.createResource({ operationId: "db", scope: owner, image: "db", networkId: net.id, limits }),
+  );
+  return { ...all, net, id, owner };
+}
+
+// Why: the daemon answers 201 to settings it ignores or fills in, so each one must be caught by reading it back.
+for (const [what, change] of [
+  ["Env", (c) => Object.assign(json(c.Config), { Env: imageEnv })],
+  ["Env (added)", (c) => Object.assign(json(c.Config), { Env: [...env(c), "NODE_OPTIONS=--require=/x"] })],
+  ["Env (repeated)", (c) => Object.assign(json(c.Config), { Env: [...env(c), "LANG=other"] })],
+  ["HostConfig.RestartPolicy", (c) => Object.assign(json(c.HostConfig), { RestartPolicy: { Name: "always" } })],
+  ["HostConfig.PortBindings", (c) => Object.assign(json(c.HostConfig), { PortBindings: { "1/tcp": [{}] } })],
+  ["Networks (another)", (c) => Object.assign(json(c.NetworkSettings), { Networks: { other: { NetworkID: "" } } })],
+  ["Networks (none)", (c) => Object.assign(json(c.NetworkSettings), { Networks: {} })],
+  ["User", (c) => Object.assign(json(c.Config), { User: "0" })],
+  ["Image", (c) => Object.assign(c, { Image: `sha256:${"0".repeat(64)}` })],
+  ["HostConfig.CapAdd", (c) => Object.assign(json(c.HostConfig), { CapAdd: ["SYS_ADMIN"] })],
+  ["HostConfig.SecurityOpt", (c) => Object.assign(json(c.HostConfig), { SecurityOpt: ["seccomp={}"] })],
+  ["HostConfig.MaskedPaths", (c) => Object.assign(json(c.HostConfig), { MaskedPaths: null })],
+  ["HostConfig.Tmpfs", (c) => Object.assign(json(c.HostConfig), { Tmpfs: { "/tmp": "rw,exec" } })],
+  ["HostConfig.LogConfig", (c) => Object.assign(json(c.HostConfig), { LogConfig: { Type: "json-file" } })],
+  ["HostConfig.Binds", (c) => Object.assign(json(c.HostConfig), { Binds: ["/:/host"] })],
+  ["HostConfig.Init", (c) => Object.assign(json(c.HostConfig), { Init: true })],
+  ["HostConfig.PidMode", (c) => Object.assign(json(c.HostConfig), { PidMode: "host" })],
+  ["HostConfig.IpcMode", (c) => Object.assign(json(c.HostConfig), { IpcMode: "host" })],
+  ["Mounts", (c) => Object.assign(c, { Mounts: [] })],
+  ["Networks", (c) => Object.assign(json(c.NetworkSettings), { Networks: { bridge: { NetworkID: "bridge" } } })],
+] satisfies [string, (container: Json) => void][]) {
+  const [field] = what.split(" ");
+  test(`a container whose ${what} differs from the request is removed`, async (t) => {
+    const { daemon, runtime } = setup(t);
+    daemon.tamper = change;
+    const failed = error((await sandbox(runtime)).box);
+    assert.equal(failed.kind, "readback_mismatch");
+    assert.equal(failed.field, field);
+    assert.equal(daemon.containers.size, 0);
+  });
+}
+
+// Why: the daemon's answer can name an object of another owner. Deleting it would destroy their work.
+for (const [what, change] of [
+  ["project", (c) => Object.assign(labelsOf(c), { "factory.project_id": "other" })],
+  ["operation", (c) => Object.assign(labelsOf(c), { "factory.operation_id": "other" })],
+  ["name", (c) => Object.assign(c, { Name: "other" })],
+  ["ID", (c) => Object.assign(c, { Id: "d".repeat(64) })],
+] satisfies [string, (item: Json) => void][]) {
+  test(`a created object that reads back with another ${what} is refused and left alone`, async (t) => {
+    const { daemon, runtime } = setup(t);
+    daemon.tamper = change;
+    assert.equal(error((await sandbox(runtime)).box).kind, "policy_violation");
+    daemon.on.set("GET /networks/", ({ path }) => {
+      const net = structuredClone(json(daemon.networks.get(path.slice("/networks/".length))));
+      change(net);
+      return [200, net];
+    });
+    const second = { ...netScope, runId: "second" };
+    assert.equal(error(await runtime.createNetwork({ operationId: "net", scope: second })).kind, "policy_violation");
+    assert.deepEqual(daemon.removed(), []);
+  });
+}
+
+// Why: an ID alone must not reach another owner's object, whatever its own labels say.
+test("a complete object of another scope is refused", async (t) => {
+  const { daemon, runtime, net, id } = await running(t);
+  const other = { ...scope, assignmentId: "b" };
+  assert.equal(error(await runtime.inspect(id, other)).kind, "policy_violation");
+  assert.equal(error(await runtime.remove(id, other, { force: true })).kind, "policy_violation");
+  assert.equal(error(await runtime.removeNetwork(net.id, { ...netScope, runId: "b" })).kind, "policy_violation");
+  assert.deepEqual(daemon.removed(), []);
+});
+
+// Why: scope labels are easy to copy. Only the full set together with the derived name shows who made it.
+for (const [what, change] of [
+  ["another name", (c) => Object.assign(c, { Name: "other" })],
+  ["no operation", (c) => delete labelsOf(c)["factory.operation_id"]],
+  ["no digest", (c) => delete labelsOf(c)["factory.spec_digest"]],
+] satisfies [string, (item: Json) => void][]) {
+  test(`an object with the right scope but ${what} is not ours`, async (t) => {
+    const { daemon, runtime, net, id } = await running(t);
+    for (const item of [daemon.containers.get(id), daemon.networks.get(net.id)]) change(json(item));
+    const results = [
+      await runtime.inspect(id, scope),
+      await runtime.stop(id, scope),
+      await runtime.remove(id, scope, { force: true }),
+      await runtime.inspectNetwork(net.id, netScope),
+      await runtime.removeNetwork(net.id, netScope, { force: true }),
+    ];
+    assert.deepEqual(new Set(results.map((result) => error(result).kind)), new Set(["policy_violation"]));
+    assert.deepEqual(value(await runtime.listManaged()), { containers: [], networks: [] });
+    assert.ok(!daemon.did("DELETE") && !daemon.did("POST"));
+  });
+}
+
+// Why: a network that only echoes its options still lets the sandbox reach the host.
+test("a sandbox network with a gateway is deleted, not returned", async (t) => {
+  const { daemon, runtime } = setup(t);
+  daemon.on.set("GET /networks/", ({ path }) => {
+    const net = json(daemon.networks.get(path.slice("/networks/".length)));
+    return [200, { ...net, IPAM: { Config: [{ Gateway: "172.18.0.1" }] } }];
+  });
+  assert.equal(error(await runtime.createNetwork({ operationId: "net", scope: netScope })).kind, "unsupported");
+  assert.equal(daemon.networks.size, 0);
+});
+
+// Why: a start answered with 204 proves nothing about the restrictions that actually apply.
+for (const [reason, kind, arrange] of [
+  [
+    "another AppArmor profile",
+    "readback_mismatch",
+    (d) => {
+      d.info = { ID: "engine", SecurityOptions: ["name=seccomp", "name=apparmor"] };
+      d.tamper = (c) => Object.assign(c, { AppArmorProfile: "unconfined" });
+    },
+  ],
+  [
+    "no seccomp filter on PID 1",
+    "readback_mismatch",
+    (d) => {
+      d.exec = () => ({ code: 70 });
+    },
+  ],
+  [
+    "a mount it cannot write",
+    "readback_mismatch",
+    (d) => {
+      d.exec = () => ({ code: 71 });
+    },
+  ],
+  [
+    "a keeper that is never ready",
+    "start_failed",
+    (d) => {
+      d.exec = () => ({ code: 1 });
+    },
+  ],
+  [
+    "a changed mount",
+    "readback_mismatch",
+    (d) => {
+      d.tamper = (c) => {
+        if (json(c.State).Running) c.Mounts = [];
+      };
+    },
+  ],
+] satisfies [string, string, (daemon: Daemon) => void][]) {
+  test(`a sandbox with ${reason} is stopped and can never run an exec`, async (t) => {
+    const { daemon, runtime } = setup(t);
+    const { id } = value((await sandbox(runtime)).box);
+    arrange(daemon);
+    assert.equal(error(await runtime.start(id, scope)).kind, kind);
+    assert.ok(daemon.did(`POST /containers/${id}/stop`));
+    Object.assign(json(daemon.containers.get(id)?.State), { Status: "running", Running: true });
+    assert.equal(error(await runtime.exec(id, scope, { argv: ["agent"] })).kind, "policy_violation");
+  });
+}
+
+// Why: networks and published ports only take effect at start, so the check before it cannot see them.
+for (const [what, change] of [
+  ["Networks", (c) => Object.assign(json(c.NetworkSettings), { Networks: {} })],
+  ["Networks", (c) => Object.assign(json(Object.values(json(json(c.NetworkSettings).Networks))[0]), { NetworkID: "" })],
+  [
+    "Ports",
+    (c) => Object.assign(json(c.NetworkSettings), { Ports: { "1/tcp": [{ HostIp: "127.0.0.1", HostPort: "1" }] } }),
+  ],
+] satisfies [string, (container: Json) => void][]) {
+  test(`a sandbox that starts with other ${what} is stopped`, async (t) => {
+    const { daemon, runtime } = setup(t);
+    const { id } = value((await sandbox(runtime)).box);
+    daemon.tamper = (c) => {
+      if (json(c.State).Running) change(c);
+    };
+    assert.deepEqual(error(await runtime.start(id, scope)), { kind: "readback_mismatch", id, field: what });
+    assert.ok(daemon.did(`POST /containers/${id}/stop`));
+  });
+}
+
+// Why: the daemon resolves a bind mount at start, so a directory opened up since create must stop it.
+test("a home exposed after create is refused before the container starts", async (t) => {
+  const { daemon, runtime, home } = setup(t);
+  const { id } = value((await sandbox(runtime)).box);
+  chmodSync(home, 0o755);
+  assert.equal(error(await runtime.start(id, scope)).kind, "policy_violation");
+  assert.ok(!daemon.did(`POST /containers/${id}/start`));
+});
+
+// Why: only the instance that made the request knows what to compare, and labels alone prove no restriction.
+test("another connector instance can stop and remove a container but not start it or run anything", async (t) => {
+  const { runtime, make } = setup(t);
+  const { id } = value((await sandbox(runtime)).box);
+  const restarted = make();
+  assert.equal(error(await restarted.start(id, scope)).kind, "policy_violation");
+  value(await runtime.start(id, scope));
+  assert.equal(error(await restarted.exec(id, scope, { argv: ["agent"] })).kind, "policy_violation");
+  value(await restarted.stop(id, scope));
+  value(await restarted.remove(id, scope));
+});
+
+// Why: names and short IDs are valid to the daemon but can point at another container later.
+test("only a full ID reaches the daemon", async (t) => {
+  const { daemon, runtime } = setup(t);
+  for (const id of ["name", "a".repeat(12), "../networks/x"]) {
+    assert.equal(error(await runtime.remove(id, scope, { force: true })).kind, "invalid_spec");
+    assert.equal(error(await runtime.removeNetwork(id, netScope, { force: true })).kind, "invalid_spec");
+  }
+  assert.deepEqual(daemon.calls, []);
+});
+
+// Why: a caller that skips the type checker must not match a label that is missing.
+test("an incomplete scope owns nothing", async (t) => {
+  const { daemon, runtime, id } = await running(t);
+  const partial = { ...scope, assignmentId: undefined } as unknown as typeof scope;
+  assert.equal(error(await runtime.remove(id, partial, { force: true })).kind, "invalid_spec");
+  assert.deepEqual(daemon.calls, []);
+});
+
+// Why: a create whose reply was lost has not been read back yet, so reconciliation must do it.
+test("reconciling a lost create removes a container that does not match", async (t) => {
+  const { daemon, runtime } = setup(t);
+  daemon.on.set("GET /containers/0", () => [500, {}]);
+  assert.equal(error((await sandbox(runtime)).box).kind, "io");
+  assert.equal(daemon.containers.size, 1);
+  daemon.on.clear();
+  daemon.tamper = (c) => Object.assign(json(c.HostConfig), { Privileged: true });
+  assert.equal(error(await runtime.reconcileContainer("box", scope)).kind, "readback_mismatch");
+  assert.equal(daemon.containers.size, 0);
+});
+test("a container whose create reply was lost can be recovered and started", async (t) => {
+  const { daemon, runtime } = setup(t);
+  daemon.on.set("POST /containers/create", (request) => {
+    daemon.on.clear();
+    void daemon.transport(request);
+    throw new Error("connection reset");
+  });
+  assert.equal(error((await sandbox(runtime)).box).kind, "unavailable");
+  const found = value(await runtime.reconcileContainer("box", scope));
+  assert.ok(found);
+  value(await runtime.start(found.id, scope));
+});
+
+// Why: a second request under the same operation must neither pass for the first nor get its container removed.
+for (const lost of [true, false]) {
+  test(`after a restart, a changed request whose create ${lost ? "was lost" : "conflicted"} does not match`, async (t) => {
+    const { daemon, runtime, make } = setup(t);
+    const { spec, box } = await sandbox(runtime);
+    const { id } = value(box);
+    const restarted = make();
+    // Nobody has said what the container should be, so its own digest proves nothing.
+    assert.equal(error(await restarted.reconcileContainer("box", scope)).kind, "conflict");
+    if (lost)
+      daemon.on.set("POST /containers/create", () => {
+        throw new Error("connection reset");
+      });
+    const retried = error(await restarted.createSandbox({ ...spec, limits: { pids: 5 } }));
+    assert.equal(retried.kind, lost ? "unavailable" : "conflict");
+    assert.equal(error(await restarted.reconcileContainer("box", scope)).kind, "conflict");
+    assert.equal((await restarted.createSandbox(spec)).ok, false);
+    assert.equal(value(await restarted.reconcileContainer("box", scope))?.id, id);
+    value(await restarted.start(id, scope));
+    assert.deepEqual(daemon.removed(), []);
+  });
+}
+// Why: a container that already ran may hold work, and only its owner can decide to lose it.
+test("reconciling never removes a container that has started", async (t) => {
+  const { daemon, runtime, make } = setup(t);
+  const { spec, box } = await sandbox(runtime);
+  value(await runtime.start(value(box).id, scope));
+  const restarted = make();
+  daemon.tamper = (c) => Object.assign(json(c.HostConfig), { Privileged: true });
+  await restarted.createSandbox(spec);
+  assert.equal(error(await restarted.reconcileContainer("box", scope)).kind, "readback_mismatch");
+  assert.equal(daemon.containers.size, 1);
+});
+
+// Why: another process can start the container between the inspection and the removal. Without force the
+// engine refuses to remove it then.
+test("a mismatched container that starts meanwhile survives reconciliation", async (t) => {
+  const { daemon, runtime, make } = setup(t);
+  const { spec, box } = await sandbox(runtime);
+  const { id } = value(box);
+  const other = make();
+  await other.createSandbox(spec);
+  daemon.tamper = (c) => Object.assign(json(c.HostConfig), { Privileged: true });
+  daemon.on.set(`DELETE /containers/${id}`, ({ path }) => {
+    if (!path.includes("force")) return [409, {}];
+    daemon.containers.delete(id);
+    return [204];
+  });
+  assert.equal((await other.reconcileContainer("box", scope)).ok, false);
+  assert.ok(daemon.containers.has(id));
+});
+
+// Why: the daemon's text can quote a request or a process, in any form and long after the request is forgotten.
+test("no text from the daemon and no foreign label reaches a caller", async (t) => {
+  const { daemon, runtime, make } = setup(t);
+  const said = () => [500, { message: "bad DB_PASSWORD=pass12" }] satisfies [number, Json];
+  daemon.on.set("POST /containers/create", said);
+  const { spec, box } = await sandbox(runtime);
+  daemon.on.clear();
+  const { id } = value(await runtime.createSandbox(spec));
+  daemon.on.set(`POST /containers/${id}/start`, said);
+  const start = await runtime.start(id, scope);
+  daemon.on.clear();
+  const item = json(daemon.containers.get(id));
+  Object.assign(labelsOf(item), { note: "pass12", "factory.note": "pass12" });
+  Object.assign(json(item.State), { Error: "pass12" });
+  const restarted = make();
+  const inspected = await restarted.inspect(id, scope);
+  assert.ok(value(inspected).exit.error);
+  const listed = await restarted.listManaged();
+  assert.equal(value(listed).containers.length, 1);
+  assert.doesNotMatch(JSON.stringify([box, start, inspected, listed]), /pass12/);
+});
+
+// Why: the daemon rejects a repeated attach or detach, but the caller's request is already met.
+test("repeated attach and detach succeed only when the inspection agrees", async (t) => {
+  const { daemon, runtime, net, id } = await running(t);
+  const target = { role: "managed", containerId: id, scope } as const;
+  daemon.on.set(`POST /networks/${net.id}/`, ({ path }) => [path.endsWith("/connect") ? 403 : 500, {}]);
+  value(await runtime.connectNetwork(net.id, netScope, target));
+  assert.equal(error(await runtime.disconnectNetwork(net.id, netScope, target)).kind, "io");
+  daemon.tamper = (c) => Object.assign(json(c.NetworkSettings), { Networks: {} });
+  value(await runtime.disconnectNetwork(net.id, netScope, target));
+  assert.equal(error(await runtime.connectNetwork(net.id, netScope, target)).kind, "io");
+});
+
+// Why: forcing a network away must not cut off a container this connector does not own.
+test("a forced network removal leaves a foreign container attached", async (t) => {
+  const { daemon, runtime, net } = await running(t);
+  daemon.on.set("GET /containers/json", () => [200, [{ Id: "c".repeat(64), Labels: {} }]]);
+  assert.equal(error(await runtime.removeNetwork(net.id, netScope, { force: true })).kind, "network_in_use");
+  assert.ok(!daemon.did("DELETE") && !daemon.did("POST"));
+});
+
+// Why: the engine's network filter leaves out containers that never started, and deleting their network
+// would keep them from ever starting.
+test("a forced network removal finds a foreign container that never started", async (t) => {
+  const { daemon, runtime } = setup(t);
+  const net = value(await runtime.createNetwork({ operationId: "net", scope: netScope }));
+  const foreign = {
+    Id: "c".repeat(64),
+    Name: "/foreign",
+    Labels: {},
+    NetworkSettings: { Networks: { [net.name]: { NetworkID: "" } } },
+  };
+  // Answer each filter as the engine does.
+  daemon.on.set("GET /containers/json", ({ path }) => [
+    200,
+    JSON.stringify(json(JSON.parse(new URLSearchParams(path.split("?")[1]).get("filters") ?? "{}")).status) ===
+    '["created"]'
+      ? [foreign]
+      : [],
+  ]);
+  assert.equal(error(await runtime.removeNetwork(net.id, netScope, { force: true })).kind, "network_in_use");
+  assert.ok(!daemon.did("DELETE"));
+});
+
+// Why: a network can be an orphan in the control state while one of its containers was just kept.
+test("reaping keeps a network whose container was kept", async (t) => {
+  const { daemon, runtime, net, id } = await running(t);
+  const report = value(
+    await runtime.reapOrphans({
+      snapshotTakenAtMs: Number.MAX_SAFE_INTEGER - 1,
+      activeIds: new Set([id]),
+      confirmOrphan: async () => "orphan",
+    }),
+  );
+  assert.deepEqual(report.removedNetworks, []);
+  assert.deepEqual(report.failed, [{ id: net.id, error: { kind: "network_in_use", id: net.id } }]);
+  assert.ok(!daemon.did("POST"));
+});
+
+// Why: age unknown is not age zero, and an owner can change while the control state is being asked.
+test("reaping skips an unknown age and rechecks the owner after confirmation", async (t) => {
+  const { daemon, runtime, id } = await running(t);
+  const labels = json(json(daemon.containers.get(id)?.Config).Labels);
+  const created = labels["factory.created_at_ms"];
+  delete labels["factory.created_at_ms"];
+  const reap = (confirmOrphan: (item: ManagedItem) => Promise<"orphan">) =>
+    runtime.reapOrphans({
+      snapshotTakenAtMs: Date.now() + 1000,
+      activeIds: new Set(),
+      filter: { kind: "sandbox" },
+      confirmOrphan,
+    });
+  assert.deepEqual(value(await reap(async () => "orphan")).skippedNewer, [id]);
+  labels["factory.created_at_ms"] = created;
+  for (const key of ["factory.instance", "factory.operation_id", "factory.spec_digest"]) {
+    const before = labels[key];
+    const report = value(
+      await reap(async () => {
+        labels[key] = "e".repeat(64);
+        return "orphan";
+      }),
+    );
+    assert.equal(report.failed[0]?.error.kind, "policy_violation", key);
+    assert.ok(daemon.containers.has(id));
+    labels[key] = before;
+  }
+});
+
+// Why: the daemon can lose or ignore a stop, and only a stopped process ends the run.
+test("a stop that has no effect escalates to a kill", async (t) => {
+  const { daemon, runtime, id } = await running(t);
+  daemon.on.set(`POST /containers/${id}/stop`, () => [204]);
+  assert.equal(value(await runtime.stop(id, scope)).exitCode, 137);
+  assert.ok(daemon.did(`POST /containers/${id}/kill`));
+});
+test("a stop and kill without effect are never reported as a stop", async (t) => {
+  const { daemon, runtime, id } = await running(t);
+  daemon.on.set(`POST /containers/${id}/`, () => [204]);
+  assert.equal(error(await runtime.stop(id, scope)).kind, "termination_unconfirmed");
+});
+
+// Why: something can start it again right after the stop, and an answer without an exit code would hide that.
+test("a container seen running after its confirmed stop is not reported as stopped", async (t) => {
+  const { daemon, runtime, id } = await running(t);
+  let looks = 0;
+  daemon.tamper = (c) => {
+    if (daemon.did(`POST /containers/${id}/stop`) && ++looks > 1) json(c.State).Running = true;
+  };
+  assert.equal(error(await runtime.stop(id, scope)).kind, "termination_unconfirmed");
+});
+
+// Why: only the container that was asked to stop can prove that it did.
+for (const [what, change] of [
+  ["ID", (c) => Object.assign(c, { Id: "d".repeat(64) })],
+  ["operation", (c) => Object.assign(labelsOf(c), { "factory.operation_id": "other" })],
+] satisfies [string, (container: Json) => void][]) {
+  test(`a stopped container with another ${what} does not confirm a stop`, async (t) => {
+    const { daemon, runtime, id } = await running(t);
+    daemon.on.set(`POST /containers/${id}/`, () => {
+      daemon.tamper = (c) => {
+        change(c);
+        json(c.State).Running = false;
+      };
+      return [204];
+    });
+    assert.equal(error(await runtime.stop(id, scope)).kind, "termination_unconfirmed");
+  });
+}
+
+async function* forever(signal: AbortSignal) {
+  yield frame("out");
+  await new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("closed"))));
+}
+
+// Why: a database must survive a cancelled client that has already ended, but no caller may be told
+// that a client has ended while it still runs.
+for (const [name, policy, still, outcome, stops] of [
+  ["an ended exec leaves the resource running", undefined, false, "exited_naturally", false],
+  ["a running exec stops the resource", undefined, true, "container_stop", true],
+  ["a running exec under confirm_only stays unconfirmed", "confirm_only", true, "termination_unconfirmed", false],
+  ["stop_container always stops the resource", "stop_container", false, "container_stop", true],
+] satisfies [string, ExecSpec["cancelPolicy"], boolean, string, boolean][]) {
+  test(`cancelling: ${name}`, async (t) => {
+    const { daemon, runtime, id, owner } = await resource(t);
+    value(await runtime.start(id, owner));
+    const closed = new AbortController();
+    daemon.exec = () => ({ output: forever(closed.signal), running: still });
+    const exec = value(await runtime.exec(id, owner, { argv: ["client"], ...(policy && { cancelPolicy: policy }) }));
+    for await (const chunk of exec.stdout) {
+      assert.equal(Buffer.from(chunk).toString(), "out");
+      break;
+    }
+    const cancelled = exec.cancel();
+    closed.abort();
+    const result = await cancelled;
+    assert.equal(result.ok ? result.value.method : result.error.kind, outcome);
+    assert.equal(daemon.did(`POST /containers/${id}/stop`), stops);
+    assert.equal((await exec.wait()).ok, false);
+  });
+}
+
+// Why: before its process exists an exec already reads as not running, and it may still start.
+for (const [what, seen] of [
+  ["never started", { Pid: 0, ExitCode: null }],
+  ["has no exit code", { ExitCode: null }],
+  ["is another exec", { ID: "d".repeat(64) }],
+  ["ran in another container", { ContainerID: "d".repeat(64) }],
+] satisfies [string, Json][]) {
+  test(`cancelling cannot call an exec ended that ${what}`, async (t) => {
+    const { daemon, runtime, id, owner } = await resource(t);
+    value(await runtime.start(id, owner));
+    const closed = new AbortController();
+    daemon.exec = () => ({ output: forever(closed.signal), seen });
+    const exec = value(await runtime.exec(id, owner, { argv: ["client"], cancelPolicy: "confirm_only" }));
+    const cancelled = exec.cancel();
+    closed.abort();
+    assert.equal(error(await cancelled).kind, "termination_unconfirmed");
+    assert.equal((await exec.wait()).ok, false);
+  });
+}
+
+// Why: a caller may read only the first line. The rest must not block the exec from finishing.
+test("a reader that stops early does not stall the exec", { timeout: 5000 }, async (t) => {
+  const { daemon, runtime, id } = await running(t);
+  const megabyte = frame("x".repeat(1024 * 1024));
+  daemon.exec = () => ({
+    output: (async function* () {
+      for (let i = 0; i < 5; i++) yield megabyte;
+    })(),
+  });
+  const exec = value(await runtime.exec(id, scope, { argv: ["agent"] }));
+  for await (const _ of exec.stdout) break;
+  assert.deepEqual(await exec.wait(), { ok: true, value: { exitCode: 0, oomKilledDuringExec: false } });
+});
+
+// Why: a crash between creating a probe and deleting it leaves an object no other process knows about.
+test("health checks remove this instance's probes once they are stale, and nothing else", async (t) => {
+  let now = 10_000_000;
+  const { daemon, runtime, make } = setup(t, { now: () => now });
+  daemon.on.set("DELETE /networks/", () => {
+    throw new Error("crashed");
+  });
+  assert.equal((await runtime.health()).status, "unavailable");
+  daemon.on.clear();
+  const [left] = daemon.networks.values();
+  assert.ok(left);
+  const copy = (digit: string, change: Json, label: Json = {}) => {
+    const Id = digit.repeat(64);
+    const Labels = { ...labelsOf(left), ...label };
+    daemon.networks.set(Id, { ...left, Id, Name: `factory-probe-${randomUUID()}`, ...change, Labels });
+    return Id;
+  };
+  const kept = [copy("a", {}, { "factory.probe": "other" }), copy("b", { Name: "other" })];
+  // It may belong to a check that is still running, so it stays until it is old enough.
+  const restarted = make();
+  now += 60_000;
+  assert.equal((await restarted.health()).status, "ok");
+  assert.deepEqual([...daemon.networks.keys()], [left.Id, ...kept]);
+  now += 300_000;
+  assert.equal((await restarted.health()).status, "ok");
+  assert.deepEqual([...daemon.networks.keys()], kept);
+});
+// Why: a name can pass to another container after it was listed. An ID cannot.
+test("a container that took over the name of a stale probe is left alone", async (t) => {
+  const { daemon, runtime } = setup(t, { now: () => 10_000_000 });
+  const Name = `/factory-probe-${randomUUID()}`;
+  const Id = "a".repeat(64);
+  daemon.containers.set(Id, { Id, Name });
+  const stale = {
+    Id: "b".repeat(64),
+    Names: [Name],
+    Labels: { "factory.probe": "local", "factory.created_at_ms": "1" },
+  };
+  daemon.on.set("GET /containers/json", () => [200, [stale]]);
+  assert.equal((await runtime.health()).status, "ok");
+  assert.ok(daemon.did(`DELETE /containers/${stale.Id}`));
+  assert.ok(daemon.containers.has(Id));
+});

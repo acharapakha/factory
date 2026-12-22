@@ -1,0 +1,5 @@
+{
+  "check": "C6",
+  "rule": "open-input",
+  "remove": ["packages/features/session"]
+}

@@ -47,7 +47,7 @@ The catalogue assigns `t3_citation` to the following keys. The generated contrac
 
 ### Verify the references against stored state
 
-[Domain policy's `checkSettingsWrite`](../../packages/domain-policy/src/settings-write.ts) validates the command and context before checking the references. Missing required references make an otherwise well-formed command invalid (`invalid_command`). For a valid command the caller supplies the write digest and the stored records. The validator returns a list of violations.
+[Domain policy's `checkSettingsWrite`](../../packages/domain/policy/src/settings-write.ts) validates the command and context before checking the references. Missing required references make an otherwise well-formed command invalid (`invalid_command`). For a valid command the caller supplies the write digest and the stored records. The validator returns a list of violations.
 
 - **Step-up.** The stored challenge must be in a valid `verified` state. Its ID must match `stepUpProof` and its aggregate digest must equal `writeDigest`. The time of the write must lie between the verification and the challenge's expiry (`issuedAt <= verifiedAt <= now < expiresAt`). A missing, mismatched or expired proof gives `step_up_invalid`.
 - **Grant.** The stored `PrivilegedGrant` must be active. Its `grantRef` must match `privilegedGrantRef` and its `writeDigest` must match the same write. Its `keys` must include every `t3_citation` key in the patch. One grant can cover multiple keys. It must have a nonempty `citationRef`, and every non-null delta in the patch must cite that reference. A missing or mismatched grant gives `grant_invalid`.
@@ -57,7 +57,7 @@ The caller supplies the digest, so changing a value invalidates the old grant on
 
 ### Admit a readable provider login separately
 
-[Credential policy](../../packages/domain-policy/src/credentials.ts) takes resolved provider gates and probe evidence. `authModeFor` prefers an eligible injecting proxy. For native credentials it matches the provider, image digest, adapter version and native config digest. It requires a matching model-driven probe. Structural evidence from the same time or later can worsen the verdict.
+[Credential policy](../../packages/domain/policy/src/credentials.ts) takes resolved provider gates and probe evidence. `authModeFor` prefers an eligible injecting proxy. For native credentials it matches the provider, image digest, adapter version and native config digest. It requires a matching model-driven probe. Structural evidence from the same time or later can worsen the verdict.
 
 | Native verdict         | Native mode                                                              |
 | ---------------------- | ------------------------------------------------------------------------ |
@@ -71,7 +71,7 @@ ADR-0015 requires provisioning to enforce all three compensations on start and r
 
 1. Keep other projects' and assignments' logins and session stores inaccessible. Verify vector 6 and mount only the assignment's harness home.
 2. Use one provider login per runner. Serialize access to rotating logins such as Codex's `auth.json`.
-3. Scan run output for the active provider token with [`scanExact`](../../packages/platform-scan/src/index.ts), including gateway payloads, transcripts, journals, messages, artifacts and pushes. Update the scanned values on refresh. Block output and open a secret incident on a match or scan failure.
+3. Scan run output for the active provider token with [`scanExact`](../../packages/platform/scan/src/index.ts), including gateway payloads, transcripts, journals, messages, artifacts and pushes. Update the scanned values on refresh. Block output and open a secret incident on a match or scan failure.
 
 The verdict checks vector 6. Neither `authModeFor` nor `checkSettingsWrite` verifies login serialization or output scanning.
 
@@ -84,5 +84,5 @@ The broader design also calls for authenticating the owner, resolving immutable 
 ## Verification
 
 - [Contract tests](../../packages/contracts/tests/settings.test.ts) exercise layer restrictions and required references.
-- [Write tests](../../packages/domain-policy/tests/settings-write.test.ts) exercise stored proofs, grant coverage and digests, citation mismatches and baseline changes.
-- [Credential tests](../../packages/domain-policy/tests/credentials.test.ts) use synthetic evidence. Only a probe of the actual runtime can establish whether a provider needs the exception.
+- [Write tests](../../packages/domain/policy/tests/settings-write.test.ts) exercise stored proofs, grant coverage and digests, citation mismatches and baseline changes.
+- [Credential tests](../../packages/domain/policy/tests/credentials.test.ts) use synthetic evidence. Only a probe of the actual runtime can establish whether a provider needs the exception.

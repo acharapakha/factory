@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkSignal } from "@acharapakha/factory-contracts";
 import { signals } from "@acharapakha/factory-contracts/temporal";
-import { ACCEPTS_TRANSFER, admitItem, selectionTransition } from "@acharapakha/factory-domain-releases";
+import { ACCEPTS_TRANSFER, admitItem, selectionTransition } from "@acharapakha/factory-domain/releases";
 import type { Overrides } from "../src/index.ts";
 import {
   aCommandKey,

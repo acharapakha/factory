@@ -4,9 +4,9 @@ import {
   type SecretRemediationEvent,
   type SecretRemediationState,
   secretRemediationTransition,
-} from "../packages/domain-ledger/src/index.ts";
-import { DIGEST_A, DIGEST_B, OWNER_ACTOR, PROJECT_ID } from "../packages/domain-ledger/tests/fixtures.ts";
-import { incident } from "../packages/domain-work/tests/pack.ts";
+} from "../packages/domain/ledger/src/index.ts";
+import { DIGEST_A, DIGEST_B, OWNER_ACTOR, PROJECT_ID } from "../packages/domain/ledger/tests/fixtures.ts";
+import { incident } from "../packages/domain/work/tests/pack.ts";
 
 test("the incident work type routes an approved empty case to close after rebuilding", () => {
   const rotation = {

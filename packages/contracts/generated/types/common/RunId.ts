@@ -1,4 +1,4 @@
-import type { RunId as Kernel_RunId } from "@acharapakha/factory-kernel";
+import type { RunId as Kernel_RunId } from "@acharapakha/factory-contracts/kernel";
 
 /**
  * One run of an assignment (kernel RunId).

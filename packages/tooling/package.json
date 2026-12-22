@@ -1,0 +1,35 @@
+{
+  "name": "@acharapakha/factory-tooling",
+  "version": "0.0.0",
+  "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "description": "The development tools, one folder each.",
+  "exports": {
+    "./boundaries": "./boundaries/src/index.ts",
+    "./sim": "./sim/src/index.ts"
+  },
+  "bin": {
+    "boundaries": "./boundaries/src/cli.ts",
+    "sim": "./sim/src/cli.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test '*/tests/**/*.test.ts'"
+  },
+  "dependencies": {
+    "@acharapakha/factory-contracts": "workspace:*",
+    "@acharapakha/statechart": "^0.1.0",
+    "@biomejs/biome": "^2.6.11",
+    "@swc/core": "^1.16.32",
+    "@temporalio/worker": "^1.28.0",
+    "@temporalio/workflow": "^1.28.0",
+    "ajv": "^8.20.0",
+    "dependency-cruiser": "^18.9.1",
+    "typescript": "^7.1.2",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "pg": "^8.23.1"
+  }
+}

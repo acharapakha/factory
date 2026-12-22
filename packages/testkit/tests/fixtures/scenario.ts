@@ -4,7 +4,7 @@
 //   start-kill   startFaults with the default action
 //   hit:<name>   faultPoint(name);   hit-all   every registered point, in order
 //   env:<value>  set NODE_ENV (env:- unsets it)
-import { FAULT_POINTS, type FaultPointName, faultPoint } from "@acharapakha/factory-platform-fault-hook";
+import { FAULT_POINTS, type FaultPointName, faultPoint } from "@acharapakha/factory-platform/fault-hook";
 import { startFaults } from "@acharapakha/factory-testkit";
 
 const isPoint = (value: string): value is FaultPointName => FAULT_POINTS.some((p) => p === value);

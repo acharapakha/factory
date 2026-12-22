@@ -7,13 +7,10 @@
 /packages/platform-db/tests/postgres.sh @acharapakha
 /packages/platform-db/tests/postgres.ts @acharapakha
 **/CHARTER.md @acharapakha
-/packages/tooling-boundaries/** @acharapakha
-/packages/domain-policy/** @acharapakha
-/packages/domain-decisions/** @acharapakha
 /packages/tooling/boundaries/** @acharapakha
-/packages/tooling/package.json @acharapakha
 /packages/domain/policy/** @acharapakha
 /packages/domain/decisions/** @acharapakha
+/packages/tooling/package.json @acharapakha
 /packages/domain/package.json @acharapakha
 /packages/packs/pack-core/** @acharapakha
 /packages/packs/package.json @acharapakha
@@ -27,5 +24,4 @@
 /packages/contracts/scripts/frozen.ts @acharapakha
 /packages/contracts/settings/keys.yaml @acharapakha
 /packages/contracts/src/rules-pack.ts @acharapakha
-/packages/pack-core/** @acharapakha
 /scripts/public-text.ts @acharapakha

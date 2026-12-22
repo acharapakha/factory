@@ -52,10 +52,10 @@ Foundational, with calibrated model evaluation behind the `DecisionBackend` port
 
 - Every shippable change — including documentation and ADR edits — requires an explicit `T3` owner decision over an immutable digest-bound `ApprovalScope` until calibrated decision models and the `passed` transition are added.
 - Re-assessing after a voided or withdrawn approval produces a distinct `assessmentId` and `approvalId` because `previousApprovalId` participates in `inputDigest`.
-- `packages/domain-decisions/**` joins `packages/domain-policy/**` (and `packages/feature-ship/**` when added) in C10 protected paths requiring owner review.
+- `packages/domain/decisions/**` joins `packages/domain/policy/**` (and `packages/features/ship/**` when added) in C10 protected paths requiring owner review.
 
 ## Enforcement and tests
 
 - `packages/contracts` schema validators, cross-field rules (`gate-scope`, `gate-approval-bound`, `gate-question-answer`, `gate-verdict-findings`, `accepted-revision-labels`, `merge-step-bound`), and `approvalScopeDigest` vectors enforce wire invariants.
-- `packages/domain-decisions` unit and property tests prove every rule `B1`–`B7` and `O1`–`O8`, priority order, fail-closed handling of unreadable paths and self-approved amendments, that no input produces `passed`, and that justifications never improve a verdict past `owner_required` with `O8`.
+- `packages/domain/decisions` unit and property tests prove every rule `B1`–`B7` and `O1`–`O8`, priority order, fail-closed handling of unreadable paths and self-approved amendments, that no input produces `passed`, and that justifications never improve a verdict past `owner_required` with `O8`.
 - `pnpm run boundaries` enforces domain purity (C4), import isolation (C3), and C10 `CODEOWNERS` coverage; `pnpm run sim:check` validates `gate_assessment` and `decision_backend` against their generated tables.

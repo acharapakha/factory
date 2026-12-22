@@ -1,4 +1,4 @@
-// Top-level test names in packages/platform-db/tests/postgres.ts and packages/platform-bus/tests/nats.ts.
+// Top-level test names in packages/platform-db/tests/postgres.ts and packages/platform/bus/tests/nats.ts.
 export const required = [
   "fresh install and reboot through the app and service logins",
   "raw service SQL enforces visibility, write checks and complete references",

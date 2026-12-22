@@ -1,1 +1,0 @@
-{ "check": "C2", "rule": "registry-missing", "remove": ["packages/platform-db/schema/tables.yaml"] }

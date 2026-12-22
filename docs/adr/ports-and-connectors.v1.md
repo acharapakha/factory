@@ -64,7 +64,7 @@ That is nineteen connectors.
 - Apps register the set of available connectors per port.
 - A feature receives `ConnectorResolver<P>`: `resolve(project) → Result<P, "no_binding" | "connector_disabled">`.
 - The project's settings choose the instance, so two projects can run the same ticket against different trackers.
-- A new provider adapter is a new `connector-runtime-<x>` package plus one registration line.
+- A new provider adapter is a new `connector-runtime-<x>` unit plus one registration line.
 
 ## Alternatives considered
 

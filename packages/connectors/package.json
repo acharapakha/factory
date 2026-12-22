@@ -1,0 +1,34 @@
+{
+  "name": "@acharapakha/factory-connectors",
+  "version": "0.0.0",
+  "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "description": "Every connector, one folder each, behind the port it implements.",
+  "exports": {
+    "./attach-tmux": "./attach-tmux/src/index.ts",
+    "./client-auth-file": "./client-auth-file/src/index.ts",
+    "./comms-cli": "./comms-cli/src/index.ts",
+    "./container-docker": "./container-docker/src/index.ts",
+    "./github": "./github/src/index.ts",
+    "./linear": "./linear/src/index.ts",
+    "./linear-agent": "./linear-agent/src/index.ts",
+    "./secrets-file": "./secrets-file/src/index.ts",
+    "./stepup-local": "./stepup-local/src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "conformance": "node --test container-docker/tests/docker.conformance.ts",
+    "sandbox": "node --test container-docker/tests/docker.sandbox.ts",
+    "test": "node --test '*/tests/**/*.test.ts'"
+  },
+  "dependencies": {
+    "@acharapakha/factory-contracts": "workspace:*",
+    "@acharapakha/factory-ports": "workspace:*",
+    "marked": "18.4.4",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@xterm/headless": "6.0.0"
+  }
+}

@@ -1,0 +1,4 @@
+{
+  "check": "C6",
+  "rule": "caller-not-authorized"
+}

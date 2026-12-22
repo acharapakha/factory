@@ -19,7 +19,8 @@ import { parse as parseYaml } from "yaml";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
 const WORKSPACE = resolve(PACKAGE, "../..");
-const CORE_PACK = join(WORKSPACE, "packages/pack-core");
+const PACKS = join(WORKSPACE, "packages/packs");
+const CORE_PACK = join(PACKS, "pack-core");
 function fixture<T>(name: string, validate: (v: unknown) => v is T): T {
   const { value }: { value: unknown } = JSON.parse(
     readFileSync(join(PACKAGE, "fixtures/valid/packs", `${name}.json`), "utf8"),
@@ -60,8 +61,8 @@ function setup(t: TestContext) {
   const root = join(dir, "contracts");
   for (const folder of ["settings", "documents", "mcp", "schemas/common", "schemas/packs"])
     cpSync(join(PACKAGE, folder), join(root, folder), { recursive: true });
-  const core = join(dir, "pack-core");
-  const pack = join(dir, "pack-review");
+  const core = join(dir, "packs/pack-core");
+  const pack = join(dir, "packs/pack-review");
   const manifest = fixture("PackManifest/core", validatePackManifest);
   const review = fixture("PackManifest/review", validatePackManifest);
   const defaults = fixture("CommonPackDefaults/defaults", validateCommonPackDefaults);
@@ -635,15 +636,15 @@ test("pack check allows regular Turbo logs in .turbo and rejects executables, li
   }
 });
 
-// Why: the core pack's own test script is what package-scoped CI and root turbo run;
+// Why: the packs package's test script is what package-scoped CI and root turbo run;
 // it must pass from the package, from the root (ignoring Turbo's .turbo log folder) and in CI,
 // reject a symlinked .turbo, and fail when a pack file violates a rule.
-test("pack-core test script validates the pack from package, root and CI and fails on a broken pack", (t) => {
-  const fromPkg = spawnSync("pnpm", ["run", "test"], { cwd: CORE_PACK, encoding: "utf8" });
+test("the packs test script validates the pack from package, root and CI and fails on a broken pack", (t) => {
+  const fromPkg = spawnSync("pnpm", ["run", "test"], { cwd: PACKS, encoding: "utf8" });
   assert.equal(fromPkg.status, 0, fromPkg.stderr || fromPkg.stdout);
   assert.match(fromPkg.stdout, /packs ok \(authoring, 12 files, content-digest sha256:[0-9a-f]{64}/);
 
-  const fromCiJob = spawnSync("pnpm", ["--filter", "@acharapakha/factory-pack-core", "run", "test"], {
+  const fromCiJob = spawnSync("pnpm", ["--filter", "@acharapakha/factory-packs", "run", "test"], {
     cwd: WORKSPACE,
     encoding: "utf8",
   });
@@ -652,7 +653,7 @@ test("pack-core test script validates the pack from package, root and CI and fai
 
   const fromRootTurbo = spawnSync(
     "pnpm",
-    ["exec", "turbo", "run", "test", "--force", "--filter=@acharapakha/factory-pack-core"],
+    ["exec", "turbo", "run", "test", "--force", "--filter=@acharapakha/factory-packs"],
     { cwd: WORKSPACE, encoding: "utf8" },
   );
   assert.equal(fromRootTurbo.status, 0, fromRootTurbo.stderr || fromRootTurbo.stdout);
@@ -663,11 +664,11 @@ test("pack-core test script validates the pack from package, root and CI and fai
   write(join(dir, "pnpm-workspace.yaml"), 'packages:\n  - "packages/*"\n');
   mkdirSync(join(dir, "packages"), { recursive: true });
   symlinkSync(PACKAGE, join(dir, "packages/contracts"), "dir");
-  const brokenCore = join(dir, "packages/pack-core");
-  cpSync(CORE_PACK, brokenCore, { recursive: true });
+  const brokenCore = join(dir, "packages/packs/pack-core");
+  cpSync(PACKS, join(dir, "packages/packs"), { recursive: true });
   rmSync(join(brokenCore, ".turbo"), { recursive: true, force: true });
   symlinkSync(dir, join(brokenCore, ".turbo"), "dir");
-  const linkedTurbo = spawnSync("pnpm", ["--filter", "@acharapakha/factory-pack-core", "run", "test"], {
+  const linkedTurbo = spawnSync("pnpm", ["--filter", "@acharapakha/factory-packs", "run", "test"], {
     cwd: dir,
     encoding: "utf8",
   });
@@ -678,7 +679,7 @@ test("pack-core test script validates the pack from package, root and CI and fai
   const validatorPath = join(brokenCore, "roles/validator.yaml");
   write(validatorPath, readFileSync(validatorPath, "utf8").replace("  - check_in", "  - check_in\n  - propose_edit"));
 
-  const broken = spawnSync("pnpm", ["--filter", "@acharapakha/factory-pack-core", "run", "test"], {
+  const broken = spawnSync("pnpm", ["--filter", "@acharapakha/factory-packs", "run", "test"], {
     cwd: dir,
     encoding: "utf8",
   });
