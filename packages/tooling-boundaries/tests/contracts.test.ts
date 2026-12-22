@@ -126,7 +126,7 @@ test("C6 follows every generated settings schema and checks published map values
   const contracts = join(root, "packages/contracts");
   mkdirSync(join(contracts, "documents"), { recursive: true });
   const source = join(PACKAGE, "../contracts");
-  for (const part of ["package.json", "schemas/common", "generated/schemas/settings"])
+  for (const part of ["package.json", "schemas", "generated/schemas/settings"])
     cpSync(join(source, part), join(contracts, part), { recursive: true });
   const generated = join(contracts, "generated/schemas/settings");
   const files = readdirSync(generated);

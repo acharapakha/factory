@@ -592,7 +592,7 @@ keys:
     apply: next_turn
   - key: human_step.remind_schedule
     group: work
-    type: { list: duration }
+    type: { ref: urn:factory:human-desk:RemindSchedule:1 }
     default: ["1h", "4h", "24h"]
     merge: override
     max_layer: project
@@ -956,7 +956,7 @@ keys:
     apply: immediate
   - key: reconcile.interval
     group: operations
-    type: duration
+    type: { ref: urn:factory:common:ScheduleDuration:1 }
     default: "5m"
     merge: min
     max_layer: machine

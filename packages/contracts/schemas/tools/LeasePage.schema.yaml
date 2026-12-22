@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:LeasePage:1
+title: LeasePage
+description: One page of project-scoped lease statuses returned by lease_list.
+type: object
+additionalProperties: false
+required: [items]
+properties:
+  items:
+    type: array
+    items: { $ref: "urn:factory:tools:LeaseStatus:1" }
+  nextCursor: { type: string, minLength: 1, maxLength: 512 }

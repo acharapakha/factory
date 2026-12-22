@@ -1,7 +1,12 @@
 {
   "value": {
     "projectId": "proj-1",
-    "credentialRef": "cred-1",
-    "rotatedAt": "2026-12-22T10:00:00.000Z"
+    "detectionId": "11111111-1111-4111-8111-111111111111",
+    "humanStepId": "66666666-6666-4666-8666-666666666666",
+    "causation": {
+      "variant": "command",
+      "commandId": "cmd-1",
+      "correlationId": "cor-1"
+    }
   }
 }

@@ -1,0 +1,15 @@
+{
+  "value": {
+    "goal": "Install app.",
+    "whyHuman": "Owner login required.",
+    "removal": "Stored once.",
+    "environment": { "kind": "browser" },
+    "actions": [{ "variant": "visit", "url": "https://github.com/settings/apps", "what": "Install." }],
+    "success": ["Check passes."],
+    "failureModes": [],
+    "reportBack": "Report done.",
+    "missing": [],
+    "agentReason": "Safe \u202Etxet"
+  },
+  "rejectedBy": "schema"
+}

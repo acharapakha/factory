@@ -1,0 +1,69 @@
+{
+  "description": "A stored ApprovalScope whose policyRevision was changed after approval without recomputing scopeDigest",
+  "value": {
+    "approvalId": "appr-1",
+    "kind": "gate",
+    "actorRef": {
+      "instanceId": "inst-1",
+      "actorId": "ship-service",
+      "kind": "service"
+    },
+    "approverEligibilityRef": "elig-1",
+    "policyRevision": "pol-999",
+    "riskTier": "T3",
+    "evidenceRefs": ["ev-1"],
+    "evidenceDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+    "steps": [
+      {
+        "operationKey": "op-0001",
+        "stepId": "push",
+        "action": "vcs.push",
+        "targetRef": {
+          "system": "vcs",
+          "object": "example-org/example-repo#42"
+        },
+        "audience": "sha256:61ce62d8048af5878063323f3d0c278ee88908a7b25248eeedb31f1f9fd5913d",
+        "finalRepresentationDigest": "sha256:dedd592a2b5f571a8c6ce0b5e2c9e0309151f9b57439b52da7ae2cd86340b29e",
+        "evidenceDigest": "sha256:ed8b930cb9a2b84cd723eb6a9bd131daf3a15c5d5fdc05f46e37d3900b251eb0",
+        "conditions": [],
+        "maximumInvocations": 1,
+        "stepScopeDigest": "sha256:a376c45e5bbcacd74a11298c343fb998320d8753b390e3af8650063f4574e7df",
+        "artifactRevision": "0123456789abcdef0123456789abcdef01234567"
+      },
+      {
+        "operationKey": "op-0001",
+        "stepId": "merge",
+        "action": "vcs.pull_request.merge",
+        "targetRef": {
+          "system": "vcs",
+          "object": "example-org/example-repo#42",
+          "revision": "0000000000000000000000000000000000000001"
+        },
+        "audience": "sha256:61ce62d8048af5878063323f3d0c278ee88908a7b25248eeedb31f1f9fd5913d",
+        "finalRepresentationDigest": "sha256:dedd592a2b5f571a8c6ce0b5e2c9e0309151f9b57439b52da7ae2cd86340b29e",
+        "evidenceDigest": "sha256:ed8b930cb9a2b84cd723eb6a9bd131daf3a15c5d5fdc05f46e37d3900b251eb0",
+        "conditions": [
+          {
+            "variant": "base_precondition",
+            "parameters": {
+              "base": "0000000000000000000000000000000000000001"
+            }
+          },
+          {
+            "variant": "ci_green",
+            "parameters": {
+              "head": "0123456789abcdef0123456789abcdef01234567"
+            }
+          },
+          {
+            "variant": "approver_is_not_author"
+          }
+        ],
+        "maximumInvocations": 1,
+        "stepScopeDigest": "sha256:636060479959797c996f86f5d286bd38b76546cdfe8cfc3fec64902b52678e06",
+        "artifactRevision": "0123456789abcdef0123456789abcdef01234567"
+      }
+    ],
+    "scopeDigest": "sha256:933bac686b5d3c8af599bddd648bf8254e77d3e16b00c3998b98b8145c1795f9"
+  }
+}

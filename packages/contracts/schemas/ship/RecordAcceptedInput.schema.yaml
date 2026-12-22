@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:RecordAcceptedInput:1
+title: RecordAcceptedInput
+$comment: >-
+  lifecycle: draft. Final fields set by the ship gate; moves to published when reviewed.
+description: >-
+  Input to gate.recordAccepted.v1: records an accepted revision once an approved ship operation completes its
+  merge step.
+type: object
+additionalProperties: false
+required: [scope, operationKey, approvalId, mergeStepId]
+properties:
+  scope: { $ref: "urn:factory:common:Scope:1" }
+  operationKey: { $ref: "urn:factory:common:Id:1" }
+  approvalId: { $ref: "urn:factory:common:Id:1" }
+  mergeStepId: { $ref: "urn:factory:common:Id:1" }
