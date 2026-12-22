@@ -7,7 +7,7 @@ import { insideWorkspace } from "./generate.ts";
 import { discover, KINDS, type Kind, placementOf, workspaceAreas } from "./workspace.ts";
 
 /** Every workspace package is named after its folder under this prefix. */
-export const PACKAGE_PREFIX = "@acharapakha/factory-";
+const PACKAGE_PREFIX = "@acharapakha/factory-";
 
 /** A feature's entry points, each with the charter field of its zone. */
 const FEATURE_ZONES = {
@@ -145,7 +145,7 @@ export function scaffold(root: string, unit: NewUnit): Result<string, string> {
   if (!NAME.test(name)) return err(`name ${JSON.stringify(name)} is not lower-case words joined by -`);
   if (BARE_KINDS.has(kind) && name !== kind) return err(`a ${kind} unit is named ${kind}`);
   const purpose = unit.purpose.trim();
-  if (purpose === "" || /\p{Cc}/u.test(purpose)) return err("--purpose must be one line of text");
+  if (purpose === "" || /[\p{Cc}\p{Cf}]/u.test(purpose)) return err("--purpose must be one line of text");
   const shape = shapeOf(kind, unit.entries);
   if (!shape.ok) return shape;
 
@@ -181,7 +181,7 @@ export function scaffold(root: string, unit: NewUnit): Result<string, string> {
   const frontMatter = { kind, name, purpose, imports: [], external: [], ...charter };
   const files = new Map<string, string>([
     ["package.json", `${JSON.stringify(manifest, null, 2)}\n`],
-    ["CHARTER.md", `---\n${stringify(frontMatter)}---\n\n${charterBody(folder, kind)}\n`],
+    ["CHARTER.md", `---\n${stringify(frontMatter, { lineWidth: 0 })}---\n\n${charterBody(folder, kind)}\n`],
   ]);
   const code = [...Object.values(exports), ...sources];
   if (code.length > 0) {

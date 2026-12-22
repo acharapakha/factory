@@ -4,5 +4,4 @@ export { type CheckOutcome, formatRun, type GateRun, runGate } from "./gate.ts";
 export { GENERATED_DIR, staleFiles, writeGenerated } from "./generate.ts";
 export { REGISTRY } from "./parity.ts";
 export { checkProtectedOwners, PROTECTED_GLOBS, protectedSummary } from "./protected.ts";
-export { type NewUnit, PACKAGE_PREFIX, scaffold } from "./scaffold.ts";
 export { KINDS, type Kind } from "./workspace.ts";
