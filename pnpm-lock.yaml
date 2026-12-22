@@ -229,6 +229,12 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
 
+  packages/connector-linear:
+    dependencies:
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+
   packages/connector-secrets-file:
     dependencies:
       '@acharapakha/factory-ports':
