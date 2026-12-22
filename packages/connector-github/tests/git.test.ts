@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type ChildProcess, execFile, execFileSync } from "node:child_process";
+import childProcess, { ChildProcess, execFile, execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import {
@@ -386,8 +386,30 @@ for (const format of ["sha1", "sha256"]) {
   });
 }
 
+// Why: spawn can fail before creating either a process or a pipe, with no close event.
+for (const mode of ["ENOENT", "EMFILE", "EBADF", "no stdout"]) {
+  test(`Git startup failure (${mode}) returns unavailable before authentication`, { timeout: 3000 }, async (t) => {
+    const spawn = childProcess.spawn;
+    t.mock.method(childProcess, "spawn", () => {
+      if (mode === "ENOENT") return spawn(join(root, "missing"));
+      if (mode === "EBADF") throw new Error(mode);
+      if (mode === "no stdout") return spawn("true", { detached: true, stdio: "ignore" });
+      const child = new ChildProcess();
+      process.nextTick(() => child.emit("error", new Error(mode)));
+      return child;
+    });
+    const { host, grants } = open(undefined, { ...page, repositories: [] });
+    assert.equal(failure(await host.pushBranch(push)).kind, "unavailable");
+    const result = await host.probeRef(probe);
+    assert.ok(!result.ok && result.failure.code === "upstream_unavailable");
+    assert.equal(grants.length, 0);
+    await host.dispose();
+  });
+}
+
 // Exercise the default runner offline by substituting a local Git alias for the push.
 function stall(t: TestContext, timeoutMs: number) {
+  const marker = join(mkdtempSync(join(root, "stall-")), "survived");
   const started = Promise.withResolvers<{ child: ChildProcess; cwd: string }>();
   function intercept(message: unknown) {
     const {
@@ -395,13 +417,7 @@ function stall(t: TestContext, timeoutMs: number) {
       options: { args, cwd },
     } = message as { process: ChildProcess; options: { args: string[]; cwd: string } };
     if (!args.includes("push")) return;
-    args.splice(
-      1,
-      args.length,
-      "-c",
-      `alias.stall=!echo ready && (sleep 1 && touch "${root}/survived") & wait`,
-      "stall",
-    );
+    args.splice(1, args.length, "-c", `alias.stall=!echo ready && (sleep 1 && touch "${marker}") & wait`, "stall");
     child.once("spawn", () => child.stdout?.once("data", () => started.resolve({ child, cwd })));
   }
   const channel = "tracing:child_process.spawn:start";
@@ -411,8 +427,36 @@ function stall(t: TestContext, timeoutMs: number) {
   });
   const { host } = open(undefined, page, undefined, timeoutMs);
   const pending = host.pushBranch(push);
-  return { host, pending, started: started.promise };
+  return { host, pending, started: started.promise, marker };
 }
+
+// Why: the application alone decides whether to reload, ignore a signal or shut down.
+test("Git leaves host signal handlers untouched", { timeout: 5000 }, async (t) => {
+  const handlers = () => (["SIGTERM", "SIGINT", "SIGHUP"] as const).map((name) => process.listeners(name));
+  const before = handlers();
+  const { host, started } = stall(t, 3000);
+  await started;
+  const during = handlers();
+  await host.dispose();
+  assert.deepEqual(during, before);
+});
+
+// Why: process.exit cannot wait for disposal, and detached Git would survive it.
+test("the exit hook synchronously kills the live Git group and is removed afterwards", { timeout: 5000 }, async (t) => {
+  const before = process.listeners("exit");
+  const { host, started, pending } = stall(t, 3000);
+  const { child } = await started;
+  const kill = t.mock.method(process, "kill");
+  for (const hook of process.listeners("exit")) if (!before.includes(hook)) hook(0);
+  const killed = kill.mock.calls.some(
+    ({ arguments: [pid, signal] }) => pid === -Number(child.pid) && signal === "SIGKILL",
+  );
+  await pending;
+  assert.ok(killed);
+  assert.equal(child.signalCode, "SIGKILL");
+  assert.deepEqual(process.listeners("exit"), before);
+  await host.dispose();
+});
 
 // Why: disposal must wait for credential-bearing Git processes and remove their working directories.
 test("dispose stops an active push and waits for cleanup", { timeout: 5000 }, async (t) => {
@@ -430,7 +474,7 @@ test("dispose stops an active push and waits for cleanup", { timeout: 5000 }, as
 
 // Why: a kill request can precede exit and a helper can outlive Git.
 test("a deadline waits for Git and ends its descendants", { timeout: 5000 }, async (t) => {
-  const { pending, started } = stall(t, 500);
+  const { pending, started, marker } = stall(t, 500);
   const { child, cwd } = await started;
   const kill = process.kill;
   t.mock.method(process, "kill", (pid: number, signal: NodeJS.Signals) => {
@@ -443,5 +487,5 @@ test("a deadline waits for Git and ends its descendants", { timeout: 5000 }, asy
   assert.equal(child.signalCode, "SIGKILL");
   assert.ok(!existsSync(cwd));
   await new Promise((resolve) => setTimeout(resolve, 1100));
-  assert.ok(!existsSync(join(root, "survived")));
+  assert.ok(!existsSync(marker));
 });

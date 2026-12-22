@@ -32,3 +32,7 @@ Provides GitHub App authentication, branch pushes, remote ref checks and inbound
 ## State
 
 One in-memory installation token per repository and permission set, private to the instance. Concurrent callers share a mint. Expiry or a rejected token invalidates that entry. Disposal cancels active Git commands, waits for exit and temporary directory cleanup, drops the cache and attempts revocation. Cleanup errors leave the Git outcome unchanged.
+
+The host handles signals and calls `await host.dispose()` during shutdown. The connector installs no SIGTERM, SIGINT or SIGHUP handlers. While Git runs, the default runner registers a Node `exit` hook that synchronously kills all live Git process groups.
+
+SIGKILL bypasses the exit hook. If the host is killed this way, Git can keep running until its own deadline or the network connection ends. The host's timeout no longer applies. Any token the host did not revoke expires on its own.
