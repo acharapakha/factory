@@ -15,9 +15,7 @@ const composeFile = resolve(localDir, "compose.yaml");
 const purgeScript = resolve(localDir, "jaeger/purge.sh");
 
 const env = process.env;
-const project = env.COMPOSE_PROJECT_NAME
-  ? `${env.COMPOSE_PROJECT_NAME}-jaeger-test`
-  : `factory-local-jaeger-test-${process.pid}`;
+const project = `factory-jaeger-test-${randomBytes(6).toString("hex")}`;
 
 const baseEnv = {
   ...env,
@@ -32,21 +30,26 @@ const baseEnv = {
   JAEGER_UI_PORT: "0",
 };
 
-function docker(args, extraEnv = {}) {
+function fetch(url, options = {}) {
+  return globalThis.fetch(url, { ...options, signal: AbortSignal.timeout(15000) });
+}
+
+function docker(args) {
   return execFileSync("docker", args, {
-    env: { ...baseEnv, ...extraEnv },
+    env: baseEnv,
+    timeout: 150000,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   }).trim();
 }
 
-function compose(args, extraEnv = {}) {
-  return docker(["compose", "-f", composeFile, ...args], extraEnv);
+function compose(args) {
+  return docker(["compose", "-f", composeFile, ...args]);
 }
 
 function addr(service, port) {
   const out = compose(["port", service, String(port)]);
-  assert.ok(out.startsWith("127.0.0.1:"), `expected loopback publish for ${service}:${port}, got ${out}`);
+  assert.ok(/^127\.0\.0\.1:\d+$/.test(out), `expected loopback publish for ${service}:${port}, got ${out}`);
   return out;
 }
 
@@ -123,6 +126,7 @@ function grpcFrame(payload) {
 function sendGrpc(hostPort, payload) {
   return new Promise((resolve, reject) => {
     const client = http2.connect(`http://${hostPort}`);
+    client.setTimeout(15000, () => client.destroy(new Error("gRPC export timed out")));
     client.on("error", reject);
     const req = client.request({
       ":method": "POST",
@@ -142,6 +146,10 @@ function sendGrpc(hostPort, payload) {
     req.on("end", () => {
       client.close();
       resolve(String(trailers["grpc-status"] ?? headers["grpc-status"] ?? ""));
+    });
+    req.on("close", () => {
+      client.destroy();
+      reject(new Error("gRPC stream closed before response"));
     });
     req.on("error", (err) => {
       client.close();
@@ -180,6 +188,7 @@ async function sendHttpSpan(
       resourceSpans: [{ resource: { attributes: resAttrs }, scopeSpans: [{ spans }] }],
     }),
   });
+  await res.body?.cancel();
   return res.status;
 }
 
@@ -188,6 +197,7 @@ async function waitForTrace(jaegerUi, traceId, timeoutMs = 10_000) {
   while (Date.now() < deadline) {
     const res = await fetch(`http://${jaegerUi}/api/traces/${traceId}`);
     if (res.status === 200) return res.json();
+    await res.body?.cancel();
     await sleep(250);
   }
   throw new Error(`trace ${traceId} not found within ${timeoutMs}ms`);
@@ -201,7 +211,7 @@ function markerInTmpfs(marker) {
     "jaeger",
     "sh",
     "-c",
-    `for f in /tmp/badger*/*; do head -c 33554432 "$f" 2>/dev/null | grep -qaF '${marker}' && printf '%s ' "\${f##*/}"; done; true`,
+    `for f in /tmp/badger*/*; do head -c 33554432 "$f" 2>/dev/null | tr '\\000' '\\n' | grep -qF '${marker}' && printf '%s ' "\${f##*/}"; done; true`,
   ]);
   return out.trim();
 }
@@ -214,15 +224,34 @@ function cleanup() {
   }
 }
 
+let deadline;
+function limitSuite() {
+  clearTimeout(deadline);
+  deadline = setTimeout(() => {
+    console.error("Jaeger integration test timed out");
+    cleanup();
+    process.exit(1);
+  }, 240_000);
+}
+
 try {
-  cleanup();
+  limitSuite();
 
   // =========================================================================
   // Suite 1: Idle expiry (60s TTL, self-tracing off), residual bytes & purge
   // =========================================================================
   console.log("==> Suite 1: idle expiry (60s TTL), staggered spans, residual bytes, and purge");
-  const ttlEnv = { TRACE_TTL: "60s", TRACE_MAINTENANCE: "10s" };
-  compose(["up", "-d", "--wait", "--wait-timeout", "120", "jaeger", "trace-gate"], ttlEnv);
+  compose([
+    "-f",
+    resolve(here, "jaeger-expiry.yaml"),
+    "up",
+    "-d",
+    "--wait",
+    "--wait-timeout",
+    "120",
+    "jaeger",
+    "trace-gate",
+  ]);
 
   let otlpHttp = addr("jaeger", 4318);
   let jaegerUi = addr("jaeger", 16686);
@@ -234,11 +263,24 @@ try {
 
   assert.equal(await sendHttpSpan(otlpHttp, { serviceName: "expiry-test", traceId: t1, marker: m1 }), 200);
   assert.equal(await sendHttpSpan(otlpHttp, { serviceName: "expiry-test", traceId: t2, ageSec: 3600 }), 200);
+  const grpcTrace = randomBytes(16).toString("hex");
+  assert.equal(
+    await sendGrpc(addr("jaeger", 4317), encodeOtlpProto({ serviceName: "expiry-test", traceIdHex: grpcTrace })),
+    "0",
+  );
   assert.equal(await sendHttpSpan(otlpHttp, { serviceName: "expiry-test", traceId: tQuiet }), 200);
   const t0 = Date.now();
 
   await waitForTrace(jaegerUi, t1);
   await waitForTrace(jaegerUi, t2);
+  await waitForTrace(jaegerUi, grpcTrace);
+  const search = new URL(`http://${jaegerUi}/api/v3/traces`);
+  search.searchParams.set("query.service_name", "expiry-test");
+  search.searchParams.set("query.start_time_min", new Date(t0 - 7200000).toISOString());
+  search.searchParams.set("query.start_time_max", new Date(t0 + 60000).toISOString());
+  const found = await fetch(search);
+  assert.equal(found.status, 200);
+  assert.ok((await found.text()).includes(t1));
   assert.equal((await fetch(`http://${jaegerUi}/api/v3/traces/${t1}`)).status, 200);
 
   // Self-tracing must be off: only expiry-test appears in /api/v3/services.
@@ -285,6 +327,8 @@ try {
   );
 
   // v3 search and services should be empty after all spans expire.
+  assert.equal((await fetch(`http://${jaegerUi}/api/traces/${grpcTrace}`)).status, 404);
+  assert.equal((await fetch(search)).status, 404);
   const svcsAfter = await (await fetch(`http://${jaegerUi}/api/v3/services`)).json();
   assert.deepEqual(svcsAfter.services, []);
 
@@ -295,8 +339,9 @@ try {
     `ok    expiry: t1/tQuiet/t2 expired on schedule; residual marker files before purge: '${markerBeforePurge}'`,
   );
 
+  assert.ok(markerBeforePurge, "expected to find the expired marker before purge");
   const volsBefore = docker(["volume", "ls", "-q"]).split("\n").filter(Boolean).length;
-  execFileSync(purgeScript, [], { env: { ...baseEnv, ...ttlEnv }, stdio: "inherit" });
+  execFileSync(purgeScript, [], { env: baseEnv, timeout: 150000, stdio: "inherit" });
   const volsAfter = docker(["volume", "ls", "-q"]).split("\n").filter(Boolean).length;
   assert.equal(volsAfter, volsBefore, "purge must not leave any anonymous volume");
   assert.equal(markerInTmpfs(m1), "", "purge must clear all residual marker bytes from /tmp");
@@ -305,6 +350,7 @@ try {
   // =========================================================================
   // Suite 2: Overload test on both OTLP/HTTP and OTLP/gRPC (default 168h, 1 GiB)
   // =========================================================================
+  limitSuite();
   console.log("==> Suite 2: concurrent OTLP/HTTP + OTLP/gRPC overload, isolation, gate restart, and recovery");
   compose(["down", "--volumes", "--remove-orphans"]);
   compose(["up", "-d", "--wait", "--wait-timeout", "120", "jaeger", "trace-gate"]);
@@ -325,7 +371,7 @@ try {
     "--rm",
     "--network",
     netName,
-    "node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33",
+    docker(["inspect", "-f", "{{.Image}}", compose(["ps", "-q", "trace-gate"])]),
     "node",
     "-e",
     `
@@ -336,12 +382,12 @@ try {
       s.on("error", () => resolve("closed"));
       s.on("timeout", () => { s.destroy(); resolve("closed"); });
     });
-    Promise.all([probe(14317), probe(14318), probe(4317), probe(4318)]).then((r) => console.log(r.join(",")));
+    Promise.all([probe(14317), probe(14318), probe(14319), probe(13133), probe(4317), probe(4318)]).then((r) => console.log(r.join(",")));
     `,
   ]);
   assert.equal(
     directCheck,
-    "closed,closed,open,open",
+    "closed,closed,closed,closed,open,open",
     `direct receiver ports must be closed, gate ports open (got ${directCheck})`,
   );
   console.log("ok    isolation: direct Jaeger OTLP ports 14317/14318 refused from peer container");
@@ -450,6 +496,7 @@ try {
   const dfLine = compose(["exec", "-T", "jaeger", "sh", "-c", "df -Pk /tmp | tail -1"]);
   const parts = dfLine.trim().split(/\s+/);
   const totalKb = Number(parts[1]);
+  assert.equal(totalKb, 1048576, "expected a 1 GiB tmpfs");
   const availKb = Number(parts[3]);
   const freePct = (availKb / totalKb) * 100;
   assert.ok(freePct >= 50, `expected >= 50% tmpfs free, got ${freePct.toFixed(1)}% (${dfLine})`);
@@ -499,7 +546,7 @@ try {
   console.log("ok    persistence: budget preserved across trace-gate restart");
 
   // Run purge.sh -> fresh store, budget reset, ingestion restored on both protocols.
-  execFileSync(purgeScript, [], { env: baseEnv, stdio: "inherit" });
+  execFileSync(purgeScript, [], { env: baseEnv, timeout: 150000, stdio: "inherit" });
   otlpHttp = addr("jaeger", 4318);
   const otlpGrpcAfterPurge = addr("jaeger", 4317);
   jaegerUi = addr("jaeger", 16686);
@@ -511,6 +558,9 @@ try {
   assert.equal(afterPurgeHealth.bytesUsed, 0);
   assert.equal(afterPurgeHealth.degraded, false);
 
+  for (const id of [canaryHttp, canaryGrpc]) {
+    assert.equal((await fetch(`http://${jaegerUi}/api/traces/${id}`)).status, 404, "purge must erase unexpired traces");
+  }
   const recoveredHttp = randomBytes(16).toString("hex");
   const recoveredGrpc = randomBytes(16).toString("hex");
   assert.equal(await sendHttpSpan(otlpHttp, { serviceName: "recovered-http", traceId: recoveredHttp }), 200);
@@ -568,5 +618,6 @@ try {
     `ok    span-cap: http(ok=${smallHttpOk}, 429=${smallHttp429}) grpc(ok=${smallGrpcOk}, exhausted=${smallGrpcExhausted}), used(${spanCapHealth.spansUsed} spans)`,
   );
 } finally {
+  clearTimeout(deadline);
   cleanup();
 }

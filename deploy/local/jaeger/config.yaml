@@ -9,15 +9,13 @@ service:
       processors: [batch]
       exporters: [jaeger_storage_exporter]
   telemetry:
-    resource:
-      service.name: jaeger
     metrics:
       level: none
 extensions:
   healthcheckv2:
     use_v2: true
     http:
-      endpoint: 0.0.0.0:13133
+      endpoint: 127.0.0.1:13133
   jaeger_query:
     storage:
       traces: local_store
@@ -36,8 +34,10 @@ receivers:
     protocols:
       grpc:
         endpoint: 127.0.0.1:14317
+        max_recv_msg_size_mib: 1
       http:
         endpoint: 127.0.0.1:14318
+        max_request_body_size: 1048576
 processors:
   batch:
 exporters:
