@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  globSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -537,13 +538,26 @@ export async function closeBundleWorker(): Promise<void> {
   await worker?.terminate();
 }
 
+// Allow for a cold Temporal/webpack start, then each entry bundled in sequence.
+export function bundleTimeoutMs(zones: number): number {
+  return 30_000 + 15_000 * zones;
+}
+
+function startBundleWorker(): Worker {
+  const worker = new Worker(WORKER);
+  worker.once("exit", () => {
+    if (activeWorker === worker) activeWorker = undefined;
+  });
+  return worker;
+}
+
 function sendBundleRequest(request: BundleRequest): Promise<BundleResult[]> {
   const run = async (): Promise<BundleResult[]> => {
-    activeWorker ??= new Worker(WORKER);
+    activeWorker ??= startBundleWorker();
     const worker = activeWorker;
     worker.ref();
     try {
-      const reply = await askWorker(worker, request, "bundle worker", 10_000);
+      const reply = await askWorker(worker, request, "bundle worker", bundleTimeoutMs(request.zones.length));
       const workerError = field(reply, "error");
       if (typeof workerError === "string") throw new Error(workerError);
       return parseResults(field(reply, "results"));
@@ -604,12 +618,23 @@ function targetsOf(value: unknown): string[] {
   return Object.entries(value).flatMap(([condition, target]) => (condition === "types" ? [] : targetsOf(target)));
 }
 
+function workflowTargets(path: string): string[] {
+  const manifest: unknown = JSON.parse(readFileSync(path, "utf8"));
+  return [...new Set(targetsOf(field(field(manifest, "exports"), "./workflows")))];
+}
+
+/** Upper bound before a fixture is materialized. Replaced or removed targets only add slack. */
+export function countWorkflowTargets(root: string): number {
+  if (!existsSync(root)) return 0;
+  return globSync("*/feature-*/package.json", { cwd: root }).reduce(
+    (count, path) => count + workflowTargets(join(root, path)).length,
+    0,
+  );
+}
+
 /** The files a feature's `./workflows` export points to, from the root; or why there are none. */
 function workflowEntries(root: string, unit: Unit): { files: string[] } | { problem: string } {
-  const manifest: unknown = JSON.parse(readFileSync(join(root, unit.dir, "package.json"), "utf8"));
-  const exports = field(manifest, "exports");
-  const value = typeof exports === "object" && exports !== null ? field(exports, "./workflows") : undefined;
-  const targets = [...new Set(targetsOf(value))];
+  const targets = workflowTargets(join(root, unit.dir, "package.json"));
   if (targets.length === 0) return { problem: "package.json exports no ./workflows target" };
   const files: string[] = [];
   for (const target of targets) {

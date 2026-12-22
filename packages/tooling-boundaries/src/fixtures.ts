@@ -15,12 +15,12 @@ import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { closeBundleWorker } from "./bundle.ts";
+import { bundleTimeoutMs, closeBundleWorker, countWorkflowTargets } from "./bundle.ts";
 import { CHECK_RUN, CHECKS, type CheckId, dependencySource, dependencyUnit, RULES, type Rule } from "./checks.ts";
 import type { FixtureWorkerData, FixtureWorkerReply, FixtureWorkerRequest } from "./fixture-worker.ts";
 import { type GateRun, runGate } from "./gate.ts";
 import { render } from "./generate.ts";
-import { canaryCacheEntries } from "./purity.ts";
+import { BIOME_TIMEOUT_MS, canaryCacheEntries } from "./purity.ts";
 import { request } from "./worker.ts";
 import { DEPENDENCY_FIELDS, discover } from "./workspace.ts";
 
@@ -265,6 +265,17 @@ async function runFixturesParallel(
     .sort((a, b) => scheduleWeight(a.fixture.check) - scheduleWeight(b.fixture.check) || a.index - b.index);
   const byIndex: (readonly FixtureResult[])[] = new Array(fixtures.length);
   const workerData: FixtureWorkerData = { dir, modes, canaryCache: canaryCacheEntries() };
+  const cleanTargets = countWorkflowTargets(join(dir, "clean"));
+
+  // Budget for startup, materialization and the other checks plus each mode's inner
+  // deadlines. A failed isolated check may leave no cached result for the combined run.
+  function fixtureTimeoutMs(fixture: Fixture): number {
+    const bundleMs =
+      fixture.check === "C7"
+        ? bundleTimeoutMs(cleanTargets + countWorkflowTargets(join(dir, fixture.name, "tree")))
+        : 0;
+    return 30_000 + modes.length * (BIOME_TIMEOUT_MS + bundleMs);
+  }
 
   let next = 0;
   let firstError: Error | undefined;
@@ -280,7 +291,12 @@ async function runFixturesParallel(
           if (item === undefined) break;
           const { fixture, index } = item;
           const req: FixtureWorkerRequest = { fixture, index };
-          const reply = await request<FixtureWorkerReply>(worker, req, `fixture worker for ${fixture.name}`, 20_000);
+          const reply = await request<FixtureWorkerReply>(
+            worker,
+            req,
+            `fixture worker for ${fixture.name}`,
+            fixtureTimeoutMs(fixture),
+          );
           if (reply.kind === "error") throw new Error(reply.message);
           const expected = modes.filter((mode) => mode === "isolated" || fixture.rule !== undefined);
           if (

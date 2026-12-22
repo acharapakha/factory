@@ -202,13 +202,25 @@ const zoneOf = (path: string): Zone | undefined =>
       ? "workflow"
       : undefined;
 
+export const BIOME_TIMEOUT_MS = 8_000;
+
+// The npm launcher spawns a second process. Run its native binary directly so spawnSync
+// kills and reaps the linter before the canary directory is removed on timeout.
+function biomeBinary(): string {
+  const biome = createRequire(createRequire(import.meta.url).resolve("@biomejs/biome/package.json"));
+  if (process.env.BIOME_BINARY) return biome.resolve(process.env.BIOME_BINARY);
+  const { platform, arch } = process;
+  const musl = platform === "linux" && !field(field(process.report.getReport(), "header"), "glibcVersionRuntime");
+  const binary = platform === "win32" ? "biome.exe" : "biome";
+  return biome.resolve(`@biomejs/cli-${platform}-${arch}${musl ? "-musl" : ""}/${binary}`);
+}
+
 /** Runs `biome lint` in `cwd` over `paths` and returns its exit status and diagnostics. */
 function lint(cwd: string, paths: readonly string[]): { status: number; diagnostics: Diagnostic[] } {
-  const biome = createRequire(import.meta.url).resolve("@biomejs/biome/bin/biome");
   const run = spawnSync(
-    process.execPath,
-    [biome, "lint", "--reporter=rdjson", "--max-diagnostics=none", "--diagnostic-level=error", ...paths],
-    { cwd, timeout: 8000, killSignal: "SIGKILL", encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+    biomeBinary(),
+    ["lint", "--reporter=rdjson", "--max-diagnostics=none", "--diagnostic-level=error", ...paths],
+    { cwd, timeout: BIOME_TIMEOUT_MS, killSignal: "SIGKILL", encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
   if (run.error !== undefined) throw run.error;
   if (run.status !== 0 && run.status !== 1)
