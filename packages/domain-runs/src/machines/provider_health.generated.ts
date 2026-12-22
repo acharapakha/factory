@@ -35,15 +35,19 @@ export const PROVIDER_HEALTH_EVENTS = [
 ] as const;
 export const PROVIDER_HEALTH_GUARDS = [
   "new_tuple",
-  "probe_eligible",
-  "relying_on_exception",
-  "self_test_outstanding",
+  "probe_ineligible",
   "behaviour_outstanding",
-  "window_outstanding",
   "outage_down",
   "outage_recovering",
-  "probe_isolated_and_checks_clear",
-  "probe_readable_compensated_and_checks_clear",
+  "window_outstanding",
+  "self_test_unverified",
+  "relying_on_exception",
+  "probe_unprobed",
+  "self_test_outstanding_new_tuple",
+  "self_test_outstanding",
+  "behaviour_outstanding_new_tuple_self_test_failed",
+  "behaviour_outstanding_new_tuple",
+  "self_test_failed_outstanding",
 ] as const;
 
 export type ProviderHealthTag = (typeof PROVIDER_HEALTH_STATES)[number];
@@ -52,11 +56,24 @@ export type ProviderHealthGuard = (typeof PROVIDER_HEALTH_GUARDS)[number];
 export type ProviderHealthTransitionId =
   | "unregistered.adapter_registered.unverified"
   | "unverified.adapter_registered.unverified"
-  | "unverified.self_test_and_probe_passed.healthy"
   | "unverified.self_test_and_probe_passed.disabled"
+  | "unverified.self_test_and_probe_passed.degraded_behaviour"
+  | "unverified.self_test_and_probe_passed.down"
+  | "unverified.self_test_and_probe_passed.recovering"
+  | "unverified.self_test_and_probe_passed.rate_limited"
+  | "unverified.self_test_and_probe_passed.healthy"
   | "unverified.self_test_failed.degraded_incompatible"
   | "unverified.cred_probe_failed.disabled"
   | "unverified.image_promoted_probe_failed.disabled"
+  | "unverified.cred_probe_passed.disabled"
+  | "unverified.cred_probe_passed.unverified"
+  | "unverified.cred_probe_passed.degraded_behaviour"
+  | "unverified.cred_probe_passed.down"
+  | "unverified.cred_probe_passed.recovering"
+  | "unverified.cred_probe_passed.rate_limited"
+  | "unverified.cred_probe_passed.healthy"
+  | "unverified.window_reset.unverified"
+  | "unverified.owner_exception_enabled.unverified"
   | "unverified.owner_exception_revoked.disabled"
   | "unverified.owner_exception_revoked.unverified"
   | "healthy.adapter_registered.unverified"
@@ -66,6 +83,9 @@ export type ProviderHealthTransitionId =
   | "healthy.circuit_open.down"
   | "healthy.cred_probe_failed.disabled"
   | "healthy.image_promoted_probe_failed.disabled"
+  | "healthy.cred_probe_passed.disabled"
+  | "healthy.cred_probe_passed.healthy"
+  | "healthy.owner_exception_enabled.healthy"
   | "healthy.owner_exception_revoked.disabled"
   | "healthy.owner_exception_revoked.healthy"
   | "rate_limited.adapter_registered.unverified"
@@ -73,31 +93,60 @@ export type ProviderHealthTransitionId =
   | "rate_limited.sustained_errors.down"
   | "rate_limited.cred_probe_failed.disabled"
   | "rate_limited.image_promoted_probe_failed.disabled"
+  | "rate_limited.cred_probe_passed.disabled"
+  | "rate_limited.cred_probe_passed.rate_limited"
+  | "rate_limited.owner_exception_enabled.rate_limited"
   | "rate_limited.owner_exception_revoked.disabled"
   | "rate_limited.owner_exception_revoked.rate_limited"
   | "down.adapter_registered.unverified"
   | "down.probe_succeeded.recovering"
+  | "down.window_reset.down"
   | "down.cred_probe_failed.disabled"
   | "down.image_promoted_probe_failed.disabled"
+  | "down.cred_probe_passed.disabled"
+  | "down.cred_probe_passed.down"
+  | "down.owner_exception_enabled.down"
   | "down.owner_exception_revoked.disabled"
   | "down.owner_exception_revoked.down"
   | "recovering.adapter_registered.unverified"
+  | "recovering.ramp_passed.rate_limited"
   | "recovering.ramp_passed.healthy"
   | "recovering.probe_failed.down"
+  | "recovering.window_reset.recovering"
   | "recovering.cred_probe_failed.disabled"
   | "recovering.image_promoted_probe_failed.disabled"
+  | "recovering.cred_probe_passed.disabled"
+  | "recovering.cred_probe_passed.recovering"
+  | "recovering.owner_exception_enabled.recovering"
   | "recovering.owner_exception_revoked.disabled"
   | "recovering.owner_exception_revoked.recovering"
   | "degraded_incompatible.adapter_registered.unverified"
+  | "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.unverified"
+  | "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.degraded_behaviour"
+  | "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.down"
+  | "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.recovering"
+  | "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.rate_limited"
   | "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.healthy"
+  | "degraded_incompatible.window_reset.degraded_incompatible"
   | "degraded_incompatible.cred_probe_failed.disabled"
   | "degraded_incompatible.image_promoted_probe_failed.disabled"
+  | "degraded_incompatible.cred_probe_passed.disabled"
+  | "degraded_incompatible.cred_probe_passed.degraded_incompatible"
+  | "degraded_incompatible.owner_exception_enabled.degraded_incompatible"
   | "degraded_incompatible.owner_exception_revoked.disabled"
   | "degraded_incompatible.owner_exception_revoked.degraded_incompatible"
   | "degraded_behaviour.adapter_registered.unverified"
+  | "degraded_behaviour.fix_or_pin_promoted_evals_passed.unverified"
+  | "degraded_behaviour.fix_or_pin_promoted_evals_passed.down"
+  | "degraded_behaviour.fix_or_pin_promoted_evals_passed.recovering"
+  | "degraded_behaviour.fix_or_pin_promoted_evals_passed.rate_limited"
   | "degraded_behaviour.fix_or_pin_promoted_evals_passed.healthy"
+  | "degraded_behaviour.window_reset.degraded_behaviour"
   | "degraded_behaviour.cred_probe_failed.disabled"
   | "degraded_behaviour.image_promoted_probe_failed.disabled"
+  | "degraded_behaviour.cred_probe_passed.disabled"
+  | "degraded_behaviour.cred_probe_passed.degraded_behaviour"
+  | "degraded_behaviour.owner_exception_enabled.degraded_behaviour"
   | "degraded_behaviour.owner_exception_revoked.disabled"
   | "degraded_behaviour.owner_exception_revoked.degraded_behaviour"
   | "disabled.adapter_registered.unverified"
@@ -105,14 +154,31 @@ export type ProviderHealthTransitionId =
   | "disabled.image_promoted_probe_failed.disabled"
   | "disabled.owner_exception_revoked.disabled"
   | "disabled.self_test_failed.disabled"
+  | "disabled.adapter_or_pin_promoted_self_test_passed.unverified"
   | "disabled.adapter_or_pin_promoted_self_test_passed.disabled"
+  | "disabled.fix_or_pin_promoted_evals_passed.degraded_incompatible"
+  | "disabled.fix_or_pin_promoted_evals_passed.unverified"
   | "disabled.fix_or_pin_promoted_evals_passed.disabled"
   | "disabled.window_reset.disabled"
   | "disabled.sustained_errors.disabled"
   | "disabled.probe_succeeded.disabled"
   | "disabled.ramp_passed.disabled"
   | "disabled.probe_failed.disabled"
+  | "disabled.cred_probe_passed.disabled"
+  | "disabled.cred_probe_passed.degraded_incompatible"
+  | "disabled.cred_probe_passed.unverified"
+  | "disabled.cred_probe_passed.degraded_behaviour"
+  | "disabled.cred_probe_passed.down"
+  | "disabled.cred_probe_passed.recovering"
+  | "disabled.cred_probe_passed.rate_limited"
   | "disabled.cred_probe_passed.healthy"
+  | "disabled.owner_exception_enabled.disabled"
+  | "disabled.owner_exception_enabled.degraded_incompatible"
+  | "disabled.owner_exception_enabled.unverified"
+  | "disabled.owner_exception_enabled.degraded_behaviour"
+  | "disabled.owner_exception_enabled.down"
+  | "disabled.owner_exception_enabled.recovering"
+  | "disabled.owner_exception_enabled.rate_limited"
   | "disabled.owner_exception_enabled.healthy";
 
 export const PROVIDER_HEALTH_INITIAL = "unregistered" satisfies ProviderHealthTag;
@@ -149,8 +215,12 @@ export function providerHealthStep(
         return null;
       }
       if (type === "self_test_and_probe_passed") {
-        if (guard("probe_eligible")) return { id: "unverified.self_test_and_probe_passed.healthy", to: "healthy" };
-        return { id: "unverified.self_test_and_probe_passed.disabled", to: "disabled" };
+        if (guard("probe_ineligible")) return { id: "unverified.self_test_and_probe_passed.disabled", to: "disabled" };
+        if (guard("behaviour_outstanding")) return { id: "unverified.self_test_and_probe_passed.degraded_behaviour", to: "degraded_behaviour" };
+        if (guard("outage_down")) return { id: "unverified.self_test_and_probe_passed.down", to: "down" };
+        if (guard("outage_recovering")) return { id: "unverified.self_test_and_probe_passed.recovering", to: "recovering" };
+        if (guard("window_outstanding")) return { id: "unverified.self_test_and_probe_passed.rate_limited", to: "rate_limited" };
+        return { id: "unverified.self_test_and_probe_passed.healthy", to: "healthy" };
       }
       if (type === "self_test_failed") {
         return { id: "unverified.self_test_failed.degraded_incompatible", to: "degraded_incompatible" };
@@ -160,6 +230,22 @@ export function providerHealthStep(
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "unverified.image_promoted_probe_failed.disabled", to: "disabled" };
+      }
+      if (type === "cred_probe_passed") {
+        if (guard("probe_ineligible")) return { id: "unverified.cred_probe_passed.disabled", to: "disabled" };
+        if (guard("self_test_unverified")) return { id: "unverified.cred_probe_passed.unverified", to: "unverified" };
+        if (guard("behaviour_outstanding")) return { id: "unverified.cred_probe_passed.degraded_behaviour", to: "degraded_behaviour" };
+        if (guard("outage_down")) return { id: "unverified.cred_probe_passed.down", to: "down" };
+        if (guard("outage_recovering")) return { id: "unverified.cred_probe_passed.recovering", to: "recovering" };
+        if (guard("window_outstanding")) return { id: "unverified.cred_probe_passed.rate_limited", to: "rate_limited" };
+        return { id: "unverified.cred_probe_passed.healthy", to: "healthy" };
+      }
+      if (type === "window_reset") {
+        if (guard("window_outstanding")) return { id: "unverified.window_reset.unverified", to: "unverified" };
+        return null;
+      }
+      if (type === "owner_exception_enabled") {
+        return { id: "unverified.owner_exception_enabled.unverified", to: "unverified" };
       }
       if (type === "owner_exception_revoked") {
         if (guard("relying_on_exception")) return { id: "unverified.owner_exception_revoked.disabled", to: "disabled" };
@@ -189,6 +275,13 @@ export function providerHealthStep(
       if (type === "image_promoted_probe_failed") {
         return { id: "healthy.image_promoted_probe_failed.disabled", to: "disabled" };
       }
+      if (type === "cred_probe_passed") {
+        if (guard("probe_ineligible")) return { id: "healthy.cred_probe_passed.disabled", to: "disabled" };
+        return { id: "healthy.cred_probe_passed.healthy", to: "healthy" };
+      }
+      if (type === "owner_exception_enabled") {
+        return { id: "healthy.owner_exception_enabled.healthy", to: "healthy" };
+      }
       if (type === "owner_exception_revoked") {
         if (guard("relying_on_exception")) return { id: "healthy.owner_exception_revoked.disabled", to: "disabled" };
         return { id: "healthy.owner_exception_revoked.healthy", to: "healthy" };
@@ -211,6 +304,13 @@ export function providerHealthStep(
       if (type === "image_promoted_probe_failed") {
         return { id: "rate_limited.image_promoted_probe_failed.disabled", to: "disabled" };
       }
+      if (type === "cred_probe_passed") {
+        if (guard("probe_ineligible")) return { id: "rate_limited.cred_probe_passed.disabled", to: "disabled" };
+        return { id: "rate_limited.cred_probe_passed.rate_limited", to: "rate_limited" };
+      }
+      if (type === "owner_exception_enabled") {
+        return { id: "rate_limited.owner_exception_enabled.rate_limited", to: "rate_limited" };
+      }
       if (type === "owner_exception_revoked") {
         if (guard("relying_on_exception")) return { id: "rate_limited.owner_exception_revoked.disabled", to: "disabled" };
         return { id: "rate_limited.owner_exception_revoked.rate_limited", to: "rate_limited" };
@@ -224,11 +324,22 @@ export function providerHealthStep(
       if (type === "probe_succeeded") {
         return { id: "down.probe_succeeded.recovering", to: "recovering" };
       }
+      if (type === "window_reset") {
+        if (guard("window_outstanding")) return { id: "down.window_reset.down", to: "down" };
+        return null;
+      }
       if (type === "cred_probe_failed") {
         return { id: "down.cred_probe_failed.disabled", to: "disabled" };
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "down.image_promoted_probe_failed.disabled", to: "disabled" };
+      }
+      if (type === "cred_probe_passed") {
+        if (guard("probe_ineligible")) return { id: "down.cred_probe_passed.disabled", to: "disabled" };
+        return { id: "down.cred_probe_passed.down", to: "down" };
+      }
+      if (type === "owner_exception_enabled") {
+        return { id: "down.owner_exception_enabled.down", to: "down" };
       }
       if (type === "owner_exception_revoked") {
         if (guard("relying_on_exception")) return { id: "down.owner_exception_revoked.disabled", to: "disabled" };
@@ -241,16 +352,28 @@ export function providerHealthStep(
         return null;
       }
       if (type === "ramp_passed") {
+        if (guard("window_outstanding")) return { id: "recovering.ramp_passed.rate_limited", to: "rate_limited" };
         return { id: "recovering.ramp_passed.healthy", to: "healthy" };
       }
       if (type === "probe_failed") {
         return { id: "recovering.probe_failed.down", to: "down" };
+      }
+      if (type === "window_reset") {
+        if (guard("window_outstanding")) return { id: "recovering.window_reset.recovering", to: "recovering" };
+        return null;
       }
       if (type === "cred_probe_failed") {
         return { id: "recovering.cred_probe_failed.disabled", to: "disabled" };
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "recovering.image_promoted_probe_failed.disabled", to: "disabled" };
+      }
+      if (type === "cred_probe_passed") {
+        if (guard("probe_ineligible")) return { id: "recovering.cred_probe_passed.disabled", to: "disabled" };
+        return { id: "recovering.cred_probe_passed.recovering", to: "recovering" };
+      }
+      if (type === "owner_exception_enabled") {
+        return { id: "recovering.owner_exception_enabled.recovering", to: "recovering" };
       }
       if (type === "owner_exception_revoked") {
         if (guard("relying_on_exception")) return { id: "recovering.owner_exception_revoked.disabled", to: "disabled" };
@@ -263,13 +386,29 @@ export function providerHealthStep(
         return null;
       }
       if (type === "adapter_or_pin_promoted_self_test_passed") {
+        if (guard("probe_unprobed")) return { id: "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.unverified", to: "unverified" };
+        if (guard("behaviour_outstanding")) return { id: "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.degraded_behaviour", to: "degraded_behaviour" };
+        if (guard("outage_down")) return { id: "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.down", to: "down" };
+        if (guard("outage_recovering")) return { id: "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.recovering", to: "recovering" };
+        if (guard("window_outstanding")) return { id: "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.rate_limited", to: "rate_limited" };
         return { id: "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.healthy", to: "healthy" };
+      }
+      if (type === "window_reset") {
+        if (guard("window_outstanding")) return { id: "degraded_incompatible.window_reset.degraded_incompatible", to: "degraded_incompatible" };
+        return null;
       }
       if (type === "cred_probe_failed") {
         return { id: "degraded_incompatible.cred_probe_failed.disabled", to: "disabled" };
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "degraded_incompatible.image_promoted_probe_failed.disabled", to: "disabled" };
+      }
+      if (type === "cred_probe_passed") {
+        if (guard("probe_ineligible")) return { id: "degraded_incompatible.cred_probe_passed.disabled", to: "disabled" };
+        return { id: "degraded_incompatible.cred_probe_passed.degraded_incompatible", to: "degraded_incompatible" };
+      }
+      if (type === "owner_exception_enabled") {
+        return { id: "degraded_incompatible.owner_exception_enabled.degraded_incompatible", to: "degraded_incompatible" };
       }
       if (type === "owner_exception_revoked") {
         if (guard("relying_on_exception")) return { id: "degraded_incompatible.owner_exception_revoked.disabled", to: "disabled" };
@@ -282,13 +421,28 @@ export function providerHealthStep(
         return null;
       }
       if (type === "fix_or_pin_promoted_evals_passed") {
+        if (guard("probe_unprobed")) return { id: "degraded_behaviour.fix_or_pin_promoted_evals_passed.unverified", to: "unverified" };
+        if (guard("outage_down")) return { id: "degraded_behaviour.fix_or_pin_promoted_evals_passed.down", to: "down" };
+        if (guard("outage_recovering")) return { id: "degraded_behaviour.fix_or_pin_promoted_evals_passed.recovering", to: "recovering" };
+        if (guard("window_outstanding")) return { id: "degraded_behaviour.fix_or_pin_promoted_evals_passed.rate_limited", to: "rate_limited" };
         return { id: "degraded_behaviour.fix_or_pin_promoted_evals_passed.healthy", to: "healthy" };
+      }
+      if (type === "window_reset") {
+        if (guard("window_outstanding")) return { id: "degraded_behaviour.window_reset.degraded_behaviour", to: "degraded_behaviour" };
+        return null;
       }
       if (type === "cred_probe_failed") {
         return { id: "degraded_behaviour.cred_probe_failed.disabled", to: "disabled" };
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "degraded_behaviour.image_promoted_probe_failed.disabled", to: "disabled" };
+      }
+      if (type === "cred_probe_passed") {
+        if (guard("probe_ineligible")) return { id: "degraded_behaviour.cred_probe_passed.disabled", to: "disabled" };
+        return { id: "degraded_behaviour.cred_probe_passed.degraded_behaviour", to: "degraded_behaviour" };
+      }
+      if (type === "owner_exception_enabled") {
+        return { id: "degraded_behaviour.owner_exception_enabled.degraded_behaviour", to: "degraded_behaviour" };
       }
       if (type === "owner_exception_revoked") {
         if (guard("relying_on_exception")) return { id: "degraded_behaviour.owner_exception_revoked.disabled", to: "disabled" };
@@ -313,10 +467,13 @@ export function providerHealthStep(
         return { id: "disabled.self_test_failed.disabled", to: "disabled" };
       }
       if (type === "adapter_or_pin_promoted_self_test_passed") {
+        if (guard("self_test_outstanding_new_tuple")) return { id: "disabled.adapter_or_pin_promoted_self_test_passed.unverified", to: "unverified" };
         if (guard("self_test_outstanding")) return { id: "disabled.adapter_or_pin_promoted_self_test_passed.disabled", to: "disabled" };
         return null;
       }
       if (type === "fix_or_pin_promoted_evals_passed") {
+        if (guard("behaviour_outstanding_new_tuple_self_test_failed")) return { id: "disabled.fix_or_pin_promoted_evals_passed.degraded_incompatible", to: "degraded_incompatible" };
+        if (guard("behaviour_outstanding_new_tuple")) return { id: "disabled.fix_or_pin_promoted_evals_passed.unverified", to: "unverified" };
         if (guard("behaviour_outstanding")) return { id: "disabled.fix_or_pin_promoted_evals_passed.disabled", to: "disabled" };
         return null;
       }
@@ -341,12 +498,24 @@ export function providerHealthStep(
         return null;
       }
       if (type === "cred_probe_passed") {
-        if (guard("probe_isolated_and_checks_clear")) return { id: "disabled.cred_probe_passed.healthy", to: "healthy" };
-        return null;
+        if (guard("probe_ineligible")) return { id: "disabled.cred_probe_passed.disabled", to: "disabled" };
+        if (guard("self_test_failed_outstanding")) return { id: "disabled.cred_probe_passed.degraded_incompatible", to: "degraded_incompatible" };
+        if (guard("self_test_unverified")) return { id: "disabled.cred_probe_passed.unverified", to: "unverified" };
+        if (guard("behaviour_outstanding")) return { id: "disabled.cred_probe_passed.degraded_behaviour", to: "degraded_behaviour" };
+        if (guard("outage_down")) return { id: "disabled.cred_probe_passed.down", to: "down" };
+        if (guard("outage_recovering")) return { id: "disabled.cred_probe_passed.recovering", to: "recovering" };
+        if (guard("window_outstanding")) return { id: "disabled.cred_probe_passed.rate_limited", to: "rate_limited" };
+        return { id: "disabled.cred_probe_passed.healthy", to: "healthy" };
       }
       if (type === "owner_exception_enabled") {
-        if (guard("probe_readable_compensated_and_checks_clear")) return { id: "disabled.owner_exception_enabled.healthy", to: "healthy" };
-        return null;
+        if (guard("probe_ineligible")) return { id: "disabled.owner_exception_enabled.disabled", to: "disabled" };
+        if (guard("self_test_failed_outstanding")) return { id: "disabled.owner_exception_enabled.degraded_incompatible", to: "degraded_incompatible" };
+        if (guard("self_test_unverified")) return { id: "disabled.owner_exception_enabled.unverified", to: "unverified" };
+        if (guard("behaviour_outstanding")) return { id: "disabled.owner_exception_enabled.degraded_behaviour", to: "degraded_behaviour" };
+        if (guard("outage_down")) return { id: "disabled.owner_exception_enabled.down", to: "down" };
+        if (guard("outage_recovering")) return { id: "disabled.owner_exception_enabled.recovering", to: "recovering" };
+        if (guard("window_outstanding")) return { id: "disabled.owner_exception_enabled.rate_limited", to: "rate_limited" };
+        return { id: "disabled.owner_exception_enabled.healthy", to: "healthy" };
       }
       return null;
     default:

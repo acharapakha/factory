@@ -342,3 +342,44 @@ test("binding_exhausted picks earliest clear-all reset across candidates and com
     [30_000, 60_000, 120_000, 240_000, 480_000, 900_000, 900_000, 900_000],
   );
 });
+
+// Why: quota data stored under the wrong account key must be refused as invalid input rather than silently
+// ignored (which would fail open and select profiles on an exhausted account).
+test("miskeyed quota observations are refused instead of failing open", () => {
+  const exhausted5h: QuotaWindow = {
+    kind: "5h",
+    unit: "percent",
+    remaining: 0,
+    limitReached: true,
+    resetsAt: "2026-12-22T15:00:00.000Z",
+  };
+  const result = nextProfile({
+    binding: { chain: ["claude-deep", "claude-fast"] },
+    profiles: PROFILES,
+    candidates: {
+      "claude-deep": candidate("acct-a"),
+      "claude-fast": candidate("acct-a"),
+    },
+    quotas: {
+      "acct-b": quota("claude", "acct-a", [exhausted5h], { availability: "limited" }),
+    },
+    clock: clockAt("2026-12-22T11:00:00.000Z"),
+  });
+  assert.deepEqual(result, {
+    ok: false,
+    error: { code: "invalid_input", reason: "quota_account_key_mismatch" },
+  });
+});
+
+// Why: wire instant parsing must enforce non-negative epoch bounds, leap years and strict UTC millisecond spelling
+// so pre-epoch timestamps or malformed dates never become valid reset deadlines.
+test("parseWireInstant enforces epoch range, leap-year calendar and strict UTC spelling", () => {
+  assert.equal(parseWireInstant("1970-01-01T00:00:00.000Z"), 0);
+  assert.equal(parseWireInstant("1969-12-31T23:59:59.999Z"), null);
+  assert.equal(parseWireInstant("2024-02-29T00:00:00.000Z"), 1_709_164_800_000);
+  assert.equal(parseWireInstant("2000-02-29T00:00:00.000Z"), 951_782_400_000);
+  assert.equal(parseWireInstant("1900-02-29T00:00:00.000Z"), null);
+  assert.equal(parseWireInstant("2026-02-29T00:00:00.000Z"), null);
+  assert.equal(parseWireInstant("2026-12-22T11:00:00+00:00"), null);
+  assert.equal(parseWireInstant("2026-12-22T11:00:00Z"), null);
+});

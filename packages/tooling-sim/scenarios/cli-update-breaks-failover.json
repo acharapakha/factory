@@ -73,7 +73,10 @@
     {
       "i": "ph",
       "e": "adapter_or_pin_promoted_self_test_passed",
-      "expect": "healthy"
+      "g": {
+        "probe_unprobed": true
+      },
+      "expect": "unverified"
     },
     {
       "i": "cp",
@@ -83,10 +86,10 @@
     },
     {
       "assert": {
-        "ph": "healthy",
+        "ph": "unverified",
         "cp": "unprobed"
       },
-      "why": "health says `healthy` while the probe is `unprobed`: not schedulable, because schedulable = healthy ∧ probe passed"
+      "why": "promoting a new tuple leaves health unverified and probe unprobed until the new probe passes"
     },
     {
       "i": "cp",
@@ -98,6 +101,19 @@
       "e": "result_isolated",
       "expect": "isolated",
       "note": "schedulable again only now"
+    },
+    {
+      "i": "ph",
+      "e": "cred_probe_passed",
+      "g": {
+        "probe_ineligible": false,
+        "self_test_unverified": false,
+        "behaviour_outstanding": false,
+        "outage_down": false,
+        "outage_recovering": false,
+        "window_outstanding": false
+      },
+      "expect": "healthy"
     }
   ],
   "mustHold": [

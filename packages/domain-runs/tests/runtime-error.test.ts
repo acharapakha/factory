@@ -66,7 +66,7 @@ test("submission phase selects presenting vs executing loss events that turnExec
   assert.deepEqual(killedMidTurn, {
     errorClass: "transient",
     inputPossiblySent: true,
-    retryable: true,
+    retryable: false,
     turnEvents: ["adapter_turn_started", "process_killed"],
   });
   assert.deepEqual(reduceLoss({ kind: "process_killed", submissionPhase: "submitted" }), {
@@ -78,8 +78,8 @@ test("submission phase selects presenting vs executing loss events that turnExec
 });
 
 // Why: a timeout or heartbeat loss is always ambiguous, never proof that input was unseen; even if reported as
-// before_input it must mark inputPossiblySent true and reduce adapter_turn_started then heartbeat_lost.
-test("timeouts and heartbeat losses are always treated as possibly submitted", () => {
+// before_input it must mark inputPossiblySent true, disallow direct retry, and reduce adapter_turn_started then heartbeat_lost.
+test("timeouts and heartbeat losses are always treated as possibly submitted and never retryable", () => {
   for (const kind of ["timeout", "heartbeat_lost"] as const) {
     for (const submissionPhase of ["before_input", "unknown", "submitted"] as const) {
       const mapped = classifyRuntimeError({ kind, submissionPhase });
@@ -88,7 +88,7 @@ test("timeouts and heartbeat losses are always treated as possibly submitted", (
         {
           errorClass: "transient",
           inputPossiblySent: true,
-          retryable: true,
+          retryable: false,
           turnEvents: ["adapter_turn_started", "heartbeat_lost"],
         },
         `${kind} × ${submissionPhase}`,
@@ -99,6 +99,32 @@ test("timeouts and heartbeat losses are always treated as possibly submitted", (
         fence: F1,
         cause: "heartbeat_lost",
       });
+    }
+  }
+});
+
+// Why: any error after input may have been sent must never report retryable: true, even for transient failures;
+// only proven pre-submission transient failures are directly retryable.
+test("errors after input may have been sent never report retryable", () => {
+  const kinds = ["runtime_error", "process_killed", "heartbeat_lost", "timeout", "protocol_mismatch"] as const;
+  const classes = [undefined, "transient", "auth", "adapter_incompatible", "fatal"] as const;
+  const phases = [undefined, "before_input", "submitted", "unknown"] as const;
+  for (const kind of kinds) {
+    for (const errorClass of classes) {
+      for (const submissionPhase of phases) {
+        const mapped = classifyRuntimeError({
+          kind,
+          ...(errorClass !== undefined ? { errorClass } : {}),
+          ...(submissionPhase !== undefined ? { submissionPhase } : {}),
+        });
+        if (mapped.inputPossiblySent) {
+          assert.equal(
+            mapped.retryable,
+            false,
+            `${kind}/${String(errorClass)}/${String(submissionPhase)} cannot be retryable when inputPossiblySent`,
+          );
+        }
+      }
     }
   }
 });

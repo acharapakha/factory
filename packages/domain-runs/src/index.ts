@@ -33,9 +33,10 @@ export {
 export {
   applyProviderHealthEvents,
   createProviderHealth,
-  type ProviderHealthChecks,
+  deriveProviderHealthTag,
   type ProviderHealthEffect,
   type ProviderHealthEvent,
+  type ProviderHealthFacts,
   type ProviderHealthRejection,
   type ProviderHealthState,
   providerHealthTransition,

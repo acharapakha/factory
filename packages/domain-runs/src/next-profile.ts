@@ -315,6 +315,16 @@ export function nextProfile(input: ProfileSelectionInput): Result<ProfileSelecti
   if (!isInstant(now)) return err({ code: "invalid_input", reason: "clock" });
 
   const { binding, profiles, candidates, quotas } = input;
+  if (quotas !== undefined) {
+    if (!isRecord(quotas) || Array.isArray(quotas)) {
+      return err({ code: "invalid_input", reason: "quotas" });
+    }
+    for (const [accountKey, state] of Object.entries(quotas)) {
+      if (!isRecord(state) || !isText(state.providerAccountRef) || state.providerAccountRef !== accountKey) {
+        return err({ code: "invalid_input", reason: "quota_account_key_mismatch" });
+      }
+    }
+  }
   if (binding.chain.length === 0) return err({ code: "EMPTY_ACTIVE_BINDING" });
 
   const skipped: SkippedProfile[] = [];

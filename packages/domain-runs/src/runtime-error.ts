@@ -63,8 +63,9 @@ function resolveClass(report: RuntimeErrorReport): RuntimeErrorClass | null {
 
 /**
  * Classifies a runtime or host loss report into its canonical error class, whether input could have
- * been seen by the model, whether the same profile may retry, and the `turn_execution` events to
- * reduce from `presenting`. Timeouts and unknown phases always assume input was possibly sent.
+ * been seen by the model, whether a direct pre-submission retry is safe on the same profile, and the
+ * `turn_execution` events to reduce from `presenting`. Timeouts and unknown phases always assume
+ * input was possibly sent, and any possibly-submitted error is never directly retryable.
  */
 export function classifyRuntimeError(report: RuntimeErrorReport): RuntimeErrorClassification {
   if (!isRecord(report) || !KNOWN_KINDS.has(report.kind)) return FAIL_CLOSED;
@@ -73,7 +74,7 @@ export function classifyRuntimeError(report: RuntimeErrorReport): RuntimeErrorCl
 
   const isTimeout = report.kind === "timeout" || report.kind === "heartbeat_lost";
   const inputPossiblySent = isTimeout || report.submissionPhase !== "before_input";
-  const retryable = errorClass === "transient";
+  const retryable = errorClass === "transient" && !inputPossiblySent;
 
   let turnEvents: TurnLossStep;
   if (!inputPossiblySent) {

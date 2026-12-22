@@ -49,13 +49,37 @@
     {
       "from": "unverified",
       "event": "self_test_and_probe_passed",
-      "to": "healthy",
-      "guard": "probe_eligible"
+      "to": "disabled",
+      "guard": "probe_ineligible"
     },
     {
       "from": "unverified",
       "event": "self_test_and_probe_passed",
-      "to": "disabled"
+      "to": "degraded_behaviour",
+      "guard": "behaviour_outstanding"
+    },
+    {
+      "from": "unverified",
+      "event": "self_test_and_probe_passed",
+      "to": "down",
+      "guard": "outage_down"
+    },
+    {
+      "from": "unverified",
+      "event": "self_test_and_probe_passed",
+      "to": "recovering",
+      "guard": "outage_recovering"
+    },
+    {
+      "from": "unverified",
+      "event": "self_test_and_probe_passed",
+      "to": "rate_limited",
+      "guard": "window_outstanding"
+    },
+    {
+      "from": "unverified",
+      "event": "self_test_and_probe_passed",
+      "to": "healthy"
     },
     {
       "from": "unverified",
@@ -71,6 +95,58 @@
       "from": "unverified",
       "event": "image_promoted_probe_failed",
       "to": "disabled"
+    },
+    {
+      "from": "unverified",
+      "event": "cred_probe_passed",
+      "to": "disabled",
+      "guard": "probe_ineligible"
+    },
+    {
+      "from": "unverified",
+      "event": "cred_probe_passed",
+      "to": "unverified",
+      "guard": "self_test_unverified"
+    },
+    {
+      "from": "unverified",
+      "event": "cred_probe_passed",
+      "to": "degraded_behaviour",
+      "guard": "behaviour_outstanding"
+    },
+    {
+      "from": "unverified",
+      "event": "cred_probe_passed",
+      "to": "down",
+      "guard": "outage_down"
+    },
+    {
+      "from": "unverified",
+      "event": "cred_probe_passed",
+      "to": "recovering",
+      "guard": "outage_recovering"
+    },
+    {
+      "from": "unverified",
+      "event": "cred_probe_passed",
+      "to": "rate_limited",
+      "guard": "window_outstanding"
+    },
+    {
+      "from": "unverified",
+      "event": "cred_probe_passed",
+      "to": "healthy"
+    },
+    {
+      "from": "unverified",
+      "event": "window_reset",
+      "to": "unverified",
+      "guard": "window_outstanding"
+    },
+    {
+      "from": "unverified",
+      "event": "owner_exception_enabled",
+      "to": "unverified"
     },
     {
       "from": "unverified",
@@ -121,6 +197,22 @@
     },
     {
       "from": "healthy",
+      "event": "cred_probe_passed",
+      "to": "disabled",
+      "guard": "probe_ineligible"
+    },
+    {
+      "from": "healthy",
+      "event": "cred_probe_passed",
+      "to": "healthy"
+    },
+    {
+      "from": "healthy",
+      "event": "owner_exception_enabled",
+      "to": "healthy"
+    },
+    {
+      "from": "healthy",
       "event": "owner_exception_revoked",
       "to": "disabled",
       "guard": "relying_on_exception"
@@ -158,6 +250,22 @@
     },
     {
       "from": "rate_limited",
+      "event": "cred_probe_passed",
+      "to": "disabled",
+      "guard": "probe_ineligible"
+    },
+    {
+      "from": "rate_limited",
+      "event": "cred_probe_passed",
+      "to": "rate_limited"
+    },
+    {
+      "from": "rate_limited",
+      "event": "owner_exception_enabled",
+      "to": "rate_limited"
+    },
+    {
+      "from": "rate_limited",
       "event": "owner_exception_revoked",
       "to": "disabled",
       "guard": "relying_on_exception"
@@ -180,6 +288,12 @@
     },
     {
       "from": "down",
+      "event": "window_reset",
+      "to": "down",
+      "guard": "window_outstanding"
+    },
+    {
+      "from": "down",
       "event": "cred_probe_failed",
       "to": "disabled"
     },
@@ -187,6 +301,22 @@
       "from": "down",
       "event": "image_promoted_probe_failed",
       "to": "disabled"
+    },
+    {
+      "from": "down",
+      "event": "cred_probe_passed",
+      "to": "disabled",
+      "guard": "probe_ineligible"
+    },
+    {
+      "from": "down",
+      "event": "cred_probe_passed",
+      "to": "down"
+    },
+    {
+      "from": "down",
+      "event": "owner_exception_enabled",
+      "to": "down"
     },
     {
       "from": "down",
@@ -208,12 +338,24 @@
     {
       "from": "recovering",
       "event": "ramp_passed",
+      "to": "rate_limited",
+      "guard": "window_outstanding"
+    },
+    {
+      "from": "recovering",
+      "event": "ramp_passed",
       "to": "healthy"
     },
     {
       "from": "recovering",
       "event": "probe_failed",
       "to": "down"
+    },
+    {
+      "from": "recovering",
+      "event": "window_reset",
+      "to": "recovering",
+      "guard": "window_outstanding"
     },
     {
       "from": "recovering",
@@ -224,6 +366,22 @@
       "from": "recovering",
       "event": "image_promoted_probe_failed",
       "to": "disabled"
+    },
+    {
+      "from": "recovering",
+      "event": "cred_probe_passed",
+      "to": "disabled",
+      "guard": "probe_ineligible"
+    },
+    {
+      "from": "recovering",
+      "event": "cred_probe_passed",
+      "to": "recovering"
+    },
+    {
+      "from": "recovering",
+      "event": "owner_exception_enabled",
+      "to": "recovering"
     },
     {
       "from": "recovering",
@@ -245,7 +403,43 @@
     {
       "from": "degraded_incompatible",
       "event": "adapter_or_pin_promoted_self_test_passed",
+      "to": "unverified",
+      "guard": "probe_unprobed"
+    },
+    {
+      "from": "degraded_incompatible",
+      "event": "adapter_or_pin_promoted_self_test_passed",
+      "to": "degraded_behaviour",
+      "guard": "behaviour_outstanding"
+    },
+    {
+      "from": "degraded_incompatible",
+      "event": "adapter_or_pin_promoted_self_test_passed",
+      "to": "down",
+      "guard": "outage_down"
+    },
+    {
+      "from": "degraded_incompatible",
+      "event": "adapter_or_pin_promoted_self_test_passed",
+      "to": "recovering",
+      "guard": "outage_recovering"
+    },
+    {
+      "from": "degraded_incompatible",
+      "event": "adapter_or_pin_promoted_self_test_passed",
+      "to": "rate_limited",
+      "guard": "window_outstanding"
+    },
+    {
+      "from": "degraded_incompatible",
+      "event": "adapter_or_pin_promoted_self_test_passed",
       "to": "healthy"
+    },
+    {
+      "from": "degraded_incompatible",
+      "event": "window_reset",
+      "to": "degraded_incompatible",
+      "guard": "window_outstanding"
     },
     {
       "from": "degraded_incompatible",
@@ -256,6 +450,22 @@
       "from": "degraded_incompatible",
       "event": "image_promoted_probe_failed",
       "to": "disabled"
+    },
+    {
+      "from": "degraded_incompatible",
+      "event": "cred_probe_passed",
+      "to": "disabled",
+      "guard": "probe_ineligible"
+    },
+    {
+      "from": "degraded_incompatible",
+      "event": "cred_probe_passed",
+      "to": "degraded_incompatible"
+    },
+    {
+      "from": "degraded_incompatible",
+      "event": "owner_exception_enabled",
+      "to": "degraded_incompatible"
     },
     {
       "from": "degraded_incompatible",
@@ -277,7 +487,37 @@
     {
       "from": "degraded_behaviour",
       "event": "fix_or_pin_promoted_evals_passed",
+      "to": "unverified",
+      "guard": "probe_unprobed"
+    },
+    {
+      "from": "degraded_behaviour",
+      "event": "fix_or_pin_promoted_evals_passed",
+      "to": "down",
+      "guard": "outage_down"
+    },
+    {
+      "from": "degraded_behaviour",
+      "event": "fix_or_pin_promoted_evals_passed",
+      "to": "recovering",
+      "guard": "outage_recovering"
+    },
+    {
+      "from": "degraded_behaviour",
+      "event": "fix_or_pin_promoted_evals_passed",
+      "to": "rate_limited",
+      "guard": "window_outstanding"
+    },
+    {
+      "from": "degraded_behaviour",
+      "event": "fix_or_pin_promoted_evals_passed",
       "to": "healthy"
+    },
+    {
+      "from": "degraded_behaviour",
+      "event": "window_reset",
+      "to": "degraded_behaviour",
+      "guard": "window_outstanding"
     },
     {
       "from": "degraded_behaviour",
@@ -288,6 +528,22 @@
       "from": "degraded_behaviour",
       "event": "image_promoted_probe_failed",
       "to": "disabled"
+    },
+    {
+      "from": "degraded_behaviour",
+      "event": "cred_probe_passed",
+      "to": "disabled",
+      "guard": "probe_ineligible"
+    },
+    {
+      "from": "degraded_behaviour",
+      "event": "cred_probe_passed",
+      "to": "degraded_behaviour"
+    },
+    {
+      "from": "degraded_behaviour",
+      "event": "owner_exception_enabled",
+      "to": "degraded_behaviour"
     },
     {
       "from": "degraded_behaviour",
@@ -329,8 +585,26 @@
     {
       "from": "disabled",
       "event": "adapter_or_pin_promoted_self_test_passed",
+      "to": "unverified",
+      "guard": "self_test_outstanding_new_tuple"
+    },
+    {
+      "from": "disabled",
+      "event": "adapter_or_pin_promoted_self_test_passed",
       "to": "disabled",
       "guard": "self_test_outstanding"
+    },
+    {
+      "from": "disabled",
+      "event": "fix_or_pin_promoted_evals_passed",
+      "to": "degraded_incompatible",
+      "guard": "behaviour_outstanding_new_tuple_self_test_failed"
+    },
+    {
+      "from": "disabled",
+      "event": "fix_or_pin_promoted_evals_passed",
+      "to": "unverified",
+      "guard": "behaviour_outstanding_new_tuple"
     },
     {
       "from": "disabled",
@@ -371,14 +645,96 @@
     {
       "from": "disabled",
       "event": "cred_probe_passed",
-      "to": "healthy",
-      "guard": "probe_isolated_and_checks_clear"
+      "to": "disabled",
+      "guard": "probe_ineligible"
+    },
+    {
+      "from": "disabled",
+      "event": "cred_probe_passed",
+      "to": "degraded_incompatible",
+      "guard": "self_test_failed_outstanding"
+    },
+    {
+      "from": "disabled",
+      "event": "cred_probe_passed",
+      "to": "unverified",
+      "guard": "self_test_unverified"
+    },
+    {
+      "from": "disabled",
+      "event": "cred_probe_passed",
+      "to": "degraded_behaviour",
+      "guard": "behaviour_outstanding"
+    },
+    {
+      "from": "disabled",
+      "event": "cred_probe_passed",
+      "to": "down",
+      "guard": "outage_down"
+    },
+    {
+      "from": "disabled",
+      "event": "cred_probe_passed",
+      "to": "recovering",
+      "guard": "outage_recovering"
+    },
+    {
+      "from": "disabled",
+      "event": "cred_probe_passed",
+      "to": "rate_limited",
+      "guard": "window_outstanding"
+    },
+    {
+      "from": "disabled",
+      "event": "cred_probe_passed",
+      "to": "healthy"
     },
     {
       "from": "disabled",
       "event": "owner_exception_enabled",
-      "to": "healthy",
-      "guard": "probe_readable_compensated_and_checks_clear"
+      "to": "disabled",
+      "guard": "probe_ineligible"
+    },
+    {
+      "from": "disabled",
+      "event": "owner_exception_enabled",
+      "to": "degraded_incompatible",
+      "guard": "self_test_failed_outstanding"
+    },
+    {
+      "from": "disabled",
+      "event": "owner_exception_enabled",
+      "to": "unverified",
+      "guard": "self_test_unverified"
+    },
+    {
+      "from": "disabled",
+      "event": "owner_exception_enabled",
+      "to": "degraded_behaviour",
+      "guard": "behaviour_outstanding"
+    },
+    {
+      "from": "disabled",
+      "event": "owner_exception_enabled",
+      "to": "down",
+      "guard": "outage_down"
+    },
+    {
+      "from": "disabled",
+      "event": "owner_exception_enabled",
+      "to": "recovering",
+      "guard": "outage_recovering"
+    },
+    {
+      "from": "disabled",
+      "event": "owner_exception_enabled",
+      "to": "rate_limited",
+      "guard": "window_outstanding"
+    },
+    {
+      "from": "disabled",
+      "event": "owner_exception_enabled",
+      "to": "healthy"
     }
   ]
 }

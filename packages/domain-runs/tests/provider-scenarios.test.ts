@@ -197,10 +197,29 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
     "codex-deep",
   );
 
-  // Only after ramp_passed does provider A return to healthy and become selectable again.
+  // After ramp_passed clears the outage, the open rate limit still holds until window_reset.
   ph = accept(providerHealthTransition, ph, { type: "ramp_passed", tuple: TUPLE_1 }).state;
+  assert.equal(ph.tag, "rate_limited");
+  const whileStillLimited = nextProfile({
+    binding: { chain: ["claude-deep", "codex-deep"] },
+    profiles: PROFILES,
+    candidates: {
+      "claude-deep": { providerAccountRef: "acct-a", health: ph.tag, evidenceEligible: true },
+      "codex-deep": { providerAccountRef: "acct-b", health: "healthy", evidenceEligible: true },
+    },
+    clock: clockAt("2026-12-22T10:12:00.000Z"),
+  });
+  assert.equal(
+    whileStillLimited.ok && whileStillLimited.value.choice.variant === "selected"
+      ? whileStillLimited.value.choice.profileId
+      : "",
+    "codex-deep",
+  );
+
+  // Only after window_reset clears the open limit does provider A return to healthy and become selectable again.
+  ph = accept(providerHealthTransition, ph, { type: "window_reset", tuple: TUPLE_1 }).state;
   assert.equal(ph.tag, "healthy");
-  const afterRamp = nextProfile({
+  const afterReset = nextProfile({
     binding: { chain: ["claude-deep", "codex-deep"] },
     profiles: PROFILES,
     candidates: {
@@ -210,7 +229,7 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
     clock: clockAt("2026-12-22T10:15:00.000Z"),
   });
   assert.equal(
-    afterRamp.ok && afterRamp.value.choice.variant === "selected" ? afterRamp.value.choice.profileId : "",
+    afterReset.ok && afterReset.value.choice.variant === "selected" ? afterReset.value.choice.profileId : "",
     "claude-deep",
   );
 });
@@ -266,13 +285,13 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
   runState = accept(runTransition, runState, { type: "failover_decided" }).state;
   assert.equal(runState.tag, "superseded");
 
-  // Promoted fix passes self-test -> health is healthy, while material_change resets probe to unprobed -> NOT eligible yet!
+  // Promoted fix on a new tuple resets probe evidence to unprobed -> health stays unverified until probed!
   ph = accept(providerHealthTransition, ph, {
     type: "adapter_or_pin_promoted_self_test_passed",
     tuple: TUPLE_2,
   }).state;
   cp = accept(credentialProbeTransition, cp, { type: "material_change", tuple: TUPLE_2 }).state;
-  assert.equal(ph.tag, "healthy");
+  assert.equal(ph.tag, "unverified");
   assert.equal(cp.tag, "unprobed");
 
   const whileUnprobed = nextProfile({
@@ -293,7 +312,7 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
     "codex-deep",
   );
 
-  // Only once the probe runs and reaches isolated for TUPLE_2 is claude-deep selected again.
+  // Only once the probe runs and reaches isolated for TUPLE_2 does health become healthy and claude-deep become selectable again.
   cp = accept(credentialProbeTransition, cp, { type: "probe_started", tuple: TUPLE_2 }).state;
   cp = accept(credentialProbeTransition, cp, {
     type: "result_isolated",
@@ -301,6 +320,12 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
     evidenceRef: "ev-2",
   }).state;
   assert.equal(cp.tag, "isolated");
+  ph = accept(providerHealthTransition, ph, {
+    type: "cred_probe_passed",
+    tuple: TUPLE_2,
+    probe: "isolated",
+  }).state;
+  assert.equal(ph.tag, "healthy");
 
   const onceProbed = nextProfile({
     binding: { chain: ["claude-deep", "codex-deep"] },
