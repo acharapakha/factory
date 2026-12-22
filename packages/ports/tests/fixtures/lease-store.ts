@@ -1,4 +1,5 @@
 import type {
+  LeaseClaim,
   LeaseSlot,
   LeaseStore,
   LeaseStoreContext,
@@ -18,6 +19,28 @@ import type {
 } from "@acharapakha/factory-ports/lease-store/conformance";
 
 export type Fault =
+  | "allows_held_for_verification_grant"
+  | "allows_release_pending_grant"
+  | "allows_resetting_grant"
+  | "renews_older_generation"
+  | "releases_older_generation"
+  | "resets_older_generation"
+  | "leaks_sweep"
+  | "leaks_transition"
+  | "leaks_status"
+  | "leaks_slots"
+  | "leaks_queue"
+  | "accepts_split_generation"
+  | "accepts_partial_grant"
+  | "renews_one_member"
+  | "clears_queue_on_grant"
+  | "clears_queue_on_cancel"
+  | "clears_queue_on_denial"
+  | "ignores_denials"
+  | "checks_one_member"
+  | "grants_after_denial"
+  | "grants_twice"
+  | "swallows_decision_error"
   | "drops_capability"
   | "unavailable"
   | "reuses_live_name"
@@ -40,7 +63,7 @@ export type Fault =
   | "ignores_generation"
   | "ignores_reset_attempt"
   | "ignores_expected_state"
-  | "allows_quarantine_grant"
+  | "allows_quarantined_grant"
   | "does_not_bump_on_transition"
   | "leaks_projects"
   | "loses_renew_audit"
@@ -95,6 +118,10 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
     projects.set(id, found);
     return found;
   }
+  // A missing project predicate reads the first tenant's rows instead.
+  function scoped(ctx: LeaseStoreContext, leak: Fault): Project {
+    return fault === leak ? (projects.values().next().value ?? project(ctx)) : project(ctx);
+  }
   function fenceMatches(data: Project, wanted: RunFence): boolean {
     const fence = data.fence;
     return (
@@ -143,7 +170,7 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
       return ok(resource);
     },
     async updateResourceStatus(ctx, input) {
-      const data = project(ctx);
+      const data = project(ctx).resources.has(input.resourceId) ? project(ctx) : scoped(ctx, "leaks_status");
       const found = data.resources.get(input.resourceId);
       if (found === undefined) return err("not_found");
       if (found.status !== input.expectedStatus) return err("invalid_state");
@@ -179,19 +206,50 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
       const decision = decide(
         structuredClone({
           resources,
-          slots: data.slots.filter((slot) => resourceIds.includes(slot.resourceId) && slot.state !== "available"),
-          queue: queueWithFences(data).filter((entry) => resourceIds.includes(entry.resourceId)),
+          slots: scoped(ctx, "leaks_slots").slots.filter(
+            (slot) => resourceIds.includes(slot.resourceId) && slot.state !== "available",
+          ),
+          queue: queueWithFences(scoped(ctx, "leaks_queue")).filter((entry) => resourceIds.includes(entry.resourceId)),
           ...(existing === undefined ? {} : { request: existing }),
           ...(opts.includeWaitGraph === true && fault !== "drops_wait_graph" ? { waitForEdges: data.edges } : {}),
         }),
       );
-      if (!decision.ok) return decision;
+      if (!decision.ok) return fault === "swallows_decision_error" ? ok(undefined) : decision;
       const plan = decision.value;
       const persisted = plan.requestDisposition;
       if (persisted !== undefined && existing !== undefined && persisted.inputDigest !== existing.inputDigest)
         return err("idempotency_conflict");
       const changed = fault === "partial_plan" ? data : structuredClone(data);
-      for (const grant of plan.grants ?? []) {
+      const grants = plan.grants ?? [];
+      for (const [requestId, members] of Map.groupBy(grants, ({ claim }) => claim.requestId)) {
+        const first = members[0];
+        if (!first) return err("invalid_state");
+        const id = requestKey(requestId, first.claim.resourceIds);
+        const prior = data.requests.get(id);
+        const granted = data.slots.some(({ claim }) => requestKey(claim.requestId, claim.resourceIds) === id);
+        if (granted && fault !== "grants_twice") return err("idempotency_conflict");
+        if (
+          !granted &&
+          prior &&
+          !data.queue.some((entry) => entry.requestId === requestId) &&
+          fault !== "grants_after_denial"
+        )
+          return err("idempotency_conflict");
+
+        // Exactly one grant per requested resource, all for the same lease.
+        const ids = new Set(members.map((member) => member.resourceId));
+        const complete = (claim: LeaseClaim) =>
+          claim.resourceIds.length === members.length && [...ids].every((id) => claim.resourceIds.includes(id));
+        if (
+          fault !== "accepts_partial_grant" &&
+          (ids.size !== members.length ||
+            members.some((member) => member.leaseId !== first.leaseId || !complete(member.claim)) ||
+            (prior && !complete(prior.claim)) ||
+            (persisted?.claim.requestId === requestId && !complete(persisted.claim)))
+        )
+          return err("invalid_state");
+      }
+      for (const grant of grants) {
         const resource = changed.resources.get(grant.resourceId);
         const bundleGeneration = Math.max(
           ...resources
@@ -203,25 +261,26 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
           resource?.status !== "active" ||
           grant.slotIndex < 0 ||
           grant.slotIndex >= resource.capacity ||
-          (fault !== "accepts_stale_grant_generation" && grant.leaseGeneration !== bundleGeneration)
+          (fault !== "accepts_stale_grant_generation" &&
+            grant.leaseGeneration !== bundleGeneration &&
+            !(fault === "accepts_split_generation" && grant.leaseGeneration === resource.nextGeneration))
         )
           return err("invalid_state");
         const occupied = changed.slots.find(
           (slot) =>
             slot.resourceId === grant.resourceId && slot.slotIndex === grant.slotIndex && slot.state !== "available",
         );
-        if (
-          occupied !== undefined &&
-          fault !== "overbooks" &&
-          !(occupied.state === "quarantined" && fault === "allows_quarantine_grant")
-        )
+        if (occupied !== undefined && fault !== "overbooks" && fault !== `allows_${occupied.state}_grant`)
           return err("conflict");
         changed.slots.push({ ...grant, state: "held_by_run" });
         changed.resources.set(resource.resourceId, {
           ...resource,
           nextGeneration: fault === "loses_generation" ? resource.nextGeneration : grant.leaseGeneration + 1,
         });
-        changed.queue = changed.queue.filter((entry) => entry.requestId !== grant.claim.requestId);
+        changed.queue =
+          fault === "clears_queue_on_grant"
+            ? []
+            : changed.queue.filter((entry) => entry.requestId !== grant.claim.requestId);
       }
       for (const claim of plan.enqueues ?? []) {
         for (const id of claim.resourceIds) {
@@ -234,7 +293,10 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
           });
         }
       }
-      for (const disposition of [...(plan.denials ?? []), ...(plan.cancellations ?? [])]) {
+      const denials = fault === "ignores_denials" ? [] : (plan.denials ?? []);
+      for (const disposition of [...denials, ...(plan.cancellations ?? [])]) {
+        if (fault === (denials.includes(disposition) ? "clears_queue_on_denial" : "clears_queue_on_cancel"))
+          changed.queue = [];
         changed.requests.set(requestKey(disposition.claim.requestId, disposition.claim.resourceIds), disposition);
         changed.queue = changed.queue.filter((entry) => entry.requestId !== disposition.claim.requestId);
       }
@@ -261,19 +323,30 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
           ? ok(receipt.status)
           : err("idempotency_conflict");
       }
-      const index = data.slots.findIndex((slot) => slot.leaseId === input.leaseId);
-      const slot = data.slots[index];
+      const members = data.slots.filter((slot) => slot.leaseId === input.leaseId);
+      const first = members[0];
       if (
+        first === undefined ||
         (fault !== "ignores_run_fence" && !fenceMatches(data, input.expectedRunFence)) ||
-        slot?.state !== "held_by_run" ||
-        (fault !== "ignores_renew_generation" && slot.leaseGeneration !== input.leaseGeneration) ||
-        slot.expiresAt === undefined ||
-        (fault === "renews_at_expiry" ? slot.expiresAt < now : slot.expiresAt <= now)
+        (fault === "checks_one_member" ? [first] : members).some(
+          (slot) =>
+            slot.state !== "held_by_run" ||
+            (fault !== "ignores_renew_generation" &&
+              (fault === "renews_older_generation"
+                ? input.leaseGeneration > slot.leaseGeneration
+                : slot.leaseGeneration !== input.leaseGeneration)) ||
+            slot.expiresAt === undefined ||
+            (fault === "renews_at_expiry" ? slot.expiresAt < now : slot.expiresAt <= now),
+        )
       )
         return err("attempt_superseded");
-      const renewed = { ...slot, expiresAt: input.newExpiresAt };
-      const result = status(renewed);
-      data.slots[index] = renewed;
+      const expiresAt = input.newExpiresAt;
+      const result = status({ ...first, expiresAt });
+      data.slots = data.slots.map((slot) =>
+        (fault === "renews_one_member" ? slot === first : slot.leaseId === input.leaseId)
+          ? { ...slot, expiresAt }
+          : slot,
+      );
       if (fault === "forgets_heartbeat") data.heartbeats.clear();
       data.heartbeats.set(heartbeat, { digest: input.inputDigest, status: result });
       data.writes.receipts++;
@@ -283,7 +356,7 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
     },
     async transitionLease(ctx, input) {
       if (drop("transition", "before_commit")) return err("io");
-      const data = project(ctx);
+      const data = scoped(ctx, "leaks_transition");
       const slots = data.slots.filter(
         (slot) =>
           slot.leaseId === input.leaseId && (input.resourceId === undefined || input.resourceId === slot.resourceId),
@@ -293,7 +366,10 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
         slots.some(
           (slot) =>
             (fault !== "ignores_expected_state" && slot.state !== input.expectedState) ||
-            (fault !== "ignores_generation" && slot.leaseGeneration !== input.expectedGeneration) ||
+            (fault !== "ignores_generation" &&
+              (fault === (input.expectedState === "resetting" ? "resets_older_generation" : "releases_older_generation")
+                ? input.expectedGeneration > slot.leaseGeneration
+                : slot.leaseGeneration !== input.expectedGeneration)) ||
             (fault !== "ignores_reset_attempt" &&
               input.expectedState === "resetting" &&
               slot.resetAttemptId !== input.expectedResetAttemptId),
@@ -334,7 +410,7 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
       return found === undefined ? err("not_found") : ok(found.disposition);
     },
     async scanSweepCandidates(ctx, opts) {
-      const data = project(ctx);
+      const data = scoped(ctx, "leaks_sweep");
       const holds = data.slots.filter((slot) => slot.state === "held_for_verification");
       return ok({
         expiredRunLeases: data.slots.filter(

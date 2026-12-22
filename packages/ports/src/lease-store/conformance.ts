@@ -10,6 +10,7 @@ import type {
   LeaseStoreResult,
   LeaseStoreValues,
   LockedResources,
+  QueuedClaim,
   RenewLeaseInput,
   RunFence,
   StoredLeaseRequest,
@@ -221,20 +222,41 @@ async function held<V extends LeaseStoreValues>(f: ConformanceLeaseStore<V>): Pr
   value(await grant(f, claim(["a"])));
 }
 
+function release<V extends LeaseStoreValues>(id = "lease-request-1", generation = 1) {
+  return {
+    leaseId: id,
+    expectedGeneration: generation,
+    expectedState: "held_by_run",
+    nextState: "release_pending",
+    patch: { releaseReason: "holder_released" },
+    auditFacts: [],
+    outboxEntries: [],
+  } satisfies TransitionLeaseInput<V>;
+}
+
 async function resetting<V extends LeaseStoreValues>(f: ConformanceLeaseStore<V>): Promise<void> {
   await held(f);
-  value(
-    await f.store.transitionLease(PROJECT, {
-      leaseId: "lease-request-1",
-      expectedGeneration: 1,
-      expectedState: "held_by_run",
-      nextState: "release_pending",
-      patch: { releaseReason: "holder_released" },
-      auditFacts: [],
-      outboxEntries: [],
-    }),
-  );
+  value(await f.store.transitionLease(PROJECT, release<V>()));
   value(await f.store.transitionLease(PROJECT, startReset<V>()));
+}
+
+function enqueue<V extends LeaseStoreValues>(f: ConformanceLeaseStore<V>, input: LeaseClaim) {
+  return apply(f, input, (snapshot) => {
+    assert.equal(snapshot.waitForEdges, undefined);
+    return {
+      enqueues: [input],
+      requestDisposition: request(f, input, "queued"),
+      ledgerFacts: [],
+      outboxEntries: [],
+    };
+  });
+}
+
+function checkQueue(queue: readonly QueuedClaim[], ...waiting: LeaseClaim[]) {
+  assert.deepEqual(
+    queue.map(({ requestId, resourceId }) => [requestId, resourceId]).sort(),
+    waiting.flatMap(({ requestId, resourceIds }) => resourceIds.map((id) => [requestId, id])).sort(),
+  );
 }
 
 export function leaseStoreCases<V extends LeaseStoreValues>(open: OpenLeaseStore<V>) {
@@ -288,6 +310,7 @@ export function leaseStoreCases<V extends LeaseStoreValues>(open: OpenLeaseStore
   add("enforces slot capacity under racing grants", async (f) => {
     await activate(f, "a", PROJECT, 2);
     value(await grant(f, claim(["a"], "initial")));
+    refuses(await grant(f, claim(["a"], "initial"), PROJECT, 1), "idempotency_conflict");
     const outcomes = await Promise.all([
       grant(f, claim(["a"], "first"), PROJECT, 1),
       grant(f, claim(["a"], "second"), PROJECT, 1),
@@ -303,6 +326,13 @@ export function leaseStoreCases<V extends LeaseStoreValues>(open: OpenLeaseStore
     await activate(f, "b");
     value(await grant(f, claim(["b"], "initial")));
     const input = claim(["a", "b"], "bundle");
+    refuses(
+      await f.store.withLockedResources(PROJECT, { resourceIds: input.resourceIds }, () => ({
+        ok: false,
+        error: { kind: "invalid_state" },
+      })),
+      "invalid_state",
+    );
     const result = await apply(f, input, (snapshot) => {
       const members = grants(input, snapshot);
       return {
@@ -353,17 +383,29 @@ export function leaseStoreCases<V extends LeaseStoreValues>(open: OpenLeaseStore
     value(await f.store.transitionLease(PROJECT, completeReset<V>()));
     await activate(f, "b");
     const input = claim(["a", "b"], "bundle");
-    const stale = await apply(f, input, (snapshot) => {
-      const members = grants(input, snapshot).map((grant) => ({ ...grant, leaseGeneration: 1 }));
-      return {
-        grants: members,
-        requestDisposition: request(f, input, "held", members[0]),
-        ledgerFacts: [],
-        outboxEntries: [],
-      };
-    });
-    assert.equal(stale.ok, false);
+    for (const [a, b] of [[1, 1], [2, 1], [2]] as const) {
+      const result = await apply(f, input, (snapshot) => {
+        const [first, second] = grants(input, snapshot);
+        assert.ok(first && second);
+        const members = [{ ...first, leaseGeneration: a }];
+        if (b !== undefined) members.push({ ...second, leaseGeneration: b });
+        return {
+          grants: members,
+          requestDisposition: request(f, input, "held", members[0]),
+          ledgerFacts: [],
+          outboxEntries: [],
+        };
+      });
+      refuses(result, "invalid_state");
+      refuses(await f.store.getRequestDisposition(PROJECT, input.requestId), "not_found");
+    }
     value(await grant(f, input));
+    const heartbeat = { ...renewal(f), leaseId: leaseId(input), leaseGeneration: 2 };
+    for (const generation of [1, 3]) {
+      refuses(await f.store.renewLease(PROJECT, { ...heartbeat, leaseGeneration: generation }), "attempt_superseded");
+      refuses(await f.store.transitionLease(PROJECT, release<V>(leaseId(input), generation)), "attempt_superseded");
+    }
+    value(await f.store.renewLease(PROJECT, heartbeat));
     value(
       await f.store.withLockedResources(PROJECT, { resourceIds: input.resourceIds }, (snapshot) => {
         assert.deepEqual(
@@ -374,16 +416,38 @@ export function leaseStoreCases<V extends LeaseStoreValues>(open: OpenLeaseStore
           snapshot.slots.map(({ leaseGeneration }) => leaseGeneration),
           [2, 2],
         );
+        assert.deepEqual(
+          snapshot.slots.map(({ expiresAt }) => expiresAt),
+          [FIRST_RENEWAL, FIRST_RENEWAL],
+        );
         return ok({ ledgerFacts: [], outboxEntries: [] });
       }),
     );
+    // Why: a single released member fences renewal of the whole bundle.
+    value(await f.store.transitionLease(PROJECT, { ...release<V>(leaseId(input), 2), resourceId: "b" }));
+    refuses(
+      await f.store.renewLease(PROJECT, {
+        ...renewal(f, "heartbeat-2", SECOND_RENEWAL),
+        leaseId: heartbeat.leaseId,
+        leaseGeneration: 2,
+      }),
+      "attempt_superseded",
+    );
+    const unchanged = value(await f.store.listLeases(PROJECT)).find(
+      (row) => row.leaseId === heartbeat.leaseId && row.state === "held_by_run",
+    );
+    assert.equal(unchanged?.expiresAt, FIRST_RENEWAL);
+    assert.deepEqual(await f.writes(PROJECT), { receipts: 1, facts: 1, outbox: 1 });
   });
 
   // Why: a lost grant reply may follow promotion, and the same request ID cannot acquire a disjoint resource.
   add("replays promotion and protects request identity across bundles", async (f) => {
     await activate(f, "a");
     await activate(f, "b");
-    const input = claim(["a"]);
+    await activate(f, "c");
+    const input = claim(["a", "b"]);
+    const waiting = claim(input.resourceIds, "waiting");
+    const rejected = claim(input.resourceIds, "rejected");
     const queued = request(f, input, "queued");
     const granted = request(f, input, "held", {
       claim: input,
@@ -394,16 +458,25 @@ export function leaseStoreCases<V extends LeaseStoreValues>(open: OpenLeaseStore
       expiresAt: EXPIRY,
     });
     f.loseReply("plan", "before_commit");
-    const enqueue = () =>
-      apply(f, input, () => ({ enqueues: [input], requestDisposition: queued, ledgerFacts: [], outboxEntries: [] }));
-    refuses(await enqueue(), "io");
+    refuses(await enqueue(f, input), "io");
     refuses(await f.store.getRequestDisposition(PROJECT, input.requestId), "not_found");
-    value(await enqueue());
+    value(await enqueue(f, input));
+    value(await enqueue(f, rejected));
+    const denied = request(f, rejected, "denied");
+    value(
+      await apply(f, rejected, (snapshot) => {
+        checkQueue(snapshot.queue, input, rejected);
+        return { denials: [denied], ledgerFacts: [], outboxEntries: [] };
+      }),
+    );
+    assert.deepEqual(value(await f.store.getRequestDisposition(PROJECT, rejected.requestId)), denied.disposition);
+    refuses(await grant(f, rejected), "idempotency_conflict");
+    value(await enqueue(f, waiting));
     f.loseReply("plan", "after_commit");
     refuses(
       await apply(f, input, (snapshot) => {
         assert.deepEqual(snapshot.request, queued);
-        assert.equal(snapshot.queue.length, 1);
+        checkQueue(snapshot.queue, input, waiting);
         return {
           grants: grants(input, snapshot),
           requestDisposition: granted,
@@ -417,57 +490,47 @@ export function leaseStoreCases<V extends LeaseStoreValues>(open: OpenLeaseStore
     value(
       await apply(f, input, (snapshot) => {
         assert.deepEqual(snapshot.request, granted);
-        assert.equal(snapshot.queue.length, 0);
-        assert.equal(snapshot.slots.length, 1);
+        checkQueue(snapshot.queue, waiting);
+        assert.equal(snapshot.slots.length, 2);
         return { ledgerFacts: [], outboxEntries: [] };
       }),
     );
     assert.deepEqual(value(await f.store.getRequestDisposition(PROJECT, input.requestId)), granted.disposition);
-    refuses(await grant(f, claim(["b"])), "idempotency_conflict");
-    assert.equal(value(await f.store.getResource(PROJECT, "b")).nextGeneration, 1);
+    refuses(await grant(f, claim(["c"])), "idempotency_conflict");
+    assert.equal(value(await f.store.getResource(PROJECT, "c")).nextGeneration, 1);
     assert.deepEqual(await f.writes(PROJECT), { receipts: 1, facts: 1, outbox: 1 });
   });
 
   // Why: a stale claimant and the current project wait graph must be visible to the locked decision.
   add("loads current queue fences and the requested project wait graph", async (f) => {
     await activate(f, "a");
-    const input = claim(["a"]);
-    value(
-      await apply(f, input, (snapshot) => {
-        assert.equal(snapshot.waitForEdges, undefined);
-        return {
-          enqueues: [input],
-          requestDisposition: request(f, input, "queued"),
-          ledgerFacts: [],
-          outboxEntries: [],
-        };
-      }),
-    );
+    await activate(f, "b");
+    const input = claim(["a", "b"]);
+    const waiting = claim(input.resourceIds, "waiting");
+    value(await enqueue(f, input));
+    value(await enqueue(f, waiting));
     const edges = [{ waiter: "item-1", waitsOn: "resource-1" }];
     await f.setWaitForEdges(PROJECT, edges);
     await f.setWaitForEdges(OTHER, [{ waiter: "foreign-item", waitsOn: "foreign-resource" }]);
     await f.setFence(PROJECT, { ...FENCE, generation: 2 });
     const canceled = request(f, input, "denied");
     const due = value(await f.store.scanSweepCandidates(PROJECT, { now: START, renewMarginMs: 0 }));
-    assert.deepEqual(
-      due.staleQueueClaims.map(({ requestId }) => requestId),
-      [input.requestId],
-    );
+    checkQueue(due.staleQueueClaims, input, waiting);
     value(
-      await f.store.withLockedResources(PROJECT, { resourceIds: ["a"], includeWaitGraph: true }, (snapshot) => {
-        assert.deepEqual(snapshot.waitForEdges, edges);
-        assert.deepEqual(
-          snapshot.queue.map(({ fenceCurrent }) => fenceCurrent),
-          [false],
-        );
-        return ok({ cancellations: [canceled], ledgerFacts: [], outboxEntries: [] });
-      }),
+      await f.store.withLockedResources(
+        PROJECT,
+        { resourceIds: input.resourceIds, includeWaitGraph: true },
+        (snapshot) => {
+          assert.deepEqual(snapshot.waitForEdges, edges);
+          checkQueue(snapshot.queue, input, waiting);
+          assert.ok(snapshot.queue.every(({ fenceCurrent }) => !fenceCurrent));
+          return ok({ cancellations: [canceled], ledgerFacts: [], outboxEntries: [] });
+        },
+      ),
     );
     assert.deepEqual(value(await f.store.getRequestDisposition(PROJECT, input.requestId)), canceled.disposition);
-    assert.deepEqual(
-      value(await f.store.scanSweepCandidates(PROJECT, { now: START, renewMarginMs: 0 })).staleQueueClaims,
-      [],
-    );
+    const after = value(await f.store.scanSweepCandidates(PROJECT, { now: START, renewMarginMs: 0 }));
+    checkQueue(after.staleQueueClaims, waiting);
   });
 
   // Why: an exact expiry is due for sweeping and a fresh heartbeat must never revive that lease.
@@ -499,6 +562,7 @@ export function leaseStoreCases<V extends LeaseStoreValues>(open: OpenLeaseStore
         outboxEntries: [],
       }),
     );
+    refuses(await grant(f, claim(["a"], "other")), "conflict");
     const renew = value(await f.store.scanSweepCandidates(PROJECT, { now: BEFORE_EXPIRY, renewMarginMs: 1 }));
     assert.equal(renew.dueVerificationRenewals.length, 1);
     assert.equal(renew.expiredVerificationHolds.length, 0);
@@ -574,7 +638,11 @@ export function leaseStoreCases<V extends LeaseStoreValues>(open: OpenLeaseStore
 
   // Why: stale worker completions must lose for every part of the compare-and-set.
   add("fences lease transitions by state, generation, and reset attempt", async (f) => {
-    await resetting(f);
+    await held(f);
+    value(await f.store.transitionLease(PROJECT, release<V>()));
+    refuses(await grant(f, claim(["a"], "pending")), "conflict");
+    value(await f.store.transitionLease(PROJECT, startReset<V>()));
+    refuses(await grant(f, claim(["a"], "resetting")), "conflict");
     const completion = completeReset<V>();
     for (const invalid of [
       { ...completion, expectedGeneration: 2 },
@@ -606,7 +674,7 @@ export function leaseStoreCases<V extends LeaseStoreValues>(open: OpenLeaseStore
         patch: { failureReason: "reset_claim_expired_ambiguous" },
       }),
     );
-    assert.equal((await grant(f, claim(["a"], "other"))).ok, false);
+    refuses(await grant(f, claim(["a"], "other")), "conflict");
     refuses(await f.store.transitionLease(PROJECT, completeReset<V>()), "attempt_superseded");
     value(
       await f.store.transitionLease(PROJECT, {
@@ -629,14 +697,15 @@ export function leaseStoreCases<V extends LeaseStoreValues>(open: OpenLeaseStore
     assert.ok(restarted);
     assert.equal(restarted.state, "resetting");
     assert.ok(restarted.leaseGeneration > 1);
-    refuses(await f.store.transitionLease(PROJECT, completeReset<V>()), "attempt_superseded");
-    value(
-      await f.store.transitionLease(PROJECT, {
-        ...completeReset<V>(),
-        expectedGeneration: restarted.leaseGeneration,
-        expectedResetAttemptId: NEXT_ATTEMPT,
-      }),
-    );
+    const current = {
+      ...completeReset<V>(),
+      expectedGeneration: restarted.leaseGeneration,
+      expectedResetAttemptId: NEXT_ATTEMPT,
+    };
+    for (const expectedGeneration of [current.expectedGeneration - 1, current.expectedGeneration + 1]) {
+      refuses(await f.store.transitionLease(PROJECT, { ...current, expectedGeneration }), "attempt_superseded");
+    }
+    value(await f.store.transitionLease(PROJECT, current));
   });
 
   // Why: effects from a fenced transition must be visible together after a lost commit reply.
@@ -666,8 +735,33 @@ export function leaseStoreCases<V extends LeaseStoreValues>(open: OpenLeaseStore
     refuses(await f.store.getRequestDisposition(OTHER, "request-1"), "not_found");
     assert.deepEqual(value(await f.store.listLeases(OTHER)), []);
     assert.deepEqual(value(await f.store.listResources(OTHER)), []);
+    const waiting = claim(["a"], "waiting");
+    value(await enqueue(f, waiting));
+    const sweep = { now: EXPIRY, renewMarginMs: 0 };
+    assert.equal(value(await f.store.scanSweepCandidates(PROJECT, sweep)).expiredRunLeases.length, 1);
+    for (const rows of Object.values(value(await f.store.scanSweepCandidates(OTHER, sweep))))
+      assert.deepEqual(rows, []);
+    refuses(
+      await f.store.updateResourceStatus(OTHER, { resourceId: "a", expectedStatus: "active", status: "draining" }),
+      "not_found",
+    );
+    refuses(await f.store.transitionLease(OTHER, release<V>()), "attempt_superseded");
     await f.setFence(OTHER, FENCE);
+    refuses(await f.store.renewLease(OTHER, renewal(f)), "attempt_superseded");
     await activate(f, "a", OTHER);
+    value(
+      await apply(
+        f,
+        waiting,
+        (snapshot) => {
+          assert.deepEqual(snapshot.slots, []);
+          assert.deepEqual(snapshot.queue, []);
+          assert.equal(snapshot.request, undefined);
+          return { ledgerFacts: [], outboxEntries: [] };
+        },
+        OTHER,
+      ),
+    );
     value(await grant(f, claim(["a"]), OTHER));
     value(await f.store.renewLease(PROJECT, renewal(f)));
     value(await f.store.renewLease(OTHER, renewal(f, "heartbeat-1", SECOND_RENEWAL)));

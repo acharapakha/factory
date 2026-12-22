@@ -193,7 +193,7 @@ export class FakeResourceProvider implements ResourceProvider {
     if (
       slot === undefined ||
       slot.lastLease?.id !== input.leaseId ||
-      input.revokedGeneration < slot.lastLease.generation
+      input.revokedGeneration !== slot.lastLease.generation
     )
       return err("attempt_superseded");
     return ok(slot);

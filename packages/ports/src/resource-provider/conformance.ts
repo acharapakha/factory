@@ -7,6 +7,7 @@ import type {
   ResourceHook,
   ResourceHookInput,
   ResourceProvider,
+  ResourceProviderError,
   ResourceProviderResult,
   RevokeAccessInput,
 } from "./index.ts";
@@ -34,6 +35,10 @@ function value<T>(result: ResourceProviderResult<T>): T {
   return result.value;
 }
 
+function refuses(result: ResourceProviderResult<unknown>, kind: ResourceProviderError["kind"]): void {
+  assert.deepEqual(result, { ok: false, error: { kind } });
+}
+
 function access(resourceId: string): IssueAccessInput {
   return {
     resourceId,
@@ -56,8 +61,8 @@ function revoke(input: IssueAccessInput): RevokeAccessInput {
     resourceId: input.resourceId,
     slotIndex: input.slotIndex,
     leaseId: input.leaseId,
-    revokedGeneration: 1,
-    minimumGeneration: 2,
+    revokedGeneration: input.leaseGeneration,
+    minimumGeneration: input.leaseGeneration + 1,
   };
 }
 
@@ -110,7 +115,14 @@ export function resourceProviderCases<H extends ResourceHook>(open: OpenResource
       Number.isSafeInteger(issued.enforcedMinGeneration) && issued.enforcedMinGeneration <= input.leaseGeneration,
     );
     assert.equal(await f.use(ctx, issued.accessHandleRef), true);
-    assert.equal(await f.use({ projectId: f.otherProjectId }, issued.accessHandleRef), false);
+    const other = { projectId: f.otherProjectId };
+    assert.equal(await f.use(other, issued.accessHandleRef), false);
+    refuses(await f.provider.revokeAccess(other, revoke(input)), "not_found");
+    refuses(
+      await f.provider.issueAccess(ctx, { ...input, leaseId: "lease-2", leaseGeneration: 2 }),
+      "attempt_superseded",
+    );
+    assert.equal(await f.use(ctx, issued.accessHandleRef), true);
     assert.equal((await f.provider.issueAccess(ctx, { ...input, resourceId: f.foreignResourceId })).ok, false);
   });
 
@@ -118,22 +130,24 @@ export function resourceProviderCases<H extends ResourceHook>(open: OpenResource
     f: ConformanceResourceProvider<H>,
     ctx: ResourceContext,
     input: IssueAccessInput,
-    bad: ResourceHookInput<H>,
+    ...invalid: ResourceHookInput<H>[]
   ) {
-    for (const result of [
-      f.provider.setup?.(ctx, bad),
-      f.provider.checkHealth?.(ctx, bad),
-      f.provider.teardown?.(ctx, bad),
-    ]) {
-      if (result !== undefined) assert.equal((await result).ok, false);
-    }
     value(await f.provider.issueAccess(ctx, input));
     const revoked = revoke(input);
     value(await f.provider.revokeAccess(ctx, revoked));
-    assert.equal(
-      (await f.provider.reset(ctx, { ...reset(revoked, bad.hookSpec), resourceId: bad.resourceId })).ok,
-      false,
-    );
+    for (const bad of invalid) {
+      for (const result of [
+        f.provider.setup?.(ctx, bad),
+        f.provider.checkHealth?.(ctx, bad),
+        f.provider.teardown?.(ctx, bad),
+      ]) {
+        if (result !== undefined) assert.equal((await result).ok, false);
+      }
+      assert.equal(
+        (await f.provider.reset(ctx, { ...reset(revoked, bad.hookSpec), resourceId: bad.resourceId })).ok,
+        false,
+      );
+    }
     assert.equal(f.resets(), 0);
   }
 
@@ -144,10 +158,16 @@ export function resourceProviderCases<H extends ResourceHook>(open: OpenResource
 
   // Why: a registered hook name does not authorize another project's target.
   add("refuses hooks on foreign targets", async (f, ctx, input) => {
-    await checkHooks(f, ctx, input, {
-      resourceId: f.resourceId,
-      hookSpec: { ...f.hookSpec, targetRef: f.foreignResourceId },
-    });
+    await checkHooks(
+      f,
+      ctx,
+      input,
+      {
+        resourceId: f.resourceId,
+        hookSpec: { ...f.hookSpec, targetRef: f.foreignResourceId },
+      },
+      { resourceId: f.foreignResourceId, hookSpec: f.hookSpec },
+    );
   });
 
   // Why: registration must be able to validate hook arguments before any hook executes.
@@ -204,9 +224,27 @@ export function resourceProviderCases<H extends ResourceHook>(open: OpenResource
     );
     assert.equal(await f.use(ctx, old.accessHandleRef), false);
     value(await f.provider.reset(ctx, reset(revoked, f.hookSpec)));
-    const replacement = value(await f.provider.issueAccess(ctx, { ...input, leaseId: "lease-2", leaseGeneration: 2 }));
-    assert.equal(await f.use(ctx, replacement.accessHandleRef), true);
+    const next = { ...input, leaseId: "lease-2", leaseGeneration: 2 };
+    const replacement = value(await f.provider.issueAccess(ctx, next));
     assert.equal(await f.use(ctx, old.accessHandleRef), false);
+    const second = { ...revoke(next), minimumGeneration: 4 };
+    refuses(await f.provider.revokeAccess(ctx, revoked), "attempt_superseded");
+    for (const revokedGeneration of [1, 3]) {
+      refuses(await f.provider.revokeAccess(ctx, { ...second, revokedGeneration }), "attempt_superseded");
+    }
+    assert.equal(await f.use(ctx, replacement.accessHandleRef), true);
+    const proof2 = value(await f.provider.revokeAccess(ctx, second));
+    assert.equal(proof2.revoked, true);
+    assert.ok(proof2.enforcedMinGeneration >= second.minimumGeneration);
+    assert.equal(await f.use(ctx, replacement.accessHandleRef), false);
+    refuses(
+      await f.provider.issueAccess(ctx, { ...next, leaseId: "lease-3", leaseGeneration: 3 }),
+      "attempt_superseded",
+    );
+    for (const revokedGeneration of [1, 3]) {
+      refuses(await f.provider.reset(ctx, reset({ ...second, revokedGeneration }, f.hookSpec)), "attempt_superseded");
+    }
+    assert.equal(f.resets(), 1);
   });
 
   // Why: a disconnected holder must not recover access by replaying issue after its generation is revoked.
@@ -237,7 +275,7 @@ export function resourceProviderCases<H extends ResourceHook>(open: OpenResource
     value(await f.provider.issueAccess(ctx, input));
     const revoked = revoke(input);
     value(await f.provider.revokeAccess(ctx, revoked));
-    assert.equal((await f.provider.reset(ctx, reset(revoked, f.hookSpec, AbortSignal.abort()))).ok, false);
+    refuses(await f.provider.reset(ctx, reset(revoked, f.hookSpec, AbortSignal.abort())), "timeout");
     assert.equal(f.resets(), 0);
   });
 
@@ -246,11 +284,11 @@ export function resourceProviderCases<H extends ResourceHook>(open: OpenResource
     const first = value(await f.provider.issueAccess(ctx, input));
     const revoked = revoke(input);
     f.loseReply("revoke", "before_effect");
-    assert.equal((await f.provider.revokeAccess(ctx, revoked)).ok, false);
+    refuses(await f.provider.revokeAccess(ctx, revoked), "io");
     assert.equal(await f.use(ctx, first.accessHandleRef), true);
     assert.equal((await f.provider.reset(ctx, reset(revoked, f.hookSpec))).ok, false);
     f.loseReply("revoke", "after_effect");
-    assert.equal((await f.provider.revokeAccess(ctx, revoked)).ok, false);
+    refuses(await f.provider.revokeAccess(ctx, revoked), "io");
     assert.equal(await f.use(ctx, first.accessHandleRef), false);
     const proof = value(await f.provider.revokeAccess(ctx, revoked));
     assert.ok(proof.enforcedMinGeneration >= revoked.minimumGeneration);
@@ -264,7 +302,7 @@ export function resourceProviderCases<H extends ResourceHook>(open: OpenResource
       const revoked = revoke(input);
       value(await f.provider.revokeAccess(ctx, revoked));
       f.loseReply("reset", timing);
-      assert.equal((await f.provider.reset(ctx, reset(revoked, f.hookSpec))).ok, false);
+      refuses(await f.provider.reset(ctx, reset(revoked, f.hookSpec)), "io");
       assert.equal(f.resets(), timing === "before_effect" ? 0 : 1);
       assert.equal(await f.use(ctx, old.accessHandleRef), false);
     });
