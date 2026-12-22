@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:packs:WorkTypeBudget:1
+title: WorkTypeBudget
+description: Token and time limits with whole percentage thresholds that may exceed 100.
+type: object
+additionalProperties: false
+required: [softTokenBudget, warnPercent, maxDurationMs]
+properties:
+  softTokenBudget: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  warnPercent:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  maxDurationMs: { type: integer, minimum: 1, maximum: 9007199254740991 }

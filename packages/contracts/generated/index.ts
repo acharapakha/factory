@@ -94,6 +94,13 @@ export type { TurnCommit } from "./types/messaging/TurnCommit.ts";
 export type { TurnDisposition } from "./types/messaging/TurnDisposition.ts";
 export type { TurnState } from "./types/messaging/TurnState.ts";
 export type { TypedMessageBody } from "./types/messaging/TypedMessageBody.ts";
+export type { CommonPackDefaults } from "./types/packs/CommonPackDefaults.ts";
+export type { PackManifest } from "./types/packs/PackManifest.ts";
+export type { PolicyPreset } from "./types/packs/PolicyPreset.ts";
+export type { RoleDefinition } from "./types/packs/RoleDefinition.ts";
+export type { StageBinding } from "./types/packs/StageBinding.ts";
+export type { WorkTypeBudget } from "./types/packs/WorkTypeBudget.ts";
+export type { WorkTypePackEntry } from "./types/packs/WorkTypePackEntry.ts";
 export type { BoundIntakeSignal } from "./types/pipeline/BoundIntakeSignal.ts";
 export type { OwnerCommand } from "./types/pipeline/OwnerCommand.ts";
 export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDisposition.ts";
@@ -343,6 +350,15 @@ export {
   validateTurnState,
   validateTypedMessageBody,
 } from "./validators/messaging.js";
+export {
+  validateCommonPackDefaults,
+  validatePackManifest,
+  validatePolicyPreset,
+  validateRoleDefinition,
+  validateStageBinding,
+  validateWorkTypeBudget,
+  validateWorkTypePackEntry,
+} from "./validators/packs.js";
 export {
   validateBoundIntakeSignal,
   validateOwnerCommand,
