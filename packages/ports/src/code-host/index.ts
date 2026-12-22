@@ -10,7 +10,7 @@ export type GitObjectId = string;
 export type Sha256Digest = `sha256:${string}`;
 
 /** Non-human service account identity kind used by a code-host connector. */
-export type CodeHostAuthKind = "github_app" | "service_account";
+export type CodeHostAuthKind = "app_installation" | "github_app" | "service_account";
 
 /** Effect classes declared by a code-host connector. */
 export const CODE_HOST_EFFECT_CLASSES = ["git_push", "open_pr", "update_pr", "merge"] as const;
@@ -44,6 +44,9 @@ export const POC_BRANCH_NAME =
 /** Grammar of a canonical SHA-256 digest (`sha256:` followed by 64 lowercase hex digits). */
 export const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/;
 
+/** Grammar of a stable operation identity carried through creation and reconciliation. */
+export const OPERATION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
 /** Target repository coordinates on the code host. */
 export interface CodeHostRepo {
   readonly owner: string;
@@ -56,7 +59,7 @@ export type CodeHostGrantedPermissions = Readonly<Record<string, CodeHostPermiss
 
 export interface CodeHostCapabilities {
   readonly port: "code-host";
-  /** The connector's unit name, for example `connector-github`. */
+  /** The connector's unit name, for example `connector-code-host`. */
   readonly connector: string;
   readonly authKind: CodeHostAuthKind;
   readonly supportsSha256Repos: true;
@@ -362,6 +365,8 @@ export type PrMergePolicy = "allowed" | "forbidden";
 
 export interface OpenPrRequest {
   readonly repo: CodeHostRepo;
+  /** Stable operation identity carried through creation and reconciliation to prevent duplicate PR creation on replay. */
+  readonly operationId: string;
   readonly head: string;
   readonly expectedHeadSha: GitObjectId;
   readonly base: string;
@@ -382,6 +387,8 @@ export interface UpdatePrRequest {
   readonly base: string;
   readonly title: string;
   readonly body: string;
+  /** Expected canonical SHA-256 digest of the PR's current remote representation before applying this update. */
+  readonly expectedPreviousRepresentationDigest: Sha256Digest;
   readonly expectedRepresentationDigest: Sha256Digest;
   readonly protectedBranches?: readonly string[];
   readonly pocRefDetected?: boolean;
@@ -402,6 +409,8 @@ export interface PrReceipt {
 export interface ProbePrRequest {
   readonly repo: CodeHostRepo;
   readonly prNumber?: number;
+  /** Stable operation identity matching the `openPr` request being reconciled. */
+  readonly operationId?: string;
   readonly head: string;
   readonly base: string;
   readonly expectedHeadSha: GitObjectId;
@@ -444,7 +453,7 @@ export interface ProbeMergeRequest {
   readonly mergeMethod?: MergeMethod;
 }
 
-export type CodeHostAuthorId = `github:user:${number}` | `${string}:user:${string}`;
+export type CodeHostAuthorId = `${string}:user:${string}`;
 
 /**
  * Per-revision authorship status for content read from the code host.
@@ -644,7 +653,7 @@ export interface CodeHostProbeFailure {
 }
 
 export interface ProbeFieldMismatch {
-  readonly field: "headSha" | "baseRef" | "baseSha" | "representationDigest" | "state" | "merged";
+  readonly field: "headSha" | "baseRef" | "baseSha" | "representationDigest" | "state" | "merged" | "operationId";
   readonly expected: string;
   readonly actual: string;
 }

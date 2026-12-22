@@ -15,6 +15,7 @@ import {
   type CodeHostWebhookEvent,
   GIT_BRANCH_NAME,
   GIT_OBJECT_ID,
+  OPERATION_ID,
   POC_BRANCH_NAME,
   type PrComment,
   type ProbeFieldMismatch,
@@ -26,7 +27,12 @@ import {
   type Sha256Digest,
   type StrippedConstructKind,
 } from "@acharapakha/factory-ports/code-host";
-import { type ConformanceCodeHost, codeHostConformance } from "@acharapakha/factory-ports/code-host/conformance";
+import {
+  type ConformanceCodeHost,
+  type ConformanceProbeFaultKind,
+  type ConformanceWriteTimeoutTarget,
+  codeHostConformance,
+} from "@acharapakha/factory-ports/code-host/conformance";
 
 const SHA1 = "0123456789abcdef0123456789abcdef01234567";
 const SHA256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -233,6 +239,7 @@ const MERGED_SHA256 = "333333333333333333333333333333333333333333333333333333333
 
 interface StoredPr {
   prNumber: number;
+  operationId: string;
   state: "open" | "closed";
   merged: boolean;
   draft: boolean;
@@ -269,6 +276,8 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
   const commentsByPr = new Map<number, PrComment[]>();
   const checksBySha = new Map<string, readonly CheckEntry[]>();
   let nextPrNumber = 1;
+  let nextProbeFault: ConformanceProbeFaultKind | null = null;
+  let nextWriteTimeout: ConformanceWriteTimeoutTarget | null = null;
   let pocProtection: {
     requiredCheckOnDefaultBranch: string | null;
     appCanBypass: boolean;
@@ -279,15 +288,27 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
     guardWorkflowOnDefaultBranch: true,
   };
 
+  const takeProbeFault = (): ConformanceProbeFaultKind | null => {
+    const fault = nextProbeFault;
+    nextProbeFault = null;
+    return fault;
+  };
+
+  const takeWriteTimeout = (target: ConformanceWriteTimeoutTarget): boolean => {
+    if (nextWriteTimeout !== target) return false;
+    nextWriteTimeout = null;
+    return true;
+  };
+
   const isProtectedBranch = (branch: string, extra?: readonly string[]): boolean =>
     branch === repo.defaultBranch || (extra ?? []).includes(branch);
 
   const digestOfPr = (pr: Pick<StoredPr, "headRef" | "baseRef" | "title" | "body">): Sha256Digest =>
     prRepresentationDigest({ head: pr.headRef, base: pr.baseRef, title: pr.title, body: pr.body });
 
-  const unprovenAuthorship = (sourceObjectId: string, author: `github:user:${number}`): RevisionAuthorship => ({
+  const unprovenAuthorship = (sourceObjectId: string, author: `${string}:user:${string}`): RevisionAuthorship => ({
     status: "unknown",
-    connectorInstanceId: "github-main",
+    connectorInstanceId: "code-host-main",
     sourceObjectId,
     reportedAuthorAccountId: author,
     reason: "per_revision_authorship_unproven",
@@ -297,7 +318,7 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
     capabilities: () => ({
       port: "code-host",
       connector: "connector-reference-fake",
-      authKind: "github_app",
+      authKind: "service_account",
       supportsSha256Repos: true,
       supportsBranchProtectionCheck: true,
       supportsPerRevisionEditAuthorship: false,
@@ -396,9 +417,24 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
         };
       }
       refs.set(req.branch, req.headSha);
+      for (const pr of prs.values()) {
+        if (pr.state === "open" && !pr.merged && pr.headRef === req.branch) {
+          pr.headSha = req.headSha;
+        }
+      }
+      if (takeWriteTimeout("push_branch")) {
+        return {
+          ok: false,
+          error: { kind: "ambiguous", operation: "git_push", reason: "response timed out after dispatch" },
+        };
+      }
       return { ok: true, value: { branch: req.branch, headSha: req.headSha, previousSha: current } };
     },
     probeRef: async (req) => {
+      const fault = takeProbeFault();
+      if (fault !== null) {
+        return { ok: false, failure: { code: fault, retryable: true, reason: `injected probe failure: ${fault}` } };
+      }
       if (!GIT_BRANCH_NAME.test(req.branch) || !GIT_OBJECT_ID.test(req.expectedSha)) {
         return { ok: false, failure: { code: "invalid_spec", retryable: false, reason: "invalid ref or SHA" } };
       }
@@ -452,6 +488,12 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
           },
         };
       }
+      if (!OPERATION_ID.test(req.operationId)) {
+        return {
+          ok: false,
+          error: { kind: "invalid_spec", field: "operationId", reason: "invalid operationId" },
+        };
+      }
       if (!SHA256_DIGEST.test(req.expectedRepresentationDigest)) {
         return {
           ok: false,
@@ -487,10 +529,11 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
           },
         };
       }
-      const existing = [...prs.values()].find(
+      const existingByOperation = [...prs.values()].find((p) => p.operationId === req.operationId);
+      const existingOpen = [...prs.values()].find(
         (p) => p.state === "open" && p.headRef === req.head && p.baseRef === req.base,
       );
-      if (existing !== undefined) {
+      if (existingByOperation !== undefined || existingOpen !== undefined) {
         return {
           ok: false,
           error: { kind: "ambiguous", operation: "open_pr", reason: "pr_already_exists_reconcile" },
@@ -501,6 +544,7 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
       const nowIso = "2026-12-22T12:00:00.000Z";
       const created: StoredPr = {
         prNumber,
+        operationId: req.operationId,
         state: "open",
         merged: false,
         draft: req.draft === true,
@@ -516,6 +560,12 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
         mergedAtIso: null,
       };
       prs.set(prNumber, created);
+      if (takeWriteTimeout("open_pr")) {
+        return {
+          ok: false,
+          error: { kind: "ambiguous", operation: "open_pr", reason: "response timed out after dispatch" },
+        };
+      }
       return {
         ok: true,
         value: {
@@ -544,6 +594,22 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
           },
         };
       }
+      if (!SHA256_DIGEST.test(req.expectedPreviousRepresentationDigest)) {
+        return {
+          ok: false,
+          error: {
+            kind: "invalid_spec",
+            field: "expectedPreviousRepresentationDigest",
+            reason: "invalid sha256 digest",
+          },
+        };
+      }
+      if (!SHA256_DIGEST.test(req.expectedRepresentationDigest)) {
+        return {
+          ok: false,
+          error: { kind: "invalid_spec", field: "expectedRepresentationDigest", reason: "invalid sha256 digest" },
+        };
+      }
       const pr = prs.get(req.prNumber);
       if (pr === undefined) {
         return { ok: false, error: { kind: "not_found", resource: "pr", ref: String(req.prNumber) } };
@@ -552,6 +618,18 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
         return {
           ok: false,
           error: { kind: "precondition_failed", expected: "open", actual: pr.state, reason: "PR is not open" },
+        };
+      }
+      const currentDigest = digestOfPr(pr);
+      if (currentDigest !== req.expectedPreviousRepresentationDigest) {
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            expected: req.expectedPreviousRepresentationDigest,
+            actual: currentDigest,
+            reason: "previous PR representation digest mismatch",
+          },
         };
       }
       const headSha = refs.get(req.head) ?? pr.headSha;
@@ -603,11 +681,54 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
       };
     },
     probePr: async (req) => {
+      const fault = takeProbeFault();
+      if (fault !== null) {
+        return { ok: false, failure: { code: fault, retryable: true, reason: `injected probe failure: ${fault}` } };
+      }
       const now = Date.now();
-      const pr =
-        req.prNumber !== undefined
-          ? prs.get(req.prNumber)
-          : [...prs.values()].find((p) => p.headRef === req.head && p.baseRef === req.base);
+      let pr: StoredPr | undefined;
+      if (req.prNumber !== undefined) {
+        pr = prs.get(req.prNumber);
+      } else if (req.operationId !== undefined) {
+        const byOp = [...prs.values()].filter((p) => p.operationId === req.operationId);
+        if (byOp.length > 1) {
+          return {
+            ok: true,
+            result: {
+              variant: "present_conflicting",
+              targetId: `${repo.owner}/${repo.name}#${byOp[0]?.prNumber ?? 0}`,
+              difference: {
+                summary: "multiple PRs match operationId",
+                mismatches: [{ field: "operationId", expected: req.operationId, actual: `${byOp.length} matches` }],
+              },
+              evidence: { probe: "pr_exists_matching", observedAtMs: now },
+            },
+          };
+        }
+        pr = byOp[0];
+      } else {
+        const byRefs = [...prs.values()].filter((p) => p.headRef === req.head && p.baseRef === req.base);
+        if (byRefs.length > 1) {
+          const first = byRefs[0];
+          return {
+            ok: true,
+            result: {
+              variant: "present_conflicting",
+              targetId: `${repo.owner}/${repo.name}#${first?.prNumber ?? 0}`,
+              difference: {
+                summary: "multiple historical PRs match (head, base) without a unique operationId",
+                mismatches: [{ field: "operationId", expected: "unique_match", actual: `${byRefs.length} matches` }],
+              },
+              evidence: {
+                probe: "pr_exists_matching",
+                observedAtMs: now,
+                ...(first !== undefined ? { prNumber: first.prNumber } : {}),
+              },
+            },
+          };
+        }
+        pr = byRefs[0];
+      }
       if (pr === undefined) {
         return {
           ok: true,
@@ -690,10 +811,11 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
           error: { kind: "precondition_failed", expected: "open_non_draft", actual: pr.state },
         };
       }
-      if (pr.headSha !== req.expectedHeadSha) {
+      const liveHeadSha = refs.get(pr.headRef) ?? pr.headSha;
+      if (liveHeadSha !== req.expectedHeadSha || pr.headSha !== req.expectedHeadSha) {
         return {
           ok: false,
-          error: { kind: "precondition_failed", expected: req.expectedHeadSha, actual: pr.headSha },
+          error: { kind: "precondition_failed", expected: req.expectedHeadSha, actual: liveHeadSha },
         };
       }
       const liveBaseSha = refs.get(pr.baseRef) ?? pr.baseSha;
@@ -744,9 +866,16 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
       }
       pr.merged = true;
       pr.state = "closed";
+      pr.headSha = liveHeadSha;
       pr.mergeCommitSha = MERGED_SHA256;
       pr.mergedAtIso = "2026-12-22T12:05:00.000Z";
       refs.set(pr.baseRef, MERGED_SHA256);
+      if (takeWriteTimeout("merge_pr")) {
+        return {
+          ok: false,
+          error: { kind: "ambiguous", operation: "merge", reason: "response timed out after dispatch" },
+        };
+      }
       return {
         ok: true,
         value: {
@@ -760,6 +889,10 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
       };
     },
     probeMerge: async (req) => {
+      const fault = takeProbeFault();
+      if (fault !== null) {
+        return { ok: false, failure: { code: fault, retryable: true, reason: `injected probe failure: ${fault}` } };
+      }
       const now = Date.now();
       const pr = prs.get(req.prNumber);
       if (pr === undefined || (!pr.merged && pr.state === "open")) {
@@ -844,11 +977,11 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
           baseSha: pr.baseSha,
           title: pr.title,
           body: pr.body,
-          authorId: "github:user:101",
+          authorId: "host:user:101",
           createdAtIso: pr.createdAtIso,
           updatedAtIso: pr.updatedAtIso,
           mergedAtIso: pr.mergedAtIso,
-          authorship: unprovenAuthorship(`pr:${pr.prNumber}`, "github:user:101"),
+          authorship: unprovenAuthorship(`pr:${pr.prNumber}`, "host:user:101"),
         },
       };
     },
@@ -884,9 +1017,9 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
       };
     },
     verifyWebhook: async (input) => {
-      const signatureHeader = headerCaseInsensitive(input.headers, "x-hub-signature-256");
-      const event = headerCaseInsensitive(input.headers, "x-github-event");
-      const deliveryId = headerCaseInsensitive(input.headers, "x-github-delivery") ?? "";
+      const signatureHeader = headerCaseInsensitive(input.headers, "x-host-signature");
+      const event = headerCaseInsensitive(input.headers, "x-host-event");
+      const deliveryId = headerCaseInsensitive(input.headers, "x-host-delivery") ?? "";
       if (signatureHeader === undefined || event === undefined || !/^sha256=[0-9a-f]{64}$/.test(signatureHeader)) {
         return { ok: false, error: { kind: "webhook_invalid", reason: "missing or malformed signature header" } };
       }
@@ -925,6 +1058,18 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
       return { ok: true, value: { kind: "ignored", event, deliveryId } };
     },
   };
+  const signHostWebhook = (rawBody: Uint8Array | string): string => {
+    const bytes = typeof rawBody === "string" ? Buffer.from(rawBody, "utf8") : Buffer.from(rawBody);
+    return `sha256=${createHmac("sha256", CANARY_WEBHOOK_SECRET).update(bytes).digest("hex")}`;
+  };
+  const pushBody = JSON.stringify({
+    ref: `refs/heads/${repo.defaultBranch}`,
+    before: SHA256,
+    after: NEXT_SHA256,
+    forced: false,
+  });
+  const ignoredBody = JSON.stringify({ ok: true });
+
   return {
     host,
     repo,
@@ -933,9 +1078,51 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
     nextSha: NEXT_SHA256,
     secondSha: SECOND_SHA256,
     canarySecrets: [CANARY_TOKEN, CANARY_WEBHOOK_SECRET, CANARY_KEY_BYTES],
-    signWebhook: (rawBody) => {
-      const bytes = typeof rawBody === "string" ? Buffer.from(rawBody, "utf8") : Buffer.from(rawBody);
-      return `sha256=${createHmac("sha256", CANARY_WEBHOOK_SECRET).update(bytes).digest("hex")}`;
+    webhooks: {
+      validPush: {
+        input: {
+          headers: {
+            "x-host-event": "push",
+            "x-host-delivery": "deliv-1",
+            "x-host-signature": signHostWebhook(pushBody),
+          },
+          rawBody: pushBody,
+        },
+        expectedDeliveryId: "deliv-1",
+        expectedRef: `refs/heads/${repo.defaultBranch}`,
+        expectedAfterSha: NEXT_SHA256,
+      },
+      validIgnored: {
+        input: {
+          headers: {
+            "X-Host-Event": "ping",
+            "X-Host-Delivery": "deliv-2",
+            "X-Host-Signature": signHostWebhook(ignoredBody),
+          },
+          rawBody: ignoredBody,
+        },
+        expectedEvent: "ping",
+        expectedDeliveryId: "deliv-2",
+      },
+      invalidDeliveries: [
+        { headers: { "x-host-event": "push", "x-host-delivery": "d-3" }, rawBody: pushBody },
+        {
+          headers: { "x-host-event": "push", "x-host-delivery": "d-4", "x-host-signature": "sha1=deadbeef" },
+          rawBody: pushBody,
+        },
+        {
+          headers: { "x-host-event": "push", "x-host-delivery": "d-5", "x-host-signature": "sha256=deadbeef" },
+          rawBody: pushBody,
+        },
+        {
+          headers: {
+            "x-host-event": "push",
+            "x-host-delivery": "d-6",
+            "x-host-signature": `sha256=${"0".repeat(64)}`,
+          },
+          rawBody: pushBody,
+        },
+      ],
     },
     setChecksOnSha: async (sha, entries) => {
       checksBySha.set(sha, [...entries]);
@@ -957,6 +1144,12 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
     setPocProtection: async (state) => {
       pocProtection = { ...state };
     },
+    injectNextProbeFailure: async (kind) => {
+      nextProbeFault = kind;
+    },
+    injectNextWriteTimeout: async (target) => {
+      nextWriteTimeout = target;
+    },
     seedPrDiscussion: async (prNumber) => {
       reviewsByPr.set(prNumber, [
         {
@@ -965,9 +1158,9 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
           state: "COMMENTED",
           body: "Looks reasonable",
           commitSha: NEXT_SHA256,
-          authorId: "github:user:202",
+          authorId: "host:user:202",
           submittedAt: "2026-12-22T12:03:00.000Z",
-          authorship: unprovenAuthorship(`review:rev-1`, "github:user:202"),
+          authorship: unprovenAuthorship(`review:rev-1`, "host:user:202"),
         },
       ]);
       commentsByPr.set(prNumber, [
@@ -976,10 +1169,10 @@ async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
           prNumber,
           kind: "issue_comment",
           body: "Checking details",
-          authorId: "github:user:303",
+          authorId: "host:user:303",
           createdAtIso: "2026-12-22T12:04:00.000Z",
           updatedAtIso: "2026-12-22T12:04:00.000Z",
-          authorship: unprovenAuthorship(`comment:cmt-1`, "github:user:303"),
+          authorship: unprovenAuthorship(`comment:cmt-1`, "host:user:303"),
         },
       ]);
     },
@@ -1067,6 +1260,16 @@ describe("code-host grammars", () => {
     assert.match(`sha256:${SHA256}`, SHA256_DIGEST);
     for (const invalid of ["", SHA256, `sha256:${SHA1}`, `SHA256:${SHA256}`, `sha256:${SHA256.toUpperCase()}`]) {
       assert.doesNotMatch(invalid, SHA256_DIGEST, invalid);
+    }
+  });
+
+  // Why: operation IDs correlate openPr retries with probePr reconciliation and must reject empty, whitespace or over-long values.
+  test("OPERATION_ID accepts compact ASCII identifiers and rejects blank or unsafe values", () => {
+    for (const valid of ["op-1", "open_pr:step.1:attempt-2", "A1_b2.c3:d4"]) {
+      assert.match(valid, OPERATION_ID, valid);
+    }
+    for (const invalid of ["", "has space", "slash/id", "line\nbreak", "a".repeat(129)]) {
+      assert.doesNotMatch(invalid, OPERATION_ID, invalid);
     }
   });
 });
