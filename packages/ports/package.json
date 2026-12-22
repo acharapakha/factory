@@ -6,6 +6,10 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "exports": {
+    "./attach-view": "./src/attach-view/index.ts",
+    "./attach-view/conformance": "./src/attach-view/conformance.ts",
+    "./step-up": "./src/step-up/index.ts",
+    "./step-up/conformance": "./src/step-up/conformance.ts",
     "./secret-store": "./src/secret-store/index.ts",
     "./secret-store/conformance": "./src/secret-store/conformance.ts",
     "./container-runtime": "./src/container-runtime/index.ts",
