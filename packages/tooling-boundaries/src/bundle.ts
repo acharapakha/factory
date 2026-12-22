@@ -104,21 +104,19 @@ export function renderAllowlists(
 /** The name the scan looks for. */
 const OPTION = "ignoreModules";
 /**
- * Skipped by the scan: the fixtures set the option on purpose (a fixture tree's scan runs on
- * its own root), and this checker and its tests name it. Nothing here is bundler configuration.
+ * Skipped by the scan, matched exactly: the fixtures set the option on purpose (a fixture
+ * tree's scan runs on its own root), and this checker and its tests name it. Nothing here is
+ * bundler configuration.
  */
-const NOT_SCANNED = [
-  "packages/tooling-boundaries/fixtures/",
-  "packages/tooling-boundaries/tests/",
-  "packages/tooling-boundaries/src/bundle.ts",
-];
+const NOT_SCANNED_DIRS = ["packages/tooling-boundaries/fixtures/", "packages/tooling-boundaries/tests/"];
+const NOT_SCANNED_FILES = ["packages/tooling-boundaries/src/bundle.ts"];
 
 /** Every file of the tree but third-party installs and git's own, by path from the root; symlinks are followed once. */
 function treeFiles(root: string): { readonly rel: string; readonly path: string }[] {
   const files: { rel: string; path: string }[] = [];
   const seen = new Set<string>();
   const walk = (path: string, rel: string): void => {
-    if (NOT_SCANNED.some((prefix) => `${rel}/`.startsWith(prefix) || rel === prefix)) return;
+    if (NOT_SCANNED_DIRS.some((dir) => `${rel}/` === dir || rel.startsWith(dir))) return;
     let real: string;
     try {
       real = realpathSync(path);
@@ -131,68 +129,91 @@ function treeFiles(root: string): { readonly rel: string; readonly path: string 
       for (const entry of readdirSync(real).sort())
         if (entry !== "node_modules" && entry !== ".git")
           walk(join(path, entry), rel === "" ? entry : `${rel}/${entry}`);
-    } else files.push({ rel, path: real });
+    } else if (!NOT_SCANNED_FILES.includes(rel)) files.push({ rel, path: real });
   };
   walk(root, "");
   return files;
 }
 
-/** A plain description of a node for the fold below. */
-type Consts = ReadonlyMap<string, unknown>;
+/** Every binding of each name in a file, with its initializer. A name bound in several scopes keeps them all. */
+type Consts = ReadonlyMap<string, readonly unknown[]>;
 
-/** The string an expression always evaluates to, from literals, templates, `+`, `concat`, `join` and constants; undefined otherwise. */
-function fold(node: unknown, consts: Consts, depth = 0): string | undefined {
+/** At most this many candidate strings per expression; past it the value counts as unknown. */
+const MAX_VALUES = 64;
+
+/**
+ * Every string an expression may evaluate to, from literals, templates, `+`, `concat`, `join`
+ * and constants; undefined when any part is unknown. A name bound more than once may be any of
+ * its bindings, so a shadowed constant never hides the one in scope.
+ */
+function fold(node: unknown, consts: Consts, depth = 0): string[] | undefined {
   if (depth > 32) return undefined;
   const expression = unwrap(node);
   const literal = stringValue(expression);
-  if (literal !== undefined) return literal;
-  const next = (n: unknown): string | undefined => fold(n, consts, depth + 1);
+  if (literal !== undefined) return [literal];
+  const next = (n: unknown): string[] | undefined => fold(n, consts, depth + 1);
+  const product = (parts: readonly (readonly string[])[], join = ""): string[] | undefined => {
+    let out = [""];
+    for (const [index, part] of parts.entries()) {
+      out = out.flatMap((head) => part.map((tail) => (index === 0 ? tail : head + join + tail)));
+      if (out.length > MAX_VALUES) return undefined;
+    }
+    return parts.length === 0 ? [""] : out;
+  };
+  const all = (nodes: readonly unknown[]): string[][] | undefined => {
+    const values = nodes.map(next);
+    return values.every((v): v is string[] => v !== undefined) ? values : undefined;
+  };
   switch (typeOf(expression)) {
+    case "NumericLiteral":
+      return [String(field(expression, "value"))];
     case "Identifier": {
       const name = identifierName(expression);
-      return name !== undefined && consts.has(name) ? next(consts.get(name)) : undefined;
+      const bindings = name === undefined ? undefined : consts.get(name);
+      if (bindings === undefined) return undefined;
+      const values = all(bindings);
+      return values === undefined ? undefined : [...new Set(values.flat())];
     }
     case "TemplateLiteral": {
       const quasis = field(expression, "quasis");
       const parts = field(expression, "expressions");
       if (!Array.isArray(quasis) || !Array.isArray(parts)) return undefined;
-      let out = "";
+      const pieces: string[][] = [];
       for (const [index, quasi] of quasis.entries()) {
         const cooked = field(quasi, "cooked");
         if (typeof cooked !== "string") return undefined;
-        out += cooked;
+        pieces.push([cooked]);
         if (index < parts.length) {
           const part = next(parts[index]);
           if (part === undefined) return undefined;
-          out += part;
+          pieces.push(part);
         }
       }
-      return out;
+      return product(pieces);
     }
     case "BinaryExpression": {
       if (field(expression, "operator") !== "+") return undefined;
-      const left = next(field(expression, "left"));
-      const right = left === undefined ? undefined : next(field(expression, "right"));
-      return left !== undefined && right !== undefined ? left + right : undefined;
+      const sides = all([field(expression, "left"), field(expression, "right")]);
+      return sides === undefined ? undefined : product(sides);
     }
     case "CallExpression": {
       const callee = unwrap(field(expression, "callee"));
       const method = typeOf(callee) === "MemberExpression" ? identifierName(field(callee, "property")) : undefined;
       const args = field(expression, "arguments");
-      const values = Array.isArray(args) ? args.map((a) => next(field(a, "expression"))) : [];
-      if (values.some((v) => v === undefined)) return undefined;
-      const strings = values.filter((v): v is string => v !== undefined);
+      const values = all(Array.isArray(args) ? args.map((a) => field(a, "expression")) : []);
+      if (values === undefined) return undefined;
       if (method === "concat") {
         const base = next(field(callee, "object"));
-        return base === undefined ? undefined : base + strings.join("");
+        return base === undefined ? undefined : product([base, ...values]);
       }
       if (method === "join") {
         const array = unwrap(field(callee, "object"));
         const elements = typeOf(array) === "ArrayExpression" ? field(array, "elements") : undefined;
-        if (!Array.isArray(elements)) return undefined;
-        const items = elements.map((e) => next(field(e, "expression")));
-        if (items.some((v) => v === undefined)) return undefined;
-        return items.join(strings[0] ?? ",");
+        if (!Array.isArray(elements) || values.length > 1) return undefined;
+        const items = all(elements.map((e) => field(e, "expression")));
+        if (items === undefined) return undefined;
+        const separators = values[0] ?? [","];
+        return separators.flatMap((separator) => product(items, separator) ?? []);
       }
       return undefined;
     }
@@ -201,9 +222,9 @@ function fold(node: unknown, consts: Consts, depth = 0): string | undefined {
   }
 }
 
-/** Every `const`/`let`/`var` name bound to an initializer, for the fold. A name bound twice keeps its last value. */
+/** Every `const`/`let`/`var` binding with an initializer, by name, for the fold. */
 function constants(body: readonly unknown[]): Consts {
-  const consts = new Map<string, unknown>();
+  const consts = new Map<string, unknown[]>();
   const visit = (node: unknown): void => {
     if (Array.isArray(node)) {
       for (const item of node) visit(item);
@@ -213,7 +234,8 @@ function constants(body: readonly unknown[]): Consts {
     if (typeOf(node) === "VariableDeclarator") {
       const name = identifierName(field(node, "id"));
       const init = field(node, "init");
-      if (name !== undefined && init !== undefined && init !== null) consts.set(name, init);
+      if (name !== undefined && init !== undefined && init !== null)
+        consts.set(name, [...(consts.get(name) ?? []), init]);
     }
     for (const value of Object.values(node)) visit(value);
   };
@@ -221,31 +243,80 @@ function constants(body: readonly unknown[]): Consts {
   return consts;
 }
 
+/** Keys that mark an object literal as options for Temporal's bundler. */
+const BUNDLER_KEYS = [
+  "workflowsPath",
+  "webpackConfigHook",
+  "payloadConverterPath",
+  "failureConverterPath",
+  "workflowInterceptorModules",
+];
+
+/** What a scanned file does that C7 forbids. */
+type Problem = "names" | "unanalysable";
+
 /**
- * True when the AST names the option anywhere: as an identifier (a key, member, shorthand,
- * class field or binding, escapes decoded), or in any string an expression always evaluates
- * to (a literal, template, concatenation or constant: a computed key, `Reflect.set`,
- * `Object.defineProperty`, or code passed to `eval` or `Function`).
+ * What the AST does that C7 forbids. It names the option when it holds it as an identifier (a
+ * key, member, shorthand, class field or binding; escapes decoded) or in any string an
+ * expression may evaluate to (a computed key, `Reflect.set`, `Object.defineProperty`, code for
+ * `eval` or `Function`). It is unanalysable when bundler options have a computed key C7 cannot
+ * read, or `eval` or `Function` gets code that is not a constant.
  */
-function namesOption(body: readonly unknown[]): boolean {
+function scan(body: readonly unknown[]): { problem: Problem; detail: string }[] {
   const consts = constants(body);
-  const visit = (node: unknown): boolean => {
-    if (Array.isArray(node)) return node.some(visit);
-    if (typeof node !== "object" || node === null) return false;
-    if (identifierName(node) === OPTION) return true;
+  const problems: { problem: Problem; detail: string }[] = [];
+  const add = (problem: Problem, detail: string): void => {
+    if (!problems.some((p) => p.detail === detail)) problems.push({ problem, detail });
+  };
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if (typeof node !== "object" || node === null) return;
     const type = typeOf(node);
-    if (
+    if (identifierName(node) === OPTION) add("names", "names the bundler's ignoreModules");
+    else if (
       (type === "StringLiteral" ||
         type === "TemplateLiteral" ||
         type === "BinaryExpression" ||
         type === "CallExpression" ||
         type === "Identifier") &&
-      fold(node, consts)?.includes(OPTION) === true
+      fold(node, consts)?.some((value) => value.includes(OPTION)) === true
     )
-      return true;
-    return Object.values(node).some(visit);
+      add("names", "names the bundler's ignoreModules");
+    if (type === "ObjectExpression") {
+      const properties = field(node, "properties");
+      const list = Array.isArray(properties) ? properties : [];
+      const keyOf = (p: unknown): unknown => field(p, "key");
+      const bundler = list.some((p) => {
+        const key = keyOf(p);
+        const names =
+          typeOf(key) === "Computed"
+            ? fold(field(key, "expression"), consts)
+            : [identifierName(key) ?? stringValue(key) ?? ""];
+        return names?.some((n) => BUNDLER_KEYS.includes(n)) === true || BUNDLER_KEYS.includes(identifierName(p) ?? "");
+      });
+      if (
+        bundler &&
+        list.some((p) => typeOf(keyOf(p)) === "Computed" && fold(field(keyOf(p), "expression"), consts) === undefined)
+      )
+        add("unanalysable", "builds bundler options with a computed key C7 cannot read");
+    }
+    if (type === "CallExpression" || type === "NewExpression") {
+      const callee = identifierName(unwrap(field(node, "callee")));
+      const args = field(node, "arguments");
+      if (
+        (callee === "Function" || callee === "eval") &&
+        Array.isArray(args) &&
+        args.some((a) => fold(field(a, "expression"), consts) === undefined)
+      )
+        add("unanalysable", `passes ${callee} code that is not a constant`);
+    }
+    for (const value of Object.values(node)) visit(value);
   };
-  return visit(body);
+  visit(body);
+  return problems;
 }
 
 /** True when a JSON value names the option, as a key or in a string, at any depth. */
@@ -256,47 +327,61 @@ function jsonNamesOption(value: unknown): boolean {
   return Object.entries(value).some(([key, item]) => key.includes(OPTION) || jsonNamesOption(item));
 }
 
+const NAMES = { problem: "names", detail: "names the bundler's ignoreModules" } as const;
+const UNPARSABLE = { problem: "unanalysable", detail: "does not parse" } as const;
+
 /**
- * True when a file names the option. JavaScript and TypeScript (and an extensionless file,
- * such as a script with a shebang) are parsed; JSON is read as data; a file that does not
- * parse falls back to its raw text. Other file types are not code a bundler loads.
+ * What a file does that C7 forbids. JavaScript and TypeScript, and an extensionless script whose
+ * shebang runs node, are parsed; JSON is read as data, or as a JavaScript expression when it
+ * has comments. Any of them that does not parse is unanalysable. Another extensionless file is
+ * checked as raw text; other file types are not code a bundler loads.
  */
-function fileNamesOption(rel: string, text: string): boolean | undefined {
+function fileProblems(rel: string, text: string): { problem: Problem; detail: string }[] {
   const extension = extname(rel);
   if (extension === ".json") {
     try {
-      return jsonNamesOption(JSON.parse(text));
+      return jsonNamesOption(JSON.parse(text)) ? [NAMES] : [];
     } catch {
-      return text.includes(OPTION);
+      try {
+        return scan(parse(`${rel}.js`, `(${text}\n)`));
+      } catch {
+        return [UNPARSABLE];
+      }
     }
   }
-  const parsed = PARSED.some((e) => e === extension);
-  if (!parsed && extension !== "") return undefined;
+  const node = extension === "" && /^#!.*\bnode\b/.test(text);
+  if (extension === "" && !node) return text.includes(OPTION) ? [NAMES] : [];
+  if (extension !== "" && !PARSED.some((e) => e === extension)) return [];
   try {
-    return namesOption(parse(parsed ? rel : `${rel}.js`, text));
+    return scan(parse(node ? `${rel}.js` : rel, text));
   } catch {
-    return text.includes(OPTION);
+    return [UNPARSABLE];
   }
 }
 
 /**
  * Every file outside the fixtures that names the bundler's `ignoreModules`, which would switch
- * its own guard off. No text prefilter: an escaped name is only found once parsed. A name built
- * at run time from anything but constants is out of reach here.
+ * its own guard off, or that C7 cannot read for it. No text prefilter: an escaped name is only
+ * found once parsed. C7 guards against ordinary code drifting, not deliberate obfuscation.
  */
 function ignoreModulesFindings(root: string): Finding[] {
-  return treeFiles(root).flatMap(({ rel, path }): Finding[] => {
-    if (fileNamesOption(rel, readFileSync(path, "utf8")) !== true) return [];
-    return [
-      {
-        check: "C7",
-        rule: "ignore-modules",
-        file: rel,
-        detail:
-          "names the bundler's ignoreModules, which lets disallowed modules into a workflow bundle. Remove it; move the code that needs the module into an activity",
-      },
-    ];
-  });
+  return treeFiles(root).flatMap(({ rel, path }): Finding[] =>
+    fileProblems(rel, readFileSync(path, "utf8")).map(({ problem, detail }) =>
+      problem === "names"
+        ? {
+            check: "C7",
+            rule: "ignore-modules",
+            file: rel,
+            detail: `${detail}, which lets disallowed modules into a workflow bundle. Remove it; move the code that needs the module into an activity`,
+          }
+        : {
+            check: "C7",
+            rule: "scan-unanalysable",
+            file: rel,
+            detail: `${detail}, so C7 cannot tell whether it sets the bundler's ignoreModules. Use constant keys and code, or fix the syntax`,
+          },
+    ),
+  );
 }
 
 /** The package a resolved file belongs to, from its last `node_modules/` segment. */
@@ -330,6 +415,22 @@ function readResults(stdout: string): BundleResult[] {
   });
 }
 
+/**
+ * The worker's results, checked to be exactly one per requested entry, in order: a missing,
+ * extra or reordered result would leave a zone unchecked, so it throws.
+ */
+export function matchResults(
+  requested: readonly { readonly zone: string; readonly entry: string }[],
+  results: readonly BundleResult[],
+): readonly BundleResult[] {
+  if (
+    results.length !== requested.length ||
+    results.some((r, i) => r.zone !== requested[i]?.zone || r.entry !== requested[i]?.entry)
+  )
+    throw new Error("the bundle worker did not report exactly one result per zone entry");
+  return results;
+}
+
 /** An npm package name: `name` or `@scope/name`, lower case, no traversal. */
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
 
@@ -341,7 +442,7 @@ interface Entry {
 }
 
 /** Bundles each entry in a child process. Workspace units resolve by package name through a temporary folder of links. */
-function bundleEntries(root: string, units: readonly Unit[], entries: readonly Entry[]): BundleResult[] {
+function bundleEntries(root: string, units: readonly Unit[], entries: readonly Entry[]): readonly BundleResult[] {
   // Real paths throughout: the bundler writes its entry point to an in-memory file system at
   // the path it is given, and webpack looks for it at the resolved one (macOS's /var is a link).
   const top = realpathSync(root);
@@ -371,14 +472,7 @@ function bundleEntries(root: string, units: readonly Unit[], entries: readonly E
     });
     if (run.error !== undefined) throw run.error;
     if (run.status !== 0) throw new Error(`the bundle worker exited with ${String(run.status)}: ${run.stderr.trim()}`);
-    const results = readResults(run.stdout);
-    // Exactly one result per requested entry, in order, or the run proves nothing.
-    if (
-      results.length !== request.zones.length ||
-      results.some((r, i) => r.zone !== request.zones[i]?.zone || r.entry !== request.zones[i]?.entry)
-    )
-      throw new Error("the bundle worker did not report exactly one result per zone entry");
-    return results;
+    return matchResults(request.zones, readResults(run.stdout));
   } finally {
     rmSync(links, { recursive: true, force: true });
   }

@@ -39,6 +39,7 @@ export const RULES = {
     "zone-without-entry",
     "workflow-import-not-allowed",
     "unit-name-invalid",
+    "scan-unanalysable",
   ],
   C9: ["dev-only-in-runtime-deps"],
   C10: ["protected-glob-unowned"],
