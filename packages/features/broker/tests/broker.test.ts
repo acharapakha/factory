@@ -1,0 +1,351 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { brokerActivities } from "../src/activities/index.ts";
+import { base, fixture, head, old } from "./fakes.ts";
+
+// A single owner decision must cover the exact rendered change through a verified merge.
+test("push, open, wait, merge and verify with one invocation per step", async () => {
+  const f = fixture();
+  await f.ready();
+  const { store, reads, sends, remote } = f;
+  assert.equal(reads.length, 3);
+  assert.deepEqual(store.op.steps.at(-1)?.facts.conditions, [
+    { variant: "base_precondition", parameters: { base } },
+    { variant: "ci_green", parameters: { head } },
+  ]);
+  assert.equal(store.op.steps.at(-1)?.facts.headIncludesBase, true);
+  assert.equal(sends.length, 0);
+  await f.send("push");
+  await f.send("pr");
+  assert.deepEqual(sends[0], {
+    repo: store.source.repo,
+    branch: "work/topic",
+    headSha: head,
+    expectedOldSha: null,
+    mirrorPath: "/checked/mirror",
+  });
+  assert.ok(sends[1] && "operationId" in sends[1]);
+  assert.equal(sends[1].operationId, store.op.operationId);
+  assert.equal(sends[1].body, "Rendered Body");
+  remote.ci = "pending";
+  const wait = f.request("merge");
+  assert.equal((await f.dispatch(wait)).receiptState, "proposed");
+  assert.equal(sends.length, 2);
+  assert.equal(store.grant?.rows.length, 2);
+  remote.ci = "green";
+  assert.equal((await f.dispatch(wait)).receiptState, "proposed");
+  await f.send("merge");
+  assert.deepEqual(sends[2], {
+    repo: store.source.repo,
+    prNumber: 7,
+    expectedHeadSha: head,
+    expectedBaseRef: "main",
+    expectedBaseSha: base,
+    expectedPrRepresentationDigest: remote.bodyDigest,
+    mergeMethod: "merge",
+    requiredChecksOnHead: ["test"],
+  });
+  assert.equal(reads.length, 7);
+  assert.ok(
+    reads.every(
+      (r) => r.pushedCommitTree?.mirrorPath === "/checked/mirror" && r.headSha === head && r.baseBranch === "main",
+    ),
+  );
+  assert.deepEqual(f.reservations, ["reserved", "reserved", "reserved"]);
+  assert.deepEqual(
+    store.grant?.rows.map((r) => r.state),
+    ["consumed", "consumed", "consumed"],
+  );
+  assert.equal(store.grant?.state.tag, "consumed");
+  assert.equal(store.op.plan.tag, "complete");
+  await assert.rejects(f.propose(), /operation_already_started/);
+});
+
+// Updating an open PR must protect both the old branch tip and the previous PR text.
+test("a second pass updates the numbered PR under its previous digest", async () => {
+  const f = fixture(true);
+  await f.ready();
+  const previous = f.remote.bodyDigest;
+  f.host.openPr = async () => {
+    throw new Error("must update the previous PR");
+  };
+  await f.send("push");
+  await f.send("pr");
+  const [push, pr] = f.sends;
+  assert.ok(push && "expectedOldSha" in push && push.expectedOldSha === old);
+  assert.ok(
+    pr &&
+      "expectedPreviousRepresentationDigest" in pr &&
+      pr.prNumber === 7 &&
+      pr.expectedPreviousRepresentationDigest === previous,
+  );
+  assert.equal(f.store.op.verifiedPrNumber, 7);
+});
+
+// A command replay must refresh facts without allowing a change of intent or a second operation.
+test("proposal replay refreshes only the planned facts and rejects conflicting keys", async () => {
+  const f = fixture();
+  const first = await f.propose();
+  f.remote.ci = "failed";
+  assert.deepEqual(await f.propose(), first);
+  assert.equal(f.store.op.steps.at(-1)?.facts.checks?.status, "red");
+  for (const change of [{ inputDigest: digest("different") }, { operationKey: "other" }, { effectClass: "other" }])
+    await assert.rejects(f.api["effect.propose.v1"]({ ...f.proposal, ...change }), /idempotency_conflict/);
+  assert.equal(f.reads.length, 6);
+});
+
+// A caller's local classification cannot hide a workflow, a stale runner or a forwarding hook.
+test("active reach and human approval survive all three execution paths", async () => {
+  const job = { source: "pushed", workflowPath: "build", jobId: "job", event: "push", runsOn: ["linux"] } as const;
+  for (const path of ["unlisted", "stale", "forwarder"]) {
+    const f = fixture();
+    f.remote.facts.triggers_executor = { status: "known", triggeredJobs: [job] };
+    if (path === "forwarder")
+      f.remote.facts.integrations = {
+        status: "known",
+        appInstallations: [],
+        webhooks: [{ scope: "org", id: "hook", active: true, events: ["push"] }],
+      };
+    const api = brokerActivities({
+      ...f.deps,
+      runner: () => ({ listedRunner: path !== "unlisted", probeCurrent: path !== "stale", destinationsInside: true }),
+    });
+    const receipt = await api["effect.propose.v1"](f.proposal);
+    assert.deepEqual(receipt.permittedNextSteps, ["assess_gate"]);
+    assert.equal(f.store.op.steps[0]?.destination.reach, "project_active");
+    assert.equal(f.store.op.steps[0]?.decision.approval, "action");
+    assert.equal((await api["effect.dispatch.v1"](f.request())).receiptState, "denied");
+    assert.equal(f.sends.length, 0);
+  }
+});
+
+// A failed final read cannot reuse an earlier, less restrictive decision.
+test("timeout and connector failure both raise reach and prevent sending", async () => {
+  for (const timeout of [false, true]) {
+    const f = fixture();
+    await f.ready();
+    assert.equal(f.store.op.steps[0]?.destination.reach, "project_inert");
+    f.host.liveFacts = async () => {
+      if (timeout) throw new Error("timeout");
+      return { ok: false, error: { kind: "unavailable", retryable: true, statusCode: null, reason: "offline" } };
+    };
+    assert.equal((await f.dispatch(f.request())).receiptState, "denied");
+    assert.equal(f.store.op.attempts.at(-1)?.snapshot?.destination.reach, "project_active");
+    assert.equal(f.sends.length, 0);
+  }
+});
+
+// Unlisted repositories and unsafe branches must fail before contacting even a read endpoint.
+test("repository allowlist, checked mirror and base branch are mandatory", async () => {
+  for (const [code, change] of [
+    ["repository_not_allowed", { repo: { owner: "org", name: "other" } }],
+    ["base_branch_push", { branch: "main" }],
+    ["base_branch_push", { baseBranch: "work/topic" }],
+    ["mirror_not_on_host", { mirror: null }],
+    ["mirror_not_on_host", { mirror: { path: "/mirror", headSha: old } }],
+  ] as const) {
+    const f = fixture();
+    Object.assign(f.store.source, change);
+    await assert.rejects(f.propose(), new RegExp(code));
+    assert.deepEqual(f.reads, []);
+  }
+  const f = fixture();
+  await f.ready();
+  f.store.source.mirror = null;
+  assert.equal((await f.dispatch(f.request())).receiptState, "denied");
+  assert.equal(f.store.op.attempts[0]?.reason, "mirror_not_on_host");
+  assert.equal(f.sends.length, 0);
+});
+
+// A valid digest for another scope must not authorize this step or any extra use.
+test("push approval is refused for merge, another ref, and a second invocation", async () => {
+  const f = fixture();
+  await f.ready();
+  const request = f.request();
+  assert.equal((await f.dispatch({ ...request, stepId: "merge" })).receiptState, "denied");
+  assert.equal(f.store.op.attempts.at(-1)?.reason, "scope_mismatch");
+  const grant = f.store.approve();
+  const { scopeDigest, ...scope } = grant.state.scope;
+  const entry = scope.steps[0];
+  assert.ok(entry);
+  const { stepScopeDigest: prior, ...fields } = entry;
+  fields.targetRef = { ...fields.targetRef, object: "other" };
+  scope.steps[0] = { ...fields, stepScopeDigest: stepScopeDigest(fields) };
+  grant.state = { tag: "approved", scope: { ...scope, scopeDigest: approvalScopeDigest(scope) } };
+  assert.equal((await f.dispatch(f.request())).receiptState, "denied");
+  assert.equal(f.store.op.attempts.at(-1)?.reason, "scope_mismatch");
+  f.store.approve();
+  await f.send("push");
+  const reads = f.reads.length;
+  assert.equal((await f.dispatch(f.request())).receiptState, "denied");
+  assert.equal(f.reads.length, reads);
+  assert.equal(f.store.op.attempts.at(-1)?.reason, "at_limit");
+  assert.equal(f.sends.length, 1);
+});
+
+// A reservation in another transaction counts before a receipt exists.
+test("reserved and consumed rows both exhaust the scope", async () => {
+  for (const state of ["reserved", "consumed"] as const) {
+    const f = fixture();
+    await f.ready();
+    const req = f.request();
+    assert.ok(req.approval && f.store.grant);
+    f.store.grant.rows.push({ ...req.approval, state });
+    assert.equal((await f.dispatch(req)).receiptState, "denied");
+    assert.equal(f.store.op.attempts.at(-1)?.reason, "at_limit");
+    assert.equal(f.sends.length, 0);
+  }
+});
+
+// Withdrawal, cancellation, stale identity and policy changes must win before reservation.
+test("live authority is required under the lock", async () => {
+  for (const problem of ["withdrawn", "pending", "policy", "fence", "acl", "revoked", "ineligible"]) {
+    const f = fixture();
+    await f.ready();
+    const { store } = f;
+    const grant = store.grant;
+    assert.ok(grant);
+    const { scope } = grant.state;
+    if (problem === "withdrawn") grant.state = { tag: "voided", cause: "revoked", scope };
+    if (problem === "pending") grant.state = { tag: "pending", scope };
+    if (problem === "fence") store.access.identity = "fence_stale";
+    if (problem === "policy") store.access.policyRevision = "next";
+    if (problem === "acl") store.access.access = "acl_deny";
+    if (problem === "revoked") store.access.revocationClear = false;
+    if (problem === "ineligible") store.access.approverEligible = false;
+    assert.equal((await f.dispatch(f.request())).receiptState, "denied", problem);
+    assert.equal(f.sends.length, 0, problem);
+    assert.deepEqual(store.grant?.rows, []);
+    if (problem === "revoked") assert.equal(store.op.attempts.at(-1)?.check?.revocationClear, false);
+    if (problem === "fence") assert.equal(store.op.attempts.at(-1)?.reason, "attempt_superseded");
+    if (problem === "policy") assert.equal(store.grant?.state.tag, "voided");
+  }
+});
+
+// Scope and dependency checks keep out-of-order and cross-item attempts from consuming authority.
+test("no PR before a verified push and no dispatch for a foreign item", async () => {
+  const f = fixture();
+  await f.ready();
+  const req = f.request();
+  await assert.rejects(f.dispatch({ ...req, scope: { ...req.scope, traversalId: "other" } }), /scope_mismatch/);
+  await assert.rejects(f.dispatch({ ...req, operationKey: "other" }), /scope_mismatch/);
+  f.remote.ref = head;
+  await assert.rejects(f.dispatch(f.request("pr")), /dependencies_not_verified/);
+  assert.deepEqual(f.store.grant?.rows, []);
+  assert.equal(f.sends.length, 0);
+});
+
+// The owner reviewed specific bytes, recipients, provenance and revisions.
+test("drift voids the decision and records the notification without a send", async () => {
+  for (const field of ["body", "target", "audience", "provenance", "remote", "default", "ancestry", "binding"]) {
+    const f = fixture();
+    await f.ready();
+    const { source, grant } = f.store;
+    assert.ok(grant);
+    if (field === "body") source.body = "Changed";
+    if (field === "target") source.headRevision = old;
+    if (field === "provenance") source.provenanceDigest = digest("other");
+    if (field === "audience")
+      f.remote.facts.audience = {
+        status: "known",
+        members: [{ accountId: "new", role: "read", affiliation: "outside" }],
+        appInstallations: [],
+        teams: [],
+      };
+    if (field === "remote") f.remote.ref = old;
+    if (field === "default")
+      f.remote.facts.repo_visibility = {
+        status: "known",
+        visibility: "private",
+        ownerType: "Organization",
+        defaultBranch: source.branch,
+      };
+    if (field === "ancestry") f.remote.facts.headIncludesBase = { status: "unknown", reason: "timeout" };
+    if (field === "binding") grant.bindingDigest = digest("changed");
+    assert.equal((await f.dispatch(f.request())).receiptState, "denied", field);
+    assert.equal(f.store.grant?.state.tag, "voided", field);
+    assert.equal(f.store.grant?.notifications[0]?.event, "approval_voided");
+    assert.equal(f.sends.length, 0, field);
+  }
+});
+
+// Only pending checks on the approved head justify waiting.
+test("red, missing or wrong-head CI refuses merge and a moved branch or edited PR voids approval", async () => {
+  for (const field of ["failed", "none", "checksHead", "branch", "body"] as const) {
+    const f = fixture();
+    await f.ready();
+    await f.send("push");
+    await f.send("pr");
+    if (field === "checksHead") f.remote.checksHead = old;
+    if (field === "branch") f.remote.facts.ref_state = { status: "known", state: "present", sha: old };
+    if (field === "body") f.remote.bodyDigest = digest("edit");
+    if (field === "none" || field === "failed") f.remote.ci = field;
+    assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied", field);
+    assert.equal(f.store.grant?.state.tag, field === "branch" || field === "body" ? "voided" : "approved");
+    assert.equal(f.sends.length, 2);
+  }
+});
+
+// A refresh must not replace the target or audience already reviewed under a still-live decision.
+test("refreshing planned facts leaves the old approval immutable and voids it on drift", async () => {
+  const f = fixture();
+  await f.ready();
+  const original = structuredClone(f.store.grant?.state.scope);
+  f.remote.facts.audience = { status: "unknown", reason: "timeout" };
+  await f.propose();
+  assert.equal((await f.dispatch(f.request())).receiptState, "denied");
+  assert.deepEqual(f.store.grant?.state.scope, original);
+  assert.equal(f.store.grant?.state.tag, "voided");
+  assert.equal(f.sends.length, 0);
+});
+
+// A different approval must not finish an operation already started under its predecessor.
+test("the PR cannot switch approvals after the push", async () => {
+  const f = fixture();
+  await f.ready();
+  await f.send("push");
+  const grant = f.store.approve();
+  grant.state.scope.approvalId = "replacement";
+  const request = f.request("pr");
+  assert.ok(request.approval);
+  request.approval.approvalId = "replacement";
+  assert.equal((await f.dispatch(request)).receiptState, "denied");
+  assert.equal(f.store.op.attempts.at(-1)?.reason, "scope_mismatch");
+  assert.equal(f.sends.length, 1);
+});
+
+// Pushing also changes the existing PR head, so a stale PR must stop even that first write.
+test("a second pass refuses a changed open PR before pushing", async () => {
+  const f = fixture(true);
+  await f.ready();
+  f.remote.bodyDigest = digest("edited");
+  assert.equal((await f.dispatch(f.request())).receiptState, "denied");
+  assert.equal(f.store.grant?.state.tag, "voided");
+  assert.equal(f.sends.length, 0);
+});
+
+// Matching the target and bytes alone would allow an approval with a different audience.
+test("a valid digest for a different audience cannot substitute for the planned step", async () => {
+  const f = fixture();
+  await f.ready();
+  const grant = f.store.approve();
+  const { scopeDigest, ...scope } = grant.state.scope;
+  const entry = scope.steps[0];
+  assert.ok(entry);
+  const { stepScopeDigest: prior, ...fields } = entry;
+  fields.audience = digest("other audience");
+  scope.steps[0] = { ...fields, stepScopeDigest: stepScopeDigest(fields) };
+  grant.state = { tag: "approved", scope: { ...scope, scopeDigest: approvalScopeDigest(scope) } };
+  assert.equal((await f.dispatch(f.request())).receiptState, "denied");
+  assert.equal(f.store.op.attempts.at(-1)?.reason, "scope_mismatch");
+  assert.equal(f.sends.length, 0);
+});
+
+// A connector can serve multiple projects, so its allowlist alone cannot prove containment.
+test("unknown project membership raises reach to outside", async () => {
+  const f = fixture();
+  f.store.source.destination = "unknown";
+  await f.propose();
+  assert.ok(f.store.op.steps.every((s) => s.destination.reach === "outside"));
+});

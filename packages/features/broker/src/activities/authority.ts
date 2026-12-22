@@ -1,0 +1,198 @@
+import { isDeepStrictEqual } from "node:util";
+import type { ApprovalStepScope, FinalCheck } from "@acharapakha/factory-contracts";
+import { verifyApprovalScopeDigest } from "@acharapakha/factory-contracts/digest";
+import {
+  type ApprovalEvent,
+  type AuthorizationEvent,
+  type AuthorizationState,
+  approval,
+  approvalValid,
+  authorize,
+  finalCheckEvent,
+  receiveRequest,
+  type VoidCause,
+} from "@acharapakha/factory-domain/policy";
+import { move, required, step } from "./records.ts";
+import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, Snapshot } from "./types.ts";
+
+function advance(state: AuthorizationState, event: AuthorizationEvent) {
+  const result = authorize(state, event);
+  if (!result.ok) throw new Error(result.error.rejected);
+  return result.value.state;
+}
+
+function change(grant: BrokerApproval, event: ApprovalEvent) {
+  const result = approval(grant.state, event);
+  if (!result.ok) throw new Error(result.error.rejected);
+  grant.state = result.value.state;
+  grant.notifications.push(...result.value.effects);
+}
+
+export function invalidate(grant: BrokerApproval, cause: VoidCause) {
+  if (grant.state.tag === "approved") change(grant, { type: cause });
+}
+
+export function covers(op: BrokerOperation, grant: BrokerApproval, attempt: Attempt) {
+  const { scope } = grant.state;
+  const request = attempt.request;
+  if (
+    scope.kind !== "gate" ||
+    scope.riskTier !== "T3" ||
+    scope.approvalId !== request.approval?.approvalId ||
+    scope.steps.length !== op.steps.length ||
+    !verifyApprovalScopeDigest(scope)
+  )
+    return false;
+  const entry = scope.steps.find((s) => s.stepId === request.stepId);
+  return (
+    entry &&
+    entry.stepScopeDigest === request.approval.stepScopeDigest &&
+    scope.steps.every((s, i) => {
+      const expected = op.steps[i]?.facts;
+      return expected !== undefined && matches(s, expected) && s.evidenceDigest === scope.evidenceDigest;
+    })
+  );
+}
+
+function matches(entry: ApprovalStepScope, facts: Snapshot["facts"]) {
+  const { stepScopeDigest, maximumInvocations, evidenceDigest, ...approved } = entry;
+  const { observedAt, checks, branchHead, headIncludesBase, ...planned } = facts;
+  return isDeepStrictEqual(approved, planned);
+}
+
+function targetMatches(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
+  const { source } = op;
+  const { live, action, facts } = current;
+  if (
+    live?.repo_visibility.status !== "known" ||
+    live.repo_visibility.defaultBranch === source.branch ||
+    live.ref_state.status !== "known" ||
+    facts.headIncludesBase !== true ||
+    !isDeepStrictEqual(facts.targetRef, planned.facts.targetRef)
+  )
+    return false;
+  if (action === "git_push") {
+    if ((facts.branchHead ?? null) !== source.expectedOldRevision) return false;
+    if (source.openPr === null) return true;
+    if (live.pr_state.status !== "known" || planned.live?.pr_state.status !== "known") return false;
+    const { pr } = live.pr_state;
+    return (
+      pr.prNumber === source.openPr &&
+      pr.state === "open" &&
+      !pr.merged &&
+      pr.headRef === source.branch &&
+      pr.headSha === source.expectedOldRevision &&
+      pr.baseRef === source.baseBranch &&
+      pr.baseSha === source.baseRevision &&
+      pr.representationDigest === planned.live.pr_state.pr.representationDigest
+    );
+  }
+  if (facts.branchHead !== source.headRevision) return false;
+  if (action === "open_pr") return live.pr_state.status === "not_applicable";
+  if (live.pr_state.status !== "known") return false;
+  const { pr } = live.pr_state;
+  if (
+    pr.state !== "open" ||
+    pr.merged ||
+    pr.headRef !== source.branch ||
+    pr.headSha !== source.headRevision ||
+    pr.baseRef !== source.baseBranch ||
+    pr.baseSha !== source.baseRevision
+  )
+    return false;
+  if (action === "update_pr")
+    return (
+      pr.prNumber === source.openPr &&
+      planned.live?.pr_state.status === "known" &&
+      pr.representationDigest === planned.live.pr_state.pr.representationDigest
+    );
+  return !pr.draft && pr.prNumber === op.verifiedPrNumber && pr.representationDigest === planned.rendered?.digest;
+}
+
+/** Gate approval is compulsory even where the per-effect minimum is lower. */
+export function check(
+  op: BrokerOperation,
+  attempt: Attempt,
+  grant: BrokerApproval,
+  access: BrokerAccess,
+  current: Snapshot,
+) {
+  const { stepId, dispatchAttemptId } = attempt.request;
+  const planned = step(op, stepId);
+  const { operationKey, action, targetRef, finalRepresentationDigest } = planned.facts;
+  const subject = { operationId: op.operationId, operationKey, action, targetRef, finalRepresentationDigest, stepId };
+  let auth = advance(receiveRequest(subject), { type: "request", identity: access.identity });
+  if (auth.tag === "identified")
+    auth = advance(auth, { type: "evaluate", access: access.access, policyRevision: access.policyRevision });
+  if (auth.tag === "evaluated")
+    auth = advance(auth, {
+      type: "decide",
+      need: "approval",
+      floor: current.decision.untaintedApprover,
+      approverConfigured: access.approverEligible,
+    });
+  if (auth.tag === "approval_pending")
+    auth = advance(auth, { type: "approved", approval: grant.state, rows: grant.rows });
+  if (auth.tag === "allowed") auth = advance(auth, { type: "dispatch_requested", evidenceRef: dispatchAttemptId });
+  attempt.authorization = auth;
+  if (auth.tag === "rejected") return auth.reason;
+  if (auth.tag === "denied") {
+    if (auth.denial.reason === "policy_changed") invalidate(grant, "policy_tightened");
+    return auth.denial.reason;
+  }
+  if (auth.tag !== "rechecking") throw new Error("authorization_incomplete");
+
+  const targetPreconditionsMatch = targetMatches(op, planned, current);
+  const digestMatches = current.facts.finalRepresentationDigest === finalRepresentationDigest;
+  const audienceMatches = current.facts.audience === planned.facts.audience;
+  const conditionsSatisfied = action !== "merge" || current.facts.checks?.status === "green";
+  const changed = !targetPreconditionsMatch || !digestMatches || !audienceMatches;
+  const result =
+    access.revocationClear !== true
+      ? "denied"
+      : changed
+        ? "reassessment_required"
+        : conditionsSatisfied
+          ? "allowed"
+          : "denied";
+  const final: FinalCheck = {
+    operationId: op.operationId,
+    operationKey,
+    stepId,
+    approvalId: grant.state.scope.approvalId,
+    generationValid: access.identity === "valid",
+    policyRevision: access.policyRevision,
+    revocationClear: access.revocationClear,
+    approvalValid: approvalValid(grant.state, subject, grant.rows),
+    targetPreconditionsMatch,
+    digestMatches,
+    audienceMatches,
+    conditionsSatisfied,
+    result,
+    destination: current.destination,
+    evidenceRef: dispatchAttemptId,
+  };
+  attempt.check = final;
+  const event = finalCheckEvent(auth, final);
+  // The workflow waits for running checks before making another attempt.
+  if (event.type === "final_check_condition_unmet" && current.facts.checks?.status === "running") return "ci_pending";
+  attempt.authorization = advance(auth, event);
+  move(op, stepId, { type: event.type });
+  if (event.type === "final_check_reassessment_required")
+    invalidate(grant, targetPreconditionsMatch ? "digest_changed" : "target_changed");
+  if (event.type !== "final_check_allowed") return event.type;
+  return null;
+}
+
+export function settleInvocation(grant: BrokerApproval, attempt: Attempt, consumed: boolean) {
+  const auth = required(attempt.authorization, "missing_authorization");
+  const key = required(attempt.request.approval, "missing_approval");
+  const row = grant.rows.find((r) => r.approvalId === key.approvalId && r.stepScopeDigest === key.stepScopeDigest);
+  if (row?.state !== "reserved") throw new Error("missing_reservation");
+  attempt.authorization = advance(
+    auth,
+    consumed ? { type: "effect_observed" } : { type: "dispatch_ended_without_effect", reserved: true },
+  );
+  grant.rows = grant.rows.map((r) => (r === row ? { ...row, state: consumed ? "consumed" : "released" } : r));
+  if (consumed && grant.state.tag === "approved") change(grant, { type: "step_consumed", rows: grant.rows });
+}
