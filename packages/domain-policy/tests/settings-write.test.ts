@@ -17,11 +17,16 @@ import {
 const at = (ms: number): Instant => JSON.parse(String(ms));
 const DIGEST = "sha256:write-1";
 
-function verified(challengeId: string, digest: string, issuedAt: Instant = at(1_000)): StepUpState {
+function verified(
+  challengeId: string,
+  digest: string,
+  issuedAt: Instant = at(1_000),
+  verifiedAt: Instant = issuedAt,
+): StepUpState {
   const issued = issueChallenge({ challengeId, approvalId: "ap-1", aggregateDigest: digest, issuedAt });
   const next = stepUpTransition(issued, {
     type: "code_submitted",
-    at: issuedAt,
+    at: verifiedAt,
     codeValid: true,
     timeStep: 1,
     timeStepUsed: false,
@@ -214,6 +219,40 @@ test("a verified step-up authorizes a gated write only within the challenge's li
     );
 });
 
+// Why: a `now` getter must be read once per decision, or distinct readings across validation and window bounds can
+// authorize an expired proof.
+test("checkSettingsWrite reads ctx.now once per decision", () => {
+  const write = project({ "policy.preset": "restricted" });
+  const clock = (readings: readonly Instant[]): SettingsWriteContext => {
+    let i = 0;
+    return {
+      ...CTX,
+      get now(): Instant {
+        return readings[i++] ?? at(999);
+      },
+    };
+  };
+  assert.deepEqual(
+    rules(checkSettingsWrite(write, clock([at(301_000), at(301_000), at(999)]))),
+    ["step_up_invalid"],
+    "every reading outside [1000, 301000)",
+  );
+  assert.deepEqual(checkSettingsWrite(write, clock([at(1_000), at(301_000)])), [], "valid at the single decision read");
+});
+
+// Why: a challenge verified after `now` must not authorize an earlier write (`issuedAt <= verifiedAt <= now < expiresAt`).
+test("a gated write requires issuedAt <= verifiedAt <= now < expiresAt", () => {
+  const write = project({ "policy.preset": "restricted" });
+  const stepUp = verified("su-1", DIGEST, at(1_000), at(2_000));
+  assert.deepEqual(
+    rules(checkSettingsWrite(write, { ...CTX, stepUp, now: at(1_999) })),
+    ["step_up_invalid"],
+    "before verification",
+  );
+  assert.deepEqual(checkSettingsWrite(write, { ...CTX, stepUp, now: at(2_000) }), [], "at verification");
+  assert.deepEqual(checkSettingsWrite(write, { ...CTX, stepUp, now: at(300_999) }), [], "before expiry");
+});
+
 // Why: a t3_citation key also needs an active privileged grant that covers that key for this write, and a widening
 // must cite the grant's own citation.
 test("a t3_citation key needs an active grant for the key, this write and the delta's citation", () => {
@@ -356,10 +395,19 @@ test("an incomplete stored step-up proof does not authorize a write", () => {
   const bad: unknown[] = [
     { tag: "verified", challenge: { challengeId: "su-1", aggregateDigest: DIGEST }, timeStep: 1 },
     { tag: "verified", challenge },
-    { tag: "verified", challenge: { ...challenge, approvalId: "" }, timeStep: 1 },
-    { tag: "verified", challenge: { ...challenge, issuedAt: null }, timeStep: 1 },
-    { tag: "verified", challenge: { ...challenge, expiresAt: challenge.expiresAt + 1 }, timeStep: 1 },
-    { tag: "verified", challenge: null, timeStep: 1 },
+    { tag: "verified", challenge, timeStep: 1 },
+    { tag: "verified", challenge, timeStep: 1, verifiedAt: null },
+    { tag: "verified", challenge, timeStep: 1, verifiedAt: at(999) },
+    { tag: "verified", challenge, timeStep: 1, verifiedAt: challenge.expiresAt },
+    { tag: "verified", challenge: { ...challenge, approvalId: "" }, timeStep: 1, verifiedAt: at(1_000) },
+    { tag: "verified", challenge: { ...challenge, issuedAt: null }, timeStep: 1, verifiedAt: at(1_000) },
+    {
+      tag: "verified",
+      challenge: { ...challenge, expiresAt: challenge.expiresAt + 1 },
+      timeStep: 1,
+      verifiedAt: at(1_000),
+    },
+    { tag: "verified", challenge: null, timeStep: 1, verifiedAt: at(1_000) },
     null,
   ];
   for (const stepUp of bad)

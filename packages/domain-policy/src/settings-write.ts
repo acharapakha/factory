@@ -37,7 +37,7 @@ export interface SettingsWriteContext {
   readonly baseline: Partial<SettingsValues>;
   /** The digest of this write, which its step-up and grant must be bound to. */
   readonly writeDigest: string;
-  /** When the write is checked; a step-up proof counts only within its challenge's life. */
+  /** When the write is checked; a step-up proof counts only from its verification up to its challenge's expiry. */
   readonly now?: Instant;
   /** The challenge the command's `stepUpProof` names, as stored; absent when none was found. */
   readonly stepUp?: StepUpState;
@@ -203,9 +203,9 @@ function malformed(command: unknown, ctx: SettingsWriteContext): readonly Settin
  * project value of a widenable key looser than the baseline, unless a widen delta from that baseline, held after the
  * write, allows at least that value (checked for each key written and each key whose delta changes); a
  * write above the project looser than the layers below; a union_deny list that drops a stored entry; a widen delta
- * whose baseline is not the stored one; a gated key without a verified step-up for this write still within its
- * challenge's life; a t3_citation key without an active grant for that key and this write, or a delta citing another
- * citation.
+ * whose baseline is not the stored one; a gated key without a verified step-up for this write, verified by and still
+ * within its challenge's life; a t3_citation key without an active grant for that key and this write, or a delta citing
+ * another citation.
  */
 export function checkSettingsWrite(
   command: SettingsWriteCommand,
@@ -268,20 +268,23 @@ export function checkSettingsWrite(
       out.push({ rule: "widen_baseline_mismatch", key: WIDEN, ruleId });
   }
 
-  const s = ctx.stepUp;
-  if (
-    stepUpNeeded &&
-    !(
-      isStored(s) &&
-      s.tag === "verified" &&
-      s.challenge.challengeId === command.stepUpProof &&
-      s.challenge.aggregateDigest === ctx.writeDigest &&
-      isInstant(ctx.now) &&
-      ctx.now >= s.challenge.issuedAt &&
-      ctx.now < s.challenge.expiresAt
+  if (stepUpNeeded) {
+    const now = ctx.now;
+    const s = ctx.stepUp;
+    if (
+      !(
+        isStored(s) &&
+        s.tag === "verified" &&
+        s.challenge.challengeId === command.stepUpProof &&
+        s.challenge.aggregateDigest === ctx.writeDigest &&
+        isInstant(now) &&
+        s.challenge.issuedAt <= s.verifiedAt &&
+        s.verifiedAt <= now &&
+        now < s.challenge.expiresAt
+      )
     )
-  )
-    out.push({ rule: "step_up_invalid" });
+      out.push({ rule: "step_up_invalid" });
+  }
 
   const g = ctx.grant;
   if (

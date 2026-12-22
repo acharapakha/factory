@@ -39,7 +39,12 @@ export interface StepUpChallenge {
 
 export type StepUpState =
   | { readonly tag: "issued"; readonly challenge: StepUpChallenge; readonly failures: number }
-  | { readonly tag: "verified"; readonly challenge: StepUpChallenge; readonly timeStep: number }
+  | {
+      readonly tag: "verified";
+      readonly challenge: StepUpChallenge;
+      readonly timeStep: number;
+      readonly verifiedAt: Instant;
+    }
   | { readonly tag: "locked"; readonly challenge: StepUpChallenge; readonly lockedUntil: Instant }
   | { readonly tag: "expired"; readonly challenge: StepUpChallenge }
   | { readonly tag: "cancelled"; readonly challenge: StepUpChallenge };
@@ -94,8 +99,8 @@ const guards: Readonly<Record<StepUpChallengeGuard, (state: StepUpState, event: 
 };
 
 const build: { readonly [K in Id]: Build<K> } = {
-  "issued.code_submitted.verified": ({ challenge }, { timeStep }) => ({
-    state: { tag: "verified", challenge, timeStep },
+  "issued.code_submitted.verified": ({ challenge }, { at, timeStep }) => ({
+    state: { tag: "verified", challenge, timeStep, verifiedAt: at },
     effects: [
       { kind: "step_up_verified", challengeId: challenge.challengeId, approvalId: challenge.approvalId, timeStep },
     ],
@@ -119,10 +124,15 @@ const fire = bind(stepUpChallengeStep, guards, build);
 
 /** A new challenge for one approval, open for `STEP_UP_TTL_MS`. Throws when an id, the digest or the instant is missing. */
 export function issueChallenge(input: Omit<StepUpChallenge, "expiresAt">): StepUpState {
-  if (![input.challengeId, input.approvalId, input.aggregateDigest].every(isText))
+  const { challengeId, approvalId, aggregateDigest, issuedAt } = input;
+  if (![challengeId, approvalId, aggregateDigest].every(isText))
     throw new RangeError("a challenge needs its id, its approval and the digest it is bound to");
-  if (!isInstant(input.issuedAt)) throw new RangeError(`${input.issuedAt} is not a whole-millisecond instant`);
-  return { tag: "issued", challenge: { ...input, expiresAt: later(input.issuedAt, STEP_UP_TTL_MS) }, failures: 0 };
+  if (!isInstant(issuedAt)) throw new RangeError(`${issuedAt} is not a whole-millisecond instant`);
+  return {
+    tag: "issued",
+    challenge: { challengeId, approvalId, aggregateDigest, issuedAt, expiresAt: later(issuedAt, STEP_UP_TTL_MS) },
+    failures: 0,
+  };
 }
 
 /**
@@ -131,7 +141,8 @@ export function issueChallenge(input: Omit<StepUpChallenge, "expiresAt">): StepU
  */
 export function challengeBlocked(latest: StepUpState | undefined, now: Instant): boolean {
   if (latest?.tag !== "locked") return false;
-  return !(isInstant(now) && isInstant(latest.lockedUntil) && now >= latest.lockedUntil);
+  const lockedUntil = latest.lockedUntil;
+  return !(isInstant(now) && isInstant(lockedUntil) && now >= lockedUntil);
 }
 
 /**
@@ -147,8 +158,15 @@ export function isStored(state: StepUpState | undefined): state is StepUpState {
   switch (state.tag) {
     case "issued":
       return isWithin(state.failures, 0, STEP_UP_MAX_FAILURES - 1);
-    case "verified":
-      return isWithin(state.timeStep, 0, Number.MAX_SAFE_INTEGER);
+    case "verified": {
+      const { timeStep, verifiedAt } = state;
+      return (
+        isWithin(timeStep, 0, Number.MAX_SAFE_INTEGER) &&
+        isInstant(verifiedAt) &&
+        issuedAt <= verifiedAt &&
+        verifiedAt < expiresAt
+      );
+    }
     case "locked":
       return isInstant(state.lockedUntil);
     case "expired":
@@ -163,9 +181,19 @@ export function isStored(state: StepUpState | undefined): state is StepUpState {
 export const stepUpTransition: Transition<StepUpState, StepUpEvent, StepUpEffect, StepUpRejection> = (state, event) => {
   if (event.type === "code_submitted") {
     if (state.tag !== "issued") return err({ rejected: "challenge_closed", state, event });
-    if (!isStored(state) || !isInstant(event.at) || event.at < state.challenge.issuedAt)
+    const at = event.at;
+    if (!isStored(state) || !isInstant(at) || at < state.challenge.issuedAt)
       return err({ rejected: "invalid_input", state, event });
-    if (event.at >= state.challenge.expiresAt) return err({ rejected: "challenge_expired", state, event });
+    if (at >= state.challenge.expiresAt) return err({ rejected: "challenge_expired", state, event });
+    const next = fire(state, {
+      type: "code_submitted",
+      at,
+      codeValid: event.codeValid,
+      timeStep: event.timeStep,
+      timeStepUsed: event.timeStepUsed,
+      expectedDigest: event.expectedDigest,
+    });
+    return next === null ? err({ rejected: "invalid_transition", state, event }) : ok(next);
   }
   const next = fire(state, event);
   return next === null ? err({ rejected: "invalid_transition", state, event }) : ok(next);
