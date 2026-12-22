@@ -1,0 +1,8 @@
+{
+  "value": {
+    "softTokenBudget": 10,
+    "warnPercent": [1.5],
+    "maxDurationMs": 1000
+  },
+  "rejectedBy": "schema"
+}

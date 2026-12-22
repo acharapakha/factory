@@ -175,6 +175,18 @@
     {
       "from": "suspended",
       "event": "quota_reset",
+      "to": "admitting",
+      "guard": "retained_turn"
+    },
+    {
+      "from": "suspended",
+      "event": "quota_reset",
+      "to": "requested",
+      "guard": "needs_provisioning"
+    },
+    {
+      "from": "suspended",
+      "event": "quota_reset",
       "to": "idle"
     },
     {
@@ -296,7 +308,8 @@
     {
       "from": "admitting",
       "event": "turn_reserved",
-      "to": "in_turn"
+      "to": "in_turn",
+      "guard": "reservation_matches"
     },
     {
       "from": "admitting",
@@ -430,6 +443,32 @@
       "from": "stopping",
       "event": "run_fenced",
       "to": "stopping"
+    },
+    {
+      "from": "admitting",
+      "event": "attach_released",
+      "to": "admitting"
+    },
+    {
+      "from": "in_turn",
+      "event": "attach_released",
+      "to": "in_turn"
+    },
+    {
+      "from": "recovering",
+      "event": "attach_released",
+      "to": "recovering"
+    },
+    {
+      "from": "idle",
+      "event": "binding_exhausted",
+      "to": "suspended"
+    },
+    {
+      "from": "recovering",
+      "event": "turn_limit",
+      "to": "suspended",
+      "guard": "journal_limit_confirmed"
     }
   ]
 }

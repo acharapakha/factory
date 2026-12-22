@@ -1,0 +1,6 @@
+{
+  "value": {
+    "session.tools": ["pipeline_read"]
+  },
+  "rejectedBy": "schema"
+}

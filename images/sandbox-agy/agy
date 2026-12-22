@@ -13,6 +13,8 @@
 # environment (an allowlist), and its config (byte-identical to the image's templates, no symlinks).
 use strict;
 use warnings;
+no warnings 'exec';    # each failed exec is reported below
+use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK);
 use POSIX ();
 
 my $AGY       = '/opt/agy/antigravity';
@@ -38,7 +40,14 @@ my %NR = (    # syscall numbers: clone, mount, umount2, pivot_root, sethostname,
   x86_64  => [ 56,  165, 166, 155, 170, 442 ],
 );
 
-sub refuse { print STDERR "sandbox-agy: $_[0]\n"; exit 2 }
+# Writes a last message to stderr, or drops it: a full pipe nobody reads must never delay what follows.
+sub last_words {
+  my $flags = fcntl(STDERR, F_GETFL, 0) or return;
+  fcntl(STDERR, F_SETFL, $flags | O_NONBLOCK) or return;
+  syswrite STDERR, "sandbox-agy: $_[0]\n";
+  fcntl(STDERR, F_SETFL, $flags | 0);    # others may share it
+}
+sub refuse { last_words($_[0]); exit 2 }
 
 my $nr = $NR{ (POSIX::uname())[4] } or refuse('unsupported architecture');
 my ($SYS_CLONE, $SYS_MOUNT, $SYS_UMOUNT2, $SYS_PIVOT_ROOT, $SYS_SETHOSTNAME, $SYS_MOUNT_SETATTR) = @$nr;
@@ -90,7 +99,7 @@ sub slurp {
 # 1. Pre-flight: the setup of agy's sandbox for a command, in a child, before agy exists.
 my $failed = preflight();
 if (defined $failed) {
-  print STDERR "sandbox-agy: the kernel refuses agy's sandbox ($failed); agy not started (fail closed)\n";
+  last_words("the kernel refuses agy's sandbox ($failed); agy not started (fail closed)");
   exit 3;
 }
 

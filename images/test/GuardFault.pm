@@ -7,6 +7,7 @@ package GuardFault;
 #   resume  PTRACE_CONT fails (EIO)
 #   absent  PTRACE_CONT says there is no such process (ESRCH), and its status cannot be opened
 #   alive   PTRACE_CONT says there is no such process, though it is there
+# In every one of them the wall clock stands still: the guard's time limit must not depend on it.
 use strict;
 use warnings;
 use Errno qw(EACCES EIO ESRCH);
@@ -18,6 +19,7 @@ my $resumed     = 0;
 
 BEGIN {
   no warnings 'once';
+  *CORE::GLOBAL::time = sub () { 1_000_000_000 };
   *CORE::GLOBAL::open = sub (*;$@) {
     my $blind = $fault eq 'read' || ($fault eq 'absent' && $resumed);
     if ($blind && @_ == 3 && $_[2] =~ m{^/proc/\d+/status$}) { $! = EACCES; return }

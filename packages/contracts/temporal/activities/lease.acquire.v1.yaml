@@ -1,0 +1,19 @@
+id: lease.acquire.v1
+kind: activity
+execution: control
+owner: resources
+callers:
+  - session.RunWorkflow
+  - humanDesk.HumanStepWorkflow
+input: urn:factory:tools:LeaseRequest:1
+output: urn:factory:tools:LeaseDisposition:1
+identity: requestIdentity
+authority: activeAttempt
+evidence:
+  - LeaseAcquired
+failures:
+  - invalid_request
+  - attempt_superseded
+  - IDEMPOTENCY_CONFLICT
+lifecycle: published
+version: 1.0.0

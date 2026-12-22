@@ -308,6 +308,8 @@ const engine = (method: string, path: string, body: unknown): string => {
 };
 
 interface Inspected {
+  /** The ID of the image it was created from. */
+  readonly Image: string;
   readonly Config: Readonly<Record<string, unknown>>;
   readonly HostConfig: Readonly<Record<string, unknown>> & {
     readonly MaskedPaths: readonly string[];
@@ -348,6 +350,7 @@ const sandboxRun = (
   const { Id: id }: { readonly Id: string } = JSON.parse(
     engine("POST", "/containers/create", {
       ...info.Config,
+      Image: info.Image, // not its tag, which may name another image by now
       HostConfig: {
         ...info.HostConfig,
         MaskedPaths: info.HostConfig.MaskedPaths.filter((path) => !under(tree, path)),
@@ -1261,6 +1264,8 @@ describe("sandbox-agy: agy runs only inside its own sandbox", () => {
       noPivot: { program: standIn("pivot"), lacks: notNewRoot("overlay ro") },
       oldRootLeft: { program: standIn("detach"), lacks: notNewRoot("overlay ro, tmpfs ro") },
       oldRootKept: { program: standIn("old-root-gone"), lacks: "the container's root is still mounted" },
+      reusedRoot: { program: standIn("new-root"), lacks: "its root is a filesystem of the container" },
+      noNetwork: { program: standIn("net"), lacks: "no net namespace of its own" },
       writableRoot: { program: standIn("read-only"), lacks: notNewRoot("tmpfs rw") },
       capabilities: { program: standIn("caps"), lacks: "it holds capabilities" },
       noFilter: { program: standIn("seccomp"), lacks: "no seccomp filter of its own" },
@@ -1269,6 +1274,7 @@ describe("sandbox-agy: agy runs only inside its own sandbox", () => {
       `out=$(${command} 2>&1); code=$?; printf '%s\\n' "$out" | sed "s/^/${name}: /"; echo "${name}: exit $code"`;
     const run = inSandboxAgy(
       [
+        "cat /proc/self/attr/apparmor/current >/dev/null 2>&1 && echo apparmor",
         "echo canary > /tmp/canary",
         ...Object.entries(killed).map(([name, { program }]) => attempt(name, `${GUARD} /usr/bin/perl ${program}`)),
         attempt("finished", `${GUARD} /usr/bin/perl ${standIn("none")}`),
@@ -1278,6 +1284,12 @@ describe("sandbox-agy: agy runs only inside its own sandbox", () => {
     );
     const lines = (name: string) => run.stdout.split("\n").filter((line) => line.startsWith(`${name}: `));
     for (const [name, { exe = "cat", lacks }] of Object.entries(killed)) {
+      if (name === "reusedRoot" && run.stdout.startsWith("apparmor\n")) {
+        // sandbox-agy's AppArmor profile refuses that root already.
+        const refusal = "mount /dev/shm/setup/root: Permission denied";
+        assert.deepEqual(lines(name), [`${name}: ${refusal}`, `${name}: exit 124`], run.stdout + run.stderr);
+        continue;
+      }
       assert.deepEqual(
         lines(name),
         [
@@ -1298,24 +1310,26 @@ describe("sandbox-agy: agy runs only inside its own sandbox", () => {
   // one beside it: the kernel ends that one only after the guard has reaped the other.
   test("the guard carries on when traced processes are killed under it", () => {
     const storm = (start: string, child: string) =>
-      `use POSIX; my %n = (aarch64 => 220, x86_64 => 56); my $z = 0; for (1 .. 200) { my $p = ${start}; if (!$p) { ${child} $SIG{USR1} = sub {}; kill "USR1", $$ while 1 } select undef, undef, undef, 0.005; kill "KILL", $p; waitpid $p, 0 } print "all reaped\\n"`;
+      `use POSIX; my %n = (aarch64 => 220, x86_64 => 56); my ($z, $t) = (0, 0); for (1 .. 200) { my $p = ${start}; if (!$p) { ${child} $SIG{USR1} = sub {}; kill "USR1", $$ while 1 } select undef, undef, undef, 0.005; open my $s, "<", "/proc/$p/status"; $t += grep { /^TracerPid:\\t(\\d+)/ && $1 == getppid } <$s>; kill "KILL", $p; waitpid $p, 0 } print "$t traced, all reaped\\n"`;
     const storms = [
       storm("fork", ""),
       storm("syscall($n{(POSIX::uname())[4]}, 0x34020000 | 17, $z, $z, $z, $z)", "if (!fork) { sleep 60; exit }"),
     ];
     for (const program of storms) {
       const run = inSandboxAgy(`timeout 60 ${GUARD} /usr/bin/perl -e '${program}'; echo "exit $?"`);
-      assert.match(run.stdout, /^all reaped\nexit 0$/m, run.stdout + run.stderr);
+      assert.match(run.stdout, /^200 traced, all reaped\nexit 0$/m, run.stdout + run.stderr);
     }
   });
 
   // A child with CLONE_UNTRACED has no tracer: neither the exec check nor the guard's death reaches it.
   test("a process under the guard cannot start a child the guard does not trace", () => {
-    const run = inSandboxAgy(
-      `echo canary > /tmp/canary; ${GUARD} /usr/bin/perl /workspace/agy-sandbox.pl untraced cat /tmp/canary; echo "exit $?"`,
-    );
-    assert.equal(run.stdout, "exit 1\n", run.stdout + run.stderr);
+    const child = (kind: string) =>
+      `${GUARD} /usr/bin/perl /workspace/agy-sandbox.pl ${kind} cat /tmp/canary; echo "${kind}: exit $?"`;
+    // Control: the guard does stop the same child started without the flag.
+    const run = inSandboxAgy(["echo canary > /tmp/canary", child("untraced"), child("ordinary")].join("\n"));
+    assert.equal(run.stdout, "untraced: exit 1\nordinary: exit 3\n", run.stdout + run.stderr);
     assert.match(run.stderr, /^clone: Operation not permitted$/m);
+    assert.match(run.stderr, /^sandbox-agy: \/usr\/bin\/cat was about to run outside the sandbox /m);
   });
 
   // Only a tracee confirmed gone may be skipped. The kernel gives no way to bring these errors about,
@@ -1330,11 +1344,44 @@ describe("sandbox-agy: agy runs only inside its own sandbox", () => {
     };
     for (const [fault, message] of Object.entries(faults)) {
       const run = inSandboxAgy(
-        `GUARD_FAULT=${fault} timeout 10 perl -I/workspace -MGuardFault ${GUARD} /usr/bin/perl -e 'print "ran\\n"'; echo "exit $?"`,
+        `from=$(date +%s%N); GUARD_FAULT=${fault} timeout 10 perl -I/workspace -MGuardFault ${GUARD} /usr/bin/perl -e 'print "ran\\n"'; echo "exit $?"; echo "$((($(date +%s%N) - from) / 1000000))"`,
       );
-      assert.equal(run.stdout, "exit 3\n", `${fault}: ${run.stdout}${run.stderr}`);
+      const [ran, ms] = run.stdout.trim().split(/\n(?=\d+$)/);
+      // Five seconds for the kernel's report; an error that is not "no such process" stops it at once.
+      const [least, most] = fault === "resume" ? [0, 2000] : [5000, 5900];
+      assert.ok(Number(ms) >= least && Number(ms) < most, `${fault}: stopped after ${ms} ms`);
+      assert.equal(ran, "exit 3", `${fault}: ${run.stdout}${run.stderr}`);
       assert.match(run.stderr, message, fault);
     }
+  });
+
+  // The guard kills by exiting, so nothing may come before that, least of all a message to a full pipe
+  // nobody reads. The wrapper's refusals must end too.
+  test("a stderr nobody reads delays no kill and no refusal", () => {
+    const outside = `-e 'if (!fork) { sleep 60; exit } system "cat", "/tmp/canary"; print "went on\\n"' survivor`;
+    const attempts = {
+      outside: `${GUARD} /usr/bin/perl ${outside}`,
+      deadline: `env GUARD_FAULT=absent perl -I/workspace -MGuardFault ${GUARD} /usr/bin/perl ${outside}`,
+      refused: `${GUARD} relative`,
+      cannotRun: `${GUARD} /etc/passwd`,
+      wrapper: "agy --server",
+    };
+    const run = inSandboxAgy(
+      [
+        "echo canary > /tmp/canary; mkfifo /tmp/full; exec 9<>/tmp/full",
+        `perl -MFcntl -e 'sysopen my $p, "/tmp/full", O_WRONLY | O_NONBLOCK; 1 while syswrite $p, "x" x 4096; 1 while syswrite $p, "x"'`,
+        ...Object.entries(attempts).map(
+          ([name, command]) =>
+            `(exec timeout -k 1 10 ${command} 2>/tmp/full); echo "${name}: exit $?, left $(cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' '\\n' | grep -c '^survivor$')"`,
+        ),
+      ].join("\n"),
+    );
+    const expected = { outside: 3, deadline: 3, refused: 2, cannotRun: 126, wrapper: 2 };
+    assert.deepEqual(
+      run.stdout.trim().split("\n"),
+      Object.entries(expected).map(([name, code]) => `${name}: exit ${code}, left 0`),
+      run.stdout + run.stderr,
+    );
   });
 
   test("agy's config must be the image's, byte for byte, through no symlink", () => {

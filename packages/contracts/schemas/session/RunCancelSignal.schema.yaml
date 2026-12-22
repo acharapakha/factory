@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:RunCancelSignal:1
+title: RunCancelSignal
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Signal session.runCancelled.v1: cancel the receiving run immediately and abandon its active logical turn.
+type: object
+additionalProperties: false
+required: [reason]
+properties:
+  reason: { type: string, minLength: 1, maxLength: 256 }
+  causeRef: { $ref: "urn:factory:common:Id:1" }

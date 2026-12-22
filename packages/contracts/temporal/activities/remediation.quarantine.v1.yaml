@@ -1,0 +1,17 @@
+id: remediation.quarantine.v1
+kind: activity
+execution: control
+owner: remediation
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:remediation:QuarantineRequest:1
+output: urn:factory:remediation:RemediationDisposition:1
+identity: commandId
+authority: workflowControl
+evidence:
+  - ContentQuarantined
+failures:
+  - invalid_request
+  - access_denied
+lifecycle: draft
+version: 1.0.0

@@ -1,0 +1,7 @@
+{
+  "value": {
+    "notificationId": "not-1",
+    "sentAt": "bad"
+  },
+  "rejectedBy": "schema"
+}
