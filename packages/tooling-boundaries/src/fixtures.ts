@@ -85,6 +85,11 @@ function materialize(dir: string, fixture: Fixture, root: string): void {
     regenerate(root, overlay, fixture.remove);
   }
   linkWorkspace(root);
+  // The C7 persistence fixtures need the real client even though the workflow may not depend on it.
+  if (fixture.check === "C7") {
+    mkdirSync(join(root, "node_modules"), { recursive: true });
+    symlinkSync(dirname(require.resolve("pg/package.json")), join(root, "node_modules/pg"), "dir");
+  }
 }
 
 /**

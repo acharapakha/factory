@@ -82,7 +82,6 @@ for (const fixture of [
   "fx-bundle-dynamic-name",
   "fx-bundle-ignore-modules",
   "fx-bundle-fetch-client",
-  "fx-bundle-contracts-runtime",
   "fx-bundle-no-entry",
   "fx-bundle-ignore-escaped",
   "fx-bundle-ignore-computed",
