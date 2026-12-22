@@ -57,6 +57,7 @@ import {
   validateIssueApprovalChallenge,
   validateWithdrawApproval,
 } from "../generated/validators/human-desk.js";
+import { validateCapabilities, validateProjectCapabilities } from "../generated/validators/projects.js";
 import { validateSubmitApprovalDecision } from "../generated/validators/security.js";
 import {
   validateLeaseAcquireInput,
@@ -95,6 +96,12 @@ export function createClient(options: ClientOptions) {
   const operations = {
     async getVersions(call?: CallOptions) {
       return request("/versions", "GET", 200, validateVersionsResponse, call);
+    },
+    async getCapabilities(call?: CallOptions) {
+      return request("/v1/capabilities", "GET", 200, validateCapabilities, call);
+    },
+    async getProjectCapabilities(call?: CallOptions) {
+      return request(`/v1/projects/${segment(projectId)}/capabilities`, "GET", 200, validateProjectCapabilities, call);
     },
     async getWorkContext(id: string, depth: WorkContext["depth"], call?: CallOptions) {
       if (!["summary", "decisions", "full"].includes(depth)) throw new TypeError("Invalid request");

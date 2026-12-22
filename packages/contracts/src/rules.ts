@@ -1248,8 +1248,10 @@ function at(node: unknown, dotted: string): unknown {
   return cur;
 }
 
+const PROJECT_CAPABILITIES_SCHEMA = "urn:factory:projects:ProjectCapabilities:1";
+
 /** The keyed lists of a node, recognised by its fields. */
-function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
+function keySpecs(node: Readonly<Record<string, unknown>>, path: string, schemaId: string | undefined): KeySpec[] {
   const specs: KeySpec[] = [];
   if (node.providerAccountRef !== undefined && Array.isArray(node.windows)) specs.push(["windows", ["kind"]]);
   if (Array.isArray(node.totalsByCurrency)) {
@@ -1258,6 +1260,13 @@ function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
   if (Array.isArray(node.quantitiesByUnit)) specs.push(["quantitiesByUnit", ["unit", "measurementQuality"]]);
   if (node.rootItemId !== undefined && Array.isArray(node.byItem)) {
     specs.push(["byItem", ["itemId"]]);
+  }
+  if (
+    path === "" &&
+    (schemaId === PROJECT_CAPABILITIES_SCHEMA ||
+      (schemaId === undefined && SCHEMA_VALIDATORS[PROJECT_CAPABILITIES_SCHEMA](node)))
+  ) {
+    specs.push(["channels", ["bindingId"]]);
   }
   if (isWorkContext(node)) {
     specs.push(
@@ -1287,9 +1296,13 @@ function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
  * total per (currency, quality), a quantity per (unit, quality), an entry per item, a transcript status per session, a reference per (project, kind, id, revision). A duplicate would
  * count twice or let two entries disagree.
  */
-function keysDistinct(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+function keysDistinct(
+  node: Readonly<Record<string, unknown>>,
+  path: string,
+  schemaId: string | undefined,
+): RuleViolation[] {
   const out: RuleViolation[] = [];
-  for (const [field, key] of keySpecs(node)) {
+  for (const [field, key] of keySpecs(node, path, schemaId)) {
     const list = node[field];
     if (!Array.isArray(list)) continue;
     const seen = new Set<string>();
@@ -3104,7 +3117,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...factData(node, path),
       ...interpretationCitation(node, path),
       ...evidenceBasis(node, path),
-      ...keysDistinct(node, path),
+      ...keysDistinct(node, path, context.schemaId),
       ...quotaWindows(node, path),
       ...spendMembers(node, path),
       ...spendCompleteness(node, path),

@@ -25,6 +25,191 @@
         "security": []
       }
     },
+    "/v1/capabilities": {
+      "get": {
+        "operationId": "GetCapabilities",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Capabilities_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["scoped_client"],
+        "x-factory-scope": "discovery",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/capabilities": {
+      "get": {
+        "operationId": "GetProjectCapabilities",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProjectCapabilities_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["scoped_client"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ]
+      }
+    },
     "/v1/projects/{projectId}/work/{id}/context": {
       "get": {
         "operationId": "GetWorkContext",
@@ -6268,6 +6453,145 @@
           "held",
           "bounced",
           "timed_out"
+        ]
+      },
+      "Capabilities_v1": {
+        "title": "Capabilities",
+        "description": "Authenticated discovery before project selection. This response describes the caller's current choices and confers no authority. Project access is checked again when a choice is used.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["versions", "authorizedChoices", "operations"],
+        "properties": {
+          "versions": { "$ref": "#/components/schemas/VersionsResponse_v1" },
+          "authorizedChoices": {
+            "description": "Only projects the caller can currently see and select. An empty list exposes no other projects.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ProjectId_v1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          },
+          "operations": {
+            "description": "Published non-project HTTP operation IDs with a bound handler that are currently available to this caller.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/NonProjectOperationId_v1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          }
+        }
+      },
+      "NonProjectOperationId_v1": {
+        "title": "NonProjectOperationId",
+        "description": "A non-project HTTP operation ID. The known set follows the published catalogue and can grow.",
+        "type": "string",
+        "pattern": "^[A-Z][A-Za-z0-9]{0,63}$",
+        "x-factory-open": true,
+        "x-extensible-enum": ["GetCapabilities", "GetMachineCommand", "GetVersions"]
+      },
+      "ProjectCapabilities_v1": {
+        "title": "ProjectCapabilities",
+        "description": "Current capabilities for the authenticated caller in this project. The response confers no authority. Each use still requires live authorization and eligibility checks.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "name", "versions", "operations", "channels"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "name": { "$ref": "#/components/schemas/ProjectName_v1" },
+          "versions": { "$ref": "#/components/schemas/VersionsResponse_v1" },
+          "operations": {
+            "description": "Published project-scoped HTTP operation IDs with a bound handler that are currently available to this caller.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ProjectOperationId_v1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          },
+          "channels": {
+            "description": "One declaration per channel binding visible to this caller in this project.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bindingId",
+                "connectorId",
+                "buttons",
+                "threads",
+                "richContent",
+                "push",
+                "maxBytes",
+                "delivery"
+              ],
+              "properties": {
+                "bindingId": { "$ref": "#/components/schemas/Id_v1" },
+                "connectorId": { "$ref": "#/components/schemas/Id_v1" },
+                "buttons": { "type": "boolean" },
+                "threads": { "type": "boolean" },
+                "richContent": { "type": "boolean" },
+                "push": { "type": "boolean" },
+                "maxBytes": {
+                  "description": "The channel's declared maximum payload size in bytes.",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "delivery": {
+                  "description": "Current availability of this binding. An unknown or failed availability check is unavailable.",
+                  "type": "string",
+                  "enum": ["available", "unavailable"]
+                }
+              }
+            }
+          }
+        }
+      },
+      "ProjectName_v1": {
+        "title": "ProjectName",
+        "description": "The tenant-stored name of a project.",
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "ProjectOperationId_v1": {
+        "title": "ProjectOperationId",
+        "description": "A project-scoped HTTP operation ID. The known set follows the published catalogue and can grow.",
+        "type": "string",
+        "pattern": "^[A-Z][A-Za-z0-9]{0,63}$",
+        "x-factory-open": true,
+        "x-extensible-enum": [
+          "AcquireLease",
+          "AnswerAsk",
+          "AskDesk",
+          "CancelWork",
+          "CloseAttach",
+          "DiscardDraft",
+          "ForceReleaseLease",
+          "GetApproval",
+          "GetApprovalChallenge",
+          "GetAttachInstructions",
+          "GetCommand",
+          "GetConversation",
+          "GetEntryEvidence",
+          "GetHumanStep",
+          "GetInbox",
+          "GetInboxEntry",
+          "GetLeaseQueuePosition",
+          "GetProjectCapabilities",
+          "GetSpend",
+          "GetWorkContext",
+          "HumanReport",
+          "IssueApprovalChallenge",
+          "ListHumanSteps",
+          "ListLeases",
+          "PauseWork",
+          "RegisterResource",
+          "ReleaseLease",
+          "RenewLease",
+          "RequestInteractiveAttach",
+          "ResumeWork",
+          "RetireResource",
+          "StopWork",
+          "SubmitApprovalDecision",
+          "SubmitAttachInstruction",
+          "SubmitSteer",
+          "WithdrawApproval"
         ]
       },
       "HookSpec_v1": {

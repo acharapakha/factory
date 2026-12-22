@@ -1243,17 +1243,47 @@
       "major": 1,
       "digest": "sha256:cb782bb7b2da9e3b32d5a82227dc7b6b2643f0d29bcabe08aedbbe05441ad220"
     },
+    "urn:factory:projects:Capabilities:1": {
+      "family": "projects",
+      "name": "Capabilities",
+      "major": 1,
+      "digest": "sha256:710f464bfd4d8f8af66d7a87408ec1b7901f97fbb4a3bfe46f75ffdec227d1dc"
+    },
     "urn:factory:projects:CreateProjectRequest:1": {
       "family": "projects",
       "name": "CreateProjectRequest",
       "major": 1,
-      "digest": "sha256:83924238504788b96c93e807a66f98001c8f9e42d6c69f998bf53cf39668ff7d"
+      "digest": "sha256:0c6a546ec1cbaba86dfcc7e8927c809aa1036bfd9b91c623ef1c10a86cc9bd43"
+    },
+    "urn:factory:projects:NonProjectOperationId:1": {
+      "family": "projects",
+      "name": "NonProjectOperationId",
+      "major": 1,
+      "digest": "sha256:d69c37dfc324b1abb4281af90577bc44143be22cd9453b22a51dc83d23ad812d"
+    },
+    "urn:factory:projects:ProjectCapabilities:1": {
+      "family": "projects",
+      "name": "ProjectCapabilities",
+      "major": 1,
+      "digest": "sha256:a573f257b77f369ed674fe4b2ec444d1af0442ee7d5837dc6eb5d06606850b94"
     },
     "urn:factory:projects:ProjectCreated:1": {
       "family": "projects",
       "name": "ProjectCreated",
       "major": 1,
       "digest": "sha256:3b98ae570a2a592390aa90b5e01b6a9332b39ef7e75f3a07a732060391f5b12c"
+    },
+    "urn:factory:projects:ProjectName:1": {
+      "family": "projects",
+      "name": "ProjectName",
+      "major": 1,
+      "digest": "sha256:ba923cd5be577d9050044cc742a902704480971dfb4cac85033e805b5bd49546"
+    },
+    "urn:factory:projects:ProjectOperationId:1": {
+      "family": "projects",
+      "name": "ProjectOperationId",
+      "major": 1,
+      "digest": "sha256:bc556234b285cd48db639f0b3e9c76d24a2bece2569df550ccbed9a55e19d006"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -3793,7 +3823,7 @@
       "callers": ["promotion.PromotionWorkflow"],
       "receivers": [],
       "input": "urn:factory:projects:CreateProjectRequest:1",
-      "inputDigest": "sha256:83924238504788b96c93e807a66f98001c8f9e42d6c69f998bf53cf39668ff7d",
+      "inputDigest": "sha256:0c6a546ec1cbaba86dfcc7e8927c809aa1036bfd9b91c623ef1c10a86cc9bd43",
       "output": ["urn:factory:projects:ProjectCreated:1"],
       "outputDigests": {
         "urn:factory:projects:ProjectCreated:1": "sha256:3b98ae570a2a592390aa90b5e01b6a9332b39ef7e75f3a07a732060391f5b12c"
@@ -5671,6 +5701,26 @@
       "outputDigest": "sha256:95509596cf03a3cafd5a5517014062f4789a5b2080a76626e3fd6437cbd6ef43"
     },
     {
+      "operationId": "GetCapabilities",
+      "method": "GET",
+      "path": "/v1/capabilities",
+      "actors": ["scoped_client"],
+      "scope": "discovery",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:projects:Capabilities:1",
+      "outputDigest": "sha256:710f464bfd4d8f8af66d7a87408ec1b7901f97fbb4a3bfe46f75ffdec227d1dc"
+    },
+    {
       "operationId": "GetCommand",
       "method": "GET",
       "path": "/v1/projects/{projectId}/commands/{commandId}",
@@ -5845,6 +5895,26 @@
       "status": 200,
       "outputSchemaId": "urn:factory:commands:MachineCommandReceipt:1",
       "outputDigest": "sha256:5781709ffdecbd5ad7ac16ed9d91b7649ec6498f3909cec0ac9b65d3be628fa2"
+    },
+    {
+      "operationId": "GetProjectCapabilities",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/capabilities",
+      "actors": ["scoped_client"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:projects:ProjectCapabilities:1",
+      "outputDigest": "sha256:a573f257b77f369ed674fe4b2ec444d1af0442ee7d5837dc6eb5d06606850b94"
     },
     {
       "operationId": "GetSpend",
