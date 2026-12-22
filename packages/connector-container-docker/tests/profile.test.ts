@@ -91,6 +91,11 @@ const resource: ResourceContainerSpec = {
   command: ["serve"],
   env: { DB: "test" },
 };
+const resourceNetwork = {
+  Id: networkId,
+  Driver: "bridge",
+  Labels: { ...labels, "factory.kind": "resource-network" },
+};
 const entry = "/usr/local/bin/sandbox-entry";
 const probe = "e".repeat(64);
 
@@ -121,7 +126,7 @@ function fixture(t: TestContext, policy: ImageClassPolicy = manifest) {
       ]),
     ),
   };
-  const options: docker.DockerProfileOptions = {
+  const options = {
     profileDir,
     dataRoot,
     instanceId: "local",
@@ -131,6 +136,7 @@ function fixture(t: TestContext, policy: ImageClassPolicy = manifest) {
       isSocket: async () => true,
       readdir: async () => ["sandbox-agy.42"],
       readFile: async (path) => (path.endsWith("/name") ? "sandbox-agy\n" : "enforce\n"),
+      readAcl: async () => privateAcl,
     },
     transport: async (request) => {
       calls.push(request);
@@ -143,7 +149,7 @@ function fixture(t: TestContext, policy: ImageClassPolicy = manifest) {
         })(),
       };
     },
-  };
+  } satisfies docker.DockerProfileOptions;
   return { options, calls, routes, home, workspace, data, project, load: () => success(docker.dockerProfile(options)) };
 }
 
@@ -210,6 +216,7 @@ test("strict payload pins every field, ignores image labels and keeps the enviro
       LogConfig: { Type: "none" },
       PidsLimit: 1024,
       Memory: 4294967296,
+      MemorySwap: 4294967296,
       NanoCpus: 500000000,
       ShmSize: 67108864,
       Mounts: [
@@ -292,6 +299,72 @@ test("a public ancestor exposes private homes even when the leaf is private", as
   assert.equal(calls.length, 0);
 });
 
+const privateAcl = [
+  "user::rwx",
+  "user:10001:rwx",
+  "group::---",
+  "mask::rwx",
+  "other::---",
+  "default:user::rwx",
+  `default:user:${process.getuid?.()}:rwx`,
+  "default:user:10001:rwx",
+  "default:group::---",
+  "default:mask::rwx",
+  "default:other::---",
+].join("\n");
+
+for (const [reason, acl] of [
+  ["plain group permissions", "user::rwx\ngroup::rwx\nother::---"],
+  ["an owning group grant", privateAcl.replace("group::---", "group::r-x")],
+  ["a named group", `${privateAcl}\ngroup:42:r-x`],
+  ["another user", `${privateAcl}\nuser:12345:rwx`],
+  ["an inherited group grant", privateAcl.replace("default:group::---", "default:group::rwx")],
+  ["a missing mask", privateAcl.replace("mask::rwx\n", "")],
+  ["an unreadable ACL", undefined],
+] as const) {
+  test(`Linux refuses ${reason} on the assignment home before transport`, async (t) => {
+    t.mock.property(process, "platform", "linux");
+    const { home, load, options, calls } = fixture(t);
+    chmodSync(home, 0o770);
+    options.fs.readAcl = async () => {
+      if (acl === undefined) throw new Error("unavailable");
+      return acl;
+    };
+    assert.equal(failure(await load().sandbox(sandbox)), "policy_violation");
+    assert.equal(calls.length, 0);
+  });
+}
+test("Linux permits the provisioned ACL mask only on workspace and assignment home", async (t) => {
+  t.mock.property(process, "platform", "linux");
+  const { workspace, home, project, data, routes, load } = fixture(t);
+  for (const dir of [home, workspace, data]) chmodSync(dir, 0o770);
+  const translator = load();
+  success(await translator.sandbox(sandbox));
+  chmodSync(join(project, "harness-home"), 0o750);
+  assert.equal(failure(await translator.sandbox(sandbox)), "policy_violation");
+  routes[`/networks/${networkId}`] = resourceNetwork;
+  assert.equal(failure(await translator.resource(resource)), "policy_violation");
+});
+
+for (const kind of ["sandbox", "resource"] as const) {
+  test(`${kind} rechecks mounts after daemon calls`, async (t) => {
+    const { project, home, data, options, routes, load } = fixture(t);
+    if (kind === "resource") routes[`/networks/${networkId}`] = resourceNetwork;
+    const leaf = kind === "resource" ? data : home;
+    const transport = options.transport;
+    options.transport = async (request) => {
+      if (request.method === "DELETE" && request.path === `/networks/${probe}`) {
+        rmSync(leaf, { recursive: true });
+        symlinkSync(join(project, "runs/run/journal"), leaf);
+      }
+      return transport(request);
+    };
+    const translator = load();
+    const result = kind === "resource" ? await translator.resource(resource) : await translator.sandbox(sandbox);
+    assert.equal(failure(result), "policy_violation");
+  });
+}
+
 for (const [reason, patch] of [
   ["a foreign run", { Labels: { ...network.Labels, "factory.run_id": "other" } }],
   ["another instance", { Labels: { ...network.Labels, "factory.instance": "other" } }],
@@ -324,6 +397,33 @@ test("an agy tag resolving to a strict class never grants exceptions", async (t)
   const { routes, load } = fixture(t, local);
   routes["/images/codex%3Alocal/json"] = { Id: agyId };
   assert.equal(failure(await load().sandbox(agy)), "policy_violation");
+});
+const agyImage = `example/agy@sha256:${"f".repeat(64)}`;
+const agyManifest: ImageClassPolicy = {
+  mode: "manifest",
+  approvedDigests: { ...manifest.approvedDigests, "sandbox-agy": [agyImage] },
+};
+test("manifest agy cannot share a resolved ID with a strict image", async (t) => {
+  const { routes, load } = fixture(t, agyManifest);
+  routes[`/images/${encodeURIComponent(agyImage)}/json`] = { Id: imageId, RepoDigests: [agyImage] };
+  assert.equal(failure(await load().sandbox({ ...agy, image: agyImage })), "policy_violation");
+});
+test("a missing strict manifest is allowed unless agy itself reports its digest", async (t) => {
+  const { routes, load } = fixture(t, agyManifest);
+  delete routes[`/images/${encodeURIComponent(image)}/json`];
+  const repoDigests = [agyImage];
+  routes[`/images/${encodeURIComponent(agyImage)}/json`] = { Id: agyId, RepoDigests: repoDigests };
+  const translator = load();
+  const spec = { ...agy, image: agyImage };
+  assert.equal(success(await translator.sandbox(spec)).Image, agyId);
+  repoDigests.push(`mirror/${image}`);
+  assert.equal(failure(await translator.sandbox(spec)), "policy_violation");
+});
+test("a malformed strict image inspection is not a missing manifest", async (t) => {
+  const { routes, load } = fixture(t, agyManifest);
+  routes[`/images/${encodeURIComponent(agyImage)}/json`] = { Id: agyId, RepoDigests: [agyImage] };
+  routes[`/images/${encodeURIComponent(image)}/json`] = {};
+  assert.equal(failure(await load().sandbox({ ...agy, image: agyImage })), "io");
 });
 test("AppArmor in complain mode cannot authorize the agy profile", async (t) => {
   const { routes, options, calls } = fixture(t, local);
@@ -406,19 +506,39 @@ test("every sandbox exec restores templates and enforces the same environment po
   };
   const translate = load();
   const argv = ["node", "--version"];
-  assert.deepEqual(success(translate.exec(state, { argv })).Cmd, [entry, ...argv]);
+  const body = success(translate.exec(state, { argv }));
+  assert.deepEqual(body.Cmd, [entry, ...argv]);
+  assert.equal(body.User, "10001:10001");
+  assert.equal(body.Privileged, false);
   assert.equal(failure(translate.exec(state, { argv, env: { PATH: "/tmp" } })), "policy_violation");
+});
+test("resource exec keeps the image user and refuses privilege", (t) => {
+  const { load } = fixture(t);
+  const state: Extract<ContainerState, { status: "running" }> = {
+    status: "running",
+    operationId: "setup",
+    handle: { id: probe, name: "db", scope: resource.scope, imageId },
+    context: { kind: "resource", scope: resource.scope },
+  };
+  const body = success(load().exec(state, { argv: ["status"] }));
+  assert.equal(body.Privileged, false);
+  assert.ok(!("User" in body));
+  assert.deepEqual(body.Cmd, ["status"]);
 });
 test("a resource cannot use a sandbox network even in the same project", async (t) => {
   assert.equal(failure(await fixture(t).load().resource(resource)), "policy_violation");
 });
+test("resources require a healthy daemon with seccomp support", async (t) => {
+  const { routes, load } = fixture(t);
+  routes[`/networks/${networkId}`] = resourceNetwork;
+  routes["/info"] = { ID: "engine", SecurityOptions: [] };
+  assert.equal(failure(await load().resource(resource)), "unsupported");
+  routes["/version"] = {};
+  assert.equal(failure(await load().resource(resource)), "io");
+});
 test("resources bind only project data and publish only to loopback", async (t) => {
   const { routes, load, data } = fixture(t);
-  routes[`/networks/${networkId}`] = {
-    Id: networkId,
-    Driver: "bridge",
-    Labels: { ...labels, "factory.kind": "resource-network" },
-  };
+  routes[`/networks/${networkId}`] = resourceNetwork;
   const body = success(await load().resource(resource));
   assert.deepEqual(body, {
     Image: "db:local",
@@ -439,9 +559,10 @@ test("resources bind only project data and publish only to loopback", async (t) 
       Privileged: false,
       CapDrop: ["ALL"],
       CapAdd: [],
-      SecurityOpt: ["no-new-privileges:true"],
+      SecurityOpt: ["no-new-privileges:true", security],
       PidsLimit: 40,
       Memory: 67108864,
+      MemorySwap: 67108864,
       NanoCpus: 250000000,
       ShmSize: 8388608,
       Mounts: [{ Type: "bind", Source: data, Target: "/data", ReadOnly: true }],

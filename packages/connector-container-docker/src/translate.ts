@@ -13,7 +13,7 @@ import {
 import { mounts, validPolicy, verifyImage, verifyNetwork, violation } from "./checks.ts";
 import { healthCheck } from "./health.ts";
 import { digest, invalid, loadProfile } from "./profile.ts";
-import { connect, type DockerEngineOptions, fail, ok } from "./transport.ts";
+import { type Client, connect, type DockerEngineOptions, fail, ok } from "./transport.ts";
 
 export interface DockerProfileOptions extends DockerEngineOptions {
   readonly profileDir: string;
@@ -36,7 +36,7 @@ function limits({ pids, memoryBytes, cpus, shmBytes }: ResourceLimits) {
   if (![pids, memoryBytes, shmBytes].every(Number.isSafeInteger)) return invalid("limits");
   const NanoCpus = cpus * 1e9;
   return Number.isSafeInteger(NanoCpus) && NanoCpus > 0
-    ? ok({ PidsLimit: pids, Memory: memoryBytes, NanoCpus, ShmSize: shmBytes })
+    ? ok({ PidsLimit: pids, Memory: memoryBytes, MemorySwap: memoryBytes, NanoCpus, ShmSize: shmBytes })
     : invalid("limits.cpus");
 }
 
@@ -123,6 +123,14 @@ export function dockerProfile(options: DockerProfileOptions) {
     return verified.ok ? connection : verified;
   }
 
+  async function security(client: Client) {
+    const health = await check(client);
+    if (!health.ok) return health;
+    if (health.value.status !== "ok" || !health.value.security.seccomp)
+      return fail({ kind: "unsupported", capability: "seccomp", reason: "seccomp required" });
+    return ok(health.value.security);
+  }
+
   async function sandbox(input: SandboxCreateSpec) {
     let spec: SandboxData;
     try {
@@ -151,17 +159,17 @@ export function dockerProfile(options: DockerProfileOptions) {
     ];
     if (spec.workspace === "isolated_clone")
       paths.unshift({ path: `runs/${scope.runId}/workspace`, target: "/workspace", readOnly: false });
-    const binds = await mounts(dataRoot, scope.projectId, paths);
-    if (!binds.ok) return binds;
+    // Reject invalid paths before transport, then recheck after all daemon I/O.
+    const verifyMounts = () => mounts(dataRoot, scope, paths, options.fs?.readAcl);
+    const initial = await verifyMounts();
+    if (!initial.ok) return initial;
     const connection = await network(spec);
     if (!connection.ok) return connection;
     const image = await verifyImage(connection.value, imagePolicy, spec);
     if (!image.ok) return image;
-    const health = await check(connection.value);
+    const health = await security(connection.value);
     if (!health.ok) return health;
-    if (health.value.status !== "ok" || !health.value.security.seccomp)
-      return fail({ kind: "unsupported", capability: "seccomp", reason: "seccomp required" });
-    const { appArmor, appArmorProfilesLoaded } = health.value.security;
+    const { appArmor, appArmorProfilesLoaded } = health.value;
     const exceptions = profileClass === "sandbox-agy";
     if (exceptions && appArmor && !appArmorProfilesLoaded.includes("sandbox-agy"))
       return fail({
@@ -170,6 +178,8 @@ export function dockerProfile(options: DockerProfileOptions) {
         reason: "load with sudo apparmor_parser -r -W images/sandbox-agy/apparmor",
       });
     const retain = (path: string) => !exceptions || !path.startsWith("/proc/");
+    const binds = await verifyMounts();
+    if (!binds.ok) return binds;
     return ok({
       ...identity(instanceId, spec),
       Image: image.value,
@@ -216,18 +226,19 @@ export function dockerProfile(options: DockerProfileOptions) {
       ports[key] ??= [];
       ports[key].push({ HostIp: "127.0.0.1", HostPort: String(port.hostPort ?? "") });
     }
-    const binds = await mounts(
-      dataRoot,
-      spec.scope.projectId,
-      (spec.mounts ?? []).map((m) => ({
-        path: `resources/${spec.scope.resourceId}/${m.relativeSubpath}`,
-        target: m.target,
-        readOnly: m.readOnly,
-      })),
-    );
-    if (!binds.ok) return binds;
+    const paths = (spec.mounts ?? []).map((m) => ({
+      path: `resources/${spec.scope.resourceId}/${m.relativeSubpath}`,
+      target: m.target,
+      readOnly: m.readOnly,
+    }));
+    const initial = await mounts(dataRoot, spec.scope, paths);
+    if (!initial.ok) return initial;
     const connection = await network(spec);
     if (!connection.ok) return connection;
+    const health = await security(connection.value);
+    if (!health.ok) return health;
+    const binds = await mounts(dataRoot, spec.scope, paths);
+    if (!binds.ok) return binds;
     return ok({
       ...identity(instanceId, spec),
       Image: spec.image,
@@ -240,7 +251,7 @@ export function dockerProfile(options: DockerProfileOptions) {
         Privileged: false,
         CapDrop: ["ALL"],
         CapAdd: [],
-        SecurityOpt: ["no-new-privileges:true"],
+        SecurityOpt: ["no-new-privileges:true", `seccomp=${strict}`],
         Mounts: binds.value,
         PortBindings: ports,
       },
@@ -254,8 +265,11 @@ export function dockerProfile(options: DockerProfileOptions) {
       if (!checked.ok) return checked;
       if (checked.value.status !== "running") return invalid("state");
       const { argv, env, workdir, stdin } = request;
+      const isSandbox = checked.value.context.kind === "sandbox";
       return ok({
-        Cmd: checked.value.context.kind === "sandbox" ? [profile.entrypoint, ...argv] : argv,
+        Cmd: isSandbox ? [profile.entrypoint, ...argv] : argv,
+        ...(isSandbox && { User: profile.user }),
+        Privileged: false,
         Env: environment(env),
         ...(workdir !== undefined && { WorkingDir: workdir }),
         AttachStdin: stdin !== undefined,

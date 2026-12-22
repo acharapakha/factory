@@ -33,6 +33,7 @@ interface HostFiles {
   isSocket(path: string): Promise<boolean>;
   readdir(path: string): Promise<string[]>;
   readFile(path: string): Promise<string>;
+  readAcl?(path: string): Promise<string>;
 }
 
 export interface DockerEngineOptions {
