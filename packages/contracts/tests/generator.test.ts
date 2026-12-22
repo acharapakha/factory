@@ -1,0 +1,201 @@
+// The profile lint and the generator, black box through the contracts CLI, plus the two generator
+// steps whose failures no input schema can reach (the ESM rewrite and the bundle).
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import type { ProjectId } from "@acharapakha/factory-kernel";
+import { type Envelope, type Probe, validateEnvelope, validateProbe } from "../fixtures/generator/generated/index.ts";
+import { bundle, toEsm } from "../scripts/generate.ts";
+import type { Authored } from "../scripts/schemas.ts";
+
+const PACKAGE = resolve(import.meta.dirname, "..");
+const CLI = join(PACKAGE, "scripts", "cli.ts");
+const SET = join(PACKAGE, "fixtures", "generator");
+const NEGATIVE = join(PACKAGE, "fixtures", "negative", "profile");
+
+function run(args: readonly string[]) {
+  const r = spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+function findings(args: readonly string[]): { code: number | null; rules: string[]; files: string[] } {
+  const r = run([...args, "--json"]);
+  const parsed: { findings: { rule: string; file: string }[] } = JSON.parse(r.out);
+  return { code: r.code, rules: parsed.findings.map((f) => f.rule), files: parsed.findings.map((f) => f.file) };
+}
+
+function withCopyOfSet(body: (dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "contracts-set-"));
+  try {
+    cpSync(SET, dir, { recursive: true });
+    body(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Why: the done-when of P03-T04: each §6.1 rule (and each load rule) fails its own fixture, alone,
+// so a rule that never fires or fires on its neighbours' fixtures is caught.
+test("each profile rule fails its own fixture and nothing else", () => {
+  const dirs = readdirSync(NEGATIVE).sort();
+  assert.ok(dirs.length >= 15, `expected a fixture per rule, found ${dirs.length}`);
+  for (const dir of dirs) {
+    const rule = dir.split(".")[0];
+    const r = findings(["check", "--only", "profile", "--root", join(NEGATIVE, dir)]);
+    assert.equal(r.code, 1, dir);
+    assert.deepEqual(r.rules, [rule], dir);
+  }
+});
+
+// Why: the shared set uses every construct the profile allows; a false positive would block real schemas.
+test("the test schema set passes the profile and its committed output is fresh", () => {
+  assert.deepEqual(findings(["check", "--only", "profile", "--root", SET]), { code: 0, rules: [], files: [] });
+  assert.deepEqual(findings(["check", "--only", "freshness", "--root", SET]), { code: 0, rules: [], files: [] });
+});
+
+// Why: the generated validators are the runtime gate; each case is a profile construct the standalone
+// ESM code must still enforce after the rewrite (formats, runtime helpers, discriminator, map keys).
+test("the generated validators accept the valid fixtures and reject each invalid one", () => {
+  const present: Probe = { variant: "present", projectId: "p-1" as ProjectId, tags: ["a", "b"] };
+  const valid: Envelope = {
+    requestId: "0b6f3c1e-8f0a-4c43-9a8e-2f7d5b1c9e10",
+    source: "https://example.org/a",
+    channel: "web",
+    probe: { variant: "absent", authoritative: true, at: "2026-12-22T10:00:00.000Z" },
+    note: null,
+    retryAfterMs: 0,
+    labels: { "a-b": "€😀" },
+  };
+  assert.equal(validateEnvelope(valid), true);
+  assert.equal(validateProbe(present), true);
+  assert.equal(validateProbe({ variant: "none" }), true);
+  assert.equal(validateEnvelope({ ...valid, channel: "sms" }), true, "an open enum accepts a member it does not know");
+
+  const invalid: [string, unknown, string][] = [
+    ["extra field", { ...valid, extra: 1 }, "additionalProperties"],
+    [
+      "instant spelling",
+      { ...valid, probe: { variant: "absent", authoritative: true, at: "2026-12-22T10:00:00Z" } },
+      "pattern",
+    ],
+    ["uuid format", { ...valid, requestId: "not-a-uuid" }, "format"],
+    ["uri format", { ...valid, source: "relative/path" }, "format"],
+    ["map key pattern", { ...valid, labels: { Upper: "x" } }, "additionalProperties"],
+    ["unknown variant", { ...valid, probe: { variant: "other" } }, "discriminator"],
+    ["duplicate set entry", { ...valid, probe: { ...present, tags: ["a", "a"] } }, "uniqueItems"],
+    ["string too long", { ...valid, probe: { ...present, tags: ["x".repeat(17)] } }, "maxLength"],
+    ["absent is not null", { ...valid, source: null }, "type"],
+  ];
+  for (const [name, data, keyword] of invalid) {
+    assert.equal(validateEnvelope(data), false, name);
+    assert.ok(
+      validateEnvelope.errors?.some((e) => e.keyword === keyword),
+      `${name}: expected a ${keyword} error`,
+    );
+  }
+});
+
+// Why: freshness is the A5 §10 gate that stops hand edits and forgotten regenerations.
+test("a hand-edited, a missing and a stray generated file each fail freshness; generate repairs them", () => {
+  withCopyOfSet((dir) => {
+    appendFileSync(join(dir, "generated", "types", "sample", "Probe.ts"), "// edited by hand\n");
+    rmSync(join(dir, "generated", "validators", "common.d.ts"));
+    writeFileSync(join(dir, "generated", "stray.ts"), "export {};\n");
+
+    const r = findings(["check", "--only", "freshness", "--root", dir]);
+    assert.equal(r.code, 1);
+    assert.deepEqual(
+      r.rules.map((rule, i) => `${rule} ${r.files[i]}`),
+      ["extra generated/stray.ts", "stale generated/types/sample/Probe.ts", "missing generated/validators/common.d.ts"],
+    );
+
+    const generated = run(["generate", "--root", dir]);
+    assert.equal(generated.code, 0, generated.err);
+    assert.deepEqual(findings(["check", "--only", "freshness", "--root", dir]).rules, []);
+  });
+});
+
+// Why: freshness compares generator output, so it must not run on schemas the profile rejects.
+test("freshness reports blocked, and generate refuses, while the profile has findings", () => {
+  withCopyOfSet((dir) => {
+    cpSync(join(NEGATIVE, "closed-objects", "schemas", "t"), join(dir, "schemas", "t"), { recursive: true });
+    assert.deepEqual(findings(["check", "--only", "freshness", "--root", dir]).rules, ["blocked"]);
+    const generated = run(["generate", "--root", dir]);
+    assert.equal(generated.code, 2);
+    assert.match(generated.err, /the profile has 1 finding/);
+  });
+});
+
+// Why: generics need P03-T05's templates; until then a schema using one must fail, never half-generate.
+test("generate refuses x-factory-generic until the generic templates exist", () => {
+  withCopyOfSet((dir) => {
+    mkdirSync(join(dir, "schemas", "t"));
+    writeFileSync(
+      join(dir, "schemas", "t", "Wrapped.schema.yaml"),
+      [
+        "$schema: https://json-schema.org/draft/2020-12/schema",
+        "$id: urn:factory:t:Wrapped:1",
+        "type: object",
+        "additionalProperties: false",
+        "x-factory-generic: { of: Content, arg: 'urn:factory:common:Instant:1' }",
+        "",
+      ].join("\n"),
+    );
+    const generated = run(["generate", "--root", dir]);
+    assert.equal(generated.code, 2);
+    assert.match(generated.err, /x-factory-generic is not expanded yet/);
+  });
+});
+
+// Why: Ajv's standalone ESM still emits require(); a leftover one breaks every importer at load
+// time, so the rewrite must cover expression positions and fail on anything it cannot rewrite.
+test("the ESM rewrite turns each require into one import, and fails on a leftover require(", () => {
+  const out = toEsm(
+    'const f = require("../../src/formats.ts")["date-time"];const g = require("../../src/formats.ts").uri;' +
+      'const h = require("ajv/dist/runtime/equal").default;',
+  );
+  assert.doesNotMatch(out, /require\(/);
+  assert.match(out, /^import \* as req0__ns from "\.\.\/\.\.\/src\/formats\.ts";$/m);
+  assert.match(out, /^import \* as req1__ns from "ajv\/dist\/runtime\/equal\.js";$/m);
+  assert.match(out, /const f = req0\["date-time"\];const g = req0\.uri;const h = req1\.default;/);
+
+  assert.throws(() => toEsm("const x = require('single-quoted');"), /still holds require\(/);
+});
+
+// Why: oasdiff refuses urn: references (P03-T01 d), so the bundled form must hold none, and no
+// component may carry an $id that would change the base URI of its local references.
+test("bundle turns URN references into component references and drops $id", () => {
+  const schema = (family: string, name: string, extra: Record<string, unknown>): Authored => ({
+    file: `schemas/${family}/${name}.schema.yaml`,
+    family,
+    name,
+    schema: JSON.parse(
+      JSON.stringify({
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        $id: `urn:factory:${family}:${name}:1`,
+        ...extra,
+      }),
+    ),
+  });
+  const out = bundle([
+    schema("common", "Instant", { type: "string" }),
+    schema("sample", "Event", {
+      type: "object",
+      additionalProperties: false,
+      properties: { at: { $ref: "urn:factory:common:Instant:1" } },
+    }),
+  ]);
+  assert.deepEqual(out, {
+    Instant_v1: { type: "string" },
+    Event_v1: {
+      type: "object",
+      additionalProperties: false,
+      properties: { at: { $ref: "#/components/schemas/Instant_v1" } },
+    },
+  });
+  assert.throws(() => bundle([schema("a", "Same", {}), schema("b", "Same", {})]), /both bundle as Same_v1/);
+});

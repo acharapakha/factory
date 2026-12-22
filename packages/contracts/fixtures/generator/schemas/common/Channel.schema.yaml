@@ -1,0 +1,6 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:Channel:1
+description: An open enum; consumers accept members they do not know.
+type: string
+enum: [web, cli]
+x-factory-open: true

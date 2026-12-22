@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:factory:meta:AuthoringSchema:1",
+  "title": "AuthoringSchema",
+  "description": "The authoring meta-schema: what every schemas/<family>/<Name>.schema.yaml file must be before the profile lint runs (spec §6, §8.3 step 1). It checks the root and the shape of each x-factory annotation; the profile lint checks the keywords.",
+  "type": "object",
+  "required": ["$schema", "$id"],
+  "properties": {
+    "$schema": { "const": "https://json-schema.org/draft/2020-12/schema" },
+    "$id": { "type": "string", "pattern": "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" },
+    "title": { "type": "string" },
+    "description": { "type": "string" }
+  },
+  "$ref": "#/$defs/node",
+  "$defs": {
+    "node": {
+      "type": "object",
+      "properties": {
+        "x-factory-brand": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" },
+        "x-factory-generic": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["of", "arg"],
+          "properties": {
+            "of": { "enum": ["Content", "Command", "MachineCommand", "FactEvent", "MachineFactEvent"] },
+            "arg": { "type": "string", "pattern": "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" }
+          }
+        },
+        "x-factory-set": { "const": true },
+        "x-factory-open": { "const": true },
+        "x-factory-map": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["key"],
+          "properties": { "key": { "type": "string", "minLength": 1 } }
+        },
+        "x-factory-digest": { "enum": ["canonical", "bytes"] },
+        "properties": { "type": "object", "additionalProperties": { "$ref": "#/$defs/node" } },
+        "patternProperties": { "type": "object", "additionalProperties": { "$ref": "#/$defs/node" } },
+        "additionalProperties": { "anyOf": [{ "type": "boolean" }, { "$ref": "#/$defs/node" }] },
+        "items": { "$ref": "#/$defs/node" },
+        "oneOf": { "type": "array", "items": { "$ref": "#/$defs/node" } }
+      }
+    }
+  }
+}
