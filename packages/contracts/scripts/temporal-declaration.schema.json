@@ -75,7 +75,17 @@
     },
     "identity": {
       "type": "string",
-      "enum": ["logicalTurn", "commandId", "operationKey", "stepKey", "requestIdentity", "none"]
+      "enum": [
+        "logicalTurn",
+        "commandId",
+        "operationKey",
+        "stepKey",
+        "stepNoticeSeq",
+        "stepObservationSeq",
+        "workflowEffectSeq",
+        "requestIdentity",
+        "none"
+      ]
     },
     "authority": {
       "type": "string",

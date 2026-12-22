@@ -1,0 +1,7 @@
+{
+  "rejectedBy": "lease-release-input",
+  "value": {
+    "reason": "verification_done",
+    "stageDeclaresHold": false
+  }
+}

@@ -4,6 +4,7 @@
 
 import { err, type Instant, ok, type Transition } from "@acharapakha/factory-kernel";
 import { isInstant, isRecord, isText, isWithin } from "./input.ts";
+import { type Builder, bind } from "./machine.ts";
 import {
   type EventOf,
   type FromOf,
@@ -135,12 +136,15 @@ export type RememberRuleEvent =
 export type RememberRuleRejection = "rule_expired" | "invalid_input" | "invalid_transition";
 
 type Id = RememberRuleTransitionId;
-type StateAt<T> = Extract<RememberRuleState, { readonly tag: T }>;
-type EventFor<T> = Extract<RememberRuleEvent, { readonly type: T }>;
-type Built<K extends Id> = { readonly state: StateAt<ToOf<K>>; readonly effects: readonly never[] };
-type Builders = { readonly [K in Id]: (state: StateAt<FromOf<K>>, event: EventFor<EventOf<K>>) => Built<K> };
+type Build<K extends Id> = Builder<RememberRuleState, RememberRuleEvent, never, FromOf<K>, EventOf<K>, ToOf<K>>;
 
-const build: Builders = {
+const guards: Readonly<Record<RememberRuleGuard, (state: RememberRuleState, event: RememberRuleEvent) => boolean>> = {
+  within_bounds: (s, e) => e.type === "owner_grants" && rememberRuleBounds(s.rule, e.facts).length === 0,
+  uses_remain: (s) => s.tag === "active" && s.usesLeft > 1,
+  session_scope: (s) => s.rule.scope === "session",
+};
+
+const build: { readonly [K in Id]: Build<K> } = {
   "proposed.owner_grants.active": ({ rule }, { facts }) => ({
     state: { tag: "active", rule, grantedAt: facts.now, usesLeft: rule.maxUses },
     effects: [],
@@ -160,36 +164,15 @@ const build: Builders = {
   "active.policy_tightened.revoked": ({ rule }) => ({ state: { tag: "revoked", rule, by: "policy" }, effects: [] }),
 };
 
-const leaves = <K extends Id>(id: K, state: RememberRuleState): state is StateAt<FromOf<K>> =>
-  id.startsWith(`${state.tag}.`);
-const firesOn = <K extends Id>(id: K, event: RememberRuleEvent): event is EventFor<EventOf<K>> =>
-  id.split(".")[1] === event.type;
-
-function fire<K extends Id>(id: K, state: RememberRuleState, event: RememberRuleEvent): Built<K> {
-  if (!leaves(id, state) || !firesOn(id, event)) throw new Error(`transition ${id} does not fit ${state.tag}`);
-  return build[id](state, event);
-}
+const fire = bind(rememberRuleStep, guards, build);
 
 /** A rule the owner has not decided on yet. */
 export function proposeRule(rule: RememberRule): RememberRuleState {
   return { tag: "proposed", rule };
 }
 
-function guards(state: RememberRuleState, event: RememberRuleEvent): (g: RememberRuleGuard) => boolean {
-  return (g) => {
-    switch (g) {
-      case "within_bounds":
-        return event.type === "owner_grants" && rememberRuleBounds(state.rule, event.facts).length === 0;
-      case "uses_remain":
-        return state.tag === "active" && state.usesLeft > 1;
-      case "session_scope":
-        return state.rule.scope === "session";
-    }
-  };
-}
-
 /** The one check of a stored active rule: it is identified, and its life and uses are within the bounds of its grant. */
-function isStored({ rule, grantedAt, usesLeft }: StateAt<"active">): boolean {
+function isStored({ rule, grantedAt, usesLeft }: Extract<RememberRuleState, { readonly tag: "active" }>): boolean {
   return (
     isRecord(rule) &&
     identified(rule) &&
@@ -209,7 +192,6 @@ export const rememberRuleTransition: Transition<RememberRuleState, RememberRuleE
       return err({ rejected: "invalid_input", state, event });
     if (event.at >= state.rule.expiresAt) return err({ rejected: "rule_expired", state, event });
   }
-  const hit = rememberRuleStep(state.tag, event.type, guards(state, event));
-  if (hit === null) return err({ rejected: "invalid_transition", state, event });
-  return ok(fire(hit.id, state, event));
+  const next = fire(state, event);
+  return next === null ? err({ rejected: "invalid_transition", state, event }) : ok(next);
 };

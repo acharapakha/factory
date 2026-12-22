@@ -1,0 +1,9 @@
+{
+  "value": {
+    "stepId": "hs-1",
+    "instructionsRef": "inst-1",
+    "remindAfterMs": [3600000, 14400000],
+    "recheckAfterMs": [2000, 5000, 30000],
+    "reconcileIntervalMs": 300000
+  }
+}

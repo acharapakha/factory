@@ -1,0 +1,8 @@
+{
+  "value": {
+    "commandId": "cmd-rep-1",
+    "outcome": "done",
+    "text": "Installed the GitHub App and set the key.",
+    "output": "Stored secret for bind-gh-1."
+  }
+}

@@ -88,6 +88,23 @@ test("each profile rule fails its own fixture and nothing else", () => {
   }
 });
 
+test("the profile refuses an unknown digest annotation value on a Digest reference", () => {
+  withCopyOfSet((dir) => {
+    const file = "schemas/sample/Envelope.schema.yaml";
+    const path = join(dir, file);
+    const schema = readFileSync(path, "utf8");
+    const invalid = schema.replace("x-factory-digest: bytes", "x-factory-digest: unknown");
+    assert.notEqual(invalid, schema);
+    writeFileSync(path, invalid);
+
+    assert.deepEqual(findings(["check", "--only", "profile", "--root", dir]), {
+      code: 1,
+      rules: ["meta-schema"],
+      files: [file],
+    });
+  });
+});
+
 // Why: a new set must be sorted for pack digests, while ordered arrays must stay ordered.
 test("the generator collects set fields from pack schemas and WorkDefinition", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "contracts-pack-sets-"));
