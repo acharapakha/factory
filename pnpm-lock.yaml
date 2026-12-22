@@ -222,6 +222,18 @@ importers:
 
   packages/kernel: {}
 
+  packages/tooling-boundaries:
+    dependencies:
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
+
 packages:
 
   '@apidevtools/json-schema-ref-parser@11.9.3':

@@ -1,0 +1,71 @@
+#!/usr/bin/env node
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { CHECKS, type CheckId } from "./checks.ts";
+import { FIXTURES_DIR, type FixtureMode, runFixtures } from "./fixtures.ts";
+import { formatRun, runGate } from "./gate.ts";
+
+const USAGE = `Usage:
+  boundaries check [--only <check>] [--json] [--root <dir>]
+      Runs the boundary checks (${CHECKS.join(", ")}) over the workspace. Exit 0 when all pass, 1 otherwise.
+  boundaries fixtures [--isolated | --combined] [--dir <fixtures>]
+      Proves every check still catches its fixtures. Both modes run unless one is named.`;
+
+/** The nearest folder at or above `from` that holds pnpm-workspace.yaml, else `from`. */
+function workspaceRoot(from: string): string {
+  for (let dir = resolve(from); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, "pnpm-workspace.yaml"))) return dir;
+    if (dirname(dir) === dir) return resolve(from);
+  }
+}
+
+function usage(message: string): number {
+  process.stderr.write(`boundaries: ${message}\n${USAGE}\n`);
+  return 2;
+}
+
+function main(argv: readonly string[]): number {
+  const [command, ...rest] = argv;
+  if (command === "check") {
+    const { values } = parseArgs({
+      args: [...rest],
+      options: { only: { type: "string", multiple: true }, json: { type: "boolean" }, root: { type: "string" } },
+    });
+    const only = values.only ?? [...CHECKS];
+    const unknown = only.filter((id) => !CHECKS.some((check) => check === id));
+    if (unknown.length > 0) return usage(`unknown check ${unknown.join(", ")}; available: ${CHECKS.join(", ")}`);
+    const checks = CHECKS.filter((check: CheckId) => only.includes(check));
+    const run = runGate(values.root === undefined ? workspaceRoot(process.cwd()) : resolve(values.root), checks);
+    process.stdout.write(`${values.json === true ? JSON.stringify(run, null, 2) : formatRun(run)}\n`);
+    return run.state === "passed" ? 0 : 1;
+  }
+  if (command === "fixtures") {
+    const { values } = parseArgs({
+      args: [...rest],
+      options: { isolated: { type: "boolean" }, combined: { type: "boolean" }, dir: { type: "string" } },
+    });
+    if (values.isolated === true && values.combined === true)
+      return usage("name at most one of --isolated, --combined");
+    const modes: FixtureMode[] =
+      values.isolated === true ? ["isolated"] : values.combined === true ? ["combined"] : ["isolated", "combined"];
+    const results = runFixtures(values.dir === undefined ? FIXTURES_DIR : resolve(values.dir), modes);
+    for (const r of results) process.stdout.write(`${r.ok ? "ok  " : "FAIL"} ${r.name} [${r.mode}] ${r.detail}\n`);
+    const failed = results.filter((r) => !r.ok).length;
+    process.stdout.write(`fixtures ${failed === 0 ? "passed" : `failed: ${failed} of ${results.length}`}\n`);
+    return failed === 0 ? 0 : 1;
+  }
+  return usage(command === undefined ? "no command" : `unknown command ${command}`);
+}
+
+try {
+  process.exitCode = main(process.argv.slice(2));
+} catch (error) {
+  const message = error instanceof Error ? error.message : String(error);
+  const code = error instanceof Error ? Reflect.get(error, "code") : undefined;
+  if (typeof code === "string" && code.startsWith("ERR_PARSE_ARGS")) process.exitCode = usage(message);
+  else {
+    process.stderr.write(`boundaries: ${message}\n`);
+    process.exitCode = 1;
+  }
+}

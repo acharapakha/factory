@@ -1,0 +1,83 @@
+import { readFileSync } from "node:fs";
+import { err, ok, type Result } from "@acharapakha/factory-kernel";
+import { Ajv, type SchemaObject } from "ajv";
+import { parseDocument } from "yaml";
+import { KINDS, type Kind } from "./workspace.ts";
+
+/** The front matter fields C1 relies on. The schema file is the full definition. */
+export interface CharterFrontMatter {
+  readonly kind: Kind;
+  readonly name: string;
+  readonly purpose: string;
+}
+
+export interface Charter {
+  readonly frontMatter: CharterFrontMatter;
+  /** The Markdown after the front matter. */
+  readonly body: string;
+}
+
+const schema: unknown = JSON.parse(readFileSync(new URL("./charter.schema.json", import.meta.url), "utf8"));
+if (typeof schema !== "object" || schema === null) throw new Error("charter.schema.json is not an object");
+// The schema's kind list and KINDS must agree, or C1 and the folder rules would drift apart.
+const schemaKinds: unknown = Reflect.get(Reflect.get(Reflect.get(schema, "properties") ?? {}, "kind") ?? {}, "enum");
+if (JSON.stringify(schemaKinds) !== JSON.stringify(KINDS))
+  throw new Error("charter.schema.json kind enum differs from KINDS");
+const validate = new Ajv({ allErrors: true }).compile<CharterFrontMatter>(schema as SchemaObject);
+
+/** Splits `---` front matter from the body and validates it against the charter schema. */
+export function parseCharter(text: string): Result<Charter, readonly string[]> {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/.exec(text);
+  if (match?.[1] === undefined) return err(["no YAML front matter between --- lines at the top"]);
+  const doc = parseDocument(match[1]);
+  if (doc.errors.length > 0)
+    return err(doc.errors.map((e) => `front matter is not valid YAML: ${e.message.split("\n")[0]}`));
+  const data: unknown = doc.toJS();
+  if (!validate(data)) {
+    return err(
+      (validate.errors ?? []).map((e) => {
+        const at = e.instancePath === "" ? "front matter" : `front matter ${e.instancePath.slice(1)}`;
+        const allowed = "allowedValues" in e.params ? `: ${JSON.stringify(e.params.allowedValues)}` : "";
+        const extra = "additionalProperty" in e.params ? ` "${String(e.params.additionalProperty)}"` : "";
+        return `${at} ${e.message ?? "is invalid"}${extra}${allowed}`;
+      }),
+    );
+  }
+  return ok({ frontMatter: data, body: match[2] ?? "" });
+}
+
+/** The sections every charter needs; a domain also defines its language. */
+export function requiredSections(kind: Kind): readonly string[] {
+  return kind === "domain" ? ["Boundary", "Interface", "State", "Language"] : ["Boundary", "Interface", "State"];
+}
+
+/**
+ * Names each required part of the body that is missing or empty: the `#` title with its
+ * what-and-why text, then each `##` section. "none" counts as content; whitespace does not.
+ * Headings inside fenced code blocks are ignored.
+ */
+export function emptySections(body: string, kind: Kind): readonly string[] {
+  const parts = new Map<string, string[]>();
+  let current: string[] | undefined;
+  let fenced = false;
+  for (const line of body.split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+    const heading = fenced ? null : /^(#{1,2})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (heading?.[1] !== undefined && heading[2] !== undefined) {
+      current = [];
+      const key = heading[1] === "#" ? "#" : heading[2];
+      if (!parts.has(key)) parts.set(key, current);
+      continue;
+    }
+    current?.push(line);
+  }
+  const hasText = (key: string): boolean => (parts.get(key) ?? []).some((line) => line.trim() !== "");
+  const problems: string[] = [];
+  if (!parts.has("#")) problems.push('no "# <unit>" title');
+  else if (!hasText("#")) problems.push("no what-and-why text under the title");
+  for (const section of requiredSections(kind)) {
+    if (!parts.has(section)) problems.push(`no "## ${section}" section`);
+    else if (!hasText(section)) problems.push(`"## ${section}" is empty`);
+  }
+  return problems;
+}

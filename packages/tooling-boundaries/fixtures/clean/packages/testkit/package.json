@@ -1,0 +1,7 @@
+{
+  "name": "@fixture/testkit",
+  "private": true,
+  "dependencies": {
+    "@fixture/kernel": "workspace:*"
+  }
+}
