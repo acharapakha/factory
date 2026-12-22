@@ -1118,7 +1118,7 @@ function evidenceReadMode(
   path: string,
   schemaId: string | undefined,
 ): RuleViolation[] {
-  if (path !== "") return [];
+  if (path !== "" && schemaId === undefined) return [];
   const keys = Object.keys(node);
   const recognised =
     schemaId === EVIDENCE_READ_SCHEMA || (isInputRef(node.ref) && keys.every((k) => EVIDENCE_READ_KEYS.has(k)));
@@ -1143,13 +1143,13 @@ const UTF8 = new TextEncoder();
 
 /**
  * A machine fact's typed data payload must fit within 64 KiB of UTF-8 JSON bytes and validate against the
- * registered schema named by data.schemaId; unknown schema names are refused.
+ * registered schema named by data.schemaId; unknown schema names are refused. A matching payload
+ * becomes a schema root in the rule traversal.
  */
-function factData(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
-  if (node.variant !== "fact" || typeof node.factType !== "string" || !isRecord(node.data)) return [];
+function factData(node: Readonly<Record<string, unknown>>, path: string, out: RuleViolation[]): string | undefined {
+  if (node.variant !== "fact" || typeof node.factType !== "string" || !isRecord(node.data)) return;
   const { schemaId, value } = node.data;
-  if (typeof schemaId !== "string") return [];
-  const out: RuleViolation[] = [];
+  if (typeof schemaId !== "string") return;
   const encoded = JSON.stringify(value) ?? "";
   const byteLength = UTF8.encode(encoded).byteLength;
   if (byteLength > FACT_DATA_MAX_BYTES) {
@@ -1161,22 +1161,18 @@ function factData(node: Readonly<Record<string, unknown>>, path: string): RuleVi
   }
   if (!Object.hasOwn(SCHEMA_VALIDATORS, schemaId)) {
     out.push({ rule: "fact-data", path: `${path}/data/schemaId`, what: `unknown registered schema ${schemaId}` });
-    return out;
+    return;
   }
   const validate = SCHEMA_VALIDATORS[schemaId as RegisteredSchemaId];
-  if (!validate(value)) {
-    const first = validate.errors?.[0];
-    const detail =
-      first === undefined
-        ? "schema validation failed"
-        : `${first.instancePath || "/"} ${first.message ?? "is invalid"}`;
-    out.push({
-      rule: "fact-data",
-      path: `${path}/data/value`,
-      what: `data value does not match ${schemaId}: ${detail}`,
-    });
-  }
-  return out;
+  if (validate(value)) return schemaId;
+  const first = validate.errors?.[0];
+  const detail =
+    first === undefined ? "schema validation failed" : `${first.instancePath || "/"} ${first.message ?? "is invalid"}`;
+  out.push({
+    rule: "fact-data",
+    path: `${path}/data/value`,
+    what: `data value does not match ${schemaId}: ${detail}`,
+  });
 }
 
 /**
@@ -3068,6 +3064,7 @@ function pointer(key: string): string {
 export function checkRules(value: unknown, context: RuleContext = {}): RuleViolation[] {
   const out: RuleViolation[] = [];
   const instanceCitations = new Set<string>();
+  const factSchemas = new Map<string, string>();
   const visit = (node: unknown, path: string): void => {
     if (Array.isArray(node)) {
       node.forEach((child, i) => {
@@ -3076,6 +3073,9 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       return;
     }
     if (!isRecord(node)) return;
+    const schemaId = path === "" ? context.schemaId : factSchemas.get(path);
+    const factSchemaId = factData(node, path, out);
+    if (factSchemaId !== undefined) factSchemas.set(`${path}/data/value`, factSchemaId);
     // Appended one by one: spreading a long list into push() overflows the call's argument limit.
     for (const violation of [
       ...labelRules(node, path),
@@ -3113,8 +3113,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...contextItem(node, path),
       ...entryStanding(node, path, instanceCitations),
       ...transcriptExpiry(node, path),
-      ...evidenceReadMode(node, path, context.schemaId),
-      ...factData(node, path),
+      ...evidenceReadMode(node, path, schemaId),
       ...interpretationCitation(node, path),
       ...evidenceBasis(node, path),
       ...keysDistinct(node, path, context.schemaId),
@@ -3126,7 +3125,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...toolAudience(node, path),
       ...usageCorrection(node, path),
       ...toolPrivileged(node, path),
-      ...shipRules(node, path, context.schemaId),
+      ...shipRules(node, path, schemaId),
       ...humanStepVerified(node, path),
       ...stepNoticeObservation(node, path),
       ...recordStepBound(node, path),
@@ -3148,7 +3147,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...runTransitionBound(node, path),
       ...probeRules(node, path),
       ...runOutcomeSuccessorBound(node, path),
-      ...workRules(node, path, context.meter),
+      ...workRules(node, path, context.meter, schemaId),
     ]) {
       out.push(violation);
     }

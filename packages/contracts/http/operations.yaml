@@ -68,7 +68,6 @@ operations:
       [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
     outputSchemaId: urn:factory:work:WorkStatus:1
-    pending: true
 
   - operationId: GetWorkContext
     method: GET

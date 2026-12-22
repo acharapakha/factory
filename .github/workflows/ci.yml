@@ -139,6 +139,8 @@ jobs:
       - run: node packages/tooling-boundaries/tests/verify-fixtures.ts
       # Machine files: validate, generated tables fresh, staging, public-safe text.
       - run: pnpm run sim:check
+      # Machine changes can affect the generated contract states without selecting the contracts package.
+      - run: pnpm --filter @acharapakha/factory-contracts run check --only freshness
       # Cross-machine scenarios and transition coverage; the traces go to the job summary.
       # shell: bash adds pipefail, so a failing run is not hidden behind tee.
       - shell: bash

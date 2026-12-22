@@ -210,6 +210,103 @@
         ]
       }
     },
+    "/v1/projects/{projectId}/work/{id}": {
+      "get": {
+        "operationId": "GetWorkStatus",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkStatus_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["reader"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ]
+      }
+    },
     "/v1/projects/{projectId}/work/{id}/context": {
       "get": {
         "operationId": "GetWorkContext",
@@ -6576,6 +6673,7 @@
           "GetProjectCapabilities",
           "GetSpend",
           "GetWorkContext",
+          "GetWorkStatus",
           "HumanReport",
           "IssueApprovalChallenge",
           "ListHumanSteps",
@@ -7204,6 +7302,28 @@
           "reason": { "type": "string", "minLength": 1, "maxLength": 65536 }
         }
       },
+      "ItemStatus_v1": {
+        "title": "ItemStatus",
+        "description": "State of the item machine, or unknown when the reader has no reliable state.",
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,63}$",
+        "x-factory-open": true,
+        "x-extensible-enum": [
+          "received",
+          "triaging",
+          "ready",
+          "awaiting_type",
+          "running",
+          "paused",
+          "parked_migration",
+          "parked_runtime",
+          "delivered",
+          "failed",
+          "closed",
+          "cancelled",
+          "unknown"
+        ]
+      },
       "PauseWork_v1": {
         "title": "PauseWork",
         "$comment": "lifecycle: draft.",
@@ -7220,6 +7340,49 @@
         "additionalProperties": false,
         "required": ["target"],
         "properties": { "target": { "$ref": "#/components/schemas/DeskTarget_v1" } }
+      },
+      "RunPhase_v1": {
+        "title": "RunPhase",
+        "description": "State of the run machine, or unknown when the reader has no reliable state.",
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,63}$",
+        "x-factory-open": true,
+        "x-extensible-enum": [
+          "requested",
+          "provisioning",
+          "suspended",
+          "idle",
+          "failed",
+          "in_turn",
+          "awaiting_approval",
+          "awaiting_input",
+          "recovering",
+          "stopping",
+          "stopped",
+          "cancelled",
+          "superseded",
+          "attached",
+          "completed",
+          "admitting",
+          "unknown"
+        ]
+      },
+      "StageStatus_v1": {
+        "title": "StageStatus",
+        "description": "State of the stage_traversal machine, or unknown when the reader has no reliable state.",
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,63}$",
+        "x-factory-open": true,
+        "x-extensible-enum": [
+          "pending",
+          "resolving_runtime",
+          "planning",
+          "running",
+          "blocked_runtime",
+          "gating",
+          "exited",
+          "unknown"
+        ]
       },
       "StopWork_v1": {
         "title": "StopWork",
@@ -7262,6 +7425,214 @@
             }
           }
         ]
+      },
+      "TaskStatus_v1": {
+        "title": "TaskStatus",
+        "description": "State of the task machine, or unknown when the reader has no reliable state.",
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,63}$",
+        "x-factory-open": true,
+        "x-extensible-enum": [
+          "pending",
+          "ready",
+          "running",
+          "waiting_capacity",
+          "waiting_lease",
+          "waiting_answer",
+          "waiting_approval",
+          "waiting_human_step",
+          "waiting_linked_item",
+          "waiting_quota",
+          "waiting_credential",
+          "done",
+          "failed",
+          "cancelled",
+          "unknown"
+        ]
+      },
+      "WorkStatus_v1": {
+        "title": "WorkStatus",
+        "description": "The reader's view of one item. Include only authorized records and identifiers. Filter before limiting each list. omitted counts only additional rows the reader may see and is zero unless the list contains the full 200 rows. Use the unknown variant when coverage cannot be established. A known empty list establishes absence in this view. Missing optional facts are unknown or inapplicable. Neither absence nor a wait establishes completion. Include revision exactly when status is known. Take revision from the same item read as status and stage and use it as Command.expectedRevision. lastTransitionAt gives the time of the last item transition when known.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "itemId", "status", "tasks", "openSteers", "spend"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "revision": { "$ref": "#/components/schemas/Id_v1" },
+          "status": { "$ref": "#/components/schemas/ItemStatus_v1" },
+          "pauseReason": {
+            "description": "Why the item is paused, when known.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "x-factory-open": true,
+            "x-extensible-enum": ["human", "checkin_stop"]
+          },
+          "workTypeId": { "$ref": "#/components/schemas/Id_v1" },
+          "lastTransitionAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "stage": {
+            "description": "Current traversal when known. A return to a stage has its own sequence.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["stageId", "traversalSeq", "state"],
+            "properties": {
+              "stageId": { "$ref": "#/components/schemas/Id_v1" },
+              "traversalSeq": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "state": { "$ref": "#/components/schemas/StageStatus_v1" },
+              "outcome": {
+                "description": "Result of the traversal, when known.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                "x-factory-open": true,
+                "x-extensible-enum": ["passed", "failed"]
+              },
+              "failureReason": {
+                "description": "Why the traversal failed, when known.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                "x-factory-open": true,
+                "x-extensible-enum": ["task_failed_after_retries", "over_max_tasks", "cyclic"]
+              }
+            }
+          },
+          "tasks": {
+            "description": "One row per visible assignment in the traversal. Task state names the wait, including a linked-item wait without disclosing its target. The run is the one held by the task, possibly retained for reuse. Its phase independently reports run waits.",
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant"],
+                "properties": { "variant": { "const": "unknown" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "items", "omitted"],
+                "properties": {
+                  "variant": { "const": "known" },
+                  "items": {
+                    "type": "array",
+                    "maxItems": 200,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["assignmentId", "state"],
+                      "properties": {
+                        "assignmentId": { "$ref": "#/components/schemas/AssignmentId_v1" },
+                        "state": { "$ref": "#/components/schemas/TaskStatus_v1" },
+                        "failureReason": {
+                          "description": "Why the assignment failed, when known.",
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                          "x-factory-open": true,
+                          "x-extensible-enum": ["failed_after_retries", "linked_unresolved"]
+                        },
+                        "run": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["runId", "phase"],
+                          "properties": {
+                            "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                            "phase": { "$ref": "#/components/schemas/RunPhase_v1" },
+                            "failureReason": {
+                              "description": "Why the run failed, when known.",
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                              "x-factory-open": true,
+                              "x-extensible-enum": [
+                                "auth_isolation_unsupported",
+                                "provision_failed",
+                                "recovery_exhausted"
+                              ]
+                            },
+                            "interruptKind": {
+                              "description": "Pending disposition of a stopping run, when known.",
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                              "x-factory-open": true,
+                              "x-extensible-enum": ["stop", "cancel", "fence"]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "omitted": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+                }
+              }
+            ]
+          },
+          "openSteers": {
+            "description": "Visible open steer messages, identified once each without their bodies or recipients.",
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant"],
+                "properties": { "variant": { "const": "unknown" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "items", "omitted", "reviewedThrough"],
+                "properties": {
+                  "variant": { "const": "known" },
+                  "reviewedThrough": {
+                    "description": "Pipeline message sequence through which this view was reviewed. Take it from the same pipeline read as items. Each visible steer sequence is distinct and at most reviewedThrough.",
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "items": {
+                    "type": "array",
+                    "maxItems": 200,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["messageId", "createdAt", "sequence"],
+                      "properties": {
+                        "messageId": { "$ref": "#/components/schemas/Id_v1" },
+                        "createdAt": { "$ref": "#/components/schemas/Instant_v1" },
+                        "sequence": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+                      }
+                    }
+                  },
+                  "omitted": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+                }
+              }
+            ]
+          },
+          "spend": {
+            "description": "Measured totals by currency from this item's own complete SpendRollup. Use known when usage access and direct measurement of the full cost are established, with an empty list for measured zero. Otherwise use unknown. The spend read carries the detailed breakdown and any gaps.",
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant"],
+                "properties": { "variant": { "const": "unknown" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "totalsByCurrency"],
+                "properties": {
+                  "variant": { "const": "known" },
+                  "totalsByCurrency": {
+                    "type": "array",
+                    "maxItems": 200,
+                    "items": { "$ref": "#/components/schemas/SpendTotal_v1" }
+                  }
+                }
+              }
+            ]
+          }
+        }
       },
       "ContentOfText_v1": {
         "title": "ContentOfText",

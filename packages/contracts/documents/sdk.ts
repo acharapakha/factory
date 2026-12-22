@@ -78,6 +78,7 @@ import {
   validateResumeWork,
   validateStopWork,
   validateSubmitSteer,
+  validateWorkStatus,
 } from "../generated/validators/work.js";
 import type { Command } from "../src/generics.ts";
 import {
@@ -95,13 +96,38 @@ export function createClient(options: ClientOptions) {
   const request = transport(options);
   const operations = {
     async getVersions(call?: CallOptions) {
-      return request("/versions", "GET", 200, validateVersionsResponse, call);
+      return request("/versions", "GET", 200, validateVersionsResponse, call, undefined, undefined, {
+        schemaId: "urn:factory:bootstrap:VersionsResponse:1",
+      });
     },
     async getCapabilities(call?: CallOptions) {
-      return request("/v1/capabilities", "GET", 200, validateCapabilities, call);
+      return request("/v1/capabilities", "GET", 200, validateCapabilities, call, undefined, undefined, {
+        schemaId: "urn:factory:projects:Capabilities:1",
+      });
     },
     async getProjectCapabilities(call?: CallOptions) {
-      return request(`/v1/projects/${segment(projectId)}/capabilities`, "GET", 200, validateProjectCapabilities, call);
+      return request(
+        `/v1/projects/${segment(projectId)}/capabilities`,
+        "GET",
+        200,
+        validateProjectCapabilities,
+        call,
+        undefined,
+        undefined,
+        { schemaId: "urn:factory:projects:ProjectCapabilities:1" },
+      );
+    },
+    async getWorkStatus(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}`,
+        "GET",
+        200,
+        validateWorkStatus,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:work:WorkStatus:1" },
+      );
     },
     async getWorkContext(id: string, depth: WorkContext["depth"], call?: CallOptions) {
       if (!["summary", "decisions", "full"].includes(depth)) throw new TypeError("Invalid request");
@@ -113,6 +139,8 @@ export function createClient(options: ClientOptions) {
         validateWorkContext,
         call,
         (result) => result.itemRef === id && result.depth === depth,
+        undefined,
+        { schemaId: "urn:factory:evidence:WorkContext:1" },
       );
     },
     async getSpend(id: string, scope: SpendRollup["scope"], call?: CallOptions) {
@@ -125,6 +153,8 @@ export function createClient(options: ClientOptions) {
         validateSpendRollup,
         call,
         (result) => result.rootItemId === id && result.scope === scope,
+        undefined,
+        { schemaId: "urn:factory:usage:SpendRollup:1" },
       );
     },
     async getInbox(filters: InboxInput = {}, call?: CallOptions) {
@@ -139,6 +169,9 @@ export function createClient(options: ClientOptions) {
         200,
         validateDeskPage,
         call,
+        undefined,
+        undefined,
+        { schemaId: "urn:factory:human-desk:DeskPage:1" },
       );
     },
     async getInboxEntry(entryId: string, call?: CallOptions) {
@@ -149,6 +182,8 @@ export function createClient(options: ClientOptions) {
         validateDeskEntry,
         call,
         (result) => result.entryId === entryId && result.body.value.variant === "inline",
+        undefined,
+        { schemaId: "urn:factory:human-desk:DeskEntry:1" },
       );
     },
     async getEntryEvidence(entryId: string, id: string, call?: CallOptions) {
@@ -160,7 +195,7 @@ export function createClient(options: ClientOptions) {
         call,
         (result) => result.entryId === entryId && result.memberId === id,
         undefined,
-        { attachment: true },
+        { schemaId: "urn:factory:human-desk:DeskEvidence:1", attachment: true },
       );
     },
     async getConversation(id: string, filters: ConversationInput = {}, call?: CallOptions) {
@@ -176,6 +211,8 @@ export function createClient(options: ClientOptions) {
         validateConversationPage,
         call,
         (result) => result.itemId === id && result.runId === filters.runId,
+        undefined,
+        { schemaId: "urn:factory:human-desk:ConversationPage:1" },
       );
     },
     async askDesk(id: string, body: Command<AskDesk, "urn:factory:human-desk:AskDesk:1">, call?: CallOptions) {
@@ -204,6 +241,7 @@ export function createClient(options: ClientOptions) {
           result.originalSchemaId === body.schemaId &&
           result.operationName === "AskDesk",
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async discardDraft(
@@ -237,6 +275,7 @@ export function createClient(options: ClientOptions) {
           result.originalSchemaId === body.schemaId &&
           result.operationName === "DiscardDraft",
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async submitSteer(
@@ -269,6 +308,7 @@ export function createClient(options: ClientOptions) {
           result.originalSchemaId === body.schemaId &&
           result.operationName === "SubmitSteer",
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async pauseWork(
@@ -301,6 +341,7 @@ export function createClient(options: ClientOptions) {
           result.originalSchemaId === body.schemaId &&
           result.operationName === "PauseWork",
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async stopWork(id: string, body: Command<StopWork, "urn:factory:work:StopWork:1">, call?: CallOptions) {
@@ -329,6 +370,7 @@ export function createClient(options: ClientOptions) {
           result.originalSchemaId === body.schemaId &&
           result.operationName === "StopWork",
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async resumeWork(
@@ -361,6 +403,7 @@ export function createClient(options: ClientOptions) {
           result.originalSchemaId === body.schemaId &&
           result.operationName === "ResumeWork",
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async cancelWork(
@@ -393,6 +436,7 @@ export function createClient(options: ClientOptions) {
           result.originalSchemaId === body.schemaId &&
           result.operationName === "CancelWork",
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async answerAsk(
@@ -425,6 +469,7 @@ export function createClient(options: ClientOptions) {
           result.originalSchemaId === body.schemaId &&
           result.operationName === "AnswerAsk",
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async getApproval(id: string, call?: CallOptions) {
@@ -435,6 +480,8 @@ export function createClient(options: ClientOptions) {
         validateApprovalView,
         call,
         (result) => result.scope.approvalId === id,
+        undefined,
+        { schemaId: "urn:factory:human-desk:ApprovalView:1" },
       );
     },
     async issueApprovalChallenge(
@@ -467,6 +514,7 @@ export function createClient(options: ClientOptions) {
           result.originalSchemaId === body.schemaId &&
           result.operationName === "IssueApprovalChallenge",
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async getApprovalChallenge(id: string, call?: CallOptions) {
@@ -477,6 +525,8 @@ export function createClient(options: ClientOptions) {
         validateApprovalChallenge,
         call,
         (result) => result.approvalId === id,
+        undefined,
+        { schemaId: "urn:factory:human-desk:ApprovalChallenge:1" },
       );
     },
     async submitApprovalDecision(
@@ -510,7 +560,7 @@ export function createClient(options: ClientOptions) {
           result.originalSchemaId === body.schemaId &&
           result.operationName === "SubmitApprovalDecision",
         body,
-        { stepUp: call?.stepUp },
+        { schemaId: "urn:factory:commands:CommandReceipt:1", stepUp: call?.stepUp },
       );
     },
     async withdrawApproval(
@@ -543,6 +593,7 @@ export function createClient(options: ClientOptions) {
           result.originalSchemaId === body.schemaId &&
           result.operationName === "WithdrawApproval",
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async listHumanSteps(filters: HumanStepListInput = {}, call?: CallOptions) {
@@ -557,6 +608,9 @@ export function createClient(options: ClientOptions) {
         200,
         validateHumanStepList,
         call,
+        undefined,
+        undefined,
+        { schemaId: "urn:factory:human-desk:HumanStepList:1" },
       );
     },
     async getHumanStep(id: string, call?: CallOptions) {
@@ -567,6 +621,8 @@ export function createClient(options: ClientOptions) {
         validateHumanStepView,
         call,
         (result) => result.stepId === id,
+        undefined,
+        { schemaId: "urn:factory:human-desk:HumanStepView:1" },
       );
     },
     async humanReport(
@@ -600,6 +656,7 @@ export function createClient(options: ClientOptions) {
           result.originalSchemaId === body.schemaId &&
           result.operationName === "HumanReport",
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async getAttachInstructions(id: string, call?: CallOptions) {
@@ -611,7 +668,7 @@ export function createClient(options: ClientOptions) {
         call,
         (result) => result.runId === id,
         undefined,
-        { noStore: true },
+        { schemaId: "urn:factory:attach:AttachViewResponse:1", noStore: true },
       );
     },
     async requestInteractiveAttach(
@@ -644,6 +701,7 @@ export function createClient(options: ClientOptions) {
           result.originalSchemaId === body.schemaId &&
           result.operationName === "RequestInteractiveAttach",
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async submitAttachInstruction(
@@ -677,6 +735,7 @@ export function createClient(options: ClientOptions) {
           result.operationName === "SubmitAttachInstruction" &&
           (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:evidence:Citation:1"),
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async closeAttach(
@@ -709,6 +768,7 @@ export function createClient(options: ClientOptions) {
           result.originalSchemaId === body.schemaId &&
           result.operationName === "CloseAttach",
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async registerResource(
@@ -742,6 +802,7 @@ export function createClient(options: ClientOptions) {
           result.operationName === "RegisterResource" &&
           (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:tools:ResourceRef:1"),
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async retireResource(
@@ -777,6 +838,7 @@ export function createClient(options: ClientOptions) {
           result.operationName === "RetireResource" &&
           (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:tools:ResourceStatus:1"),
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async acquireLease(body: Command<LeaseAcquireInput, "urn:factory:tools:LeaseAcquireInput:1">, call?: CallOptions) {
@@ -807,6 +869,7 @@ export function createClient(options: ClientOptions) {
           (result.resultingRef === undefined ||
             result.resultingRef.schemaId === "urn:factory:tools:LeaseDisposition:1"),
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async listLeases(filters: LeaseListInput = {}, call?: CallOptions) {
@@ -821,6 +884,9 @@ export function createClient(options: ClientOptions) {
         200,
         validateLeasePage,
         call,
+        undefined,
+        undefined,
+        { schemaId: "urn:factory:tools:LeasePage:1" },
       );
     },
     async getLeaseQueuePosition(requestId: string, call?: CallOptions) {
@@ -833,6 +899,8 @@ export function createClient(options: ClientOptions) {
         validateQueuePosition,
         call,
         (result) => result.requestId === requestId,
+        undefined,
+        { schemaId: "urn:factory:tools:QueuePosition:1" },
       );
     },
     async renewLease(
@@ -867,6 +935,7 @@ export function createClient(options: ClientOptions) {
           result.operationName === "RenewLease" &&
           (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:tools:LeaseStatus:1"),
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async releaseLease(
@@ -901,6 +970,7 @@ export function createClient(options: ClientOptions) {
           result.operationName === "ReleaseLease" &&
           (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:tools:LeaseStatus:1"),
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async forceReleaseLease(
@@ -935,6 +1005,7 @@ export function createClient(options: ClientOptions) {
           result.operationName === "ForceReleaseLease" &&
           (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:tools:LeaseStatus:1"),
         body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async getCommand(commandId: string, call?: CallOptions) {
@@ -945,6 +1016,8 @@ export function createClient(options: ClientOptions) {
         validateCommandReceipt,
         call,
         (result) => result.commandId === commandId,
+        undefined,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async getMachineCommand(commandId: string, call?: CallOptions) {
@@ -955,6 +1028,8 @@ export function createClient(options: ClientOptions) {
         validateMachineCommandReceipt,
         call,
         (result) => result.commandId === commandId,
+        undefined,
+        { schemaId: "urn:factory:commands:MachineCommandReceipt:1" },
       );
     },
   };

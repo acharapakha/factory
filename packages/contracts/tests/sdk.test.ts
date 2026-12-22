@@ -4,6 +4,10 @@ import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
+import { catalogueOperations } from "../scripts/http.ts";
+import { loadSchemas } from "../scripts/schemas.ts";
+import { renderSdk } from "../scripts/sdk.ts";
 import { validateCommandId } from "../src/index.ts";
 import * as sdk from "../src/sdk.ts";
 
@@ -26,6 +30,50 @@ function replies(t: TestContext, ...responses: Response[]) {
   });
   return requests;
 }
+
+test("the generator passes every operation's response schema with its transport options", () => {
+  const root = join(import.meta.dirname, "..");
+  const { schemas, findings } = loadSchemas(root);
+  assert.deepEqual(findings, []);
+  const operations = catalogueOperations(root, new Map());
+  assert.ok(operations.length > 0);
+  const source = renderSdk(operations, schemas);
+  const missing = operations.flatMap(({ operationId, outputSchemaId }) => {
+    const name = operationId.charAt(0).toLowerCase() + operationId.slice(1);
+    const request = new RegExp(`async ${name}\\([^\\n]*\\n(?:[^\\n]*\\n)*?\\s*return request\\(([^\\n]*)`).exec(
+      source,
+    )?.[1];
+    const required = [`schemaId:${JSON.stringify(outputSchemaId)}`];
+    if (operationId === "GetEntryEvidence") required.push("attachment:true");
+    if (operationId === "SubmitApprovalDecision") required.push("stepUp:call?.stepUp");
+    return required.every((option) => request?.includes(option)) ? [] : [operationId];
+  });
+  assert.deepEqual(missing, []);
+});
+
+// Why: a cached response for a different item or project must never populate the current summary.
+test("the work status client binds the result to the requested project and item", async (t) => {
+  const status = waiting.value;
+  const requests = replies(
+    t,
+    Response.json(status),
+    Response.json(status),
+    Response.json({ ...status, projectId: "other" }),
+  );
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getWorkStatus("item-1"), status);
+  assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/work/item-1`);
+  await assert.rejects(client.getWorkStatus("other"), /Invalid response target/);
+  await assert.rejects(client.getWorkStatus("item-1"), /invalid/i);
+});
+
+test("the work status client accepts new states and enforces omission rules", async (t) => {
+  const status = { ...waiting.value, status: "waiting_review" };
+  replies(t, Response.json(status), Response.json({ ...status, tasks: { ...status.tasks, omitted: 1 } }));
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getWorkStatus("item-1"), status);
+  await assert.rejects(client.getWorkStatus("item-1"), /Invalid API response/);
+});
 
 // Why: the unversioned route is public, and discovery must never carry credentials.
 test("only ready routes are callable, with scoped paths, queries and one deprecation notice", async (t) => {
@@ -56,6 +104,7 @@ test("only ready routes are callable, with scoped paths, queries and one depreca
     "getSpend",
     "getVersions",
     "getWorkContext",
+    "getWorkStatus",
     "humanReport",
     "issueApprovalChallenge",
     "listHumanSteps",

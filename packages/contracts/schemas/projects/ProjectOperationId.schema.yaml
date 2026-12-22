@@ -26,6 +26,7 @@ enum:
   - GetProjectCapabilities
   - GetSpend
   - GetWorkContext
+  - GetWorkStatus
   - HumanReport
   - IssueApprovalChallenge
   - ListHumanSteps

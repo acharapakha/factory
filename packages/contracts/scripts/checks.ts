@@ -13,6 +13,7 @@ import { PACK_DOCUMENTS, packsCheck } from "./packs.ts";
 import { profile } from "./profile.ts";
 import { TEMPORAL_DOCUMENTS, temporalCheck } from "./temporal.ts";
 import { TOOLS_DOCUMENTS, toolsCheck } from "./tools.ts";
+import { workStates } from "./work-states.ts";
 
 /** One fault, printed as `<check> <rule> <file>: <what>. <fix>`. */
 export interface Finding {
@@ -78,7 +79,14 @@ export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
   ["layout", layout],
   ["profile", profile],
   ["settings", settingsCheck],
-  ["freshness", async (root) => [...(await freshness(root)), ...documentsFreshness(root, DOCUMENT_SOURCES)]],
+  [
+    "freshness",
+    async (root) => {
+      // Stale inputs must be regenerated before comparing the artifacts built from them.
+      const stale = workStates(root);
+      return stale.length ? stale : [...(await freshness(root)), ...documentsFreshness(root, DOCUMENT_SOURCES)];
+    },
+  ],
   ["fixtures", fixtures],
   ["frozen", frozen],
   ["events", eventsCheck],

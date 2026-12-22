@@ -1261,6 +1261,7 @@ const schema44 = {
     "GetProjectCapabilities",
     "GetSpend",
     "GetWorkContext",
+    "GetWorkStatus",
     "HumanReport",
     "IssueApprovalChallenge",
     "ListHumanSteps",

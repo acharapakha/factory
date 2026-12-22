@@ -281,12 +281,7 @@ function approvalVoidCause(node: Node, path: string, schemaId: string | undefine
       },
     ];
   }
-  if (
-    path === "" &&
-    schemaId === PIPELINE_APPROVAL_RESOLVED_ID &&
-    node.state === "voided" &&
-    node.voidCause === undefined
-  ) {
+  if (schemaId === PIPELINE_APPROVAL_RESOLVED_ID && node.state === "voided" && node.voidCause === undefined) {
     return [
       {
         rule: "approval-void-cause",

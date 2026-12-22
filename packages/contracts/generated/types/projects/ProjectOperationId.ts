@@ -22,6 +22,7 @@ export type ProjectOperationId =
   | "GetProjectCapabilities"
   | "GetSpend"
   | "GetWorkContext"
+  | "GetWorkStatus"
   | "HumanReport"
   | "IssueApprovalChallenge"
   | "ListHumanSteps"

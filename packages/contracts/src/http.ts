@@ -98,7 +98,13 @@ export function transport({
       stepUp,
       attachment,
       noStore,
-    }: { stepUp?: ApprovalDecisionOptions["stepUp"]; attachment?: boolean; noStore?: boolean } = {},
+      schemaId,
+    }: {
+      stepUp?: ApprovalDecisionOptions["stepUp"];
+      attachment?: boolean;
+      noStore?: boolean;
+      schemaId?: string;
+    } = {},
   ): Promise<T> {
     const signal = deadline(clientSignal, call, 30_000);
     signal.throwIfAborted();
@@ -185,7 +191,10 @@ export function transport({
       }
       throw new ApiError(problem, versions);
     }
-    const context = projectId && path.startsWith("/v1/projects/") ? { projectId } : {};
+    const context = {
+      ...(projectId && path.startsWith("/v1/projects/") ? { projectId } : {}),
+      ...(schemaId === undefined ? {} : { schemaId }),
+    };
     if (!validate(value) || checkRules(value, context).length) throw new Error(invalid);
     if (matches && !matches(value)) throw new Error("Invalid response target");
     notify(response, secrets);

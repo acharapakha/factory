@@ -81,7 +81,7 @@ test("the gate reports each missing schema and only ready operations are publish
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(rows.length, 57);
   const pending = rows.filter((row) => row.includes("pending: true"));
-  assert.equal(pending.length, 18);
+  assert.equal(pending.length, 17);
   for (const row of pending) {
     const id = row.split("\n")[0];
     const schema = row.match(/(?:input|output)SchemaId: (urn:factory:[^\s]+)/)?.[1];
@@ -117,6 +117,7 @@ test("the gate reports each missing schema and only ready operations are publish
           "human-steps",
           "human-steps/{id}",
           "human-steps/{id}/reports",
+          "work/{id}",
           "work/{id}/context",
           "work/{id}/spend",
           "commands/{commandId}",
@@ -224,9 +225,9 @@ test("lease and resource operations share tool contracts and keep privileged com
 });
 
 test("a read cannot publish an unrelated result", () => {
-  const pending = "urn:factory:work:WorkStatus:1\n    pending: true";
+  const status = "urn:factory:work:WorkStatus:1";
   for (const shape of ["common:Id", "work:ItemLink", "work:LinkedOutcome"])
-    assert.deepEqual(check(pending, `urn:factory:${shape}:1`), ["target"], shape);
+    assert.deepEqual(check(status, `urn:factory:${shape}:1`), ["target"], shape);
   assert.deepEqual(check("urn:factory:attach:AttachViewResponse:1", "urn:factory:evidence:WorkContext:1"), ["target"]);
 });
 
@@ -254,7 +255,6 @@ function generated(text: string, exercise: string) {
     const r = spawnSync(process.execPath, [CLI, "generate", "--root", dir], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     cpSync(join(PACKAGE, "fixtures/valid/commands/CommandReceipt/accepted-pending.json"), join(dir, "receipt.json"));
-    cpSync(join(PACKAGE, "fixtures/valid/evidence/WorkContext/briefing.json"), join(dir, "context.json"));
     const run = spawnSync(
       process.execPath,
       [
@@ -264,7 +264,6 @@ function generated(text: string, exercise: string) {
       import assert from "node:assert/strict";
       import { createClient } from "./src/sdk.ts";
       import fixture from "./receipt.json" with {type:"json"};
-      import context from "./context.json" with {type:"json"};
       const client=createClient({baseUrl:"https://factory.example",token:"example",projectId:"proj-1"});
       ${exercise}
     `,
@@ -296,17 +295,6 @@ test("locals and keywords can be emitted as client methods", () => {
     operations.replace("GetWorkContext", "Request").replace("GetSpend", "Delete"),
     `
     for(const key of ["request","delete"]) assert.equal(typeof client[key],"function");
-  `,
-  );
-});
-
-test("a newly served item read must match its path even without a query", () => {
-  generated(
-    operations.replace("urn:factory:work:WorkStatus:1\n    pending: true", "urn:factory:evidence:WorkContext:1"),
-    `
-    globalThis.fetch=async ()=>Response.json(context.value);
-    assert.deepEqual(await client.getWorkStatus("item-1"),context.value);
-    await assert.rejects(client.getWorkStatus("other"),/Invalid response target/);
   `,
   );
 });
