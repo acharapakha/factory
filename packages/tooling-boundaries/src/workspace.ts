@@ -35,7 +35,18 @@ export interface PackageManifest {
   readonly exports?: readonly string[];
   /** Every file an `exports` subpath can resolve to, under any condition, by subpath. */
   readonly exportTargets?: Readonly<Record<string, readonly string[]>>;
+  /** The files an `exports` subpath does resolve to, for Node or the type checker, by subpath. */
+  readonly reachedTargets?: Readonly<Record<string, readonly string[]>>;
 }
+
+/**
+ * The `exports` conditions Node 26 resolves an `import` with by default, in the order its
+ * documentation lists them; and the ones the type checker uses. Which branch wins is decided
+ * by the order of the keys in the `exports` map, so a missing condition (`module-sync`, say)
+ * would let a branch Node takes go unchecked.
+ */
+export const RUNTIME_CONDITIONS = ["node-addons", "node", "import", "module-sync", "default"];
+export const TYPE_CONDITIONS = ["types", "import", "node", "default"];
 
 /** The target strings of one `exports` value: a string, or nested conditions (arrays included). */
 function targetsOf(value: unknown): string[] {
@@ -44,6 +55,25 @@ function targetsOf(value: unknown): string[] {
   if (typeof value === "object" && value !== null) return Object.values(value).flatMap(targetsOf);
   return [];
 }
+
+/** What one `exports` value resolves to under `conditions`: the first key that matches wins, as in Node. */
+function resolveTarget(value: unknown, conditions: readonly string[]): string | null | undefined {
+  if (typeof value === "string" || value === null) return value;
+  if (Array.isArray(value)) return value.map((v) => resolveTarget(v, conditions)).find((v) => typeof v === "string");
+  if (typeof value !== "object") return undefined;
+  for (const [condition, target] of Object.entries(value)) {
+    if (!conditions.includes(condition)) continue;
+    const resolved = resolveTarget(target, conditions);
+    if (resolved !== undefined) return resolved;
+  }
+  return undefined;
+}
+
+/** The files one `exports` value resolves to for Node or for the type checker. */
+const reachedOf = (value: unknown): string[] =>
+  [RUNTIME_CONDITIONS, TYPE_CONDITIONS]
+    .map((conditions) => resolveTarget(value, conditions))
+    .filter((target) => typeof target === "string");
 
 /** One workspace package. */
 export interface Unit {
@@ -101,6 +131,7 @@ function readManifest(data: unknown): Result<PackageManifest, string> {
     if (typeof exports === "string") {
       manifest.exports = ["."];
       manifest.exportTargets = { ".": [exports] };
+      manifest.reachedTargets = manifest.exportTargets;
     } else if (typeof exports === "object" && exports !== null && !Array.isArray(exports)) {
       // A null target excludes a subpath; it exports nothing.
       const keys = Object.entries(exports)
@@ -111,16 +142,23 @@ function readManifest(data: unknown): Result<PackageManifest, string> {
       if (Object.keys(exports).some((key) => key.startsWith("."))) {
         manifest.exports = keys;
         manifest.exportTargets = Object.fromEntries(keys.map((key) => [key, targetsOf(Reflect.get(exports, key))]));
+        manifest.reachedTargets = Object.fromEntries(keys.map((key) => [key, reachedOf(Reflect.get(exports, key))]));
       } else {
         manifest.exports = keys.length > 0 ? ["."] : [];
-        if (keys.length > 0) manifest.exportTargets = { ".": targetsOf(exports) };
+        if (keys.length > 0) {
+          manifest.exportTargets = { ".": targetsOf(exports) };
+          manifest.reachedTargets = { ".": reachedOf(exports) };
+        }
       }
     } else return err('"exports" is not a string or an object');
   }
   return ok(manifest);
 }
 
-/** The `<dir>` of each `<dir>/*` pattern in pnpm-workspace.yaml. Any other pattern form is refused. */
+/** The folders units live in (see `placementOf`). Dropping one from the workspace would hide its units from every check. */
+const AREAS = ["apps", "packages"];
+
+/** The `<dir>` of each `<dir>/*` pattern in pnpm-workspace.yaml. Any other form, or a missing area, is refused. */
 export function workspaceAreas(root: string): Result<readonly string[], string> {
   const file = join(root, "pnpm-workspace.yaml");
   if (!existsSync(file)) return err(`no pnpm-workspace.yaml in ${root}`);
@@ -134,6 +172,9 @@ export function workspaceAreas(root: string): Result<readonly string[], string> 
       return err(`unsupported workspace pattern ${JSON.stringify(pattern)}: only <dir>/* is read`);
     areas.push(area);
   }
+  const missing = AREAS.find((area) => !areas.includes(area));
+  if (missing !== undefined)
+    return err(`pnpm-workspace.yaml has no ${missing}/* pattern, so no check would see the units there. Add it`);
   return ok(areas);
 }
 
@@ -151,8 +192,18 @@ export function discover(root: string): Result<readonly Unit[], string> {
     if (!existsSync(areaPath)) continue;
     for (const entry of readdirSync(areaPath, { withFileTypes: true })) {
       const manifestPath = join(areaPath, entry.name, "package.json");
-      if (!entry.isDirectory() || !existsSync(manifestPath)) continue;
       const dir = `${area}/${entry.name}`;
+      // Skipped as no folder, a linked unit would be seen by no check.
+      if (entry.isSymbolicLink()) return err(`${dir} is a symlink; a unit is a real folder. Move the unit there`);
+      if (!entry.isDirectory()) continue;
+      if (!existsSync(manifestPath)) {
+        // Left by another branch, an install or a build, a folder is no unit; one with a charter is.
+        if (existsSync(join(areaPath, entry.name, "CHARTER.md")))
+          return err(
+            `${dir} has a CHARTER.md but no package.json, so no check would see it. Restore it, or remove both`,
+          );
+        continue;
+      }
       const manifest = readManifest(JSON.parse(readFileSync(manifestPath, "utf8")));
       if (!manifest.ok) return err(`${dir}/package.json: ${manifest.error}`);
       units.push({ dir, folder: entry.name, placement: placementOf(dir), manifest: manifest.value });

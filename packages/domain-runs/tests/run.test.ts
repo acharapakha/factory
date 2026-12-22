@@ -17,7 +17,7 @@ const at = <T extends RunState["tag"]>(tag: T) => ({ tag, runId: RUN });
 const nonFinal: readonly RunState[] = [
   at("requested"),
   at("provisioning"),
-  at("suspended"),
+  { ...at("suspended"), provisioned: true },
   at("idle"),
   { tag: "in_turn", runId: RUN, turn: T1, attachActive: false },
   at("awaiting_approval"),
@@ -195,7 +195,7 @@ test("admission and recovery are rejected when their guard is false", () => {
   const paused: RunEvent = { type: "admit_requested", inputAvailable: true, paused: true, ownerInput: false };
   const notOwner: RunEvent = { type: "admit_requested", inputAvailable: true, paused: false, ownerInput: false };
   const recovering: RunState = { tag: "recovering", runId: RUN, turn: T1, attachActive: false };
-  const ineligible: RunEvent = { type: "attempt_started", providerEligible: false };
+  const ineligible: RunEvent = { type: "attempt_started", providerEligible: false, turn: T1 };
   for (const [state, event] of [
     [at("idle"), paused],
     [at("attached"), notOwner],
@@ -206,7 +206,7 @@ test("admission and recovery are rejected when their guard is false", () => {
       error: { rejected: "invalid_transition", state, event },
     });
   }
-  const resumed = accept(runTransition, recovering, { type: "attempt_started", providerEligible: true });
+  const resumed = accept(runTransition, recovering, { type: "attempt_started", providerEligible: true, turn: T1 });
   assert.deepEqual(resumed.state, { tag: "in_turn", runId: RUN, turn: T1, attachActive: false });
 });
 
