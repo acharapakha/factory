@@ -2,6 +2,12 @@
   "generatedBy": "boundaries generate, from every CHARTER.md. Do not edit: run boundaries generate",
   "units": [
     {
+      "dir": "packages/connector-container-docker",
+      "kind": "connector",
+      "name": "container-docker",
+      "package": "@acharapakha/factory-connector-container-docker"
+    },
+    {
       "dir": "packages/connector-secrets-file",
       "kind": "connector",
       "name": "secrets-file",
