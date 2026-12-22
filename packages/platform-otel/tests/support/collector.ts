@@ -20,7 +20,7 @@ export function collect() {
       done({ code: 0 });
     },
   );
-  mock.method(
+  const logger = mock.method(
     OTLPLogExporter.prototype,
     "export",
     (batch: ReadableLogRecord[], done: (result: ExportResult) => void) => {
@@ -51,5 +51,5 @@ export function collect() {
       ),
     );
   }
-  return { spans, logs, metrics, points, trace, meter };
+  return { spans, logs, metrics, points, trace, logger, meter };
 }

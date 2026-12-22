@@ -137,15 +137,13 @@ function setup(config: Required<TelemetryConfig>) {
     logs.disable();
     propagation.disable();
     context.disable();
-    await Promise.all([provider.shutdown(), loggerProvider.shutdown()]);
-    await metrics?.shutdown();
+    await Promise.all([provider.shutdown(), loggerProvider.shutdown(), metrics?.shutdown()]);
     active = undefined;
   }
   const handle: TelemetryHandle = {
     async forceFlush() {
       if (closing) return closing;
-      await Promise.all([spanOut.forceFlush(), logOut.forceFlush()]);
-      await metrics?.forceFlush();
+      await Promise.all([spanOut.forceFlush(), logOut.forceFlush(), metrics?.forceFlush()]);
     },
     shutdown() {
       closing ??= close();

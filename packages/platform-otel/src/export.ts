@@ -48,21 +48,21 @@ export function pipeline(config: Required<TelemetryConfig>, count: Count) {
     probeBaseMs: config.probeBaseMs,
     probeMaxMs: config.probeMaxMs,
   });
-  let scans = 0;
-  async function scan(lines: string) {
-    // A timed-out process still occupies its slot until the scanner actually finishes.
-    if (scans >= 2) return;
-    scans++;
-    const work = Promise.resolve()
-      .then(() => config.scanner.scan(Buffer.from(lines)))
-      .finally(() => {
-        scans--;
-      });
-    const result = await bounded(work, config.scanTimeoutMs);
-    if (result?.ok === true && Array.isArray(result.value)) return result.value;
-  }
-
   return function channel<T, B>(signal: TelemetrySignal, sink: Sink<B> | undefined, pack: (items: T[]) => B) {
+    let scans = 0;
+    async function scan(lines: string) {
+      // A timed-out process still occupies its slot until the scanner actually finishes.
+      if (scans >= 2) return;
+      scans++;
+      const work = Promise.resolve()
+        .then(() => config.scanner.scan(Buffer.from(lines)))
+        .finally(() => {
+          scans--;
+        });
+      const result = await bounded(work, config.scanTimeoutMs);
+      if (result?.ok === true && Array.isArray(result.value)) return result.value;
+    }
+
     const queue: Entry<T>[] = [];
     let state: ExportState = EXPORTING;
     let pending: Promise<void> | undefined;
@@ -77,10 +77,7 @@ export function pipeline(config: Required<TelemetryConfig>, count: Count) {
         if (effect.kind === "arm_probe") {
           timer = setTimeout(() => {
             transition("probe_due");
-            // An empty OTLP request tests the destination without replaying lost data.
-            pending = send([]).finally(() => {
-              pending = undefined;
-            });
+            void forceFlush();
           }, effect.delayMs);
           timer.unref();
         } else if (Date.now() - lastDiagnostic >= 5000) {
@@ -112,6 +109,8 @@ export function pipeline(config: Required<TelemetryConfig>, count: Count) {
     }
 
     async function drain() {
+      // Probe with an empty request, then drain records accepted as soon as the collector recovers.
+      if (state.tag === "probing") await send([]);
       while (queue.length) {
         if (state.tag !== "exporting") {
           for (const e of queue.splice(0)) count(e.project, signal, "collector_degraded");
@@ -158,11 +157,13 @@ export function pipeline(config: Required<TelemetryConfig>, count: Count) {
     async function forceFlush() {
       clearImmediate(scheduled);
       scheduled = undefined;
-      if (!pending)
-        pending = drain().finally(() => {
+      do {
+        pending ??= drain().finally(() => {
           pending = undefined;
         });
-      await pending;
+        await pending;
+        // A push can race with the end of a drain, before pending is cleared.
+      } while (pending || queue.length);
     }
     async function shutdown() {
       await forceFlush();

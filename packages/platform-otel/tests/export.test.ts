@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { afterEach, mock, test } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { err, ok } from "@acharapakha/factory-kernel";
 import { GITLEAKS, openScanner, type Scanner } from "@acharapakha/factory-platform-scan";
 import { log, metric, registerExactRedactionToken, withGenAiSpan, withSpan } from "../src/index.ts";
@@ -93,9 +94,118 @@ for (const [failure, scanner] of Object.entries(failures)) {
     metric("factory.journal.depth", 1, project);
     await h.shutdown();
     assert.equal(c.spans.length + lines.length + c.metrics.length, 0);
-    assert.ok(calls > 0 && calls <= (failure === "timeout" ? 2 : 3));
+    assert.equal(calls, 3);
   });
 }
+
+// Timed-out work must stay bounded without using another signal's scan slots.
+test("stuck span scans leave logs and metrics independent", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const c = collect();
+  let spanScans = 0;
+  const h = start({
+    scanTimeoutMs: 10,
+    scanner: {
+      scan: async (bytes) => {
+        if (Buffer.from(bytes).toString().includes("session.turn")) {
+          spanScans++;
+          return new Promise<never>(() => {});
+        }
+        return ok([]);
+      },
+    },
+  });
+  for (let i = 0; i < 3; i++) {
+    await turn("model");
+    const flushing = h.forceFlush();
+    t.mock.timers.tick(10);
+    await flushing;
+  }
+  log("info", "service.started", project);
+  metric("factory.journal.depth", 7, project);
+  await h.shutdown();
+  assert.equal(spanScans, 2);
+  assert.equal(c.spans.length, 0);
+  assert.equal(c.logs.length, 1);
+  assert.ok(c.points().some((p) => p.name === "factory.journal.depth" && p.value === 7));
+});
+
+// Hold the trace callback until the other collectors have had a chance to finish.
+for (const operation of ["forceFlush", "shutdown"] as const) {
+  test(`${operation} sends logs and metrics while the trace collector is pending`, async () => {
+    const c = collect();
+    const h = start();
+    const release = Promise.withResolvers<void>();
+    c.trace.mock.mockImplementationOnce((_, done) => void release.promise.then(() => done({ code: 0 })));
+    await turn("model");
+    log("info", "service.started", project);
+    metric("factory.journal.depth", 7, project);
+    const pending = h[operation]();
+    try {
+      await nextTurn();
+      assert.equal(c.trace.mock.callCount(), 1);
+      assert.equal(c.logs.length, 1);
+      assert.ok(c.points().some((p) => p.name === "factory.journal.depth" && p.value === 7));
+    } finally {
+      release.resolve();
+      await pending;
+      await h.shutdown();
+    }
+  });
+}
+
+// The diagnostic runs synchronously when the probe succeeds, before its promise settles.
+for (const mode of ["automatic", "forceFlush"] as const) {
+  test(`${mode} export sends a log queued during probe recovery`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date", "setImmediate"] });
+    const c = collect();
+    const h = start({ failureThreshold: 1, probeBaseMs: 5000 });
+    c.logger.mock.mockImplementationOnce((_, done) => done({ code: 1 }));
+    mock.method(console, "error", (message: string) => {
+      if (message === "telemetry.recovered log") log("info", "service.started", project);
+    });
+    log("info", "service.stopping", project);
+    await h.forceFlush();
+    t.mock.timers.tick(5000);
+    const release = Promise.withResolvers<void>();
+    c.logger.mock.mockImplementationOnce((batch, done) => {
+      c.logs.push(...batch);
+      void release.promise.then(() => done({ code: 0 }));
+    });
+    const flushed = mock.fn();
+    const flushing = mode === "forceFlush" ? h.forceFlush().then(flushed) : undefined;
+    try {
+      await nextTurn();
+      t.mock.timers.tick(0);
+      await nextTurn();
+      assert.equal(flushed.mock.callCount(), 0);
+      assert.equal(c.logs[0]?.body, "service.started");
+    } finally {
+      release.resolve();
+      await flushing;
+      await h.shutdown();
+    }
+    assert.equal(c.logs.length, 1);
+  });
+}
+
+// A second flush must pick up new work, then stop if the collector fails with another log queued.
+test("overlapping flushes finish when log export stops", async () => {
+  const c = collect();
+  const h = start({ failureThreshold: 1 });
+  c.logger.mock.mockImplementationOnce((_, done) => {
+    log("info", "service.stopping", project);
+    done({ code: 1 });
+  });
+  const empty = h.forceFlush();
+  log("info", "service.started", project);
+  await Promise.all([empty, h.forceFlush()]);
+  const attempts = c.logger.mock.callCount();
+  await h.shutdown();
+  await h.forceFlush();
+  assert.equal(attempts, 1);
+  assert.equal(c.logger.mock.callCount(), 1);
+});
 
 // A burst must stay bounded in both record count and encoded bytes.
 test("queue overflow is counted and batches fit the scan limit", async () => {
