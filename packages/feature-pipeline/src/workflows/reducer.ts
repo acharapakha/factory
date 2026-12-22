@@ -265,11 +265,10 @@ export function stepPipeline(state: PipelineState, command: PipelineCommand): Re
       if (current === undefined) return err(`unknown task ${command.assignmentId}`);
       const ready = taskTransition(current, { type: "lease_granted" });
       if (!ready.ok) return err(`task rejected lease_granted in ${current.tag}`);
-      const runId =
-        ready.value.state.tag === "ready" && ready.value.state.runId !== null
-          ? ready.value.state.runId
-          : ("run-resumed" as RunId);
-      const running = taskTransition(ready.value.state, { type: "run_started", runId });
+      if (ready.value.state.tag !== "ready" || ready.value.state.runId === null) {
+        return err("expected ready task with runId after lease_granted");
+      }
+      const running = taskTransition(ready.value.state, { type: "run_started", runId: ready.value.state.runId });
       if (!running.ok) return err("task rejected run_started after lease_granted");
       return ok({
         state: { ...state, tasks: { ...state.tasks, [command.assignmentId]: running.value.state } },
