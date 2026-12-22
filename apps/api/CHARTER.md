@@ -2,7 +2,7 @@
 kind: app
 name: api
 purpose: Start the HTTP service and bind operations to feature handlers.
-imports: [contracts, ports]
+imports: [connector-client-auth-file, connector-secrets-file, contracts, ports]
 external: []
 ---
 
@@ -20,6 +20,22 @@ Owns process startup, configuration, HTTP registration, authentication binding, 
 
 The HTTP binding accepts an injected request-bound client authenticator. Without one, protected requests answer unauthenticated. The binding checks login before version, route and input. Credentials stay in the authentication binding and verifier. Protected handlers receive the validated client principal, parsed input and path parameters. A handler returns no value for either missing or forbidden targets, which produces the same access problem. Request bodies are limited to 64 KiB and a five-second read deadline, with the connection closed on refusal.
 
+### Local device logins
+
+Set `FACTORY_LOGIN_ROOT` for both the service and the operator to the absolute canonical path of a dedicated directory owned by the service user, mode 0700. Use a private local filesystem with no links or access grants to other users. Run these commands as that user from the repository root. They exit without starting a listener.
+
+```sh
+node apps/api/src/main.ts login create phone
+node apps/api/src/main.ts login list
+node apps/api/src/main.ts login revoke phone
+```
+
+Use a case-sensitive device name of 1–40 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. Creation prints the credential once to standard output. Keep that output private and supply it to the client through `FACTORY_TOKEN`. Use a protected connection for bearer requests. Creating the same device again replaces its credential and starts a fresh 30-day session. The old credential stops working on the next request.
+
+For a delegated client, use `login create bot --via bridge` with the intermediary's identifier in the same format as a device name. Renewal preserves the delegation. The list is JSON with device names, expiry in epoch milliseconds, revocation status and the intermediary where present.
+
+The first creation initializes the store. A presented credential gets `login_unavailable` when the service cannot check the store within one second, including when the root or file is missing or unsafe. If the file goes missing after setup, restore it before issuing more logins.
+
 ## State
 
-none
+The client-auth connector manages the login file. The API caches no login decisions.

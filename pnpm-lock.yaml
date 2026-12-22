@@ -203,6 +203,12 @@ importers:
 
   apps/api:
     dependencies:
+      '@acharapakha/factory-connector-client-auth-file':
+        specifier: workspace:*
+        version: link:../../packages/connector-client-auth-file
+      '@acharapakha/factory-connector-secrets-file':
+        specifier: workspace:*
+        version: link:../../packages/connector-secrets-file
       '@acharapakha/factory-contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -228,6 +234,15 @@ importers:
       '@xterm/headless':
         specifier: 6.0.0
         version: 6.0.0
+
+  packages/connector-client-auth-file:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
 
   packages/connector-container-docker:
     dependencies:
