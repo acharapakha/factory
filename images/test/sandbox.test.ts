@@ -152,11 +152,14 @@ before(() => {
 });
 
 after(() => {
-  // Files the sandbox uid wrote cannot be removed by the host user on Linux: remove them as that uid.
+  // On Linux the host user cannot remove what the sandbox uid wrote into directories it
+  // created: this test-only cleanup container runs as root, with the temp folder only.
   const mount = `type=bind,source=${root},target=/r`;
   spawnSync("docker", [
     "run",
     "--rm",
+    "--user",
+    "0:0",
     "--mount",
     mount,
     "--entrypoint",
