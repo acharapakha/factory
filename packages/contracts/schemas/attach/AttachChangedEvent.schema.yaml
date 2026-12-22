@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:attach:AttachChangedEvent:1
+title: AttachChangedEvent
+description: The current attach mode and run state after an attach transition.
+type: object
+additionalProperties: false
+required: [runId, auditId, mode, runState, pendingBoundary, occurredAt]
+properties:
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  auditId: { $ref: "urn:factory:common:Id:1" }
+  mode: { type: string, enum: [detached, read_only, interactive] }
+  runState: { $ref: "urn:factory:attach:AttachRunPhase:1" }
+  pendingBoundary: { type: boolean }
+  occurredAt: { $ref: "urn:factory:common:Instant:1" }

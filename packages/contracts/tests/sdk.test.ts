@@ -4,6 +4,7 @@ import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { validateCommandId } from "../src/index.ts";
 import * as sdk from "../src/sdk.ts";
 
 function fixture(name: string) {
@@ -33,7 +34,9 @@ test("only ready routes are callable, with scoped paths, queries and one depreca
   assert.deepEqual(Object.keys(client).sort(), [
     "acquireLease",
     "awaitDisposition",
+    "closeAttach",
     "forceReleaseLease",
+    "getAttachInstructions",
     "getCommand",
     "getLeaseQueuePosition",
     "getMachineCommand",
@@ -44,7 +47,9 @@ test("only ready routes are callable, with scoped paths, queries and one depreca
     "registerResource",
     "releaseLease",
     "renewLease",
+    "requestInteractiveAttach",
     "retireResource",
+    "submitAttachInstruction",
   ]);
   const headers = { Deprecation: "@1800000000", Sunset: "Fri, 01 Jan 2027 00:00:00 GMT" };
   const requests = replies(
@@ -66,6 +71,7 @@ test("only ready routes are callable, with scoped paths, queries and one depreca
   );
   assert.equal(notices.length, 1);
   assert.ok(notices[0]?.includes(headers.Sunset));
+  assert.ok(requests.every((request) => request.cache === "default"));
 });
 
 // Why: a successful HTTP status alone proves neither schema validity nor receipt identity.
@@ -298,4 +304,103 @@ test("aborting as an accepted receipt arrives leaves no listener", async (t) => 
   replies(t, Response.json(fixture("commands/CommandReceipt/accepted-pending"), { headers: { Deprecation: "@1" } }));
   await assert.rejects(client.awaitDisposition("cmd-1"), { name: "AbortError" });
   assert.equal(getEventListeners(signal, "abort").length, 0);
+});
+
+// Why: a successful attach response must protect the grant, bind the run and display only its canonical command.
+test("attach grant reads require no-store, bind the run and reject tampered display commands", async (t) => {
+  const view = fixture("attach/AttachViewResponse/local");
+  const headers = { "Cache-Control": "private, No-Store" };
+  const requests = replies(
+    t,
+    Response.json(view, { headers }),
+    Response.json({ ...view, runId: "run-other" }, { headers }),
+    Response.json({ ...view, displayCommand: "ssh -o ProxyCommand=none" }, { headers }),
+  );
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getAttachInstructions("run-1"), view);
+  assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/runs/run-1/attach`);
+  await assert.rejects(client.getAttachInstructions("run-1"), /Invalid response target/);
+  await assert.rejects(client.getAttachInstructions("run-1"), /Invalid API response/);
+  for (const cacheControl of [undefined, "public, max-age=60", 'extension="a, no-store, b"']) {
+    let cancelled = false;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(JSON.stringify(view)));
+        controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const responseHeaders = new Headers({ "Content-Type": "application/json" });
+    if (cacheControl !== undefined) responseHeaders.set("Cache-Control", cacheControl);
+    const response = new Response(body, { headers: responseHeaders });
+    const json = t.mock.method(response, "json");
+    replies(t, response);
+    await assert.rejects(client.getAttachInstructions("run-1"), /Invalid API response/);
+    assert.equal(json.mock.callCount(), 0);
+    assert.ok(cancelled);
+  }
+  assert.equal(requests[0]?.cache, "no-store");
+});
+
+// Why: attach writes accept only typed commands and bind each receipt to the submitted operation.
+test("attach mutations reject flat inputs and return the matching receipt for each route", async (t) => {
+  const receipt = { ...fixture("commands/CommandReceipt/applied"), disposition: "accepted", resultingRef: undefined };
+  const id = "cmd-1";
+  assert.ok(validateCommandId(id));
+  const auditId = "audit-1";
+  const interactive = {
+    commandId: id,
+    schemaId: "urn:factory:attach:AttachInteractivePayload:1",
+    payload: { auditId },
+  } as const;
+  const instruction = {
+    commandId: id,
+    schemaId: "urn:factory:attach:AttachInstructionPayload:1",
+    payload: { auditId, text: "Continue the review." },
+  } as const;
+  const close = {
+    commandId: id,
+    schemaId: "urn:factory:attach:AttachClosePayload:1",
+    payload: { auditId },
+  } as const;
+  const requests = replies(
+    t,
+    ...(
+      [
+        ["RequestInteractiveAttach", interactive.schemaId],
+        ["SubmitAttachInstruction", instruction.schemaId],
+        ["CloseAttach", close.schemaId],
+        ["RequestInteractiveAttach", close.schemaId],
+      ] as const
+    ).map(([operationName, originalSchemaId]) =>
+      Response.json({ ...receipt, operationName, originalSchemaId }, { status: 202 }),
+    ),
+  );
+  const client = sdk.createClient(options);
+  // @ts-expect-error a flat payload is not a command, including at runtime
+  await assert.rejects(client.requestInteractiveAttach("run-1", interactive.payload), /Invalid request/);
+  // @ts-expect-error a flat payload is not a command, including at runtime
+  await assert.rejects(client.submitAttachInstruction("run-1", instruction.payload), /Invalid request/);
+  // @ts-expect-error a flat payload is not a command, including at runtime
+  await assert.rejects(client.closeAttach("run-1", close.payload), /Invalid request/);
+  assert.equal(requests.length, 0);
+  assert.equal((await client.requestInteractiveAttach("run-1", interactive)).disposition, "accepted");
+  assert.equal((await client.submitAttachInstruction("run-1", instruction)).disposition, "accepted");
+  assert.equal((await client.closeAttach("run-1", close)).disposition, "accepted");
+  await assert.rejects(client.closeAttach("run-1", close), /Invalid response target/);
+  assert.deepEqual(
+    await Promise.all(
+      requests.slice(0, 3).map(async (request) => {
+        const body: unknown = await request.json();
+        return [request.method, request.url, body];
+      }),
+    ),
+    [
+      ["POST", `${baseUrl}/v1/projects/proj-1/runs/run-1/attach/interactive`, interactive],
+      ["POST", `${baseUrl}/v1/projects/proj-1/runs/run-1/attach/instructions`, instruction],
+      ["POST", `${baseUrl}/v1/projects/proj-1/runs/run-1/attach/close`, close],
+    ],
+  );
 });

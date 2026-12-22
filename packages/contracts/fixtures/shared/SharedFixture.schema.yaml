@@ -1,0 +1,111 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:shared:SharedFixture:1
+title: SharedFixture
+description: >-
+  Synthetic wire-profile fixture that exercises every allowed construct for cross-surface
+  round-trip verification across HTTP, MCP and SSE.
+type: object
+additionalProperties: false
+required:
+  - runId
+  - observedAt
+  - window
+  - timeoutMs
+  - cost
+  - checksum
+  - state
+  - tags
+  - attributes
+  - nested
+  - nullableTag
+  - priority
+properties:
+  runId:
+    $ref: urn:factory:common:RunId:1
+  observedAt:
+    $ref: urn:factory:common:Instant:1
+  window:
+    $ref: urn:factory:common:Duration:1
+  timeoutMs:
+    type: integer
+    minimum: 0
+    maximum: 86400000
+  cost:
+    $ref: urn:factory:common:Money:1
+  checksum:
+    $ref: urn:factory:common:Digest:1
+    x-factory-digest: canonical
+  state:
+    type: object
+    discriminator:
+      propertyName: variant
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant:
+            const: idle
+      - type: object
+        additionalProperties: false
+        required: [variant, detail, retries]
+        properties:
+          variant:
+            const: active
+          detail:
+            type: string
+            minLength: 1
+            maxLength: 128
+          retries:
+            type: integer
+            minimum: 0
+            maximum: 100
+  tags:
+    type: array
+    items:
+      type: string
+      minLength: 1
+      maxLength: 32
+    minItems: 1
+    maxItems: 16
+    uniqueItems: true
+    x-factory-set: true
+  attributes:
+    type: object
+    x-factory-map:
+      key: ^k_[a-z0-9_]{1,32}$
+    additionalProperties:
+      type: string
+      minLength: 1
+      maxLength: 64
+    maxProperties: 16
+  nested:
+    type: object
+    additionalProperties: false
+    required: [label, count]
+    properties:
+      label:
+        type: string
+        minLength: 1
+        maxLength: 64
+      count:
+        type: integer
+        minimum: 0
+        maximum: 1000
+  nullableTag:
+    type: [string, "null"]
+    minLength: 1
+    maxLength: 32
+  optionalNote:
+    type: string
+    minLength: 1
+    maxLength: 128
+  priority:
+    type: string
+    enum: [low, normal, high]
+  traceUuid:
+    type: string
+    format: uuid
+  docUri:
+    type: string
+    format: uri

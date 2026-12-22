@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:attach:AttachViewResponse:1
+title: AttachViewResponse
+description: >-
+  An audited read-only attach grant for one run attempt. The response is private and served with
+  Cache-Control no-store. Its display command is the canonical rendering of the grant and target.
+type: object
+additionalProperties: false
+required: [auditId, runId, attemptId, grantToken, expiresAt, runPhase, interactiveAllowed, displayCommand, target]
+properties:
+  auditId: { $ref: "urn:factory:common:Id:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  attemptId: { $ref: "urn:factory:common:AttemptId:1" }
+  grantToken: { $ref: "urn:factory:attach:AttachGrantToken:1" }
+  expiresAt: { $ref: "urn:factory:common:Instant:1" }
+  runPhase: { $ref: "urn:factory:attach:AttachRunPhase:1" }
+  interactiveAllowed: { type: boolean }
+  displayCommand: { type: string, minLength: 1, maxLength: 1024, pattern: "^[ -~]+$" }
+  target: { $ref: "urn:factory:attach:AttachTarget:1" }

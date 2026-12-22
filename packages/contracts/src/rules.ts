@@ -5,6 +5,8 @@
 import { type RegisteredSchemaId, SCHEMA_VALIDATORS } from "../documents/schema-validators.ts";
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
+import { validateAttachViewResponse } from "../generated/validators/attach.js";
+import { buildAttachCommand } from "./attach.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
 import { checkAcceptedRevisionLabels, checkGateVerdict, SHIP_RULES, shipRules } from "./rules-ship.ts";
 import { WORK_RULES, workRules } from "./rules-work.ts";
@@ -78,6 +80,7 @@ export const RULES = [
   "assignment-consistent",
   "human-step-size",
   "human-step-view",
+  "attach-display-command",
   "quarantine-targets",
   "remediation-disposition",
   "summary-run-bound",
@@ -2540,6 +2543,18 @@ function humanStepView(node: Readonly<Record<string, unknown>>, path: string): R
   return out;
 }
 
+function attachDisplayCommand(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.displayCommand !== "string" ||
+    !validateAttachViewResponse(node) ||
+    node.displayCommand === buildAttachCommand(node).join(" ")
+  )
+    return [];
+  return [
+    { rule: "attach-display-command", path: `${path}/displayCommand`, what: "does not match the grant and target" },
+  ];
+}
+
 /** Every `projectId` string in a value, in document order, with its pointer. */
 function projectIds(value: unknown): [string, string][] {
   return fieldValues(value, "projectId");
@@ -2756,6 +2771,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...assignmentConsistent(node, path),
       ...humanStepSize(node, path),
       ...humanStepView(node, path),
+      ...attachDisplayCommand(node, path),
       ...leaseWaitCycleDenial(node, path),
       ...leaseGenerationAdvances(node, path),
       ...leaseReleaseInput(node, path),
