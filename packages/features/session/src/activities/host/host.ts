@@ -1,0 +1,224 @@
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import {
+  type AssemblyReceipt,
+  implementActivity,
+  type ProvisionDisposition,
+  type TurnExecution,
+} from "@acharapakha/factory-contracts";
+import { verifyTurnContent } from "@acharapakha/factory-contracts/digest";
+import { isCurrent } from "@acharapakha/factory-domain/runs";
+import { ApplicationFailure, asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
+import type { SessionHostOptions } from "./bindings.ts";
+import { recover } from "./cleanup.ts";
+import { execute, interrupted } from "./execute.ts";
+import { failed, failure, lossOf } from "./failures.ts";
+import { finish } from "./finish.ts";
+import { journal, readJournal } from "./journal.ts";
+import { type Prepared, prepare } from "./prepare.ts";
+import { hash, privateParent, requireHost } from "./private.ts";
+import { checks } from "./probe.ts";
+import { WORKSPACE_TOOL_NAMES } from "./workspace-tools/index.ts";
+
+/** One host slot. A teardown can interrupt a running turn even while the worker is awaiting it. */
+export async function createSessionHost(options: SessionHostOptions) {
+  const host = { ...options, profile: { ...options.profile } };
+  const { root } = host;
+  let active: Prepared | undefined;
+  let executing: AbortController | undefined;
+  let tail = Promise.resolve();
+  function serial<T>(work: () => Promise<T>) {
+    const next = tail.then(work);
+    tail = next.then(
+      () => {},
+      () => {},
+    );
+    return next;
+  }
+  const tools = [
+    ...host.factoryTools.map((name) => `mcp__factory__${name}`),
+    ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
+  ];
+  const checkFolder = join(tmpdir(), `factory-check-${hash(root).slice(7)}`);
+  try {
+    await privateParent(root);
+    await rm(join(root, "turns"), { force: true, recursive: true });
+    await recover(host);
+    await privateParent(checkFolder);
+    await rm(checkFolder, { recursive: true });
+    await privateParent(checkFolder);
+  } catch {
+    throw failure("host_recovery_failed");
+  }
+  function createRuntime() {
+    try {
+      return host.createRuntime({
+        profile: host.profile,
+        tools,
+        checkFolder,
+        runToken: async (fence, signal) => {
+          requireHost(active && executing, "token_unbound");
+          return active.runToken(fence, signal ? AbortSignal.any([signal, executing.signal]) : executing.signal);
+        },
+      });
+    } catch {
+      throw failure("runtime_configuration_invalid");
+    }
+  }
+  const runtime = createRuntime();
+  const check = checks(host, runtime, tools);
+  async function cleanup(p: Prepared) {
+    active = undefined;
+    return p.resources.cleanup();
+  }
+  async function provision(receipt: AssemblyReceipt): Promise<ProvisionDisposition> {
+    try {
+      if (active) {
+        requireHost(isCurrent(active.receipt, receipt), "attempt_superseded");
+        requireHost(isDeepStrictEqual(active.receipt, receipt), "receipt_conflict");
+        await check.passed();
+        return active.ready;
+      }
+      await recover(host);
+      active = await prepare(host, check, receipt);
+      return active.ready;
+    } catch (error) {
+      return failed(error);
+    }
+  }
+  async function runTurn(request: TurnExecution) {
+    const p = active;
+    const record = journal(root, request);
+    let started = false;
+    let owned = false;
+    const context = asyncLocalStorage.getStore();
+    const heartbeat = context && setInterval(() => context.heartbeat(), 5_000);
+    try {
+      context?.heartbeat();
+      const { logicalTurn, fence } = request;
+      if (!p) {
+        requireHost(logicalTurn.projectId === host.projectId, "receipt_mismatch");
+        const prior = await record.load();
+        requireHost(prior?.result, "turn_lost");
+        const authorized = await host.readTurn(structuredClone(request));
+        requireHost(isDeepStrictEqual(authorized.execution, request), "attempt_superseded");
+        return prior.result;
+      }
+      requireHost(isCurrent(p.receipt, fence), "attempt_superseded");
+      requireHost(
+        p.receipt.projectId === logicalTurn.projectId && p.receipt.assignmentId === logicalTurn.assignmentId,
+        "receipt_mismatch",
+      );
+      owned = true;
+      executing = new AbortController();
+      const signal = AbortSignal.any([
+        executing.signal,
+        ...(host.signal ? [host.signal()] : []),
+        ...(context
+          ? [context.cancellationSignal, AbortSignal.timeout(Math.max(1, context.info.startToCloseTimeoutMs - 15000))]
+          : []),
+      ]);
+      interrupted(signal);
+      await p.bound(fence);
+      const previous = await record.load();
+      if (previous) {
+        requireHost(previous.result, "turn_lost");
+        return previous.result;
+      }
+      const stored = await host.readTurn(structuredClone(request));
+      requireHost(isDeepStrictEqual(stored.execution, request), "reservation_mismatch");
+      const text = verifyTurnContent(request, stored.content);
+      requireHost(text, "turn_content_mismatch");
+      await record.write("started");
+      started = true;
+      await p.bound(fence);
+      if (p.resources.state === "binding_token") p.resources.move("bound");
+      p.resources.move("start");
+      const events = await execute(host, runtime, p, request, text, signal);
+      interrupted(signal);
+      const { result, summaryDigest, final } = await finish(host, p, request, record.journalId, events);
+      interrupted(signal);
+      const resumeRef = p.resume.ref ? p.receipt.sessionId : undefined;
+      await record.write(result.variant, { result, ...(resumeRef && { resumeRef }) }, summaryDigest);
+      started = false;
+      if (final) {
+        const errors = await cleanup(p);
+        if (errors.length) throw failure("cleanup_failed", errors);
+      } else p.resources.move("finish");
+      return result;
+    } catch (error) {
+      if (error instanceof ApplicationFailure && !active && owned) throw error;
+      const loss = lossOf(error, started);
+      if (started && p)
+        await p.resources.step("journal_write_failed", async () => {
+          // A directory sync can fail after the completed record became visible.
+          if ((await record.load())?.phase === "started")
+            await record.write("lost", { loss, ...(p.resume.ref && { resumeRef: p.receipt.sessionId }) });
+        });
+      const errors = owned && p ? await cleanup(p) : [];
+      if (loss.reason === "stopped") {
+        const cancelled = new CancelledFailure("stopped");
+        cancelled.stack = "stopped";
+        throw cancelled;
+      }
+      if (loss.reason === "attempt_superseded") throw failure("attempt_superseded");
+      throw failure("turn_lost", loss, errors);
+    } finally {
+      clearInterval(heartbeat);
+      executing = undefined;
+    }
+  }
+  const activities = [
+    implementActivity("session.probe.v1", check.probe),
+    implementActivity("session.provision.v1", (request) => serial(() => provision(request))),
+    implementActivity("session.runTurn.v1", (request) => serial(() => runTurn(request))),
+    implementActivity("session.readJournal.v1", async (request) => {
+      try {
+        return await readJournal(host, request);
+      } catch {
+        throw failure("journal_unavailable");
+      }
+    }),
+    implementActivity("session.teardown.v1", async (request) => {
+      const { sessionId, projectId, assignmentId, runId, fence } = request;
+      const matches = (p: Prepared) =>
+        sessionId === p.receipt.sessionId &&
+        projectId === p.receipt.projectId &&
+        assignmentId === p.receipt.assignmentId &&
+        runId === p.receipt.runId &&
+        isCurrent(fence, p.receipt);
+      if (active && matches(active)) executing?.abort();
+      return serial(async () => {
+        if (!active) {
+          try {
+            await recover(host);
+          } catch {
+            throw failure("cleanup_failed");
+          }
+          return { sessionId, disposition: "absent" } as const;
+        }
+        if (!matches(active)) throw failure("attempt_superseded");
+        const errors = await cleanup(active);
+        if (errors.length) throw failure("cleanup_failed", errors);
+        return { sessionId, disposition: "removed" } as const;
+      });
+    }),
+    implementActivity("session.pollQuota.v1", async ({ projectId, provider, providerAccountRef }) => {
+      if (projectId !== host.projectId || provider !== "claude" || providerAccountRef !== host.providerAccountRef)
+        throw failure("access_denied");
+      return { provider, providerAccountRef, observedAt: new Date().toISOString(), variant: "unavailable" };
+    }),
+  ] as const;
+  return {
+    activities,
+    pins: async () => {
+      try {
+        return await runtime.pins();
+      } catch {
+        throw failure("program_unavailable");
+      }
+    },
+  };
+}

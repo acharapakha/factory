@@ -1,0 +1,144 @@
+import type {
+  AssemblyReceipt,
+  BindRunTokenRequest,
+  ChangeSummary,
+  Digest,
+  FailureObservations,
+  Fence,
+  JournalRequest,
+  Labels,
+  QuotaObservation,
+  RequestIdentity,
+  SessionProbeRequest,
+  SessionProbeResult,
+  TurnExecution,
+} from "@acharapakha/factory-contracts";
+import type { AttachView } from "@acharapakha/factory-ports/attach-view";
+import type { ContainerRuntime } from "@acharapakha/factory-ports/container-runtime";
+import type {
+  RuntimeEvent,
+  SessionProfile,
+  SessionSpec,
+  WorkerRuntime,
+} from "@acharapakha/factory-ports/worker-runtime";
+import type { Workspace } from "@acharapakha/factory-ports/workspace";
+import type { OutputHost } from "./output.ts";
+import type { PushHost, PushInput } from "./push.ts";
+
+export type Pins = Pick<
+  SessionProbeRequest,
+  "provider" | "adapterVersion" | "cliVersion" | "cliDigest" | "configDigest" | "expectedTools"
+>;
+export interface Resume {
+  readonly nativeSessionId: string;
+  readonly project: AssemblyReceipt["projectId"];
+  readonly assignment: AssemblyReceipt["assignmentId"];
+  readonly promptDigest: Digest;
+  readonly cliVersion: string;
+  readonly cliDigest: Digest;
+  readonly configDigest: Digest;
+}
+export interface Values {
+  project: AssemblyReceipt["projectId"];
+  assignment: AssemblyReceipt["assignmentId"];
+  fence: Fence;
+  labels: Labels;
+  ref: string;
+  requestIdentity: RequestIdentity;
+  account: string;
+  quota: QuotaObservation;
+  capabilities: { runsOn: "host"; resume: true };
+  probeInput: SessionProbeRequest;
+  probeResult: SessionProbeResult;
+  sessionRef: Resume;
+}
+export interface HostRuntime extends WorkerRuntime<Values> {
+  pins(): Promise<Pins>;
+  sessionRef(id: string, spec: SessionSpec<Values>): Resume | Promise<Resume>;
+}
+export interface LaunchBinding {
+  receipt: AssemblyReceipt;
+  content: unknown;
+  profileId: string;
+  validator: boolean;
+  resume?: Resume;
+}
+export interface TurnFacts {
+  stagedRequests: RequestIdentity[];
+  failureObservations: FailureObservations;
+  waiting?: boolean;
+  validatorOutput?: Uint8Array;
+}
+export interface SessionHostOptions {
+  /** Dedicated to this worker slot. Never mounted in a sandbox. */
+  root: string;
+  projectId: string;
+  profileId: string;
+  profile: SessionProfile;
+  providerAccountRef: string;
+  accountKind: string;
+  accountEmail: string;
+  gatewayUrl: string;
+  factoryTools: readonly string[];
+  createRuntime(options: {
+    profile: SessionProfile;
+    tools: readonly string[];
+    checkFolder: string;
+    runToken(fence: Fence, signal?: AbortSignal): Promise<string>;
+  }): HostRuntime;
+  containers: Pick<
+    ContainerRuntime,
+    | "createNetwork"
+    | "inspectNetwork"
+    | "connectNetwork"
+    | "disconnectNetwork"
+    | "removeNetwork"
+    | "createSandbox"
+    | "start"
+    | "stop"
+    | "remove"
+    | "wait"
+    | "exec"
+    | "listManaged"
+    | "inspectImage"
+  >;
+  image: string;
+  workspace: Workspace;
+  view: Pick<AttachView<AssemblyReceipt, unknown>, "start" | "stop" | "append">;
+  proxy?: { containerId: string; settingsFile: string };
+  repository(id: string): Promise<{ path: string; hosts: readonly string[] }>;
+  skill(id: string): Promise<readonly { path: string; bytes: Uint8Array; executable: boolean }[]>;
+  readLaunch(receipt: AssemblyReceipt): Promise<LaunchBinding>;
+  /** Private lookup by the receipt's session ID. Never send the native ID to the workflow. */
+  remember(receipt: AssemblyReceipt, ref: Resume): Promise<void>;
+  readTurn(execution: TurnExecution): Promise<{ execution: TurnExecution; content: unknown }>;
+  /** Verify the current fence and return the original reservation for this read. */
+  original(request: JournalRequest): Promise<TurnExecution>;
+  binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
+  output(receipt: AssemblyReceipt): Omit<OutputHost, "activeValues" | "projectId" | "contain"> &
+    Pick<PushHost, "scanner"> & {
+      rotated(): readonly Uint8Array[];
+      contain(reason: Parameters<OutputHost["contain"]>[0] | "secret_detected"): Promise<void>;
+    };
+  facts(
+    execution: TurnExecution,
+    usage: readonly Extract<RuntimeEvent<Values>, { type: "usage" }>[],
+    journalId: string,
+  ): Promise<TurnFacts>;
+  policy(
+    execution: TurnExecution,
+    head: string,
+  ): Promise<
+    Omit<PushInput, "baseRevision" | "headRevision" | "repository" | "runPath" | "mirrorPath" | "sourceBranch">
+  >;
+  stage(
+    journalId: string,
+    summary: ChangeSummary,
+    diff: Uint8Array,
+    mirrorPath: string,
+    summaryDigest: Digest,
+  ): Promise<void>;
+  /** Supplied by the activity worker, including cancellation and the execution deadline. */
+  signal?(): AbortSignal;
+  report(code: string): void;
+}

@@ -1,0 +1,169 @@
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/factory-contracts";
+import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
+import { isCurrent } from "@acharapakha/factory-domain/runs";
+import type { Resume, SessionHostOptions } from "./bindings.ts";
+import { attemptPath, Resources } from "./cleanup.ts";
+import { author, localSource, stageSkills } from "./materialize.ts";
+import { hash, privateParent, Refusal, read, requireHost, take } from "./private.ts";
+import type { checks } from "./probe.ts";
+import { attach } from "./proxy.ts";
+import { scan, withhold } from "./scan.ts";
+import { serveWorkspaceTools } from "./workspace-tools/index.ts";
+
+export type Checks = ReturnType<typeof checks>;
+export type Prepared = Awaited<ReturnType<typeof prepare>>;
+function account(kind: string) {
+  if (kind === "cli_login") return;
+  if (kind === "google_cloud") throw new Refusal("google_cloud_unsupported");
+  if (kind === "api_key") throw new Refusal("api_key_unsupported");
+  throw new Refusal("account_kind_unsupported");
+}
+export async function prepare(host: SessionHostOptions, check: Checks, receipt: AssemblyReceipt) {
+  const { projectId, runId, attemptId, generation, sessionId, assemblyDigest } = receipt;
+  const fence = { runId, attemptId, generation };
+  requireHost(projectId === host.projectId && receipt.provider === "claude", "provider_unsupported");
+  account(host.accountKind);
+  requireHost(
+    typeof host.accountEmail === "string" && /^[^\s@]+@[^\s@]+$/.test(host.accountEmail),
+    "account_email_required",
+  );
+  const binding = await host.readLaunch(structuredClone(receipt));
+  requireHost(
+    isDeepStrictEqual(receipt, binding.receipt) &&
+      binding.profileId === host.profileId &&
+      typeof binding.validator === "boolean",
+    "receipt_mismatch",
+  );
+  const content = verifyLaunchContent(receipt, binding.content);
+  requireHost(content, "launch_content_mismatch");
+  const { model, effort, sandboxImageDigest, skills, workspace } = content;
+  requireHost(model === host.profile.model && effort === host.profile.effort, "profile_mismatch");
+  const { pins, evidence } = await check.passed();
+  const { containers, image, root } = host;
+  const checked = take(await containers.inspectImage(image), "image_missing");
+  requireHost(
+    checked.id === sandboxImageDigest ||
+      (checked.repoDigests.includes(image) && image.endsWith(`@${sandboxImageDigest}`)),
+    "image_mismatch",
+  );
+  requireHost((await read(attemptPath(root, receipt))) === undefined, "turn_lost");
+  const source = await localSource(host, workspace);
+  const proxyToken = source.hosts.length ? randomBytes(32).toString("hex") : undefined;
+  const resources = new Resources(host, {
+    receipt,
+    image,
+    workspace: !workspace ? "none" : binding.validator ? "read_only_clone" : "isolated_clone",
+    ...(proxyToken && { proxyHash: hash(proxyToken).slice(7) }),
+  });
+  const { scope, operationId } = resources;
+  try {
+    await resources.mark();
+    await privateParent(join(root, "turns"));
+    const network = take(
+      await containers.createNetwork({ operationId, scope: { kind: "sandbox-network", projectId, runId } }),
+      "network_failed",
+    );
+    resources.network = network;
+    const prepared = await host.workspace.prepare({
+      scope,
+      ...(source.repository && { repository: source.repository }),
+    });
+    if (!prepared.ok && prepared.error.kind === "already_prepared") {
+      throw new Refusal("workspace_conflict");
+    }
+    const folders = take(prepared, "clone_failed");
+    await resources.mounted();
+    requireHost(!!folders.workspace === !!workspace, "mount_mismatch");
+    await stageSkills(host, folders.skills, skills);
+    const env = proxyToken ? await attach(host, network, source.hosts, proxyToken) : {};
+    const container = take(
+      await containers.createSandbox({ ...resources.base, networkId: network.id, skills, env }),
+      "sandbox_failed",
+    );
+    resources.containerId = container.id;
+    requireHost(container.imageId === checked.id, "image_mismatch");
+    take(await containers.start(container.id, scope), "start_failed");
+    const box = { runtime: containers, containerId: container.id, scope };
+    if (resources.plan.workspace === "isolated_clone") await author(box);
+    resources.move("materialize");
+    const token = randomBytes(32).toString("base64url");
+    const tokenHash = hash(token);
+    resources.move("issue");
+    const sink = host.output(structuredClone(receipt));
+    const output = {
+      store: sink.store,
+      scanner: sink.scanner,
+      quarantine: sink.quarantine.bind(sink),
+      contain: sink.contain.bind(sink),
+      release: sink.release.bind(sink),
+      projectId,
+      activeValues: () => ({
+        provider: [],
+        accountEmail: Buffer.from(host.accountEmail),
+        rotated: [...sink.rotated(), ...(proxyToken ? [Buffer.from(proxyToken)] : [])],
+        runToken: Buffer.from(token),
+      }),
+    };
+    requireHost(!(await scan(output, Buffer.alloc(0))), "values_unavailable");
+    const tools = take(
+      await serveWorkspaceTools({
+        ...box,
+        token,
+        scan: async (bytes) => {
+          const reason = await scan(output, bytes);
+          if (reason) await withhold(output, bytes, reason);
+          return reason;
+        },
+      }),
+      "tools_failed",
+    );
+    resources.tools = tools;
+    const view = take(await host.view.start(receipt), "view_failed");
+    resources.view = view;
+    const ready = {
+      variant: "ready",
+      fence,
+      sessionId,
+      credentialProbe: "isolated",
+      credentialIsolationEvidenceRef: evidence,
+      adapterVersion: pins.adapterVersion,
+      cliVersion: pins.cliVersion,
+      cliDigest: pins.cliDigest,
+      sandboxImageDigest,
+      tokenHash,
+      nativeResume: true,
+    } satisfies ProvisionDisposition;
+    const resume: { ref: Resume | undefined } = { ref: binding.resume };
+    async function bound(presented: Fence) {
+      requireHost(isCurrent(fence, presented), "attempt_superseded");
+      const status = await host.binding({ projectId, fence: { ...fence }, assemblyDigest, tokenHash });
+      requireHost(status === "bound", status === "attempt_superseded" ? "attempt_superseded" : "token_unbound");
+      requireHost(isDeepStrictEqual((await check.passed()).pins, pins), "material_change");
+    }
+    return {
+      resources,
+      receipt,
+      ready,
+      box,
+      content,
+      folders,
+      output,
+      view,
+      resume,
+      tools,
+      bound,
+      async runToken(presented: Fence, signal: AbortSignal) {
+        requireHost(resources.state === "running" && !signal.aborted, "token_unbound");
+        await bound(presented);
+        requireHost(resources.state === "running" && !signal.aborted, "token_unbound");
+        return token;
+      },
+    };
+  } catch (error) {
+    await resources.cleanup();
+    throw error;
+  }
+}

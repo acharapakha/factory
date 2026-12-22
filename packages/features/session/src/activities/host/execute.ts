@@ -1,0 +1,138 @@
+import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import type { QuotaObservation, TurnContent, TurnExecution, TurnLoss } from "@acharapakha/factory-contracts";
+import {
+  type RuntimeEvent,
+  RuntimeFault,
+  type SessionSpec,
+  type TurnInput,
+} from "@acharapakha/factory-ports/worker-runtime";
+import type { HostRuntime, SessionHostOptions, Values } from "./bindings.ts";
+import { handleOutput } from "./output.ts";
+import type { Prepared } from "./prepare.ts";
+import { Refusal, requireHost, take } from "./private.ts";
+
+type Event = RuntimeEvent<Values>;
+export class RuntimeLoss extends Error {
+  readonly classification: TurnLoss["errorClass"];
+  constructor(kind: TurnLoss["errorClass"], detail: string) {
+    super(
+      ["account_kind_unsupported", "login_missing", "login_refused", "check_missing", "program_changed"].includes(
+        detail,
+      )
+        ? detail
+        : "runtime_error",
+    );
+    this.classification = kind;
+  }
+}
+export function interrupted(signal: AbortSignal) {
+  if (signal.aborted)
+    throw new Refusal(signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "deadline" : "stopped");
+}
+
+export async function execute(
+  host: SessionHostOptions,
+  runtime: HostRuntime,
+  p: Prepared,
+  request: TurnExecution,
+  text: TurnContent,
+  signal: AbortSignal,
+) {
+  const { receipt, content, tools, resources, output, resume } = p;
+  const runDir = join(host.root, "turns", randomUUID());
+  const spec: SessionSpec<Values> = {
+    project: receipt.projectId,
+    assignment: receipt.assignmentId,
+    fence: request.fence,
+    assembly: receipt.assemblyDigest,
+    ceiling: receipt.authorityCeilingRef,
+    workspace: content.workspace ? { kind: "clone", path: "/workspace" } : { kind: "none" },
+    runDir,
+    gatewayUrl: host.gatewayUrl,
+    workspaceToolsUrl: tools.url,
+    profile: host.profile,
+    prompt: [
+      content.rules,
+      "Use /workspace for work. Ignore the host folder.",
+      ...content.skills.map((s) => `/etc/factory/skills/${s.skillId}`),
+    ].join("\n"),
+  };
+  const input: TurnInput<Values> = {
+    sequence: request.logicalTurn.logicalTurnSeq,
+    batch: request.batchId,
+    possiblySeen: request.possiblySeen,
+    objective: { ref: request.objectiveRef, text: text.objective },
+    messages: text.messages.map(({ deliveryId, body, labels }) => ({ id: deliveryId, body, labels })),
+    ...(request.abandonedStagedRequests && { abandoned: request.abandonedStagedRequests }),
+  };
+  interrupted(signal);
+  const handle = await (resume.ref ? runtime.resume(resume.ref, spec) : runtime.start(spec)).catch((error: unknown) => {
+    if (error instanceof RuntimeFault) throw new RuntimeLoss(error.errorClass, error.reason);
+    throw new Refusal("start_failed");
+  });
+  let stopping: Promise<void> | undefined;
+  const stop = () => {
+    stopping = resources.step("interrupt_failed", () =>
+      handle.interrupt(signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "deadline" : "stop"),
+    );
+  };
+  signal.addEventListener("abort", stop, { once: true });
+  const usage: Extract<Event, { type: "usage" }>[] = [];
+  const observed: {
+    end?: Extract<Event, { type: "turn.completed" | "turn.limit" | "error" }>;
+    quota?: QuotaObservation;
+  } = {};
+  async function* events() {
+    for await (const event of handle.turn(input)) {
+      switch (event.type) {
+        case "session.started": {
+          requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
+          const ref = await runtime.sessionRef(event.nativeSessionId, spec);
+          await host.remember(receipt, ref);
+          resume.ref = ref;
+          take(host.view.append(p.view, { sequence: input.sequence, phase: "running" }), "view_failed");
+          break;
+        }
+        case "usage":
+          usage.push(event);
+          break;
+        case "rate_limit_observed":
+          requireHost(
+            event.observation.provider === "claude" && event.observation.providerAccountRef === host.providerAccountRef,
+            "quota_mismatch",
+          );
+          observed.quota = event.observation;
+          break;
+        case "turn.completed":
+        case "turn.limit":
+        case "error":
+          observed.end = event;
+          break;
+      }
+      yield event;
+    }
+  }
+  try {
+    interrupted(signal);
+    const gate = await handleOutput(output, { kind: "transcript", events: events() });
+    interrupted(signal);
+    const { end, quota } = observed;
+    if (end?.type === "error") throw new RuntimeLoss(end.errorClass, end.detail);
+    requireHost(gate.ok && end, "output_withheld");
+    take(
+      host.view.append(p.view, {
+        sequence: input.sequence,
+        phase: end.type === "turn.completed" ? "completed" : "limit",
+      }),
+      "view_failed",
+    );
+    return { end, usage, quota };
+  } finally {
+    signal.removeEventListener("abort", stop);
+    await stopping;
+    await resources.step("handle_close_failed", () => handle.close());
+    await resources.step("run_folder_failed", () => rm(runDir, { force: true, recursive: true }));
+  }
+}
