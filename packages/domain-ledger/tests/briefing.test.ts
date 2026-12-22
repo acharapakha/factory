@@ -66,6 +66,22 @@ function mergeLabels(list: readonly Labels[]): Labels {
   return { sensitive: s.length > 0, untrusted: u.length > 0, sSources: s, uSources: u };
 }
 
+const spendOf = (scope: SpendRollup["scope"], extraItems: ItemId[] = []): SpendRollup => ({
+  projectId: PROJECT_ID,
+  rootItemId: ITEM_ID,
+  asOfCursor: "cur-1",
+  scope,
+  includedItemIds: [ITEM_ID, ...extraItems],
+  byItem: [{ itemId: ITEM_ID, totalsByCurrency: [], quantitiesByUnit: [] }],
+  totalsByCurrency: [],
+  quantitiesByUnit: [],
+  estimatedComponents: [],
+  unavailableComponents: [],
+  completeness: "complete",
+  gaps: [],
+  evidenceRefs: scope === "own" ? ["ev-cur-dec"] : [],
+});
+
 const baseInput = (overrides: Partial<BriefingInput> = {}): BriefingInput => ({
   projectId: PROJECT_ID,
   itemRef: ITEM_ID,
@@ -205,21 +221,7 @@ test("selectBriefing and assembleBriefing produce contract-valid briefings acros
       LATER,
     ),
   ];
-  const spend: SpendRollup = {
-    projectId: PROJECT_ID,
-    rootItemId: ITEM_ID,
-    asOfCursor: "cur-1",
-    scope: "own",
-    includedItemIds: [ITEM_ID],
-    byItem: [{ itemId: ITEM_ID, totalsByCurrency: [], quantitiesByUnit: [] }],
-    totalsByCurrency: [],
-    quantitiesByUnit: [],
-    estimatedComponents: [],
-    unavailableComponents: [],
-    completeness: "complete",
-    gaps: [],
-    evidenceRefs: ["ev-cur-dec"],
-  };
+  const spend = spendOf("own");
   const shared = baseInput({
     asOfRevision: "rev-9",
     status: "delivered",
@@ -337,16 +339,16 @@ test("selectBriefing and assembleBriefing produce contract-valid briefings acros
 // strictly from surviving entries, and excludes omitted items' labels.
 test("selectBriefing shrinks in fixed order, omits unfitting single-paragraph summaries, and derives timelineRefs/checkIns", () => {
   const pad = (ch: string, len = 3000) => ch.repeat(len);
-  const tl1 = checkIn("ev-tl-1", 1, `TL1 ${pad("t")}`);
-  const tl2 = claim("ev-tl-2", 2, `TL2 ${pad("u")}`);
-  const sup1 = decision("ev-sup-1", 3, `Sup ${pad("s")}`);
-  const dec1 = decision("ev-dec-1", 4, `Dec1 ${pad("d", 2000)}`, pad("r", 1600), undefined, "ev-sup-1");
-  const ref2 = claim("ev-ref-2", 5, `Ref ${pad("f")}`);
-  const ownerRefute = followUp("ev-owner-refute", 6, "ev-ref-2", "refutes", OWNER_CITATION.citationId);
-  const dec2 = decision("ev-dec-2", 7, `Dec2 ${pad("e", 2800)}`, pad("q", 1800));
-  const dec3 = decision("ev-dec-3", 8, `Dec3 ${pad("g", 2800)}`, pad("h", 1800));
-  const dec4 = decision("ev-dec-4", 9, `Dec4 ${pad("j", 2800)}`, pad("w", 1800));
-  const decOwner = decision("ev-dec-owner", 10, "Owner decision stays inline.", "Pinned.", OWNER_CITATION.citationId);
+  const decOwner = decision("ev-dec-owner", 1, "Owner decision stays inline.", "Pinned.", OWNER_CITATION.citationId);
+  const tl1 = checkIn("ev-tl-1", 2, `TL1 ${pad("t")}`);
+  const tl2 = claim("ev-tl-2", 3, `TL2 ${pad("u")}`);
+  const sup1 = decision("ev-sup-1", 4, `Sup ${pad("s")}`);
+  const dec1 = decision("ev-dec-1", 5, `Dec1 ${pad("d", 2000)}`, pad("r", 1600), undefined, "ev-sup-1");
+  const ref2 = claim("ev-ref-2", 6, `Ref ${pad("f")}`);
+  const ownerRefute = followUp("ev-owner-refute", 7, "ev-ref-2", "refutes", OWNER_CITATION.citationId);
+  const dec2 = decision("ev-dec-2", 8, `Dec2 ${pad("e", 2800)}`, pad("q", 1800));
+  const dec3 = decision("ev-dec-3", 9, `Dec3 ${pad("g", 2800)}`, pad("h", 1800));
+  const dec4 = decision("ev-dec-4", 10, `Dec4 ${pad("j", 2800)}`, pad("w", 1800));
   const twoP = `Lead conclusion paragraph.\n\nSecond paragraph ${pad("p")}`;
   const threeP = `${twoP}\n\nThird paragraph ${pad("m")}`;
 
@@ -413,8 +415,6 @@ test("selectBriefing shrinks in fixed order, omits unfitting single-paragraph su
       entries: [firstCI, ...restCI, { ...ref2, position: 80 }],
       followUps: [{ ...ownerRefute, position: 81 }],
       citations: [OWNER_CITATION],
-      checkIns: [firstCI.ref],
-      timelineRefs: [ref2.ref],
     }),
   );
   assert.equal(fullOver.ok, true);
@@ -429,6 +429,49 @@ test("selectBriefing shrinks in fixed order, omits unfitting single-paragraph su
       false,
     );
     assert.equal(mergeLabels(fullOver.value.selectedLabels).untrusted, false);
+  }
+
+  // Unprotected interpretations and corrections after coversThrough are demoted in step 4.
+  const bigInterp = (id: string, pos: number) =>
+    entryOf(id, pos, {
+      variant: "interpretation",
+      statement: `Interp ${id} ${pad("i", 3950)}`,
+      basis: { variant: "reported" },
+      citationId: OWNER_CITATION.citationId,
+      quote: "Ship only after tests pass.",
+      evidence: [{ variant: "citation", citationId: OWNER_CITATION.citationId }],
+    });
+  const bigCorr = (id: string, pos: number) =>
+    entryOf(id, pos, {
+      variant: "correction",
+      statement: `Corr ${id} ${pad("c", 3950)}`,
+      reason: "Measured.",
+      basis: { variant: "reported" },
+      follows: { entryId: "ev-ext-target", relation: "refutes" },
+      evidence: [{ variant: "object", ref: refOf("artifact", `art-${id}`) }],
+    });
+  const demoteEntries = [
+    bigInterp("ev-i1", 1),
+    bigCorr("ev-c1", 2),
+    bigInterp("ev-i2", 3),
+    bigCorr("ev-c2", 4),
+    bigInterp("ev-i3", 5),
+  ];
+  const demoteNonDec = selectBriefing(
+    baseInput({ citations: [OWNER_CITATION], entries: demoteEntries, summaries: [summaryOf("sum-0", "Short.", 0)] }),
+  );
+  assert.equal(demoteNonDec.ok, true);
+  if (demoteNonDec.ok) {
+    const d = demoteNonDec.value;
+    assert.ok(d.byteLength <= BRIEFING_BUDGET_BYTES.summary);
+    assert.deepEqual(
+      d.context.decisions.map((r) => r.id),
+      ["ev-i1", "ev-c1"],
+    );
+    assert.deepEqual(d.context.omitted, [
+      { section: "latestSummary", count: 1 },
+      { section: "decisions", count: 2 },
+    ]);
   }
 });
 
@@ -463,7 +506,8 @@ test("protected items survive every depth, summary ties break by ref identity, a
         followUps: [
           followUp("ev-confirm-agent", 10, "ev-agent-dec", "confirms"),
           followUp("ev-off-dispute", 11, "ev-disputed", "refutes"),
-          followUp("ev-accept-sug", 12, "ev-sug", "confirms"),
+          followUp("ev-off-dispute-2", 12, "ev-off-dispute", "refutes"),
+          followUp("ev-accept-sug", 13, "ev-sug", "confirms"),
         ],
         summaries: [summaryOf("sum-cov", "Covers all entries.", 20, "validator")],
         openThreads: [textRef("ask", "ask-keep")],
@@ -474,7 +518,7 @@ test("protected items survive every depth, summary ties break by ref identity, a
     assert.equal(res.ok, true, `depth=${depth}`);
     if (!res.ok) continue;
     const ids = res.value.context.entries.map((e) => e.ref.id);
-    for (const id of ["ev-owner-dec", "ev-agent-dec", "ev-disputed", "ev-off-dispute"]) {
+    for (const id of ["ev-owner-dec", "ev-agent-dec", "ev-disputed", "ev-off-dispute", "ev-off-dispute-2"]) {
       assert.equal(ids.includes(id), true, `${id} at depth=${depth}`);
     }
     assert.equal(res.value.context.entries.find((e) => e.ref.id === "ev-owner-dec")?.confirmedBy?.quote, emojiText);
@@ -493,6 +537,22 @@ test("protected items survive every depth, summary ties break by ref identity, a
   const r2 = selectBriefing(baseInput({ summaries: [sumB, sumA] }));
   assert.equal(r1.ok && r2.ok, true);
   if (r1.ok && r2.ok) assert.equal(r1.value.context.latestSummary?.ref.id, r2.value.context.latestSummary?.ref.id);
+
+  // Protected entries alone may exceed the 16 KiB budget without any omission.
+  const overProtected = selectBriefing(
+    baseInput({
+      citations: [OWNER_CITATION],
+      entries: Array.from({ length: 5 }, (_, i) =>
+        decision(`ev-prot-${i}`, i + 1, `Protected ${i} ${"p".repeat(3600)}`, "Pinned.", OWNER_CITATION.citationId),
+      ),
+    }),
+  );
+  assert.equal(overProtected.ok, true);
+  if (overProtected.ok) {
+    assert.ok(overProtected.value.byteLength > BRIEFING_BUDGET_BYTES.summary);
+    assert.deepEqual(overProtected.value.context.omitted, []);
+    assert.equal(overProtected.value.context.entries.length, 5);
+  }
 });
 
 // Why: output must be invariant to input array ordering, and identical duplicates must count once.
@@ -608,10 +668,8 @@ test("selectBriefing and assembleBriefing fail closed on bad inputs, conflicting
   fail(fuOpts(followUp("ev-fu", 2, "ev-c", "refutes", OWNER_CITATION.citationId)), "duplicate_key");
   fail(fuOpts(followUp("ev-fu", 2, "ev-c", "confirms")), "duplicate_key");
   fail({ checks: [chk(SERVICE_ACTOR), chk(RUN_ACTOR)] }, "duplicate_key");
-  fail(
-    { entries: [checkIn("ev-ci", 1, "CI", UNTRUSTED_LABELS)], checkIns: [refOf("ledger_entry", "ev-ci")] },
-    "duplicate_key",
-  );
+  fail({ entries: [target], checks: [{ ...chk(SERVICE_ACTOR), entryId: target.ref.id }] }, "duplicate_key");
+  fail({ spend: spendOf("chain", [LINKED_ITEM_ID]) }, "invalid_input");
   fail({ approvals: [approvalOf("a2", "approved", "ship", { citationId: "cit-missing" })] }, "invalid_input");
 
   // Confirmation entry and its citation carry distinct sensitive sources so dropping either fails assembleBriefing.

@@ -97,8 +97,6 @@ export interface BriefingInput {
   readonly pullRequestRefs?: readonly Ref[];
   readonly artifactRefs?: readonly Ref[];
   readonly sessionRefs?: readonly Ref[];
-  readonly checkIns?: readonly Ref[];
-  readonly timelineRefs?: readonly Ref[];
   readonly transcriptAvailability?: readonly BriefTranscriptAvailability[];
   readonly spend?: SpendRollup;
 }
@@ -410,6 +408,9 @@ function validateAndIndexInput(input: BriefingInput): Result<IndexedInput, Brief
       (chk.body.variant !== "fact" || chk.body.outcome !== chk.outcome || chk.body.subjectId !== chk.subjectId
         ? invalidInput(`${path} is not a consistent fact check`)
         : undefined) ??
+      (allEntriesById.has(chk.entryId) && !checksById.has(chk.entryId)
+        ? dupKey("checks", chk.entryId, `check ${chk.entryId} conflicts with non-check entry`)
+        : undefined) ??
       indexUnique(checksById, chk.entryId, chk, "checks");
     if (chkErr !== undefined) return err(chkErr);
   }
@@ -456,28 +457,17 @@ function validateAndIndexInput(input: BriefingInput): Result<IndexedInput, Brief
     refs[key] = res.value;
   }
 
-  const extraRefs: Ref[] = [];
-  for (const [section, list] of [
-    ["checkIns", input.checkIns],
-    ["timelineRefs", input.timelineRefs],
-  ] as const) {
-    const res = indexSection(list, section, refKeyOf, checkRefProject);
-    if (!res.ok) return res;
-    for (const ref of res.value) {
-      const entry = allEntriesById.get(ref.id);
-      if (entry !== undefined && entry.ref.kind === ref.kind && !deepEqual(entry.ref, ref)) {
-        return err(dupKey(section, ref.id, `conflicting reference for ${ref.id} in ${section}`));
-      }
-      extraRefs.push(ref);
-    }
-  }
-
   const linkedRes = indexSection(input.linkedItems, "linkedItems", (li) => JSON.stringify([li.itemId, li.kind]));
   if (!linkedRes.ok) return linkedRes;
   const transcriptsRes = indexSection(input.transcriptAvailability, "transcriptAvailability", (t) => t.sessionId);
   if (!transcriptsRes.ok) return transcriptsRes;
-  if (input.spend !== undefined && input.spend.projectId !== input.projectId) {
-    return err(crossProject("spend/projectId", `spend belongs to project ${input.spend.projectId}`));
+  if (input.spend !== undefined) {
+    if (input.spend.projectId !== input.projectId) {
+      return err(crossProject("spend/projectId", `spend belongs to project ${input.spend.projectId}`));
+    }
+    if (input.spend.scope !== "own") {
+      return err(invalidInput(`spend/scope must be own, got ${input.spend.scope}`));
+    }
   }
 
   const indexed: IndexedInput = {
@@ -492,7 +482,7 @@ function validateAndIndexInput(input: BriefingInput): Result<IndexedInput, Brief
     linkedItems: linkedRes.value,
     transcriptAvailability: transcriptsRes.value,
   };
-  const shell = makeWorkContext(input, indexed, "full", { timelineRefs: extraRefs });
+  const shell = makeWorkContext(input, indexed, "full");
   const shellErr = checkSchema(
     "urn:factory:evidence:WorkContext:1",
     { ...shell, labels: mergeShellLabels(shell) },
@@ -714,11 +704,13 @@ export function selectBriefing(input: BriefingInput): Result<SelectedBriefing, B
     if (!folded.ok) return folded;
     foldedEntries.push(folded.value);
   }
+  const visited = new Set<Id>(data.itemEntryIds);
   for (const disputingId of activeDisputingIds) {
-    if (data.itemEntryIds.has(disputingId)) continue;
+    if (visited.has(disputingId)) continue;
+    visited.add(disputingId);
     const source = data.allEntriesById.get(disputingId);
     if (source === undefined) continue;
-    const folded = foldEntry(source, false, input.projectId, data, followUpsByTarget);
+    const folded = foldEntry(source, false, input.projectId, data, followUpsByTarget, activeDisputingIds);
     if (!folded.ok) return folded;
     foldedEntries.push(folded.value);
   }
@@ -851,7 +843,7 @@ export function selectBriefing(input: BriefingInput): Result<SelectedBriefing, B
       }
     }
 
-    shrinkEntries(isCurrentDecision, "decisions", (e) => {
+    shrinkEntries(isCurrentDecisionGroup, "decisions", (e) => {
       if (decisionRefsByKey.has(e.refKey)) return;
       const sizeBefore = decisionRefsByKey.size;
       decisionRefsByKey.set(e.refKey, e.input.ref);
