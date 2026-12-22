@@ -34,7 +34,9 @@ function readManifest(root: string): { readonly exports?: unknown } {
 /** Every entry in `exports` points at a file that exists. */
 const layout: Check = (root) => {
   const { exports } = readManifest(root);
-  if (typeof exports !== "object" || exports === null) return [];
+  if (typeof exports !== "object" || exports === null || Array.isArray(exports)) {
+    throw new Error(`${join(root, "package.json")} has no exports map`);
+  }
   return Object.entries(exports).flatMap(([entry, target]): Finding[] => {
     if (typeof target === "string" && existsSync(join(root, target))) return [];
     return [
