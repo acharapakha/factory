@@ -57,7 +57,10 @@ function fixture(
     ...options,
     transport: async (request) => {
       calls.push(request);
-      const route = routes[`${request.method} ${request.path}`];
+      const path = request.path
+        .replace(/^\/containers\/create\?name=.+$/, "/containers/create")
+        .replace(/factory-probe-[a-f0-9-]+/, "probe");
+      const route = routes[`${request.method} ${path}`];
       if (!route) throw new Error("unexpected request");
       return route();
     },
@@ -185,6 +188,69 @@ describe("local daemon", () => {
 });
 
 const armor = { "GET /info": () => reply({ ...info, SecurityOptions: ["name=apparmor", "name=seccomp-extra"] }) };
+describe("probe recovery", () => {
+  for (const kind of ["network", "container"]) {
+    const resource = `${kind}s`;
+    const create = `POST /${resource}/create`;
+    const suffix = resource === "containers" ? "?force=1&v=1" : "";
+    const remove = `DELETE /${resource}/probe${suffix}`;
+    test(`lost ${kind} create replies trigger cleanup by the original name`, async () => {
+      for (const lost of [
+        () => {
+          throw new Error("dropped");
+        },
+        () => ({ statusCode: 201, body: bytes(Buffer.from("{")) }),
+        () => reply({}, 201),
+      ]) {
+        const { engine, calls, paths } = fixture(
+          {
+            ...armor,
+            [create]: lost,
+            [remove]: () => reply({}, 404),
+          },
+          { probeImageId: image },
+        );
+        const result = await engine.health();
+        assert.equal(result.status, "unavailable");
+        assert.notEqual(result.reason, "not_found");
+        const request = calls.find((c) => c.path.startsWith(`/${resource}/create`));
+        assert.ok(request);
+        const name =
+          resource === "containers"
+            ? new URL(request.path, "http://local").searchParams.get("name")
+            : (request.body as { Name: string }).Name;
+        assert.ok(name);
+        assert.match(name, /^factory-probe-[a-f0-9-]+$/);
+        assert.equal(paths().at(-1), `DELETE /${resource}/${name}${suffix}`);
+      }
+    });
+    test(`${kind} cleanup failures take precedence over lost create replies`, async () => {
+      const { engine } = fixture(
+        {
+          ...armor,
+          [create]: () => reply({}, 201),
+          [remove]: () => reply({ message: "cleanup failed" }, 500),
+        },
+        { probeImageId: image },
+      );
+      assert.deepEqual(await engine.health(), { status: "unavailable", reason: "cleanup failed" });
+    });
+    test(`${kind} name conflicts never delete someone else's probe`, async () => {
+      const { engine, paths } = fixture({ ...armor, [create]: () => reply({}, 409) }, { probeImageId: image });
+      assert.deepEqual(await engine.health(), { status: "unavailable", reason: "conflict" });
+      assert.ok(paths().at(-1)?.startsWith(create));
+    });
+  }
+  test("a missing probe image is reported without deleting a container", async () => {
+    const { engine, paths } = fixture(
+      { ...armor, "POST /containers/create": () => reply({}, 404) },
+      { probeImageId: image },
+    );
+    assert.deepEqual(await engine.health(), { status: "unavailable", reason: "image_not_found" });
+    assert.ok(paths().at(-1)?.startsWith("POST /containers/create"));
+  });
+});
+
 describe("AppArmor detection", () => {
   test("only enforced names count, regardless of folder suffix or a similar security option", async () => {
     const { engine, paths } = fixture(armor, {
@@ -212,7 +278,7 @@ describe("AppArmor detection", () => {
       appArmorProfilesLoaded: ["sandbox-agy"],
       seccomp: false,
     });
-    assert.ok(!paths().includes("POST /containers/create"));
+    assert.ok(!paths().some((p) => p.startsWith("POST /containers/create")));
   });
   test("an unreadable policy needs an immutable start probe and authoritative profile readback", async () => {
     for (const [statusCode, profile, loaded] of [
@@ -232,7 +298,7 @@ describe("AppArmor detection", () => {
       assert.equal(result.status, "ok");
       assert.equal(result.security.appArmorSource, "probe_container");
       assert.deepEqual(result.security.appArmorProfilesLoaded, loaded ? ["sandbox-agy"] : []);
-      assert.partialDeepStrictEqual(calls.find((c) => c.path === "/containers/create")?.body, {
+      assert.partialDeepStrictEqual(calls.find((c) => c.path.startsWith("/containers/create"))?.body, {
         Image: image,
         HostConfig: { SecurityOpt: ["apparmor=sandbox-agy"], NetworkMode: "none" },
       });
@@ -254,7 +320,7 @@ describe("AppArmor detection", () => {
     for (const options of [{}, { probeImageId: "example:latest" }]) {
       const { engine, paths } = fixture(armor, options);
       assert.equal((await engine.health()).status, "unavailable");
-      assert.ok(!paths().includes("POST /containers/create"));
+      assert.ok(!paths().some((p) => p.startsWith("POST /containers/create")));
     }
   });
 });
@@ -269,13 +335,21 @@ function frame(type: number, text: string) {
 const clean: OutputScanner = { overlapBytes: 3, scan: () => ({ kind: "clean" }) };
 function execution(
   body: AsyncIterable<Uint8Array>,
-  opts: { inspect?: unknown; status?: number; inspectStatus?: number; confirm?: boolean } = {},
+  opts: {
+    inspectReply?: () => docker.EngineResponse;
+    inspect?: unknown;
+    status?: number;
+    inspectStatus?: number;
+    confirm?: boolean;
+  } = {},
 ) {
   const output: LogChunk[] = [];
   let stops = 0;
   const { engine, paths, calls } = fixture({
     "POST /exec/job/start": () => ({ statusCode: opts.status ?? 101, contentType: "text/plain", body }),
-    "GET /exec/job/json": () => reply(opts.inspect ?? { Pid: 123, Running: false, ExitCode: 17 }, opts.inspectStatus),
+    "GET /exec/job/json":
+      opts.inspectReply ??
+      (() => reply(opts.inspect ?? { Pid: 123, Running: false, ExitCode: 17 }, opts.inspectStatus)),
   });
   const run = (scanner?: OutputScanner, signal?: AbortSignal) =>
     engine.execStream({
@@ -309,6 +383,7 @@ describe("non-TTY exec", () => {
     const wire = Buffer.concat([frame(1, "aπ"), frame(2, ""), frame(2, "error"), frame(1, "z")]);
     const job = execution(bytes(...Array.from(wire, (b) => Buffer.of(b))), { status: 200 });
     assert.deepEqual(await job.run(), { ok: true, value: 17 });
+    assert.equal(job.stops(), 0);
     assert.equal(job.text("stdout"), "aπz");
     assert.equal(job.text("stderr"), "error");
     assert.deepEqual(job.paths(), ["POST /exec/job/start", "GET /exec/job/json"]);
@@ -323,18 +398,69 @@ describe("non-TTY exec", () => {
   test("stdout and successful upgrade cannot prove a process started", async () => {
     const job = execution(bytes(frame(1, "success")), { inspect: { Pid: 0, Running: false, ExitCode: 0 } });
     assert.equal(failure(await job.run()).kind, "exec_failed");
+    assert.equal(job.stops(), 0);
     assert.equal(job.text("stdout"), "success");
   });
   test("a lost or unfinished exec cannot manufacture an exit code", async () => {
     for (const [inspectStatus, inspect, expected] of [
       [404, {}, "invalid_state"],
+      [500, {}, "io"],
+      [200, { Running: true, Pid: 0, ExitCode: null }, "invalid_state"],
+      [200, { Pid: 0 }, "io"],
       [200, { Running: true, Pid: 2, ExitCode: 0 }, "invalid_state"],
       [200, { Running: false, Pid: 2, ExitCode: null }, "io"],
       [200, { Running: false, Pid: -1, ExitCode: 0 }, "io"],
     ] as const) {
       const job = execution(bytes(), { inspectStatus, inspect });
       assert.equal(failure(await job.run()).kind, expected);
+      assert.equal(job.stops(), 1);
     }
+  });
+  test("only a definitive start rejection can skip termination after a start error", async () => {
+    for (const [status, stops] of [
+      [404, 0],
+      [409, 0],
+      [500, 1],
+    ] as const) {
+      const job = execution(bytes(), { status });
+      assert.equal(failure(await job.run()).kind, stops ? "io" : "invalid_state");
+      assert.equal(job.stops(), stops);
+    }
+  });
+  for (const phase of ["headers", "body", "error body"]) {
+    test(`transport TimeoutError on inspection ${phase} requires a stop`, async () => {
+      const job = execution(bytes(), {
+        inspectReply: () => {
+          const error = new DOMException("expired", "TimeoutError");
+          if (phase === "headers") throw error;
+          async function* stalled() {
+            yield Buffer.from("{");
+            throw error;
+          }
+          return { statusCode: phase === "body" ? 200 : 500, body: stalled() };
+        },
+      });
+      assert.deepEqual(failure(await job.run()), { kind: "timeout", operation: "inspectExec", timeoutMs: 10_000 });
+      assert.equal(job.stops(), 1);
+    });
+  }
+  test("an unfinished exec requires a confirmed stop even with PID zero", async () => {
+    const job = execution(bytes(), { inspect: { Running: true, Pid: 0, ExitCode: null }, confirm: false });
+    assert.equal(failure(await job.run()).kind, "termination_unconfirmed");
+    assert.equal(job.stops(), 1);
+  });
+  test("aborting inspection overrides an apparent exit and requires termination", async () => {
+    const controller = new AbortController();
+    const job = execution(bytes(), {
+      inspectReply: () => {
+        controller.abort();
+        return reply({ Running: false, Pid: 2, ExitCode: 0 });
+      },
+      confirm: false,
+    });
+    assert.equal(failure(await job.run(undefined, controller.signal)).kind, "termination_unconfirmed");
+    assert.equal(job.calls.at(-1)?.signal?.aborted, true);
+    assert.equal(job.stops(), 1);
   });
   test("a truncated or invalid frame never completes as a clean exec", async () => {
     const reserved = frame(1, "text");
@@ -494,6 +620,17 @@ describe("daemon answers", () => {
     for (const operation of ["start", "stop"] as const)
       assert.ok((await docker.daemonAnswer(operation, "id", reply(null, 304))).ok);
     assert.equal(failure(await docker.daemonAnswer("kill", "id", reply(null, 304))).kind, "io");
+  });
+  test("container create 404 identifies the missing image", async () => {
+    assert.deepEqual(failure(await docker.daemonAnswer("createContainer", image, reply({}, 404))), {
+      kind: "image_not_found",
+      image,
+    });
+  });
+  test("lower-case form escapes and mixed-case hex are redacted", async () => {
+    const message = "failed tok%2fen+a*b 746f6b2f656e20612A62";
+    const error = failure(await docker.daemonAnswer("kill", "id", reply({ message }, 500), ["tok/en a*b"]));
+    assert.deepEqual(error, { kind: "io", statusCode: 500, message: "failed [redacted] [redacted]" });
   });
   test("state, name, attachment, capability and absence errors require distinct recovery", async () => {
     for (const [operation, status, kind] of [

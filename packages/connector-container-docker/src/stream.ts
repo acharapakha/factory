@@ -97,13 +97,14 @@ async function demux(
   return emit("stderr");
 }
 
-async function outcome(client: Client, id: string): Promise<Outcome<number>> {
-  const inspected = await client.call("inspectExec", id, "GET", `/exec/${id}/json`);
+async function outcome(client: Client, id: string, signal?: AbortSignal): Promise<Outcome<number>> {
+  const inspected = await client.call("inspectExec", id, "GET", `/exec/${id}/json`, undefined, signal);
   if (!inspected.ok) return inspected;
   if (!record(inspected.value)) return io("invalid exec inspection");
   const { Pid, Running, ExitCode } = inspected.value;
-  if (Pid === 0) return fail({ kind: "exec_failed", id, reason: "daemon did not start the process" });
   if (Running === true) return invalidState(id);
+  if (Running === false && Pid === 0)
+    return fail({ kind: "exec_failed", id, reason: "daemon did not start the process" });
   if (
     Running !== false ||
     typeof Pid !== "number" ||
@@ -141,18 +142,14 @@ export function execStreams(values: readonly string[]) {
     if (started.has(id)) return invalidState(id);
     const client = connection.value;
     started.add(id);
-    const response = await client.send("startExec", id, {
-      method: "POST",
-      path: `/exec/${id}/start`,
-      body: { Detach: false, Tty: false },
-      upgrade: true,
-      ...(signal && { signal }),
-    });
-    if (!response.ok && response.error.kind !== "unavailable") return response;
-    const result = response.ok
+    const response = await client.startExec(id, signal);
+    const streamed = response.ok
       ? await demux(response.value.body, options, emit).catch(() => io("exec stream failed"))
       : response;
-    if (result.ok && !signal?.aborted) return outcome(client, id);
+    const result = streamed.ok ? await outcome(client, id, signal) : streamed;
+    const rejected = !response.ok && response.error.kind === "invalid_state";
+    if (!signal?.aborted && (result.ok || result.error.kind === "exec_failed" || rejected)) return result;
+
     try {
       const stopped = await options.terminate();
       if (stopped.ok && stopped.value.terminated === true) return result.ok ? aborted() : result;

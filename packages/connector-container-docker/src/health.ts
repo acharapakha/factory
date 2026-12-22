@@ -18,23 +18,33 @@ function isolated(value: unknown): boolean {
   );
 }
 
-function createdId(result: Outcome<unknown>): Outcome<string> {
-  if (!result.ok) return result;
-  const { value } = result;
-  if (!record(value) || typeof value.Id !== "string" || !/^[a-f0-9]{64}$/.test(value.Id))
-    return io("invalid Docker probe ID");
-  return ok(value.Id);
+async function createdId(
+  result: Outcome<unknown>,
+  removeByName: () => Promise<Outcome<unknown>>,
+): Promise<Outcome<string>> {
+  if (result.ok) {
+    const { value } = result;
+    if (record(value) && typeof value.Id === "string" && /^[a-f0-9]{64}$/.test(value.Id)) return ok(value.Id);
+  } else if (result.error.kind !== "io" && result.error.kind !== "unavailable" && result.error.kind !== "timeout") {
+    return result;
+  }
+
+  // The daemon may have committed the create before we lost its reply.
+  const cleanup = await removeByName();
+  if (!cleanup.ok && cleanup.error.kind !== "not_found") return cleanup;
+  return result.ok ? io("invalid Docker probe ID") : result;
 }
 
 async function gateway({ call }: Client): Promise<Outcome<void>> {
   const name = `factory-probe-${randomUUID()}`;
-  const created = createdId(
+  const created = await createdId(
     await call("createNetwork", name, "POST", "/networks/create", {
       Name: name,
       Driver: "bridge",
       Internal: true,
       Options: modes,
     }),
+    () => call("removeNetwork", name, "DELETE", `/networks/${name}`),
   );
   if (!created.ok) return created;
   const id = created.value;
@@ -57,8 +67,9 @@ const folder = "/sys/kernel/security/apparmor/policy/profiles";
 async function probe({ call }: Client, image: string | undefined): Promise<Outcome<string[]>> {
   if (typeof image !== "string" || !/^sha256:[a-f0-9]{64}$/.test(image))
     return io("AppArmor probe requires a trusted local image ID");
-  const created = createdId(
-    await call("createContainer", "", "POST", "/containers/create", {
+  const name = `factory-probe-${randomUUID()}`;
+  const created = await createdId(
+    await call("createContainer", image, "POST", `/containers/create?name=${name}`, {
       Image: image,
       Entrypoint: ["/bin/true"],
       Cmd: [],
@@ -71,6 +82,7 @@ async function probe({ call }: Client, image: string | undefined): Promise<Outco
         LogConfig: { Type: "none" },
       },
     }),
+    () => call("remove", name, "DELETE", `/containers/${name}?force=1&v=1`),
   );
   if (!created.ok) return created;
   const id = created.value;
