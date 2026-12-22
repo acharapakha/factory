@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:StepReportRef:1
+title: StepReportRef
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Reference to a stored report submitted by the assigned person for a human step. Structurally
+  distinct from StepObservationRef; a person's report is input, never proof of completion.
+type: object
+additionalProperties: false
+required: [kind, stepId, reportId]
+properties:
+  kind: { const: report }
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  reportId: { $ref: "urn:factory:common:Id:1" }

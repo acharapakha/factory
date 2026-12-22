@@ -1,6 +1,11 @@
 import type { ErrorObject } from "ajv";
+import type { ChangeSummary } from "../types/ship/ChangeSummary.ts";
+import type { GateAssessment } from "../types/ship/GateAssessment.ts";
 import type { GateAssessmentInput } from "../types/ship/GateAssessmentInput.ts";
+import type { GateOwnerReason } from "../types/ship/GateOwnerReason.ts";
+import type { GateReasonCode } from "../types/ship/GateReasonCode.ts";
 import type { GateVerdict } from "../types/ship/GateVerdict.ts";
+import type { RecordAcceptedInput } from "../types/ship/RecordAcceptedInput.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
 interface Validator<T> {
@@ -8,5 +13,10 @@ interface Validator<T> {
   errors?: ErrorObject[] | null;
 }
 
+export declare const validateChangeSummary: Validator<ChangeSummary>;
+export declare const validateGateAssessment: Validator<GateAssessment>;
 export declare const validateGateAssessmentInput: Validator<GateAssessmentInput>;
+export declare const validateGateOwnerReason: Validator<GateOwnerReason>;
+export declare const validateGateReasonCode: Validator<GateReasonCode>;
 export declare const validateGateVerdict: Validator<GateVerdict>;
+export declare const validateRecordAcceptedInput: Validator<RecordAcceptedInput>;

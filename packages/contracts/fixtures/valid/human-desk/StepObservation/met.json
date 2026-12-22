@@ -1,0 +1,12 @@
+{
+  "value": {
+    "variant": "met",
+    "checks": [
+      {
+        "name": "github.installation_present",
+        "passed": true,
+        "subject": "acme/app"
+      }
+    ]
+  }
+}

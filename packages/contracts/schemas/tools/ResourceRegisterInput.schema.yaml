@@ -1,0 +1,36 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:ResourceRegisterInput:1
+title: ResourceRegisterInput
+description: >-
+  Input to the administrator-only resource_register MCP tool: dynamically register a project-owned resource
+  with its capacity, non-secret attributes, provider connector and registered hook specifications.
+type: object
+additionalProperties: false
+required: [commandId, name, kind, capacity, attributes, providerConnector, hooks]
+properties:
+  commandId: { $ref: "urn:factory:common:CommandId:1" }
+  name: { type: string, pattern: "^[a-z][a-z0-9._-]{0,63}$" }
+  kind: { type: string, pattern: "^[a-z][a-z0-9._-]{0,63}$" }
+  capacity: { type: integer, minimum: 1, maximum: 10000 }
+  attributes:
+    type: object
+    description: Bounded non-secret resource attributes; authority field names are excluded.
+    maxProperties: 32
+    x-factory-map:
+      {
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[a-z][a-z0-9_.-]{0,63}$",
+      }
+    additionalProperties: { type: string, maxLength: 512 }
+  providerConnector: { type: string, pattern: "^[a-z][a-z0-9-]{0,63}$" }
+  hooks:
+    type: object
+    additionalProperties: false
+    required: [reset]
+    properties:
+      setup: { $ref: "urn:factory:resources:HookSpec:1" }
+      reset: { $ref: "urn:factory:resources:HookSpec:1" }
+      healthCheck: { $ref: "urn:factory:resources:HookSpec:1" }
+      teardown: { $ref: "urn:factory:resources:HookSpec:1" }
+  defaultTtlMs: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  maxTtlMs: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  healthCheckIntervalMs: { type: integer, minimum: 1, maximum: 9007199254740991 }

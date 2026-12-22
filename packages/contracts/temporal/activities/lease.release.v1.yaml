@@ -3,16 +3,16 @@ kind: activity
 execution: control
 owner: resources
 callers:
-  - session.RunWorkflow
-  - humanDesk.HumanStepWorkflow
-input: urn:factory:resources:LeaseReleaseRequest:1
+  - pipeline.WorkItemWorkflow
+input: urn:factory:resources:LeaseReleaseActivityInput:1
 output: urn:factory:resources:LeaseReleaseDisposition:1
 identity: none
-authority: activeAttempt
+authority: workflowControl
 evidence:
   - LeaseReleased
 failures:
-  - invalid_request
+  - access_denied
   - attempt_superseded
-lifecycle: draft
+  - invalid_request
+lifecycle: published
 version: 1.0.0

@@ -5,7 +5,7 @@ owner: remediation
 callers:
   - pipeline.WorkItemWorkflow
 input: urn:factory:remediation:RotationVerificationRequest:1
-output: urn:factory:remediation:RemediationDisposition:1
+output: urn:factory:remediation:RotationVerificationDisposition:1
 identity: none
 authority: workflowControl
 evidence:

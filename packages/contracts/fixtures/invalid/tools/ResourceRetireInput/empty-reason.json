@@ -1,0 +1,8 @@
+{
+  "value": {
+    "commandId": "cmd-2",
+    "resourceId": "res-1",
+    "reason": ""
+  },
+  "rejectedBy": "schema"
+}

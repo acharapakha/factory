@@ -88,6 +88,23 @@ test("each profile rule fails its own fixture and nothing else", () => {
   }
 });
 
+test("the profile refuses an unknown digest annotation value on a Digest reference", () => {
+  withCopyOfSet((dir) => {
+    const file = "schemas/sample/Envelope.schema.yaml";
+    const path = join(dir, file);
+    const schema = readFileSync(path, "utf8");
+    const invalid = schema.replace("x-factory-digest: bytes", "x-factory-digest: unknown");
+    assert.notEqual(invalid, schema);
+    writeFileSync(path, invalid);
+
+    assert.deepEqual(findings(["check", "--only", "profile", "--root", dir]), {
+      code: 1,
+      rules: ["meta-schema"],
+      files: [file],
+    });
+  });
+});
+
 // Why: the wire key pattern is checked at runtime, but callers must not be able to mutate a map.
 test("a declared map generates a readonly record", () => {
   withCopyOfSet((dir) => {
