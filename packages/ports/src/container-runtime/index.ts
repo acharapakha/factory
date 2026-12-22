@@ -17,6 +17,9 @@ export type SafeId = string;
 /** The grammar of {@link SafeId}, checked before constructing names, labels or host paths. */
 export const SAFE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 
+/** Fixed diagnostic text used in `scan_unavailable.reason` so a scanner's raw unavailable reason never reaches an answer or error. */
+export const SCAN_UNAVAILABLE_REASON = "output scanner unavailable";
+
 export type SandboxProfileClass = "sandbox-base" | "sandbox-agy" | "sandbox-claude" | "sandbox-codex";
 export type SandboxAuthMode = "native_isolated" | "token_in_sandbox_exception";
 export type ProviderKind = "claude" | "codex" | "agy";

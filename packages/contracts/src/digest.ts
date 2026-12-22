@@ -2,15 +2,20 @@
 // workflow and domain code, which may import ".", cannot reach node:crypto through it.
 
 import { createHash } from "node:crypto";
+import { PACK_SETS } from "../documents/pack-sets.ts";
+import type { PackManifest, WorkTypePackEntry } from "../generated/index.ts";
 import type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
 import type { Digest } from "../generated/types/common/Digest.ts";
 import type { ApprovalScope } from "../generated/types/security/ApprovalScope.ts";
 import type { ApprovalStepScope } from "../generated/types/security/ApprovalStepScope.ts";
 import type { StepTarget } from "../generated/types/security/StepTarget.ts";
 import { validateCommandReceiptKey } from "../generated/validators/commands.js";
+import { validateDigest } from "../generated/validators/common.js";
+import { validatePackManifest, validateWorkTypePackEntry } from "../generated/validators/packs.js";
 import { validateApprovalScope, validateApprovalStepScope } from "../generated/validators/security.js";
 import { canonicalJson, type JsonValue, plainJson, sortSet } from "./canonical.ts";
 import { checkRules } from "./rules.ts";
+import { declaredFiles, type PackFile } from "./rules-pack.ts";
 
 export type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
 /** `sha256:` and 64 lowercase hex digits (the common Digest schema). */
@@ -323,4 +328,56 @@ export function commandKey(key: CommandReceiptKey): string {
     );
   }
   return uuidV5(COMMAND_KEY_NAMESPACE, canonicalJson(snapshot));
+}
+
+function normalizePack(value: JsonValue, field = ""): JsonValue {
+  if (Array.isArray(value)) {
+    const items = value.map((item: JsonValue) => normalizePack(item));
+    return PACK_SETS.has(field) ? sortSet(items) : items;
+  }
+  if (!isJsonObject(value)) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, normalizePack(child, key)]));
+}
+
+/** Parsed authoring content, independent of comments and file enumeration order. Archive pins use digestBytes. */
+export function packContentDigest(manifest: PackManifest, files: readonly PackFile[]): Digest {
+  const header = plainJson(manifest);
+  if (!validatePackManifest(header)) throw new TypeError("invalid PackManifest");
+  const declared = declaredFiles(header);
+  const remaining = new Map(declared.map(({ path, validate }) => [path, validate]));
+  const snapshot = plainJson(files);
+  if (!Array.isArray(snapshot) || remaining.size !== declared.length || remaining.has("pack.yaml"))
+    throw new TypeError("invalid pack file list");
+  const sorted = snapshot.map((item: JsonValue) => {
+    if (
+      !isJsonObject(item) ||
+      typeof item.path !== "string" ||
+      Object.keys(item).length !== 2 ||
+      !remaining.get(item.path)?.(item.value)
+    )
+      throw new TypeError("invalid or unexpected pack file");
+    remaining.delete(item.path);
+    return { path: item.path, value: item.value };
+  });
+  if (remaining.size > 0) throw new TypeError("missing pack file");
+  sorted.sort((a, b) => (a.path < b.path ? -1 : 1));
+  return digest(normalizePack({ manifest: header, files: sorted }));
+}
+
+/** Admission hashes the resolved entry together with the exact two archive identities. */
+export function effectiveWorkDefinitionDigest(input: {
+  readonly packArchiveDigest: Digest;
+  readonly corePackArchiveDigest: Digest;
+  readonly effectiveEntry: WorkTypePackEntry;
+}): Digest {
+  const snapshot = plainJson(input);
+  if (
+    !isJsonObject(snapshot) ||
+    Object.keys(snapshot).length !== 3 ||
+    !validateDigest(snapshot.packArchiveDigest) ||
+    !validateDigest(snapshot.corePackArchiveDigest) ||
+    !validateWorkTypePackEntry(snapshot.effectiveEntry)
+  )
+    throw new TypeError("invalid effective work definition or archive digest");
+  return digest(normalizePack(snapshot));
 }
