@@ -654,7 +654,13 @@ for (const image of IMAGES) {
           clones,
           Object.fromEntries(Object.keys(clones).map((set) => [set, agy && set === AGY_SET ? "ok" : "-1 1"])),
         );
-        assert.deepEqual(syscalls, { unshareUser: "-1 1", clone3: "-1 38", mountHere: "-1 1" });
+        // sandbox-agy's mount over /tmp passes seccomp (flags 0) and is refused by its AppArmor
+        // profile where that is enforced (EACCES), else by the kernel (EPERM, no capability).
+        assert.deepEqual(syscalls, {
+          unshareUser: "-1 1",
+          clone3: "-1 38",
+          mountHere: agy && appArmorEnforced ? "-1 13" : "-1 1",
+        });
         // Inside agy's namespaces sandbox-agy may make exactly agy's four mounts. Any other flag set
         // is refused by seccomp (EPERM); agy's flag sets with another filesystem type or target are
         // refused by AppArmor (EACCES) on a host with AppArmor, and left to the kernel elsewhere.
@@ -996,6 +1002,18 @@ describe("sandbox-agy: agy runs only inside its own sandbox", () => {
     assert.ok(!run.stderr.includes("sandbox-agy:"), `the wrapper refused or stopped agy: ${run.stderr}`);
     assert.match(run.stdout, /^agy exit 124$/m, "agy did not run until the timeout (it waits for a login)");
     assert.match(run.stdout, /^left: none$/m, "an antigravity process outlived its guard");
+  });
+
+  // agy's own startup check, read from its log (trusted here: no agent runs), must agree with the
+  // wrapper's pre-flight: the exceptions are enough for agy's sandbox, not just for the pre-flight.
+  test("agy's own sandbox check agrees: unavailable under the strict profile, started under its own", () => {
+    const check =
+      "timeout 10 /opt/agy/antigravity --sandbox -p hi --log-file /tmp/agy.log </dev/null >/dev/null 2>&1; " +
+      'echo "enabling=$(grep -c "enabling terminal sandbox" /tmp/agy.log) unavailable=$(grep -c "Terminal sandbox unavailable" /tmp/agy.log)"';
+    const strict = inSandboxAgy(check, "sandbox-base");
+    assert.match(strict.stdout, /^enabling=1 unavailable=1$/m, strict.stdout + strict.stderr);
+    const own = inSandboxAgy(check);
+    assert.match(own.stdout, /^enabling=1 unavailable=0$/m, own.stdout + own.stderr);
   });
 
   test("when the guard dies, agy dies with it", () => {
