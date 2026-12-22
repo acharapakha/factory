@@ -1,6 +1,8 @@
 import type { Duration } from "../common/Duration.ts";
 import type { Id } from "../common/Id.ts";
 import type { Money } from "../common/Money.ts";
+import type { ScheduleDuration } from "../common/ScheduleDuration.ts";
+import type { RemindSchedule } from "../human-desk/RemindSchedule.ts";
 import type { PolicyWidenDelta } from "../settings/PolicyWidenDelta.ts";
 
 /**
@@ -75,7 +77,7 @@ export interface SettingsValues {
     same_failure_repeats: number;
     spend_fraction: number;
   };
-  "human_step.remind_schedule": Duration[];
+  "human_step.remind_schedule": RemindSchedule;
   "machine.providers.claude.cli_version": string;
   "machine.providers.codex.cli_version": string;
   "machine.providers.agy.cli_version": string;
@@ -118,7 +120,7 @@ export interface SettingsValues {
   "evidence.commit_timeout": Duration;
   "evidence.journal.max_bytes": number;
   "evidence.journal.ingest_interval": Duration;
-  "reconcile.interval": Duration;
+  "reconcile.interval": ScheduleDuration;
   "recovery.boot_deadline": Duration;
   "outbox.relay_interval": Duration;
   "outbox.stale_after": Duration;

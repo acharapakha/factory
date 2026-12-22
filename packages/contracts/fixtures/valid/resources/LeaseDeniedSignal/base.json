@@ -1,0 +1,8 @@
+{
+  "value": {
+    "requestId": "req-1",
+    "assignmentId": "asgn-1",
+    "runId": "run-1",
+    "reasonCode": "resource_retired"
+  }
+}

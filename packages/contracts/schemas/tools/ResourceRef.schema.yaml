@@ -1,0 +1,17 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:ResourceRef:1
+title: ResourceRef
+description: Reference and summary returned when a project resource is registered.
+type: object
+additionalProperties: false
+required: [resourceId, name, kind, capacity, status, providerConnector, createdAt]
+properties:
+  resourceId: { $ref: "urn:factory:common:Id:1" }
+  name: { type: string, pattern: "^[a-z][a-z0-9._-]{0,63}$" }
+  kind: { type: string, pattern: "^[a-z][a-z0-9._-]{0,63}$" }
+  capacity: { type: integer, minimum: 1, maximum: 10000 }
+  status:
+    type: string
+    enum: [registering, active, unhealthy, draining, retired, registration_failed]
+  providerConnector: { type: string, pattern: "^[a-z][a-z0-9-]{0,63}$" }
+  createdAt: { $ref: "urn:factory:common:Instant:1" }

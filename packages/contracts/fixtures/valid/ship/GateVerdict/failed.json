@@ -1,7 +1,7 @@
 {
   "value": {
     "variant": "failed",
-    "reasonCode": "out_of_scope",
-    "findingRefs": ["f-1"]
+    "assessmentRef": "assess-2",
+    "reasonCode": "out_of_scope"
   }
 }

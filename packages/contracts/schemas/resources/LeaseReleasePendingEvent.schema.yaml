@@ -1,0 +1,28 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:resources:LeaseReleasePendingEvent:1
+title: LeaseReleasePendingEvent
+description: >-
+  Payload of factory.lease.release_pending.v1: a lease left its held state and awaits access revocation and
+  fenced reset before its slot becomes available.
+type: object
+additionalProperties: false
+required: [leaseId, resourceIds, leaseGeneration, releaseReason]
+properties:
+  leaseId: { $ref: "urn:factory:common:Id:1" }
+  resourceIds:
+    type: array
+    minItems: 1
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  leaseGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  releaseReason:
+    type: string
+    enum:
+      - run_enters_wait
+      - holder_fenced
+      - run_ended
+      - holder_released
+      - lease_expired
+      - hold_deadline
+      - verification_done

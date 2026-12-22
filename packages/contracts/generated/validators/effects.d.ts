@@ -12,6 +12,7 @@ import type { StepDispatchRequest } from "../types/effects/StepDispatchRequest.t
 import type { StepDisposition } from "../types/effects/StepDisposition.ts";
 import type { StepProbeRequest } from "../types/effects/StepProbeRequest.ts";
 import type { StepReconciliation } from "../types/effects/StepReconciliation.ts";
+import type { StepScopeFacts } from "../types/effects/StepScopeFacts.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
 interface Validator<T> {
@@ -32,3 +33,4 @@ export declare const validateStepDispatchRequest: Validator<StepDispatchRequest>
 export declare const validateStepDisposition: Validator<StepDisposition>;
 export declare const validateStepProbeRequest: Validator<StepProbeRequest>;
 export declare const validateStepReconciliation: Validator<StepReconciliation>;
+export declare const validateStepScopeFacts: Validator<StepScopeFacts>;

@@ -6,7 +6,7 @@ callers:
   - humanDesk.HumanStepWorkflow
 input: urn:factory:human-desk:HumanStepObservationRequest:1
 output: urn:factory:human-desk:ExternalObservation:1
-identity: stepKey
+identity: stepObservationSeq
 authority: workflowControl
 evidence:
   - ExternalObserved

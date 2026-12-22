@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:LeaseListInput:1
+title: LeaseListInput
+description: >-
+  Input to the lease_list MCP tool: list project-scoped leases with optional resource, kind, state and
+  pagination filters.
+type: object
+additionalProperties: false
+properties:
+  resourceId: { $ref: "urn:factory:common:Id:1" }
+  kind: { type: string, pattern: "^[a-z][a-z0-9._-]{0,63}$" }
+  state:
+    type: string
+    enum: [held_by_run, held_for_verification, release_pending, resetting, available, quarantined]
+  limit: { type: integer, minimum: 1, maximum: 200 }
+  cursor: { type: string, minLength: 1, maxLength: 512 }
