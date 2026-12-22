@@ -1,0 +1,11 @@
+{
+  "value": {
+    "operationId": "op-1",
+    "stepId": "s-1",
+    "scope": {
+      "projectId": "proj-1",
+      "itemId": "item-1"
+    },
+    "from": "observed"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "value": {
+    "variant": "done",
+    "stepId": "hs-1",
+    "verificationEvidenceRef": "ev-v1",
+    "observationRefs": ["obs-1"],
+    "reportRefs": []
+  }
+}

@@ -8,9 +8,10 @@
     "./api": "./src/api/index.ts"
   },
   "dependencies": {
+    "@fixture/contracts": "workspace:*",
     "@fixture/domain-alpha": "workspace:*",
     "@fixture/kernel": "workspace:*",
     "@fixture/platform-db": "workspace:*",
-    "@fixture/contracts": "workspace:*"
+    "@temporalio/workflow": "^1.28.0"
   }
 }

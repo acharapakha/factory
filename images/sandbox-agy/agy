@@ -3,14 +3,14 @@
 # credential boundary (ADR-0015 v2). agy fails open: when its sandbox cannot start it warns
 # and runs commands unsandboxed. This wrapper trusts nothing agy or the agent can write, such
 # as agy's log; it asks the kernel:
-#   1. Before agy starts, it makes the same namespaces and mounts agy's sandbox makes
-#      (clone with new user, mount, PID and UTS namespaces; / private; two tmpfs; a fresh proc).
+#   1. Before agy starts, it takes the same steps agy's sandbox takes for a command (new user,
+#      mount, PID and UTS namespaces, a new root, pivot_root, a hostname; measured with strace).
 #      If the kernel refuses any step, agy is never started: nothing of the agent's can run.
 #   2. agy then runs under ./guard, which traces it and kills everything under it when a
-#      process is about to run a program in this user namespace, that is outside agy's
-#      sandbox, at that exec (see that file).
-# Also fixed: the flags that could turn the sandbox off or run agy elsewhere, agy's environment
-# (an allowlist), and its config (byte-identical to the image's templates, no symlinks).
+#      process is about to run a program and is not in a finished sandbox (see that file).
+# Also fixed: what a caller may ask for (an allowlist of subcommands and flags; everything that
+# could turn the sandbox off, read other config or run agy elsewhere is outside it), agy's
+# environment (an allowlist), and its config (byte-identical to the image's templates, no symlinks).
 use strict;
 use warnings;
 use POSIX ();
@@ -21,28 +21,49 @@ my $TEMPLATES = '/etc/factory/harness';
 # The container's environment allowlist (profile.json `environment`), plus TERM for a terminal.
 my @ENV_NAMES = qw(HOME LANG PATH NODE_VERSION HOSTNAME TERM HTTPS_PROXY HTTP_PROXY NO_PROXY
   NODE_EXTRA_CA_CERTS SSL_CERT_FILE FACTORY_GATEWAY_URL FACTORY_RUN_TOKEN);
-# Commands that run no agent: passed through (still with the fixed environment).
+# Commands that run no agent: passed through alone, or with --json, or `help` with one name.
 my %PLAIN = map { $_ => 1 } qw(login logout help changelog models usage --help -h --version);
-# Flags that could turn the sandbox off, load other settings or run agy elsewhere.
-my %FIXED = map { $_ => 1 } qw(sandbox log-file settings server no-server remote-agent remote-control hub);
-my %NR = (    # syscall numbers: clone, mount
-  aarch64 => [ 220, 40 ],
-  x86_64  => [ 56,  165 ],
+# What an agent run may use, for `agy` and `agy acp`: flag => 1 when it takes a value.
+my %RUN = (
+  (map { $_ => 0 } qw(-c --continue --dangerously-skip-permissions --disable-slash-commands --new-project)),
+  (map { $_ => 1 } qw(-p --print --prompt -r --resume --conversation --add-dir --agent --effort --input-format
+    --json-schema --mode --model --output-format --print-timeout --project)),
+);
+my %ACP = (
+  (map { $_ => 0 } qw(--dangerously-skip-permissions --disable-telemetry --stdio)),
+  (map { $_ => 1 } qw(--add-dir --agent)),
+);
+my %NR = (    # syscall numbers: clone, mount, umount2, pivot_root, sethostname, mount_setattr
+  aarch64 => [ 220, 40,  39,  41,  161, 442 ],
+  x86_64  => [ 56,  165, 166, 155, 170, 442 ],
 );
 
 sub refuse { print STDERR "sandbox-agy: $_[0]\n"; exit 2 }
 
 my $nr = $NR{ (POSIX::uname())[4] } or refuse('unsupported architecture');
-my ($SYS_CLONE, $SYS_MOUNT) = @$nr;
+my ($SYS_CLONE, $SYS_MOUNT, $SYS_UMOUNT2, $SYS_PIVOT_ROOT, $SYS_SETHOSTNAME, $SYS_MOUNT_SETATTR) = @$nr;
 
 my %env = map { defined $ENV{$_} ? ($_ => $ENV{$_}) : () } @ENV_NAMES;
 %ENV = (%env, AGY_CLI_DISABLE_AUTO_UPDATE => 'true');
 
-exec { $AGY } $AGY, @ARGV or refuse("cannot run agy: $!") if @ARGV && $PLAIN{ $ARGV[0] };
+if (@ARGV && $PLAIN{ $ARGV[0] }) {
+  my ($command, @rest) = @ARGV;
+  my $known = $command eq 'help' ? qr/^[a-z-]+$/ : qr/^--json$/;
+  refuse("$command takes no such argument here") if @rest > 1 || grep { $_ !~ $known } @rest;
+  exec { $AGY } $AGY, @ARGV or refuse("cannot run agy: $!");
+}
 
-for my $arg (@ARGV) {
-  next unless $arg =~ /^-+([^=]+)/;
-  refuse("-$1 is fixed by the image") if $FIXED{ lc $1 };
+# Every argument is an allowed flag, spelled exactly, or the value of the one before it (as agy
+# itself reads them); anything else, a subcommand included, is refused.
+my @mode    = @ARGV && $ARGV[0] eq 'acp' ? shift @ARGV : ();
+my $allowed = @mode ? \%ACP : \%RUN;
+my @left    = @ARGV;
+while (defined(my $arg = shift @left)) {
+  my ($flag, $value) = $arg =~ /^(--?[a-z][a-z-]*)(=.*)?$/s;
+  my $takes_value = defined $flag ? $allowed->{$flag} : undef;
+  refuse('an argument is not one an agent run may use: ' . ($flag // $arg)) unless defined $takes_value;
+  refuse("$flag takes no value") if !$takes_value && defined $value;
+  refuse("$flag needs a value") if $takes_value && !defined $value && !defined shift @left;
 }
 
 # The config agy reads at start is the image's, byte for byte, reached through no symlink.
@@ -66,7 +87,7 @@ sub slurp {
   return scalar <$fh>;
 }
 
-# 1. Pre-flight: agy's sandbox setup, in a child, before agy exists.
+# 1. Pre-flight: the setup of agy's sandbox for a command, in a child, before agy exists.
 my $failed = preflight();
 if (defined $failed) {
   print STDERR "sandbox-agy: the kernel refuses agy's sandbox ($failed); agy not started (fail closed)\n";
@@ -98,6 +119,19 @@ sub preflight {
     $mount->($tmpfs, $sandbox, $tmpfs, $zero);
     mkdir $sproc or $fail->("mkdir: $!");
     $mount->($proc, $sproc, $proc, 0xe);       # MS_NOSUID|MS_NODEV|MS_NOEXEC
+    # Then what a command's sandbox adds: a host path bound read-only, a fresh /dev/shm, the root
+    # made read-only and switched to.
+    my $done = sub { $_[1] == 0 or $fail->("$_[0]: $!") };
+    my ($usr, $susr, $sshm, $name, $rdonly) = ('/usr', "$sandbox/usr", "$sandbox/dev/shm", 'sandbox', pack('Q4', 1, 0, 0, 0));
+    mkdir $_ or $fail->("mkdir: $!") for $susr, "$sandbox/dev", $sshm;
+    $mount->($usr, $susr, $zero, 0x45000);     # MS_BIND|MS_REC|MS_PRIVATE
+    # AT_FDCWD; AT_SYMLINK_NOFOLLOW|AT_RECURSIVE; MOUNT_ATTR_RDONLY
+    $done->("mount_setattr $susr", syscall($SYS_MOUNT_SETATTR, -100, $susr, 0x8100, $rdonly, 32));
+    $mount->($tmpfs, $sshm, $tmpfs, 0x6);      # MS_NOSUID|MS_NODEV
+    $mount->($none, $sandbox, $zero, 0x1021);  # MS_BIND|MS_REMOUNT|MS_RDONLY
+    $done->('pivot_root', syscall($SYS_PIVOT_ROOT, $sandbox, $sandbox));
+    $done->('umount2 /', syscall($SYS_UMOUNT2, $root, 2));    # MNT_DETACH
+    $done->('sethostname', syscall($SYS_SETHOSTNAME, $name, length $name));
     POSIX::_exit(0);
   }
   close $go_r;
@@ -120,5 +154,5 @@ sub write_proc {
   return (syswrite($fh, $value) // 0) == length $value && close $fh;
 }
 
-# 2. Run agy under the guard, which watches it with the kernel's view of namespaces.
-exec { $GUARD } $GUARD, $AGY, '--sandbox', @ARGV or refuse("cannot run the guard: $!");
+# 2. Run agy under the guard, which checks every program started under it.
+exec { $GUARD } $GUARD, $AGY, @mode, '--sandbox', @ARGV or refuse("cannot run the guard: $!");

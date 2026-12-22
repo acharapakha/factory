@@ -1,0 +1,14 @@
+import type { ErrorObject } from "ajv";
+import type { BoundIntakeSignal } from "../types/pipeline/BoundIntakeSignal.ts";
+import type { OwnerCommand } from "../types/pipeline/OwnerCommand.ts";
+import type { OwnerCommandDisposition } from "../types/pipeline/OwnerCommandDisposition.ts";
+
+/** A standalone Ajv validator: a type guard that leaves its errors on the function. */
+interface Validator<T> {
+  (data: unknown): data is T;
+  errors?: ErrorObject[] | null;
+}
+
+export declare const validateBoundIntakeSignal: Validator<BoundIntakeSignal>;
+export declare const validateOwnerCommand: Validator<OwnerCommand>;
+export declare const validateOwnerCommandDisposition: Validator<OwnerCommandDisposition>;

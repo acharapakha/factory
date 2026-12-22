@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:ApprovalRef:1
+title: ApprovalRef
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The result of approval.request.v1: the approval, the digest of the scope its response binds, and its state.
+type: object
+additionalProperties: false
+required: [approvalId, scopeDigest, state]
+properties:
+  approvalId: { $ref: "urn:factory:common:Id:1" }
+  scopeDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  state: { type: string, enum: [pending, approved, denied, expired, voided, consumed] }

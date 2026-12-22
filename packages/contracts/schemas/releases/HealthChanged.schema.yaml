@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:HealthChanged:1
+title: HealthChanged
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The signal releases.healthChanged.v1: a new health observation for a target scope, with its evidence.
+type: object
+additionalProperties: false
+required: [targetScope, observation, evidenceRef, observedAt]
+properties:
+  targetScope: { $ref: "urn:factory:common:Scope:1" }
+  observation: { type: string, enum: [healthy, degraded_version_incompatible, degraded_behaviour, failed] }
+  evidenceRef: { $ref: "urn:factory:common:Id:1" }
+  observedAt: { $ref: "urn:factory:common:Instant:1" }

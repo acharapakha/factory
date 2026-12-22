@@ -1,0 +1,273 @@
+{
+  "description": "Turn execution sub-machine",
+  "initial": "binding_batch",
+  "states": [
+    "binding_batch",
+    "presenting",
+    "awaiting_input_handoff",
+    "executing",
+    "recovering_handoff",
+    "committing",
+    "stopping_handoff",
+    "limit_hit",
+    "idle_handoff",
+    "awaiting_approval_handoff",
+    "completed_handoff",
+    "attempt_superseded_exit",
+    "suspended_handoff",
+    "failover_handoff",
+    "abandoned_handoff"
+  ],
+  "final": [
+    "awaiting_input_handoff",
+    "idle_handoff",
+    "awaiting_approval_handoff",
+    "completed_handoff",
+    "stopping_handoff",
+    "suspended_handoff",
+    "failover_handoff",
+    "attempt_superseded_exit",
+    "abandoned_handoff"
+  ],
+  "events": [
+    "batch_bound",
+    "inbox_empty",
+    "delivery_refused_by_policy",
+    "adapter_turn_started",
+    "crash_before_input",
+    "adapter_incompatible",
+    "adapter_turn_completed",
+    "cmd_authorized_stop",
+    "cmd_cancel",
+    "run_fenced",
+    "adapter_turn_limit",
+    "process_killed",
+    "heartbeat_lost",
+    "adapter_error",
+    "turn_committed",
+    "attempt_superseded",
+    "policy_wait_reset",
+    "policy_failover_next_profile",
+    "attempt_replaced",
+    "provider_down",
+    "commit_retry"
+  ],
+  "transitions": [
+    {
+      "from": "binding_batch",
+      "event": "batch_bound",
+      "to": "presenting"
+    },
+    {
+      "from": "binding_batch",
+      "event": "inbox_empty",
+      "to": "awaiting_input_handoff",
+      "guard": "objective_waiting"
+    },
+    {
+      "from": "binding_batch",
+      "event": "delivery_refused_by_policy",
+      "to": "binding_batch"
+    },
+    {
+      "from": "presenting",
+      "event": "adapter_turn_started",
+      "to": "executing"
+    },
+    {
+      "from": "presenting",
+      "event": "crash_before_input",
+      "to": "recovering_handoff"
+    },
+    {
+      "from": "presenting",
+      "event": "adapter_incompatible",
+      "to": "recovering_handoff"
+    },
+    {
+      "from": "executing",
+      "event": "adapter_turn_completed",
+      "to": "committing"
+    },
+    {
+      "from": "executing",
+      "event": "cmd_authorized_stop",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "executing",
+      "event": "cmd_cancel",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "executing",
+      "event": "run_fenced",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "executing",
+      "event": "adapter_turn_limit",
+      "to": "limit_hit"
+    },
+    {
+      "from": "executing",
+      "event": "process_killed",
+      "to": "recovering_handoff"
+    },
+    {
+      "from": "executing",
+      "event": "heartbeat_lost",
+      "to": "recovering_handoff"
+    },
+    {
+      "from": "executing",
+      "event": "adapter_error",
+      "to": "recovering_handoff"
+    },
+    {
+      "from": "committing",
+      "event": "turn_committed",
+      "to": "idle_handoff",
+      "guard": "end_or_max_steps"
+    },
+    {
+      "from": "committing",
+      "event": "turn_committed",
+      "to": "awaiting_input_handoff",
+      "guard": "waiting"
+    },
+    {
+      "from": "committing",
+      "event": "turn_committed",
+      "to": "awaiting_approval_handoff",
+      "guard": "approval_required"
+    },
+    {
+      "from": "committing",
+      "event": "turn_committed",
+      "to": "completed_handoff"
+    },
+    {
+      "from": "committing",
+      "event": "attempt_superseded",
+      "to": "attempt_superseded_exit"
+    },
+    {
+      "from": "limit_hit",
+      "event": "policy_wait_reset",
+      "to": "suspended_handoff"
+    },
+    {
+      "from": "limit_hit",
+      "event": "policy_failover_next_profile",
+      "to": "failover_handoff"
+    },
+    {
+      "from": "recovering_handoff",
+      "event": "attempt_replaced",
+      "to": "committing",
+      "guard": "journal_completed"
+    },
+    {
+      "from": "recovering_handoff",
+      "event": "attempt_replaced",
+      "to": "binding_batch",
+      "guard": "adopted_staged_or_rehydrated"
+    },
+    {
+      "from": "recovering_handoff",
+      "event": "adapter_incompatible",
+      "to": "failover_handoff"
+    },
+    {
+      "from": "recovering_handoff",
+      "event": "provider_down",
+      "to": "failover_handoff"
+    },
+    {
+      "from": "binding_batch",
+      "event": "inbox_empty",
+      "to": "abandoned_handoff"
+    },
+    {
+      "from": "committing",
+      "event": "commit_retry",
+      "to": "committing"
+    },
+    {
+      "from": "binding_batch",
+      "event": "cmd_authorized_stop",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "binding_batch",
+      "event": "cmd_cancel",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "binding_batch",
+      "event": "run_fenced",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "presenting",
+      "event": "cmd_authorized_stop",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "presenting",
+      "event": "cmd_cancel",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "presenting",
+      "event": "run_fenced",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "committing",
+      "event": "cmd_authorized_stop",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "committing",
+      "event": "cmd_cancel",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "committing",
+      "event": "run_fenced",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "limit_hit",
+      "event": "cmd_authorized_stop",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "limit_hit",
+      "event": "cmd_cancel",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "limit_hit",
+      "event": "run_fenced",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "recovering_handoff",
+      "event": "cmd_authorized_stop",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "recovering_handoff",
+      "event": "cmd_cancel",
+      "to": "stopping_handoff"
+    },
+    {
+      "from": "recovering_handoff",
+      "event": "run_fenced",
+      "to": "stopping_handoff"
+    }
+  ]
+}

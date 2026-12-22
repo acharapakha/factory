@@ -13,6 +13,7 @@ tables:
     reason: "the fixture's one co-write"
 activities:
   imports: [kernel]
+  implements: [flow.greet.v1]
 ---
 
 # session (feature)

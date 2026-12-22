@@ -92,7 +92,9 @@ export function renderMachine(name: string, source: string, machine: Machine): s
   lines.push(`export function ${camel(name)}Step(`);
   lines.push(`  tag: ${tag},`);
   lines.push(`  type: ${P}EventType,`);
-  lines.push(`  guard: (g: ${P}Guard) => boolean,`);
+  // A machine without guards never calls it; the underscore says so to the linter.
+  const guardParam = machine.transitions.some((t) => t.guard !== undefined) ? "guard" : "_guard";
+  lines.push(`  ${guardParam}: (g: ${P}Guard) => boolean,`);
   lines.push(`): { id: ${P}TransitionId; to: ${tag} } | null {`);
   lines.push("  switch (tag) {");
   for (const [state, byEvent] of grouped(machine, ids)) {

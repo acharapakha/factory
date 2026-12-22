@@ -1,0 +1,38 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:RunOutcome:1
+title: RunOutcome
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The result of session.RunWorkflow.v1: the run machine's final state. A stopped run is not final, so it is no outcome.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, runId, resultRef]
+    properties:
+      variant: { const: completed }
+      runId: { $ref: "urn:factory:common:RunId:1" }
+      resultRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, runId, cause]
+    properties:
+      variant: { const: failed }
+      runId: { $ref: "urn:factory:common:RunId:1" }
+      cause: { type: string, enum: [recovery_exhausted, provision_failed, auth_isolation_unsupported] }
+  - type: object
+    additionalProperties: false
+    required: [variant, runId, cause]
+    properties:
+      variant: { const: superseded }
+      runId: { $ref: "urn:factory:common:RunId:1" }
+      cause: { type: string, enum: [failover_decided, successor_started] }
+      successorRunId: { $ref: "urn:factory:common:RunId:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, runId]
+    properties:
+      variant: { const: cancelled }
+      runId: { $ref: "urn:factory:common:RunId:1" }

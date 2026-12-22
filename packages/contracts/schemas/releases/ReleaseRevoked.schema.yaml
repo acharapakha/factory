@@ -1,0 +1,17 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:ReleaseRevoked:1
+title: ReleaseRevoked
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The signal releases.revoked.v1: a component, by digest, is revoked in a scope from a time on, with the manifests that contain it.
+type: object
+additionalProperties: false
+required: [revocationId, componentDigest, scope, effectiveAt, affectedManifestRefs]
+properties:
+  revocationId: { $ref: "urn:factory:common:Id:1" }
+  componentDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+  scope: { $ref: "urn:factory:common:Scope:1" }
+  effectiveAt: { $ref: "urn:factory:common:Instant:1" }
+  affectedManifestRefs:
+    { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }

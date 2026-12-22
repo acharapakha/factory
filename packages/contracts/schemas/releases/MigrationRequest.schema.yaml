@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:MigrationRequest:1
+title: MigrationRequest
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of releases.checkMigration.v1: whether an item may move from its manifest to a target manifest under a migration plan.
+type: object
+additionalProperties: false
+required: [projectId, itemId, itemManifestRef, targetManifestRef, planRef]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  itemManifestRef: { $ref: "urn:factory:common:Id:1" }
+  targetManifestRef: { $ref: "urn:factory:common:Id:1" }
+  planRef: { $ref: "urn:factory:common:Id:1" }

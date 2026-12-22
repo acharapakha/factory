@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:RefusedDelivery:1
+title: RefusedDelivery
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it
+  moves to published.
+description: >-
+  A delivery left out of a batch or a presentation, with the rule that refused it.
+type: object
+additionalProperties: false
+required: [deliveryId, rule]
+properties:
+  deliveryId: { $ref: "urn:factory:common:Id:1" }
+  rule: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }

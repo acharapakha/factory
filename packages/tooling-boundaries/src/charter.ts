@@ -29,8 +29,31 @@ export interface Tables {
   readonly co_writes?: CoWrite | "none";
 }
 
-/** A feature zone; only its imports are read here. */
-export type Zone = { readonly imports?: readonly string[] } | "none";
+/** A feature zone: the units it imports, plus the fields of its kind. */
+export type Zone<T = object> = ({ readonly imports?: readonly string[] } & T) | "none";
+
+/** A workflow zone's types and the Temporal contracts it calls and receives, by name. */
+export interface WorkflowFields {
+  readonly types?: readonly string[];
+  readonly calls?: {
+    readonly activities?: readonly string[];
+    readonly children?: readonly string[];
+    readonly signals?: readonly string[];
+    readonly cancels?: readonly string[];
+  };
+  readonly receives?: { readonly signals?: readonly string[]; readonly updates?: readonly string[] };
+}
+
+/** An activity zone's activities, by contract name. */
+export interface ActivityFields {
+  readonly implements?: readonly string[];
+}
+
+/** An `api` zone's handlers and the signals and Updates they dispatch through the outbox. */
+export interface ApiFields {
+  readonly handlers?: readonly string[];
+  readonly dispatches?: readonly string[];
+}
 
 /** The front matter fields the checks read. The schema file is the full definition. */
 export interface CharterFrontMatter {
@@ -47,10 +70,10 @@ export interface CharterFrontMatter {
   /** The port a connector implements: a port name, or `ports/<port>`. */
   readonly implements_port?: string;
   readonly tables?: Tables;
-  readonly workflow?: Zone;
-  readonly activities?: Zone;
-  readonly host_activities?: Zone;
-  readonly api?: Zone;
+  readonly workflow?: Zone<WorkflowFields>;
+  readonly activities?: Zone<ActivityFields>;
+  readonly host_activities?: Zone<ActivityFields>;
+  readonly api?: Zone<ApiFields>;
 }
 
 export interface Charter {
@@ -135,3 +158,13 @@ export function validCharters(root: string, units: readonly Unit[]): ReadonlyMap
   }
   return charters;
 }
+
+/** The marker a charter puts after a contract name that contracts does not declare yet. */
+const PROVISIONAL = " (p)";
+
+/** A charter's contract name without its provisional marker. */
+export const contractId = (name: string): string =>
+  name.endsWith(PROVISIONAL) ? name.slice(0, -PROVISIONAL.length) : name;
+
+/** Whether a charter marks a contract name as provisional. */
+export const isProvisional = (name: string): boolean => name.endsWith(PROVISIONAL);

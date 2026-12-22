@@ -1,0 +1,11 @@
+{
+  "value": {
+    "targetScope": {
+      "projectId": "proj-1"
+    },
+    "observation": "ok",
+    "evidenceRef": "health-2",
+    "observedAt": "2026-12-22T10:00:00.000Z"
+  },
+  "rejectedBy": "schema"
+}

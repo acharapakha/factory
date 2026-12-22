@@ -105,6 +105,7 @@
     {
       "i": "auth",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {
@@ -204,6 +205,7 @@
       "i": "turn",
       "e": "attempt_replaced",
       "g": {
+        "journal_completed": false,
         "adopted_staged_or_rehydrated": true
       },
       "expect": "binding_batch"

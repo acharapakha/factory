@@ -2,9 +2,13 @@
   "name": "@fixture/feature-flow",
   "private": true,
   "exports": {
-    "./workflows": { "types": "./src/workflows/index.ts", "default": "./src/workflows/main.ts" }
+    "./workflows": {
+      "types": "./src/workflows/index.ts",
+      "default": "./src/workflows/main.ts"
+    }
   },
   "dependencies": {
-    "@fixture/domain-alpha": "workspace:*"
+    "@fixture/domain-alpha": "workspace:*",
+    "@temporalio/workflow": "^1.28.0"
   }
 }

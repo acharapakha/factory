@@ -1,0 +1,8 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "triggerId": "trig-2",
+    "trigger": "stage_boundary"
+  }
+}

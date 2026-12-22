@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanReportRef:1
+title: HumanReportRef
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The signal humanDesk.reportReceived.v1: a person's report on a human step, by reference, with the outcome they reported. A report is an assertion; only verification ends the step.
+type: object
+additionalProperties: false
+required: [stepId, reportId, outcome]
+properties:
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  reportId: { $ref: "urn:factory:common:Id:1" }
+  outcome: { type: string, enum: [done, failed, unsure] }

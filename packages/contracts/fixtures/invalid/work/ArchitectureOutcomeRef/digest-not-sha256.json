@@ -1,0 +1,8 @@
+{
+  "value": {
+    "outcomeId": "arch-1",
+    "revision": "r2",
+    "manifestDigest": "md5:abc"
+  },
+  "rejectedBy": "schema"
+}

@@ -1,0 +1,15 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "runId": "run-1",
+    "triggerId": "trig-1",
+    "trigger": "manual",
+    "report": {
+      "schemaVersion": 1,
+      "triggerId": "trig-1",
+      "evidenceRefs": []
+    }
+  },
+  "rejectedBy": "schema"
+}

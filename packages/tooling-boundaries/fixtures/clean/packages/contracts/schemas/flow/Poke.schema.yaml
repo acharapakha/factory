@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:fixture:flow:Poke:1
+title: Poke
+description: A closed union of closed variants, one by reference.
+oneOf:
+  - $ref: urn:fixture:flow:Nudge:1
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: stop }

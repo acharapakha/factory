@@ -1,0 +1,24 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:effects:StepDispatchRequest:1
+title: StepDispatchRequest
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of effect.dispatch.v1: dispatch one step of an operation for one dispatch attempt, rechecked under the current fence. A step that needs approval names the approval and the step-scope digest it consumes.
+type: object
+additionalProperties: false
+required: [operationId, operationKey, stepId, scope, dispatchAttemptId]
+properties:
+  operationId: { $ref: "urn:factory:common:Id:1" }
+  operationKey: { $ref: "urn:factory:common:Id:1" }
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  scope: { $ref: "urn:factory:common:Scope:1" }
+  dispatchAttemptId: { $ref: "urn:factory:common:Id:1" }
+  fence: { $ref: "urn:factory:common:Fence:1" }
+  approval:
+    type: object
+    additionalProperties: false
+    required: [approvalId, stepScopeDigest]
+    properties:
+      approvalId: { $ref: "urn:factory:common:Id:1" }
+      stepScopeDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }

@@ -2564,14 +2564,24 @@ const schema77 = {
     variant: { $ref: "urn:factory:common:Id:1" },
     parameters: {
       type: "object",
-      description: "Named string parameters; any name, as the condition defines it.",
-      "x-factory-map": { key: "^[\\s\\S]*$" },
+      description:
+        "Named string parameters; any name the condition defines, except an authority field, which trusted code derives and a condition cannot set.",
+      "x-factory-map": {
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[\\s\\S]*$",
+      },
       additionalProperties: false,
-      patternProperties: { "^[\\s\\S]*$": { type: "string" } },
+      patternProperties: {
+        "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[\\s\\S]*$": {
+          type: "string",
+        },
+      },
     },
   },
 };
-const pattern44 = new RegExp("^[\\s\\S]*$", "u");
+const pattern44 = new RegExp(
+  "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[\\s\\S]*$",
+  "u",
+);
 function validate35(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -2678,7 +2688,8 @@ function validate35(
             if (typeof data1[key2] !== "string") {
               const err5 = {
                 instancePath: instancePath + "/parameters/" + key2.replace(/~/g, "~0").replace(/\//g, "~1"),
-                schemaPath: "#/properties/parameters/patternProperties/%5E%5B%5Cs%5CS%5D*%24/type",
+                schemaPath:
+                  "#/properties/parameters/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)%5B%5Cs%5CS%5D*%24/type",
                 keyword: "type",
                 params: { type: "string" },
                 message: "must be string",
@@ -5852,14 +5863,14 @@ const schema109 = {
     probe: { type: "string", pattern: "^[a-z][a-z0-9_]{0,63}$" },
     absenceAuthoritativeAfter: {
       description:
-        "A Duration (the pattern of common Duration, repeated because the profile has no untagged union), or never when absence can never be established.",
+        "A fixed-length duration (the pattern of common Duration without mo, since a month has no fixed length), or never when absence can never be established.",
       type: "string",
-      pattern: "^([0-9]+(ms|s|m|h|d|mo)|never)$",
+      pattern: "^([0-9]+(ms|s|m|h|d)|never)$",
     },
     tier: { type: "string", enum: ["T0", "T1", "T2", "T3"] },
   },
 };
-const pattern77 = new RegExp("^([0-9]+(ms|s|m|h|d|mo)|never)$", "u");
+const pattern77 = new RegExp("^([0-9]+(ms|s|m|h|d)|never)$", "u");
 function validate48(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -6437,8 +6448,8 @@ function validate48(
             instancePath: instancePath + "/absenceAuthoritativeAfter",
             schemaPath: "#/properties/absenceAuthoritativeAfter/pattern",
             keyword: "pattern",
-            params: { pattern: "^([0-9]+(ms|s|m|h|d|mo)|never)$" },
-            message: 'must match pattern "' + "^([0-9]+(ms|s|m|h|d|mo)|never)$" + '"',
+            params: { pattern: "^([0-9]+(ms|s|m|h|d)|never)$" },
+            message: 'must match pattern "' + "^([0-9]+(ms|s|m|h|d)|never)$" + '"',
           };
           if (vErrors === null) {
             vErrors = [err32];

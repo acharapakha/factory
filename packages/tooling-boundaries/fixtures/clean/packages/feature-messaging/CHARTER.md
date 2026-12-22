@@ -4,6 +4,8 @@ name: messaging
 purpose: A fixture unit of kind feature.
 tables:
   owns: [deliveries]
+api:
+  dispatches: [flow.poke.v1]
 ---
 
 # messaging (feature)

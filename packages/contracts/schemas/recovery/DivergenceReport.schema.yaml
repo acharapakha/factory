@@ -1,0 +1,35 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:recovery:DivergenceReport:1
+title: DivergenceReport
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The result of recovery.checkDivergence.v1: the scope is consistent, or flagged with at least one divergence, each naming its check and subject. A report never changes control state.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, scope, checkedAt]
+    properties:
+      variant: { const: consistent }
+      scope: { $ref: "urn:factory:recovery:ReconciliationScope:1" }
+      checkedAt: { $ref: "urn:factory:common:Instant:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, scope, checkedAt, divergences]
+    properties:
+      variant: { const: flagged }
+      scope: { $ref: "urn:factory:recovery:ReconciliationScope:1" }
+      checkedAt: { $ref: "urn:factory:common:Instant:1" }
+      divergences:
+        type: array
+        minItems: 1
+        items:
+          type: object
+          additionalProperties: false
+          required: [divergenceId, check, subjectId]
+          properties:
+            divergenceId: { $ref: "urn:factory:common:Id:1" }
+            check: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+            subjectId: { $ref: "urn:factory:common:Id:1" }

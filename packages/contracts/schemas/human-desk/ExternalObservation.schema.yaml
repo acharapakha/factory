@@ -1,0 +1,25 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:ExternalObservation:1
+title: ExternalObservation
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The result of humanDesk.observeStep.v1, the only emitter of external.observed: the target was seen in the expected state, with the recorded observation, or it was not, which emits nothing.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, stepId, evidenceRef, observedAt]
+    properties:
+      variant: { const: observed }
+      stepId: { $ref: "urn:factory:common:Id:1" }
+      evidenceRef: { $ref: "urn:factory:common:Id:1" }
+      observedAt: { $ref: "urn:factory:common:Instant:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, stepId, observedAt]
+    properties:
+      variant: { const: not_observed }
+      stepId: { $ref: "urn:factory:common:Id:1" }
+      observedAt: { $ref: "urn:factory:common:Instant:1" }

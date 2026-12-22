@@ -1,19 +1,25 @@
 #!/usr/bin/perl
 # sandbox-agy's guard: `guard <program> [args]` runs the program traced (ptrace), with every
-# process and thread under it, and kills them all before any process runs a new program in the
-# guard's own user namespace, unless that program is <program> itself.
-# agy's terminal sandbox runs each command in a new user namespace, so for agy
-# (sandbox-agy/agy runs `guard /opt/agy/antigravity --sandbox ...`) such an exec is a command
-# about to run outside agy's sandbox. The check runs at the exec stop, after the kernel has
-# loaded the new program and before its first instruction, and reads only the kernel's view
-# (/proc/<pid>/ns/user, /proc/<pid>/exe): nothing the program or the agent can write.
+# process and thread under it. When a process is about to run any program but <program> itself,
+# it must be inside a finished sandbox; if it is not, the guard kills everything it traces.
+# sandbox-agy/agy runs `guard /opt/agy/antigravity --sandbox ...`: agy builds each sandbox by
+# running its own binary in new namespaces, so only that binary may run before the sandbox is
+# done, and a command agy starts outside its sandbox, or in one half built, never runs.
+# "Finished" is the end state of agy's own setup, measured with strace on agy 1.6.1. In order: new
+# user, mount, PID and UTS namespaces; a new root filled and made read-only; pivot_root and
+# detaching the old root; every capability dropped; agy's seccomp filter, last. The guard checks
+# each of them (unfinished() below). The container already sets no_new_privs, so that proves
+# nothing and is not checked.
+# The check runs at the exec stop, after the kernel has loaded the new program and before its
+# first instruction, and reads only the kernel's view in /proc: nothing the program or the agent
+# can write. Not visible from here, so not checked: what agy's seccomp filter denies (only that
+# one was added), and whether the paths agy put in the new root hide the login.
 # Every tracee is killed when the guard exits for any reason (PTRACE_O_EXITKILL), the program's
-# own exit included. Only code
-# already running in the guard's user namespace could start an untraced child (CLONE_UNTRACED);
-# the only such code is the program itself, since every other exec there is stopped first.
+# own exit included. No process can start an untraced child: the image's seccomp policy refuses
+# clone with CLONE_UNTRACED, and clone3, whose flags seccomp cannot see.
 use strict;
 use warnings;
-use Cwd ();
+use Errno ();
 use POSIX ();
 
 my %PTRACE_NR = (aarch64 => 117, x86_64 => 101);
@@ -26,10 +32,65 @@ sub refuse { print STDERR "sandbox-agy: $_[0]\n"; exit 2 }
 
 my ($program, @args) = @ARGV;
 refuse('usage: guard /absolute/program [args]') unless defined $program && $program =~ m{^/};
-# /proc/<pid>/exe names the file itself, symlinks resolved.
-my $allowed = Cwd::abs_path($program) // refuse("cannot resolve $program: $!");
+# The program is known by its file (device and inode), whatever path a sandbox shows it under.
+my $allowed = file_id($program) // refuse("cannot find $program: $!");
 my $SYS_PTRACE = $PTRACE_NR{ (POSIX::uname())[4] } or refuse('unsupported architecture');
-my $own_userns = readlink '/proc/self/ns/user' or refuse("cannot read this process's user namespace: $!");
+my %own = view('self') or refuse("cannot read this process's own state: $!");
+
+sub file_id { my @s = stat $_[0] or return; return "$s[0]:$s[1]" }
+
+sub slurp {
+  open my $fh, '<', $_[0] or return;
+  my $text = '';
+  while (1) {
+    my $n = sysread $fh, $text, 65536, length $text;
+    return unless defined $n;    # a failed read is not an empty file; $! says why
+    return $text if $n == 0;
+  }
+}
+
+# What the kernel says about a process, or nothing when any part cannot be read.
+sub view {
+  my ($pid) = @_;
+  my %view = (exe => file_id("/proc/$pid/exe") // return);
+  $view{$_} = readlink("/proc/$pid/ns/$_") // return for qw(user mnt pid uts);
+  my $status = slurp("/proc/$pid/status") // return;
+  ($view{filters}) = $status =~ /^Seccomp_filters:\s*(\d+)$/m or return;
+  my @caps = $status =~ /^Cap(?:Inh|Prm|Eff|Bnd|Amb):\s*([0-9a-f]+)$/mg;
+  return unless @caps == 5;
+  $view{caps} = grep { /[^0]/ } @caps;
+  # Every mount at the process's /, as "<type> <ro or rw>": two of them when the old root is still there.
+  my $mounts = slurp("/proc/$pid/mountinfo") // return;
+  $view{root} = join ', ', map { m{^\d+ \d+ \S+ \S+ / (r[ow])\S* .*?- (\S+) } ? "$2 $1" : () } split /\n/, $mounts;
+  return %view;
+}
+
+# The first part of agy's sandbox setup the process lacks, or undef when the sandbox is finished.
+sub unfinished {
+  my (%p) = @_;
+  for my $ns (qw(user mnt pid uts)) { return "no $ns namespace of its own" if $p{$ns} eq $own{$ns} }
+  return "its root is not one new read-only tmpfs but: $p{root}" unless $p{root} eq 'tmpfs ro';
+  return 'it holds capabilities' if $p{caps};
+  return 'no seccomp filter of its own' unless $p{filters} > $own{filters};
+  return;
+}
+
+# Whether a tracee is gone: killed, or exiting (its exit is then reported by waitpid). A killed
+# process takes a moment to get there, so this waits up to a second; one that cannot be read is not gone.
+sub gone {
+  my ($pid) = @_;
+  for (1 .. 100) {
+    $! = 0;
+    my $status = slurp("/proc/$pid/status");
+    # No such file, or no such process: gone. Any other failure says nothing about the process.
+    return $! == Errno::ENOENT || $! == Errno::ESRCH unless defined $status;
+    return 1 if $status =~ /^State:\s*[ZX]/m;
+    select undef, undef, undef, 0.01;
+  }
+  return 0;
+}
+
+sub stop_all { print STDERR "sandbox-agy: $_[0]; $program stopped (fail closed)\n"; exit 3 }    # EXITKILL
 
 # The child waits until it is traced, then execs the program (its first checked exec).
 pipe(my $go_r, my $go_w) or refuse("pipe: $!");
@@ -63,17 +124,21 @@ while (1) {
   }
   my ($signal, $event) = (($st >> 8) & 0xff, ($st >> 16) & 0xff);
   if ($event == $EVENT_EXEC) {
-    my $userns = readlink "/proc/$pid/ns/user";
-    my $exe    = readlink "/proc/$pid/exe";
-    if (!defined $userns || !defined $exe || ($userns eq $own_userns && $exe ne $allowed)) {
-      kill 'KILL', $pid;
-      my $what = $exe // "process $pid";
-      print STDERR "sandbox-agy: $what was about to run outside the sandbox; $program stopped (fail closed)\n";
-      exit 3;    # PTRACE_O_EXITKILL kills every tracee
+    my %view = view($pid);
+    if (!%view) {
+      next if gone($pid);
+      stop_all("cannot read the state of process $pid at its exec");
+    }
+    if ($view{exe} ne $allowed && defined(my $lacks = unfinished(%view))) {
+      my $exe = readlink("/proc/$pid/exe") // "process $pid";
+      stop_all("$exe was about to run outside the sandbox ($lacks)");
     }
     $signal = 0;
   }
   # Other ptrace events and stops resume as they were; a signal-delivery stop gets its signal back.
   $signal = 0 if $event != 0;
-  syscall($SYS_PTRACE, $PTRACE_CONT, $pid, $zero, $signal);
+  next if syscall($SYS_PTRACE, $PTRACE_CONT, $pid, $zero, $signal) == 0;
+  # A tracee killed while stopped cannot be resumed (ESRCH); one that is still there would hang.
+  my $why = $!;
+  stop_all("cannot resume process $pid ($why)") unless $why == Errno::ESRCH && gone($pid);
 }

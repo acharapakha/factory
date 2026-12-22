@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:OutcomeInputs:1
+title: OutcomeInputs
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of knowledge.recordAdr.v1: the architecture outcome to record, for one revision of an item.
+type: object
+additionalProperties: false
+required: [itemId, revision, outcome]
+properties:
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  revision: { $ref: "urn:factory:common:Id:1" }
+  outcome: { $ref: "urn:factory:work:ArchitectureOutcome:1" }

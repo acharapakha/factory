@@ -1,0 +1,6 @@
+{
+  "value": {
+    "provider": "provider-a"
+  },
+  "rejectedBy": "schema"
+}

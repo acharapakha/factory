@@ -7,11 +7,12 @@ import { join } from "node:path";
 import { parseDocument } from "yaml";
 import formats from "../src/formats.ts";
 import { checkRules } from "../src/rules.ts";
+import { authorityFields } from "./authority.ts";
 import type { Finding } from "./checks.ts";
 import { DOCUMENTS, type DocumentSource, formatJson } from "./documents.ts";
 import { expand, lintedSchemas, validatorAjv } from "./generate.ts";
 import { isTemplate } from "./profile.ts";
-import { isJson, isObject, type JsonObject, mapSchema } from "./schemas.ts";
+import { isJson, isObject, type JsonObject } from "./schemas.ts";
 
 export const TOOLS_FILE = "mcp/tools.yaml";
 export const CATALOGUE_FILE = `${DOCUMENTS}/mcp-catalogue.v1.json`;
@@ -55,62 +56,6 @@ function loadTools(root: string): Tool[] | Finding {
 }
 
 const nameOf = (entry: JsonObject, i: number): string => (typeof entry.name === "string" ? entry.name : `entry ${i}`);
-
-/**
- * Fields that carry authority. The host derives them from the session (who calls, in which project, under
- * which fence, with which labels and approvals); a tool input that holds one would let the caller choose it.
- */
-const AUTHORITY: ReadonlySet<string> = new Set([
-  "actor",
-  "actorRef",
-  "projectId",
-  "generation",
-  "fence",
-  "labels",
-  "approvalRef",
-  "approvalId",
-  "approvals",
-]);
-
-/** Whether a schema node can hold an object: it says so, or it constrains nothing that would rule one out. */
-function admitsObject(node: JsonObject): boolean {
-  const type = node.type;
-  if (type === "object" || (Array.isArray(type) && type.includes("object"))) return true;
-  if (type !== undefined) return false;
-  return node.$ref === undefined && node.const === undefined && node.enum === undefined && node.oneOf === undefined;
-}
-
-/**
- * The authority fields an input schema admits anywhere inside it, through its references: by name in
- * `properties`, by a `patternProperties` pattern that matches the name, or by an object node that is not closed
- * (`additionalProperties` other than false), which admits every name. Fails closed: anything that could carry
- * the field counts.
- */
-function authorityFields(published: ReadonlyMap<string, JsonObject>, id: string): string[] {
-  const out = new Set<string>();
-  const seen = new Set<string>();
-  const visit = (schemaId: string): void => {
-    const schema = published.get(schemaId);
-    if (schema === undefined || seen.has(schemaId)) return;
-    seen.add(schemaId);
-    const where = String(schema.title);
-    mapSchema(schema, (node) => {
-      for (const field of Object.keys(isObject(node.properties) ? node.properties : {})) {
-        if (AUTHORITY.has(field)) out.add(`${where}.${field}`);
-      }
-      for (const pattern of Object.keys(isObject(node.patternProperties) ? node.patternProperties : {})) {
-        for (const field of AUTHORITY) {
-          if (new RegExp(pattern, "u").test(field)) out.add(`${where}.${field} (by the pattern ${pattern})`);
-        }
-      }
-      if (admitsObject(node) && node.additionalProperties !== false) out.add(`${where}: an open object`);
-      if (typeof node.$ref === "string") visit(node.$ref);
-      return node;
-    });
-  };
-  visit(id);
-  return [...out].sort();
-}
 
 /**
  * Findings for each entry: its schema, the tool rules and a repeated name; for a served entry, input and output

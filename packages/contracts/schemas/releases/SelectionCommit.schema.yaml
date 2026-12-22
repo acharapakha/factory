@@ -1,0 +1,22 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:SelectionCommit:1
+title: SelectionCommit
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The result of releases.commitSelection.v1: the committed pointer, or a conflict with the current revision, which forces a new assessment.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, pointer]
+    properties:
+      variant: { const: committed }
+      pointer: { $ref: "urn:factory:releases:SelectionPointer:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, currentPointerRevision]
+    properties:
+      variant: { const: conflict }
+      currentPointerRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }

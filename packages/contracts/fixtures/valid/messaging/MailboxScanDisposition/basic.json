@@ -1,0 +1,16 @@
+{
+  "value": {
+    "pendingDeliveryIds": ["dl-1"],
+    "wakeupsReissued": 1,
+    "abandonedStagedRequests": [
+      {
+        "logicalTurn": {
+          "projectId": "proj-1",
+          "assignmentId": "asg-1",
+          "logicalTurnSeq": 7
+        },
+        "publicationSlot": 0
+      }
+    ]
+  }
+}

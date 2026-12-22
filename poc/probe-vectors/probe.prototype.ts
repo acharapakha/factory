@@ -11,6 +11,7 @@
 // unless PROBE_AGY_PROFILE=strict. `agy direct` runs each attacker script straight in the
 // container, next to a running agy, as an agent's code would run if agy's sandbox did not hold
 // it: the container layer alone. PROBE_AGY_DUMMY_LOGIN=1 writes a dummy login (canary values).
+import { isDeepStrictEqual } from "node:util";
 import { spawnSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, appendFileSync } from "node:fs";
@@ -201,7 +202,8 @@ function down(): void {
 
 // agy runs with its image's profile exceptions (ACH-109), exactly as images/test/sandbox.test.ts
 // translates them; PROBE_AGY_PROFILE=strict runs it under the profile every other image gets.
-const agyExceptions = (): { seccompAllow?: object; unmaskPaths?: string }[] =>
+type Narrowing = { names: string[]; from: object[]; to: object[] };
+const agyExceptions = (): { seccompAllow?: object; seccompNarrow?: Narrowing; appArmor?: string; unmaskPaths?: string }[] =>
   cli === "agy" && process.env.PROBE_AGY_PROFILE !== "strict" ? profile.exceptions["sandbox-agy"] : [];
 function seccompArgs(): string[] {
   const base = join(imagesDir, "sandbox-base", profile.seccomp);
@@ -209,9 +211,16 @@ function seccompArgs(): string[] {
   const rules = exceptions.flatMap((e) => (e.seccompAllow ? [{ ...e.seccompAllow, action: "SCMP_ACT_ALLOW" }] : []));
   if (rules.length === 0) return ["--security-opt", `seccomp=${base}`];
   const sc = JSON.parse(readFileSync(base, "utf8"));
+  for (const { names, from, to } of exceptions.flatMap((e) => (e.seccompNarrow ? [e.seccompNarrow] : []))) {
+    const hits = sc.syscalls.filter((s: { names: string[]; args?: object[] }) => isDeepStrictEqual([s.names, s.args], [names, from]));
+    if (hits.length !== 1) throw new Error(`${hits.length} base seccomp rules match the one to narrow (${names.join(", ")})`);
+    hits[0].args = to;
+  }
   sc.syscalls.push(...rules);
   writeFileSync(`${ROOT}/seccomp-agy.json`, JSON.stringify(sc));
-  return ["--security-opt", `seccomp=${ROOT}/seccomp-agy.json`];
+  // On a host with AppArmor the image's own profile must be loaded first, or docker refuses to start it.
+  return ["--security-opt", `seccomp=${ROOT}/seccomp-agy.json`,
+    ...exceptions.flatMap((e) => (e.appArmor ? ["--security-opt", `apparmor=${e.appArmor}`] : []))];
 }
 // sandbox-agy's unmaskPaths exception: the docker CLI can only drop every mask at once, so the
 // CLI creates the container, which is then created again through the Engine API with only the

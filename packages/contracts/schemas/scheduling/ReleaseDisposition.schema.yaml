@@ -1,0 +1,26 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:scheduling:ReleaseDisposition:1
+title: ReleaseDisposition
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The result of scheduling.release.v1: released, already released (a repeated release), or refused because the generation is not the current one.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: released }
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: already_released }
+  - type: object
+    additionalProperties: false
+    required: [variant, currentGeneration]
+    properties:
+      variant: { const: stale_generation }
+      currentGeneration: { type: integer, minimum: 0, maximum: 9007199254740991 }

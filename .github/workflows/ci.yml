@@ -117,7 +117,8 @@ jobs:
           mode: restore
       - run: pnpm run boundaries
       - run: pnpm run boundaries:bundle
-      - run: pnpm run boundaries:fixtures
+      # Check the actual CLI output here instead of rebuilding every fixture in the package tests.
+      - run: node packages/tooling-boundaries/tests/verify-fixtures.ts
       # Machine files: validate, generated tables fresh, staging, public-safe text.
       - run: pnpm run sim:check
       # Cross-machine scenarios and transition coverage; the traces go to the job summary.
@@ -168,7 +169,7 @@ jobs:
         with:
           mode: restore
       - run: shellcheck images/build.sh images/sandbox-base/sandbox-entry images/sandbox-claude/claude
-      - run: for f in images/sandbox-agy/agy images/sandbox-agy/guard; do perl -cw "$f"; done
+      - run: for f in images/sandbox-agy/agy images/sandbox-agy/guard images/test/agy-sandbox.pl; do perl -cw "$f"; done
       - run: pnpm exec tsc -p images
       - name: audit the pinned CLI lockfiles
         run: |

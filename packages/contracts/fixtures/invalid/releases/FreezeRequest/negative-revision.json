@@ -1,0 +1,7 @@
+{
+  "value": {
+    "releaseId": "rel-1",
+    "expectedRevision": -1
+  },
+  "rejectedBy": "schema"
+}

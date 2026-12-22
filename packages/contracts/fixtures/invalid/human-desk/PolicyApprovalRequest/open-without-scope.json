@@ -1,0 +1,12 @@
+{
+  "value": {
+    "variant": "open",
+    "scope": {
+      "projectId": "proj-1",
+      "itemId": "item-1"
+    },
+    "authorizationRef": "authz-1",
+    "proposalRef": "prop-1"
+  },
+  "rejectedBy": "schema"
+}

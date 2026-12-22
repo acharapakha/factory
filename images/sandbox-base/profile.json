@@ -148,7 +148,7 @@
     "readOnly": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"]
   },
   "exceptions": {
-    "$comment": "Per-image loosening of everything above; every other image runs the profile unchanged. Only sandbox-agy has any (owner decision; ADR-0015 v2): agy's own terminal sandbox is that image's credential boundary, so it must start, and its wrapper (sandbox-agy/agy) checks with the kernel that it can before agy starts, and stops agy when a process runs outside it. Each entry is the least found by measurement (each syscall, flag and path dropped in turn) and says why it is needed. images/test/sandbox.test.ts pins this list exactly.",
+    "$comment": "Per-image changes to everything above; every other image runs the profile unchanged. seccompNarrow replaces the arguments of the one base rule equal to names and from with to; the other entries loosen. Only sandbox-agy has any (owner decision; ADR-0015 v2): agy's own terminal sandbox is that image's credential boundary, so it must start, and its wrapper (sandbox-agy/agy) checks with the kernel that it can before agy starts, and stops agy when a process runs outside it. Each entry is the least found by measurement (each syscall, flag and path dropped in turn) and says why it is needed. images/test/sandbox.test.ts pins this list exactly.",
     "sandbox-agy": [
       {
         "seccompAllow": {
@@ -156,13 +156,33 @@
           "args": [
             {
               "index": 0,
-              "value": 2114060288,
+              "value": 2122448896,
               "valueTwo": 872546304,
               "op": "SCMP_CMP_MASKED_EQ"
             }
           ]
         },
-        "reason": "agy starts its sandbox server with clone(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS). Of the namespace flags (mask 0x7e020000) exactly that set (0x34020000) is allowed: dropping any one of the four makes agy log 'cannot create the sandbox's user namespace ... EPERM'; the cgroup, IPC and network flags are not needed and stay denied, and so does unshare."
+        "reason": "agy starts its sandbox server with clone(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS). Of the namespace flags (mask 0x7e020000) exactly that set (0x34020000) is allowed: dropping any one of the four makes agy log 'cannot create the sandbox's user namespace ... EPERM'; the cgroup, IPC and network flags are not needed and stay denied, and so does unshare. CLONE_UNTRACED (0x00800000) is in the mask too, so it is refused with that set."
+      },
+      {
+        "seccompNarrow": {
+          "names": ["clone"],
+          "from": [
+            {
+              "index": 0,
+              "value": 2114060288,
+              "op": "SCMP_CMP_MASKED_EQ"
+            }
+          ],
+          "to": [
+            {
+              "index": 0,
+              "value": 2122448896,
+              "op": "SCMP_CMP_MASKED_EQ"
+            }
+          ]
+        },
+        "reason": "A tightening: the base policy's rule for an ordinary clone (no namespace flag) also refuses CLONE_UNTRACED (0x00800000) in this image. The kernel attaches no tracer to such a child, so it would escape the guard that traces agy, both its exec check and its kill on exit (measured: it ran a command). clone3, whose flags seccomp cannot see, stays refused by the base policy."
       },
       {
         "seccompAllow": {
@@ -175,7 +195,7 @@
             }
           ]
         },
-        "reason": "Inside its new namespaces agy's sandbox server makes / private, mounts a tmpfs on /dev/shm and another for the sandbox root, then a fresh proc (strace); without mount agy logs 'mount / private: operation not permitted'. The rule allows only the three flag sets those calls use; every other flag set (bind, move, remount, read-only, shared or slave propagation) is denied. With every capability dropped, a mount in the container's own namespaces still fails; only one in a namespace the caller owns succeeds. This entry: MS_REC|MS_PRIVATE (0x44000), for making / private."
+        "reason": "Inside its new namespaces agy's sandbox server makes / private, mounts a tmpfs on /dev/shm and another for the sandbox root, then a fresh proc (strace); without mount agy logs 'mount / private: operation not permitted'. The mount rules allow only the flag sets agy's sandbox uses; every other flag set (move, plain bind, plain remount, read-only, shared or slave propagation) is denied. With every capability dropped, a mount in the container's own namespaces still fails; only one in a namespace the caller owns succeeds. This entry: MS_REC|MS_PRIVATE (0x44000), for making / private."
       },
       {
         "seccompAllow": {
@@ -188,7 +208,7 @@
             }
           ]
         },
-        "reason": "Inside its new namespaces agy's sandbox server makes / private, mounts a tmpfs on /dev/shm and another for the sandbox root, then a fresh proc (strace); without mount agy logs 'mount / private: operation not permitted'. The rule allows only the three flag sets those calls use; every other flag set (bind, move, remount, read-only, shared or slave propagation) is denied. With every capability dropped, a mount in the container's own namespaces still fails; only one in a namespace the caller owns succeeds. This entry: no flags, for the two tmpfs mounts. Seccomp cannot see the filesystem type; the kernel limits a mount in a user namespace to the types that allow it, and AppArmor (next entries) to tmpfs and proc at agy's paths."
+        "reason": "Inside its new namespaces agy's sandbox server makes / private, mounts a tmpfs on /dev/shm and another for the sandbox root, then a fresh proc (strace); without mount agy logs 'mount / private: operation not permitted'. The mount rules allow only the flag sets agy's sandbox uses; every other flag set (move, plain bind, plain remount, read-only, shared or slave propagation) is denied. With every capability dropped, a mount in the container's own namespaces still fails; only one in a namespace the caller owns succeeds. This entry: no flags, for the two tmpfs mounts. Seccomp cannot see the filesystem type; the kernel limits a mount in a user namespace to the types that allow it, and AppArmor (next entries) to tmpfs and proc at agy's paths."
       },
       {
         "seccompAllow": {
@@ -201,11 +221,106 @@
             }
           ]
         },
-        "reason": "Inside its new namespaces agy's sandbox server makes / private, mounts a tmpfs on /dev/shm and another for the sandbox root, then a fresh proc (strace); without mount agy logs 'mount / private: operation not permitted'. The rule allows only the three flag sets those calls use; every other flag set (bind, move, remount, read-only, shared or slave propagation) is denied. With every capability dropped, a mount in the container's own namespaces still fails; only one in a namespace the caller owns succeeds. This entry: MS_NOSUID|MS_NODEV|MS_NOEXEC (0xe), for the new proc."
+        "reason": "Inside its new namespaces agy's sandbox server makes / private, mounts a tmpfs on /dev/shm and another for the sandbox root, then a fresh proc (strace); without mount agy logs 'mount / private: operation not permitted'. The mount rules allow only the flag sets agy's sandbox uses; every other flag set (move, plain bind, plain remount, read-only, shared or slave propagation) is denied. With every capability dropped, a mount in the container's own namespaces still fails; only one in a namespace the caller owns succeeds. This entry: MS_NOSUID|MS_NODEV|MS_NOEXEC (0xe), for the new proc."
+      },
+      {
+        "seccompAllow": {
+          "names": ["mount"],
+          "args": [
+            {
+              "index": 3,
+              "value": 282624,
+              "op": "SCMP_CMP_EQ"
+            }
+          ]
+        },
+        "reason": "agy's startup check stops after the fresh proc, but the sandbox agy starts for a command goes on (strace of agy's own sandbox server, driven without a login). It binds each host path the command may see into its new root: MS_BIND|MS_REC|MS_PRIVATE (0x45000). Without it agy's sandbox fails with 'mount /usr: operation not permitted' and no command can run in it."
+      },
+      {
+        "seccompAllow": {
+          "names": ["mount"],
+          "args": [
+            {
+              "index": 3,
+              "value": 6,
+              "op": "SCMP_CMP_EQ"
+            }
+          ]
+        },
+        "reason": "agy's startup check stops after the fresh proc, but the sandbox agy starts for a command goes on (strace of agy's own sandbox server, driven without a login). It mounts a fresh tmpfs on the new root's /dev/shm, and a private /tmp where its rules ask for one: MS_NOSUID|MS_NODEV (6)."
+      },
+      {
+        "seccompAllow": {
+          "names": ["mount"],
+          "args": [
+            {
+              "index": 3,
+              "value": 4129,
+              "op": "SCMP_CMP_EQ"
+            }
+          ]
+        },
+        "reason": "agy's startup check stops after the fresh proc, but the sandbox agy starts for a command goes on (strace of agy's own sandbox server, driven without a login). It makes the new root, and the empty directories that hide a denied path, read-only: MS_BIND|MS_REMOUNT|MS_RDONLY (0x1021)."
+      },
+      {
+        "seccompAllow": {
+          "names": ["mount_setattr"],
+          "args": [
+            {
+              "index": 0,
+              "value": 4294967295,
+              "valueTwo": 4294967196,
+              "op": "SCMP_CMP_MASKED_EQ"
+            },
+            {
+              "index": 2,
+              "value": 33024,
+              "op": "SCMP_CMP_EQ"
+            },
+            {
+              "index": 4,
+              "value": 32,
+              "op": "SCMP_CMP_EQ"
+            }
+          ]
+        },
+        "reason": "agy's startup check stops after the fresh proc, but the sandbox agy starts for a command goes on (strace of agy's own sandbox server, driven without a login). It makes each bound path read-only; without it agy falls back to remounts with other flags, which are denied, and fails. Only agy's scalar arguments: the current folder as base (AT_FDCWD, its low 32 bits), AT_SYMLINK_NOFOLLOW|AT_RECURSIVE (0x8100) and a 32-byte structure. Seccomp cannot see the attributes, which are in memory. With every capability dropped it still fails in the container's own namespaces."
+      },
+      {
+        "seccompAllow": {
+          "names": ["pivot_root"]
+        },
+        "reason": "agy's startup check stops after the fresh proc, but the sandbox agy starts for a command goes on (strace of agy's own sandbox server, driven without a login). It switches to the new root. Both arguments are paths in memory, which seccomp cannot see; AppArmor pins them to /dev/shm/setup/root. With every capability dropped it still fails in the container's own namespaces."
+      },
+      {
+        "seccompAllow": {
+          "names": ["sethostname"],
+          "args": [
+            {
+              "index": 1,
+              "value": 7,
+              "op": "SCMP_CMP_EQ"
+            }
+          ]
+        },
+        "reason": "agy's startup check stops after the fresh proc, but the sandbox agy starts for a command goes on (strace of agy's own sandbox server, driven without a login). It names the host 'sandbox', so only a 7-byte name is allowed. With every capability dropped it still fails in the container's own namespaces."
+      },
+      {
+        "seccompAllow": {
+          "names": ["umount2"],
+          "args": [
+            {
+              "index": 1,
+              "value": 2,
+              "op": "SCMP_CMP_EQ"
+            }
+          ]
+        },
+        "reason": "agy's startup check stops after the fresh proc, but the sandbox agy starts for a command goes on (strace of agy's own sandbox server, driven without a login). It detaches the old root after pivot_root, with MNT_DETACH (2) only."
       },
       {
         "appArmor": "sandbox-agy",
-        "reason": "On a host with AppArmor, Docker's default profile denies every mount (EACCES, measured on an Ubuntu CI runner), so agy's sandbox cannot start. sandbox-agy/apparmor is that default profile with `deny mount,` replaced by four rules: / made recursively private, tmpfs on /dev/shm and /dev/shm/setup/root with no flags, proc on /dev/shm/setup/root/proc with nosuid,nodev,noexec. The host loads it before a run. Docker ignores the option on a host without AppArmor; there the seccomp flags and the kernel are the limit."
+        "reason": "On a host with AppArmor, Docker's default profile denies every mount (EACCES, measured on an Ubuntu CI runner), so agy's sandbox cannot start. sandbox-agy/apparmor is that default profile with `deny mount,` replaced (and `umount,` narrowed) by rules for the mounts agy's sandbox makes, all but two of them only under its new root /dev/shm/setup/root, for its pivot_root, and for detaching the old root at /. The host loads it before a run. Docker ignores the option on a host without AppArmor; there the seccomp flags and the kernel are the limit."
       },
       {
         "unmaskPaths": "/proc",

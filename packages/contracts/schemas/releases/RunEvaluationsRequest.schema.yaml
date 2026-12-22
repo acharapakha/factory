@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:RunEvaluationsRequest:1
+title: RunEvaluationsRequest
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The input of releases.runEvaluations.v1 (host): run the frozen suite against a manifest with its protected fixtures, in an isolated evaluation project.
+type: object
+additionalProperties: false
+required: [releaseId, candidateRef, suiteRef, manifestRef, fixtureRefs]
+properties:
+  releaseId: { $ref: "urn:factory:common:Id:1" }
+  candidateRef: { $ref: "urn:factory:common:Id:1" }
+  suiteRef: { $ref: "urn:factory:common:Id:1" }
+  manifestRef: { $ref: "urn:factory:common:Id:1" }
+  fixtureRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }

@@ -1,0 +1,8 @@
+{
+  "value": {
+    "releaseId": "rel-1",
+    "candidateRef": "cand-1",
+    "operationKey": "op-dep-1",
+    "receiptRefs": ["rcpt-1"]
+  }
+}

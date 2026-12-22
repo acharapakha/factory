@@ -9,8 +9,9 @@
   },
   "dependencies": {
     "@fixture/domain-alpha": "workspace:*",
+    "@fixture/feature-session": "workspace:*",
     "@fixture/kernel": "workspace:*",
     "@fixture/platform-db": "workspace:*",
-    "@fixture/feature-session": "workspace:*"
+    "@temporalio/workflow": "^1.28.0"
   }
 }

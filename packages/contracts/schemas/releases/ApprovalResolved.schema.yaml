@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:ApprovalResolved:1
+title: ApprovalResolved
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The signal releases.approvalResolved.v1: a promotion approval reached a final state, bound to the scope digest its response answered.
+type: object
+additionalProperties: false
+required: [approvalId, scopeDigest, state]
+properties:
+  approvalId: { $ref: "urn:factory:common:Id:1" }
+  scopeDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  state: { type: string, enum: [approved, denied, expired, voided] }

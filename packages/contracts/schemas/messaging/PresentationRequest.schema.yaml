@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:PresentationRequest:1
+title: PresentationRequest
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of messaging.present.v1: present a bound batch to the reserved turn under the current fence.
+type: object
+additionalProperties: false
+required: [batchId, logicalTurn, fence]
+properties:
+  batchId: { $ref: "urn:factory:common:Id:1" }
+  logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+  fence: { $ref: "urn:factory:common:Fence:1" }

@@ -6,7 +6,7 @@ import type { Id } from "../common/Id.ts";
 export interface DeterministicCondition {
   variant: Id;
   /**
-   * Named string parameters; any name, as the condition defines it.
+   * Named string parameters; any name the condition defines, except an authority field, which trusted code derives and a condition cannot set.
    */
   parameters?: {
     [k: string]: string | undefined;

@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:AssemblyReceipt:1
+title: AssemblyReceipt
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The result of session.recordAssembly.v1 and the input of session.provision.v1: the committed session assembly of one attempt, bound by its digest, with the authority ceiling it runs under.
+type: object
+additionalProperties: false
+required: [projectId, assignmentId, runId, attemptId, sessionId, provider, assemblyDigest, authorityCeilingRef]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  attemptId: { $ref: "urn:factory:common:AttemptId:1" }
+  sessionId: { $ref: "urn:factory:common:Id:1" }
+  provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  assemblyDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  authorityCeilingRef: { $ref: "urn:factory:common:Id:1" }

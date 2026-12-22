@@ -47,113 +47,56 @@ function withCopy(source: string, body: (dir: string) => void): void {
   }
 }
 
-// Why: the ticket's proof. The clean tree passes, and each fixture fails its own check
-// alone with only its rule and fails the whole gate, so no rule is dead or over-broad.
-test("every fixture fails its own check alone and the whole gate; the clean tree passes", () => {
-  const run = boundaries("fixtures");
-  assert.equal(run.stderr, "");
-  assert.equal(run.status, 0, run.stdout);
-  for (const fixture of [
-    "fx-no-charter",
-    "fx-kind-mismatch",
-    "fx-runtime-dep-on-testkit",
-    "fx-generated-stale",
-    "fx-undeclared-dep",
-    "fx-extra-export",
-    "fx-second-cowrite",
-    "fx-cowrite-table-drift",
-    "fx-cowrite-undeclared",
-    "fx-npm-alias-dep",
-    // The import forms and zones C3 must catch, each alone with its rule.
-    "fx-domain-to-domain",
-    "fx-type-only-feature",
-    "fx-dynamic-import",
-    "fx-reexport-pg",
-    "fx-deep-import",
-    "fx-app-to-domain",
-    "fx-client-to-core",
-    "fx-host-activity-db",
-    "fx-workflow-imports-own-activities",
-    "fx-api-imports-temporal",
-    "fx-cowrite-type-elsewhere",
-    "fx-domain-date-now",
-    "fx-domain-math-random",
-    "fx-domain-math-computed",
-    "fx-domain-math-alias",
-    "fx-domain-math-destructure",
-    "fx-domain-math-optional",
-    "fx-domain-math-paren",
-    "fx-domain-global-object",
-    "fx-domain-constructor",
-    "fx-domain-shadow-global",
-    "fx-domain-node-import",
-    "fx-domain-type-import",
-    "fx-domain-dynamic-import",
-    "fx-domain-alias-import",
-    "fx-domain-generated-dir",
-    "fx-domain-suppressed",
-    "fx-domain-unanalysable",
-    "fx-domain-math-valueof",
-    "fx-domain-computed-key",
-    "fx-domain-data-import",
-    "fx-domain-import-type",
-    "fx-domain-module-require",
-    "fx-domain-intl",
-    "fx-domain-to-locale",
-    "fx-workflow-process",
-    "fx-workflow-fetch",
-    "fx-workflow-global-object",
-    "fx-workflow-client-import",
-    "fx-workflow-dynamic-import",
-    "fx-purity-not-wired",
-    "fx-bundle-direct-pg",
-    "fx-bundle-reexported-pg",
-    "fx-bundle-barrel-activity",
-    "fx-bundle-dynamic-name",
-    "fx-bundle-ignore-modules",
-    "fx-bundle-fetch-client",
-    "fx-bundle-no-entry",
-    "fx-bundle-ignore-escaped",
-    "fx-bundle-ignore-computed",
-    "fx-bundle-ignore-class-field",
-    "fx-bundle-ignore-alias",
-    "fx-bundle-ignore-reflect",
-    "fx-bundle-ignore-function",
-    "fx-bundle-ignore-dist",
-    "fx-bundle-ignore-extensionless",
-    "fx-bundle-import-platform",
-    "fx-bundle-import-self",
-    "fx-bundle-unit-name",
-    "fx-bundle-export-target",
-    "fx-bundle-exempt-prefix",
-    "fx-bundle-ignore-shadowed",
-    "fx-bundle-unknown-key",
-    "fx-bundle-unparsable",
-    "fx-bundle-dynamic-function",
-    "fx-bundle-param-key",
-    "fx-bundle-param-function",
-    "fx-bundle-fold-budget",
-    "fx-bundle-global-eval",
-    "fx-bundle-global-function",
-    "fx-bundle-indirect-eval",
-  ]) {
-    assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
-    assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));
+function withFixtures(names: readonly string[], body: (dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "boundaries-test-"));
+  try {
+    for (const name of ["clean", ...names]) cpSync(join(FIXTURES, name), join(dir, name), { recursive: true });
+    body(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-  // The type-only import of pg is erased by the bundler, so it passes C7 (C3 and C4 reject it).
-  assert.match(run.stdout, /^ok {3}ok-bundle-type-only-pg \[isolated\] C7 alone: passed$/m);
+}
+
+// Why: the default command must report both proofs for a violation, and only the
+// isolated proof for a passing example. The boundaries job checks the complete output.
+test("fixtures reports independent checks and whole-gate failures in declaration order", () => {
+  withFixtures(["fx-runtime-dep-on-testkit", "ok-client-app"], (dir) => {
+    const run = boundaries("fixtures", "--dir", dir);
+    assert.equal(run.stderr, "");
+    assert.equal(run.status, 1); // The subset cannot cover every rule.
+    assert.deepEqual(
+      run.stdout.split("\n").filter((line) => !line.includes("coverage") && line.startsWith("ok")),
+      [
+        "ok   clean [clean] passes every check",
+        "ok   fx-runtime-dep-on-testkit [isolated] C9 alone: failed with dev-only-in-runtime-deps",
+        "ok   fx-runtime-dep-on-testkit [combined] whole gate: failed with undeclared-dep, dev-only-in-runtime-deps",
+        "ok   ok-client-app [isolated] C8 alone: passed",
+      ],
+    );
+  });
+});
+
+// Why: even a zero exit must fail closed if a worker never supplies the assigned proof.
+test("fixtures rejects a worker that exits successfully before replying", () => {
+  withFixtures(["fx-no-charter"], (dir) => {
+    const preload = join(dir, "exit.mjs");
+    writeFileSync(preload, 'import {workerData} from "node:worker_threads"; if (workerData?.dir) process.exit(0);');
+    const run = boundariesIn({ NODE_OPTIONS: `--import="${preload}"` }, "fixtures", "--dir", dir);
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /fixture worker for fx-no-charter exited with code 0 before replying/);
+  });
 });
 
 // Why: the runner is what keeps the gate honest; it must fail when a fixture stops
 // tripping its rule and when a rule has no fixture at all.
 test("the fixture runner fails on a rule that stopped biting and on a rule with no fixture", () => {
-  withCopy(FIXTURES, (dir) => {
+  withFixtures(["fx-runtime-dep-on-testkit"], (dir) => {
     cpSync(join(dir, "clean/apps/api/package.json"), join(dir, "fx-runtime-dep-on-testkit/tree/apps/api/package.json"));
-    rmSync(join(dir, "fx-folder-not-unique"), { recursive: true });
 
     const run = boundaries("fixtures", "--dir", dir);
 
     assert.equal(run.status, 1);
+    assert.match(run.stdout, /^ok {3}clean \[clean\] passes every check$/m);
     assert.match(run.stdout, /^FAIL fx-runtime-dep-on-testkit \[isolated\] C9 alone: passed$/m);
     assert.match(run.stdout, /^FAIL fx-runtime-dep-on-testkit \[combined\] whole gate: passed$/m);
     assert.match(run.stdout, /^FAIL coverage \[coverage\] C1 folder-not-unique has no fixture$/m);
@@ -173,7 +116,7 @@ test("check prints one line per finding and the same finding as JSON, and exits 
     );
     assert.match(
       text.stdout,
-      /^boundaries failed: C1 passed \(9 units\), C2 failed, C3 passed \(9 units\), C4 passed \(9 units\), C9 failed, C10 passed \(9 units\)$/m,
+      /^boundaries failed: C1 passed \(10 units\), C2 failed, C3 passed \(10 units\), C4 passed \(10 units\), C5 passed \(10 units\), C6 passed \(10 units\), C8 passed \(10 units\), C9 failed, C10 passed \(10 units\)$/m,
     );
 
     const json = boundaries("check", "--only", "C9", "--json", "--root", dir);
@@ -207,7 +150,7 @@ test("a check with no workspace to read is unavailable and fails", () => {
     assert.match(run.stdout, /^C1 unavailable: no pnpm-workspace\.yaml in /m);
     assert.match(
       run.stdout,
-      /^boundaries failed: C1 unavailable, C2 unavailable, C3 unavailable, C4 unavailable, C9 unavailable, C10 unavailable$/m,
+      /^boundaries failed: C1 unavailable, C2 unavailable, C3 unavailable, C4 unavailable, C5 unavailable, C6 unavailable, C8 unavailable, C9 unavailable, C10 unavailable$/m,
     );
   } finally {
     rmSync(empty, { recursive: true, force: true });
@@ -220,7 +163,7 @@ test("the fixture runner refuses symlinks in fixture trees and deletes nothing o
   const outside = mkdtempSync(join(tmpdir(), "boundaries-outside-"));
   try {
     writeFileSync(join(outside, "sentinel"), "keep");
-    withCopy(FIXTURES, (dir) => {
+    withFixtures(["fx-no-charter"], (dir) => {
       symlinkSync(outside, join(dir, "clean/packages/escape"), "dir");
       writeFileSync(
         join(dir, "fx-no-charter/fixture.json"),
@@ -242,14 +185,19 @@ test("the fixture runner refuses symlinks in fixture trees and deletes nothing o
 test("the fixture runner removes its temporary tree when a fixture cannot be built", () => {
   const temp = mkdtempSync(join(tmpdir(), "boundaries-tmp-"));
   try {
-    withCopy(FIXTURES, (dir) => {
+    withFixtures(["fx-no-charter", "fx-kind-mismatch", "fx-section-empty", "fx-runtime-dep-on-testkit"], (dir) => {
       writeFileSync(
         join(dir, "fx-no-charter/fixture.json"),
         JSON.stringify({ check: "C1", rule: "charter-missing", remove: ["packages/missing"] }),
       );
-      const run = boundariesIn({ TMPDIR: temp }, "fixtures", "--dir", dir);
+      // Loading SWC alone can install its native binding in TMPDIR on macOS.
+      const env = { TMPDIR: temp };
+      boundariesIn(env, "check", "--root", dir, "--only", "C9");
+      const before = readdirSync(temp);
+      const run = boundariesIn(env, "fixtures", "--dir", dir);
+      assert.match(run.stderr, /packages[/\\]missing/);
       assert.equal(run.status, 1);
-      assert.deepEqual(readdirSync(temp), []);
+      assert.deepEqual(readdirSync(temp), before);
     });
   } finally {
     rmSync(temp, { recursive: true, force: true });
