@@ -16,7 +16,7 @@ Decides how a run of an assignment proceeds: provisioning, turns, waiting, attac
 
 - **Owns:** runs, attempts, the turn sub-machine, logical turns (`LogicalTurn = (projectId, assignmentId, logicalTurnSeq)`), fences (`Fence = (runId, attemptId, generation)`), turn slots as run state (which states hold one), session references and assemblies, runtime capabilities, the binding walk, check-in triggers, runtime error classes.
 - **Does not own:** stages or work types (`work`), messages and deliveries (`channel`), allocation of sequence numbers or attempt IDs (the control plane allocates; this domain only validates), process start (adapters), executing its effects (the workflow and the control activities).
-- **May import:** `kernel`, `contracts`. Pure: no I/O, no Temporal, no SQL, no clock, randomness or locale (C4).
+- **May import:** `kernel`, `contracts`. Pure: no I/O, no Temporal, no SQL, no clock, randomness or locale (C4). Generated run transitions use the kernel transition helper, including its hook for effects on state exit and entry.
 
 ## Interface
 
