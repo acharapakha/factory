@@ -51,7 +51,15 @@ test("a C3 finding names the importing file, the imported module and the fix", (
 // Why: a cruise that sees no modules proves nothing; it must fail the gate, never pass it.
 test("C3 is unavailable when there is no source to cruise", () => {
   withTree(undefined, (dir) => {
-    for (const unit of ["kernel", "domain-alpha", "testkit", "platform-db", "feature-session", "feature-pipeline"])
+    for (const unit of [
+      "kernel",
+      "domain-alpha",
+      "testkit",
+      "platform-db",
+      "feature-session",
+      "feature-pipeline",
+      "feature-flow",
+    ])
       for (const folder of ["src", "tests"])
         rmSync(join(dir, "packages", unit, folder), { recursive: true, force: true });
     const run = boundaries("check", "--only", "C3", "--root", dir);
@@ -75,7 +83,7 @@ test("a workflow may import contracts types from . and names from ./temporal", (
       ].join("\n"),
     );
     const run = boundaries("check", "--only", "C3", "--root", dir);
-    assert.equal(run.stdout, "boundaries passed: C3 passed (9 units)\n");
+    assert.equal(run.stdout, "boundaries passed: C3 passed (10 units)\n");
     assert.equal(run.status, 0);
   });
 });
@@ -111,7 +119,7 @@ test("a type-position import() does not close a runtime cycle", () => {
     );
     writeFileSync(join(src, "b.ts"), 'export type B = import("./a.ts").A;\nexport const b = 1;\n');
     const run = boundaries("check", "--only", "C3", "--root", dir);
-    assert.equal(run.stdout, "boundaries passed: C3 passed (8 units)\n");
+    assert.equal(run.stdout, "boundaries passed: C3 passed (9 units)\n");
     assert.equal(run.status, 0);
   });
 });
@@ -146,7 +154,7 @@ test("a property named require is data in generated files only", () => {
     mkdirSync(join(dir, "packages/domain-alpha/generated"));
     writeFileSync(join(dir, "packages/domain-alpha/generated/rules.ts"), text);
     const generated = boundaries("check", "--only", "C3", "--root", dir);
-    assert.equal(generated.stdout, "boundaries passed: C3 passed (8 units)\n");
+    assert.equal(generated.stdout, "boundaries passed: C3 passed (9 units)\n");
 
     writeFileSync(join(dir, "packages/domain-alpha/src/rules.ts"), text);
     const written = boundaries("check", "--only", "C3", "--root", dir);

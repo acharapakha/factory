@@ -311,7 +311,7 @@ export function checkGraph({ units, charters, edges, reported }: GraphContext): 
 
   // Ports: every file the unit's runtime entries reach, wherever it sits in the unit, imports
   // at run time only kernel and the unit's own files. Conformance suites are dev-only.
-  const conformance = /(^|\/)conformance(\/|\.ts$)/;
+  const conformance = /(^|\/)conformance(\/|\.ts$|$)/;
   for (const { unit, charter } of charted) {
     if (charter.kind !== "ports") continue;
     const own = (path: string): boolean => path.startsWith(`${unit.dir}/`);

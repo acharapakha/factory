@@ -75,6 +75,28 @@
       }
     },
     {
+      "name": "workflow-zone-pure:feature-flow",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-flow/src/workflows/"
+      },
+      "to": {
+        "pathNot": [
+          "^packages/kernel/",
+          "^packages/domain-alpha/",
+          "^packages/feature-flow/src/workflows/",
+          "^node_modules/@temporalio/workflow(/|$)",
+          "^node_modules/\\.pnpm/[^/]+/node_modules/@temporalio/workflow(/|$)",
+          "^@temporalio/workflow(/|$)",
+          "^packages/feature-flow/src/activities/",
+          "^packages/feature-(?!flow/)[^/]+/",
+          "^packages/connector-[^/]+/",
+          "^(\\.|/)",
+          "^(@fixture/api|@fixture/domain-alpha|@fixture/feature-flow|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
+        ]
+      }
+    },
+    {
       "name": "workflow-zone-pure:feature-messaging",
       "severity": "error",
       "from": {
@@ -91,7 +113,7 @@
           "^packages/feature-(?!messaging/)[^/]+/",
           "^packages/connector-[^/]+/",
           "^(\\.|/)",
-          "^(@fixture/api|@fixture/domain-alpha|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
+          "^(@fixture/api|@fixture/domain-alpha|@fixture/feature-flow|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
         ]
       }
     },
@@ -113,7 +135,7 @@
           "^packages/feature-(?!pipeline/)[^/]+/",
           "^packages/connector-[^/]+/",
           "^(\\.|/)",
-          "^(@fixture/api|@fixture/domain-alpha|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
+          "^(@fixture/api|@fixture/domain-alpha|@fixture/feature-flow|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
         ]
       }
     },
@@ -134,7 +156,7 @@
           "^packages/feature-(?!session/)[^/]+/",
           "^packages/connector-[^/]+/",
           "^(\\.|/)",
-          "^(@fixture/api|@fixture/domain-alpha|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
+          "^(@fixture/api|@fixture/domain-alpha|@fixture/feature-flow|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
         ]
       }
     },
@@ -300,6 +322,22 @@
         "path": "^packages/domain-alpha/src/",
         "pathNot": [
           "^packages/domain-alpha/src/index\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:feature-flow",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/feature-flow/(|.*/)(tests?|__tests__)/",
+          "^packages/feature-flow/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
+      },
+      "to": {
+        "path": "^packages/feature-flow/src/",
+        "pathNot": [
+          "^packages/feature-flow/src/workflows/index\\.ts$"
         ]
       }
     },

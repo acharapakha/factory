@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHECKS, type CheckId, dependencySource, dependencyUnit, RULES, type Rule } from "./checks.ts";
+import { CHECK_RUN, CHECKS, type CheckId, dependencySource, dependencyUnit, RULES, type Rule } from "./checks.ts";
 import { type GateRun, runGate } from "./gate.ts";
 import { render } from "./generate.ts";
 import { DEPENDENCY_FIELDS, discover } from "./workspace.ts";
@@ -34,7 +34,8 @@ export interface FixtureResult {
 interface Fixture {
   readonly name: string;
   readonly check: CheckId;
-  readonly rule: Rule;
+  /** The rule an `fx-*` fixture must trip; none for an `ok-*` fixture, which must pass its check. */
+  readonly rule: Rule | undefined;
   /** Paths deleted from the clean tree before the overlay is applied. */
   readonly remove: readonly string[];
 }
@@ -53,12 +54,14 @@ function readFixture(dir: string, name: string): Fixture {
   if (!isCheck(check)) throw new Error(`${name}/fixture.json: "check" must be one of ${CHECKS.join(", ")}`);
   const known: readonly Rule[] = RULES[check];
   const isRule = (value: unknown): value is Rule => known.some((r) => r === value);
-  if (!isRule(rule))
+  const passing = name.startsWith("ok-");
+  if (passing && rule !== undefined) throw new Error(`${name}/fixture.json: an ok- fixture names no "rule"`);
+  if (!passing && !isRule(rule))
     throw new Error(`${name}/fixture.json: "rule" must be one of ${check}'s rules: ${known.join(", ")}`);
   const isPaths = (value: unknown): value is readonly string[] =>
     Array.isArray(value) && value.every((p) => typeof p === "string");
   if (!isPaths(remove)) throw new Error(`${name}/fixture.json: "remove" must be a list of paths`);
-  return { name, check, rule, remove };
+  return { name, check, rule: isRule(rule) ? rule : undefined, remove };
 }
 
 /** The clean tree with the fixture's removals and its `tree/` overlay applied, in a temporary folder. */
@@ -167,7 +170,9 @@ const rulesOf = (findings: readonly { rule: string }[]): string => [...new Set(f
 /**
  * Proves the checks bite (C11, for the checks that exist). The clean tree passes every
  * check. Each `fx-*` fixture fails its own check alone with only its rule (isolated) and
- * fails the whole gate with its rule among the findings (combined). Every rule has a fixture.
+ * fails the gate with its rule among the findings (combined: the checks `check` runs, plus its own). Each `ok-*` fixture passes
+ * its own check alone; other checks may fail it on purpose, so it has no combined run. Every
+ * rule has a fixture.
  */
 export async function runFixtures(dir: string, modes: readonly FixtureMode[]): Promise<FixtureResult[]> {
   refuseSymlinks(dir);
@@ -188,7 +193,7 @@ export async function runFixtures(dir: string, modes: readonly FixtureMode[]): P
   });
 
   const fixtures = readdirSync(dir)
-    .filter((name) => name.startsWith("fx-"))
+    .filter((name) => name.startsWith("fx-") || name.startsWith("ok-"))
     .sort()
     .map((name) => readFixture(dir, name));
 
@@ -196,6 +201,15 @@ export async function runFixtures(dir: string, modes: readonly FixtureMode[]): P
     const root = mkdtempSync(join(tmpdir(), `boundaries-${fixture.name}-`));
     try {
       materialize(dir, fixture, root);
+      if (fixture.rule === undefined) {
+        if (!modes.includes("isolated")) continue;
+        const outcome = (await runGate(root, [fixture.check])).outcomes[0];
+        const got =
+          outcome?.kind === "failed" ? `failed with ${rulesOf(outcome.findings)}` : (outcome?.kind ?? "no outcome");
+        const ok = outcome?.kind === "passed";
+        results.push({ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` });
+        continue;
+      }
       if (modes.includes("isolated")) {
         const outcome = (await runGate(root, [fixture.check])).outcomes[0];
         const ok =
@@ -207,7 +221,9 @@ export async function runFixtures(dir: string, modes: readonly FixtureMode[]): P
         results.push({ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` });
       }
       if (modes.includes("combined")) {
-        const run = await runGate(root, CHECKS);
+        // The gate as `check` runs it, plus the fixture's own check when that runs apart (C7):
+        // bundling every fixture tree would prove nothing more and cost a bundle per fixture.
+        const run = await runGate(root, CHECK_RUN.includes(fixture.check) ? CHECK_RUN : [...CHECK_RUN, fixture.check]);
         const findings = run.outcomes.flatMap((o) => (o.kind === "failed" ? o.findings : []));
         const ok = run.state === "failed" && findings.some((f) => f.rule === fixture.rule);
         results.push({
@@ -222,7 +238,7 @@ export async function runFixtures(dir: string, modes: readonly FixtureMode[]): P
     }
   }
 
-  const proved = new Set(fixtures.map((f) => `${f.check} ${f.rule}`));
+  const proved = new Set(fixtures.flatMap((f) => (f.rule === undefined ? [] : [`${f.check} ${f.rule}`])));
   for (const check of CHECKS) {
     for (const rule of RULES[check]) {
       if (!proved.has(`${check} ${rule}`)) {

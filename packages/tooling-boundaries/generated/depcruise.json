@@ -118,6 +118,50 @@
       }
     },
     {
+      "name": "connector-own-port-only:connector-secrets-file",
+      "severity": "error",
+      "from": {
+        "path": "^packages/connector-secrets-file/"
+      },
+      "to": {
+        "path": "^packages/ports/",
+        "pathNot": [
+          "^packages/ports/src/secret-store/index\\.ts$",
+          "^packages/ports/src/secret-store/conformance\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "ports-no-runtime",
+      "severity": "error",
+      "from": {
+        "path": "^packages/ports/src/",
+        "pathNot": "^packages/ports/src/(|.*/)conformance(/|\\.ts$)"
+      },
+      "to": {
+        "pathNot": [
+          "^packages/kernel/",
+          "^packages/ports/",
+          "^(\\.|/)",
+          "^(@acharapakha/factory-connector-secrets-file|@acharapakha/factory-contracts|@acharapakha/factory-kernel|@acharapakha/factory-ports|@acharapakha/factory-tooling-boundaries)(/|$)"
+        ],
+        "dependencyTypesNot": [
+          "type-only"
+        ]
+      }
+    },
+    {
+      "name": "ports-no-runtime:conformance",
+      "severity": "error",
+      "from": {
+        "path": "^packages/ports/src/",
+        "pathNot": "^packages/ports/src/(|.*/)conformance(/|\\.ts$)"
+      },
+      "to": {
+        "path": "^packages/ports/src/(|.*/)conformance(/|\\.ts$)"
+      }
+    },
+    {
       "name": "entry-points-only:unresolved",
       "severity": "error",
       "from": {
@@ -180,6 +224,22 @@
       }
     },
     {
+      "name": "tests-through-entry-points:connector-secrets-file",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/connector-secrets-file/(|.*/)(tests?|__tests__)/",
+          "^packages/connector-secrets-file/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
+      },
+      "to": {
+        "path": "^packages/connector-secrets-file/src/",
+        "pathNot": [
+          "^packages/connector-secrets-file/src/index\\.ts$"
+        ]
+      }
+    },
+    {
       "name": "tests-through-entry-points:contracts",
       "severity": "error",
       "from": {
@@ -211,6 +271,23 @@
         "path": "^packages/kernel/src/",
         "pathNot": [
           "^packages/kernel/src/index\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:ports",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/ports/(|.*/)(tests?|__tests__)/",
+          "^packages/ports/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
+      },
+      "to": {
+        "path": "^packages/ports/src/",
+        "pathNot": [
+          "^packages/ports/src/secret-store/index\\.ts$",
+          "^packages/ports/src/secret-store/conformance\\.ts$"
         ]
       }
     },

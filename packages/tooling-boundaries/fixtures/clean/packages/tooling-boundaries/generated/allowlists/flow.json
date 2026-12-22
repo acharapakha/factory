@@ -1,0 +1,15 @@
+{
+  "generatedBy": "boundaries generate, from the feature's CHARTER.md (check C7). Do not edit: run boundaries generate",
+  "feature": "packages/feature-flow",
+  "workspace": [
+    "packages/domain-alpha/",
+    "packages/feature-flow/src/workflows/"
+  ],
+  "packages": [
+    "@temporalio/common",
+    "@temporalio/workflow",
+    "long",
+    "ms",
+    "nexus-rpc"
+  ]
+}

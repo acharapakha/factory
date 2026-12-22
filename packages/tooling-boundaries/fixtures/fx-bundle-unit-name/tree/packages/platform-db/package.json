@@ -1,0 +1,7 @@
+{
+  "name": "../../../escape",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}
