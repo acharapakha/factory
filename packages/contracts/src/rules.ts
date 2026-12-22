@@ -625,17 +625,32 @@ interface StandingLookup {
   readonly entriesById?: ReadonlyMap<string, Readonly<Record<string, unknown>>>;
 }
 
+/** Whether two actor references identify the same principal in the same factory instance. */
+function sameActor(a: unknown, b: unknown): boolean {
+  return (
+    isRecord(a) &&
+    isRecord(b) &&
+    typeof a.actorId === "string" &&
+    typeof a.instanceId === "string" &&
+    a.actorId === b.actorId &&
+    a.instanceId === b.instanceId
+  );
+}
+
 /**
  * Whether a citation ID resolves to an owner_verbatim citation from an authenticated owner channel authored
- * by a human owner. When checking a page (citationsById is provided), a missing citation is refused.
+ * by the same human owner in the same instance. When checking a page (citationsById is provided), a missing
+ * citation is refused.
  */
 function isValidOwnerCitation(
   citationId: string,
   citationsById: ReadonlyMap<string, Readonly<Record<string, unknown>>> | undefined,
+  producer?: Readonly<Record<string, unknown>>,
 ): boolean {
   if (citationsById === undefined) return true;
   const cited = citationsById.get(citationId);
-  return cited !== undefined && isOwnerVerbatimCitation(cited);
+  if (cited === undefined || !isOwnerVerbatimCitation(cited)) return false;
+  return producer === undefined || sameActor(producer, cited.actor);
 }
 
 /** Collects the referenced IDs from an entry's own evidence items (citation, object, command output, test report). */
@@ -737,7 +752,7 @@ function deriveStanding(
       if (
         !isHumanOwner(producer) ||
         typeof body.basis.citationId !== "string" ||
-        !isValidOwnerCitation(body.basis.citationId, lookup.citationsById)
+        !isValidOwnerCitation(body.basis.citationId, lookup.citationsById, producer)
       ) {
         return undefined;
       }
@@ -754,13 +769,14 @@ function deriveStanding(
 
   for (const f of followUps) {
     if (FINAL_STANDINGS.has(state)) break;
-    if (!isRecord(f) || f.effective !== true) continue;
+    if (!isRecord(f) || f.effective !== true || f.disputed === true) continue;
     const { relation, authority } = f;
     if (authority === "owner") {
       if (
         !isHumanOwner(f.producer) ||
+        !isRecord(f.producer) ||
         typeof f.citationId !== "string" ||
-        !isValidOwnerCitation(f.citationId, lookup.citationsById)
+        !isValidOwnerCitation(f.citationId, lookup.citationsById, f.producer)
       ) {
         continue;
       }
@@ -794,7 +810,18 @@ function deriveStanding(
           state = "refuted";
         }
       } else if (relation === "replaces") {
-        if (state !== "user_confirmed") state = "superseded";
+        if (state === "verified") {
+          if (typeof f.checkId === "string" && isValidCheckFact(f.checkId, undefined, "passed", lookup.entriesById)) {
+            state = "superseded";
+          }
+        } else if (state !== "user_confirmed") {
+          if (
+            f.checkId === undefined ||
+            (typeof f.checkId === "string" && isValidCheckFact(f.checkId, undefined, "passed", lookup.entriesById))
+          ) {
+            state = "superseded";
+          }
+        }
       }
     } else if (authority === "agent") {
       if (relation === "confirms") {
@@ -849,6 +876,36 @@ function entryStanding(node: Readonly<Record<string, unknown>>, path: string): R
           what: "a trusted follow-up requires a direct trusted machine producer",
         });
       }
+      if (f.disputed === true) {
+        if (f.effective !== true) {
+          out.push({
+            rule: "entry-standing",
+            path: `${path}/followUps/${i}`,
+            what: "an ineffective follow-up cannot flag a dispute",
+          });
+        }
+        if (node.disputed !== true) {
+          out.push({
+            rule: "entry-standing",
+            path: `${path}/followUps/${i}`,
+            what: "a disputed follow-up requires the entry to be marked disputed",
+          });
+        }
+        if (f.authority === "owner") {
+          out.push({
+            rule: "entry-standing",
+            path: `${path}/followUps/${i}`,
+            what: "an owner follow-up never flags a dispute",
+          });
+        }
+        if (f.relation === "confirms") {
+          out.push({
+            rule: "entry-standing",
+            path: `${path}/followUps/${i}`,
+            what: "a confirming follow-up never flags a dispute",
+          });
+        }
+      }
     });
   }
   if (Array.isArray(node.entries) && Array.isArray(node.citations)) {
@@ -874,12 +931,12 @@ function entryStanding(node: Readonly<Record<string, unknown>>, path: string): R
             path: where,
             what: `owner basis names citation ${String(cid)}, which is missing from citations`,
           });
-        } else if (!isOwnerVerbatimCitation(cited)) {
+        } else if (!isOwnerVerbatimCitation(cited) || !sameActor(entry.producer, cited.actor)) {
           badRef = true;
           out.push({
             rule: "entry-standing",
             path: where,
-            what: `owner basis names citation ${String(cid)}, which is not an owner_verbatim citation from an authenticated owner channel authored by a human owner`,
+            what: `owner basis names citation ${String(cid)}, which is not an owner_verbatim citation from an authenticated owner channel authored by the same human owner`,
           });
         }
       }
@@ -894,12 +951,12 @@ function entryStanding(node: Readonly<Record<string, unknown>>, path: string): R
               path: `${where}/followUps/${j}`,
               what: `effective owner follow-up names citation ${f.citationId}, which is missing from citations`,
             });
-          } else if (cited !== undefined && !isOwnerVerbatimCitation(cited)) {
+          } else if (cited !== undefined && (!isOwnerVerbatimCitation(cited) || !sameActor(f.producer, cited.actor))) {
             badRef = true;
             out.push({
               rule: "entry-standing",
               path: `${where}/followUps/${j}`,
-              what: `owner follow-up names citation ${f.citationId}, which is not an owner_verbatim citation from an authenticated owner channel authored by a human owner`,
+              what: `owner follow-up names citation ${f.citationId}, which is not an owner_verbatim citation from an authenticated owner channel authored by the same human owner`,
             });
           }
         });
@@ -1094,7 +1151,7 @@ function interpretationCitation(node: Readonly<Record<string, unknown>>, path: s
         path: where,
         what: `interpretation names citation ${citationId}, which is missing from citations`,
       });
-    } else if (!text.includes(quote)) {
+    } else if (quote.length === 0 || !text.isWellFormed() || !quote.isWellFormed() || !text.includes(quote)) {
       out.push({
         rule: "interpretation-citation",
         path: where,

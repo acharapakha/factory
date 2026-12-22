@@ -31,6 +31,18 @@ export const OWNER_ACTOR: ActorRef = {
   kind: "human",
 };
 
+export const OTHER_OWNER_ACTOR: ActorRef = {
+  instanceId: INSTANCE_ID,
+  actorId: "human-owner-2",
+  kind: "human",
+};
+
+export const OTHER_INSTANCE_OWNER_ACTOR: ActorRef = {
+  instanceId: "inst-2",
+  actorId: "human-owner-1",
+  kind: "human",
+};
+
 export const DELEGATED_HUMAN_ACTOR: ActorRef = {
   instanceId: INSTANCE_ID,
   actorId: "human-delegate-1",

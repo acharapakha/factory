@@ -12,6 +12,9 @@ import {
   INSTANCE_OWNER_CITATION,
   LATER,
   makeCheck,
+  NOW,
+  OTHER_INSTANCE_OWNER_ACTOR,
+  OTHER_OWNER_ACTOR,
   OWNER_ACTOR,
   OWNER_CITATION,
   PROJECT_ID,
@@ -273,6 +276,60 @@ test("entry enforces citation_not_owner including _instance for machine-scope de
     { citations: [INSTANCE_OWNER_CITATION] },
   );
   assert.ok(machineScopeDecision.ok);
+
+  const otherHumanCitation = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: OTHER_OWNER_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "decision",
+        statement: "Impersonating another human owner.",
+        rationale: "Distinct actorId.",
+        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
+        evidence: [{ variant: "citation", citationId: OWNER_CITATION.citationId }],
+      },
+    },
+    { citations: [OWNER_CITATION] },
+  );
+  assert.equal(otherHumanCitation.ok, false);
+  assert.equal(otherHumanCitation.error.rule, "citation_not_owner");
+
+  const otherInstanceCitation = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: OTHER_INSTANCE_OWNER_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "decision",
+        statement: "Using citation from another instance.",
+        rationale: "Distinct instanceId.",
+        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
+        evidence: [{ variant: "citation", citationId: OWNER_CITATION.citationId }],
+      },
+    },
+    { citations: [OWNER_CITATION] },
+  );
+  assert.equal(otherInstanceCitation.ok, false);
+  assert.equal(otherInstanceCitation.error.rule, "citation_not_owner");
+
+  const machineScopeNonDecision = entry(
+    {
+      projectId: PROJECT_ID,
+      machineScope: true,
+      producer: OWNER_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "claim",
+        statement: "Claim trying to use _instance citation.",
+        basis: { variant: "owner", citationId: INSTANCE_OWNER_CITATION.citationId },
+        evidence: [],
+      },
+    },
+    { citations: [INSTANCE_OWNER_CITATION] },
+  );
+  assert.equal(machineScopeNonDecision.ok, false);
+  assert.equal(machineScopeNonDecision.error.rule, "citation_not_owner");
 });
 
 // Why: rule 5 requires every quote (on an interpretation or a citation evidence item) to appear
@@ -332,6 +389,90 @@ test("entry enforces quote_not_verbatim on interpretations and citation evidence
     { citations: [OWNER_CITATION] },
   );
   assert.ok(exact.ok);
+
+  const urlQuoteWithoutSource = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: RUN_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "claim",
+        statement: "External docs approve this.",
+        basis: { variant: "reported" },
+        evidence: [{ variant: "url", url: "https://example.test/doc", retrievedAt: NOW, quote: "approved" }],
+      },
+    },
+    {},
+  );
+  assert.equal(urlQuoteWithoutSource.ok, false);
+  assert.equal(urlQuoteWithoutSource.error.rule, "quote_not_verbatim");
+  assert.equal(urlQuoteWithoutSource.error.url, "https://example.test/doc");
+
+  const urlQuoteMismatch = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: RUN_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "claim",
+        statement: "External docs approve this.",
+        basis: { variant: "reported" },
+        evidence: [{ variant: "url", url: "https://example.test/doc", retrievedAt: NOW, quote: "approved" }],
+      },
+    },
+    { urlSources: [{ url: "https://example.test/doc", retrievedAt: NOW, text: "Status: pending review." }] },
+  );
+  assert.equal(urlQuoteMismatch.ok, false);
+  assert.equal(urlQuoteMismatch.error.rule, "quote_not_verbatim");
+
+  const urlQuoteWrongSnapshot = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: RUN_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "claim",
+        statement: "External docs approve this.",
+        basis: { variant: "reported" },
+        evidence: [{ variant: "url", url: "https://example.test/doc", retrievedAt: NOW, quote: "approved" }],
+      },
+    },
+    { urlSources: [{ url: "https://example.test/doc", retrievedAt: LATER, text: "Status: approved." }] },
+  );
+  assert.equal(urlQuoteWrongSnapshot.ok, false);
+  assert.equal(urlQuoteWrongSnapshot.error.rule, "quote_not_verbatim");
+
+  const urlQuoteMatched = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: RUN_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "claim",
+        statement: "External docs approve this.",
+        basis: { variant: "reported" },
+        evidence: [{ variant: "url", url: "https://example.test/doc", retrievedAt: NOW, quote: "approved" }],
+      },
+    },
+    { urlSources: [{ url: "https://example.test/doc", retrievedAt: NOW, text: "Status: approved." }] },
+  );
+  assert.ok(urlQuoteMatched.ok);
+
+  const urlWithoutQuote = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: RUN_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "claim",
+        statement: "Referenced external docs.",
+        basis: { variant: "reported" },
+        evidence: [{ variant: "url", url: "https://example.test/doc", retrievedAt: NOW }],
+      },
+    },
+    {},
+  );
+  assert.ok(urlWithoutQuote.ok);
 });
 
 // Why: rule 6 refuses a follow-up whose target is already final with stale_revision naming the
@@ -366,6 +507,7 @@ test("entry refuses follow-up on a final target with stale_revision and currentE
             position: 2,
             observedAt: LATER,
             relation: "replaces",
+            kind: "correction",
             producer: RUN_ACTOR,
             basis: { variant: "reported" },
           },
@@ -377,4 +519,80 @@ test("entry refuses follow-up on a final target with stale_revision and currentE
   assert.equal(res.error.rule, "stale_revision");
   assert.equal(res.error.currentEntryId, "ev-winner");
   assert.equal(res.error.standing, "superseded");
+
+  // A machine-scope owner decision citing _instance can confirm a project claim in entry() and
+  // finalizes it in target.followUps when replacing it.
+  const machineScopeFollowUp = entry(
+    {
+      projectId: PROJECT_ID,
+      machineScope: true,
+      producer: OWNER_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "decision",
+        statement: "Confirm project claim under instance directive.",
+        rationale: "Applies across projects.",
+        basis: { variant: "owner", citationId: INSTANCE_OWNER_CITATION.citationId },
+        follows: { entryId: "ev-target", relation: "confirms" },
+        evidence: [{ variant: "citation", citationId: INSTANCE_OWNER_CITATION.citationId }],
+      },
+    },
+    {
+      citations: [INSTANCE_OWNER_CITATION],
+      target: {
+        entry: {
+          entryId: "ev-target",
+          projectId: PROJECT_ID,
+          position: 1,
+          producer: RUN_ACTOR,
+          body: reportedClaim(),
+        },
+        followUps: [],
+      },
+    },
+  );
+  assert.ok(machineScopeFollowUp.ok);
+
+  const afterMachineScopeReplace = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: RUN_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "correction",
+        statement: "Late follow-up after instance decision replaced the target.",
+        reason: "Should see stale_revision.",
+        basis: { variant: "reported" },
+        follows: { entryId: "ev-target", relation: "replaces" },
+        evidence: [{ variant: "object", ref: EVIDENCE_REF }],
+      },
+    },
+    {
+      target: {
+        entry: {
+          entryId: "ev-target",
+          projectId: PROJECT_ID,
+          position: 1,
+          producer: RUN_ACTOR,
+          body: reportedClaim(),
+        },
+        followUps: [
+          {
+            entryId: "ev-ms-winner",
+            position: 2,
+            observedAt: LATER,
+            relation: "replaces",
+            kind: "decision",
+            machineScope: true,
+            producer: OWNER_ACTOR,
+            basis: { variant: "owner", citationId: INSTANCE_OWNER_CITATION.citationId },
+            citation: INSTANCE_OWNER_CITATION,
+          },
+        ],
+      },
+    },
+  );
+  assert.equal(afterMachineScopeReplace.ok, false);
+  assert.equal(afterMachineScopeReplace.error.rule, "stale_revision");
+  assert.equal(afterMachineScopeReplace.error.currentEntryId, "ev-ms-winner");
 });

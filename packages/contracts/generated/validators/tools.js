@@ -1974,7 +1974,7 @@ const schema52 = {
   $id: "urn:factory:evidence:LedgerEntryView:1",
   title: "LedgerEntryView",
   description:
-    "A ledger entry as read, with its derived standing, dispute flag and follow-up trail. Machine fact entries have no standing; every other entry kind carries one (rule entry-standing). Entries in followUps are in ledger order, which the producer of the page guarantees; a check that is not on the page was proven when the entry was written.",
+    "A ledger entry as read, with its derived standing, dispute flag and follow-up trail. Machine fact entries have no standing; every other entry kind carries one (rule entry-standing). Entries in followUps are in ledger order, which the producer of the page guarantees; a check that is not on the page was proven when the entry was written; a follow-up with disputed true flagged a dispute without changing standing.",
   type: "object",
   additionalProperties: false,
   required: ["ref", "body", "producer", "observedAt", "committedAt", "disputed", "followUps", "labels"],
@@ -1997,6 +1997,7 @@ const schema52 = {
           relation: { type: "string", enum: ["confirms", "refutes", "replaces"] },
           authority: { type: "string", enum: ["owner", "trusted", "agent"] },
           effective: { type: "boolean" },
+          disputed: { type: "boolean" },
           producer: { $ref: "urn:factory:common:ActorRef:1" },
           observedAt: { $ref: "urn:factory:common:Instant:1" },
           citationId: { $ref: "urn:factory:common:Id:1" },
@@ -7395,18 +7396,7 @@ function validate31(
               errors++;
             }
             for (const key1 in data8) {
-              if (
-                !(
-                  key1 === "entryId" ||
-                  key1 === "relation" ||
-                  key1 === "authority" ||
-                  key1 === "effective" ||
-                  key1 === "producer" ||
-                  key1 === "observedAt" ||
-                  key1 === "citationId" ||
-                  key1 === "checkId"
-                )
-              ) {
+              if (!func1.call(schema52.properties.followUps.items.properties, key1)) {
                 const err24 = {
                   instancePath: instancePath + "/followUps/" + i0,
                   schemaPath: "#/properties/followUps/items/additionalProperties",
@@ -7539,6 +7529,23 @@ function validate31(
                 errors++;
               }
             }
+            if (data8.disputed !== undefined) {
+              if (typeof data8.disputed !== "boolean") {
+                const err32 = {
+                  instancePath: instancePath + "/followUps/" + i0 + "/disputed",
+                  schemaPath: "#/properties/followUps/items/properties/disputed/type",
+                  keyword: "type",
+                  params: { type: "boolean" },
+                  message: "must be boolean",
+                };
+                if (vErrors === null) {
+                  vErrors = [err32];
+                } else {
+                  vErrors.push(err32);
+                }
+                errors++;
+              }
+            }
             if (data8.producer !== undefined) {
               if (
                 !validate55(data8.producer, {
@@ -7554,30 +7561,15 @@ function validate31(
               }
             }
             if (data8.observedAt !== undefined) {
-              let data14 = data8.observedAt;
-              if (typeof data14 === "string") {
-                if (!pattern26.test(data14)) {
-                  const err32 = {
+              let data15 = data8.observedAt;
+              if (typeof data15 === "string") {
+                if (!pattern26.test(data15)) {
+                  const err33 = {
                     instancePath: instancePath + "/followUps/" + i0 + "/observedAt",
                     schemaPath: "urn:factory:common:Instant:1/pattern",
                     keyword: "pattern",
                     params: { pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" },
                     message: 'must match pattern "' + "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" + '"',
-                  };
-                  if (vErrors === null) {
-                    vErrors = [err32];
-                  } else {
-                    vErrors.push(err32);
-                  }
-                  errors++;
-                }
-                if (!formats2(data14)) {
-                  const err33 = {
-                    instancePath: instancePath + "/followUps/" + i0 + "/observedAt",
-                    schemaPath: "urn:factory:common:Instant:1/format",
-                    keyword: "format",
-                    params: { format: "date-time" },
-                    message: 'must match format "' + "date-time" + '"',
                   };
                   if (vErrors === null) {
                     vErrors = [err33];
@@ -7586,8 +7578,23 @@ function validate31(
                   }
                   errors++;
                 }
+                if (!formats2(data15)) {
+                  const err34 = {
+                    instancePath: instancePath + "/followUps/" + i0 + "/observedAt",
+                    schemaPath: "urn:factory:common:Instant:1/format",
+                    keyword: "format",
+                    params: { format: "date-time" },
+                    message: 'must match format "' + "date-time" + '"',
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err34];
+                  } else {
+                    vErrors.push(err34);
+                  }
+                  errors++;
+                }
               } else {
-                const err34 = {
+                const err35 = {
                   instancePath: instancePath + "/followUps/" + i0 + "/observedAt",
                   schemaPath: "urn:factory:common:Instant:1/type",
                   keyword: "type",
@@ -7595,18 +7602,18 @@ function validate31(
                   message: "must be string",
                 };
                 if (vErrors === null) {
-                  vErrors = [err34];
+                  vErrors = [err35];
                 } else {
-                  vErrors.push(err34);
+                  vErrors.push(err35);
                 }
                 errors++;
               }
             }
             if (data8.citationId !== undefined) {
-              let data15 = data8.citationId;
-              if (typeof data15 === "string") {
-                if (!pattern4.test(data15)) {
-                  const err35 = {
+              let data16 = data8.citationId;
+              if (typeof data16 === "string") {
+                if (!pattern4.test(data16)) {
+                  const err36 = {
                     instancePath: instancePath + "/followUps/" + i0 + "/citationId",
                     schemaPath: "urn:factory:common:Id:1/pattern",
                     keyword: "pattern",
@@ -7614,14 +7621,14 @@ function validate31(
                     message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
                   };
                   if (vErrors === null) {
-                    vErrors = [err35];
+                    vErrors = [err36];
                   } else {
-                    vErrors.push(err35);
+                    vErrors.push(err36);
                   }
                   errors++;
                 }
               } else {
-                const err36 = {
+                const err37 = {
                   instancePath: instancePath + "/followUps/" + i0 + "/citationId",
                   schemaPath: "urn:factory:common:Id:1/type",
                   keyword: "type",
@@ -7629,18 +7636,18 @@ function validate31(
                   message: "must be string",
                 };
                 if (vErrors === null) {
-                  vErrors = [err36];
+                  vErrors = [err37];
                 } else {
-                  vErrors.push(err36);
+                  vErrors.push(err37);
                 }
                 errors++;
               }
             }
             if (data8.checkId !== undefined) {
-              let data16 = data8.checkId;
-              if (typeof data16 === "string") {
-                if (!pattern4.test(data16)) {
-                  const err37 = {
+              let data17 = data8.checkId;
+              if (typeof data17 === "string") {
+                if (!pattern4.test(data17)) {
+                  const err38 = {
                     instancePath: instancePath + "/followUps/" + i0 + "/checkId",
                     schemaPath: "urn:factory:common:Id:1/pattern",
                     keyword: "pattern",
@@ -7648,14 +7655,14 @@ function validate31(
                     message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
                   };
                   if (vErrors === null) {
-                    vErrors = [err37];
+                    vErrors = [err38];
                   } else {
-                    vErrors.push(err37);
+                    vErrors.push(err38);
                   }
                   errors++;
                 }
               } else {
-                const err38 = {
+                const err39 = {
                   instancePath: instancePath + "/followUps/" + i0 + "/checkId",
                   schemaPath: "urn:factory:common:Id:1/type",
                   keyword: "type",
@@ -7663,15 +7670,15 @@ function validate31(
                   message: "must be string",
                 };
                 if (vErrors === null) {
-                  vErrors = [err38];
+                  vErrors = [err39];
                 } else {
-                  vErrors.push(err38);
+                  vErrors.push(err39);
                 }
                 errors++;
               }
             }
           } else {
-            const err39 = {
+            const err40 = {
               instancePath: instancePath + "/followUps/" + i0,
               schemaPath: "#/properties/followUps/items/type",
               keyword: "type",
@@ -7679,15 +7686,15 @@ function validate31(
               message: "must be object",
             };
             if (vErrors === null) {
-              vErrors = [err39];
+              vErrors = [err40];
             } else {
-              vErrors.push(err39);
+              vErrors.push(err40);
             }
             errors++;
           }
         }
       } else {
-        const err40 = {
+        const err41 = {
           instancePath: instancePath + "/followUps",
           schemaPath: "#/properties/followUps/type",
           keyword: "type",
@@ -7695,9 +7702,9 @@ function validate31(
           message: "must be array",
         };
         if (vErrors === null) {
-          vErrors = [err40];
+          vErrors = [err41];
         } else {
-          vErrors.push(err40);
+          vErrors.push(err41);
         }
         errors++;
       }
@@ -7717,7 +7724,7 @@ function validate31(
       }
     }
   } else {
-    const err41 = {
+    const err42 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -7725,9 +7732,9 @@ function validate31(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err41];
+      vErrors = [err42];
     } else {
-      vErrors.push(err41);
+      vErrors.push(err42);
     }
     errors++;
   }

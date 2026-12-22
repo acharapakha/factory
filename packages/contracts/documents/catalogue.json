@@ -359,7 +359,7 @@
       "family": "evidence",
       "name": "LedgerEntryView",
       "major": 1,
-      "digest": "sha256:3eeda47b9f952be125291fcaf68fea83f95e2f713baa30371ef6d41307117430"
+      "digest": "sha256:e649298d057c44e6ad0b8fd946d4a15e620edaf423b58c7c9936d9ae3ac6613e"
     },
     "urn:factory:evidence:Observation:1": {
       "family": "evidence",

@@ -1,24 +1,40 @@
-// Black-box table-driven tests for derived entry standing: every relation x authority x basis
-// against every non-final standing, off-page checks, owner confirmation protection, ledger order
-// of racing follow-ups, facts, and agreement with contracts checkRules.
+// Black-box table-driven tests for derived entry standing: exhaustive matrix over
+// (standing x author) x relation x authority x basis x check validity with contracts checkRules
+// agreement on every view, multi-step owner protection, racing corrections, actor/instance
+// matching, follow-up kind/scope citation validation, error paths, and facts.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  type Citation,
   checkRules,
   type EntryStanding,
   type EvidenceBasis,
   type EvidenceBody,
+  type EvidenceView,
   type LedgerEntryView,
+  validateEvidenceView,
+  validateLedgerEntryView,
 } from "@acharapakha/factory-contracts";
-import { type StandingEntryInput, type StandingFollowUpInput, standing } from "@acharapakha/factory-domain-ledger";
+import {
+  type Authority,
+  type ResolvedCheck,
+  type StandingEntryInput,
+  type StandingFollowUpInput,
+  type StandingResult,
+  standing,
+} from "@acharapakha/factory-domain-ledger";
 import {
   CLEAN_LABELS,
   EVIDENCE_REF,
   FOREIGN_OWNER_CITATION,
+  INSTANCE_OWNER_CITATION,
   LATER,
   makeCheck,
   NOW,
+  OTHER_INSTANCE_OWNER_ACTOR,
+  OTHER_OWNER_ACTOR,
+  OTHER_PROJECT_ID,
   OWNER_ACTOR,
   OWNER_CITATION,
   PROJECT_ID,
@@ -28,6 +44,7 @@ import {
 } from "./fixtures.ts";
 
 type NonFinalStanding = "unverified" | "reported" | "verified" | "user_confirmed" | "pending";
+type Relation = "confirms" | "refutes" | "replaces";
 
 function targetEntry(
   targetStanding: NonFinalStanding,
@@ -96,473 +113,424 @@ function targetEntry(
   };
 }
 
-// Why: proves the complete authority x relation x basis matrix against every non-final standing,
-// including rank rules for replacement and owner protection for user_confirmed entries.
-test("standing folds every relation x authority x basis across all non-final standings", () => {
-  const passedCheck = makeCheck({ entryId: "chk-pass", subjectId: "ev-target", outcome: "passed" });
-  const failedCheck = makeCheck({ entryId: "chk-fail", subjectId: "ev-target", outcome: "failed" });
-  const ownEvidenceCheck = makeCheck({ entryId: "chk-own", subjectId: EVIDENCE_REF.id, outcome: "passed" });
+function toLedgerEntryView(target: StandingEntryInput, folded: StandingResult): LedgerEntryView {
+  return {
+    ref: {
+      projectId: PROJECT_ID,
+      kind: "ledger_entry",
+      id: target.entryId,
+      schemaId: "urn:factory:evidence:EvidenceBody:1",
+      labels: CLEAN_LABELS,
+      provenanceRef: "prov-entry-1",
+    },
+    body: target.body,
+    producer: target.producer,
+    observedAt: NOW,
+    committedAt: NOW,
+    ...(folded.standing !== undefined ? { standing: folded.standing } : {}),
+    disputed: folded.disputed,
+    followUps: [...folded.followUps],
+    labels: CLEAN_LABELS,
+  };
+}
 
-  interface Case {
-    readonly name: string;
-    readonly target: NonFinalStanding;
-    readonly targetAuthor?: "agent" | "trusted" | "owner";
-    readonly followUp: Omit<StandingFollowUpInput, "entryId" | "position" | "observedAt">;
-    readonly expectedStanding: EntryStanding;
-    readonly expectedDisputed: boolean;
-    readonly expectedEffective: boolean;
+function toCheckFactView(check: ResolvedCheck): LedgerEntryView {
+  return {
+    ref: {
+      projectId: PROJECT_ID,
+      kind: "ledger_entry",
+      id: check.entryId,
+      schemaId: "urn:factory:evidence:EvidenceBody:1",
+      labels: CLEAN_LABELS,
+      provenanceRef: "prov-check-1",
+    },
+    body: check.body,
+    producer: check.producer,
+    observedAt: NOW,
+    committedAt: NOW,
+    disputed: false,
+    followUps: [],
+    labels: CLEAN_LABELS,
+  };
+}
+
+// Why: proves the full relation x authority x basis x standing x check-validity matrix in one
+// generated table test and asserts contract schema and checkRules agreement on every resulting
+// LedgerEntryView and EvidenceView page.
+test("standing full matrix (relation x authority x basis x standing x check validity) agrees with contracts checkRules", () => {
+  const TARGETS: readonly {
+    readonly standing: NonFinalStanding;
+    readonly authoredBy: "agent" | "trusted" | "owner";
+  }[] = [
+    { standing: "unverified", authoredBy: "agent" },
+    { standing: "unverified", authoredBy: "trusted" },
+    { standing: "reported", authoredBy: "agent" },
+    { standing: "reported", authoredBy: "trusted" },
+    { standing: "verified", authoredBy: "trusted" },
+    { standing: "user_confirmed", authoredBy: "owner" },
+    { standing: "pending", authoredBy: "agent" },
+  ];
+  const RELATIONS: readonly Relation[] = ["confirms", "refutes", "replaces"];
+
+  type CheckValidity =
+    "n/a" | "valid" | "missing" | "wrong_subject" | "wrong_outcome" | "untrusted_producer" | "foreign_project";
+  type BasisKind = "owner" | "verified" | "reported" | "unverified" | "suggestion";
+
+  interface FollowUpProfile {
+    readonly label: string;
+    readonly expectedAuthority: Authority;
+    readonly basisKind: BasisKind;
+    readonly checkValidity: CheckValidity;
+    readonly build: (relation: Relation) => StandingFollowUpInput;
   }
 
-  const cases: readonly Case[] = [
-    // Owner follow-ups (basis owner + owner_verbatim citation)
-    {
-      name: "owner confirms unverified -> user_confirmed",
-      target: "unverified",
-      followUp: {
-        relation: "confirms",
-        producer: OWNER_ACTOR,
-        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
-        citation: OWNER_CITATION,
-      },
-      expectedStanding: "user_confirmed",
-      expectedDisputed: false,
-      expectedEffective: true,
-    },
-    {
-      name: "owner confirms reported -> user_confirmed",
-      target: "reported",
-      followUp: {
-        relation: "confirms",
-        producer: OWNER_ACTOR,
-        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
-        citation: OWNER_CITATION,
-      },
-      expectedStanding: "user_confirmed",
-      expectedDisputed: false,
-      expectedEffective: true,
-    },
-    {
-      name: "owner confirms verified -> user_confirmed",
-      target: "verified",
-      followUp: {
-        relation: "confirms",
-        producer: OWNER_ACTOR,
-        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
-        citation: OWNER_CITATION,
-      },
-      expectedStanding: "user_confirmed",
-      expectedDisputed: false,
-      expectedEffective: true,
-    },
-    {
-      name: "owner confirms user_confirmed -> ineffective",
-      target: "user_confirmed",
-      followUp: {
-        relation: "confirms",
-        producer: OWNER_ACTOR,
-        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
-        citation: OWNER_CITATION,
-      },
-      expectedStanding: "user_confirmed",
-      expectedDisputed: false,
-      expectedEffective: false,
-    },
-    {
-      name: "owner confirms pending -> accepted",
-      target: "pending",
-      followUp: {
-        relation: "confirms",
-        producer: OWNER_ACTOR,
-        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
-        citation: OWNER_CITATION,
-      },
-      expectedStanding: "accepted",
-      expectedDisputed: false,
-      expectedEffective: true,
-    },
-    {
-      name: "owner refutes user_confirmed -> refuted",
-      target: "user_confirmed",
-      followUp: {
-        relation: "refutes",
-        producer: OWNER_ACTOR,
-        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
-        citation: OWNER_CITATION,
-      },
-      expectedStanding: "refuted",
-      expectedDisputed: false,
-      expectedEffective: true,
-    },
-    {
-      name: "owner refutes pending -> rejected",
-      target: "pending",
-      followUp: {
-        relation: "refutes",
-        producer: OWNER_ACTOR,
-        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
-        citation: OWNER_CITATION,
-      },
-      expectedStanding: "rejected",
-      expectedDisputed: false,
-      expectedEffective: true,
-    },
-    {
-      name: "owner replaces user_confirmed -> superseded",
-      target: "user_confirmed",
-      followUp: {
-        relation: "replaces",
-        producer: OWNER_ACTOR,
-        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
-        citation: OWNER_CITATION,
-      },
-      expectedStanding: "superseded",
-      expectedDisputed: false,
-      expectedEffective: true,
-    },
+  function makeVerifiedCheck(relation: Relation, validity: Exclude<CheckValidity, "n/a" | "missing">): ResolvedCheck {
+    const validOutcome = relation === "refutes" ? "failed" : "passed";
+    const validSubject = relation === "replaces" ? EVIDENCE_REF.id : "ev-target";
+    switch (validity) {
+      case "valid":
+        return makeCheck({ entryId: "chk-fu", subjectId: validSubject, outcome: validOutcome });
+      case "wrong_subject":
+        return makeCheck({ entryId: "chk-fu", subjectId: "ev-unrelated", outcome: validOutcome });
+      case "wrong_outcome":
+        return makeCheck({
+          entryId: "chk-fu",
+          subjectId: validSubject,
+          outcome: validOutcome === "passed" ? "failed" : "passed",
+        });
+      case "untrusted_producer":
+        return makeCheck({ entryId: "chk-fu", subjectId: validSubject, outcome: validOutcome, producer: RUN_ACTOR });
+      case "foreign_project":
+        return makeCheck({
+          entryId: "chk-fu",
+          projectId: OTHER_PROJECT_ID,
+          subjectId: validSubject,
+          outcome: validOutcome,
+        });
+    }
+  }
 
-    // Trusted follow-ups
+  const PROFILES: readonly FollowUpProfile[] = [
     {
-      name: "trusted confirms with passed check raises unverified -> verified",
-      target: "unverified",
-      followUp: {
-        relation: "confirms",
-        producer: SERVICE_ACTOR,
-        basis: { variant: "verified", checkId: passedCheck.entryId },
-        check: passedCheck,
-      },
-      expectedStanding: "verified",
-      expectedDisputed: false,
-      expectedEffective: true,
+      label: "owner/owner",
+      expectedAuthority: "owner",
+      basisKind: "owner",
+      checkValidity: "n/a",
+      build: (relation) => ({
+        entryId: "ev-f1",
+        position: 2,
+        observedAt: LATER,
+        relation,
+        kind: relation === "confirms" ? "decision" : "correction",
+        producer: OWNER_ACTOR,
+        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
+        citation: OWNER_CITATION,
+      }),
     },
     {
-      name: "trusted confirms with passed check raises reported -> verified",
-      target: "reported",
-      followUp: {
-        relation: "confirms",
+      label: "trusted/unverified",
+      expectedAuthority: "trusted",
+      basisKind: "unverified",
+      checkValidity: "n/a",
+      build: (relation) => ({
+        entryId: "ev-f1",
+        position: 2,
+        observedAt: LATER,
+        relation,
+        kind: "claim",
         producer: SERVICE_ACTOR,
-        basis: { variant: "verified", checkId: passedCheck.entryId },
-        check: passedCheck,
-      },
-      expectedStanding: "verified",
-      expectedDisputed: false,
-      expectedEffective: true,
+        basis: { variant: "unverified", verifyBy: "Run check." },
+      }),
     },
     {
-      name: "trusted confirms with passed check on verified -> ineffective",
-      target: "verified",
-      followUp: {
-        relation: "confirms",
-        producer: SERVICE_ACTOR,
-        basis: { variant: "verified", checkId: passedCheck.entryId },
-        check: passedCheck,
-      },
-      expectedStanding: "verified",
-      expectedDisputed: false,
-      expectedEffective: false,
-    },
-    {
-      name: "trusted confirms with reported raises unverified -> reported",
-      target: "unverified",
-      followUp: {
-        relation: "confirms",
+      label: "trusted/reported",
+      expectedAuthority: "trusted",
+      basisKind: "reported",
+      checkValidity: "n/a",
+      build: (relation) => ({
+        entryId: "ev-f1",
+        position: 2,
+        observedAt: LATER,
+        relation,
+        kind: "claim",
         producer: SERVICE_ACTOR,
         basis: { variant: "reported" },
-      },
-      expectedStanding: "reported",
-      expectedDisputed: false,
-      expectedEffective: true,
+      }),
     },
     {
-      name: "trusted confirms with unverified -> ineffective",
-      target: "unverified",
-      followUp: {
-        relation: "confirms",
+      label: "trusted/suggestion",
+      expectedAuthority: "trusted",
+      basisKind: "suggestion",
+      checkValidity: "n/a",
+      build: (relation) => ({
+        entryId: "ev-f1",
+        position: 2,
+        observedAt: LATER,
+        relation,
+        kind: "suggestion",
         producer: SERVICE_ACTOR,
-        basis: { variant: "unverified", verifyBy: "Check later" },
-      },
-      expectedStanding: "unverified",
-      expectedDisputed: false,
-      expectedEffective: false,
+        basis: "suggestion",
+      }),
+    },
+    ...(["valid", "missing", "wrong_subject", "wrong_outcome", "untrusted_producer", "foreign_project"] as const).map(
+      (validity): FollowUpProfile => ({
+        label: `trusted/verified/${validity}`,
+        expectedAuthority: "trusted",
+        basisKind: "verified",
+        checkValidity: validity,
+        build: (relation) => {
+          const check = validity === "missing" ? undefined : makeVerifiedCheck(relation, validity);
+          return {
+            entryId: "ev-f1",
+            position: 2,
+            observedAt: LATER,
+            relation,
+            kind: relation === "confirms" ? "claim" : "correction",
+            producer: SERVICE_ACTOR,
+            basis: { variant: "verified", checkId: "chk-fu" },
+            ...(check !== undefined ? { check } : {}),
+            ...(relation === "replaces" ? { evidenceItemIds: [EVIDENCE_REF.id] } : {}),
+          };
+        },
+      }),
+    ),
+    {
+      label: "agent/unverified",
+      expectedAuthority: "agent",
+      basisKind: "unverified",
+      checkValidity: "n/a",
+      build: (relation) => ({
+        entryId: "ev-f1",
+        position: 2,
+        observedAt: LATER,
+        relation,
+        kind: "claim",
+        producer: RUN_ACTOR,
+        basis: { variant: "unverified", verifyBy: "Run tests." },
+      }),
     },
     {
-      name: "trusted refutes verified with failed check -> refuted",
-      target: "verified",
-      followUp: {
-        relation: "refutes",
-        producer: SERVICE_ACTOR,
-        basis: { variant: "verified", checkId: failedCheck.entryId },
-        check: failedCheck,
-      },
-      expectedStanding: "refuted",
-      expectedDisputed: false,
-      expectedEffective: true,
-    },
-    {
-      name: "trusted refutes user_confirmed even with failed check -> disputed",
-      target: "user_confirmed",
-      followUp: {
-        relation: "refutes",
-        producer: SERVICE_ACTOR,
-        basis: { variant: "verified", checkId: failedCheck.entryId },
-        check: failedCheck,
-      },
-      expectedStanding: "user_confirmed",
-      expectedDisputed: true,
-      expectedEffective: true,
-    },
-    {
-      name: "trusted refutes reported with reported basis (no check) -> disputed",
-      target: "reported",
-      followUp: {
-        relation: "refutes",
-        producer: SERVICE_ACTOR,
-        basis: { variant: "reported" },
-      },
-      expectedStanding: "reported",
-      expectedDisputed: true,
-      expectedEffective: true,
-    },
-    {
-      name: "trusted replaces verified with verified basis (rank 2 >= 2) -> superseded",
-      target: "verified",
-      followUp: {
-        relation: "replaces",
-        producer: SERVICE_ACTOR,
-        basis: { variant: "verified", checkId: ownEvidenceCheck.entryId },
-        check: ownEvidenceCheck,
-        evidenceItemIds: [EVIDENCE_REF.id],
-      },
-      expectedStanding: "superseded",
-      expectedDisputed: false,
-      expectedEffective: true,
-    },
-    {
-      name: "trusted replaces verified with reported basis (rank 1 < 2) -> disputed",
-      target: "verified",
-      followUp: {
-        relation: "replaces",
-        producer: SERVICE_ACTOR,
-        basis: { variant: "reported" },
-      },
-      expectedStanding: "verified",
-      expectedDisputed: true,
-      expectedEffective: true,
-    },
-    {
-      name: "trusted replaces user_confirmed with verified basis (rank 2 < 3) -> disputed",
-      target: "user_confirmed",
-      followUp: {
-        relation: "replaces",
-        producer: SERVICE_ACTOR,
-        basis: { variant: "verified", checkId: ownEvidenceCheck.entryId },
-        check: ownEvidenceCheck,
-        evidenceItemIds: [EVIDENCE_REF.id],
-      },
-      expectedStanding: "user_confirmed",
-      expectedDisputed: true,
-      expectedEffective: true,
-    },
-
-    // Agent follow-ups
-    {
-      name: "agent confirms unverified with reported -> reported",
-      target: "unverified",
-      followUp: {
-        relation: "confirms",
+      label: "agent/reported",
+      expectedAuthority: "agent",
+      basisKind: "reported",
+      checkValidity: "n/a",
+      build: (relation) => ({
+        entryId: "ev-f1",
+        position: 2,
+        observedAt: LATER,
+        relation,
+        kind: "claim",
         producer: RUN_ACTOR,
         basis: { variant: "reported" },
-      },
-      expectedStanding: "reported",
-      expectedDisputed: false,
-      expectedEffective: true,
+      }),
     },
     {
-      name: "agent confirms unverified with unverified -> ineffective",
-      target: "unverified",
-      followUp: {
-        relation: "confirms",
-        producer: RUN_ACTOR,
-        basis: { variant: "unverified", verifyBy: "Still needs check" },
-      },
-      expectedStanding: "unverified",
-      expectedDisputed: false,
-      expectedEffective: false,
-    },
-    {
-      name: "agent confirms reported with reported -> ineffective",
-      target: "reported",
-      followUp: {
-        relation: "confirms",
-        producer: RUN_ACTOR,
-        basis: { variant: "reported" },
-      },
-      expectedStanding: "reported",
-      expectedDisputed: false,
-      expectedEffective: false,
-    },
-    {
-      name: "agent refutes reported -> disputed",
-      target: "reported",
-      followUp: {
-        relation: "refutes",
-        producer: RUN_ACTOR,
-        basis: { variant: "reported" },
-      },
-      expectedStanding: "reported",
-      expectedDisputed: true,
-      expectedEffective: true,
-    },
-    {
-      name: "agent replaces agent reported with reported (rank 1 >= 1) -> superseded",
-      target: "reported",
-      targetAuthor: "agent",
-      followUp: {
-        relation: "replaces",
-        producer: RUN_ACTOR,
-        basis: { variant: "reported" },
-      },
-      expectedStanding: "superseded",
-      expectedDisputed: false,
-      expectedEffective: true,
-    },
-    {
-      name: "agent replaces trusted reported with reported (target not agent) -> disputed",
-      target: "reported",
-      targetAuthor: "trusted",
-      followUp: {
-        relation: "replaces",
-        producer: RUN_ACTOR,
-        basis: { variant: "reported" },
-      },
-      expectedStanding: "reported",
-      expectedDisputed: true,
-      expectedEffective: true,
-    },
-    {
-      name: "agent replaces agent reported with unverified (rank 0 < 1) -> disputed",
-      target: "reported",
-      targetAuthor: "agent",
-      followUp: {
-        relation: "replaces",
-        producer: RUN_ACTOR,
-        basis: { variant: "unverified", verifyBy: "Run tests" },
-      },
-      expectedStanding: "reported",
-      expectedDisputed: true,
-      expectedEffective: true,
-    },
-    {
-      name: "agent replaces agent reported with suggestion (rank 0 < 1) -> disputed",
-      target: "reported",
-      targetAuthor: "agent",
-      followUp: {
-        relation: "replaces",
+      label: "agent/suggestion",
+      expectedAuthority: "agent",
+      basisKind: "suggestion",
+      checkValidity: "n/a",
+      build: (relation) => ({
+        entryId: "ev-f1",
+        position: 2,
+        observedAt: LATER,
+        relation,
+        kind: "suggestion",
         producer: RUN_ACTOR,
         basis: "suggestion",
-      },
-      expectedStanding: "reported",
-      expectedDisputed: true,
-      expectedEffective: true,
+      }),
     },
+    ...(["valid", "missing"] as const).map(
+      (validity): FollowUpProfile => ({
+        label: `agent/verified/${validity}`,
+        expectedAuthority: "agent",
+        basisKind: "verified",
+        checkValidity: validity,
+        build: (relation) => {
+          const check = validity === "missing" ? undefined : makeVerifiedCheck(relation, validity);
+          return {
+            entryId: "ev-f1",
+            position: 2,
+            observedAt: LATER,
+            relation,
+            kind: "claim",
+            producer: RUN_ACTOR,
+            basis: { variant: "verified", checkId: "chk-fu" },
+            ...(check !== undefined ? { check } : {}),
+            ...(relation === "replaces" ? { evidenceItemIds: [EVIDENCE_REF.id] } : {}),
+          };
+        },
+      }),
+    ),
     {
-      name: "agent replaces verified with reported (rank 1 < 2) -> disputed",
-      target: "verified",
-      followUp: {
-        relation: "replaces",
-        producer: RUN_ACTOR,
-        basis: { variant: "reported" },
-      },
-      expectedStanding: "verified",
-      expectedDisputed: true,
-      expectedEffective: true,
+      label: "agent/invalid-owner-citation",
+      expectedAuthority: "agent",
+      basisKind: "owner",
+      checkValidity: "n/a",
+      build: (relation) => ({
+        entryId: "ev-f1",
+        position: 2,
+        observedAt: LATER,
+        relation,
+        kind: "decision",
+        producer: OTHER_OWNER_ACTOR,
+        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
+        citation: OWNER_CITATION,
+      }),
     },
   ];
 
-  for (const c of cases) {
-    const res = standing(targetEntry(c.target, c.targetAuthor), [
-      { entryId: "ev-f1", position: 2, observedAt: LATER, ...c.followUp },
-    ]);
-    assert.ok(res.ok, `${c.name}: unexpected error`);
-    assert.equal(res.value.standing, c.expectedStanding, `${c.name}: standing`);
-    assert.equal(res.value.disputed, c.expectedDisputed, `${c.name}: disputed`);
-    assert.equal(res.value.followUps[0]?.effective, c.expectedEffective, `${c.name}: effective`);
+  const rankOfState: Record<NonFinalStanding, number> = {
+    unverified: 0,
+    pending: 0,
+    reported: 1,
+    verified: 2,
+    user_confirmed: 3,
+  };
+
+  function expectedOutcome(
+    targetStanding: NonFinalStanding,
+    targetIsAgent: boolean,
+    relation: Relation,
+    profile: FollowUpProfile,
+  ): { readonly standing: EntryStanding; readonly disputed: boolean; readonly effective: boolean } {
+    if (profile.expectedAuthority === "owner") {
+      if (relation === "confirms") {
+        if (targetStanding === "pending") return { standing: "accepted", disputed: false, effective: true };
+        if (targetStanding === "user_confirmed")
+          return { standing: "user_confirmed", disputed: false, effective: false };
+        return { standing: "user_confirmed", disputed: false, effective: true };
+      }
+      if (relation === "refutes") {
+        return { standing: targetStanding === "pending" ? "rejected" : "refuted", disputed: false, effective: true };
+      }
+      return { standing: "superseded", disputed: false, effective: true };
+    }
+
+    if (profile.expectedAuthority === "trusted") {
+      if (relation === "confirms") {
+        if (profile.basisKind === "verified" && profile.checkValidity === "valid") {
+          if (targetStanding === "unverified" || targetStanding === "reported") {
+            return { standing: "verified", disputed: false, effective: true };
+          }
+          return { standing: targetStanding, disputed: false, effective: false };
+        }
+        if (profile.basisKind === "reported" && targetStanding === "unverified") {
+          return { standing: "reported", disputed: false, effective: true };
+        }
+        return { standing: targetStanding, disputed: false, effective: false };
+      }
+      if (relation === "refutes") {
+        if (
+          profile.basisKind === "verified" &&
+          profile.checkValidity === "valid" &&
+          targetStanding !== "user_confirmed"
+        ) {
+          if (targetStanding === "pending") return { standing: "pending", disputed: false, effective: false };
+          return { standing: "refuted", disputed: false, effective: true };
+        }
+        return { standing: targetStanding, disputed: true, effective: true };
+      }
+      // replaces
+      const rank =
+        profile.basisKind === "unverified" || profile.basisKind === "suggestion"
+          ? 0
+          : profile.basisKind === "reported"
+            ? 1
+            : profile.basisKind === "verified" && profile.checkValidity === "valid"
+              ? 2
+              : null;
+      if (rank !== null && rank >= rankOfState[targetStanding]) {
+        return { standing: "superseded", disputed: false, effective: true };
+      }
+      return { standing: targetStanding, disputed: true, effective: true };
+    }
+
+    // agent
+    if (relation === "confirms") {
+      if (profile.basisKind === "reported" && targetStanding === "unverified") {
+        return { standing: "reported", disputed: false, effective: true };
+      }
+      return { standing: targetStanding, disputed: false, effective: false };
+    }
+    if (relation === "refutes") {
+      return { standing: targetStanding, disputed: true, effective: true };
+    }
+    // replaces
+    const rank =
+      profile.basisKind === "unverified" || profile.basisKind === "suggestion"
+        ? 0
+        : profile.basisKind === "reported"
+          ? 1
+          : null;
+    if (targetIsAgent && rank !== null && rank >= rankOfState[targetStanding]) {
+      return { standing: "superseded", disputed: false, effective: true };
+    }
+    return { standing: targetStanding, disputed: true, effective: true };
   }
-});
 
-// Why: a check bound to another entry or missing from the resolved inputs proves nothing about
-// this target, so a trusted confirm has no effect and a trusted refute degrades to disputed.
-test("standing rejects checks bound to another entry or missing checks", () => {
-  const wrongSubject = makeCheck({ entryId: "chk-other", subjectId: "ev-different", outcome: "passed" });
-  const wrongOutcome = makeCheck({ entryId: "chk-fail", subjectId: "ev-target", outcome: "failed" });
-  const missingCheckConfirm = standing(targetEntry("reported"), [
-    {
-      entryId: "ev-f1",
-      position: 2,
-      observedAt: LATER,
-      relation: "confirms",
-      producer: SERVICE_ACTOR,
-      basis: { variant: "verified", checkId: "chk-missing" },
-    },
-  ]);
-  assert.ok(missingCheckConfirm.ok);
-  assert.equal(missingCheckConfirm.value.standing, "reported");
-  assert.equal(missingCheckConfirm.value.followUps[0]?.effective, false);
+  let checked = 0;
+  for (const t of TARGETS) {
+    const target = targetEntry(t.standing, t.authoredBy);
+    const targetIsAgent = t.authoredBy === "agent";
+    for (const relation of RELATIONS) {
+      for (const profile of PROFILES) {
+        const label = `${t.standing}(${t.authoredBy}) <- ${relation} by ${profile.label}`;
+        const followUp = profile.build(relation);
+        const res = standing(target, [followUp]);
+        assert.ok(res.ok, `${label}: unexpected error`);
 
-  const wrongSubjectConfirm = standing(targetEntry("reported"), [
-    {
-      entryId: "ev-f2",
-      position: 2,
-      observedAt: LATER,
-      relation: "confirms",
-      producer: SERVICE_ACTOR,
-      basis: { variant: "verified", checkId: wrongSubject.entryId },
-      check: wrongSubject,
-    },
-  ]);
-  assert.ok(wrongSubjectConfirm.ok);
-  assert.equal(wrongSubjectConfirm.value.standing, "reported");
-  assert.equal(wrongSubjectConfirm.value.followUps[0]?.effective, false);
+        const want = expectedOutcome(t.standing, targetIsAgent, relation, profile);
+        assert.equal(res.value.standing, want.standing, `${label}: standing`);
+        assert.equal(res.value.disputed, want.disputed, `${label}: disputed`);
+        const evaluated = res.value.followUps[0];
+        assert.ok(evaluated !== undefined, `${label}: missing evaluated follow-up`);
+        assert.equal(evaluated.authority, profile.expectedAuthority, `${label}: authority`);
+        assert.equal(evaluated.effective, want.effective, `${label}: effective`);
+        assert.equal(evaluated.disputed, want.disputed ? true : undefined, `${label}: followUp.disputed`);
 
-  const wrongOutcomeConfirm = standing(targetEntry("reported"), [
-    {
-      entryId: "ev-f3",
-      position: 2,
-      observedAt: LATER,
-      relation: "confirms",
-      producer: SERVICE_ACTOR,
-      basis: { variant: "verified", checkId: wrongOutcome.entryId },
-      check: wrongOutcome,
-    },
-  ]);
-  assert.ok(wrongOutcomeConfirm.ok);
-  assert.equal(wrongOutcomeConfirm.value.standing, "reported");
-  assert.equal(wrongOutcomeConfirm.value.followUps[0]?.effective, false);
+        // Standalone LedgerEntryView must validate and pass contracts checkRules.
+        const view = toLedgerEntryView(target, res.value);
+        assert.equal(validateLedgerEntryView(view), true, `${label}: LedgerEntryView schema`);
+        assert.deepEqual(checkRules(view, { projectId: PROJECT_ID }), [], `${label}: LedgerEntryView checkRules`);
 
-  const missingCheckRefute = standing(targetEntry("verified"), [
-    {
-      entryId: "ev-f4",
-      position: 2,
-      observedAt: LATER,
-      relation: "refutes",
-      producer: SERVICE_ACTOR,
-      basis: { variant: "verified", checkId: "chk-missing" },
-    },
-  ]);
-  assert.ok(missingCheckRefute.ok);
-  assert.equal(missingCheckRefute.value.standing, "verified");
-  assert.equal(missingCheckRefute.value.disputed, true);
+        // Page-level EvidenceView with referenced citations and valid checks must also pass checkRules.
+        const pageEntries: LedgerEntryView[] = [view];
+        const pageCitations: Citation[] = [];
+        if (target.citation !== undefined) pageCitations.push(target.citation);
+        if (
+          evaluated.citationId !== undefined &&
+          followUp.citation !== undefined &&
+          !pageCitations.includes(followUp.citation)
+        ) {
+          pageCitations.push(followUp.citation);
+        }
+        if (target.check !== undefined) pageEntries.push(toCheckFactView(target.check));
+        if (evaluated.checkId !== undefined && followUp.check !== undefined) {
+          pageEntries.push(toCheckFactView(followUp.check));
+        }
+        const page: EvidenceView = { entries: pageEntries, citations: pageCitations };
+        assert.equal(validateEvidenceView(page), true, `${label}: EvidenceView schema`);
+        assert.deepEqual(checkRules(page, { projectId: PROJECT_ID }), [], `${label}: EvidenceView checkRules`);
+
+        checked += 1;
+      }
+    }
+  }
+  assert.equal(checked, TARGETS.length * RELATIONS.length * PROFILES.length);
 });
 
 // Why: once the owner confirms an agent's claim, the entry's standing is user_confirmed and
 // neither an agent nor a trusted check can overturn it — it stays standing and is marked disputed.
 test("an agent claim confirmed by the owner is protected against later non-owner challenges", () => {
+  const target = targetEntry("reported", "agent");
   const failedCheck = makeCheck({ entryId: "chk-fail", subjectId: "ev-target", outcome: "failed" });
-  const res = standing(targetEntry("reported", "agent"), [
+  const res = standing(target, [
     {
       entryId: "ev-owner-confirm",
       position: 2,
       observedAt: LATER,
       relation: "confirms",
+      kind: "decision",
       producer: OWNER_ACTOR,
       basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
       citation: OWNER_CITATION,
@@ -572,6 +540,7 @@ test("an agent claim confirmed by the owner is protected against later non-owner
       position: 3,
       observedAt: LATER,
       relation: "replaces",
+      kind: "correction",
       producer: RUN_ACTOR,
       basis: { variant: "reported" },
     },
@@ -580,6 +549,7 @@ test("an agent claim confirmed by the owner is protected against later non-owner
       position: 4,
       observedAt: LATER,
       relation: "refutes",
+      kind: "correction",
       producer: SERVICE_ACTOR,
       basis: { variant: "verified", checkId: failedCheck.entryId },
       check: failedCheck,
@@ -589,24 +559,28 @@ test("an agent claim confirmed by the owner is protected against later non-owner
   assert.equal(res.value.standing, "user_confirmed");
   assert.equal(res.value.disputed, true);
   assert.deepEqual(
-    res.value.followUps.map((f) => [f.entryId, f.effective]),
+    res.value.followUps.map((f) => [f.entryId, f.effective, f.disputed]),
     [
-      ["ev-owner-confirm", true],
-      ["ev-agent-replace", true],
-      ["ev-trusted-refute", true],
+      ["ev-owner-confirm", true, undefined],
+      ["ev-agent-replace", true, true],
+      ["ev-trusted-refute", true, true],
     ],
   );
+  const view = toLedgerEntryView(target, res.value);
+  assert.deepEqual(checkRules(view, { projectId: PROJECT_ID }), []);
 });
 
 // Why: ledger position decides the fold order regardless of input array order, so two racing
 // corrections resolve identically everywhere with the first in ledger order winning.
 test("standing sorts follow-ups by ledger position and marks the losing racing correction ineffective", () => {
+  const target = targetEntry("reported", "agent");
   const failedCheck = makeCheck({ entryId: "chk-fail", subjectId: "ev-target", outcome: "failed" });
   const followUpRefute: StandingFollowUpInput = {
     entryId: "ev-race-refute",
     position: 5,
     observedAt: LATER,
     relation: "refutes",
+    kind: "correction",
     producer: SERVICE_ACTOR,
     basis: { variant: "verified", checkId: failedCheck.entryId },
     check: failedCheck,
@@ -616,12 +590,13 @@ test("standing sorts follow-ups by ledger position and marks the losing racing c
     position: 2,
     observedAt: LATER,
     relation: "replaces",
+    kind: "correction",
     producer: RUN_ACTOR,
     basis: { variant: "reported" },
   };
 
   // Pass out of ledger order: position 5 before position 2.
-  const res = standing(targetEntry("reported", "agent"), [followUpRefute, followUpReplace]);
+  const res = standing(target, [followUpRefute, followUpReplace]);
   assert.ok(res.ok);
   assert.equal(res.value.standing, "superseded");
   assert.deepEqual(
@@ -631,6 +606,145 @@ test("standing sorts follow-ups by ledger position and marks the losing racing c
       ["ev-race-refute", false],
     ],
   );
+  const view = toLedgerEntryView(target, res.value);
+  assert.deepEqual(checkRules(view, { projectId: PROJECT_ID }), []);
+});
+
+// Why: an owner citation counts only for the same person (actorId) and factory instance (instanceId)
+// for both birth entries and follow-ups; a different human or instance cannot supersede user_confirmed
+// or even unverified entries with an unmatched owner citation.
+test("standing requires matching actorId and instanceId on owner citations for birth and follow-ups", () => {
+  for (const imposter of [OTHER_OWNER_ACTOR, OTHER_INSTANCE_OWNER_ACTOR]) {
+    const birthRes = standing({
+      entryId: "ev-birth-imp",
+      projectId: PROJECT_ID,
+      position: 1,
+      producer: imposter,
+      citation: OWNER_CITATION,
+      body: {
+        variant: "decision",
+        statement: "Impersonated owner decision.",
+        rationale: "Wrong actor or instance.",
+        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
+        evidence: [{ variant: "citation", citationId: OWNER_CITATION.citationId }],
+      },
+    });
+    assert.equal(birthRes.ok, false);
+    assert.equal(birthRes.error.rule, "invalid_birth_citation");
+
+    const supersedeConfirmed = standing(targetEntry("user_confirmed", "owner"), [
+      {
+        entryId: "ev-f-imp",
+        position: 2,
+        observedAt: LATER,
+        relation: "replaces",
+        kind: "correction",
+        producer: imposter,
+        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
+        citation: OWNER_CITATION,
+      },
+    ]);
+    assert.ok(supersedeConfirmed.ok);
+    assert.equal(supersedeConfirmed.value.standing, "user_confirmed");
+    assert.equal(supersedeConfirmed.value.disputed, true);
+    assert.equal(supersedeConfirmed.value.followUps[0]?.authority, "agent");
+
+    const supersedeUnverified = standing(targetEntry("unverified", "agent"), [
+      {
+        entryId: "ev-f-imp-u",
+        position: 2,
+        observedAt: LATER,
+        relation: "replaces",
+        kind: "correction",
+        producer: imposter,
+        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
+        citation: OWNER_CITATION,
+      },
+    ]);
+    assert.ok(supersedeUnverified.ok);
+    assert.equal(supersedeUnverified.value.standing, "unverified");
+    assert.equal(supersedeUnverified.value.disputed, true);
+  }
+});
+
+// Why: citation scope (_instance) depends on the follow-up's own kind and machineScope, never the
+// target's: a machine-scope owner decision confirms a project claim, while a project-scope or
+// non-decision follow-up citing _instance fails owner validation even on a machine-scope target.
+test("standing validates follow-up kind and machineScope independently of target scope", () => {
+  const projectClaim = targetEntry("reported", "agent");
+  const machineScopeConfirm = standing(projectClaim, [
+    {
+      entryId: "ev-f-ms",
+      position: 2,
+      observedAt: LATER,
+      relation: "confirms",
+      kind: "decision",
+      machineScope: true,
+      producer: OWNER_ACTOR,
+      basis: { variant: "owner", citationId: INSTANCE_OWNER_CITATION.citationId },
+      citation: INSTANCE_OWNER_CITATION,
+    },
+  ]);
+  assert.ok(machineScopeConfirm.ok);
+  assert.equal(machineScopeConfirm.value.standing, "user_confirmed");
+  assert.equal(machineScopeConfirm.value.followUps[0]?.authority, "owner");
+  assert.equal(machineScopeConfirm.value.followUps[0]?.effective, true);
+  assert.deepEqual(
+    checkRules(toLedgerEntryView(projectClaim, machineScopeConfirm.value), { projectId: PROJECT_ID }),
+    [],
+  );
+
+  // A machine-scope claim (not a decision) citing _instance must not qualify as owner authority.
+  const machineScopeClaimConfirm = standing(projectClaim, [
+    {
+      entryId: "ev-f-ms-claim",
+      position: 2,
+      observedAt: LATER,
+      relation: "confirms",
+      kind: "claim",
+      machineScope: true,
+      producer: OWNER_ACTOR,
+      basis: { variant: "owner", citationId: INSTANCE_OWNER_CITATION.citationId },
+      citation: INSTANCE_OWNER_CITATION,
+    },
+  ]);
+  assert.ok(machineScopeClaimConfirm.ok);
+  assert.equal(machineScopeClaimConfirm.value.standing, "reported");
+  assert.equal(machineScopeClaimConfirm.value.followUps[0]?.authority, "agent");
+  assert.equal(machineScopeClaimConfirm.value.followUps[0]?.effective, false);
+
+  // Reverse direction: a non-machine-scope correction citing _instance must not inherit the target's scope.
+  const machineScopeTarget: StandingEntryInput = {
+    entryId: "ev-ms-target",
+    projectId: PROJECT_ID,
+    position: 1,
+    machineScope: true,
+    producer: OWNER_ACTOR,
+    citation: INSTANCE_OWNER_CITATION,
+    body: {
+      variant: "decision",
+      statement: "Global default.",
+      rationale: "Machine-scope decision.",
+      basis: { variant: "owner", citationId: INSTANCE_OWNER_CITATION.citationId },
+      evidence: [{ variant: "citation", citationId: INSTANCE_OWNER_CITATION.citationId }],
+    },
+  };
+  const projectScopedCorrection = standing(machineScopeTarget, [
+    {
+      entryId: "ev-f-ps-corr",
+      position: 2,
+      observedAt: LATER,
+      relation: "replaces",
+      kind: "correction",
+      producer: OWNER_ACTOR,
+      basis: { variant: "owner", citationId: INSTANCE_OWNER_CITATION.citationId },
+      citation: INSTANCE_OWNER_CITATION,
+    },
+  ]);
+  assert.ok(projectScopedCorrection.ok);
+  assert.equal(projectScopedCorrection.value.standing, "user_confirmed");
+  assert.equal(projectScopedCorrection.value.disputed, true);
+  assert.equal(projectScopedCorrection.value.followUps[0]?.authority, "agent");
 });
 
 // Why: invalid, duplicate, or out-of-range ledger positions and invalid birth checks/citations
@@ -642,6 +756,7 @@ test("standing fails closed on invalid positions, duplicate follow-ups, or unver
       position: 2,
       observedAt: LATER,
       relation: "refutes",
+      kind: "correction",
       producer: RUN_ACTOR,
       basis: { variant: "reported" },
     },
@@ -650,6 +765,7 @@ test("standing fails closed on invalid positions, duplicate follow-ups, or unver
       position: 2,
       observedAt: LATER,
       relation: "refutes",
+      kind: "correction",
       producer: RUN_ACTOR,
       basis: { variant: "reported" },
     },
@@ -663,6 +779,7 @@ test("standing fails closed on invalid positions, duplicate follow-ups, or unver
       position: 1,
       observedAt: LATER,
       relation: "refutes",
+      kind: "correction",
       producer: RUN_ACTOR,
       basis: { variant: "reported" },
     },
@@ -718,9 +835,8 @@ test("standing fails closed on invalid positions, duplicate follow-ups, or unver
   assert.equal(thirdPartyOwnerBirth.error.rule, "invalid_birth_citation");
 });
 
-// Why: machine facts are observations and carry no standing; a LedgerEntryView assembled from
-// domain standing agrees with contracts checkRules.
-test("facts have no standing and derived LedgerEntryView passes contracts checkRules", () => {
+// Why: machine facts are observations and carry no standing, and pass contracts checkRules.
+test("facts have no standing and pass contracts checkRules", () => {
   const factBody: EvidenceBody = {
     variant: "fact",
     statement: "Check passed.",
@@ -729,58 +845,18 @@ test("facts have no standing and derived LedgerEntryView passes contracts checkR
     outcome: "passed",
     evidence: [],
   };
-  const factRes = standing({
+  const factTarget: StandingEntryInput = {
     entryId: "ev-fact",
     projectId: PROJECT_ID,
     position: 1,
     producer: SERVICE_ACTOR,
     body: factBody,
-  });
+  };
+  const factRes = standing(factTarget);
   assert.ok(factRes.ok);
   assert.equal(factRes.value.standing, undefined);
   assert.equal(factRes.value.disputed, false);
-
-  const claimEntry = targetEntry("unverified", "agent");
-  const passedCheck = makeCheck({ entryId: "chk-1", subjectId: "ev-target", outcome: "passed" });
-  const folded = standing(claimEntry, [
-    {
-      entryId: "ev-confirm-1",
-      position: 2,
-      observedAt: LATER,
-      relation: "confirms",
-      producer: SERVICE_ACTOR,
-      basis: { variant: "verified", checkId: passedCheck.entryId },
-      check: passedCheck,
-    },
-    {
-      entryId: "ev-owner-1",
-      position: 3,
-      observedAt: LATER,
-      relation: "confirms",
-      producer: OWNER_ACTOR,
-      basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
-      citation: OWNER_CITATION,
-    },
-  ]);
-  assert.ok(folded.ok);
-  assert.ok(folded.value.standing !== undefined);
-  const view: LedgerEntryView = {
-    ref: {
-      projectId: PROJECT_ID,
-      kind: "ledger_entry",
-      id: claimEntry.entryId,
-      schemaId: "urn:factory:evidence:EvidenceBody:1",
-      labels: CLEAN_LABELS,
-      provenanceRef: "prov-entry-1",
-    },
-    body: claimEntry.body,
-    producer: claimEntry.producer,
-    observedAt: NOW,
-    committedAt: NOW,
-    standing: folded.value.standing,
-    disputed: folded.value.disputed,
-    followUps: [...folded.value.followUps],
-    labels: CLEAN_LABELS,
-  };
+  const view = toLedgerEntryView(factTarget, factRes.value);
+  assert.equal(validateLedgerEntryView(view), true);
   assert.deepEqual(checkRules(view, { projectId: PROJECT_ID }), []);
 });

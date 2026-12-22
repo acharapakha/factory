@@ -9,14 +9,7 @@ import type {
   Instant,
 } from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
-import {
-  type Authority,
-  authorityOf,
-  citationInScope,
-  isHumanOwner,
-  isOwnerVerbatimCitation,
-  isTrustedMachine,
-} from "./authority.ts";
+import { type Authority, authorityOf, isHumanOwner, isTrustedMachine, isValidOwnerCitationFor } from "./authority.ts";
 import {
   ENTRY_STANDING_FINAL,
   ENTRY_STANDING_INITIAL,
@@ -57,6 +50,10 @@ export interface StandingFollowUpInput {
   readonly position: number;
   readonly observedAt: Instant;
   readonly relation: "confirms" | "refutes" | "replaces";
+  /** Entry kind of the follow-up, used for owner citation scope and kind validation. */
+  readonly kind: Exclude<EvidenceBody["variant"], "fact">;
+  /** True only for machine-scope decisions allowed to cite `_instance`. */
+  readonly machineScope?: boolean;
   readonly producer: ActorRef;
   /** The follow-up's own basis, or `"suggestion"` when the follow-up is a suggestion. */
   readonly basis: EvidenceBasis | "suggestion";
@@ -74,6 +71,8 @@ export interface EvaluatedFollowUp {
   readonly relation: "confirms" | "refutes" | "replaces";
   readonly authority: Authority;
   readonly effective: boolean;
+  /** True when the follow-up flagged a dispute without changing standing. */
+  readonly disputed?: boolean;
   readonly producer: ActorRef;
   readonly observedAt: Instant;
   readonly citationId?: Id;
@@ -164,17 +163,52 @@ function standingRank(state: EntryStanding): number {
   }
 }
 
-function basisRank(followUp: StandingFollowUpInput, projectId: string): number {
+function isValidReplacementCheck(followUp: StandingFollowUpInput, projectId: string): boolean {
+  if (followUp.basis === "suggestion" || followUp.basis.variant !== "verified") return false;
+  const check = followUp.check;
+  if (!isObservedCheck(check, followUp.basis.checkId, projectId)) return false;
+  if (check.outcome !== "passed") return false;
+  return followUp.evidenceItemIds?.includes(check.subjectId) ?? false;
+}
+
+/**
+ * Returns the rank of a follow-up's own basis for replacement comparison, or `null` when the basis
+ * carries an invalid/unbound check or disallowed authority (which never wins, even against rank 0).
+ */
+function basisRank(followUp: StandingFollowUpInput, authority: Authority, projectId: string): number | null {
   if (followUp.basis === "suggestion" || followUp.basis.variant === "unverified") return 0;
   if (followUp.basis.variant === "reported") return 1;
   if (followUp.basis.variant === "verified") {
-    const check = followUp.check;
-    if (!isObservedCheck(check, followUp.basis.checkId, projectId)) return 0;
-    if (check.outcome !== "passed") return 0;
-    if (followUp.evidenceItemIds === undefined || !followUp.evidenceItemIds.includes(check.subjectId)) return 0;
-    return 2;
+    if (authority !== "trusted") return null;
+    return isValidReplacementCheck(followUp, projectId) ? 2 : null;
   }
-  return 0;
+  return null;
+}
+
+function validFollowUpCheckId(
+  followUp: StandingFollowUpInput,
+  authority: Authority,
+  targetId: Id,
+  projectId: string,
+): Id | undefined {
+  if (authority !== "trusted" || followUp.basis === "suggestion" || followUp.basis.variant !== "verified") {
+    return undefined;
+  }
+  if (followUp.relation === "confirms") {
+    return isObservedCheck(followUp.check, followUp.basis.checkId, projectId) &&
+      followUp.check.outcome === "passed" &&
+      followUp.check.subjectId === targetId
+      ? followUp.basis.checkId
+      : undefined;
+  }
+  if (followUp.relation === "refutes") {
+    return isObservedCheck(followUp.check, followUp.basis.checkId, projectId) &&
+      followUp.check.outcome === "failed" &&
+      followUp.check.subjectId === targetId
+      ? followUp.basis.checkId
+      : undefined;
+  }
+  return isValidReplacementCheck(followUp, projectId) ? followUp.basis.checkId : undefined;
 }
 
 function followUpEvent(
@@ -221,8 +255,9 @@ function followUpEvent(
       }
       return "disputed";
     }
-    // replaces
-    return basisRank(followUp, projectId) >= standingRank(current) ? "replaced" : "disputed";
+    // replaces: invalid or unbound checks have no eligible rank and always dispute.
+    const rank = basisRank(followUp, authority, projectId);
+    return rank !== null && rank >= standingRank(current) ? "replaced" : "disputed";
   }
 
   // agent
@@ -235,9 +270,9 @@ function followUpEvent(
   if (followUp.relation === "refutes") {
     return "disputed";
   }
-  // replaces: agent can only replace an agent-authored target whose current standing rank <= own basis rank
-  const rank = followUp.basis !== "suggestion" && followUp.basis.variant === "reported" ? 1 : 0;
-  return targetIsAgent && rank >= standingRank(current) ? "replaced" : "disputed";
+  // replaces: agent can only replace an agent-authored target whose current standing rank <= own valid basis rank
+  const rank = basisRank(followUp, authority, projectId);
+  return targetIsAgent && rank !== null && rank >= standingRank(current) ? "replaced" : "disputed";
 }
 
 /**
@@ -255,9 +290,6 @@ export function standing(
   if (target.body.variant === "fact") {
     return ok({ standing: undefined, disputed: false, followUps: [] });
   }
-
-  const allowInstance =
-    target.projectId === "_instance" || (target.machineScope === true && target.body.variant === "decision");
 
   let birthEvent: EntryStandingEventType;
   if (target.body.variant === "suggestion") {
@@ -292,12 +324,17 @@ export function standing(
       if (
         target.citation === undefined ||
         target.citation.citationId !== basis.citationId ||
-        !isOwnerVerbatimCitation(target.citation) ||
-        !citationInScope(target.citation, target.projectId, allowInstance)
+        !isValidOwnerCitationFor(
+          target.producer,
+          target.citation,
+          target.projectId,
+          target.body.variant,
+          target.machineScope,
+        )
       ) {
         return err({
           rule: "invalid_birth_citation",
-          message: `owner birth citation ${basis.citationId} is missing or not an owner_verbatim citation in scope`,
+          message: `owner birth citation ${basis.citationId} is missing or not an owner_verbatim citation in scope for this actor`,
         });
       }
       birthEvent = "record_owner";
@@ -345,8 +382,7 @@ export function standing(
       f.basis.variant === "owner" &&
       f.citation !== undefined &&
       f.citation.citationId === f.basis.citationId &&
-      isOwnerVerbatimCitation(f.citation) &&
-      citationInScope(f.citation, target.projectId, allowInstance);
+      isValidOwnerCitationFor(f.producer, f.citation, target.projectId, f.kind, f.machineScope);
 
     const authority = ownerCitationValid
       ? authorityOf(f.producer, f.citation)
@@ -356,6 +392,7 @@ export function standing(
 
     const event = followUpEvent(f, authority, current, target.entryId, target.projectId, targetIsAgent);
     let effective = false;
+    let followUpDisputed = false;
     if (event !== null) {
       const next = entryStandingTransition({ tag: current }, { type: event });
       if (next.ok && next.value.state.tag !== "unrecorded") {
@@ -363,6 +400,7 @@ export function standing(
         current = next.value.state.tag;
         if (next.value.effects.some((e) => e.kind === "flag_dispute")) {
           disputed = true;
+          followUpDisputed = true;
         }
         if (finalizedBy === undefined && isFinalStanding(current)) {
           finalizedBy = f.entryId;
@@ -372,16 +410,14 @@ export function standing(
 
     const citationId =
       authority === "owner" && f.basis !== "suggestion" && f.basis.variant === "owner" ? f.basis.citationId : undefined;
-    const checkId =
-      authority === "trusted" && f.basis !== "suggestion" && f.basis.variant === "verified"
-        ? f.basis.checkId
-        : undefined;
+    const checkId = validFollowUpCheckId(f, authority, target.entryId, target.projectId);
 
     evaluated.push({
       entryId: f.entryId,
       relation: f.relation,
       authority,
       effective,
+      ...(followUpDisputed ? { disputed: true } : {}),
       producer: f.producer,
       observedAt: f.observedAt,
       ...(citationId !== undefined ? { citationId } : {}),

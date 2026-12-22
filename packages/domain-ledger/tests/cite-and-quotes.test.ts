@@ -12,6 +12,8 @@ import {
   DIGEST_A,
   INSTANCE_ACTOR,
   NOW,
+  OTHER_INSTANCE_OWNER_ACTOR,
+  OTHER_OWNER_ACTOR,
   OWNER_ACTOR,
   OWNER_CITATION,
   PROJECT_ID,
@@ -32,6 +34,8 @@ test("authorityOf classifies owner, trusted machine, and agent producers", () =>
   assert.equal(authorityOf(OWNER_ACTOR, { ...OWNER_CITATION, channel: "tracker" }), "agent");
   assert.equal(authorityOf(OWNER_ACTOR, { ...OWNER_CITATION, actor: DELEGATED_HUMAN_ACTOR }), "agent");
   assert.equal(authorityOf(DELEGATED_HUMAN_ACTOR, OWNER_CITATION), "agent");
+  assert.equal(authorityOf(OTHER_OWNER_ACTOR, OWNER_CITATION), "agent");
+  assert.equal(authorityOf(OTHER_INSTANCE_OWNER_ACTOR, OWNER_CITATION), "agent");
 
   assert.equal(authorityOf(SERVICE_ACTOR), "trusted");
   assert.equal(authorityOf(CONNECTOR_ACTOR), "trusted");
@@ -53,6 +57,12 @@ test("quoteOccurs requires exact non-empty substring without normalization", () 
   assert.equal(quoteOccurs(text, "line 1\nline 2"), false);
   assert.equal(quoteOccurs(text, "cafe\u0301"), false);
   assert.equal(quoteOccurs(text, ""), false);
+  // Well-formed Unicode only: isolated or split surrogate pairs never match.
+  assert.equal(quoteOccurs("😀", "😀"), true);
+  assert.equal(quoteOccurs("😀", "\uD83D"), false);
+  assert.equal(quoteOccurs("😀", "\uDE00"), false);
+  assert.equal(quoteOccurs("😀😀", "\uDE00\uD83D"), false);
+  assert.equal(quoteOccurs("a\uD83Db", "a"), false);
 });
 
 // Why: cite preserves exact channel bytes (spaces, CRLF, combining marks) and produces a

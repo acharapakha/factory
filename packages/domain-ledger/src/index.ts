@@ -23,6 +23,7 @@ export {
   type EntryResolved,
   entry,
   type ResolvedTarget,
+  type ResolvedUrlSource,
 } from "./entry.ts";
 export {
   type EntryStandingEffect,

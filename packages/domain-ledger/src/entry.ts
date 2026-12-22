@@ -5,11 +5,19 @@ import {
   type EntryStanding,
   type EvidenceBody,
   type Id,
+  type Instant,
   type Labels,
   validateLabels,
 } from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
-import { citationInScope, isHumanOwner, isOwnerVerbatimCitation, isTrustedMachine } from "./authority.ts";
+import {
+  allowsInstanceCitation,
+  citationInScope,
+  isHumanOwner,
+  isTrustedMachine,
+  isValidOwnerCitationFor,
+  OWNER_KINDS,
+} from "./authority.ts";
 import { quoteOccurs } from "./cite.ts";
 import {
   isBoundBirthCheck,
@@ -38,10 +46,18 @@ export interface ResolvedTarget {
   readonly followUps: readonly StandingFollowUpInput[];
 }
 
+/** Resolved text of a retrieved URL snapshot, required when a URL evidence item carries a quote. */
+export interface ResolvedUrlSource {
+  readonly url: string;
+  readonly retrievedAt: Instant;
+  readonly text: string;
+}
+
 /** Pre-resolved references supplied by the calling feature for pure validation. */
 export interface EntryResolved {
   readonly citations?: readonly Citation[];
   readonly checks?: readonly ResolvedCheck[];
+  readonly urlSources?: readonly ResolvedUrlSource[];
   readonly target?: ResolvedTarget;
 }
 
@@ -63,7 +79,12 @@ export type EntryRejection =
   | { readonly rule: "check_not_observed"; readonly checkId: Id; readonly message: string }
   | { readonly rule: "check_not_bound"; readonly checkId: Id; readonly message: string }
   | { readonly rule: "citation_not_owner"; readonly citationId: Id; readonly message: string }
-  | { readonly rule: "quote_not_verbatim"; readonly citationId: Id; readonly message: string }
+  | {
+      readonly rule: "quote_not_verbatim";
+      readonly citationId?: Id;
+      readonly url?: string;
+      readonly message: string;
+    }
   | {
       readonly rule: "stale_revision";
       readonly targetEntryId: Id;
@@ -74,7 +95,6 @@ export type EntryRejection =
   | { readonly rule: "target_not_resolved"; readonly targetEntryId: Id; readonly message: string }
   | { readonly rule: "invalid_labels"; readonly issues: readonly string[]; readonly message: string };
 
-const OWNER_KINDS: ReadonlySet<EvidenceBody["variant"]> = new Set(["claim", "decision", "correction"]);
 const TRUSTED_KINDS: ReadonlySet<EvidenceBody["variant"]> = new Set(["fact", "claim", "decision", "correction"]);
 const AGENT_KINDS: ReadonlySet<EvidenceBody["variant"]> = new Set([
   "claim",
@@ -172,25 +192,22 @@ export function entry(input: EntryInput, resolved: EntryResolved): Result<Accept
 
   const citationsById = new Map<Id, Citation>();
   for (const c of resolved.citations ?? []) citationsById.set(c.citationId, c);
-  const allowInstance = projectId === "_instance" || (input.machineScope === true && body.variant === "decision");
+  const allowInstance = allowsInstanceCitation(projectId, body.variant, input.machineScope);
 
-  // 4. Owner basis names an owner_verbatim citation in this project, or in _instance for machine-scope decisions.
+  // 4. Owner basis names an owner_verbatim citation authored by the same actor in this project,
+  // or in _instance for machine-scope decisions.
   if (basis?.variant === "owner") {
     const citation = citationsById.get(basis.citationId);
-    if (
-      citation === undefined ||
-      !isOwnerVerbatimCitation(citation) ||
-      !citationInScope(citation, projectId, allowInstance)
-    ) {
+    if (!isValidOwnerCitationFor(producer, citation, projectId, body.variant, input.machineScope)) {
       return err({
         rule: "citation_not_owner",
         citationId: basis.citationId,
-        message: `citation ${basis.citationId} is not an owner_verbatim citation in scope`,
+        message: `citation ${basis.citationId} is not an owner_verbatim citation in scope for this actor`,
       });
     }
   }
 
-  // 5. Every quote occurs verbatim in its citation.
+  // 5. Every quote occurs verbatim in its resolved source text.
   if (body.variant === "interpretation") {
     const citation = citationsById.get(body.citationId);
     if (
@@ -205,6 +222,7 @@ export function entry(input: EntryInput, resolved: EntryResolved): Result<Accept
       });
     }
   }
+  const urlSources = resolved.urlSources ?? [];
   for (const item of body.evidence) {
     if (item.variant === "citation" && item.quote !== undefined) {
       const citation = citationsById.get(item.citationId);
@@ -217,6 +235,18 @@ export function entry(input: EntryInput, resolved: EntryResolved): Result<Accept
           rule: "quote_not_verbatim",
           citationId: item.citationId,
           message: `evidence quote does not occur verbatim in citation ${item.citationId}; copy the exact words rather than rephrasing`,
+        });
+      }
+    } else if (item.variant === "url" && item.quote !== undefined) {
+      const source = urlSources.find((s) => s.url === item.url && s.retrievedAt === item.retrievedAt);
+      if (source === undefined || !quoteOccurs(source.text, item.quote)) {
+        return err({
+          rule: "quote_not_verbatim",
+          url: item.url,
+          message:
+            source === undefined
+              ? `URL quote for ${item.url} cannot be verified without resolved source text; copy the exact words from the retrieved source`
+              : `evidence quote does not occur verbatim in retrieved source ${item.url}; copy the exact words rather than rephrasing`,
         });
       }
     }

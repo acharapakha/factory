@@ -53,10 +53,11 @@ export type CiteRefusal =
 
 /**
  * Checks whether `quote` occurs verbatim in `citationText` with no trimming, case folding,
- * line-ending conversion, or Unicode normalization. An empty quote never matches.
+ * line-ending conversion, or Unicode normalization. Only well-formed Unicode strings can match,
+ * and an empty quote never matches.
  */
 export function quoteOccurs(citationText: string, quote: string): boolean {
-  return quote.length > 0 && citationText.includes(quote);
+  return quote.length > 0 && citationText.isWellFormed() && quote.isWellFormed() && citationText.includes(quote);
 }
 
 /**

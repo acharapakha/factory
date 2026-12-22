@@ -5,7 +5,7 @@ description: >-
   A ledger entry as read, with its derived standing, dispute flag and follow-up trail. Machine fact entries
   have no standing; every other entry kind carries one (rule entry-standing). Entries in followUps are in
   ledger order, which the producer of the page guarantees; a check that is not on the page was proven when
-  the entry was written.
+  the entry was written; a follow-up with disputed true flagged a dispute without changing standing.
 type: object
 additionalProperties: false
 required:
@@ -36,6 +36,7 @@ properties:
         relation: { type: string, enum: [confirms, refutes, replaces] }
         authority: { type: string, enum: [owner, trusted, agent] }
         effective: { type: boolean }
+        disputed: { type: boolean }
         producer: { $ref: "urn:factory:common:ActorRef:1" }
         observedAt: { $ref: "urn:factory:common:Instant:1" }
         citationId: { $ref: "urn:factory:common:Id:1" }
