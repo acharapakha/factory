@@ -45,6 +45,7 @@ export const AUTHORIZATION_GUARDS = [
   "floor_no_approver",
   "approval_needed",
   "digest_unchanged",
+  "fresh_dispatch",
 ] as const;
 
 export type AuthorizationTag = (typeof AUTHORIZATION_STATES)[number];
@@ -68,6 +69,7 @@ export type AuthorizationTransitionId =
   | "approval_pending.approval_expired.denied"
   | "approval_pending.approval_voided.denied"
   | "allowed.dispatch_requested.rechecking"
+  | "allowed.dispatch_requested.denied"
   | "rechecking.final_check_allowed.authorized"
   | "rechecking.final_check_reassessment_required.evaluated"
   | "rechecking.final_check_denied.denied"
@@ -148,7 +150,8 @@ export function authorizationStep(
       return null;
     case "allowed":
       if (type === "dispatch_requested") {
-        return { id: "allowed.dispatch_requested.rechecking", to: "rechecking" };
+        if (guard("fresh_dispatch")) return { id: "allowed.dispatch_requested.rechecking", to: "rechecking" };
+        return { id: "allowed.dispatch_requested.denied", to: "denied" };
       }
       return null;
     case "rechecking":
