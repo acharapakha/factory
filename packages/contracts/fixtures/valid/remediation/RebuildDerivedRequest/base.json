@@ -1,7 +1,7 @@
 {
   "value": {
     "projectId": "proj-1",
-    "scopeRef": "scope-1",
+    "scopeRef": "77777777-7777-4777-8777-777777777777",
     "causation": {
       "variant": "command",
       "commandId": "cmd-1",

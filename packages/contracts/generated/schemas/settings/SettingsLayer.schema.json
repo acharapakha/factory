@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:factory:settings:SettingsLayer:1",
+  "title": "SettingsLayer",
+  "description": "A settings layer, lowest first; defaults is written only by release promotion.",
+  "type": "string",
+  "enum": ["defaults", "machine", "user", "project", "work_type", "role", "stage", "session"]
+}

@@ -1,14 +1,14 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:remediation:RotationVerificationRequest:1
 title: RotationVerificationRequest
-$comment: >-
-  lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  Input to remediation.verifyRotation.v1: verify that a credential rotation completed before resuming work.
+  Input to remediation.verifyRotation.v1: verify that a credential rotation human step completed and the
+  leaked value is no longer active.
 type: object
 additionalProperties: false
-required: [projectId, credentialRef, rotatedAt]
+required: [projectId, detectionId, humanStepId, causation]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
-  credentialRef: { $ref: "urn:factory:common:Id:1" }
-  rotatedAt: { $ref: "urn:factory:common:Instant:1" }
+  detectionId: { type: string, format: uuid }
+  humanStepId: { type: string, format: uuid }
+  causation: { $ref: "urn:factory:common:Causation:1" }
