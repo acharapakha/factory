@@ -149,6 +149,7 @@ export type { StageBinding } from "./types/packs/StageBinding.ts";
 export type { WorkTypeBudget } from "./types/packs/WorkTypeBudget.ts";
 export type { WorkTypePackEntry } from "./types/packs/WorkTypePackEntry.ts";
 export type { BoundIntakeSignal } from "./types/pipeline/BoundIntakeSignal.ts";
+export type { MigrationRequiredSignal } from "./types/pipeline/MigrationRequiredSignal.ts";
 export type { OwnerCommand } from "./types/pipeline/OwnerCommand.ts";
 export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDisposition.ts";
 export type { PipelineApprovalResolved } from "./types/pipeline/PipelineApprovalResolved.ts";
@@ -272,11 +273,14 @@ export type { JournalRequest } from "./types/session/JournalRequest.ts";
 export type { MailboxWakeup } from "./types/session/MailboxWakeup.ts";
 export type { ProvisionDisposition } from "./types/session/ProvisionDisposition.ts";
 export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
-export type { RunCancelSignal } from "./types/session/RunCancelSignal.ts";
+export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
 export type { RunOutcome } from "./types/session/RunOutcome.ts";
 export type { RunStart } from "./types/session/RunStart.ts";
-export type { RunStopSignal } from "./types/session/RunStopSignal.ts";
+export type { RunTransitionReceipt } from "./types/session/RunTransitionReceipt.ts";
+export type { RunTransitionRequest } from "./types/session/RunTransitionRequest.ts";
+export type { TeardownRequest } from "./types/session/TeardownRequest.ts";
+export type { TeardownResult } from "./types/session/TeardownResult.ts";
 export type { TurnAbandonDisposition } from "./types/session/TurnAbandonDisposition.ts";
 export type { TurnAbandonEvent } from "./types/session/TurnAbandonEvent.ts";
 export type { TurnAbandonRequest } from "./types/session/TurnAbandonRequest.ts";
@@ -531,6 +535,7 @@ export {
 } from "./validators/packs.js";
 export {
   validateBoundIntakeSignal,
+  validateMigrationRequiredSignal,
   validateOwnerCommand,
   validateOwnerCommandDisposition,
   validatePipelineApprovalResolved,
@@ -669,11 +674,14 @@ export {
   validateMailboxWakeup,
   validateProvisionDisposition,
   validateQuotaPollRequest,
-  validateRunCancelSignal,
+  validateRunCommandSignal,
   validateRunFence,
   validateRunOutcome,
   validateRunStart,
-  validateRunStopSignal,
+  validateRunTransitionReceipt,
+  validateRunTransitionRequest,
+  validateTeardownRequest,
+  validateTeardownResult,
   validateTurnAbandonDisposition,
   validateTurnAbandonEvent,
   validateTurnAbandonRequest,
