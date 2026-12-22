@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:remediation:ScannerRuleId:1
+title: ScannerRuleId
+$comment: >-
+  lifecycle: draft. Lists the registered scanner rule names known to the factory scanner;
+  extend deliberately when new scanner rules are registered.
+description: >-
+  A registered secret scanner rule identifier, never a secret value or free text.
+type: string
+enum:
+  - anthropic-oauth-token
+  - google-oauth-access-token
+  - google-oauth-refresh-token
+  - jwt

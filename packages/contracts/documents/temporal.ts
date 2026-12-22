@@ -92,6 +92,7 @@ import type { VerifyDeploymentRequest } from "../generated/types/releases/Verify
 import type { QuarantineRequest } from "../generated/types/remediation/QuarantineRequest.ts";
 import type { RebuildDerivedRequest } from "../generated/types/remediation/RebuildDerivedRequest.ts";
 import type { RemediationDisposition } from "../generated/types/remediation/RemediationDisposition.ts";
+import type { RotationVerificationDisposition } from "../generated/types/remediation/RotationVerificationDisposition.ts";
 import type { RotationVerificationRequest } from "../generated/types/remediation/RotationVerificationRequest.ts";
 import type { TombstoneRequest } from "../generated/types/remediation/TombstoneRequest.ts";
 import type { LeaseReleaseDisposition } from "../generated/types/resources/LeaseReleaseDisposition.ts";
@@ -387,7 +388,9 @@ export interface AllActivities {
   readonly "remediation.quarantine.v1": (input: QuarantineRequest) => Promise<RemediationDisposition>;
   readonly "remediation.rebuildDerived.v1": (input: RebuildDerivedRequest) => Promise<RemediationDisposition>;
   readonly "remediation.tombstone.v1": (input: TombstoneRequest) => Promise<RemediationDisposition>;
-  readonly "remediation.verifyRotation.v1": (input: RotationVerificationRequest) => Promise<RemediationDisposition>;
+  readonly "remediation.verifyRotation.v1": (
+    input: RotationVerificationRequest,
+  ) => Promise<RotationVerificationDisposition>;
   readonly "scheduling.admit.v1": (input: AdmissionRequest) => Promise<SlotDisposition>;
   readonly "scheduling.chooseProfile.v1": (input: ProfileChoiceRequest) => Promise<ProfileChoice>;
   readonly "scheduling.release.v1": (input: SlotRelease) => Promise<ReleaseDisposition>;

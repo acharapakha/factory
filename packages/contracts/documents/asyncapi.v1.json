@@ -268,6 +268,16 @@
           }
         }
       },
+      "ScannerRuleId_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "ScannerRuleId",
+          "$comment": "lifecycle: draft. Lists the registered scanner rule names known to the factory scanner; extend deliberately when new scanner rules are registered.",
+          "description": "A registered secret scanner rule identifier, never a secret value or free text.",
+          "type": "string",
+          "enum": ["anthropic-oauth-token", "google-oauth-access-token", "google-oauth-refresh-token", "jwt"]
+        }
+      },
       "SecretDetectedEvent_v1": {
         "schemaFormat": "application/schema+json;version=draft-07",
         "schema": {
@@ -278,7 +288,7 @@
           "required": ["detectionId", "ruleId", "targetCount"],
           "properties": {
             "detectionId": { "$ref": "#/components/schemas/Id_v1/schema" },
-            "ruleId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,47}$" },
+            "ruleId": { "$ref": "#/components/schemas/ScannerRuleId_v1/schema" },
             "targetCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
           }
         }

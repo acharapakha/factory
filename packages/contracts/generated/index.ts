@@ -169,7 +169,9 @@ export type { VersionSetAdvanced } from "./types/releases/VersionSetAdvanced.ts"
 export type { QuarantineRequest } from "./types/remediation/QuarantineRequest.ts";
 export type { RebuildDerivedRequest } from "./types/remediation/RebuildDerivedRequest.ts";
 export type { RemediationDisposition } from "./types/remediation/RemediationDisposition.ts";
+export type { RotationVerificationDisposition } from "./types/remediation/RotationVerificationDisposition.ts";
 export type { RotationVerificationRequest } from "./types/remediation/RotationVerificationRequest.ts";
+export type { ScannerRuleId } from "./types/remediation/ScannerRuleId.ts";
 export type { SecretDetectedEvent } from "./types/remediation/SecretDetectedEvent.ts";
 export type { TombstoneRequest } from "./types/remediation/TombstoneRequest.ts";
 export type { LeaseReleaseDisposition } from "./types/resources/LeaseReleaseDisposition.ts";
@@ -457,7 +459,9 @@ export {
   validateQuarantineRequest,
   validateRebuildDerivedRequest,
   validateRemediationDisposition,
+  validateRotationVerificationDisposition,
   validateRotationVerificationRequest,
+  validateScannerRuleId,
   validateSecretDetectedEvent,
   validateTombstoneRequest,
 } from "./validators/remediation.js";

@@ -103,10 +103,25 @@ test("IngestRequest accepts project-wide and per-run scopes and is bound to reco
   assert.equal(decl?.input, "urn:factory:recovery:IngestRequest:1");
 });
 
+function loadFactoryScannerRuleIds(): readonly string[] {
+  const path = resolve(PACKAGE, "..", "platform-scan", "src", "rules.ts");
+  const text = readFileSync(path, "utf8");
+  const block = /export const FACTORY_RULE_IDS = \[([\s\S]*?)\] as const;/.exec(text)?.[1];
+  assert.ok(block !== undefined, "FACTORY_RULE_IDS array must exist in platform-scan/src/rules.ts");
+  const ids = [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1] ?? "");
+  assert.ok(ids.length > 0, "FACTORY_RULE_IDS must not be empty");
+  return ids;
+}
+
+// Constructed at runtime so no token-shaped literal sits in the repository.
+const LOWERCASE_ANTHROPIC_TOKEN_SHAPE = `${["sk", "ant", "oat01"].join("-")}-${"a".repeat(20)}`;
+const GOOGLE_TOKEN_SHAPE = `${["ya29"].join("")}.${"a".repeat(20)}`;
+
 // Why: quarantine drives detect, contain and clear transitions; targets identify (kind, id, version)
-// in a closed shape, ruleId is a short lowercase identifier without dots, clear references stored
-// evidence instead of free text, and detect with neither targets nor outside copies is refused.
-test("QuarantineRequest validates versioned targets, tight ruleId, evidence-referenced clear, and non-empty detect", () => {
+// in a closed shape, ruleId accepts only registered scanner identifiers (rejecting token-shaped strings),
+// clear references stored evidence instead of free text, and detect with neither targets nor outside
+// copies is refused.
+test("QuarantineRequest validates versioned targets, registered scanner ruleId, evidence-referenced clear, and non-empty detect", () => {
   const target = { kind: "ledger_entry", id: "ev-1", version: "1" };
   const detectTargets = {
     variant: "detect",
@@ -129,7 +144,9 @@ test("QuarantineRequest validates versioned targets, tight ruleId, evidence-refe
     causation: CAUSATION,
   };
 
-  assert.equal(validateQuarantineRequest(detectTargets), true);
+  for (const ruleId of [...loadFactoryScannerRuleIds(), "jwt"]) {
+    assert.equal(validateQuarantineRequest({ ...detectTargets, ruleId }), true, ruleId);
+  }
   assert.deepEqual(checkRules(detectTargets), []);
   assert.equal(validateQuarantineRequest(detectOutside), true);
   assert.deepEqual(checkRules(detectOutside), []);
@@ -142,8 +159,10 @@ test("QuarantineRequest validates versioned targets, tight ruleId, evidence-refe
   assert.equal(validateQuarantineRequest({ ...detectTargets, targets: ["ev-1"] }), false);
   assert.equal(validateQuarantineRequest({ ...detectTargets, targets: [{ kind: "artifact", id: "art-1" }] }), false);
   assert.equal(validateQuarantineRequest({ ...detectTargets, targets: [{ ...target, extra: "nope" }] }), false);
-  // Token-shaped or dotted ruleId is rejected.
-  assert.equal(validateQuarantineRequest({ ...detectTargets, ruleId: "ya29.abcdefghijklmnopqrst" }), false);
+  // Token-shaped, unregistered, or malformed ruleId values are rejected.
+  assert.equal(validateQuarantineRequest({ ...detectTargets, ruleId: LOWERCASE_ANTHROPIC_TOKEN_SHAPE }), false);
+  assert.equal(validateQuarantineRequest({ ...detectTargets, ruleId: GOOGLE_TOKEN_SHAPE }), false);
+  assert.equal(validateQuarantineRequest({ ...detectTargets, ruleId: "unknown-rule" }), false);
   assert.equal(validateQuarantineRequest({ ...detectTargets, ruleId: "RuleWithCaps" }), false);
 
   assert.equal(validateQuarantineRequest(contain), true);
@@ -180,38 +199,137 @@ test("TombstoneRequest requires approvalId and rejects missing approvalId", () =
   assert.equal(validateTombstoneRequest(withoutApproval), false);
 });
 
-// Why: rotation verification checks the verified outcome of a credential rotation human step.
-test("RotationVerificationRequest carries projectId, detectionId, humanStepId and causation", () => {
-  const valid = {
+// Why: rotation verification checks the verified outcome of a credential rotation human step and may
+// only return verification outcomes (contained/still_active or rotated_verified/verified), never a
+// later lifecycle state such as tombstoned or closed.
+test("remediation.verifyRotation.v1 validates input and restricts output to verification outcomes", async () => {
+  const validInput: unknown = {
     projectId: "proj-1",
     detectionId: "det-1",
     humanStepId: "step-1",
     causation: CAUSATION,
   };
-  assert.equal(validateRotationVerificationRequest(valid), true);
-  const { humanStepId: _omitted, ...missingStep } = valid;
-  assert.equal(validateRotationVerificationRequest(missingStep), false);
+  assert.equal(validateRotationVerificationRequest(validInput), true);
+  assert.equal(
+    validateRotationVerificationRequest({
+      projectId: "proj-1",
+      detectionId: "det-1",
+      causation: CAUSATION,
+    }),
+    false,
+  );
+  assert.ok(validateRotationVerificationRequest(validInput));
+
+  const baseOutput = {
+    remediationId: "rem-1",
+    completedAt: "2026-12-22T10:00:00.000Z",
+    affectedRunIds: ["run-1"],
+  } as const;
+
+  const accepted: readonly Record<string, unknown>[] = [
+    { ...baseOutput, state: "rotated_verified", rotation: "verified", remaining: ["ev-1"] },
+    { ...baseOutput, state: "rotated_verified", rotation: "verified", remaining: [] },
+    { ...baseOutput, state: "contained", rotation: "still_active", remaining: ["ev-1"] },
+    { ...baseOutput, state: "contained", rotation: "still_active", remaining: [] },
+  ];
+  for (const out of accepted) {
+    const wrapped = implementActivity(
+      activities["remediation.verifyRotation.v1"],
+      (async () => out) as unknown as Parameters<typeof implementActivity<"remediation.verifyRotation.v1">>[1],
+    );
+    assert.deepEqual(await wrapped.run(validInput), out);
+  }
+
+  const machine = loadRemediationMachine();
+  const verificationTargets = new Set(
+    machine.transitions
+      .filter((t) => t.event === "rotation_verified" || t.event === "rotation_human_step")
+      .map((t) => t.to),
+  );
+  const unreachableStates = machine.states.filter((s) => !verificationTargets.has(s));
+  assert.ok(unreachableStates.includes("closed") && unreachableStates.includes("tombstoned"));
+
+  const rejected: readonly Record<string, unknown>[] = [
+    // Exact reproduction: closure returned directly from verification without tombstoning or rebuild.
+    { ...baseOutput, state: "closed", rotation: "verified", remaining: [] },
+    ...unreachableStates.map((state) => ({
+      ...baseOutput,
+      state,
+      remaining: [],
+      ...(state === "tombstoned" || state === "derived_rebuilt" || state === "closed" ? { rotation: "verified" } : {}),
+    })),
+    // Reachable states with mismatched or omitted rotation outcome.
+    { ...baseOutput, state: "contained", rotation: "verified", remaining: [] },
+    { ...baseOutput, state: "rotated_verified", rotation: "still_active", remaining: [] },
+    { ...baseOutput, state: "contained", remaining: [] },
+    { ...baseOutput, state: "rotated_verified", remaining: [] },
+  ];
+  for (const out of rejected) {
+    const wrapped = implementActivity(
+      activities["remediation.verifyRotation.v1"],
+      (async () => out) as unknown as Parameters<typeof implementActivity<"remediation.verifyRotation.v1">>[1],
+    );
+    await assert.rejects(
+      () => wrapped.run(validInput),
+      (err: unknown) => err instanceof ActivityContractError && err.code === "contract_violation",
+      `expected contract_violation for ${JSON.stringify(out)}`,
+    );
+  }
 });
 
+interface StateMachineSpec {
+  readonly states: readonly string[];
+  readonly transitions: readonly { readonly from: string; readonly event: string; readonly to: string }[];
+}
+
+function loadRemediationMachine(): StateMachineSpec {
+  const path = resolve(PACKAGE, "..", "tooling-sim", "machines", "domain-ledger", "secret_remediation.machine.json");
+  return JSON.parse(readFileSync(path, "utf8")) as StateMachineSpec;
+}
+
+function reachableFrom(
+  seeds: Iterable<string>,
+  edges: readonly { readonly from: string; readonly to: string }[],
+): Set<string> {
+  const visited = new Set<string>();
+  const queue = [...seeds];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (current === undefined || visited.has(current)) continue;
+    visited.add(current);
+    for (const edge of edges) {
+      if (edge.from === current && !visited.has(edge.to)) queue.push(edge.to);
+    }
+  }
+  return visited;
+}
+
 // Why: workflow routing and tombstone loops read state, affectedRunIds, remaining entries and rotation
-// outcome from RemediationDisposition; still_active is valid only in contained, and nothing may remain
-// from tombstoned onward.
-test("RemediationDisposition enforces state compatibility over every combination of state, rotation and remaining", () => {
-  const states = [
-    "clean",
-    "quarantined",
-    "contained",
-    "rotated_verified",
-    "tombstoned",
-    "derived_rebuilt",
-    "closed",
-    "cleared_false_positive",
-  ] as const;
+// outcome from RemediationDisposition; expectations are derived from secret_remediation.machine.json so
+// the test and rule table cannot drift together.
+test("RemediationDisposition enforces state compatibility derived from secret_remediation.machine.json", () => {
+  const machine = loadRemediationMachine();
+  const verifiedSeeds = machine.transitions.filter((t) => t.event === "rotation_verified").map((t) => t.to);
+  const verifiedStates = reachableFrom(verifiedSeeds, machine.transitions);
+  const stillActiveStates = new Set(
+    machine.transitions.filter((t) => t.event === "rotation_human_step").map((t) => t.to),
+  );
+  // States that have already been detected and can still reach tombstone_t3 without a new detection
+  // may hold entries awaiting tombstoning; clean, cleared_false_positive and post-tombstone states may not.
+  const preTombstoneSeeds = machine.transitions.filter((t) => t.event === "tombstone_t3").map((t) => t.from);
+  const reverseNonDetect = machine.transitions
+    .filter((t) => t.event !== "detected")
+    .map((t) => ({ from: t.to, to: t.from }));
+  const remainingStates = reachableFrom(preTombstoneSeeds, reverseNonDetect);
+
+  assert.ok(
+    machine.states.length > 0 && verifiedStates.size > 0 && stillActiveStates.size > 0 && remainingStates.size > 0,
+  );
+
   const rotations = [undefined, "verified", "still_active"] as const;
   const remainings = [[], ["ev-1"]] as const;
-  const noRemainingStates = new Set<string>(["tombstoned", "derived_rebuilt", "closed"]);
 
-  for (const state of states) {
+  for (const state of machine.states) {
     for (const rotation of rotations) {
       for (const remaining of remainings) {
         const value = {
@@ -224,8 +342,9 @@ test("RemediationDisposition enforces state compatibility over every combination
         };
         assert.equal(validateRemediationDisposition(value), true, `${state}/${String(rotation)}/${remaining.length}`);
         const expectedViolations =
-          (rotation === "still_active" && state !== "contained" ? 1 : 0) +
-          (remaining.length > 0 && noRemainingStates.has(state) ? 1 : 0);
+          (rotation === "verified" && !verifiedStates.has(state) ? 1 : 0) +
+          (rotation === "still_active" && !stillActiveStates.has(state) ? 1 : 0) +
+          (remaining.length > 0 && !remainingStates.has(state) ? 1 : 0);
         const violations = checkRules(value);
         assert.equal(
           violations.length,
@@ -250,18 +369,21 @@ test("RemediationDisposition enforces state compatibility over every combination
 });
 
 // Why: owner leak notification consumes factory.remediation.secret_detected.v1 with no secret content
-// and a registered lowercase ruleId that cannot match a token.
-test("SecretDetectedEvent rejects token-shaped ruleId and is published in catalogue.json and asyncapi.v1.json", () => {
+// and only a registered scanner ruleId so token-shaped strings can never be emitted as rule names.
+test("SecretDetectedEvent accepts registered scanner ruleIds, rejects token-shaped values, and is published in catalogue.json", () => {
+  for (const ruleId of [...loadFactoryScannerRuleIds(), "jwt"]) {
+    assert.equal(validateSecretDetectedEvent({ detectionId: "det-1", ruleId, targetCount: 2 }), true, ruleId);
+  }
   assert.equal(
-    validateSecretDetectedEvent({ detectionId: "det-1", ruleId: "anthropic-oauth-token", targetCount: 2 }),
-    true,
-  );
-  assert.equal(
-    validateSecretDetectedEvent({ detectionId: "det-1", ruleId: "ya29.abcdefghijklmnopqrst", targetCount: 1 }),
+    validateSecretDetectedEvent({ detectionId: "det-1", ruleId: LOWERCASE_ANTHROPIC_TOKEN_SHAPE, targetCount: 1 }),
     false,
   );
+  assert.equal(
+    validateSecretDetectedEvent({ detectionId: "det-1", ruleId: GOOGLE_TOKEN_SHAPE, targetCount: 1 }),
+    false,
+  );
+  assert.equal(validateSecretDetectedEvent({ detectionId: "det-1", ruleId: "unknown-rule", targetCount: 1 }), false);
   assert.equal(validateSecretDetectedEvent({ detectionId: "det-1", ruleId: "UpperCase", targetCount: 1 }), false);
-  assert.equal(validateSecretDetectedEvent({ detectionId: "det-1", ruleId: "a".repeat(49), targetCount: 1 }), false);
   assert.equal(
     validateSecretDetectedEvent({ detectionId: "det-1", ruleId: "anthropic-oauth-token", targetCount: -1 }),
     false,

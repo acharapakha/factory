@@ -16,7 +16,7 @@ oneOf:
       variant: { const: detect }
       projectId: { $ref: "urn:factory:common:ProjectId:1" }
       detectionId: { $ref: "urn:factory:common:Id:1" }
-      ruleId: { type: string, pattern: "^[a-z][a-z0-9-]{1,47}$" }
+      ruleId: { $ref: "urn:factory:remediation:ScannerRuleId:1" }
       targets:
         type: array
         uniqueItems: true

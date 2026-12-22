@@ -1223,25 +1223,33 @@ type RemediationState =
   | "closed"
   | "cleared_false_positive";
 
-/** Per-state compatibility table for RemediationDisposition: still_active only in contained, nothing remaining from tombstoned onward. */
+/**
+ * Per-state compatibility table for RemediationDisposition:
+ * - rotation "verified" only in rotated_verified and its successors;
+ * - rotation "still_active" only in contained;
+ * - non-empty remaining only between detection and tombstoning (quarantined, contained, rotated_verified).
+ */
 const REMEDIATION_STATE_RULES: Readonly<
-  Record<RemediationState, { readonly allowStillActive: boolean; readonly allowRemaining: boolean }>
+  Record<
+    RemediationState,
+    { readonly allowVerified: boolean; readonly allowStillActive: boolean; readonly allowRemaining: boolean }
+  >
 > = {
-  clean: { allowStillActive: false, allowRemaining: true },
-  quarantined: { allowStillActive: false, allowRemaining: true },
-  contained: { allowStillActive: true, allowRemaining: true },
-  rotated_verified: { allowStillActive: false, allowRemaining: true },
-  tombstoned: { allowStillActive: false, allowRemaining: false },
-  derived_rebuilt: { allowStillActive: false, allowRemaining: false },
-  closed: { allowStillActive: false, allowRemaining: false },
-  cleared_false_positive: { allowStillActive: false, allowRemaining: true },
+  clean: { allowVerified: false, allowStillActive: false, allowRemaining: false },
+  quarantined: { allowVerified: false, allowStillActive: false, allowRemaining: true },
+  contained: { allowVerified: false, allowStillActive: true, allowRemaining: true },
+  rotated_verified: { allowVerified: true, allowStillActive: false, allowRemaining: true },
+  tombstoned: { allowVerified: true, allowStillActive: false, allowRemaining: false },
+  derived_rebuilt: { allowVerified: true, allowStillActive: false, allowRemaining: false },
+  closed: { allowVerified: true, allowStillActive: false, allowRemaining: false },
+  cleared_false_positive: { allowVerified: false, allowStillActive: false, allowRemaining: false },
 };
 
 function isRemediationState(value: unknown): value is RemediationState {
   return typeof value === "string" && Object.hasOwn(REMEDIATION_STATE_RULES, value);
 }
 
-/** RemediationDisposition must pair still_active only with contained and have no remaining entries from tombstoned onward. */
+/** RemediationDisposition must match the secret_remediation state compatibility table. */
 function remediationDisposition(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   if (
     typeof node.remediationId !== "string" ||
@@ -1253,6 +1261,13 @@ function remediationDisposition(node: Readonly<Record<string, unknown>>, path: s
   }
   const rule = REMEDIATION_STATE_RULES[node.state];
   const out: RuleViolation[] = [];
+  if (node.rotation === "verified" && !rule.allowVerified) {
+    out.push({
+      rule: "remediation-disposition",
+      path: `${path}/rotation`,
+      what: `rotation verified is not valid in state ${node.state}`,
+    });
+  }
   if (node.rotation === "still_active" && !rule.allowStillActive) {
     out.push({
       rule: "remediation-disposition",

@@ -93,6 +93,7 @@ import {
   validateQuarantineRequest,
   validateRebuildDerivedRequest,
   validateRemediationDisposition,
+  validateRotationVerificationDisposition,
   validateRotationVerificationRequest,
   validateTombstoneRequest,
 } from "../generated/validators/remediation.js";
@@ -344,7 +345,7 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   },
   "remediation.verifyRotation.v1": {
     validateInput: (v) => checkOne(validateRotationVerificationRequest, v),
-    validateOutput: (v) => checkOne(validateRemediationDisposition, v),
+    validateOutput: (v) => checkOne(validateRotationVerificationDisposition, v),
   },
   "scheduling.admit.v1": {
     validateInput: (v) => checkOne(validateAdmissionRequest, v),
