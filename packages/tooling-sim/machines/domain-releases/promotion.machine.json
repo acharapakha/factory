@@ -1,0 +1,171 @@
+{
+  "description": "Release promotion",
+  "initial": "proposed",
+  "states": [
+    "proposed",
+    "verifying",
+    "rejected",
+    "canary",
+    "awaiting_approval",
+    "halted",
+    "stable",
+    "draining",
+    "retired",
+    "rolled_back",
+    "needs_owner",
+    "revoked"
+  ],
+  "final": ["rejected", "retired", "rolled_back", "revoked"],
+  "events": [
+    "accept_proposal",
+    "required_check_fails",
+    "ship_and_trial_authorized",
+    "canary_skipped",
+    "exposure_sufficient",
+    "regression_or_withdrawal",
+    "deploy_authorized_verified",
+    "denied",
+    "evidence_invalidated",
+    "superseded",
+    "retirement_checks_pass",
+    "incident",
+    "restore_verified",
+    "restore_unsafe_or_uncertain",
+    "recovery_verified",
+    "unsafe_component",
+    "restored",
+    "containment"
+  ],
+  "transitions": [
+    {
+      "from": "proposed",
+      "event": "accept_proposal",
+      "to": "verifying"
+    },
+    {
+      "from": "verifying",
+      "event": "required_check_fails",
+      "to": "rejected"
+    },
+    {
+      "from": "verifying",
+      "event": "ship_and_trial_authorized",
+      "to": "canary"
+    },
+    {
+      "from": "verifying",
+      "event": "canary_skipped",
+      "to": "awaiting_approval"
+    },
+    {
+      "from": "canary",
+      "event": "exposure_sufficient",
+      "to": "awaiting_approval"
+    },
+    {
+      "from": "canary",
+      "event": "regression_or_withdrawal",
+      "to": "halted"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "deploy_authorized_verified",
+      "to": "stable"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "denied",
+      "to": "rejected"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "evidence_invalidated",
+      "to": "halted"
+    },
+    {
+      "from": "stable",
+      "event": "superseded",
+      "to": "draining"
+    },
+    {
+      "from": "draining",
+      "event": "retirement_checks_pass",
+      "to": "retired"
+    },
+    {
+      "from": "stable",
+      "event": "incident",
+      "to": "halted"
+    },
+    {
+      "from": "halted",
+      "event": "restore_verified",
+      "to": "rolled_back"
+    },
+    {
+      "from": "halted",
+      "event": "restore_unsafe_or_uncertain",
+      "to": "needs_owner"
+    },
+    {
+      "from": "needs_owner",
+      "event": "recovery_verified",
+      "to": "rolled_back"
+    },
+    {
+      "from": "verifying",
+      "event": "unsafe_component",
+      "to": "revoked"
+    },
+    {
+      "from": "canary",
+      "event": "unsafe_component",
+      "to": "revoked"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "unsafe_component",
+      "to": "revoked"
+    },
+    {
+      "from": "stable",
+      "event": "unsafe_component",
+      "to": "revoked"
+    },
+    {
+      "from": "draining",
+      "event": "unsafe_component",
+      "to": "revoked"
+    },
+    {
+      "from": "draining",
+      "event": "restored",
+      "to": "stable"
+    },
+    {
+      "from": "verifying",
+      "event": "containment",
+      "to": "halted"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "containment",
+      "to": "halted"
+    },
+    {
+      "from": "draining",
+      "event": "containment",
+      "to": "halted"
+    },
+    {
+      "from": "halted",
+      "event": "unsafe_component",
+      "to": "revoked"
+    },
+    {
+      "from": "needs_owner",
+      "event": "unsafe_component",
+      "to": "revoked"
+    }
+  ]
+}

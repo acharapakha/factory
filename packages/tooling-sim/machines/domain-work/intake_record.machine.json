@@ -1,0 +1,70 @@
+{
+  "description": "Intake record",
+  "initial": "observed",
+  "states": ["observed", "dismissed", "held", "refused_depth", "admitting", "admitted"],
+  "final": ["admitted", "dismissed", "refused_depth"],
+  "events": ["intake_evaluated", "source_withdrawn", "admission_selected", "admission_blocked"],
+  "transitions": [
+    {
+      "from": "observed",
+      "event": "intake_evaluated",
+      "to": "dismissed",
+      "guard": "source_not_in_trigger"
+    },
+    {
+      "from": "observed",
+      "event": "intake_evaluated",
+      "to": "held",
+      "guard": "barrier_or_blockers_open"
+    },
+    {
+      "from": "observed",
+      "event": "intake_evaluated",
+      "to": "refused_depth",
+      "guard": "depth_exceeded"
+    },
+    {
+      "from": "observed",
+      "event": "intake_evaluated",
+      "to": "admitting"
+    },
+    {
+      "from": "held",
+      "event": "intake_evaluated",
+      "to": "dismissed",
+      "guard": "source_not_in_trigger"
+    },
+    {
+      "from": "held",
+      "event": "intake_evaluated",
+      "to": "refused_depth",
+      "guard": "depth_exceeded"
+    },
+    {
+      "from": "held",
+      "event": "intake_evaluated",
+      "to": "admitting",
+      "guard": "guards_pass"
+    },
+    {
+      "from": "held",
+      "event": "source_withdrawn",
+      "to": "dismissed"
+    },
+    {
+      "from": "admitting",
+      "event": "admission_selected",
+      "to": "admitted"
+    },
+    {
+      "from": "held",
+      "event": "intake_evaluated",
+      "to": "held"
+    },
+    {
+      "from": "admitting",
+      "event": "admission_blocked",
+      "to": "held"
+    }
+  ]
+}

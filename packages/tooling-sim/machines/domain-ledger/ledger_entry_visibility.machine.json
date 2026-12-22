@@ -1,0 +1,24 @@
+{
+  "description": "Ledger entry visibility",
+  "initial": "visible",
+  "states": ["visible", "quarantined", "tombstoned"],
+  "final": ["tombstoned"],
+  "events": ["detection", "tombstone_t3", "owner_lifts_t2"],
+  "transitions": [
+    {
+      "from": "visible",
+      "event": "detection",
+      "to": "quarantined"
+    },
+    {
+      "from": "quarantined",
+      "event": "tombstone_t3",
+      "to": "tombstoned"
+    },
+    {
+      "from": "quarantined",
+      "event": "owner_lifts_t2",
+      "to": "visible"
+    }
+  ]
+}

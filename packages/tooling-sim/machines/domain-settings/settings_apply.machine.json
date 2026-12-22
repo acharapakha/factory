@@ -1,0 +1,30 @@
+{
+  "description": "Apply obligation, one per changed key of a committed settings revision",
+  "initial": "pending",
+  "states": ["pending", "applied_live", "queued", "activated", "superseded"],
+  "final": ["applied_live", "activated", "superseded"],
+  "events": ["apply_classified", "apply_point_reached", "newer_revision_committed"],
+  "transitions": [
+    {
+      "from": "pending",
+      "event": "apply_classified",
+      "to": "applied_live",
+      "guard": "immediate_or_tighten"
+    },
+    {
+      "from": "pending",
+      "event": "apply_classified",
+      "to": "queued"
+    },
+    {
+      "from": "queued",
+      "event": "apply_point_reached",
+      "to": "activated"
+    },
+    {
+      "from": "queued",
+      "event": "newer_revision_committed",
+      "to": "superseded"
+    }
+  ]
+}

@@ -33,7 +33,7 @@ What crosses every boundary of the factory: JSON Schema 2020-12 shapes, the Open
 
 ## Boundary
 
-- **Owns:** schemas, declarations (name, version, input and result schema, implementing feature, allowed callers, identity, failure modes), generated types, generated standalone validators, the client SDK, canonical JSON and the digests over it, compatibility fixtures and published baselines.
+- **Owns:** schemas, declarations (name, version, input and result schema, implementing feature, allowed callers, identity, failure modes), generated types, generated standalone validators, the client SDK, canonical JSON and the digests over it, compatibility fixtures and published baselines, and the `contract_lifecycle` machine file with its generated table.
 - **Does not own:** any behaviour behind a declaration (the implementing feature), any network, storage, Temporal client, authorization decision or routing.
 - **May import:** `kernel`; `ajv` and `canonicalize` at runtime. The generator and the gate in `scripts/` are dev-only: never exported, and their tools are devDependencies.
 
@@ -62,4 +62,4 @@ What crosses every boundary of the factory: JSON Schema 2020-12 shapes, the Open
 
 ## State
 
-Each declaration moves `draft → published → deprecated → retired` under the compatibility rules; the lifecycle is checked in CI, not at runtime.
+Each declaration moves `draft → published → deprecated → (internal_only →) historical_only → retired` under the compatibility rules; the lifecycle is checked in CI, not at runtime. The machine is `machines/contract_lifecycle.machine.json`, with its generated table in `src/machines/` (`sim gen`).

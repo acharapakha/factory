@@ -1,0 +1,107 @@
+{
+  "description": "Effect operation reducer: the steps of one operation",
+  "initial": "planned",
+  "states": [
+    "planned",
+    "in_progress",
+    "complete",
+    "refused",
+    "needs_owner",
+    "compensating",
+    "compensated",
+    "superseded_by_route",
+    "abandoned"
+  ],
+  "final": ["complete", "refused", "compensated", "superseded_by_route", "abandoned"],
+  "events": [
+    "dispatch_started",
+    "all_steps_verified",
+    "step_denied",
+    "step_needs_owner",
+    "owner_resolved",
+    "compensate_started",
+    "compensation_verified",
+    "item_cancelled",
+    "step_condition_unmet"
+  ],
+  "transitions": [
+    {
+      "from": "planned",
+      "event": "dispatch_started",
+      "to": "in_progress"
+    },
+    {
+      "from": "in_progress",
+      "event": "all_steps_verified",
+      "to": "complete"
+    },
+    {
+      "from": "in_progress",
+      "event": "step_denied",
+      "to": "refused",
+      "guard": "nothing_applied"
+    },
+    {
+      "from": "in_progress",
+      "event": "step_denied",
+      "to": "needs_owner"
+    },
+    {
+      "from": "in_progress",
+      "event": "step_needs_owner",
+      "to": "needs_owner"
+    },
+    {
+      "from": "needs_owner",
+      "event": "owner_resolved",
+      "to": "in_progress",
+      "guard": "retry_or_adopt"
+    },
+    {
+      "from": "needs_owner",
+      "event": "compensate_started",
+      "to": "compensating"
+    },
+    {
+      "from": "compensating",
+      "event": "compensation_verified",
+      "to": "compensated"
+    },
+    {
+      "from": "planned",
+      "event": "step_denied",
+      "to": "refused"
+    },
+    {
+      "from": "planned",
+      "event": "item_cancelled",
+      "to": "refused"
+    },
+    {
+      "from": "in_progress",
+      "event": "item_cancelled",
+      "to": "refused",
+      "guard": "nothing_applied"
+    },
+    {
+      "from": "in_progress",
+      "event": "item_cancelled",
+      "to": "needs_owner"
+    },
+    {
+      "from": "in_progress",
+      "event": "step_condition_unmet",
+      "to": "superseded_by_route"
+    },
+    {
+      "from": "needs_owner",
+      "event": "owner_resolved",
+      "to": "abandoned"
+    },
+    {
+      "from": "planned",
+      "event": "step_condition_unmet",
+      "to": "superseded_by_route"
+    }
+  ]
+}

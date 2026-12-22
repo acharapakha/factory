@@ -1,0 +1,123 @@
+{
+  "id": "release-canary-then-stable",
+  "source": "lifecycle-design",
+  "title": "Release canary then stable while items are in flight",
+  "instances": {
+    "relN": {
+      "m": "promotion"
+    },
+    "relO": {
+      "m": "promotion",
+      "from": "stable"
+    },
+    "po": {
+      "m": "pack_override"
+    },
+    "itemX": {
+      "m": "item_runtime_selection",
+      "from": "stage_active"
+    },
+    "itemY": {
+      "m": "item_runtime_selection"
+    }
+  },
+  "steps": [
+    {
+      "i": "relN",
+      "e": "accept_proposal",
+      "expect": "verifying"
+    },
+    {
+      "i": "po",
+      "e": "promotion_candidate_ready",
+      "expect": "revalidating"
+    },
+    {
+      "i": "po",
+      "e": "overrides_checked",
+      "g": {
+        "all_valid": true
+      },
+      "expect": "valid"
+    },
+    {
+      "i": "relN",
+      "e": "ship_and_trial_authorized",
+      "expect": "canary"
+    },
+    {
+      "i": "itemY",
+      "e": "eligible_release_selected",
+      "expect": "admitted",
+      "note": "in canary_scope; selected at admission"
+    },
+    {
+      "i": "itemY",
+      "e": "stage_entered",
+      "expect": "stage_active"
+    },
+    {
+      "i": "itemX",
+      "e": "provision_session",
+      "expect": "stage_active",
+      "note": "in-flight item keeps its traversal snapshot"
+    },
+    {
+      "i": "relN",
+      "e": "exposure_sufficient",
+      "expect": "awaiting_approval"
+    },
+    {
+      "i": "relN",
+      "e": "deploy_authorized_verified",
+      "expect": "stable"
+    },
+    {
+      "i": "relO",
+      "e": "superseded",
+      "expect": "draining"
+    },
+    {
+      "i": "itemX",
+      "e": "stage_exited",
+      "expect": "between_stages"
+    },
+    {
+      "i": "itemX",
+      "e": "item_finished",
+      "expect": "finished"
+    },
+    {
+      "i": "relO",
+      "e": "retirement_checks_pass",
+      "expect": "retired"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "No item changes build mid-stage without a recorded migration",
+      "verdict": "holds",
+      "why": "itemX stays stage_active; snapshot reused"
+    },
+    {
+      "text": "A golden failure blocks canary (one named exception only)",
+      "verdict": "holds",
+      "why": "verifying → rejected on required_check_fails"
+    },
+    {
+      "text": "Canary never includes out-of-scope items",
+      "verdict": "holds (guard)",
+      "why": "admission selection guard, not a state"
+    },
+    {
+      "text": "At most two live builds",
+      "verdict": "holds (guard)",
+      "why": "`verifying → canary` requires a live-build slot"
+    },
+    {
+      "text": "Same ship gate as any shipped work",
+      "verdict": "holds",
+      "why": "`ship_and_trial_authorized`"
+    }
+  ]
+}

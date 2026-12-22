@@ -1,0 +1,109 @@
+{
+  "description": "Stage traversal of an item",
+  "initial": "pending",
+  "states": ["pending", "resolving_runtime", "planning", "running", "blocked_runtime", "gating", "exited"],
+  "final": ["exited"],
+  "events": [
+    "stage_entered",
+    "runtime_resolved",
+    "runtime_unavailable",
+    "plan_accepted",
+    "all_tasks_done",
+    "task_failed_after_retries",
+    "runtime_revoked",
+    "all_gates_resolved",
+    "runtime_available",
+    "plan_rejected"
+  ],
+  "transitions": [
+    {
+      "from": "pending",
+      "event": "stage_entered",
+      "to": "resolving_runtime"
+    },
+    {
+      "from": "resolving_runtime",
+      "event": "runtime_resolved",
+      "to": "planning",
+      "guard": "fan_out"
+    },
+    {
+      "from": "resolving_runtime",
+      "event": "runtime_resolved",
+      "to": "running"
+    },
+    {
+      "from": "resolving_runtime",
+      "event": "runtime_unavailable",
+      "to": "blocked_runtime"
+    },
+    {
+      "from": "planning",
+      "event": "plan_accepted",
+      "to": "running"
+    },
+    {
+      "from": "running",
+      "event": "all_tasks_done",
+      "to": "gating"
+    },
+    {
+      "from": "running",
+      "event": "task_failed_after_retries",
+      "to": "gating"
+    },
+    {
+      "from": "running",
+      "event": "runtime_revoked",
+      "to": "resolving_runtime",
+      "guard": "affects_this_set"
+    },
+    {
+      "from": "gating",
+      "event": "all_gates_resolved",
+      "to": "exited"
+    },
+    {
+      "from": "blocked_runtime",
+      "event": "runtime_available",
+      "to": "resolving_runtime"
+    },
+    {
+      "from": "planning",
+      "event": "plan_rejected",
+      "to": "gating"
+    },
+    {
+      "from": "running",
+      "event": "runtime_revoked",
+      "to": "running"
+    },
+    {
+      "from": "resolving_runtime",
+      "event": "runtime_revoked",
+      "to": "resolving_runtime"
+    },
+    {
+      "from": "planning",
+      "event": "runtime_revoked",
+      "to": "resolving_runtime",
+      "guard": "affects_this_set"
+    },
+    {
+      "from": "planning",
+      "event": "runtime_revoked",
+      "to": "planning"
+    },
+    {
+      "from": "gating",
+      "event": "runtime_revoked",
+      "to": "resolving_runtime",
+      "guard": "affects_this_set"
+    },
+    {
+      "from": "gating",
+      "event": "runtime_revoked",
+      "to": "gating"
+    }
+  ]
+}

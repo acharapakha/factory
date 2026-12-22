@@ -1,0 +1,124 @@
+{
+  "description": "Runtime selection and execution for an item",
+  "initial": "unadmitted",
+  "states": [
+    "unadmitted",
+    "admitted",
+    "stage_active",
+    "between_stages",
+    "migrated",
+    "parked_runtime_revoked",
+    "parked_migration_required",
+    "finished"
+  ],
+  "final": ["finished", "migrated"],
+  "events": [
+    "eligible_release_selected",
+    "stage_entered",
+    "provision_session",
+    "retry_or_failover",
+    "native_resume",
+    "rework_edge",
+    "stage_exited",
+    "migration_authorized",
+    "runtime_revoked",
+    "manifest_revoked",
+    "new_eligible_set_promoted",
+    "item_finished"
+  ],
+  "transitions": [
+    {
+      "from": "unadmitted",
+      "event": "eligible_release_selected",
+      "to": "admitted"
+    },
+    {
+      "from": "admitted",
+      "event": "stage_entered",
+      "to": "stage_active"
+    },
+    {
+      "from": "between_stages",
+      "event": "stage_entered",
+      "to": "stage_active"
+    },
+    {
+      "from": "stage_active",
+      "event": "provision_session",
+      "to": "stage_active"
+    },
+    {
+      "from": "stage_active",
+      "event": "retry_or_failover",
+      "to": "stage_active"
+    },
+    {
+      "from": "stage_active",
+      "event": "native_resume",
+      "to": "stage_active"
+    },
+    {
+      "from": "stage_active",
+      "event": "rework_edge",
+      "to": "between_stages"
+    },
+    {
+      "from": "stage_active",
+      "event": "stage_exited",
+      "to": "between_stages"
+    },
+    {
+      "from": "between_stages",
+      "event": "migration_authorized",
+      "to": "migrated"
+    },
+    {
+      "from": "stage_active",
+      "event": "runtime_revoked",
+      "to": "stage_active",
+      "guard": "substitute_available"
+    },
+    {
+      "from": "stage_active",
+      "event": "runtime_revoked",
+      "to": "parked_runtime_revoked"
+    },
+    {
+      "from": "stage_active",
+      "event": "manifest_revoked",
+      "to": "migrated",
+      "guard": "migration_authorized"
+    },
+    {
+      "from": "between_stages",
+      "event": "manifest_revoked",
+      "to": "migrated",
+      "guard": "migration_authorized"
+    },
+    {
+      "from": "stage_active",
+      "event": "manifest_revoked",
+      "to": "parked_migration_required"
+    },
+    {
+      "from": "between_stages",
+      "event": "manifest_revoked",
+      "to": "parked_migration_required"
+    },
+    {
+      "from": "parked_runtime_revoked",
+      "event": "new_eligible_set_promoted",
+      "to": "stage_active"
+    },
+    {
+      "from": "parked_migration_required",
+      "event": "migration_authorized",
+      "to": "migrated"
+    },
+    {
+      "from": "between_stages",
+      "event": "item_finished",
+      "to": "finished"
+    }
+  ]
+}

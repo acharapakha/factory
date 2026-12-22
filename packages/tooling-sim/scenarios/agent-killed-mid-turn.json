@@ -1,0 +1,288 @@
+{
+  "id": "agent-killed-mid-turn",
+  "source": "lifecycle-design",
+  "title": "Agent process killed mid-turn while a create-PR call is in flight",
+  "instances": {
+    "run": {
+      "m": "run",
+      "from": "idle"
+    },
+    "turn": {
+      "m": "turn_execution"
+    },
+    "lt": {
+      "m": "logical_turn"
+    },
+    "sm": {
+      "m": "staged_message"
+    },
+    "dl": {
+      "m": "delivery"
+    },
+    "fence": {
+      "m": "run_fence"
+    },
+    "auth": {
+      "m": "authorization"
+    },
+    "pr": {
+      "m": "effect_step"
+    },
+    "zauth": {
+      "m": "authorization"
+    },
+    "zlt": {
+      "m": "logical_turn"
+    }
+  },
+  "steps": [
+    {
+      "i": "run",
+      "e": "admit_requested",
+      "g": {
+        "input_available_not_paused": true
+      },
+      "expect": "admitting"
+    },
+    {
+      "i": "run",
+      "e": "turn_reserved",
+      "expect": "in_turn"
+    },
+    {
+      "i": "dl",
+      "e": "resolve_recipients",
+      "expect": "pending"
+    },
+    {
+      "i": "dl",
+      "e": "bind_batch",
+      "g": {
+        "recipient_authority_ok": true
+      },
+      "expect": "presented"
+    },
+    {
+      "i": "turn",
+      "e": "batch_bound",
+      "expect": "presenting"
+    },
+    {
+      "i": "turn",
+      "e": "adapter_turn_started",
+      "expect": "executing"
+    },
+    {
+      "i": "sm",
+      "e": "staged_insert",
+      "expect": "staged",
+      "note": "the agent staged one outbound message"
+    },
+    {
+      "i": "auth",
+      "e": "request",
+      "g": {
+        "identity_invalid_or_superseded": false
+      },
+      "expect": "identified"
+    },
+    {
+      "i": "auth",
+      "e": "evaluate",
+      "g": {
+        "hard_deny_or_acl_deny": false
+      },
+      "expect": "evaluated"
+    },
+    {
+      "i": "auth",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": true
+      },
+      "expect": "allowed"
+    },
+    {
+      "i": "auth",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "i": "auth",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "pr",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "pr",
+      "e": "dispatch_started",
+      "expect": "dispatching",
+      "note": "create_pr in flight"
+    },
+    {
+      "note": "OOM kill"
+    },
+    {
+      "i": "turn",
+      "e": "process_killed",
+      "expect": "recovering_handoff"
+    },
+    {
+      "i": "run",
+      "e": "turn_lost",
+      "expect": "recovering"
+    },
+    {
+      "i": "fence",
+      "e": "fence_new_attempt",
+      "expect": "live",
+      "note": "bump; the zombie's generation is now stale"
+    },
+    {
+      "i": "zauth",
+      "e": "request",
+      "g": {
+        "identity_invalid_or_superseded": true
+      },
+      "expect": "rejected",
+      "note": "zombie (partition) tries another tool call"
+    },
+    {
+      "i": "zlt",
+      "e": "commit",
+      "g": {
+        "fence_current_and_digest_new": false
+      },
+      "expect": "reserved",
+      "note": "zombie checkpoint aborts attempt_superseded"
+    },
+    {
+      "i": "pr",
+      "e": "call_ambiguous",
+      "expect": "uncertain"
+    },
+    {
+      "i": "pr",
+      "e": "reconcile_started",
+      "expect": "reconciling"
+    },
+    {
+      "i": "pr",
+      "e": "probe_present_matching",
+      "expect": "verified",
+      "note": "PR exists: recorded, not created again"
+    },
+    {
+      "i": "dl",
+      "e": "processing_interrupted",
+      "expect": "pending",
+      "note": "re-presented possibly_seen"
+    },
+    {
+      "i": "lt",
+      "e": "adopt_native_resume",
+      "expect": "reserved"
+    },
+    {
+      "i": "sm",
+      "e": "adopt",
+      "expect": "staged"
+    },
+    {
+      "i": "run",
+      "e": "attempt_started",
+      "expect": "in_turn",
+      "g": {
+        "provider_eligible": true
+      }
+    },
+    {
+      "i": "turn",
+      "e": "attempt_replaced",
+      "g": {
+        "adopted_staged_or_rehydrated": true
+      },
+      "expect": "binding_batch"
+    },
+    {
+      "i": "dl",
+      "e": "bind_batch",
+      "g": {
+        "recipient_authority_ok": true
+      },
+      "expect": "presented"
+    },
+    {
+      "i": "turn",
+      "e": "batch_bound",
+      "expect": "presenting"
+    },
+    {
+      "i": "turn",
+      "e": "adapter_turn_started",
+      "expect": "executing"
+    },
+    {
+      "i": "turn",
+      "e": "adapter_turn_completed",
+      "expect": "committing"
+    },
+    {
+      "i": "turn",
+      "e": "turn_committed",
+      "g": {
+        "end_or_max_steps": true
+      },
+      "expect": "idle_handoff"
+    },
+    {
+      "i": "lt",
+      "e": "commit",
+      "g": {
+        "fence_current_and_digest_new": true
+      },
+      "expect": "committed"
+    },
+    {
+      "i": "sm",
+      "e": "commit_promote",
+      "expect": "posted"
+    },
+    {
+      "i": "dl",
+      "e": "turn_committed",
+      "expect": "acknowledged"
+    },
+    {
+      "i": "run",
+      "e": "turn_committed",
+      "g": {
+        "approval_requested": false,
+        "waiting_for": false,
+        "attach_active": false
+      },
+      "expect": "idle"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "At most one live run per task; a still-alive zombie is fenced and its writes rejected",
+      "verdict": "holds",
+      "why": "fence bump before the new attempt; zombie tool call → authorization `rejected`; zombie checkpoint aborts (`zlt` stays reserved)"
+    },
+    {
+      "text": "An in-flight side effect is reconciled against the external system before any retry",
+      "verdict": "holds",
+      "why": "`pr`: dispatching → uncertain → reconciling → verified; no second `dispatch_started`"
+    },
+    {
+      "text": "Work after the last WIP commit is recovered or recorded as lost",
+      "verdict": "holds (prose)",
+      "why": "lost-edit accounting is not a machine transition, so it is not simulated"
+    }
+  ]
+}

@@ -1,0 +1,180 @@
+{
+  "id": "steer-mid-turn",
+  "source": "lifecycle-design",
+  "title": "Steer arrives mid-turn; owner stops another run; crash variant",
+  "instances": {
+    "dl": {
+      "m": "delivery"
+    },
+    "turn": {
+      "m": "turn_execution",
+      "from": "executing"
+    },
+    "lead": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "turn2": {
+      "m": "turn_execution"
+    },
+    "comp": {
+      "m": "steer_compliance"
+    },
+    "oRun": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "oTurn": {
+      "m": "turn_execution",
+      "from": "executing"
+    },
+    "turn3": {
+      "m": "turn_execution",
+      "from": "executing"
+    },
+    "dl3": {
+      "m": "delivery",
+      "from": "presented"
+    }
+  },
+  "steps": [
+    {
+      "i": "dl",
+      "e": "resolve_recipients",
+      "expect": "pending",
+      "note": "steer starting with \"Stop\" is an ordinary steer"
+    },
+    {
+      "i": "turn",
+      "e": "adapter_turn_completed",
+      "expect": "committing",
+      "note": "not injected mid-turn"
+    },
+    {
+      "i": "turn",
+      "e": "turn_committed",
+      "g": {
+        "end_or_max_steps": true
+      },
+      "expect": "idle_handoff"
+    },
+    {
+      "i": "lead",
+      "e": "turn_committed",
+      "g": {
+        "approval_requested": false,
+        "waiting_for": false,
+        "attach_active": false
+      },
+      "expect": "idle"
+    },
+    {
+      "i": "lead",
+      "e": "admit_requested",
+      "g": {
+        "input_available_not_paused": true
+      },
+      "expect": "admitting"
+    },
+    {
+      "i": "lead",
+      "e": "turn_reserved",
+      "expect": "in_turn"
+    },
+    {
+      "i": "dl",
+      "e": "bind_batch",
+      "g": {
+        "recipient_authority_ok": true
+      },
+      "expect": "presented"
+    },
+    {
+      "i": "turn2",
+      "e": "batch_bound",
+      "expect": "presenting"
+    },
+    {
+      "i": "turn2",
+      "e": "adapter_turn_started",
+      "expect": "executing"
+    },
+    {
+      "i": "turn2",
+      "e": "adapter_turn_completed",
+      "expect": "committing"
+    },
+    {
+      "i": "turn2",
+      "e": "turn_committed",
+      "g": {
+        "end_or_max_steps": true
+      },
+      "expect": "idle_handoff"
+    },
+    {
+      "i": "dl",
+      "e": "turn_committed",
+      "expect": "acknowledged"
+    },
+    {
+      "assert": {
+        "comp": "open"
+      },
+      "why": "acknowledgement is not compliance"
+    },
+    {
+      "i": "oRun",
+      "e": "stop_authorized",
+      "expect": "stopping"
+    },
+    {
+      "i": "oTurn",
+      "e": "cmd_authorized_stop",
+      "expect": "stopping_handoff"
+    },
+    {
+      "i": "oRun",
+      "e": "interrupt_confirmed",
+      "g": {
+        "is_stop": true
+      },
+      "expect": "stopped"
+    },
+    {
+      "note": "crash variant: the steer was bound, the turn dies before commit"
+    },
+    {
+      "i": "turn3",
+      "e": "heartbeat_lost",
+      "expect": "recovering_handoff"
+    },
+    {
+      "i": "dl3",
+      "e": "processing_interrupted",
+      "expect": "pending"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "Normal messages are never injected mid-tool-call; only stop interrupts",
+      "verdict": "holds",
+      "why": "binding happens only in binding_batch; stop via cmd_authorized_stop"
+    },
+    {
+      "text": "Delivered exactly once per run, in order; replay does not redeliver acknowledged",
+      "verdict": "holds",
+      "why": "ack only at checkpoint; re-present flagged possibly_seen"
+    },
+    {
+      "text": "Unacknowledged steers visible",
+      "verdict": "holds",
+      "why": "delivery pending/presented"
+    },
+    {
+      "text": "Every steer in the ledger",
+      "verdict": "holds (prose)",
+      "why": ""
+    }
+  ]
+}

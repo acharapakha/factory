@@ -1,0 +1,24 @@
+{
+  "description": "Steer compliance dimension",
+  "initial": "open",
+  "states": ["open", "satisfied", "disputed", "superseded"],
+  "final": ["satisfied", "disputed", "superseded"],
+  "events": ["verified_compliant", "violation_found", "newer_contradicting_steer"],
+  "transitions": [
+    {
+      "from": "open",
+      "event": "verified_compliant",
+      "to": "satisfied"
+    },
+    {
+      "from": "open",
+      "event": "violation_found",
+      "to": "disputed"
+    },
+    {
+      "from": "open",
+      "event": "newer_contradicting_steer",
+      "to": "superseded"
+    }
+  ]
+}

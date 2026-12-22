@@ -1,0 +1,64 @@
+{
+  "description": "Logical turn row: reserved, committed or abandoned",
+  "initial": "reserved",
+  "states": ["reserved", "committed", "abandoned"],
+  "final": ["committed", "abandoned"],
+  "events": [
+    "commit",
+    "adopt_native_resume",
+    "adopt_completed_journal",
+    "transfer_to_successor_native",
+    "fresh_rehydration",
+    "failover_fresh_session",
+    "stop_or_cancel",
+    "nothing_presented"
+  ],
+  "transitions": [
+    {
+      "from": "reserved",
+      "event": "commit",
+      "to": "committed",
+      "guard": "fence_current_and_digest_new"
+    },
+    {
+      "from": "reserved",
+      "event": "commit",
+      "to": "reserved"
+    },
+    {
+      "from": "reserved",
+      "event": "adopt_native_resume",
+      "to": "reserved"
+    },
+    {
+      "from": "reserved",
+      "event": "adopt_completed_journal",
+      "to": "reserved"
+    },
+    {
+      "from": "reserved",
+      "event": "transfer_to_successor_native",
+      "to": "reserved"
+    },
+    {
+      "from": "reserved",
+      "event": "fresh_rehydration",
+      "to": "abandoned"
+    },
+    {
+      "from": "reserved",
+      "event": "failover_fresh_session",
+      "to": "abandoned"
+    },
+    {
+      "from": "reserved",
+      "event": "stop_or_cancel",
+      "to": "abandoned"
+    },
+    {
+      "from": "reserved",
+      "event": "nothing_presented",
+      "to": "abandoned"
+    }
+  ]
+}

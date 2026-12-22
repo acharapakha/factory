@@ -1,0 +1,244 @@
+{
+  "id": "fence-and-stop-every-turn-substate",
+  "source": "lifecycle-design",
+  "title": "run.fenced and stop/cancel in every turn substate; a committed turn stays committed",
+  "instances": {
+    "t1": {
+      "m": "turn_execution"
+    },
+    "r1": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "l1": {
+      "m": "logical_turn"
+    },
+    "t2": {
+      "m": "turn_execution"
+    },
+    "t3": {
+      "m": "turn_execution"
+    },
+    "r3": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "l3": {
+      "m": "logical_turn"
+    },
+    "t4": {
+      "m": "turn_execution"
+    },
+    "r4": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "l4": {
+      "m": "logical_turn"
+    },
+    "t5": {
+      "m": "turn_execution"
+    }
+  },
+  "steps": [
+    {
+      "note": "A: revocation while the batch is being bound"
+    },
+    {
+      "i": "t1",
+      "e": "run_fenced",
+      "expect": "stopping_handoff",
+      "note": "an earlier design refused this transition"
+    },
+    {
+      "i": "r1",
+      "e": "run_fenced",
+      "expect": "stopping"
+    },
+    {
+      "i": "l1",
+      "e": "stop_or_cancel",
+      "expect": "abandoned",
+      "note": "nothing was presented that can commit; bound deliveries return to pending"
+    },
+    {
+      "i": "r1",
+      "e": "interrupt_confirmed",
+      "g": {
+        "is_stop": true
+      },
+      "expect": "stopped",
+      "note": "scheduling.release.v1 on confirmation"
+    },
+    {
+      "i": "r1",
+      "e": "successor_started",
+      "expect": "superseded"
+    },
+    {
+      "note": "B: containment while presenting"
+    },
+    {
+      "i": "t2",
+      "e": "batch_bound",
+      "expect": "presenting"
+    },
+    {
+      "i": "t2",
+      "e": "run_fenced",
+      "expect": "stopping_handoff"
+    },
+    {
+      "note": "C: the checkpoint commits first; the fence bump waits on the run_fences share lock"
+    },
+    {
+      "i": "t3",
+      "e": "batch_bound",
+      "expect": "presenting"
+    },
+    {
+      "i": "t3",
+      "e": "adapter_turn_started",
+      "expect": "executing"
+    },
+    {
+      "i": "t3",
+      "e": "adapter_turn_completed",
+      "expect": "committing"
+    },
+    {
+      "i": "l3",
+      "e": "commit",
+      "g": {
+        "fence_current_and_digest_new": true
+      },
+      "expect": "committed"
+    },
+    {
+      "i": "t3",
+      "e": "turn_committed",
+      "g": {
+        "end_or_max_steps": true
+      },
+      "expect": "idle_handoff"
+    },
+    {
+      "i": "r3",
+      "e": "turn_committed",
+      "g": {
+        "approval_requested": false,
+        "waiting_for": false,
+        "attach_active": false
+      },
+      "expect": "idle"
+    },
+    {
+      "i": "r3",
+      "e": "run_fenced",
+      "expect": "stopped",
+      "note": "the interrupt lands after the turn left committing"
+    },
+    {
+      "i": "l3",
+      "e": "stop_or_cancel",
+      "reject": true,
+      "note": "a committed turn is immutable"
+    },
+    {
+      "note": "D: the bump commits first; the checkpoint then fails assertFence"
+    },
+    {
+      "i": "t4",
+      "e": "batch_bound",
+      "expect": "presenting"
+    },
+    {
+      "i": "t4",
+      "e": "adapter_turn_started",
+      "expect": "executing"
+    },
+    {
+      "i": "t4",
+      "e": "adapter_turn_completed",
+      "expect": "committing"
+    },
+    {
+      "i": "l4",
+      "e": "commit",
+      "g": {
+        "fence_current_and_digest_new": false
+      },
+      "expect": "reserved",
+      "note": "attempt_superseded: the bump won"
+    },
+    {
+      "i": "t4",
+      "e": "run_fenced",
+      "expect": "stopping_handoff",
+      "note": "applied only once no commitTurn call is in flight"
+    },
+    {
+      "i": "l4",
+      "e": "stop_or_cancel",
+      "expect": "abandoned"
+    },
+    {
+      "i": "r4",
+      "e": "run_fenced",
+      "expect": "stopping"
+    },
+    {
+      "i": "r4",
+      "e": "interrupt_confirmed",
+      "g": {
+        "is_stop": true
+      },
+      "expect": "stopped"
+    },
+    {
+      "note": "E: an owner cancel at a quota limit"
+    },
+    {
+      "i": "t5",
+      "e": "batch_bound",
+      "expect": "presenting"
+    },
+    {
+      "i": "t5",
+      "e": "adapter_turn_started",
+      "expect": "executing"
+    },
+    {
+      "i": "t5",
+      "e": "adapter_turn_limit",
+      "expect": "limit_hit"
+    },
+    {
+      "i": "t5",
+      "e": "cmd_cancel",
+      "expect": "stopping_handoff"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "run.fenced is accepted in every non-final turn substate",
+      "verdict": "holds",
+      "why": "binding_batch, presenting, committing (t1, t2, t4) and, by the same edges, limit_hit and recovering_handoff (transition-coverage)"
+    },
+    {
+      "text": "A fenced turn is abandoned and releases its slot",
+      "verdict": "holds",
+      "why": "l1, l4 → abandoned; r1, r4 → stopping → stopped on interrupt_confirmed"
+    },
+    {
+      "text": "A turn that committed before the bump stays committed",
+      "verdict": "holds",
+      "why": "l3 committed; stop_or_cancel REJECTED; r3 takes the fence in idle"
+    },
+    {
+      "text": "Stop and cancel follow the same interrupt",
+      "verdict": "holds",
+      "why": "t5: limit_hit --cmd_cancel--> stopping_handoff"
+    }
+  ]
+}

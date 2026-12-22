@@ -1,0 +1,449 @@
+{
+  "id": "tainted-ship-fix-reship",
+  "source": "lifecycle-design",
+  "title": "Tainted ship: one owner decision, CI red, fix, re-ship",
+  "instances": {
+    "db": {
+      "m": "decision_backend"
+    },
+    "apr": {
+      "m": "approval"
+    },
+    "op": {
+      "m": "effect_operation"
+    },
+    "aPush": {
+      "m": "authorization"
+    },
+    "push": {
+      "m": "effect_step"
+    },
+    "aPR": {
+      "m": "authorization"
+    },
+    "openpr": {
+      "m": "effect_step"
+    },
+    "aMerge": {
+      "m": "authorization"
+    },
+    "merge": {
+      "m": "effect_step"
+    },
+    "st": {
+      "m": "stage_traversal",
+      "from": "gating"
+    },
+    "apr2": {
+      "m": "approval"
+    },
+    "op2": {
+      "m": "effect_operation"
+    },
+    "merge2": {
+      "m": "effect_step"
+    },
+    "push2": {
+      "m": "effect_step"
+    },
+    "updatepr2": {
+      "m": "effect_step"
+    }
+  },
+  "steps": [
+    {
+      "i": "db",
+      "e": "precheck_done",
+      "g": {
+        "deterministic_rule_fires": false
+      },
+      "expect": "evaluating_local"
+    },
+    {
+      "i": "db",
+      "e": "local_result",
+      "g": {
+        "confident_and_no_quorum": true
+      },
+      "expect": "checking_taint_advisory"
+    },
+    {
+      "i": "db",
+      "e": "taint_checked",
+      "g": {
+        "tainted_integrity_gate": true
+      },
+      "expect": "abstained_or_escalated",
+      "note": "model is advisory only; owner decides"
+    },
+    {
+      "i": "apr",
+      "e": "approve",
+      "g": {
+        "eligible_approver_with_step_up": true
+      },
+      "expect": "approved",
+      "note": "one decision, three step scopes"
+    },
+    {
+      "i": "op",
+      "e": "dispatch_started",
+      "expect": "in_progress"
+    },
+    {
+      "i": "aPush",
+      "e": "request",
+      "g": {
+        "identity_invalid_or_superseded": false
+      },
+      "expect": "identified"
+    },
+    {
+      "i": "aPush",
+      "e": "evaluate",
+      "g": {
+        "hard_deny_or_acl_deny": false
+      },
+      "expect": "evaluated"
+    },
+    {
+      "i": "aPush",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": false,
+        "deterministic_eligible": false,
+        "floor_no_approver": false,
+        "approval_needed": true
+      },
+      "expect": "approval_pending"
+    },
+    {
+      "i": "aPush",
+      "e": "approved",
+      "g": {
+        "digest_unchanged": true
+      },
+      "expect": "allowed"
+    },
+    {
+      "i": "aPush",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "i": "aPush",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "push",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "push",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "i": "push",
+      "e": "call_succeeded",
+      "expect": "observed"
+    },
+    {
+      "i": "push",
+      "e": "probe_present_matching",
+      "expect": "verified"
+    },
+    {
+      "i": "apr",
+      "e": "step_consumed",
+      "g": {
+        "scopes_remain": true
+      },
+      "expect": "approved"
+    },
+    {
+      "i": "aPR",
+      "e": "request",
+      "g": {
+        "identity_invalid_or_superseded": false
+      },
+      "expect": "identified"
+    },
+    {
+      "i": "aPR",
+      "e": "evaluate",
+      "g": {
+        "hard_deny_or_acl_deny": false
+      },
+      "expect": "evaluated"
+    },
+    {
+      "i": "aPR",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": false,
+        "deterministic_eligible": false,
+        "floor_no_approver": false,
+        "approval_needed": true
+      },
+      "expect": "approval_pending"
+    },
+    {
+      "i": "aPR",
+      "e": "approved",
+      "g": {
+        "digest_unchanged": true
+      },
+      "expect": "allowed"
+    },
+    {
+      "i": "aPR",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "i": "aPR",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "openpr",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "openpr",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "i": "openpr",
+      "e": "call_succeeded",
+      "expect": "observed"
+    },
+    {
+      "i": "openpr",
+      "e": "probe_present_matching",
+      "expect": "verified"
+    },
+    {
+      "i": "apr",
+      "e": "step_consumed",
+      "g": {
+        "scopes_remain": true
+      },
+      "expect": "approved"
+    },
+    {
+      "note": "await_ci: hosted CI red on the head"
+    },
+    {
+      "i": "aMerge",
+      "e": "request",
+      "g": {
+        "identity_invalid_or_superseded": false
+      },
+      "expect": "identified"
+    },
+    {
+      "i": "aMerge",
+      "e": "evaluate",
+      "g": {
+        "hard_deny_or_acl_deny": false
+      },
+      "expect": "evaluated"
+    },
+    {
+      "i": "aMerge",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": false,
+        "deterministic_eligible": false,
+        "floor_no_approver": false,
+        "approval_needed": true
+      },
+      "expect": "approval_pending"
+    },
+    {
+      "i": "aMerge",
+      "e": "approved",
+      "g": {
+        "digest_unchanged": true
+      },
+      "expect": "allowed"
+    },
+    {
+      "i": "aMerge",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "finalCheck": {
+        "generationValid": true,
+        "targetPreconditionsMatch": true,
+        "digestMatches": true,
+        "audienceMatches": true,
+        "conditionsSatisfied": false,
+        "revocationClear": true,
+        "approvalValid": true
+      },
+      "auth": "aMerge",
+      "step": "merge",
+      "op": "op",
+      "expect": {
+        "aMerge": "denied",
+        "merge": "denied",
+        "op": "superseded_by_route"
+      },
+      "note": "await_ci: condition \"CI green on this head\" fails; every other field holds. The events are derived"
+    },
+    {
+      "assert": {
+        "apr": "approved"
+      },
+      "why": "red CI does not void the approval"
+    },
+    {
+      "i": "st",
+      "e": "all_gates_resolved",
+      "expect": "exited",
+      "note": "outcome failed → fix edge (counted)"
+    },
+    {
+      "i": "apr",
+      "e": "digest_changed",
+      "expect": "voided",
+      "note": "the fix commit voids the approval"
+    },
+    {
+      "i": "apr2",
+      "e": "approve",
+      "g": {
+        "eligible_approver_with_step_up": true
+      },
+      "expect": "approved",
+      "note": "second owner decision for the new head"
+    },
+    {
+      "i": "op2",
+      "e": "dispatch_started",
+      "expect": "in_progress",
+      "note": "a new operation: the ship `logicalTarget` is the head revision, so the key differs"
+    },
+    {
+      "i": "push2",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "push2",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "i": "push2",
+      "e": "call_succeeded",
+      "expect": "observed"
+    },
+    {
+      "i": "push2",
+      "e": "probe_present_matching",
+      "expect": "verified",
+      "note": "push of the new head"
+    },
+    {
+      "i": "apr2",
+      "e": "step_consumed",
+      "g": {
+        "scopes_remain": true
+      },
+      "expect": "approved"
+    },
+    {
+      "i": "updatepr2",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "updatepr2",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "i": "updatepr2",
+      "e": "call_succeeded",
+      "expect": "observed"
+    },
+    {
+      "i": "updatepr2",
+      "e": "probe_present_matching",
+      "expect": "verified",
+      "note": "the PR exists from the first ship, so the plan carries `update_pr`, not `open_pr`"
+    },
+    {
+      "i": "apr2",
+      "e": "step_consumed",
+      "g": {
+        "scopes_remain": true
+      },
+      "expect": "approved"
+    },
+    {
+      "i": "merge2",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "merge2",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "i": "merge2",
+      "e": "call_succeeded",
+      "expect": "observed"
+    },
+    {
+      "i": "merge2",
+      "e": "probe_present_matching",
+      "expect": "verified"
+    },
+    {
+      "i": "apr2",
+      "e": "step_consumed",
+      "g": {
+        "scopes_remain": false
+      },
+      "expect": "consumed"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "Nothing is pushed before the owner's approval",
+      "verdict": "holds",
+      "why": "push authorization passes through approval_pending → allowed"
+    },
+    {
+      "text": "Each step consumes only its own scope",
+      "verdict": "holds",
+      "why": "apr: approved → approved → (merge refused) ; apr2 consumed at the last scope"
+    },
+    {
+      "text": "CI red refuses merge without voiding; a new commit voids",
+      "verdict": "holds",
+      "why": "aMerge denied; apr stays approved until digest_changed"
+    },
+    {
+      "text": "A content-reading model is never the untainted approver",
+      "verdict": "holds",
+      "why": "decision backend → abstained_or_escalated"
+    },
+    {
+      "text": "One owner interaction per ship",
+      "verdict": "holds",
+      "why": "ship 1: one decision, then the red CI routes on the `fix` edge with no owner step. Ship 2 (new head, new key): one decision; `update_pr` on the existing PR"
+    }
+  ]
+}

@@ -1,0 +1,192 @@
+{
+  "id": "plan-publication-intake-barrier",
+  "source": "lifecycle-design",
+  "title": "Plan publication, intake barrier and blocked tickets; invalid pack override",
+  "instances": {
+    "op": {
+      "m": "effect_operation"
+    },
+    "issue": {
+      "m": "effect_step"
+    },
+    "rb": {
+      "m": "effect_step"
+    },
+    "ir": {
+      "m": "intake_record"
+    },
+    "ir2": {
+      "m": "intake_record"
+    },
+    "apr": {
+      "m": "approval"
+    },
+    "po": {
+      "m": "pack_override",
+      "from": "valid"
+    }
+  },
+  "steps": [
+    {
+      "i": "apr",
+      "e": "approve",
+      "g": {
+        "eligible_approver_with_step_up": true
+      },
+      "expect": "approved",
+      "note": "the plan publication binds the plan revision digest"
+    },
+    {
+      "i": "op",
+      "e": "dispatch_started",
+      "expect": "in_progress"
+    },
+    {
+      "i": "issue",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "issue",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "i": "issue",
+      "e": "call_ambiguous",
+      "expect": "uncertain",
+      "note": "crash during creation"
+    },
+    {
+      "i": "issue",
+      "e": "reconcile_started",
+      "expect": "reconciling"
+    },
+    {
+      "i": "issue",
+      "e": "probe_present_matching",
+      "expect": "verified",
+      "note": "found by external node identity: no duplicate"
+    },
+    {
+      "i": "rb",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "rb",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "i": "rb",
+      "e": "call_succeeded",
+      "expect": "observed"
+    },
+    {
+      "i": "rb",
+      "e": "probe_present_matching",
+      "expect": "verified",
+      "note": "read_back equals the plan graph"
+    },
+    {
+      "i": "op",
+      "e": "all_steps_verified",
+      "expect": "complete"
+    },
+    {
+      "i": "ir",
+      "e": "intake_evaluated",
+      "g": {
+        "source_not_in_trigger": false,
+        "barrier_or_blockers_open": true
+      },
+      "expect": "held",
+      "note": "ticket with an open blocker"
+    },
+    {
+      "i": "ir",
+      "e": "intake_evaluated",
+      "g": {
+        "source_not_in_trigger": false,
+        "depth_exceeded": false,
+        "guards_pass": false
+      },
+      "expect": "held",
+      "note": "re-evaluation while still blocked stays held"
+    },
+    {
+      "i": "ir",
+      "e": "intake_evaluated",
+      "g": {
+        "source_not_in_trigger": false,
+        "depth_exceeded": false,
+        "guards_pass": true
+      },
+      "expect": "admitting",
+      "note": "blocker closed"
+    },
+    {
+      "i": "ir",
+      "e": "admission_selected",
+      "expect": "admitted"
+    },
+    {
+      "i": "po",
+      "e": "promotion_candidate_ready",
+      "expect": "revalidating"
+    },
+    {
+      "i": "po",
+      "e": "overrides_checked",
+      "g": {
+        "all_valid": false
+      },
+      "expect": "invalid_override",
+      "note": "settings block admission on the new version"
+    },
+    {
+      "i": "ir2",
+      "e": "intake_evaluated",
+      "g": {
+        "source_not_in_trigger": false,
+        "barrier_or_blockers_open": false,
+        "depth_exceeded": false
+      },
+      "expect": "admitting"
+    },
+    {
+      "i": "ir2",
+      "e": "admission_blocked",
+      "expect": "held",
+      "note": "invalid override blocks admission on the new version"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "No tickets before the plan approval",
+      "verdict": "holds",
+      "why": "approval precedes the operation"
+    },
+    {
+      "text": "Ticket creation is idempotent per plan node",
+      "verdict": "holds",
+      "why": "uncertain → probe present_matching"
+    },
+    {
+      "text": "Relations match the plan graph exactly",
+      "verdict": "holds",
+      "why": "read_back step"
+    },
+    {
+      "text": "A ticket item cannot start while a blocker is open",
+      "verdict": "holds",
+      "why": "`held`; a re-evaluation while blocked stays `held`"
+    },
+    {
+      "text": "(interlock) admission honours the settings' invalid-override block",
+      "verdict": "holds",
+      "why": "`admitting --admission_blocked--> held`"
+    }
+  ]
+}

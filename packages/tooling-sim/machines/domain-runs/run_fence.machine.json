@@ -1,0 +1,29 @@
+{
+  "description": "Run fence",
+  "initial": "live",
+  "states": ["live", "terminal"],
+  "final": ["terminal"],
+  "events": ["fence_new_attempt", "fence_revoke", "fence_stop", "successor_created"],
+  "transitions": [
+    {
+      "from": "live",
+      "event": "fence_new_attempt",
+      "to": "live"
+    },
+    {
+      "from": "live",
+      "event": "fence_revoke",
+      "to": "live"
+    },
+    {
+      "from": "live",
+      "event": "fence_stop",
+      "to": "live"
+    },
+    {
+      "from": "live",
+      "event": "successor_created",
+      "to": "terminal"
+    }
+  ]
+}

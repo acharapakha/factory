@@ -1,0 +1,238 @@
+{
+  "id": "parallel-reservations-one-approval",
+  "source": "lifecycle-design",
+  "title": "Two parallel reservations under one approval: the first consumption does not finalize it, and the second step retries after a definite failure",
+  "instances": {
+    "op": {
+      "m": "effect_operation"
+    },
+    "apr": {
+      "m": "approval",
+      "scopes": ["a", "b"]
+    },
+    "aA": {
+      "m": "authorization",
+      "from": "allowed"
+    },
+    "aB": {
+      "m": "authorization",
+      "from": "allowed"
+    },
+    "a": {
+      "m": "effect_step",
+      "inv": ["apr", "a"]
+    },
+    "b": {
+      "m": "effect_step",
+      "inv": ["apr", "b"]
+    }
+  },
+  "steps": [
+    {
+      "note": "Approval apr binds two independent step scopes a and b (no dependsOn between them; maximumInvocations 1 each). Both authorizations already reached allowed under apr (the path to allowed is retry-after-reauthorization's)"
+    },
+    {
+      "i": "apr",
+      "e": "approve",
+      "g": {
+        "eligible_approver_with_step_up": true
+      },
+      "expect": "approved"
+    },
+    {
+      "i": "aA",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "finalCheck": {
+        "generationValid": true,
+        "targetPreconditionsMatch": true,
+        "digestMatches": true,
+        "audienceMatches": true,
+        "conditionsSatisfied": true,
+        "revocationClear": true
+      },
+      "auth": "aA",
+      "step": "a",
+      "expect": {
+        "aA": "authorized",
+        "a": "authorized"
+      }
+    },
+    {
+      "i": "op",
+      "e": "dispatch_started",
+      "expect": "in_progress"
+    },
+    {
+      "i": "a",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "i": "aB",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "finalCheck": {
+        "generationValid": true,
+        "targetPreconditionsMatch": true,
+        "digestMatches": true,
+        "audienceMatches": true,
+        "conditionsSatisfied": true,
+        "revocationClear": true
+      },
+      "auth": "aB",
+      "step": "b",
+      "expect": {
+        "aB": "authorized",
+        "b": "authorized"
+      }
+    },
+    {
+      "i": "b",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "assertInv": {
+        "apr/a": "reserved",
+        "apr/b": "reserved"
+      },
+      "why": "two parallel reservations under one approval"
+    },
+    {
+      "i": "a",
+      "e": "call_succeeded",
+      "expect": "observed"
+    },
+    {
+      "i": "aA",
+      "e": "effect_observed",
+      "expect": "consumed"
+    },
+    {
+      "i": "apr",
+      "e": "step_consumed",
+      "expect": "approved",
+      "note": "b is only reserved: scopes_remain is true, so apr is not finalized"
+    },
+    {
+      "i": "b",
+      "e": "call_failed_definitely",
+      "g": {
+        "within_retry_budget": true
+      },
+      "expect": "proposed",
+      "note": "definite failure: the reservation is released"
+    },
+    {
+      "assertInv": {
+        "apr/b": "released"
+      },
+      "why": "the reservation was given back"
+    },
+    {
+      "i": "aB",
+      "e": "dispatch_ended_without_effect",
+      "expect": "allowed"
+    },
+    {
+      "note": "b retries under the same approval",
+      "id": "retry"
+    },
+    {
+      "i": "aB",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "finalCheck": {
+        "generationValid": true,
+        "targetPreconditionsMatch": true,
+        "digestMatches": true,
+        "audienceMatches": true,
+        "conditionsSatisfied": true,
+        "revocationClear": true
+      },
+      "auth": "aB",
+      "step": "b",
+      "expect": {
+        "aB": "authorized",
+        "b": "authorized"
+      }
+    },
+    {
+      "i": "b",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "i": "b",
+      "e": "call_succeeded",
+      "expect": "observed"
+    },
+    {
+      "i": "aB",
+      "e": "effect_observed",
+      "expect": "consumed"
+    },
+    {
+      "i": "apr",
+      "e": "step_consumed",
+      "expect": "consumed",
+      "note": "every scope consumed: apr is finalized"
+    },
+    {
+      "i": "a",
+      "e": "probe_present_matching",
+      "expect": "verified"
+    },
+    {
+      "i": "b",
+      "e": "probe_present_matching",
+      "expect": "verified"
+    },
+    {
+      "i": "op",
+      "e": "all_steps_verified",
+      "expect": "complete"
+    },
+    {
+      "assertInv": {
+        "apr/a": "consumed",
+        "apr/b": "consumed"
+      },
+      "why": "one consumed invocation per scope"
+    },
+    {
+      "assert": {
+        "apr": "consumed"
+      },
+      "why": "finalized only when every scope is consumed"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "A consumption while another scope is only reserved does not finalize the approval",
+      "verdict": "holds",
+      "why": "apr stays approved after a's step_consumed, with row apr/b=reserved; under the earlier rule (reserved counted) apr went consumed here and b's retry failed its final check"
+    },
+    {
+      "text": "A released reservation can be retried under the same approval",
+      "verdict": "holds",
+      "why": "row apr/b reserved → released → reserved → consumed; b's second final check derives approvalValid=true"
+    },
+    {
+      "text": "The approval ends consumed once every scope is consumed",
+      "verdict": "holds",
+      "why": "apr: approved --step_consumed[scopes_remain=false]--> consumed; NEGATIVE CHECK: dropping row apr/a makes the scenario fail"
+    }
+  ],
+  "negative": {
+    "dropRow": "apr/a",
+    "afterStep": "retry"
+  }
+}
