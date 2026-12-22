@@ -26,12 +26,28 @@ describe_namespace() {
   fi
 }
 
+# A write can succeed and still time out here, so each retry looks again before it creates.
+create_namespace() {
+  found="$(describe_namespace "$1")" || return 1
+  [ -n "$found" ] || cli namespace create -n "$@"
+}
+
+project_id_type() {
+  attributes="$(cli search-attribute list -n factory)" || return 1
+  printf '%s\n' "$attributes" | awk '$1 == "ProjectId" { print $2 }'
+}
+
+create_project_id() {
+  type="$(project_id_type)" || return 1
+  [ -n "$type" ] || cli search-attribute create -n factory --name ProjectId --type Keyword
+}
+
 ensure_namespace() {
   ns="$1"
   shift
   description="$(retry describe_namespace "$ns")"
   if [ -z "$description" ]; then
-    cli namespace create -n "$ns" "$@"
+    retry create_namespace "$ns" "$@"
     return
   fi
   if ! printf '%s\n' "$description" | awk '$1 == "NamespaceInfo.State" && $2 == "Registered" { found = 1 } END { exit !found }'; then
@@ -43,7 +59,7 @@ ensure_namespace() {
     case "$retention" in
       168h0m0s) ;;
       '') printf 'FAIL  temporal: could not read factory retention\n' >&2; return 1 ;;
-      *) cli namespace update -n factory --retention 168h ;;
+      *) retry cli namespace update -n factory --retention 168h ;;
     esac
   fi
 }
@@ -54,9 +70,9 @@ if [ "$configured_namespace" != factory ]; then
 fi
 ensure_namespace factory --retention 168h
 
-attributes="$(retry cli search-attribute list -n factory)"
-case "$(printf '%s\n' "$attributes" | awk '$1 == "ProjectId" { print $2 }')" in
+type="$(retry project_id_type)"
+case "$type" in
   Keyword) ;;
-  '') cli search-attribute create -n factory --name ProjectId --type Keyword ;;
+  '') retry create_project_id ;;
   *) printf 'FAIL  temporal: factory search attribute ProjectId must be Keyword\n' >&2; exit 1 ;;
 esac
