@@ -42,6 +42,7 @@ export type { StepDisposition } from "./types/effects/StepDisposition.ts";
 export type { Aggregate } from "./types/events/Aggregate.ts";
 export type { StreamCursor } from "./types/events/StreamCursor.ts";
 export type { StreamSnapshot } from "./types/events/StreamSnapshot.ts";
+export type { WakeMessage } from "./types/events/WakeMessage.ts";
 export type { EvidenceAcceptance } from "./types/evidence/EvidenceAcceptance.ts";
 export type { EvidenceBody } from "./types/evidence/EvidenceBody.ts";
 export type { Observation } from "./types/evidence/Observation.ts";
@@ -176,7 +177,12 @@ export {
   validateReceiptState,
   validateStepDisposition,
 } from "./validators/effects.js";
-export { validateAggregate, validateStreamCursor, validateStreamSnapshot } from "./validators/events.js";
+export {
+  validateAggregate,
+  validateStreamCursor,
+  validateStreamSnapshot,
+  validateWakeMessage,
+} from "./validators/events.js";
 export {
   validateEvidenceAcceptance,
   validateEvidenceBody,

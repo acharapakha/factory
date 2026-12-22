@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:events:WakeMessage:1
+title: WakeMessage
+description: >-
+  A wake-up on the internal bus, published on the subject wake.<topic>. It announces a committed fact (by
+  eventId) or available work, and carries identifiers only, never the fact: the recipient reads
+  authoritative state. topic is <aggregate kind>.<event>.
+type: object
+additionalProperties: false
+required: [topic, projectId]
+properties:
+  eventId: { $ref: "urn:factory:common:Id:1" }
+  topic: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}$" }
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
