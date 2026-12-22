@@ -1,11 +1,13 @@
-// Child process of check C7: bundles each workflow zone with Temporal's real bundler and
-// prints, as JSON, the files webpack resolved into each bundle. It runs apart from the gate
-// so the gate stays synchronous and webpack's state never leaks between runs.
+// Worker thread of check C7: bundles each workflow zone with Temporal's real bundler and
+// replies over its message port with the files webpack resolved into each bundle. It runs apart
+// from the gate so `boundaries check` never loads the bundler and stays alive across calls
+// in a fixture run so webpack is not cold-started per fixture.
 //
-// argv[2]: JSON `{ zones: [{ zone, entry }], modules: [dir] }`, where `entry` is the absolute
+// message: `{ zones: [{ zone, entry }], modules: [dir] }`, where `entry` is the absolute
 // path of the zone's `./workflows` export target and `modules` are extra folders to resolve packages from.
-// stdout: JSON `[{ zone, entry, modules: [absolute path], others: [module], error? }]`.
+// reply: `{ results: [{ zone, entry, modules: [absolute path], others: [module], error? }] }` or `{ error }`.
 
+import { parentPort } from "node:worker_threads";
 import { bundleWorkflowCode, DefaultLogger } from "@temporalio/worker";
 
 type Hook = NonNullable<NonNullable<Parameters<typeof bundleWorkflowCode>[0]>["webpackConfigHook"]>;
@@ -113,6 +115,16 @@ function isRequest(value: unknown): value is BundleRequest {
   );
 }
 
-const request: unknown = JSON.parse(process.argv[2] ?? "null");
-if (!isRequest(request)) throw new Error("bundle-worker: expected { zones: [{ zone, entry }], modules: [dir] }");
-process.stdout.write(JSON.stringify(await bundle(request)));
+const port = parentPort;
+if (port === null) throw new Error("bundle-worker requires a parent port");
+port.on("message", async (message: unknown) => {
+  if (!isRequest(message)) {
+    port.postMessage({ error: "bundle-worker: expected { zones: [{ zone, entry }], modules: [dir] }" });
+    return;
+  }
+  try {
+    port.postMessage({ results: await bundle(message) });
+  } catch (error) {
+    port.postMessage({ error: error instanceof Error ? error.message : String(error) });
+  }
+});
