@@ -68,6 +68,9 @@ export interface TemporalDeclaration {
   readonly identity:
     | "logicalTurn"
     | "commandId"
+    | "commandKey"
+    | "commandKeyOrCauseRef"
+    | "commandKeyOrTriggerRef"
     | "operationKey"
     | "stepKey"
     | "stepNoticeSeq"

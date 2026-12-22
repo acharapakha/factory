@@ -563,7 +563,7 @@
       "family": "human-desk",
       "name": "RecordStepRequest",
       "major": 1,
-      "digest": "sha256:befdebe0d3da6726745d037cf7460e189274b7a13977845713f680f4e2cbc054"
+      "digest": "sha256:69237ad03c5c975d738d39e78c830e263d261362769d6ce66ba3ceda5cbc0e06"
     },
     "urn:factory:human-desk:RemindSchedule:1": {
       "family": "human-desk",
@@ -863,13 +863,13 @@
       "family": "pipeline",
       "name": "MigrationRequiredSignal",
       "major": 1,
-      "digest": "sha256:9810c7cda2eb6f121b9b99a7632ae35535723142f185ba3ac281f67bca9a36c8"
+      "digest": "sha256:a4a8148b6e19b37244562c76e116bbaf42705be45374d164eb8053a6a66fe9cb"
     },
     "urn:factory:pipeline:OwnerCommand:1": {
       "family": "pipeline",
       "name": "OwnerCommand",
       "major": 1,
-      "digest": "sha256:29baa993dea568cd70d032af6029aad427a8e3fd63f5ad59e96d79a1b8786c05"
+      "digest": "sha256:f9fb999e0a7b8bec770faf2f05b0142c8451c37dfed3c6e1b9f58df6de6e95d6"
     },
     "urn:factory:pipeline:OwnerCommandDisposition:1": {
       "family": "pipeline",
@@ -1607,7 +1607,7 @@
       "family": "session",
       "name": "RunCommandSignal",
       "major": 1,
-      "digest": "sha256:5df8a0399170585a60acb543750ed4dfd766a2669031eac724168cb8f4c58af6"
+      "digest": "sha256:4a5b2d8687ca249bcf7ba2521ca94b01894fdf0c996e4f7e0b4625fc4d8aaafe"
     },
     "urn:factory:session:RunFence:1": {
       "family": "session",
@@ -1637,13 +1637,13 @@
       "family": "session",
       "name": "RunTransitionRequest",
       "major": 1,
-      "digest": "sha256:d9c56aa9a64efb458582820bf375832a4e4f83e01bf2323c544135c7417a7c97"
+      "digest": "sha256:be613e1035c45a6790fc1470c841dc858a1fd27617ca3b6e415b2f9ccdc79f87"
     },
     "urn:factory:session:TeardownRequest:1": {
       "family": "session",
       "name": "TeardownRequest",
       "major": 1,
-      "digest": "sha256:2a89be2d3e619699fb5651516cd10549ca5583ffdb45ccf4bc58428aa6361b2a"
+      "digest": "sha256:42e7757257f5ff8ef17db40cf4f1617e537bd8d70141093bfa6f0362293ecc64"
     },
     "urn:factory:session:TeardownResult:1": {
       "family": "session",
@@ -2419,7 +2419,7 @@
       "callers": ["humanDesk.HumanStepWorkflow"],
       "receivers": [],
       "input": "urn:factory:human-desk:RecordStepRequest:1",
-      "inputDigest": "sha256:befdebe0d3da6726745d037cf7460e189274b7a13977845713f680f4e2cbc054",
+      "inputDigest": "sha256:69237ad03c5c975d738d39e78c830e263d261362769d6ce66ba3ceda5cbc0e06",
       "output": ["urn:factory:human-desk:RecordStepReceipt:1"],
       "outputDigests": {
         "urn:factory:human-desk:RecordStepReceipt:1": "sha256:189c9f4c1ab9f4ff58394a65f178bd3afbb420359c84b447d8505270a77a0c9b"
@@ -2809,10 +2809,10 @@
       "callers": ["promotion.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:pipeline:MigrationRequiredSignal:1",
-      "inputDigest": "sha256:9810c7cda2eb6f121b9b99a7632ae35535723142f185ba3ac281f67bca9a36c8",
+      "inputDigest": "sha256:a4a8148b6e19b37244562c76e116bbaf42705be45374d164eb8053a6a66fe9cb",
       "output": [],
       "outputDigests": {},
-      "identity": "commandId",
+      "identity": "commandKeyOrTriggerRef",
       "authority": "authenticatedDispatcher",
       "evidence": [],
       "failures": [],
@@ -2826,12 +2826,12 @@
       "callers": ["pipeline.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:pipeline:OwnerCommand:1",
-      "inputDigest": "sha256:29baa993dea568cd70d032af6029aad427a8e3fd63f5ad59e96d79a1b8786c05",
+      "inputDigest": "sha256:f9fb999e0a7b8bec770faf2f05b0142c8451c37dfed3c6e1b9f58df6de6e95d6",
       "output": ["urn:factory:pipeline:OwnerCommandDisposition:1"],
       "outputDigests": {
         "urn:factory:pipeline:OwnerCommandDisposition:1": "sha256:027068874aa2a7e30ffdf4e2984e637e597c9e29b62722909dd0761870ed1cfa"
       },
-      "identity": "commandId",
+      "identity": "commandKey",
       "authority": "authenticatedDispatcher",
       "evidence": ["OwnerCommandApplied"],
       "failures": ["invalid_request", "IDEMPOTENCY_CONFLICT", "stale_revision", "access_denied"],
@@ -3729,7 +3729,7 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:RunTransitionRequest:1",
-      "inputDigest": "sha256:d9c56aa9a64efb458582820bf375832a4e4f83e01bf2323c544135c7417a7c97",
+      "inputDigest": "sha256:be613e1035c45a6790fc1470c841dc858a1fd27617ca3b6e415b2f9ccdc79f87",
       "output": ["urn:factory:session:RunTransitionReceipt:1"],
       "outputDigests": {
         "urn:factory:session:RunTransitionReceipt:1": "sha256:dcccb4cf0f6aec7483ecb39b3a42d2c9f4a492d378edddd51f59d6ee461cdacb"
@@ -3768,10 +3768,10 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": ["session.RunWorkflow"],
       "input": "urn:factory:session:RunCommandSignal:1",
-      "inputDigest": "sha256:5df8a0399170585a60acb543750ed4dfd766a2669031eac724168cb8f4c58af6",
+      "inputDigest": "sha256:4a5b2d8687ca249bcf7ba2521ca94b01894fdf0c996e4f7e0b4625fc4d8aaafe",
       "output": [],
       "outputDigests": {},
-      "identity": "commandId",
+      "identity": "commandKeyOrCauseRef",
       "authority": "workflowControl",
       "evidence": ["RunStopAuthorized", "RunCancelled"],
       "failures": [],
@@ -3840,7 +3840,7 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:TeardownRequest:1",
-      "inputDigest": "sha256:2a89be2d3e619699fb5651516cd10549ca5583ffdb45ccf4bc58428aa6361b2a",
+      "inputDigest": "sha256:42e7757257f5ff8ef17db40cf4f1617e537bd8d70141093bfa6f0362293ecc64",
       "output": ["urn:factory:session:TeardownResult:1"],
       "outputDigests": {
         "urn:factory:session:TeardownResult:1": "sha256:7afef13b4a224a3131afea6967bd1c91c952a133fd38f2340f8205233aee09f6"
@@ -4589,6 +4589,7 @@
     "message-body-kind",
     "message-identity",
     "message-labels-retained",
+    "migration-plan-pair",
     "observation-origin",
     "pack-manifest-kind",
     "pack-preset-widening",
@@ -4610,8 +4611,10 @@
     "retirement-consumers-bound",
     "retirement-decision",
     "retirement-representations-bound",
+    "run-transition-bound",
     "runtime-closure",
     "sensitive-sources",
+    "signal-identity",
     "spend-completeness",
     "spend-members",
     "staged-in-turn",

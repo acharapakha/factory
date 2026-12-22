@@ -3,7 +3,7 @@ import type { ProjectId } from "../common/ProjectId.ts";
 import type { RunId } from "../common/RunId.ts";
 
 /**
- * Records a run transition fact outside the checkpoint activities. Retrying the same transition with the same workflowId and effectSeq returns the stored receipt.
+ * Records a run transition fact outside the checkpoint activities. Retries use (projectId, workflowId, effectSeq) to return the stored receipt. workflowId is run/<runId> for this run, without the project prefix Temporal uses in a shared namespace.
  */
 export interface RunTransitionRequest {
   projectId: ProjectId;

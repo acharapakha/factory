@@ -1,7 +1,6 @@
 // The credential probe machine per (adapter, CLI version, image, config) tuple with probe generations.
 import type { Id } from "@acharapakha/factory-contracts";
-import { err, ok, type Transition } from "@acharapakha/factory-kernel";
-import type { Builders, Step } from "./machine.ts";
+import { type Builders, err, ok, type Step, type Transition } from "@acharapakha/factory-kernel";
 import {
   type CredentialProbeGuard,
   type CredentialProbeTransitionId,

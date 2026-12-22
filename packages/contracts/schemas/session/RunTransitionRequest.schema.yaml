@@ -3,8 +3,9 @@ $id: urn:factory:session:RunTransitionRequest:1
 title: RunTransitionRequest
 $comment: "lifecycle: draft."
 description: >-
-  Records a run transition fact outside the checkpoint activities. Retrying the same transition
-  with the same workflowId and effectSeq returns the stored receipt.
+  Records a run transition fact outside the checkpoint activities. Retries use
+  (projectId, workflowId, effectSeq) to return the stored receipt. workflowId is run/<runId>
+  for this run, without the project prefix Temporal uses in a shared namespace.
 type: object
 additionalProperties: false
 required: [projectId, runId, workflowId, effectSeq, fromState, toState, causation]

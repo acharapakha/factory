@@ -6,7 +6,7 @@ callers:
 receivers:
   - pipeline.WorkItemWorkflow
 input: urn:factory:pipeline:MigrationRequiredSignal:1
-identity: commandId
+identity: commandKeyOrTriggerRef
 authority: authenticatedDispatcher
 evidence: []
 failures: []
