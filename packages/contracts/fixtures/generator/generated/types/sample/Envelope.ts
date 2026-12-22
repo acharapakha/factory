@@ -1,5 +1,9 @@
+import type { Content } from "../../../src/generics.ts";
 import type { Channel } from "../common/Channel.ts";
+import type { Digest } from "../common/Digest.ts";
+import type { Instant } from "../common/Instant.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
+import type { TurnSeq } from "../common/TurnSeq.ts";
 import type { Probe } from "../sample/Probe.ts";
 
 /**
@@ -21,6 +25,9 @@ export interface Envelope {
   };
   owner?: ProjectId;
   literal?: { "x-factory-open": true; enum: ["a"]; $ref: "urn:factory:common:Instant:1" };
+  body?: Content<Instant>;
+  bodyDigest?: Digest;
+  turn?: TurnSeq;
   /**
    * @minItems 1
    * @maxItems 3

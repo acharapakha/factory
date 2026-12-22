@@ -20,6 +20,7 @@ export const ANNOTATIONS = [
   "x-factory-open",
   "x-factory-map",
   "x-factory-digest",
+  "x-factory-param",
 ] as const;
 
 /** Keywords allowed anywhere (§6.1, left column), apart from those with rules of their own. */
@@ -69,6 +70,22 @@ export const INSTANT_PATTERN = "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d
 
 /** §6.4: an opaque identifier, ASCII only. */
 export const ID_PATTERN = "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$";
+
+/** §6.4: integers are bounded to ±(2^53−1) (I-JSON). */
+export const MAX_SAFE = 9007199254740991;
+
+/** The common shape a `x-factory-digest` field refers to (§6.3, §9.1). */
+const DIGEST_REF = /^urn:factory:common:Digest:[1-9][0-9]*$/;
+
+/** Documentation keys any node may carry beside the one keyword that defines it. */
+const DOC_KEYS: ReadonlySet<string> = new Set(["description", "$comment"]);
+
+/** A template is a schema with a type parameter (`x-factory-param`); `x-factory-generic` instantiates it. */
+export function isTemplate(schema: JsonObject): boolean {
+  const has = (node: JsonObject): boolean =>
+    node["x-factory-param"] !== undefined || subschemas(node, "").some(([, child]) => has(child));
+  return has(schema);
+}
 
 /** What a union node may hold beside its variants (§6.2). */
 const UNION_KEYS: ReadonlySet<string> = new Set([
@@ -141,7 +158,8 @@ function lintNode(
     );
   }
 
-  if (node.$ref !== undefined && Object.keys(node).length > 1) {
+  // An annotation no tool reads may sit beside $ref: x-factory-digest says what the referenced Digest covers.
+  if (node.$ref !== undefined && Object.keys(node).some((k) => k !== "$ref" && k !== "x-factory-digest")) {
     report(
       "ref-alone",
       `${where} has keywords beside $ref`,
@@ -209,11 +227,14 @@ function lintNode(
     );
   }
 
-  if (node["x-factory-brand"] !== undefined && (node.type !== "string" || node.pattern !== ID_PATTERN)) {
+  // A branded ID is an opaque string; a branded count (kernel's TurnSeq) is a non-negative safe integer.
+  const brandedId = node.type === "string" && node.pattern === ID_PATTERN;
+  const brandedCount = node.type === "integer" && node.minimum === 0 && node.maximum === MAX_SAFE;
+  if (node["x-factory-brand"] !== undefined && !brandedId && !brandedCount) {
     report(
       "brand-pattern",
-      `${where} is a branded ID without type: string and the ID pattern`,
-      `Add type: string and pattern: ${ID_PATTERN}`,
+      `${where} is a brand without type: string and the ID pattern, or type: integer bounded to [0, 2^53−1]`,
+      `Add type: string and pattern: ${ID_PATTERN}, or type: integer, minimum: 0 and maximum: ${MAX_SAFE}`,
     );
   }
 
@@ -260,6 +281,16 @@ function lintPlacement(
   if (node["x-factory-map"] !== undefined && node.type !== "object") {
     misplaced("x-factory-map", "type: object");
   }
+  if (node["x-factory-digest"] !== undefined && (typeof node.$ref !== "string" || !DIGEST_REF.test(node.$ref))) {
+    misplaced("x-factory-digest", "a $ref to urn:factory:common:Digest");
+  }
+  const alone = (annotation: string): boolean => Object.keys(node).every((k) => k === annotation || DOC_KEYS.has(k));
+  if (node["x-factory-param"] !== undefined && !alone("x-factory-param")) {
+    misplaced("x-factory-param", "a node with no other keyword than description or $comment");
+  }
+  if (node["x-factory-generic"] !== undefined && !alone("x-factory-generic")) {
+    misplaced("x-factory-generic", "a node with no other keyword than description or $comment");
+  }
 }
 
 /** A oneOf is a union of closed objects, each tagged by a distinct `variant` const (§6.2). */
@@ -298,10 +329,24 @@ function lintUnion(node: JsonObject, path: string, report: (rule: string, what: 
   }
 }
 
-/** Every `$ref` in a schema's subschemas (not inside examples, const or enum values), with its pointer. */
+/**
+ * Every schema a schema refers to, with its pointer: each `$ref` and each `x-factory-generic` argument
+ * in its subschemas (not inside examples, const or enum values).
+ */
 function refs(node: JsonObject, path: string): [string, string][] {
-  const own: [string, string][] = typeof node.$ref === "string" ? [[path, node.$ref]] : [];
+  const generic = node["x-factory-generic"];
+  const own: [string, string][] = [
+    ...(typeof node.$ref === "string" ? [[path, node.$ref] as [string, string]] : []),
+    ...(isObject(generic) && typeof generic.arg === "string" ? [[path, generic.arg] as [string, string]] : []),
+  ];
   return [...own, ...subschemas(node, path).flatMap(([p, child]) => refs(child, p))];
+}
+
+/** Every `x-factory-generic` in a schema's subschemas: the pointer and the template it names. */
+function generics(node: JsonObject, path: string): [string, string][] {
+  const generic = node["x-factory-generic"];
+  const own: [string, string][] = isObject(generic) && typeof generic.of === "string" ? [[path, generic.of]] : [];
+  return [...own, ...subschemas(node, path).flatMap(([p, child]) => generics(child, p))];
 }
 
 /** Meta-schema, §6.1 rules and validity for loaded schemas. */
@@ -359,9 +404,30 @@ export function lintSchemas(schemas: readonly Authored[]): Finding[] {
     }
   }
   const known = new Set(ids.keys());
+  const templates = new Map(schemas.filter((s) => isTemplate(s.schema)).map((s) => [String(s.schema.$id), s.name]));
+  const templateNames = new Set(templates.values());
   for (const s of schemas) {
+    for (const [path, of] of generics(s.schema, "")) {
+      if (!templateNames.has(of)) {
+        findings.push({
+          check: "profile",
+          rule: "generic-template",
+          file: s.file,
+          what: `${at(path)} instantiates ${of}, which no schema declares as a template`,
+          fix: `Add the ${of} template (a schema with one x-factory-param node), or fix the name`,
+        });
+      }
+    }
     for (const [path, ref] of refs(s.schema, "")) {
-      if (!known.has(ref)) {
+      if (templates.has(ref)) {
+        findings.push({
+          check: "profile",
+          rule: "generic-template",
+          file: s.file,
+          what: `${at(path)} refers to the template ${ref} directly`,
+          fix: `Instantiate it: x-factory-generic: { of: ${templates.get(ref)}, arg: <schemaId> }`,
+        });
+      } else if (!known.has(ref)) {
         findings.push({
           check: "profile",
           rule: "ref-unresolved",

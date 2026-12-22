@@ -1,0 +1,9 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:Content:1
+description: A generic template with one type parameter, instantiated by x-factory-generic.
+type: object
+additionalProperties: false
+required: [value, sensitive]
+properties:
+  value: { x-factory-param: true, description: The parameter. }
+  sensitive: { type: boolean }
