@@ -229,6 +229,18 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
 
+  packages/domain-handover:
+    dependencies:
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
+  packages/domain-releases:
+    dependencies:
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
   packages/domain-work:
     dependencies:
       '@acharapakha/factory-contracts':

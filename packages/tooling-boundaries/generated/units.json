@@ -14,6 +14,18 @@
       "package": "@acharapakha/factory-contracts"
     },
     {
+      "dir": "packages/domain-handover",
+      "kind": "domain",
+      "name": "handover",
+      "package": "@acharapakha/factory-domain-handover"
+    },
+    {
+      "dir": "packages/domain-releases",
+      "kind": "domain",
+      "name": "releases",
+      "package": "@acharapakha/factory-domain-releases"
+    },
+    {
       "dir": "packages/domain-work",
       "kind": "domain",
       "name": "work",
