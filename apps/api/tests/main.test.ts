@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { request } from "node:http";
+import { connect } from "node:net";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 
@@ -32,8 +32,34 @@ async function stop(child: ChildProcess, closed: Promise<unknown[]>) {
   assert.deepEqual(await closed, [0, null]);
 }
 
+async function openConnection(t: TestContext, baseUrl: string) {
+  const { hostname, port } = new URL(baseUrl);
+  const socket = connect({ host: hostname, port: Number(port) });
+  t.after(() => socket.destroy());
+  await once(socket, "connect");
+  return socket;
+}
+
+async function exchange(t: TestContext, baseUrl: string, input: string) {
+  const socket = await openConnection(t, baseUrl);
+  socket.setTimeout(1000, () => socket.destroy(new Error("Server did not close the connection")));
+  socket.setEncoding("utf8");
+  let response = "";
+  socket.on("data", (chunk: string) => {
+    response += chunk;
+  });
+  const closed = once(socket, "close");
+  socket.write(input);
+  await closed;
+  return response;
+}
+
 function withBindings(code: string): string[] {
-  return ["--input-type=module", "--eval", ['import { startHttp } from "./src/bindings/http.ts";', code].join("\n")];
+  return [
+    "--input-type=module",
+    "--eval",
+    ['import { createRouteMatcher, startHttp } from "./src/bindings/http.ts";', code].join("\n"),
+  ];
 }
 
 // The process must bind a real listener and release it on termination.
@@ -43,6 +69,22 @@ test("starts and shuts down cleanly", { timeout: 5000 }, async (t) => {
   await assert.rejects(fetch(`${baseUrl}/versions`));
 });
 
+test("shuts down with idle and active connections and handles a repeated signal", { timeout: 2000 }, async (t) => {
+  const { child, closed, baseUrl } = await listening(t);
+  const idle = await openConnection(t, baseUrl);
+  const active = await openConnection(t, baseUrl);
+  const idleClosed = once(idle, "close");
+  const activeClosed = once(active, "close");
+  idle.write("GET /versions HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  await once(idle, "data");
+  active.write("GET /versions HTTP/1.1\r\n");
+  child.kill("SIGTERM");
+  await idleClosed;
+  child.kill("SIGTERM");
+  await activeClosed;
+  assert.deepEqual(await closed, [0, null]);
+});
+
 // Discovery stays public and advertises only versions with a registered handler.
 test("serves the bootstrap version on an empty shell", { timeout: 5000 }, async (t) => {
   const { baseUrl } = await listening(t);
@@ -50,7 +92,7 @@ test("serves the bootstrap version on an empty shell", { timeout: 5000 }, async 
   assert.equal(versions.status, 200);
   assert.equal(versions.headers.get("content-type"), "application/json");
   assert.deepEqual(await versions.json(), { bootstrap: 1, families: [] });
-  assert.equal((await fetch(`${baseUrl}/v1/instance/commands/example`)).status, 404);
+  assert.equal((await fetch(`${baseUrl}/v1/instance/commands/example`)).status, 401);
 });
 
 // A registered protected route rejects the request before reaching its handler.
@@ -73,47 +115,98 @@ test("publishes only bound families and refuses protected requests", { timeout: 
   assert.equal(denied.status, 401);
   assert.equal(denied.headers.get("content-type"), "application/problem+json");
   assert.match(await denied.text(), /"code":"unauthenticated"/);
-  assert.equal((await fetch(`${baseUrl}/v1/projects/example/commands/example`)).status, 404);
+  assert.equal((await fetch(`${baseUrl}/v1/projects/example/commands/example`)).status, 401);
+  for (const [method, path] of [
+    ["GET", "/v2/instance/commands/example"],
+    ["GET", "/v1/instance/commands/%ZZ"],
+    ["POST", "/v1/instance/commands/example"],
+    ["HEAD", "/v1/instance/commands/example"],
+    ["POST", "/versions"],
+  ] as const) {
+    const response = await fetch(baseUrl + path, { method, headers: { authorization: "Bearer example" } });
+    assert.equal(response.status, 401, `${method} ${path}`);
+    if (method !== "HEAD") assert.match(await response.text(), /"code":"unauthenticated"/);
+  }
 });
 
-function sendBody(baseUrl: string, body: string, end: boolean): Promise<{ status: number | undefined; body: string }> {
-  return new Promise((resolve, reject) => {
-    const req = request(
-      `${baseUrl}/versions`,
-      { method: "GET", headers: { "transfer-encoding": "chunked" } },
-      (res) => {
-        res.setEncoding("utf8");
-        let text = "";
-        res.on("data", (chunk: string) => {
-          text += chunk;
-        });
-        res.on("error", reject);
-        res.on("end", () => {
-          resolve({ status: res.statusCode, body: text });
-          req.destroy();
-        });
-      },
-    );
-    req.on("error", reject);
-    req.setTimeout(3000, () => req.destroy(new Error("No response to request body")));
-    if (end) req.end(body);
-    else req.write(body);
-  });
-}
-
-// The bodyless discovery request must reject malformed input as a bootstrap problem.
-test("rejects a malformed request", { timeout: 5000 }, async (t) => {
+test("rejects announced and streaming bodies without waiting for them", { timeout: 5000 }, async (t) => {
   const { baseUrl } = await listening(t);
-  const rejected = await sendBody(baseUrl, "{", true);
-  assert.equal(rejected.status, 400);
-  assert.match(rejected.body, /"code":"invalid_request"/);
+  for (const input of [
+    "Content-Length: 1\r\n\r\n",
+    "Transfer-Encoding: chunked\r\n\r\n1\r\n{\r\n",
+    "Expect: 100-continue\r\nContent-Length: 1\r\n\r\n",
+  ]) {
+    const response = await exchange(t, baseUrl, `GET /versions HTTP/1.1\r\nHost: localhost\r\n${input}`);
+    assert.match(response, /^HTTP\/1\.1 400 /);
+    assert.match(response, /"code":"invalid_request"/);
+  }
+  for (const input of [
+    "POST /versions HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\n",
+    "GET /elsewhere HTTP/1.1\r\nHost: localhost\r\nExpect: example\r\n\r\n",
+    "CONNECT localhost:8080 HTTP/1.1\r\nHost: localhost:8080\r\n\r\n",
+  ]) {
+    const response = await exchange(t, baseUrl, input);
+    assert.match(response, /^HTTP\/1\.1 401 /);
+    assert.match(response, /"code":"unauthenticated"/);
+  }
 });
 
-// A client can keep a chunked body open, so the limit must apply before the last chunk.
-test("rejects a body over the limit before the client finishes sending it", { timeout: 5000 }, async (t) => {
+test("rejects a query on the bootstrap route", { timeout: 5000 }, async (t) => {
   const { baseUrl } = await listening(t);
-  const rejected = await sendBody(baseUrl, "x".repeat(64 * 1024 + 1), false);
-  assert.equal(rejected.status, 413);
+  for (const query of ["?", "?x=1"]) {
+    const response = await fetch(`${baseUrl}/versions${query}`);
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /"code":"invalid_request"/);
+  }
+});
+
+test("times out an incomplete header", { timeout: 2000 }, async (t) => {
+  const { baseUrl } = await listening(
+    t,
+    withBindings(`
+      const server = await startHttp({ host: "127.0.0.1", port: 0, headersTimeout: 50 }, []);
+      console.log("Listening on http://127.0.0.1:" + server.address().port);
+    `),
+  );
+  const response = await exchange(t, baseUrl, "GET /versions HTTP/1.1\r\n");
+  assert.match(response, /^HTTP\/1\.1 408 /);
+});
+
+test("matches decoded segments once and rejects invalid paths", () => {
+  const result = spawnSync(
+    process.execPath,
+    withBindings(`
+      import assert from "node:assert/strict";
+      const parameter = { method: "GET", path: "/objects/{id}" };
+      const literal = { method: "GET", path: "/objects/key:value" };
+      const match = createRouteMatcher([parameter, literal]);
+      assert.equal(match("GET", "/objects/key%3Avalue"), literal);
+      assert.equal(match("GET", "/objects/key%253Avalue"), parameter);
+      for (const segment of ["", "%ZZ", "%FF", "%2F", ".", "..", "%2e%2e"]) {
+        assert.equal(match("GET", "/objects/" + segment), undefined, segment);
+      }
+    `),
+    { cwd, env: {}, encoding: "utf8", timeout: 3000 },
+  );
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("prefers literals at the first differing segment in either registration order", () => {
+  const result = spawnSync(
+    process.execPath,
+    withBindings(`
+      import assert from "node:assert/strict";
+      const left = { method: "GET", path: "/objects/literal/{id}" };
+      const right = { method: "GET", path: "/objects/{id}/literal" };
+      for (const routes of [[left, right], [right, left]]) {
+        const match = createRouteMatcher(routes);
+        assert.equal(match("GET", "/objects/literal/literal"), left);
+        assert.equal(match("GET", "/objects/other/literal"), right);
+      }
+    `),
+    { cwd, env: {}, encoding: "utf8", timeout: 3000 },
+  );
+  assert.equal(result.status, 0, result.stderr);
 });
 
 // Two handlers for the same operation must prevent the listener from starting.

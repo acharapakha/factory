@@ -9,11 +9,16 @@ try {
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("No TCP listener");
   const boundHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
+  let stopping = false;
   const stop = () => {
+    if (stopping) return;
+    stopping = true;
     server.close();
+    server.closeIdleConnections();
+    setTimeout(() => server.closeAllConnections(), 500).unref();
   };
-  process.once("SIGINT", stop);
-  process.once("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
   process.stdout.write(`Listening on http://${boundHost}:${address.port}\n`);
 } catch {
   process.stderr.write("API stopped.\n");

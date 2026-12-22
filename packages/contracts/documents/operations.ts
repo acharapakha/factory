@@ -1,0 +1,83 @@
+// Generated from http/operations.yaml. Do not edit.
+export const operations = [
+  {
+    operationId: "AcquireLease",
+    method: "POST",
+    path: "/v1/projects/{projectId}/leases",
+    scope: "project",
+    status: 202,
+  },
+  {
+    operationId: "ForceReleaseLease",
+    method: "POST",
+    path: "/v1/projects/{projectId}/leases/{leaseId}/force-release",
+    scope: "project",
+    status: 202,
+  },
+  {
+    operationId: "GetCommand",
+    method: "GET",
+    path: "/v1/projects/{projectId}/commands/{commandId}",
+    scope: "project",
+    status: 200,
+  },
+  {
+    operationId: "GetLeaseQueuePosition",
+    method: "GET",
+    path: "/v1/projects/{projectId}/leases/queue/{requestId}",
+    scope: "project",
+    status: 200,
+  },
+  {
+    operationId: "GetMachineCommand",
+    method: "GET",
+    path: "/v1/instance/commands/{commandId}",
+    scope: "instance",
+    status: 200,
+  },
+  {
+    operationId: "GetSpend",
+    method: "GET",
+    path: "/v1/projects/{projectId}/work/{id}/spend",
+    scope: "project",
+    status: 200,
+  },
+  { operationId: "GetVersions", method: "GET", path: "/versions", scope: "bootstrap", status: 200 },
+  {
+    operationId: "GetWorkContext",
+    method: "GET",
+    path: "/v1/projects/{projectId}/work/{id}/context",
+    scope: "project",
+    status: 200,
+  },
+  { operationId: "ListLeases", method: "GET", path: "/v1/projects/{projectId}/leases", scope: "project", status: 200 },
+  {
+    operationId: "RegisterResource",
+    method: "POST",
+    path: "/v1/projects/{projectId}/resources",
+    scope: "project",
+    status: 202,
+  },
+  {
+    operationId: "ReleaseLease",
+    method: "POST",
+    path: "/v1/projects/{projectId}/leases/{leaseId}/release",
+    scope: "project",
+    status: 202,
+  },
+  {
+    operationId: "RenewLease",
+    method: "POST",
+    path: "/v1/projects/{projectId}/leases/{leaseId}/renew",
+    scope: "project",
+    status: 202,
+  },
+  {
+    operationId: "RetireResource",
+    method: "POST",
+    path: "/v1/projects/{projectId}/resources/{resourceId}/retire",
+    scope: "project",
+    status: 202,
+  },
+] as const;
+export type HttpOperation = (typeof operations)[number];
