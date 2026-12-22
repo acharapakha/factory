@@ -163,19 +163,32 @@ interface NestedMetadata {
 function collectNestedMetadata(value: unknown): NestedMetadata {
   const labels: Labels[] = [];
   const provenanceRefs: Id[] = [];
+  const open = new Set<object>();
   let valid = true;
 
   const visit = (current: unknown): void => {
     if (!valid) return;
     if (Array.isArray(current)) {
+      if (open.has(current)) {
+        valid = false;
+        return;
+      }
+      open.add(current);
       for (const item of current) visit(item);
+      open.delete(current);
       return;
     }
     if (!isRecord(current)) return;
+    if (open.has(current)) {
+      valid = false;
+      return;
+    }
+    open.add(current);
     if (looksLikeLabelsObject(current)) {
       const checked = toCheckedLabels(current);
       if (checked === undefined) {
         valid = false;
+        open.delete(current);
         return;
       }
       labels.push(checked);
@@ -183,6 +196,7 @@ function collectNestedMetadata(value: unknown): NestedMetadata {
     if (typeof current.provenanceRef === "string") {
       if (!validateId(current.provenanceRef)) {
         valid = false;
+        open.delete(current);
         return;
       }
       provenanceRefs.push(current.provenanceRef);
@@ -190,6 +204,7 @@ function collectNestedMetadata(value: unknown): NestedMetadata {
     for (const child of Object.values(current)) {
       visit(child);
     }
+    open.delete(current);
   };
 
   visit(value);
@@ -383,6 +398,9 @@ export function cliComms(options: CliCommsOptions): Comms<DeskBody> {
     }
     if (destination.targetRef !== targetRef) {
       return fail("conflict", "destination_target_mismatch");
+    }
+    if (destination.connectorInstanceId !== undefined && destination.connectorInstanceId !== bindingId) {
+      return fail("conflict", "destination_binding_mismatch");
     }
     if (destination.reach !== "local" && destination.reach !== "project_inert") {
       return fail("audience_changed", "destination_reach_not_inert");
@@ -578,8 +596,15 @@ export function cliComms(options: CliCommsOptions): Comms<DeskBody> {
         return fail("unavailable", "connector_disabled");
       }
       const afterState = await safeReadState();
-      if (!afterState.ok || !afterState.value.enabled) {
+      if (!afterState.ok) return afterState;
+      if (!afterState.value.enabled) {
         return fail("unavailable", "connector_disabled");
+      }
+      if (afterState.value.ownerId !== ownerId) {
+        return fail("audience_changed", "owner_mismatch");
+      }
+      if (afterState.value.bindingRevision !== bindingRevision) {
+        return fail("conflict", "binding_revision_mismatch");
       }
       byStepKey.set(input.stepKey, candidate);
       byNoticeKey.set(input.noticeKey, candidate);

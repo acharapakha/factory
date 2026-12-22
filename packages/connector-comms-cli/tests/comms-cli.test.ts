@@ -489,6 +489,30 @@ describe("connector-comms-cli", () => {
     const badBodyResult = comms.render(dest, badBodyNotice, validNotice.body.labels);
     assert.equal(badBodyResult.ok, false);
     if (!badBodyResult.ok) assert.equal(badBodyResult.error.kind, "unsupported");
+
+    // A cyclic reference inside an adversarial runtime value fails closed with a typed result instead of throwing.
+    const cyclicNotice: CommsNotice<DeskBody> = {
+      ...validNotice,
+      body: {
+        ...validNotice.body,
+        value: {
+          variant: "inline",
+          data: {
+            structured: {
+              variant: "notice",
+              level: "notify",
+              title: "Notice",
+              text: "Body",
+              causeRef: "cause-1",
+            },
+            plain: "Notice: Body",
+          },
+        },
+      },
+    };
+    Reflect.set(cyclicNotice.body.value, "cycle", cyclicNotice.body.value);
+    const cyclicResult = comms.render(dest, cyclicNotice, validNotice.body.labels);
+    assert.equal(cyclicResult.ok, false);
   });
 
   // Why: broker reconciliation consumes ProbeResult and ProbeFailure through the generated contracts validators, including after worker restarts.

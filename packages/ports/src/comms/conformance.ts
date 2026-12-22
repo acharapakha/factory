@@ -491,6 +491,13 @@ export function commsCases<B extends CommsStructuredBody>(open: OpenComms<B>): r
         "conflict",
       );
       assert.equal(
+        errValue(
+          comms.render({ ...noonDest, connectorInstanceId: "other-binding" }, notice, callerLabels),
+          "wrong connectorInstanceId",
+        ).kind,
+        "conflict",
+      );
+      assert.equal(
         errValue(comms.render({ ...noonDest, shipping: true }, notice, callerLabels), "shipping true").kind,
         "unsupported",
       );

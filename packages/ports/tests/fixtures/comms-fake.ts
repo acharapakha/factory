@@ -247,6 +247,9 @@ function createFakeBinding(
     if (destination.targetRef !== target.targetRef) {
       return fail("conflict", "target_mismatch");
     }
+    if (destination.connectorInstanceId !== undefined && destination.connectorInstanceId !== target.bindingId) {
+      return fail("conflict", "binding_mismatch");
+    }
     if (
       defect !== "allows_active_destination" &&
       destination.reach !== "local" &&
