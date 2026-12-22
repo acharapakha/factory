@@ -45,19 +45,45 @@ services:
       timeout: 3s
       retries: 30
 
-  # One-shot: creates or upgrades Temporal's two databases, then exits.
-  temporal-schema:
+  # One-shot: creates the service roles and Temporal's databases, and moves an older volume to them.
+  postgres-bootstrap:
     <<: *no-caps
-    image: temporalio/admin-tools:1.33.0@sha256:6a92ffde3fd4d949204e3216b0c749bcc536b2902ec808ea665059762fcca27f
+    image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     depends_on:
       postgres:
         condition: service_healthy
     environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-factory}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-factory-dev-only}
+      PGDATABASE: ${POSTGRES_DB:-factory}
+      # DEV-ONLY default passwords, one per role.
+      TEMPORAL_DB_PASSWORD: ${TEMPORAL_DB_PASSWORD:-temporal-dev-only}
+      FACTORY_MIGRATOR_PASSWORD: ${FACTORY_MIGRATOR_PASSWORD:-factory-migrator-dev-only}
+      FACTORY_APP_PASSWORD: ${FACTORY_APP_PASSWORD:-factory-app-dev-only}
+      FACTORY_REMEDIATION_SVC_PASSWORD: ${FACTORY_REMEDIATION_SVC_PASSWORD:-factory-remediation-svc-dev-only}
+      FACTORY_INGRESS_PASSWORD: ${FACTORY_INGRESS_PASSWORD:-factory-ingress-dev-only}
+      FACTORY_SUPERVISOR_PASSWORD: ${FACTORY_SUPERVISOR_PASSWORD:-factory-supervisor-dev-only}
+      FACTORY_PROXY_PASSWORD: ${FACTORY_PROXY_PASSWORD:-factory-proxy-dev-only}
+    volumes:
+      - ./postgres/bootstrap.sh:/bootstrap.sh:ro
+    # The image declares its data directory a volume; tmpfs keeps each run from leaving one behind.
+    tmpfs: [/var/lib/postgresql]
+    entrypoint: ["/bin/sh", "/bootstrap.sh"]
+
+  # One-shot: creates or upgrades the schema in Temporal's two databases, then exits.
+  temporal-schema:
+    <<: *no-caps
+    image: temporalio/admin-tools:1.33.0@sha256:6a92ffde3fd4d949204e3216b0c749bcc536b2902ec808ea665059762fcca27f
+    depends_on:
+      postgres-bootstrap:
+        condition: service_completed_successfully
+    environment:
       SQL_PLUGIN: postgres12
       SQL_HOST: postgres
       SQL_PORT: 5432
-      SQL_USER: ${POSTGRES_USER:-factory}
-      SQL_PASSWORD: ${POSTGRES_PASSWORD:-factory-dev-only}
+      SQL_USER: temporal
+      SQL_PASSWORD: ${TEMPORAL_DB_PASSWORD:-temporal-dev-only}
     volumes:
       - ./temporal/setup-schema.sh:/setup-schema.sh:ro
     entrypoint: ["/bin/sh", "/setup-schema.sh"]
@@ -72,8 +98,8 @@ services:
       DB: postgres12
       DB_PORT: 5432
       POSTGRES_SEEDS: postgres
-      POSTGRES_USER: ${POSTGRES_USER:-factory}
-      POSTGRES_PWD: ${POSTGRES_PASSWORD:-factory-dev-only}
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: ${TEMPORAL_DB_PASSWORD:-temporal-dev-only}
       BIND_ON_IP: 0.0.0.0
       DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/development-sql.yaml
     ports:
