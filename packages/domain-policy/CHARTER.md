@@ -5,6 +5,7 @@ purpose: The rules that decide who may do what, how sensitive content is labelle
 owner: core
 imports: [kernel, contracts]
 external: []
+machines: [authorization, approval]
 ---
 
 # domain-policy (domain)
@@ -42,7 +43,7 @@ Entry `.` only. `Labels`, `Provenance`, `Destination` and `ReleaseReceipt` are t
 
 ## State
 
-none yet. The `authorization` and `approval` machines join with their transitions.
+Machines `authorization` and `approval`: their files in `machines/` and the tables `sim gen` writes to `src/machines/*.generated.ts`. Their typed transitions are not exported yet; they arrive with the units that drive them.
 
 ## Language
 
