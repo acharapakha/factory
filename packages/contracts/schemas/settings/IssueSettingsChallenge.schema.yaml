@@ -1,0 +1,33 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:settings:IssueSettingsChallenge:1
+title: IssueSettingsChallenge
+$comment: "lifecycle: draft."
+description: Request one proof for a settings command or for an atomic grant and write.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, operation, targetCommandId, expectedDigest]
+    properties:
+      variant: { const: settings_write }
+      operation:
+        {
+          type: string,
+          enum: [UpdateUserSettings, UpdateMachineSettings, UpdateProjectSettings, ControlProjectLifecycle],
+        }
+      targetCommandId: { $ref: "urn:factory:common:CommandId:1" }
+      expectedDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  - type: object
+    additionalProperties: false
+    required: [variant, operation, targetCommandId, expectedDigest, citationRef]
+    properties:
+      variant: { const: privileged_grant }
+      operation:
+        {
+          type: string,
+          enum: [UpdateUserSettings, UpdateMachineSettings, UpdateProjectSettings, ControlProjectLifecycle],
+        }
+      targetCommandId: { $ref: "urn:factory:common:CommandId:1" }
+      expectedDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+      citationRef: { $ref: "urn:factory:common:Id:1" }

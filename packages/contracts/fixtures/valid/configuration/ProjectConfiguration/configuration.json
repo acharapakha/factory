@@ -1,0 +1,30 @@
+{
+  "value": {
+    "configId": "cfg-1",
+    "repos": [
+      {
+        "repoId": "repo-1",
+        "codeHostInstanceId": "connector-1",
+        "externalRepoId": "external-1",
+        "baseRef": "main"
+      }
+    ],
+    "connectors": [
+      {
+        "connectorInstanceId": "connector-1",
+        "enrollmentGeneration": 2,
+        "port": "code-host",
+        "slot": "default",
+        "connector": "connector-github",
+        "configDigest": "sha256:abababababababababababababababababababababababababababababababab",
+        "requiredCapabilities": ["read"]
+      }
+    ],
+    "profileImports": [
+      {
+        "profileId": "profile-1",
+        "sourceRevision": 1
+      }
+    ]
+  }
+}

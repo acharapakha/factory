@@ -1,12 +1,9 @@
 import type { Id } from "../common/Id.ts";
-import type { ProjectId } from "../common/ProjectId.ts";
 
 /**
- * Request verification, cancellation, or disablement of an allocated generation.
+ * Request verification, cancellation, or disablement of the enrollment named in the route at the expected revision. The server resolves its generation.
  */
 export interface EnrollmentControl {
-  projectId: ProjectId;
   variant: "verify" | "cancel" | "disable";
-  instanceId: Id;
-  generation: number;
+  connectorInstanceId: Id;
 }

@@ -34,6 +34,10 @@ export type { ScheduleDuration } from "./types/common/ScheduleDuration.ts";
 export type { Scope } from "./types/common/Scope.ts";
 export type { Text } from "./types/common/Text.ts";
 export type { TurnSeq } from "./types/common/TurnSeq.ts";
+export type { ComposeConfiguration } from "./types/configuration/ComposeConfiguration.ts";
+export type { ConfigurationPreview } from "./types/configuration/ConfigurationPreview.ts";
+export type { EnrollmentPrepare } from "./types/configuration/EnrollmentPrepare.ts";
+export type { ProjectConfiguration } from "./types/configuration/ProjectConfiguration.ts";
 export type { RecordSummaryRequest } from "./types/context/RecordSummaryRequest.ts";
 export type { RecordSummaryResult } from "./types/context/RecordSummaryResult.ts";
 export type { EffectOperation } from "./types/effects/EffectOperation.ts";
@@ -300,13 +304,16 @@ export type { TurnAbandonRequest } from "./types/session/TurnAbandonRequest.ts";
 export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
 export type { TurnReservationRequest } from "./types/session/TurnReservationRequest.ts";
+export type { EffectiveSettings } from "./types/settings/EffectiveSettings.ts";
 export type { EnrollmentCheck } from "./types/settings/EnrollmentCheck.ts";
 export type { EnrollmentControl } from "./types/settings/EnrollmentControl.ts";
-export type { EnrollmentUploadRequest } from "./types/settings/EnrollmentUploadRequest.ts";
+export type { InstanceSettingsExplainRequest } from "./types/settings/InstanceSettingsExplainRequest.ts";
+export type { IssueSettingsChallenge } from "./types/settings/IssueSettingsChallenge.ts";
 export type { ItemExtensionReceipt } from "./types/settings/ItemExtensionReceipt.ts";
 export type { ItemExtensionRequest } from "./types/settings/ItemExtensionRequest.ts";
 export type { PolicyWidenDelta } from "./types/settings/PolicyWidenDelta.ts";
 export type { SettingsApplyPoint } from "./types/settings/SettingsApplyPoint.ts";
+export type { SettingsChallenge } from "./types/settings/SettingsChallenge.ts";
 export type { SettingsExplainRequest } from "./types/settings/SettingsExplainRequest.ts";
 export type { SettingsKey } from "./types/settings/SettingsKey.ts";
 export type { SettingsKeyProvenance } from "./types/settings/SettingsKeyProvenance.ts";
@@ -326,6 +333,10 @@ export type { SettingsSnapshotRequest } from "./types/settings/SettingsSnapshotR
 export type { SettingsSnapshotResult } from "./types/settings/SettingsSnapshotResult.ts";
 export type { SettingsValues } from "./types/settings/SettingsValues.ts";
 export type { SettingsWriteCommand } from "./types/settings/SettingsWriteCommand.ts";
+export type { UpdateMachineSettings } from "./types/settings/UpdateMachineSettings.ts";
+export type { UpdateProjectSettings } from "./types/settings/UpdateProjectSettings.ts";
+export type { UpdateUserSettings } from "./types/settings/UpdateUserSettings.ts";
+export type { VerifySettingsChallenge } from "./types/settings/VerifySettingsChallenge.ts";
 export type { ChangeSummary } from "./types/ship/ChangeSummary.ts";
 export type { GateAssessment } from "./types/ship/GateAssessment.ts";
 export type { GateAssessmentInput } from "./types/ship/GateAssessmentInput.ts";
@@ -424,6 +435,12 @@ export {
   validateText,
   validateTurnSeq,
 } from "./validators/common.js";
+export {
+  validateComposeConfiguration,
+  validateConfigurationPreview,
+  validateEnrollmentPrepare,
+  validateProjectConfiguration,
+} from "./validators/configuration.js";
 export { validateRecordSummaryRequest, validateRecordSummaryResult } from "./validators/context.js";
 export {
   validateEffectOperation,
@@ -728,12 +745,12 @@ export {
 export {
   validateEnrollmentCheck,
   validateEnrollmentControl,
-  validateEnrollmentUploadRequest,
+  validateIssueSettingsChallenge,
   validateItemExtensionReceipt,
   validateItemExtensionRequest,
   validatePolicyWidenDelta,
   validateSettingsApplyPoint,
-  validateSettingsExplainRequest,
+  validateSettingsChallenge,
   validateSettingsKey,
   validateSettingsKeyProvenance,
   validateSettingsLayer,
@@ -743,7 +760,13 @@ export {
   validateSettingsSnapshotRequest,
   validateSettingsSnapshotResult,
   validateSettingsValues,
+  validateVerifySettingsChallenge,
 } from "./validators/settings.js";
+export {
+  validateEffectiveSettings,
+  validateInstanceSettingsExplainRequest,
+  validateSettingsExplainRequest,
+} from "./validators/settings-explain.js";
 export {
   validateSettingsPatch,
   validateSettingsPatchForMachine,
@@ -755,6 +778,11 @@ export {
   validateSettingsPatchForWorkType,
   validateSettingsWriteCommand,
 } from "./validators/settings-patch.js";
+export {
+  validateUpdateMachineSettings,
+  validateUpdateProjectSettings,
+  validateUpdateUserSettings,
+} from "./validators/settings-write.js";
 export {
   validateChangeSummary,
   validateGateAssessment,

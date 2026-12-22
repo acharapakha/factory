@@ -1,0 +1,30 @@
+{
+  "value": {
+    "key": "project.bindings.{role}",
+    "value": {
+      "chain": ["primary"]
+    },
+    "provenance": {
+      "layer": "project",
+      "revision": 1,
+      "mergeRule": "override",
+      "widenGate": "t3"
+    },
+    "contributors": [
+      {
+        "layer": "project",
+        "revision": 1,
+        "mergeRule": "override",
+        "widenGate": "t3"
+      }
+    ],
+    "revision": 1,
+    "policyVersion": 1,
+    "conflicts": [],
+    "readiness": {
+      "status": "ready",
+      "codes": []
+    },
+    "member": "lead"
+  }
+}

@@ -7,6 +7,7 @@ import type { StagedRequest } from "../generated/types/messaging/StagedRequest.t
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
 import { DESK_RULES, deskRules } from "./rules-desk.ts";
+import { SETTINGS_RULES, settingsRules } from "./rules-settings.ts";
 import { checkAcceptedRevisionLabels, checkGateVerdict, SHIP_RULES, shipRules } from "./rules-ship.ts";
 import { WORK_RULES, workRules } from "./rules-work.ts";
 
@@ -38,6 +39,7 @@ export const RULES = [
   "adoption-from-staged",
   "instance-consistent",
   "command-supersedes-other",
+  "command-id-bound",
   "receipt-disposition",
   "event-correlation",
   "event-version-consistent",
@@ -80,6 +82,7 @@ export const RULES = [
   "human-step-size",
   "human-step-view",
   ...DESK_RULES,
+  ...SETTINGS_RULES,
   "quarantine-targets",
   "remediation-disposition",
   "summary-run-bound",
@@ -1251,6 +1254,19 @@ function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
   if (isLedgerEntryView(node)) {
     specs.push(["followUps", ["entryId"]]);
   }
+  if (
+    Array.isArray(node.repos) &&
+    Array.isArray(node.profileImports) &&
+    (Array.isArray(node.enrollments) || Array.isArray(node.connectors))
+  ) {
+    specs.push(
+      ["repos", ["repoId"]],
+      ["repos", ["codeHostInstanceId", "externalRepoId"]],
+      ["profileImports", ["profileId"]],
+      ["enrollments", ["connectorInstanceId"]],
+      ["connectors", ["port", "slot"]],
+    );
+  }
   for (const [field, list] of Object.entries(node)) {
     // A list of references: one entry per stored object and revision, whatever labels each copy carries.
     if (Array.isArray(list) && list.length > 0 && list.every(isRef)) {
@@ -1277,7 +1293,7 @@ function keysDistinct(node: Readonly<Record<string, unknown>>, path: string): Ru
         out.push({
           rule: "keys-distinct",
           path: `${path}/${pointer(field)}/${i}`,
-          what: `${field} has a second entry for (${key.join(", ")}) = ${id}`,
+          what: `${field} has a second entry for (${key.join(", ")})`,
         });
       }
       seen.add(id);
@@ -2093,6 +2109,21 @@ export function checkStagedAdoption(stored: StagedRequest, adopted: StagedReques
   return out;
 }
 
+/** Bind duplicated IDs in command envelopes. Lease request IDs identify queue entries independently. */
+function commandIdBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { commandId, schemaId, payload } = node;
+  if (typeof commandId !== "string" || typeof schemaId !== "string" || !isRecord(payload)) return [];
+  const fields =
+    schemaId === "urn:factory:projects:CreateProjectRequest:1"
+      ? (["commandId", "requestId"] as const)
+      : (["commandId"] as const);
+  return fields.flatMap((field) =>
+    Object.hasOwn(payload, field) && payload[field] !== commandId
+      ? [{ rule: "command-id-bound", path: `${path}/payload/${field}`, what: "Payload ID must match the command ID" }]
+      : [],
+  );
+}
+
 /** A command (`commandId` beside `schemaId` and `payload`) that supersedes names another command. */
 function supersedesOther(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   if (node.payload === undefined || typeof node.schemaId !== "string" || typeof node.commandId !== "string") return [];
@@ -2724,6 +2755,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...askDeadline(node, path),
       ...deliveryState(node, path),
       ...supersedesOther(node, path),
+      ...commandIdBound(node, path),
       ...receiptDisposition(node, path),
       ...eventCorrelation(node, path),
       ...eventVersion(node, path),
@@ -2757,6 +2789,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...humanStepSize(node, path),
       ...humanStepView(node, path),
       ...deskRules(node, path),
+      ...settingsRules(node, path),
       ...leaseWaitCycleDenial(node, path),
       ...leaseGenerationAdvances(node, path),
       ...leaseReleaseInput(node, path),

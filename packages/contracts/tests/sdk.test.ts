@@ -4,6 +4,7 @@ import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { validateCommandId } from "../src/index.ts";
 import * as sdk from "../src/sdk.ts";
 
 function fixture(name: string) {
@@ -26,8 +27,8 @@ function replies(t: TestContext, ...responses: Response[]) {
   return requests;
 }
 
-// Why: the unversioned route is public, and discovery must never carry credentials.
-test("only ready routes are callable, with scoped paths, queries and one deprecation notice", async (t) => {
+// Why: each catalogued operation has a client method and discovery carries no credentials.
+test("catalogued routes are callable, with scoped paths, queries and one deprecation notice", async (t) => {
   const notices: string[] = [];
   const client = sdk.createClient({ ...options, onDeprecation: (notice: string) => notices.push(notice) });
   assert.deepEqual(Object.keys(client).sort(), [
@@ -36,6 +37,9 @@ test("only ready routes are callable, with scoped paths, queries and one depreca
     "askDesk",
     "awaitDisposition",
     "cancelWork",
+    "composeConfiguration",
+    "controlEnrollment",
+    "controlProjectLifecycle",
     "createProject",
     "discardDraft",
     "forceReleaseLease",
@@ -43,20 +47,27 @@ test("only ready routes are callable, with scoped paths, queries and one depreca
     "getApprovalChallenge",
     "getCommand",
     "getConversation",
+    "getEffectiveSettings",
     "getEntryEvidence",
     "getHumanStep",
     "getInbox",
     "getInboxEntry",
+    "getInstanceEffectiveSettings",
+    "getInstanceSettingsChallenge",
     "getLeaseQueuePosition",
     "getMachineCommand",
+    "getSettingsChallenge",
     "getSpend",
     "getVersions",
     "getWorkContext",
     "humanReport",
     "issueApprovalChallenge",
+    "issueInstanceSettingsChallenge",
+    "issueSettingsChallenge",
     "listHumanSteps",
     "listLeases",
     "pauseWork",
+    "prepareEnrollment",
     "registerResource",
     "releaseLease",
     "renewLease",
@@ -65,6 +76,12 @@ test("only ready routes are callable, with scoped paths, queries and one depreca
     "stopWork",
     "submitApprovalDecision",
     "submitSteer",
+    "updateMachineSettings",
+    "updateProjectSettings",
+    "updateUserSettings",
+    "uploadEnrollmentSecret",
+    "verifyInstanceSettingsChallenge",
+    "verifySettingsChallenge",
     "withdrawApproval",
   ]);
   const headers = { Deprecation: "@1800000000", Sunset: "Fri, 01 Jan 2027 00:00:00 GMT" };
@@ -319,4 +336,133 @@ test("aborting as an accepted receipt arrives leaves no listener", async (t) => 
   replies(t, Response.json(fixture("commands/CommandReceipt/accepted-pending"), { headers: { Deprecation: "@1" } }));
   await assert.rejects(client.awaitDisposition("cmd-1"), { name: "AbortError" });
   assert.equal(getEventListeners(signal, "abort").length, 0);
+});
+
+// Why: project creation uses the existing activity payload and returns an instance receipt.
+test("the SDK submits project creation through the instance command route", async (t) => {
+  const commandId = "cmd-1";
+  assert.ok(validateCommandId(commandId));
+  const body = {
+    commandId,
+    schemaId: "urn:factory:projects:CreateProjectRequest:1",
+    payload: { requestId: commandId, name: "demo-project", kind: "ordinary" },
+  } as const;
+  const receipt = {
+    instanceId: "inst-1",
+    commandId,
+    principalScopeId: "principal-1",
+    operationName: "CreateProject",
+    normalizedInputDigest: `sha256:${"ab".repeat(32)}`,
+    originalSchemaId: body.schemaId,
+    actorRef: { instanceId: "inst-1", actorId: "actor-1", kind: "human" },
+    acceptedAt: "2026-12-22T10:00:00.000Z",
+    disposition: "accepted",
+    causationRef: { variant: "root", correlationId: "corr-1" },
+    servingBuild: "build-1",
+  };
+  const fetch = t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    const request = new Request(url, init);
+    assert.equal(request.url, "https://factory.example/v1/instance/projects");
+    assert.equal(request.method, "POST");
+    assert.deepEqual(await request.json(), body);
+    return Response.json(receipt, { status: 202 });
+  });
+  const client = sdk.createClient({ baseUrl: "https://factory.example", token: "example" });
+  assert.deepEqual(await client.createProject(body), receipt);
+  await assert.rejects(client.createProject({ ...body, payload: { ...body.payload, requestId: "other" } }), TypeError);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+// Why: the SDK must send the credential once, with bounded bytes and authorization confined to headers.
+test("enrollment upload uses one binary request and drops failure and deprecation text", async (t) => {
+  const operation = "UploadEnrollmentSecret";
+  const requestId = "cmd-1";
+  const nonce = "upload-canary";
+  const bytes = new TextEncoder().encode("credential-canary");
+  const notices: string[] = [];
+  const receipt = {
+    ...fixture("commands/CommandReceipt/accepted-pending"),
+    commandId: requestId,
+    operationName: operation,
+    originalSchemaId: "urn:factory:settings:EnrollmentSecretUpload:1",
+  };
+  let attempts = 0;
+  const fetch = t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    const request = new Request(url, init);
+    assert.equal(request.url, `${baseUrl}/v1/projects/proj-1/enrollments/enr-1/secrets/private-key`);
+    assert.equal(request.method, "POST");
+    assert.equal(request.redirect, "error");
+    assert.equal(request.headers.get("authorization"), "Bearer example");
+    assert.equal(request.headers.get("content-type"), "application/octet-stream");
+    assert.equal(request.headers.get("factory-command-id"), requestId);
+    assert.equal(request.headers.get("factory-expected-revision"), "4");
+    assert.equal(request.headers.get("factory-upload-nonce"), nonce);
+    assert.deepEqual(new Uint8Array(await request.arrayBuffer()), bytes);
+    attempts++;
+    if (attempts === 1) return Response.json(receipt, { status: 202, headers: { Deprecation: nonce } });
+    if (attempts === 2) throw new Error(nonce);
+    return Response.json(
+      { title: "credential-canary", detail: nonce },
+      {
+        status: 400,
+        headers: { "Content-Type": "application/problem+json", Deprecation: nonce },
+      },
+    );
+  });
+  const client = sdk.createClient({ ...options, onDeprecation: (notice) => notices.push(notice) });
+  const upload = (body: Uint8Array, purpose = "private-key", revision = 4) =>
+    client.uploadEnrollmentSecret("enr-1", purpose, body, requestId, revision, nonce);
+  await assert.rejects(upload(new Uint8Array(0)), TypeError);
+  await assert.rejects(upload(new Uint8Array(1_048_577)), TypeError);
+  await assert.rejects(upload(bytes, "private/key"), TypeError);
+  await assert.rejects(upload(bytes, "private-key", 1.5), TypeError);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.deepEqual(await upload(bytes), receipt);
+  await assert.rejects(upload(bytes), { message: "Enrollment upload failed" });
+  await assert.rejects(upload(bytes), { message: "Enrollment upload failed" });
+  assert.equal(fetch.mock.callCount(), 3);
+  assert.deepEqual(notices, []);
+});
+
+// Why: an explain query must stay in the selected project and bind the returned key and member.
+test("settings explain sends scalar filters and binds the response", async (t) => {
+  const origin = { layer: "project", revision: 1, mergeRule: "override", widenGate: "t3" };
+  const result = {
+    key: "project.configuration",
+    value: "cfg-1",
+    provenance: origin,
+    contributors: [origin],
+    revision: 2,
+    policyVersion: 1,
+    conflicts: [],
+    readiness: { status: "ready", codes: [] },
+  };
+  const requests = replies(t, Response.json(result), Response.json(result));
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getEffectiveSettings({ key: "project.configuration", machineId: "host-1" }), result);
+  await assert.rejects(client.getEffectiveSettings({ key: "project.bindings.{role}", member: "lead" }), /invalid/i);
+  assert.equal(
+    requests[0]?.url,
+    `${baseUrl}/v1/projects/proj-1/settings/effective?key=project.configuration&machineId=host-1`,
+  );
+});
+
+// Why: a settings verification carries both existing protected headers and only a digest in its payload.
+test("settings verification uses the shared step-up transport", async (t) => {
+  const schemaId = "urn:factory:settings:VerifySettingsChallenge:1";
+  const commandId = "cmd-1";
+  assert.ok(validateCommandId(commandId));
+  const body = { commandId, schemaId, payload: { expectedDigest: `sha256:${"ab".repeat(32)}` } } as const;
+  const receipt = {
+    ...fixture("commands/CommandReceipt/accepted-pending"),
+    operationName: "VerifySettingsChallenge",
+    originalSchemaId: schemaId,
+  };
+  const requests = replies(t, Response.json(receipt, { status: 202 }));
+  const client = sdk.createClient(options);
+  const stepUp = { challengeId: "challenge-1", proof: "000000" };
+  assert.deepEqual(await client.verifySettingsChallenge(body, { stepUp }), receipt);
+  assert.equal(requests[0]?.headers.get("Factory-Challenge-Id"), stepUp.challengeId);
+  assert.equal(requests[0]?.headers.get("Factory-Step-Up"), stepUp.proof);
+  assert.deepEqual(await requests[0]?.json(), body);
 });

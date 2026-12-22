@@ -1,0 +1,15 @@
+{
+  "value": {
+    "port": "secret-store",
+    "slot": "default",
+    "connector": "connector-secrets-file",
+    "requiredCapabilities": [],
+    "config": {
+      "variant": "connector-linear",
+      "organizationId": "org-1",
+      "clientId": "client-1",
+      "allowedTeamIds": ["team-1"]
+    }
+  },
+  "rejectedBy": "connector-registration"
+}

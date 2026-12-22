@@ -349,21 +349,27 @@ test("an owner answers the reviewed question through its pipeline and gets the m
   assert.deepEqual(get(post, "requestBody", "content", "application/json", "schema", "required"), ["expectedRevision"]);
 });
 
-test("only decision submissions offer paired step-up security in addition to bearer", () => {
-  const schemes = get(api, "components", "securitySchemes");
-  for (const [key, name] of [
-    ["challengeId", "Factory-Challenge-Id"],
-    ["stepUp", "Factory-Step-Up"],
-  ] as const)
-    assert.deepEqual(get(schemes, key), { type: "apiKey", in: "header", name });
-  assert.ok(record(api.paths));
-  for (const methods of Object.values(api.paths)) {
-    assert.ok(record(methods));
-    for (const op of Object.values(methods)) {
-      assert.ok(record(op));
-      if (op.operationId === "SubmitApprovalDecision")
-        assert.deepEqual(op.security, [{ bearer: [] }, { bearer: [], challengeId: [], stepUp: [] }]);
-      else assert.doesNotMatch(JSON.stringify(op.security ?? []), /stepUp|challengeId/);
+test("approval decisions may use paired step-up headers and settings verification requires both", () => {
+  const instance = read("documents/openapi.instance.v1.json");
+  for (const document of [api, instance]) {
+    const schemes = get(document, "components", "securitySchemes");
+    for (const [key, name] of [
+      ["challengeId", "Factory-Challenge-Id"],
+      ["stepUp", "Factory-Step-Up"],
+    ] as const)
+      assert.deepEqual(get(schemes, key), { type: "apiKey", in: "header", name });
+    const paths = get(document, "paths");
+    assert.ok(record(paths));
+    for (const methods of Object.values(paths)) {
+      assert.ok(record(methods));
+      for (const op of Object.values(methods)) {
+        assert.ok(record(op));
+        const paired = { bearer: [], challengeId: [], stepUp: [] };
+        if (op.operationId === "SubmitApprovalDecision") assert.deepEqual(op.security, [{ bearer: [] }, paired]);
+        else if (op.operationId === "VerifySettingsChallenge" || op.operationId === "VerifyInstanceSettingsChallenge")
+          assert.deepEqual(op.security, [paired]);
+        else assert.doesNotMatch(JSON.stringify(op.security ?? []), /stepUp|challengeId/);
+      }
     }
   }
 });
@@ -492,4 +498,32 @@ test("the fixture gate covers conversation scope and approval label retention", 
       [rule],
     );
   }
+});
+
+test("the enrollment upload publishes binary bounds and protected header authorization", () => {
+  const post = get(api, "paths", `${base}enrollments/{enrollmentId}/secrets/{purpose}`, "post");
+  assert.deepEqual(get(post, "security"), [{ bearer: [], uploadNonce: [] }]);
+  assert.deepEqual(get(api, "components", "securitySchemes", "uploadNonce"), {
+    type: "apiKey",
+    in: "header",
+    name: "Factory-Upload-Nonce",
+  });
+  assert.deepEqual(get(post, "requestBody", "content"), {
+    "application/octet-stream": { schema: { type: "string", format: "binary", minLength: 1, maxLength: 1_048_576 } },
+  });
+  const parameters = get(post, "parameters");
+  assert.ok(Array.isArray(parameters));
+  const revision = parameters.find(
+    (parameter: unknown) => record(parameter) && parameter.name === "Factory-Expected-Revision",
+  );
+  assert.equal(get(revision, "in"), "header");
+  assert.equal(get(revision, "required"), true);
+  assert.equal(get(revision, "schema", "type"), "integer");
+  assert.ok(
+    parameters.some(
+      (parameter: unknown) =>
+        record(parameter) && parameter.name === "Factory-Command-Id" && parameter.in === "header" && parameter.required,
+    ),
+  );
+  assert.ok(get(post, "responses", "202", "content", "application/json"));
 });

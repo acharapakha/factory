@@ -3,32 +3,44 @@ import type {
   AnswerAsk,
   AskDesk,
   CancelWork,
+  ComposeConfiguration,
   ConversationInput,
   CreateProjectRequest,
   DiscardDraft,
+  EnrollmentControl,
+  EnrollmentPrepare,
   HumanReportRequest,
   HumanStepListInput,
   InboxInput,
+  InstanceSettingsExplainRequest,
   IssueApprovalChallenge,
+  IssueSettingsChallenge,
   LeaseAcquireInput,
   LeaseForceReleaseInput,
   LeaseListInput,
   LeaseReleaseInput,
   LeaseRenewInput,
   PauseWork,
+  ProjectLifecycleCommand,
   ResourceRegisterInput,
   ResourceRetireInput,
   ResumeWork,
+  SettingsExplainRequest,
   SpendRollup,
   StopWork,
   SubmitApprovalDecision,
   SubmitSteer,
+  UpdateMachineSettings,
+  UpdateProjectSettings,
+  UpdateUserSettings,
+  VerifySettingsChallenge,
   WithdrawApproval,
   WorkContext,
 } from "../generated/index.ts";
 import { validateVersionsResponse } from "../generated/validators/bootstrap.js";
 import { validateCommandReceipt, validateMachineCommandReceipt } from "../generated/validators/commands.js";
 import { validateCommandId, validateId } from "../generated/validators/common.js";
+import { validateComposeConfiguration, validateEnrollmentPrepare } from "../generated/validators/configuration.js";
 import { validateWorkContext } from "../generated/validators/evidence.js";
 import {
   validateAnswerAsk,
@@ -49,8 +61,24 @@ import {
   validateIssueApprovalChallenge,
   validateWithdrawApproval,
 } from "../generated/validators/human-desk.js";
-import { validateCreateProjectRequest } from "../generated/validators/projects.js";
+import { validateCreateProjectRequest, validateProjectLifecycleCommand } from "../generated/validators/projects.js";
 import { validateSubmitApprovalDecision } from "../generated/validators/security.js";
+import {
+  validateEnrollmentControl,
+  validateIssueSettingsChallenge,
+  validateSettingsChallenge,
+  validateVerifySettingsChallenge,
+} from "../generated/validators/settings.js";
+import {
+  validateEffectiveSettings,
+  validateInstanceSettingsExplainRequest,
+  validateSettingsExplainRequest,
+} from "../generated/validators/settings-explain.js";
+import {
+  validateUpdateMachineSettings,
+  validateUpdateProjectSettings,
+  validateUpdateUserSettings,
+} from "../generated/validators/settings-write.js";
 import {
   validateLeaseAcquireInput,
   validateLeaseForceReleaseInput,
@@ -77,6 +105,7 @@ import {
   type CallOptions,
   type ClientOptions,
   poll,
+  type StepUpOptions,
   segment,
   transport,
 } from "../src/http.ts";
@@ -84,7 +113,7 @@ import { checkRules } from "../src/rules.ts";
 
 export function createClient(options: ClientOptions) {
   const { projectId, signal: clientSignal } = options;
-  const request = transport(options);
+  const { request, uploadEnrollmentSecret } = transport(options);
   const operations = {
     async getVersions(call?: CallOptions) {
       return request("/versions", "GET", 200, validateVersionsResponse, call);
@@ -570,7 +599,6 @@ export function createClient(options: ClientOptions) {
         !validateCommandId(body.commandId) ||
         !validateId(body.expectedRevision) ||
         (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
-        body.payload.commandId !== body.commandId ||
         checkRules(body).length
       )
         throw new TypeError("Invalid request");
@@ -602,7 +630,6 @@ export function createClient(options: ClientOptions) {
         !validateCommandId(body.commandId) ||
         (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
         (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
-        body.payload.commandId !== body.commandId ||
         checkRules(body).length
       )
         throw new TypeError("Invalid request");
@@ -637,7 +664,6 @@ export function createClient(options: ClientOptions) {
         (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
         (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
         body.payload.resourceId !== resourceId ||
-        body.payload.commandId !== body.commandId ||
         checkRules(body).length
       )
         throw new TypeError("Invalid request");
@@ -814,6 +840,257 @@ export function createClient(options: ClientOptions) {
         body,
       );
     },
+    async controlProjectLifecycle(
+      body: Command<ProjectLifecycleCommand, "urn:factory:projects:ProjectLifecycleCommand:1"> & {
+        expectedRevision: string;
+      },
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:projects:ProjectLifecycleCommand:1" ||
+        !validateProjectLifecycleCommand(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        !validateId(body.expectedRevision) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/lifecycle`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "ControlProjectLifecycle",
+        body,
+      );
+    },
+    async prepareEnrollment(
+      body: Command<EnrollmentPrepare, "urn:factory:configuration:EnrollmentPrepare:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:configuration:EnrollmentPrepare:1" ||
+        !validateEnrollmentPrepare(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/enrollments/prepare`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "PrepareEnrollment",
+        body,
+      );
+    },
+    async controlEnrollment(
+      enrollmentId: string,
+      body: Command<EnrollmentControl, "urn:factory:settings:EnrollmentControl:1"> & { expectedRevision: string },
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:settings:EnrollmentControl:1" ||
+        !validateEnrollmentControl(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        !validateId(body.expectedRevision) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/enrollments/${segment(enrollmentId)}/control`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "ControlEnrollment",
+        body,
+      );
+    },
+    async composeConfiguration(
+      body: Command<ComposeConfiguration, "urn:factory:configuration:ComposeConfiguration:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:configuration:ComposeConfiguration:1" ||
+        !validateComposeConfiguration(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/configuration/compose`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "ComposeConfiguration" &&
+          (result.resultingRef === undefined ||
+            result.resultingRef.schemaId === "urn:factory:configuration:ConfigurationPreview:1"),
+        body,
+      );
+    },
+    uploadEnrollmentSecret,
+    async issueSettingsChallenge(
+      body: Command<IssueSettingsChallenge, "urn:factory:settings:IssueSettingsChallenge:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:settings:IssueSettingsChallenge:1" ||
+        !validateIssueSettingsChallenge(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/settings/challenges`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "IssueSettingsChallenge" &&
+          (result.resultingRef === undefined ||
+            result.resultingRef.schemaId === "urn:factory:settings:SettingsChallenge:1"),
+        body,
+      );
+    },
+    async verifySettingsChallenge(
+      body: Command<VerifySettingsChallenge, "urn:factory:settings:VerifySettingsChallenge:1">,
+      call: StepUpOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:settings:VerifySettingsChallenge:1" ||
+        !validateVerifySettingsChallenge(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length ||
+        call?.stepUp === undefined
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/settings/challenges/verify`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "VerifySettingsChallenge" &&
+          (result.resultingRef === undefined ||
+            result.resultingRef.schemaId === "urn:factory:settings:SettingsChallenge:1"),
+        body,
+        { stepUp: call?.stepUp },
+      );
+    },
+    async getSettingsChallenge(challengeId: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/settings/challenges/${segment(challengeId)}`,
+        "GET",
+        200,
+        validateSettingsChallenge,
+        call,
+        (result) => result.challengeId === challengeId,
+      );
+    },
+    async getEffectiveSettings(filters: SettingsExplainRequest, call?: CallOptions) {
+      if (!validateSettingsExplainRequest(filters)) throw new TypeError("Invalid request");
+      const query = new URLSearchParams();
+      for (const [name, value] of Object.entries(filters)) {
+        if (value !== undefined) query.set(name, String(value));
+      }
+      return request(
+        `/v1/projects/${segment(projectId)}/settings/effective${query.size ? `?${query.toString()}` : ""}`,
+        "GET",
+        200,
+        validateEffectiveSettings,
+        call,
+        (result) => result.key === filters.key && result.member === filters.member,
+      );
+    },
+    async updateProjectSettings(
+      body: Omit<Command<UpdateProjectSettings, "urn:factory:settings:UpdateProjectSettings:1">, "expectedRevision">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some((key) => !["commandId", "schemaId", "supersedesCommandId", "payload"].includes(key)) ||
+        body.schemaId !== "urn:factory:settings:UpdateProjectSettings:1" ||
+        !validateUpdateProjectSettings(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/settings`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "UpdateProjectSettings",
+        body,
+      );
+    },
     async getCommand(commandId: string, call?: CallOptions) {
       return request(
         `/v1/projects/${segment(projectId)}/commands/${segment(commandId)}`,
@@ -838,7 +1115,6 @@ export function createClient(options: ClientOptions) {
         !validateCommandId(body.commandId) ||
         (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
         (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
-        body.payload.requestId !== body.commandId ||
         checkRules(body).length
       )
         throw new TypeError("Invalid request");
@@ -853,6 +1129,152 @@ export function createClient(options: ClientOptions) {
           result.commandId === body.commandId &&
           result.originalSchemaId === body.schemaId &&
           result.operationName === "CreateProject",
+        body,
+      );
+    },
+    async issueInstanceSettingsChallenge(
+      body: MachineCommand<IssueSettingsChallenge, "urn:factory:settings:IssueSettingsChallenge:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:settings:IssueSettingsChallenge:1" ||
+        !validateIssueSettingsChallenge(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        "/v1/instance/settings/challenges",
+        "POST",
+        202,
+        validateMachineCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "IssueInstanceSettingsChallenge",
+        body,
+      );
+    },
+    async verifyInstanceSettingsChallenge(
+      body: MachineCommand<VerifySettingsChallenge, "urn:factory:settings:VerifySettingsChallenge:1">,
+      call: StepUpOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:settings:VerifySettingsChallenge:1" ||
+        !validateVerifySettingsChallenge(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length ||
+        call?.stepUp === undefined
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        "/v1/instance/settings/challenges/verify",
+        "POST",
+        202,
+        validateMachineCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "VerifyInstanceSettingsChallenge",
+        body,
+        { stepUp: call?.stepUp },
+      );
+    },
+    async getInstanceSettingsChallenge(challengeId: string, call?: CallOptions) {
+      return request(
+        `/v1/instance/settings/challenges/${segment(challengeId)}`,
+        "GET",
+        200,
+        validateSettingsChallenge,
+        call,
+        (result) => result.challengeId === challengeId,
+      );
+    },
+    async getInstanceEffectiveSettings(filters: InstanceSettingsExplainRequest, call?: CallOptions) {
+      if (!validateInstanceSettingsExplainRequest(filters)) throw new TypeError("Invalid request");
+      const query = new URLSearchParams();
+      for (const [name, value] of Object.entries(filters)) {
+        if (value !== undefined) query.set(name, String(value));
+      }
+      return request(
+        `/v1/instance/settings/effective${query.size ? `?${query.toString()}` : ""}`,
+        "GET",
+        200,
+        validateEffectiveSettings,
+        call,
+        (result) => result.key === filters.key && result.member === filters.member,
+      );
+    },
+    async updateUserSettings(
+      body: Omit<Command<UpdateUserSettings, "urn:factory:settings:UpdateUserSettings:1">, "expectedRevision">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some((key) => !["commandId", "schemaId", "supersedesCommandId", "payload"].includes(key)) ||
+        body.schemaId !== "urn:factory:settings:UpdateUserSettings:1" ||
+        !validateUpdateUserSettings(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        "/v1/instance/settings/user",
+        "POST",
+        202,
+        validateMachineCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "UpdateUserSettings",
+        body,
+      );
+    },
+    async updateMachineSettings(
+      machineId: string,
+      body: Omit<Command<UpdateMachineSettings, "urn:factory:settings:UpdateMachineSettings:1">, "expectedRevision">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some((key) => !["commandId", "schemaId", "supersedesCommandId", "payload"].includes(key)) ||
+        body.schemaId !== "urn:factory:settings:UpdateMachineSettings:1" ||
+        !validateUpdateMachineSettings(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/instance/machines/${segment(machineId)}/settings`,
+        "POST",
+        202,
+        validateMachineCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "UpdateMachineSettings",
         body,
       );
     },

@@ -21,12 +21,21 @@ export function patchName(layer: Layer): string {
     .join("")}`;
 }
 
+export const HTTP_WRITES = [
+  ["user", "UpdateUserSettings"],
+  ["machine", "UpdateMachineSettings"],
+  ["project", "UpdateProjectSettings"],
+] as const;
+
 /** The names the generator gives the settings schemas it writes; known to the profile while keys.yaml exists. */
 const GENERATED = [
   "SettingsLayer",
   "SettingsApplyPoint",
   "SettingsKey",
   "SettingsExplainRequest",
+  "InstanceSettingsExplainRequest",
+  "EffectiveSettings",
+  ...HTTP_WRITES.map(([, name]) => name),
   "SettingsValues",
   "SettingsPatch",
   ...WRITABLE.map(patchName),

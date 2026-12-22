@@ -8,27 +8,23 @@ discriminator: { propertyName: variant }
 oneOf:
   - type: object
     additionalProperties: false
-    required: [variant, projectId, provisioningOperationId]
+    required: [variant, provisioningOperationId]
     properties:
       variant: { const: retry }
-      projectId: { $ref: "urn:factory:common:ProjectId:1" }
       provisioningOperationId: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
-    required: [variant, projectId]
+    required: [variant]
     properties:
       variant: { const: suspend }
-      projectId: { $ref: "urn:factory:common:ProjectId:1" }
   - type: object
     additionalProperties: false
-    required: [variant, projectId]
+    required: [variant]
     properties:
       variant: { const: resume }
-      projectId: { $ref: "urn:factory:common:ProjectId:1" }
   - type: object
     additionalProperties: false
-    required: [variant, projectId, stepUpProof]
+    required: [variant, stepUpProof]
     properties:
       variant: { const: archive }
-      projectId: { $ref: "urn:factory:common:ProjectId:1" }
       stepUpProof: { $ref: "urn:factory:common:Id:1" }

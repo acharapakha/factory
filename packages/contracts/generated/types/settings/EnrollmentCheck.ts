@@ -8,7 +8,7 @@ import type { ProjectId } from "../common/ProjectId.ts";
  */
 export interface EnrollmentCheck {
   projectId: ProjectId;
-  instanceId: Id;
+  connectorInstanceId: Id;
   generation: number;
   configDigest: Digest;
   status:

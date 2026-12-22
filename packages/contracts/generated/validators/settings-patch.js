@@ -25,34 +25,34 @@ const schema31 = {
     "runtime.resolve_at": { type: ["string", "null"], enum: ["stage", "session", null] },
     "project.work_types.{id}.pack_version": {
       type: "object",
-      "x-factory-map": { key: "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+      "x-factory-map": {
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$",
+      },
       patternProperties: {
-        "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
-          type: ["string", "null"],
-          pattern: "^(latest-promoted|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$",
-        },
+        "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$":
+          { type: ["string", "null"], pattern: "^(latest-promoted|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$" },
       },
       additionalProperties: false,
     },
     "pack.work_type.{id}.migrate_in_flight": {
       type: "object",
-      "x-factory-map": { key: "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+      "x-factory-map": {
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$",
+      },
       patternProperties: {
-        "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
-          type: ["string", "null"],
-          enum: ["never", "eligible_boundary", null],
-        },
+        "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$":
+          { type: ["string", "null"], enum: ["never", "eligible_boundary", null] },
       },
       additionalProperties: false,
     },
     "promotion.strategy.{kind}": {
       type: "object",
-      "x-factory-map": { key: "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+      "x-factory-map": {
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$",
+      },
       patternProperties: {
-        "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
-          type: ["string", "null"],
-          enum: ["all_at_once", "canary", null],
-        },
+        "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$":
+          { type: ["string", "null"], enum: ["all_at_once", "canary", null] },
       },
       additionalProperties: false,
     },
@@ -108,10 +108,10 @@ const schema31 = {
     "work_type.{id}.loop_caps.{edge}": {
       type: "object",
       "x-factory-map": {
-        key: "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$",
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$",
       },
       patternProperties: {
-        "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$":
+        "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$":
           { type: ["integer", "null"], minimum: 1, maximum: 9007199254740991 },
       },
       additionalProperties: false,
@@ -260,35 +260,41 @@ const schema31 = {
     },
     "user.model_profiles.{id}": {
       type: "object",
-      "x-factory-map": { key: "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+      "x-factory-map": {
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$",
+      },
       patternProperties: {
-        "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
-          type: ["object", "null"],
-          additionalProperties: false,
-          required: ["provider", "model", "effort", "modelClass"],
-          properties: {
-            provider: { type: "string", enum: ["claude", "codex", "agy"] },
-            model: { type: "string", minLength: 1 },
-            effort: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
-            modelClass: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
+        "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$":
+          {
+            type: ["object", "null"],
+            additionalProperties: false,
+            required: ["provider", "model", "effort", "modelClass"],
+            properties: {
+              provider: { type: "string", enum: ["claude", "codex", "agy"] },
+              model: { type: "string", minLength: 1 },
+              effort: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
+              modelClass: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
+            },
           },
-        },
       },
       additionalProperties: false,
     },
     "project.bindings.{role}": {
       type: "object",
-      "x-factory-map": { key: "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+      "x-factory-map": {
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$",
+      },
       patternProperties: {
-        "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
-          type: ["object", "null"],
-          additionalProperties: false,
-          required: ["chain"],
-          properties: {
-            chain: { type: "array", items: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" } },
-            distinct_provider_from: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
+        "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$":
+          {
+            type: ["object", "null"],
+            additionalProperties: false,
+            required: ["chain"],
+            properties: {
+              chain: { type: "array", items: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" } },
+              distinct_provider_from: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
+            },
           },
-        },
       },
       additionalProperties: false,
     },
@@ -392,24 +398,23 @@ const schema31 = {
     "decide.local.model": { type: ["string", "null"], minLength: 1 },
     "decide.chains.{kind}": {
       type: "object",
-      "x-factory-map": { key: "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+      "x-factory-map": {
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$",
+      },
       patternProperties: {
-        "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
-          type: ["array", "null"],
-          items: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
-        },
+        "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$":
+          { type: ["array", "null"], items: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" } },
       },
       additionalProperties: false,
     },
     "decide.thresholds.{kind}": {
       type: "object",
-      "x-factory-map": { key: "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+      "x-factory-map": {
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$",
+      },
       patternProperties: {
-        "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
-          type: ["number", "null"],
-          minimum: 0,
-          maximum: 1,
-        },
+        "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$":
+          { type: ["number", "null"], minimum: 0, maximum: 1 },
       },
       additionalProperties: false,
     },
@@ -420,11 +425,12 @@ const schema31 = {
     "decide.hosted.enabled": { type: ["boolean", "null"] },
     "policy.widen.{ruleId}": {
       type: "object",
-      "x-factory-map": { key: "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+      "x-factory-map": {
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$",
+      },
       patternProperties: {
-        "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
-          oneOf: [{ $ref: "urn:factory:settings:PolicyWidenDelta:1" }, { type: "null" }],
-        },
+        "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$":
+          { oneOf: [{ $ref: "urn:factory:settings:PolicyWidenDelta:1" }, { type: "null" }] },
       },
       additionalProperties: false,
     },
@@ -472,12 +478,15 @@ const func1 = Object.prototype.hasOwnProperty;
 const func2 = req0.default;
 const func0 = req1.default;
 const pattern4 = new RegExp("^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
-const pattern5 = new RegExp("^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$", "u");
+const pattern5 = new RegExp(
+  "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$",
+  "u",
+);
 const pattern7 = new RegExp("^(latest-promoted|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$", "u");
 const pattern12 = new RegExp("^[a-z][a-z0-9_-]{0,63}$", "u");
 const pattern13 = new RegExp("^[0-9]+(ms|s|m|h|d|mo)$", "u");
 const pattern15 = new RegExp(
-  "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$",
+  "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$",
   "u",
 );
 const pattern18 = new RegExp("^(off|[0-9]+(ms|s|m|h|d|mo))$", "u");
@@ -6579,11 +6588,11 @@ function validate20(
                   "/project.work_types.{id}.pack_version/" +
                   key2.replace(/~/g, "~0").replace(/\//g, "~1"),
                 schemaPath:
-                  "#/properties/project.work_types.%7Bid%7D.pack_version/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
+                  "#/properties/project.work_types.%7Bid%7D.pack_version/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
                 keyword: "type",
                 params: {
                   type: schema31.properties["project.work_types.{id}.pack_version"].patternProperties[
-                    "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                   ].type,
                 },
                 message: "must be string,null",
@@ -6603,7 +6612,7 @@ function validate20(
                     "/project.work_types.{id}.pack_version/" +
                     key2.replace(/~/g, "~0").replace(/\//g, "~1"),
                   schemaPath:
-                    "#/properties/project.work_types.%7Bid%7D.pack_version/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/pattern",
+                    "#/properties/project.work_types.%7Bid%7D.pack_version/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/pattern",
                   keyword: "pattern",
                   params: { pattern: "^(latest-promoted|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$" },
                   message:
@@ -6665,11 +6674,11 @@ function validate20(
                   "/pack.work_type.{id}.migrate_in_flight/" +
                   key4.replace(/~/g, "~0").replace(/\//g, "~1"),
                 schemaPath:
-                  "#/properties/pack.work_type.%7Bid%7D.migrate_in_flight/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
+                  "#/properties/pack.work_type.%7Bid%7D.migrate_in_flight/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
                 keyword: "type",
                 params: {
                   type: schema31.properties["pack.work_type.{id}.migrate_in_flight"].patternProperties[
-                    "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                   ].type,
                 },
                 message: "must be string,null",
@@ -6688,12 +6697,12 @@ function validate20(
                   "/pack.work_type.{id}.migrate_in_flight/" +
                   key4.replace(/~/g, "~0").replace(/\//g, "~1"),
                 schemaPath:
-                  "#/properties/pack.work_type.%7Bid%7D.migrate_in_flight/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/enum",
+                  "#/properties/pack.work_type.%7Bid%7D.migrate_in_flight/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/enum",
                 keyword: "enum",
                 params: {
                   allowedValues:
                     schema31.properties["pack.work_type.{id}.migrate_in_flight"].patternProperties[
-                      "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                      "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                     ].enum,
                 },
                 message: "must be equal to one of the allowed values",
@@ -6751,11 +6760,11 @@ function validate20(
                 instancePath:
                   instancePath + "/promotion.strategy.{kind}/" + key6.replace(/~/g, "~0").replace(/\//g, "~1"),
                 schemaPath:
-                  "#/properties/promotion.strategy.%7Bkind%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
+                  "#/properties/promotion.strategy.%7Bkind%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
                 keyword: "type",
                 params: {
                   type: schema31.properties["promotion.strategy.{kind}"].patternProperties[
-                    "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                   ].type,
                 },
                 message: "must be string,null",
@@ -6772,12 +6781,12 @@ function validate20(
                 instancePath:
                   instancePath + "/promotion.strategy.{kind}/" + key6.replace(/~/g, "~0").replace(/\//g, "~1"),
                 schemaPath:
-                  "#/properties/promotion.strategy.%7Bkind%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/enum",
+                  "#/properties/promotion.strategy.%7Bkind%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/enum",
                 keyword: "enum",
                 params: {
                   allowedValues:
                     schema31.properties["promotion.strategy.{kind}"].patternProperties[
-                      "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                      "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                     ].enum,
                 },
                 message: "must be equal to one of the allowed values",
@@ -8312,11 +8321,11 @@ function validate20(
                 instancePath:
                   instancePath + "/work_type.{id}.loop_caps.{edge}/" + key12.replace(/~/g, "~0").replace(/\//g, "~1"),
                 schemaPath:
-                  "#/properties/work_type.%7Bid%7D.loop_caps.%7Bedge%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%5C.(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
+                  "#/properties/work_type.%7Bid%7D.loop_caps.%7Bedge%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%5C.(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
                 keyword: "type",
                 params: {
                   type: schema31.properties["work_type.{id}.loop_caps.{edge}"].patternProperties[
-                    "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                   ].type,
                 },
                 message: "must be integer,null",
@@ -8334,7 +8343,7 @@ function validate20(
                   instancePath:
                     instancePath + "/work_type.{id}.loop_caps.{edge}/" + key12.replace(/~/g, "~0").replace(/\//g, "~1"),
                   schemaPath:
-                    "#/properties/work_type.%7Bid%7D.loop_caps.%7Bedge%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%5C.(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/maximum",
+                    "#/properties/work_type.%7Bid%7D.loop_caps.%7Bedge%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%5C.(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/maximum",
                   keyword: "maximum",
                   params: { comparison: "<=", limit: 9007199254740991 },
                   message: "must be <= 9007199254740991",
@@ -8351,7 +8360,7 @@ function validate20(
                   instancePath:
                     instancePath + "/work_type.{id}.loop_caps.{edge}/" + key12.replace(/~/g, "~0").replace(/\//g, "~1"),
                   schemaPath:
-                    "#/properties/work_type.%7Bid%7D.loop_caps.%7Bedge%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%5C.(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/minimum",
+                    "#/properties/work_type.%7Bid%7D.loop_caps.%7Bedge%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%5C.(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/minimum",
                   keyword: "minimum",
                   params: { comparison: ">=", limit: 1 },
                   message: "must be >= 1",
@@ -11410,11 +11419,11 @@ function validate20(
                 instancePath:
                   instancePath + "/user.model_profiles.{id}/" + key22.replace(/~/g, "~0").replace(/\//g, "~1"),
                 schemaPath:
-                  "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
+                  "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
                 keyword: "type",
                 params: {
                   type: schema31.properties["user.model_profiles.{id}"].patternProperties[
-                    "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                   ].type,
                 },
                 message: "must be object,null",
@@ -11432,7 +11441,7 @@ function validate20(
                   instancePath:
                     instancePath + "/user.model_profiles.{id}/" + key22.replace(/~/g, "~0").replace(/\//g, "~1"),
                   schemaPath:
-                    "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/required",
+                    "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/required",
                   keyword: "required",
                   params: { missingProperty: "provider" },
                   message: "must have required property '" + "provider" + "'",
@@ -11449,7 +11458,7 @@ function validate20(
                   instancePath:
                     instancePath + "/user.model_profiles.{id}/" + key22.replace(/~/g, "~0").replace(/\//g, "~1"),
                   schemaPath:
-                    "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/required",
+                    "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/required",
                   keyword: "required",
                   params: { missingProperty: "model" },
                   message: "must have required property '" + "model" + "'",
@@ -11466,7 +11475,7 @@ function validate20(
                   instancePath:
                     instancePath + "/user.model_profiles.{id}/" + key22.replace(/~/g, "~0").replace(/\//g, "~1"),
                   schemaPath:
-                    "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/required",
+                    "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/required",
                   keyword: "required",
                   params: { missingProperty: "effort" },
                   message: "must have required property '" + "effort" + "'",
@@ -11483,7 +11492,7 @@ function validate20(
                   instancePath:
                     instancePath + "/user.model_profiles.{id}/" + key22.replace(/~/g, "~0").replace(/\//g, "~1"),
                   schemaPath:
-                    "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/required",
+                    "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/required",
                   keyword: "required",
                   params: { missingProperty: "modelClass" },
                   message: "must have required property '" + "modelClass" + "'",
@@ -11501,7 +11510,7 @@ function validate20(
                     instancePath:
                       instancePath + "/user.model_profiles.{id}/" + key22.replace(/~/g, "~0").replace(/\//g, "~1"),
                     schemaPath:
-                      "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/additionalProperties",
+                      "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/additionalProperties",
                     keyword: "additionalProperties",
                     params: { additionalProperty: key23 },
                     message: "must NOT have additional properties",
@@ -11524,7 +11533,7 @@ function validate20(
                       key22.replace(/~/g, "~0").replace(/\//g, "~1") +
                       "/provider",
                     schemaPath:
-                      "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/provider/type",
+                      "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/provider/type",
                     keyword: "type",
                     params: { type: "string" },
                     message: "must be string",
@@ -11544,12 +11553,12 @@ function validate20(
                       key22.replace(/~/g, "~0").replace(/\//g, "~1") +
                       "/provider",
                     schemaPath:
-                      "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/provider/enum",
+                      "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/provider/enum",
                     keyword: "enum",
                     params: {
                       allowedValues:
                         schema31.properties["user.model_profiles.{id}"].patternProperties[
-                          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                          "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                         ].properties.provider.enum,
                     },
                     message: "must be equal to one of the allowed values",
@@ -11573,7 +11582,7 @@ function validate20(
                         key22.replace(/~/g, "~0").replace(/\//g, "~1") +
                         "/model",
                       schemaPath:
-                        "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/model/minLength",
+                        "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/model/minLength",
                       keyword: "minLength",
                       params: { limit: 1 },
                       message: "must NOT have fewer than 1 characters",
@@ -11593,7 +11602,7 @@ function validate20(
                       key22.replace(/~/g, "~0").replace(/\//g, "~1") +
                       "/model",
                     schemaPath:
-                      "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/model/type",
+                      "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/model/type",
                     keyword: "type",
                     params: { type: "string" },
                     message: "must be string",
@@ -11617,7 +11626,7 @@ function validate20(
                         key22.replace(/~/g, "~0").replace(/\//g, "~1") +
                         "/effort",
                       schemaPath:
-                        "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/effort/pattern",
+                        "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/effort/pattern",
                       keyword: "pattern",
                       params: { pattern: "^[a-z][a-z0-9_-]{0,63}$" },
                       message: 'must match pattern "' + "^[a-z][a-z0-9_-]{0,63}$" + '"',
@@ -11637,7 +11646,7 @@ function validate20(
                       key22.replace(/~/g, "~0").replace(/\//g, "~1") +
                       "/effort",
                     schemaPath:
-                      "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/effort/type",
+                      "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/effort/type",
                     keyword: "type",
                     params: { type: "string" },
                     message: "must be string",
@@ -11661,7 +11670,7 @@ function validate20(
                         key22.replace(/~/g, "~0").replace(/\//g, "~1") +
                         "/modelClass",
                       schemaPath:
-                        "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/modelClass/pattern",
+                        "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/modelClass/pattern",
                       keyword: "pattern",
                       params: { pattern: "^[a-z][a-z0-9_-]{0,63}$" },
                       message: 'must match pattern "' + "^[a-z][a-z0-9_-]{0,63}$" + '"',
@@ -11681,7 +11690,7 @@ function validate20(
                       key22.replace(/~/g, "~0").replace(/\//g, "~1") +
                       "/modelClass",
                     schemaPath:
-                      "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/modelClass/type",
+                      "#/properties/user.model_profiles.%7Bid%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/modelClass/type",
                     keyword: "type",
                     params: { type: "string" },
                     message: "must be string",
@@ -11741,11 +11750,11 @@ function validate20(
                 instancePath:
                   instancePath + "/project.bindings.{role}/" + key25.replace(/~/g, "~0").replace(/\//g, "~1"),
                 schemaPath:
-                  "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
+                  "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
                 keyword: "type",
                 params: {
                   type: schema31.properties["project.bindings.{role}"].patternProperties[
-                    "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                   ].type,
                 },
                 message: "must be object,null",
@@ -11763,7 +11772,7 @@ function validate20(
                   instancePath:
                     instancePath + "/project.bindings.{role}/" + key25.replace(/~/g, "~0").replace(/\//g, "~1"),
                   schemaPath:
-                    "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/required",
+                    "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/required",
                   keyword: "required",
                   params: { missingProperty: "chain" },
                   message: "must have required property '" + "chain" + "'",
@@ -11781,7 +11790,7 @@ function validate20(
                     instancePath:
                       instancePath + "/project.bindings.{role}/" + key25.replace(/~/g, "~0").replace(/\//g, "~1"),
                     schemaPath:
-                      "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/additionalProperties",
+                      "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/additionalProperties",
                     keyword: "additionalProperties",
                     params: { additionalProperty: key26 },
                     message: "must NOT have additional properties",
@@ -11810,7 +11819,7 @@ function validate20(
                             "/chain/" +
                             i12,
                           schemaPath:
-                            "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/chain/items/pattern",
+                            "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/chain/items/pattern",
                           keyword: "pattern",
                           params: { pattern: "^[a-z][a-z0-9_-]{0,63}$" },
                           message: 'must match pattern "' + "^[a-z][a-z0-9_-]{0,63}$" + '"',
@@ -11831,7 +11840,7 @@ function validate20(
                           "/chain/" +
                           i12,
                         schemaPath:
-                          "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/chain/items/type",
+                          "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/chain/items/type",
                         keyword: "type",
                         params: { type: "string" },
                         message: "must be string",
@@ -11852,7 +11861,7 @@ function validate20(
                       key25.replace(/~/g, "~0").replace(/\//g, "~1") +
                       "/chain",
                     schemaPath:
-                      "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/chain/type",
+                      "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/chain/type",
                     keyword: "type",
                     params: { type: "array" },
                     message: "must be array",
@@ -11876,7 +11885,7 @@ function validate20(
                         key25.replace(/~/g, "~0").replace(/\//g, "~1") +
                         "/distinct_provider_from",
                       schemaPath:
-                        "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/distinct_provider_from/pattern",
+                        "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/distinct_provider_from/pattern",
                       keyword: "pattern",
                       params: { pattern: "^[a-z][a-z0-9_-]{0,63}$" },
                       message: 'must match pattern "' + "^[a-z][a-z0-9_-]{0,63}$" + '"',
@@ -11896,7 +11905,7 @@ function validate20(
                       key25.replace(/~/g, "~0").replace(/\//g, "~1") +
                       "/distinct_provider_from",
                     schemaPath:
-                      "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/distinct_provider_from/type",
+                      "#/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/properties/distinct_provider_from/type",
                     keyword: "type",
                     params: { type: "string" },
                     message: "must be string",
@@ -14743,11 +14752,11 @@ function validate20(
               const err441 = {
                 instancePath: instancePath + "/decide.chains.{kind}/" + key30.replace(/~/g, "~0").replace(/\//g, "~1"),
                 schemaPath:
-                  "#/properties/decide.chains.%7Bkind%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
+                  "#/properties/decide.chains.%7Bkind%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
                 keyword: "type",
                 params: {
                   type: schema31.properties["decide.chains.{kind}"].patternProperties[
-                    "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                   ].type,
                 },
                 message: "must be array,null",
@@ -14773,7 +14782,7 @@ function validate20(
                         "/" +
                         i29,
                       schemaPath:
-                        "#/properties/decide.chains.%7Bkind%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/items/pattern",
+                        "#/properties/decide.chains.%7Bkind%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/items/pattern",
                       keyword: "pattern",
                       params: { pattern: "^[a-z][a-z0-9_-]{0,63}$" },
                       message: 'must match pattern "' + "^[a-z][a-z0-9_-]{0,63}$" + '"',
@@ -14794,7 +14803,7 @@ function validate20(
                       "/" +
                       i29,
                     schemaPath:
-                      "#/properties/decide.chains.%7Bkind%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/items/type",
+                      "#/properties/decide.chains.%7Bkind%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/items/type",
                     keyword: "type",
                     params: { type: "string" },
                     message: "must be string",
@@ -14854,11 +14863,11 @@ function validate20(
                 instancePath:
                   instancePath + "/decide.thresholds.{kind}/" + key32.replace(/~/g, "~0").replace(/\//g, "~1"),
                 schemaPath:
-                  "#/properties/decide.thresholds.%7Bkind%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
+                  "#/properties/decide.thresholds.%7Bkind%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/type",
                 keyword: "type",
                 params: {
                   type: schema31.properties["decide.thresholds.{kind}"].patternProperties[
-                    "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                   ].type,
                 },
                 message: "must be number,null",
@@ -14876,7 +14885,7 @@ function validate20(
                   instancePath:
                     instancePath + "/decide.thresholds.{kind}/" + key32.replace(/~/g, "~0").replace(/\//g, "~1"),
                   schemaPath:
-                    "#/properties/decide.thresholds.%7Bkind%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/maximum",
+                    "#/properties/decide.thresholds.%7Bkind%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/maximum",
                   keyword: "maximum",
                   params: { comparison: "<=", limit: 1 },
                   message: "must be <= 1",
@@ -14893,7 +14902,7 @@ function validate20(
                   instancePath:
                     instancePath + "/decide.thresholds.{kind}/" + key32.replace(/~/g, "~0").replace(/\//g, "~1"),
                   schemaPath:
-                    "#/properties/decide.thresholds.%7Bkind%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/minimum",
+                    "#/properties/decide.thresholds.%7Bkind%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/minimum",
                   keyword: "minimum",
                   params: { comparison: ">=", limit: 0 },
                   message: "must be >= 0",
@@ -15095,7 +15104,7 @@ function validate20(
               const err458 = {
                 instancePath: instancePath + "/policy.widen.{ruleId}/" + key34.replace(/~/g, "~0").replace(/\//g, "~1"),
                 schemaPath:
-                  "#/properties/policy.widen.%7BruleId%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/oneOf/1/type",
+                  "#/properties/policy.widen.%7BruleId%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/oneOf/1/type",
                 keyword: "type",
                 params: { type: "null" },
                 message: "must be null",
@@ -15121,7 +15130,7 @@ function validate20(
               const err459 = {
                 instancePath: instancePath + "/policy.widen.{ruleId}/" + key34.replace(/~/g, "~0").replace(/\//g, "~1"),
                 schemaPath:
-                  "#/properties/policy.widen.%7BruleId%7D/patternProperties/%5E(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/oneOf",
+                  "#/properties/policy.widen.%7BruleId%7D/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)(%3F%3A(%3F!(%3F%3Aconstructor%7Cprototype)(%3F!%5Ba-z0-9_-%5D))%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/oneOf",
                 keyword: "oneOf",
                 params: { passingSchemas: passing21 },
                 message: "must match exactly one schema in oneOf",
@@ -15188,105 +15197,104 @@ const schema99 = {
     "A change to the machine layer: only keys whose max_layer is machine or above (and min_layer, if set, at or below), and no policy key; null unsets a key.",
   type: "object",
   $ref: "urn:factory:settings:SettingsPatch:1",
-  propertyNames: {
-    enum: [
-      "project.skills.follow",
-      "project.skills.source",
-      "runtime.resolve_at",
-      "project.work_types.{id}.pack_version",
-      "pack.work_type.{id}.migrate_in_flight",
-      "promotion.strategy.{kind}",
-      "machine.release.channel",
-      "project.release.allow_canary",
-      "user.release.canary_scope",
-      "user.release.promote_after",
-      "user.release.rollback_on",
-      "user.release.auto_rollback",
-      "user.release.max_live_builds",
-      "user.evals.schedule",
-      "providers.cli_update_cadence",
-      "contracts.supported_majors",
-      "machine.parallelism.max_sessions",
-      "machine.parallelism.provider.claude",
-      "machine.parallelism.provider.codex",
-      "machine.parallelism.provider.agy",
-      "machine.concurrency.communicator_reserve",
-      "user.parallelism.global_max",
-      "project.parallelism.max_sessions",
-      "project.parallelism.per_item",
-      "leases.max_wait_hold",
-      "items.max_lineage_depth",
-      "work_type.{id}.loop_caps.{edge}",
-      "limits.max_transitions",
-      "poc.box_action",
-      "poc.time_box",
-      "bug.needs_info.auto_close_after",
-      "intake.self_improvement.enabled",
-      "project.intake.untrusted_comments",
-      "project.missing_credential.route",
-      "project.release.on_partial",
-      "project.incident.auto_rollback",
-      "run.turns_per_history",
-      "run.idle_sandbox_ttl",
-      "run.max_recoveries",
-      "run.on_backbone_unavailable",
-      "item.history_soft_limit",
-      "pack.runs.resume_policy",
-      "channel.delivery",
-      "redirect_on_dead_addressee",
-      "channel.ask_deadline",
-      "channel.spawn_on_ask",
-      "project.channel.steer_from_roles",
-      "project.steer.verify",
-      "project.steer.on_violation",
-      "user.attach.default_mode",
-      "project.attach.interactive_allowed",
-      "machine.attach.transport",
-      "user.communication.steer_confirm",
-      "communicator.live_checkin",
-      "spend.warn_thresholds",
-      "spend.hard_cap",
-      "session.skills",
-      "check_in.triggers",
-      "human_step.remind_schedule",
-      "machine.providers.claude.cli_version",
-      "machine.providers.codex.cli_version",
-      "machine.providers.agy.cli_version",
-      "machine.providers.claude.self_test",
-      "machine.providers.codex.self_test",
-      "machine.providers.agy.self_test",
-      "machine.providers.claude",
-      "machine.providers.codex",
-      "machine.providers.agy",
-      "machine.capabilities",
-      "user.model_profiles.{id}",
-      "project.bindings.{role}",
-      "project.bindings.removal_mode",
-      "failover.wait_under",
-      "failover.on_exhausted",
-      "project.placement",
-      "temporal.namespace_mode",
-      "evidence.commit_timeout",
-      "evidence.journal.max_bytes",
-      "evidence.journal.ingest_interval",
-      "reconcile.interval",
-      "recovery.boot_deadline",
-      "outbox.relay_interval",
-      "outbox.stale_after",
-      "outbox.retention",
-      "retention.transcripts",
-      "retention.summaries",
-      "observability.capture_content",
-      "observability.trace_retention",
-      "usage.quota.stale_after",
-      "ledger.chain",
-      "artifacts.root",
-      "decide.local.endpoint",
-      "decide.local.model",
-      "decide.chains.{kind}",
-      "decide.thresholds.{kind}",
-      "decide.ship_gate.quorum_voters",
-    ],
+  additionalProperties: false,
+  properties: {
+    "project.skills.follow": true,
+    "project.skills.source": true,
+    "runtime.resolve_at": true,
+    "project.work_types.{id}.pack_version": true,
+    "pack.work_type.{id}.migrate_in_flight": true,
+    "promotion.strategy.{kind}": true,
+    "machine.release.channel": true,
+    "project.release.allow_canary": true,
+    "user.release.canary_scope": true,
+    "user.release.promote_after": true,
+    "user.release.rollback_on": true,
+    "user.release.auto_rollback": true,
+    "user.release.max_live_builds": true,
+    "user.evals.schedule": true,
+    "providers.cli_update_cadence": true,
+    "contracts.supported_majors": true,
+    "machine.parallelism.max_sessions": true,
+    "machine.parallelism.provider.claude": true,
+    "machine.parallelism.provider.codex": true,
+    "machine.parallelism.provider.agy": true,
+    "machine.concurrency.communicator_reserve": true,
+    "user.parallelism.global_max": true,
+    "project.parallelism.max_sessions": true,
+    "project.parallelism.per_item": true,
+    "leases.max_wait_hold": true,
+    "items.max_lineage_depth": true,
+    "work_type.{id}.loop_caps.{edge}": true,
+    "limits.max_transitions": true,
+    "poc.box_action": true,
+    "poc.time_box": true,
+    "bug.needs_info.auto_close_after": true,
+    "intake.self_improvement.enabled": true,
+    "project.intake.untrusted_comments": true,
+    "project.missing_credential.route": true,
+    "project.release.on_partial": true,
+    "project.incident.auto_rollback": true,
+    "run.turns_per_history": true,
+    "run.idle_sandbox_ttl": true,
+    "run.max_recoveries": true,
+    "run.on_backbone_unavailable": true,
+    "item.history_soft_limit": true,
+    "pack.runs.resume_policy": true,
+    "channel.delivery": true,
+    redirect_on_dead_addressee: true,
+    "channel.ask_deadline": true,
+    "channel.spawn_on_ask": true,
+    "project.channel.steer_from_roles": true,
+    "project.steer.verify": true,
+    "project.steer.on_violation": true,
+    "user.attach.default_mode": true,
+    "project.attach.interactive_allowed": true,
+    "machine.attach.transport": true,
+    "user.communication.steer_confirm": true,
+    "communicator.live_checkin": true,
+    "spend.warn_thresholds": true,
+    "spend.hard_cap": true,
+    "session.skills": true,
+    "check_in.triggers": true,
+    "human_step.remind_schedule": true,
+    "machine.providers.claude.cli_version": true,
+    "machine.providers.codex.cli_version": true,
+    "machine.providers.agy.cli_version": true,
+    "machine.providers.claude.self_test": true,
+    "machine.providers.codex.self_test": true,
+    "machine.providers.agy.self_test": true,
+    "machine.providers.claude": true,
+    "machine.providers.codex": true,
+    "machine.providers.agy": true,
+    "machine.capabilities": true,
+    "user.model_profiles.{id}": true,
+    "project.bindings.{role}": true,
+    "project.bindings.removal_mode": true,
+    "failover.wait_under": true,
+    "failover.on_exhausted": true,
+    "project.placement": true,
+    "temporal.namespace_mode": true,
+    "evidence.commit_timeout": true,
+    "evidence.journal.max_bytes": true,
+    "evidence.journal.ingest_interval": true,
+    "reconcile.interval": true,
+    "recovery.boot_deadline": true,
+    "outbox.relay_interval": true,
+    "outbox.stale_after": true,
+    "outbox.retention": true,
+    "retention.transcripts": true,
+    "retention.summaries": true,
+    "observability.capture_content": true,
+    "observability.trace_retention": true,
+    "usage.quota.stale_after": true,
+    "ledger.chain": true,
+    "artifacts.root": true,
+    "decide.local.endpoint": true,
+    "decide.local.model": true,
+    "decide.chains.{kind}": true,
+    "decide.thresholds.{kind}": true,
+    "decide.ship_gate.quorum_voters": true,
   },
 };
 function validate25(
@@ -15309,114 +15317,13 @@ function validate25(
   }
   if (data && typeof data == "object" && !Array.isArray(data)) {
     for (const key0 in data) {
-      const _errs1 = errors;
-      if (
-        !(
-          key0 === "project.skills.follow" ||
-          key0 === "project.skills.source" ||
-          key0 === "runtime.resolve_at" ||
-          key0 === "project.work_types.{id}.pack_version" ||
-          key0 === "pack.work_type.{id}.migrate_in_flight" ||
-          key0 === "promotion.strategy.{kind}" ||
-          key0 === "machine.release.channel" ||
-          key0 === "project.release.allow_canary" ||
-          key0 === "user.release.canary_scope" ||
-          key0 === "user.release.promote_after" ||
-          key0 === "user.release.rollback_on" ||
-          key0 === "user.release.auto_rollback" ||
-          key0 === "user.release.max_live_builds" ||
-          key0 === "user.evals.schedule" ||
-          key0 === "providers.cli_update_cadence" ||
-          key0 === "contracts.supported_majors" ||
-          key0 === "machine.parallelism.max_sessions" ||
-          key0 === "machine.parallelism.provider.claude" ||
-          key0 === "machine.parallelism.provider.codex" ||
-          key0 === "machine.parallelism.provider.agy" ||
-          key0 === "machine.concurrency.communicator_reserve" ||
-          key0 === "user.parallelism.global_max" ||
-          key0 === "project.parallelism.max_sessions" ||
-          key0 === "project.parallelism.per_item" ||
-          key0 === "leases.max_wait_hold" ||
-          key0 === "items.max_lineage_depth" ||
-          key0 === "work_type.{id}.loop_caps.{edge}" ||
-          key0 === "limits.max_transitions" ||
-          key0 === "poc.box_action" ||
-          key0 === "poc.time_box" ||
-          key0 === "bug.needs_info.auto_close_after" ||
-          key0 === "intake.self_improvement.enabled" ||
-          key0 === "project.intake.untrusted_comments" ||
-          key0 === "project.missing_credential.route" ||
-          key0 === "project.release.on_partial" ||
-          key0 === "project.incident.auto_rollback" ||
-          key0 === "run.turns_per_history" ||
-          key0 === "run.idle_sandbox_ttl" ||
-          key0 === "run.max_recoveries" ||
-          key0 === "run.on_backbone_unavailable" ||
-          key0 === "item.history_soft_limit" ||
-          key0 === "pack.runs.resume_policy" ||
-          key0 === "channel.delivery" ||
-          key0 === "redirect_on_dead_addressee" ||
-          key0 === "channel.ask_deadline" ||
-          key0 === "channel.spawn_on_ask" ||
-          key0 === "project.channel.steer_from_roles" ||
-          key0 === "project.steer.verify" ||
-          key0 === "project.steer.on_violation" ||
-          key0 === "user.attach.default_mode" ||
-          key0 === "project.attach.interactive_allowed" ||
-          key0 === "machine.attach.transport" ||
-          key0 === "user.communication.steer_confirm" ||
-          key0 === "communicator.live_checkin" ||
-          key0 === "spend.warn_thresholds" ||
-          key0 === "spend.hard_cap" ||
-          key0 === "session.skills" ||
-          key0 === "check_in.triggers" ||
-          key0 === "human_step.remind_schedule" ||
-          key0 === "machine.providers.claude.cli_version" ||
-          key0 === "machine.providers.codex.cli_version" ||
-          key0 === "machine.providers.agy.cli_version" ||
-          key0 === "machine.providers.claude.self_test" ||
-          key0 === "machine.providers.codex.self_test" ||
-          key0 === "machine.providers.agy.self_test" ||
-          key0 === "machine.providers.claude" ||
-          key0 === "machine.providers.codex" ||
-          key0 === "machine.providers.agy" ||
-          key0 === "machine.capabilities" ||
-          key0 === "user.model_profiles.{id}" ||
-          key0 === "project.bindings.{role}" ||
-          key0 === "project.bindings.removal_mode" ||
-          key0 === "failover.wait_under" ||
-          key0 === "failover.on_exhausted" ||
-          key0 === "project.placement" ||
-          key0 === "temporal.namespace_mode" ||
-          key0 === "evidence.commit_timeout" ||
-          key0 === "evidence.journal.max_bytes" ||
-          key0 === "evidence.journal.ingest_interval" ||
-          key0 === "reconcile.interval" ||
-          key0 === "recovery.boot_deadline" ||
-          key0 === "outbox.relay_interval" ||
-          key0 === "outbox.stale_after" ||
-          key0 === "outbox.retention" ||
-          key0 === "retention.transcripts" ||
-          key0 === "retention.summaries" ||
-          key0 === "observability.capture_content" ||
-          key0 === "observability.trace_retention" ||
-          key0 === "usage.quota.stale_after" ||
-          key0 === "ledger.chain" ||
-          key0 === "artifacts.root" ||
-          key0 === "decide.local.endpoint" ||
-          key0 === "decide.local.model" ||
-          key0 === "decide.chains.{kind}" ||
-          key0 === "decide.thresholds.{kind}" ||
-          key0 === "decide.ship_gate.quorum_voters"
-        )
-      ) {
+      if (!func1.call(schema99.properties, key0)) {
         const err0 = {
           instancePath,
-          schemaPath: "#/propertyNames/enum",
-          keyword: "enum",
-          params: { allowedValues: schema99.propertyNames.enum },
-          message: "must be equal to one of the allowed values",
-          propertyName: key0,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
         };
         if (vErrors === null) {
           vErrors = [err0];
@@ -15425,25 +15332,9 @@ function validate25(
         }
         errors++;
       }
-      var valid0 = _errs1 === errors;
-      if (!valid0) {
-        const err1 = {
-          instancePath,
-          schemaPath: "#/propertyNames",
-          keyword: "propertyNames",
-          params: { propertyName: key0 },
-          message: "property name must be valid",
-        };
-        if (vErrors === null) {
-          vErrors = [err1];
-        } else {
-          vErrors.push(err1);
-        }
-        errors++;
-      }
     }
   } else {
-    const err2 = {
+    const err1 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -15451,9 +15342,9 @@ function validate25(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err2];
+      vErrors = [err1];
     } else {
-      vErrors.push(err2);
+      vErrors.push(err1);
     }
     errors++;
   }
@@ -15470,79 +15361,78 @@ const schema100 = {
     "A change to the project layer: only keys whose max_layer is project or above (and min_layer, if set, at or below); null unsets a key.",
   type: "object",
   $ref: "urn:factory:settings:SettingsPatch:1",
-  propertyNames: {
-    enum: [
-      "project.skills.follow",
-      "project.skills.source",
-      "runtime.resolve_at",
-      "project.work_types.{id}.pack_version",
-      "pack.work_type.{id}.migrate_in_flight",
-      "project.release.allow_canary",
-      "user.release.canary_scope",
-      "project.parallelism.max_sessions",
-      "project.parallelism.per_item",
-      "leases.max_wait_hold",
-      "items.max_lineage_depth",
-      "work_type.{id}.loop_caps.{edge}",
-      "limits.max_transitions",
-      "poc.box_action",
-      "poc.time_box",
-      "bug.needs_info.auto_close_after",
-      "project.intake.untrusted_comments",
-      "project.missing_credential.route",
-      "project.release.on_partial",
-      "project.incident.auto_rollback",
-      "run.turns_per_history",
-      "run.idle_sandbox_ttl",
-      "run.max_recoveries",
-      "run.on_backbone_unavailable",
-      "pack.runs.resume_policy",
-      "channel.delivery",
-      "redirect_on_dead_addressee",
-      "channel.ask_deadline",
-      "channel.spawn_on_ask",
-      "project.channel.steer_from_roles",
-      "project.steer.verify",
-      "project.steer.on_violation",
-      "project.attach.interactive_allowed",
-      "communicator.live_checkin",
-      "spend.warn_thresholds",
-      "spend.hard_cap",
-      "session.skills",
-      "session.tools",
-      "check_in.triggers",
-      "human_step.remind_schedule",
-      "project.bindings.{role}",
-      "project.bindings.removal_mode",
-      "failover.wait_under",
-      "failover.on_exhausted",
-      "project.placement",
-      "policy.preset",
-      "policy.hard_deny",
-      "policy.protected_paths",
-      "policy.approval.action_ttl",
-      "policy.approval.t2_quorum_allowed",
-      "approvals.approver",
-      "project.ship_gate.policy",
-      "project.boundary",
-      "project.trust.sources",
-      "taint.pinned_dependencies",
-      "ci.tainted_mode",
-      "project.ci.runners",
-      "research.sensitive_web",
-      "research.release.max_bytes",
-      "research.trusted_origins",
-      "policy.research.mode",
-      "secrets.on_detect",
-      "project.knowledge.shared_scopes",
-      "retention.transcripts",
-      "retention.summaries",
-      "project.configuration",
-      "decide.chains.{kind}",
-      "decide.thresholds.{kind}",
-      "decide.ship_gate.quorum_voters",
-      "policy.widen.{ruleId}",
-    ],
+  additionalProperties: false,
+  properties: {
+    "project.skills.follow": true,
+    "project.skills.source": true,
+    "runtime.resolve_at": true,
+    "project.work_types.{id}.pack_version": true,
+    "pack.work_type.{id}.migrate_in_flight": true,
+    "project.release.allow_canary": true,
+    "user.release.canary_scope": true,
+    "project.parallelism.max_sessions": true,
+    "project.parallelism.per_item": true,
+    "leases.max_wait_hold": true,
+    "items.max_lineage_depth": true,
+    "work_type.{id}.loop_caps.{edge}": true,
+    "limits.max_transitions": true,
+    "poc.box_action": true,
+    "poc.time_box": true,
+    "bug.needs_info.auto_close_after": true,
+    "project.intake.untrusted_comments": true,
+    "project.missing_credential.route": true,
+    "project.release.on_partial": true,
+    "project.incident.auto_rollback": true,
+    "run.turns_per_history": true,
+    "run.idle_sandbox_ttl": true,
+    "run.max_recoveries": true,
+    "run.on_backbone_unavailable": true,
+    "pack.runs.resume_policy": true,
+    "channel.delivery": true,
+    redirect_on_dead_addressee: true,
+    "channel.ask_deadline": true,
+    "channel.spawn_on_ask": true,
+    "project.channel.steer_from_roles": true,
+    "project.steer.verify": true,
+    "project.steer.on_violation": true,
+    "project.attach.interactive_allowed": true,
+    "communicator.live_checkin": true,
+    "spend.warn_thresholds": true,
+    "spend.hard_cap": true,
+    "session.skills": true,
+    "session.tools": true,
+    "check_in.triggers": true,
+    "human_step.remind_schedule": true,
+    "project.bindings.{role}": true,
+    "project.bindings.removal_mode": true,
+    "failover.wait_under": true,
+    "failover.on_exhausted": true,
+    "project.placement": true,
+    "policy.preset": true,
+    "policy.hard_deny": true,
+    "policy.protected_paths": true,
+    "policy.approval.action_ttl": true,
+    "policy.approval.t2_quorum_allowed": true,
+    "approvals.approver": true,
+    "project.ship_gate.policy": true,
+    "project.boundary": true,
+    "project.trust.sources": true,
+    "taint.pinned_dependencies": true,
+    "ci.tainted_mode": true,
+    "project.ci.runners": true,
+    "research.sensitive_web": true,
+    "research.release.max_bytes": true,
+    "research.trusted_origins": true,
+    "policy.research.mode": true,
+    "secrets.on_detect": true,
+    "project.knowledge.shared_scopes": true,
+    "retention.transcripts": true,
+    "retention.summaries": true,
+    "project.configuration": true,
+    "decide.chains.{kind}": true,
+    "decide.thresholds.{kind}": true,
+    "decide.ship_gate.quorum_voters": true,
+    "policy.widen.{ruleId}": true,
   },
 };
 function validate27(
@@ -15565,88 +15455,13 @@ function validate27(
   }
   if (data && typeof data == "object" && !Array.isArray(data)) {
     for (const key0 in data) {
-      const _errs1 = errors;
-      if (
-        !(
-          key0 === "project.skills.follow" ||
-          key0 === "project.skills.source" ||
-          key0 === "runtime.resolve_at" ||
-          key0 === "project.work_types.{id}.pack_version" ||
-          key0 === "pack.work_type.{id}.migrate_in_flight" ||
-          key0 === "project.release.allow_canary" ||
-          key0 === "user.release.canary_scope" ||
-          key0 === "project.parallelism.max_sessions" ||
-          key0 === "project.parallelism.per_item" ||
-          key0 === "leases.max_wait_hold" ||
-          key0 === "items.max_lineage_depth" ||
-          key0 === "work_type.{id}.loop_caps.{edge}" ||
-          key0 === "limits.max_transitions" ||
-          key0 === "poc.box_action" ||
-          key0 === "poc.time_box" ||
-          key0 === "bug.needs_info.auto_close_after" ||
-          key0 === "project.intake.untrusted_comments" ||
-          key0 === "project.missing_credential.route" ||
-          key0 === "project.release.on_partial" ||
-          key0 === "project.incident.auto_rollback" ||
-          key0 === "run.turns_per_history" ||
-          key0 === "run.idle_sandbox_ttl" ||
-          key0 === "run.max_recoveries" ||
-          key0 === "run.on_backbone_unavailable" ||
-          key0 === "pack.runs.resume_policy" ||
-          key0 === "channel.delivery" ||
-          key0 === "redirect_on_dead_addressee" ||
-          key0 === "channel.ask_deadline" ||
-          key0 === "channel.spawn_on_ask" ||
-          key0 === "project.channel.steer_from_roles" ||
-          key0 === "project.steer.verify" ||
-          key0 === "project.steer.on_violation" ||
-          key0 === "project.attach.interactive_allowed" ||
-          key0 === "communicator.live_checkin" ||
-          key0 === "spend.warn_thresholds" ||
-          key0 === "spend.hard_cap" ||
-          key0 === "session.skills" ||
-          key0 === "session.tools" ||
-          key0 === "check_in.triggers" ||
-          key0 === "human_step.remind_schedule" ||
-          key0 === "project.bindings.{role}" ||
-          key0 === "project.bindings.removal_mode" ||
-          key0 === "failover.wait_under" ||
-          key0 === "failover.on_exhausted" ||
-          key0 === "project.placement" ||
-          key0 === "policy.preset" ||
-          key0 === "policy.hard_deny" ||
-          key0 === "policy.protected_paths" ||
-          key0 === "policy.approval.action_ttl" ||
-          key0 === "policy.approval.t2_quorum_allowed" ||
-          key0 === "approvals.approver" ||
-          key0 === "project.ship_gate.policy" ||
-          key0 === "project.boundary" ||
-          key0 === "project.trust.sources" ||
-          key0 === "taint.pinned_dependencies" ||
-          key0 === "ci.tainted_mode" ||
-          key0 === "project.ci.runners" ||
-          key0 === "research.sensitive_web" ||
-          key0 === "research.release.max_bytes" ||
-          key0 === "research.trusted_origins" ||
-          key0 === "policy.research.mode" ||
-          key0 === "secrets.on_detect" ||
-          key0 === "project.knowledge.shared_scopes" ||
-          key0 === "retention.transcripts" ||
-          key0 === "retention.summaries" ||
-          key0 === "project.configuration" ||
-          key0 === "decide.chains.{kind}" ||
-          key0 === "decide.thresholds.{kind}" ||
-          key0 === "decide.ship_gate.quorum_voters" ||
-          key0 === "policy.widen.{ruleId}"
-        )
-      ) {
+      if (!func1.call(schema100.properties, key0)) {
         const err0 = {
           instancePath,
-          schemaPath: "#/propertyNames/enum",
-          keyword: "enum",
-          params: { allowedValues: schema100.propertyNames.enum },
-          message: "must be equal to one of the allowed values",
-          propertyName: key0,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
         };
         if (vErrors === null) {
           vErrors = [err0];
@@ -15655,25 +15470,9 @@ function validate27(
         }
         errors++;
       }
-      var valid0 = _errs1 === errors;
-      if (!valid0) {
-        const err1 = {
-          instancePath,
-          schemaPath: "#/propertyNames",
-          keyword: "propertyNames",
-          params: { propertyName: key0 },
-          message: "property name must be valid",
-        };
-        if (vErrors === null) {
-          vErrors = [err1];
-        } else {
-          vErrors.push(err1);
-        }
-        errors++;
-      }
     }
   } else {
-    const err2 = {
+    const err1 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -15681,9 +15480,9 @@ function validate27(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err2];
+      vErrors = [err1];
     } else {
-      vErrors.push(err2);
+      vErrors.push(err1);
     }
     errors++;
   }
@@ -15700,17 +15499,16 @@ const schema101 = {
     "A change to the role layer: only keys whose max_layer is role or above (and min_layer, if set, at or below); null unsets a key.",
   type: "object",
   $ref: "urn:factory:settings:SettingsPatch:1",
-  propertyNames: {
-    enum: [
-      "leases.max_wait_hold",
-      "poc.time_box",
-      "channel.ask_deadline",
-      "session.skills",
-      "session.tools",
-      "check_in.triggers",
-      "project.bindings.{role}",
-      "policy.hard_deny",
-    ],
+  additionalProperties: false,
+  properties: {
+    "leases.max_wait_hold": true,
+    "poc.time_box": true,
+    "channel.ask_deadline": true,
+    "session.skills": true,
+    "session.tools": true,
+    "check_in.triggers": true,
+    "project.bindings.{role}": true,
+    "policy.hard_deny": true,
   },
 };
 function validate29(
@@ -15733,7 +15531,6 @@ function validate29(
   }
   if (data && typeof data == "object" && !Array.isArray(data)) {
     for (const key0 in data) {
-      const _errs1 = errors;
       if (
         !(
           key0 === "leases.max_wait_hold" ||
@@ -15748,11 +15545,10 @@ function validate29(
       ) {
         const err0 = {
           instancePath,
-          schemaPath: "#/propertyNames/enum",
-          keyword: "enum",
-          params: { allowedValues: schema101.propertyNames.enum },
-          message: "must be equal to one of the allowed values",
-          propertyName: key0,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
         };
         if (vErrors === null) {
           vErrors = [err0];
@@ -15761,25 +15557,9 @@ function validate29(
         }
         errors++;
       }
-      var valid0 = _errs1 === errors;
-      if (!valid0) {
-        const err1 = {
-          instancePath,
-          schemaPath: "#/propertyNames",
-          keyword: "propertyNames",
-          params: { propertyName: key0 },
-          message: "property name must be valid",
-        };
-        if (vErrors === null) {
-          vErrors = [err1];
-        } else {
-          vErrors.push(err1);
-        }
-        errors++;
-      }
     }
   } else {
-    const err2 = {
+    const err1 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -15787,9 +15567,9 @@ function validate29(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err2];
+      vErrors = [err1];
     } else {
-      vErrors.push(err2);
+      vErrors.push(err1);
     }
     errors++;
   }
@@ -15806,7 +15586,8 @@ const schema102 = {
     "A change to the session layer: only keys whose max_layer is session or above (and min_layer, if set, at or below); null unsets a key.",
   type: "object",
   $ref: "urn:factory:settings:SettingsPatch:1",
-  propertyNames: { enum: ["poc.time_box", "project.bindings.{role}", "policy.hard_deny"] },
+  additionalProperties: false,
+  properties: { "poc.time_box": true, "project.bindings.{role}": true, "policy.hard_deny": true },
 };
 function validate31(
   data,
@@ -15828,15 +15609,13 @@ function validate31(
   }
   if (data && typeof data == "object" && !Array.isArray(data)) {
     for (const key0 in data) {
-      const _errs1 = errors;
       if (!(key0 === "poc.time_box" || key0 === "project.bindings.{role}" || key0 === "policy.hard_deny")) {
         const err0 = {
           instancePath,
-          schemaPath: "#/propertyNames/enum",
-          keyword: "enum",
-          params: { allowedValues: schema102.propertyNames.enum },
-          message: "must be equal to one of the allowed values",
-          propertyName: key0,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
         };
         if (vErrors === null) {
           vErrors = [err0];
@@ -15845,25 +15624,9 @@ function validate31(
         }
         errors++;
       }
-      var valid0 = _errs1 === errors;
-      if (!valid0) {
-        const err1 = {
-          instancePath,
-          schemaPath: "#/propertyNames",
-          keyword: "propertyNames",
-          params: { propertyName: key0 },
-          message: "property name must be valid",
-        };
-        if (vErrors === null) {
-          vErrors = [err1];
-        } else {
-          vErrors.push(err1);
-        }
-        errors++;
-      }
     }
   } else {
-    const err2 = {
+    const err1 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -15871,9 +15634,9 @@ function validate31(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err2];
+      vErrors = [err1];
     } else {
-      vErrors.push(err2);
+      vErrors.push(err1);
     }
     errors++;
   }
@@ -15890,17 +15653,16 @@ const schema103 = {
     "A change to the stage layer: only keys whose max_layer is stage or above (and min_layer, if set, at or below); null unsets a key.",
   type: "object",
   $ref: "urn:factory:settings:SettingsPatch:1",
-  propertyNames: {
-    enum: [
-      "leases.max_wait_hold",
-      "poc.time_box",
-      "channel.ask_deadline",
-      "session.skills",
-      "session.tools",
-      "check_in.triggers",
-      "project.bindings.{role}",
-      "policy.hard_deny",
-    ],
+  additionalProperties: false,
+  properties: {
+    "leases.max_wait_hold": true,
+    "poc.time_box": true,
+    "channel.ask_deadline": true,
+    "session.skills": true,
+    "session.tools": true,
+    "check_in.triggers": true,
+    "project.bindings.{role}": true,
+    "policy.hard_deny": true,
   },
 };
 function validate33(
@@ -15923,7 +15685,6 @@ function validate33(
   }
   if (data && typeof data == "object" && !Array.isArray(data)) {
     for (const key0 in data) {
-      const _errs1 = errors;
       if (
         !(
           key0 === "leases.max_wait_hold" ||
@@ -15938,11 +15699,10 @@ function validate33(
       ) {
         const err0 = {
           instancePath,
-          schemaPath: "#/propertyNames/enum",
-          keyword: "enum",
-          params: { allowedValues: schema103.propertyNames.enum },
-          message: "must be equal to one of the allowed values",
-          propertyName: key0,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
         };
         if (vErrors === null) {
           vErrors = [err0];
@@ -15951,25 +15711,9 @@ function validate33(
         }
         errors++;
       }
-      var valid0 = _errs1 === errors;
-      if (!valid0) {
-        const err1 = {
-          instancePath,
-          schemaPath: "#/propertyNames",
-          keyword: "propertyNames",
-          params: { propertyName: key0 },
-          message: "property name must be valid",
-        };
-        if (vErrors === null) {
-          vErrors = [err1];
-        } else {
-          vErrors.push(err1);
-        }
-        errors++;
-      }
     }
   } else {
-    const err2 = {
+    const err1 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -15977,9 +15721,9 @@ function validate33(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err2];
+      vErrors = [err1];
     } else {
-      vErrors.push(err2);
+      vErrors.push(err1);
     }
     errors++;
   }
@@ -15996,94 +15740,93 @@ const schema104 = {
     "A change to the user layer: only keys whose max_layer is user or above (and min_layer, if set, at or below); null unsets a key.",
   type: "object",
   $ref: "urn:factory:settings:SettingsPatch:1",
-  propertyNames: {
-    enum: [
-      "project.skills.follow",
-      "project.skills.source",
-      "runtime.resolve_at",
-      "project.work_types.{id}.pack_version",
-      "pack.work_type.{id}.migrate_in_flight",
-      "promotion.strategy.{kind}",
-      "project.release.allow_canary",
-      "user.release.canary_scope",
-      "user.release.promote_after",
-      "user.release.rollback_on",
-      "user.release.auto_rollback",
-      "user.release.max_live_builds",
-      "user.evals.schedule",
-      "user.parallelism.global_max",
-      "project.parallelism.max_sessions",
-      "project.parallelism.per_item",
-      "leases.max_wait_hold",
-      "items.max_lineage_depth",
-      "work_type.{id}.loop_caps.{edge}",
-      "limits.max_transitions",
-      "poc.box_action",
-      "poc.time_box",
-      "bug.needs_info.auto_close_after",
-      "intake.self_improvement.enabled",
-      "project.intake.untrusted_comments",
-      "project.missing_credential.route",
-      "project.release.on_partial",
-      "project.incident.auto_rollback",
-      "run.turns_per_history",
-      "run.idle_sandbox_ttl",
-      "run.max_recoveries",
-      "run.on_backbone_unavailable",
-      "pack.runs.resume_policy",
-      "channel.delivery",
-      "redirect_on_dead_addressee",
-      "channel.ask_deadline",
-      "channel.spawn_on_ask",
-      "project.channel.steer_from_roles",
-      "project.steer.verify",
-      "project.steer.on_violation",
-      "user.attach.default_mode",
-      "project.attach.interactive_allowed",
-      "user.communication.steer_confirm",
-      "communicator.live_checkin",
-      "spend.warn_thresholds",
-      "spend.hard_cap",
-      "session.skills",
-      "session.tools",
-      "check_in.triggers",
-      "human_step.remind_schedule",
-      "user.model_profiles.{id}",
-      "project.bindings.{role}",
-      "project.bindings.removal_mode",
-      "failover.wait_under",
-      "failover.on_exhausted",
-      "project.placement",
-      "policy.preset",
-      "policy.hard_deny",
-      "policy.protected_paths",
-      "policy.approval.action_ttl",
-      "policy.cache_max_age",
-      "policy.approval.t2_quorum_allowed",
-      "approvals.approver",
-      "approvals.structured_facts_model",
-      "project.ship_gate.policy",
-      "project.boundary",
-      "project.trust.sources",
-      "taint.pinned_dependencies",
-      "ci.tainted_mode",
-      "project.ci.runners",
-      "research.sensitive_web",
-      "research.release.max_bytes",
-      "research.trusted_origins",
-      "policy.research.mode",
-      "secrets.on_detect",
-      "project.knowledge.shared_scopes",
-      "retention.transcripts",
-      "retention.summaries",
-      "decide.chains.{kind}",
-      "decide.thresholds.{kind}",
-      "decide.ship_gate.quorum_voters",
-      "auth.allow_token_in_sandbox.claude",
-      "auth.allow_token_in_sandbox.codex",
-      "auth.allow_token_in_sandbox.agy",
-      "decide.hosted.enabled",
-    ],
+  additionalProperties: false,
+  properties: {
+    "project.skills.follow": true,
+    "project.skills.source": true,
+    "runtime.resolve_at": true,
+    "project.work_types.{id}.pack_version": true,
+    "pack.work_type.{id}.migrate_in_flight": true,
+    "promotion.strategy.{kind}": true,
+    "project.release.allow_canary": true,
+    "user.release.canary_scope": true,
+    "user.release.promote_after": true,
+    "user.release.rollback_on": true,
+    "user.release.auto_rollback": true,
+    "user.release.max_live_builds": true,
+    "user.evals.schedule": true,
+    "user.parallelism.global_max": true,
+    "project.parallelism.max_sessions": true,
+    "project.parallelism.per_item": true,
+    "leases.max_wait_hold": true,
+    "items.max_lineage_depth": true,
+    "work_type.{id}.loop_caps.{edge}": true,
+    "limits.max_transitions": true,
+    "poc.box_action": true,
+    "poc.time_box": true,
+    "bug.needs_info.auto_close_after": true,
+    "intake.self_improvement.enabled": true,
+    "project.intake.untrusted_comments": true,
+    "project.missing_credential.route": true,
+    "project.release.on_partial": true,
+    "project.incident.auto_rollback": true,
+    "run.turns_per_history": true,
+    "run.idle_sandbox_ttl": true,
+    "run.max_recoveries": true,
+    "run.on_backbone_unavailable": true,
+    "pack.runs.resume_policy": true,
+    "channel.delivery": true,
+    redirect_on_dead_addressee: true,
+    "channel.ask_deadline": true,
+    "channel.spawn_on_ask": true,
+    "project.channel.steer_from_roles": true,
+    "project.steer.verify": true,
+    "project.steer.on_violation": true,
+    "user.attach.default_mode": true,
+    "project.attach.interactive_allowed": true,
+    "user.communication.steer_confirm": true,
+    "communicator.live_checkin": true,
+    "spend.warn_thresholds": true,
+    "spend.hard_cap": true,
+    "session.skills": true,
+    "session.tools": true,
+    "check_in.triggers": true,
+    "human_step.remind_schedule": true,
+    "user.model_profiles.{id}": true,
+    "project.bindings.{role}": true,
+    "project.bindings.removal_mode": true,
+    "failover.wait_under": true,
+    "failover.on_exhausted": true,
+    "project.placement": true,
+    "policy.preset": true,
+    "policy.hard_deny": true,
+    "policy.protected_paths": true,
+    "policy.approval.action_ttl": true,
+    "policy.cache_max_age": true,
+    "policy.approval.t2_quorum_allowed": true,
+    "approvals.approver": true,
+    "approvals.structured_facts_model": true,
+    "project.ship_gate.policy": true,
+    "project.boundary": true,
+    "project.trust.sources": true,
+    "taint.pinned_dependencies": true,
+    "ci.tainted_mode": true,
+    "project.ci.runners": true,
+    "research.sensitive_web": true,
+    "research.release.max_bytes": true,
+    "research.trusted_origins": true,
+    "policy.research.mode": true,
+    "secrets.on_detect": true,
+    "project.knowledge.shared_scopes": true,
+    "retention.transcripts": true,
+    "retention.summaries": true,
+    "decide.chains.{kind}": true,
+    "decide.thresholds.{kind}": true,
+    "decide.ship_gate.quorum_voters": true,
+    "auth.allow_token_in_sandbox.claude": true,
+    "auth.allow_token_in_sandbox.codex": true,
+    "auth.allow_token_in_sandbox.agy": true,
+    "decide.hosted.enabled": true,
   },
 };
 function validate35(
@@ -16106,103 +15849,13 @@ function validate35(
   }
   if (data && typeof data == "object" && !Array.isArray(data)) {
     for (const key0 in data) {
-      const _errs1 = errors;
-      if (
-        !(
-          key0 === "project.skills.follow" ||
-          key0 === "project.skills.source" ||
-          key0 === "runtime.resolve_at" ||
-          key0 === "project.work_types.{id}.pack_version" ||
-          key0 === "pack.work_type.{id}.migrate_in_flight" ||
-          key0 === "promotion.strategy.{kind}" ||
-          key0 === "project.release.allow_canary" ||
-          key0 === "user.release.canary_scope" ||
-          key0 === "user.release.promote_after" ||
-          key0 === "user.release.rollback_on" ||
-          key0 === "user.release.auto_rollback" ||
-          key0 === "user.release.max_live_builds" ||
-          key0 === "user.evals.schedule" ||
-          key0 === "user.parallelism.global_max" ||
-          key0 === "project.parallelism.max_sessions" ||
-          key0 === "project.parallelism.per_item" ||
-          key0 === "leases.max_wait_hold" ||
-          key0 === "items.max_lineage_depth" ||
-          key0 === "work_type.{id}.loop_caps.{edge}" ||
-          key0 === "limits.max_transitions" ||
-          key0 === "poc.box_action" ||
-          key0 === "poc.time_box" ||
-          key0 === "bug.needs_info.auto_close_after" ||
-          key0 === "intake.self_improvement.enabled" ||
-          key0 === "project.intake.untrusted_comments" ||
-          key0 === "project.missing_credential.route" ||
-          key0 === "project.release.on_partial" ||
-          key0 === "project.incident.auto_rollback" ||
-          key0 === "run.turns_per_history" ||
-          key0 === "run.idle_sandbox_ttl" ||
-          key0 === "run.max_recoveries" ||
-          key0 === "run.on_backbone_unavailable" ||
-          key0 === "pack.runs.resume_policy" ||
-          key0 === "channel.delivery" ||
-          key0 === "redirect_on_dead_addressee" ||
-          key0 === "channel.ask_deadline" ||
-          key0 === "channel.spawn_on_ask" ||
-          key0 === "project.channel.steer_from_roles" ||
-          key0 === "project.steer.verify" ||
-          key0 === "project.steer.on_violation" ||
-          key0 === "user.attach.default_mode" ||
-          key0 === "project.attach.interactive_allowed" ||
-          key0 === "user.communication.steer_confirm" ||
-          key0 === "communicator.live_checkin" ||
-          key0 === "spend.warn_thresholds" ||
-          key0 === "spend.hard_cap" ||
-          key0 === "session.skills" ||
-          key0 === "session.tools" ||
-          key0 === "check_in.triggers" ||
-          key0 === "human_step.remind_schedule" ||
-          key0 === "user.model_profiles.{id}" ||
-          key0 === "project.bindings.{role}" ||
-          key0 === "project.bindings.removal_mode" ||
-          key0 === "failover.wait_under" ||
-          key0 === "failover.on_exhausted" ||
-          key0 === "project.placement" ||
-          key0 === "policy.preset" ||
-          key0 === "policy.hard_deny" ||
-          key0 === "policy.protected_paths" ||
-          key0 === "policy.approval.action_ttl" ||
-          key0 === "policy.cache_max_age" ||
-          key0 === "policy.approval.t2_quorum_allowed" ||
-          key0 === "approvals.approver" ||
-          key0 === "approvals.structured_facts_model" ||
-          key0 === "project.ship_gate.policy" ||
-          key0 === "project.boundary" ||
-          key0 === "project.trust.sources" ||
-          key0 === "taint.pinned_dependencies" ||
-          key0 === "ci.tainted_mode" ||
-          key0 === "project.ci.runners" ||
-          key0 === "research.sensitive_web" ||
-          key0 === "research.release.max_bytes" ||
-          key0 === "research.trusted_origins" ||
-          key0 === "policy.research.mode" ||
-          key0 === "secrets.on_detect" ||
-          key0 === "project.knowledge.shared_scopes" ||
-          key0 === "retention.transcripts" ||
-          key0 === "retention.summaries" ||
-          key0 === "decide.chains.{kind}" ||
-          key0 === "decide.thresholds.{kind}" ||
-          key0 === "decide.ship_gate.quorum_voters" ||
-          key0 === "auth.allow_token_in_sandbox.claude" ||
-          key0 === "auth.allow_token_in_sandbox.codex" ||
-          key0 === "auth.allow_token_in_sandbox.agy" ||
-          key0 === "decide.hosted.enabled"
-        )
-      ) {
+      if (!func1.call(schema104.properties, key0)) {
         const err0 = {
           instancePath,
-          schemaPath: "#/propertyNames/enum",
-          keyword: "enum",
-          params: { allowedValues: schema104.propertyNames.enum },
-          message: "must be equal to one of the allowed values",
-          propertyName: key0,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
         };
         if (vErrors === null) {
           vErrors = [err0];
@@ -16211,25 +15864,9 @@ function validate35(
         }
         errors++;
       }
-      var valid0 = _errs1 === errors;
-      if (!valid0) {
-        const err1 = {
-          instancePath,
-          schemaPath: "#/propertyNames",
-          keyword: "propertyNames",
-          params: { propertyName: key0 },
-          message: "property name must be valid",
-        };
-        if (vErrors === null) {
-          vErrors = [err1];
-        } else {
-          vErrors.push(err1);
-        }
-        errors++;
-      }
     }
   } else {
-    const err2 = {
+    const err1 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -16237,9 +15874,9 @@ function validate35(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err2];
+      vErrors = [err1];
     } else {
-      vErrors.push(err2);
+      vErrors.push(err1);
     }
     errors++;
   }
@@ -16256,17 +15893,16 @@ const schema105 = {
     "A change to the work_type layer: only keys whose max_layer is work_type or above (and min_layer, if set, at or below); null unsets a key.",
   type: "object",
   $ref: "urn:factory:settings:SettingsPatch:1",
-  propertyNames: {
-    enum: [
-      "leases.max_wait_hold",
-      "poc.time_box",
-      "channel.ask_deadline",
-      "session.skills",
-      "session.tools",
-      "check_in.triggers",
-      "project.bindings.{role}",
-      "policy.hard_deny",
-    ],
+  additionalProperties: false,
+  properties: {
+    "leases.max_wait_hold": true,
+    "poc.time_box": true,
+    "channel.ask_deadline": true,
+    "session.skills": true,
+    "session.tools": true,
+    "check_in.triggers": true,
+    "project.bindings.{role}": true,
+    "policy.hard_deny": true,
   },
 };
 function validate37(
@@ -16289,7 +15925,6 @@ function validate37(
   }
   if (data && typeof data == "object" && !Array.isArray(data)) {
     for (const key0 in data) {
-      const _errs1 = errors;
       if (
         !(
           key0 === "leases.max_wait_hold" ||
@@ -16304,11 +15939,10 @@ function validate37(
       ) {
         const err0 = {
           instancePath,
-          schemaPath: "#/propertyNames/enum",
-          keyword: "enum",
-          params: { allowedValues: schema105.propertyNames.enum },
-          message: "must be equal to one of the allowed values",
-          propertyName: key0,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
         };
         if (vErrors === null) {
           vErrors = [err0];
@@ -16317,25 +15951,9 @@ function validate37(
         }
         errors++;
       }
-      var valid0 = _errs1 === errors;
-      if (!valid0) {
-        const err1 = {
-          instancePath,
-          schemaPath: "#/propertyNames",
-          keyword: "propertyNames",
-          params: { propertyName: key0 },
-          message: "property name must be valid",
-        };
-        if (vErrors === null) {
-          vErrors = [err1];
-        } else {
-          vErrors.push(err1);
-        }
-        errors++;
-      }
     }
   } else {
-    const err2 = {
+    const err1 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -16343,9 +15961,9 @@ function validate37(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err2];
+      vErrors = [err1];
     } else {
-      vErrors.push(err2);
+      vErrors.push(err1);
     }
     errors++;
   }

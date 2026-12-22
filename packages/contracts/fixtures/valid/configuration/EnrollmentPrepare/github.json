@@ -1,0 +1,17 @@
+{
+  "value": {
+    "port": "code-host",
+    "slot": "default",
+    "connector": "connector-github",
+    "requiredCapabilities": ["read"],
+    "config": {
+      "owner": "example",
+      "repository": "demo",
+      "baseRef": "main",
+      "appId": "1",
+      "installationId": "2",
+      "mergeMethod": "squash",
+      "variant": "connector-github"
+    }
+  }
+}

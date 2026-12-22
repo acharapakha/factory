@@ -2,7 +2,8 @@
 import type { BootstrapProblem } from "../generated/types/bootstrap/BootstrapProblem.ts";
 import type { VersionsResponse } from "../generated/types/bootstrap/VersionsResponse.ts";
 import { validateVersionsResponse } from "../generated/validators/bootstrap.js";
-import { validateId } from "../generated/validators/common.js";
+import { validateCommandReceipt } from "../generated/validators/commands.js";
+import { validateCommandId, validateId } from "../generated/validators/common.js";
 import { decodeProblemCore } from "./problems.ts";
 import { checkRules } from "./rules.ts";
 
@@ -21,10 +22,26 @@ export interface CallOptions {
   readonly timeoutMs?: number;
 }
 
+export interface StepUpOptions extends CallOptions {
+  readonly stepUp: { readonly challengeId: string; readonly proof: string };
+}
+
 export interface ApprovalDecisionOptions extends CallOptions {
   /** Supply both values only when approving a scope that requires step-up. */
-  readonly stepUp?: { readonly challengeId: string; readonly proof: string };
+  readonly stepUp?: StepUpOptions["stepUp"];
 }
+
+export const ENROLLMENT_UPLOAD = {
+  schemaId: "urn:factory:settings:EnrollmentSecretUpload:1",
+  mediaType: "application/octet-stream",
+  maxBytes: 1_048_576,
+  purposePattern: "^[a-z0-9][a-z0-9._-]{0,127}$",
+  commandHeader: "Factory-Command-Id",
+  revisionHeader: "Factory-Expected-Revision",
+  nonceHeader: "Factory-Upload-Nonce",
+} as const;
+
+const enrollmentPurpose = new RegExp(ENROLLMENT_UPLOAD.purposePattern, "u");
 
 function deadline(client: AbortSignal | undefined, call: CallOptions, defaultMs: number): AbortSignal {
   const ms = call.timeoutMs ?? defaultMs;
@@ -113,7 +130,7 @@ export function transport({
     } catch (error) {
       if (!stepUp) throw error;
       signal.throwIfAborted();
-      throw new Error("Approval request failed");
+      throw new Error("Step-up request failed");
     }
     const media = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
     const failed = response.status >= 400;
@@ -159,7 +176,77 @@ export function transport({
     notify(response, secrets);
     return value;
   }
-  return request;
+  async function uploadEnrollmentSecret(
+    enrollmentId: string,
+    purpose: string,
+    bytes: Uint8Array,
+    commandId: string,
+    expectedRevision: number,
+    nonce: string,
+    call: CallOptions = {},
+  ) {
+    if (
+      base.protocol !== "https:" ||
+      base.pathname !== "/" ||
+      !token?.trim() ||
+      typeof purpose !== "string" ||
+      !enrollmentPurpose.test(purpose) ||
+      !(bytes instanceof Uint8Array) ||
+      bytes.byteLength < 1 ||
+      bytes.byteLength > ENROLLMENT_UPLOAD.maxBytes ||
+      !validateCommandId(commandId) ||
+      !Number.isSafeInteger(expectedRevision) ||
+      expectedRevision < 0 ||
+      typeof nonce !== "string" ||
+      !/^[!-~]+$/.test(nonce)
+    )
+      throw new TypeError("Invalid enrollment upload");
+    const path = `/v1/projects/${segment(projectId)}/enrollments/${segment(enrollmentId)}/secrets/${encodeURIComponent(purpose)}`;
+    const signal = deadline(clientSignal, call, 30_000);
+    const body = new Uint8Array(bytes);
+    try {
+      signal.throwIfAborted();
+      const response = await fetch(new URL(path, base), {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+          "Content-Type": ENROLLMENT_UPLOAD.mediaType,
+          [ENROLLMENT_UPLOAD.commandHeader]: commandId,
+          [ENROLLMENT_UPLOAD.revisionHeader]: String(expectedRevision),
+          [ENROLLMENT_UPLOAD.nonceHeader]: nonce,
+        },
+        redirect: "error",
+        credentials: "omit",
+        signal,
+        body,
+      });
+      const media = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+      if (response.status !== 202 || media !== "application/json") {
+        void response.body?.cancel().catch(() => undefined);
+        throw new Error();
+      }
+      const result: unknown = await response.json();
+      signal.throwIfAborted();
+      if (
+        !validateCommandReceipt(result) ||
+        result.projectId !== projectId ||
+        result.commandId !== commandId ||
+        result.operationName !== "UploadEnrollmentSecret" ||
+        result.originalSchemaId !== ENROLLMENT_UPLOAD.schemaId ||
+        checkRules(result).length ||
+        JSON.stringify(result).includes(JSON.stringify(nonce).slice(1, -1))
+      )
+        throw new Error();
+      return result;
+    } catch {
+      // The upload is single use. Recover its state by command ID, including after an interrupted request.
+      throw new Error("Enrollment upload failed");
+    } finally {
+      body.fill(0);
+    }
+  }
+  return { request, uploadEnrollmentSecret };
 }
 
 /** A cancellable pause between receipt reads. */
