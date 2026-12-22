@@ -452,7 +452,7 @@ test("all 19 resource and lease fact events are published and reject wrong value
       patch: { status: "retired" },
     },
     { shape: "ResourceDrainingEvent", validate: validateResourceDrainingEvent, patch: { activeLeaseCount: 0 } },
-    { shape: "ResourceRetiredEvent", validate: validateResourceRetiredEvent, patch: { reason: "" } },
+    { shape: "ResourceRetiredEvent", validate: validateResourceRetiredEvent, patch: { drainedRequestCount: -1 } },
     { shape: "LeaseQueuedEvent", validate: validateLeaseQueuedEvent, patch: { position: 0 } },
     { shape: "LeaseDeniedEvent", validate: validateLeaseDeniedEvent, patch: { reasonCode: "BAD CODE" } },
     {
@@ -1198,9 +1198,9 @@ test("ResourceStatus requires zero active leases when retired and activeLeaseCou
   );
 });
 
-// Why: published lease and resource events and LeaseStatus must never accept free-text hook output
-// or credential-bearing strings in diagnostic/reason fields; only closed diagnostic codes are allowed.
-test("LeaseQuarantinedEvent, LeaseStatus and published events restrict diagnostic and reason fields to closed codes", () => {
+// Why: quarantine diagnostics use closed failureReason codes on LeaseQuarantinedEvent and LeaseStatus,
+// while force-release and resource-retirement events omit reason so the person's free text stays on the command.
+test("quarantine diagnostics use closed failureReason codes and force-release/retire events carry no reason", () => {
   const canary = "reset stderr: Authorization: Bearer CANARY_TOKEN";
   const quarantineCodes = [
     "revocation_failed",
@@ -1251,24 +1251,52 @@ test("LeaseQuarantinedEvent, LeaseStatus and published events restrict diagnosti
     "LeaseStatus must reject unknown diagnostic code",
   );
 
-  const forceEvent = readValidFixture("resources", "LeaseForceReleasedEvent") as Record<string, unknown>;
+  const forceWithoutReason = {
+    leaseId: "lease-1",
+    resourceIds: ["res-1"],
+    previousGeneration: 1,
+    leaseGeneration: 2,
+    resetAttemptId: "550e8400-e29b-41d4-a716-446655440000",
+  };
   assert.equal(
-    accepted(validateLeaseForceReleasedEvent, { ...forceEvent, reason: canary }),
+    accepted(validateLeaseForceReleasedEvent, forceWithoutReason),
+    true,
+    "LeaseForceReleasedEvent must accept payload without reason",
+  );
+  assert.equal(
+    accepted(validateLeaseForceReleasedEvent, { ...forceWithoutReason, reason: "owner_verified_clean" }),
     false,
-    "LeaseForceReleasedEvent must reject free-text/credential reason",
+    "LeaseForceReleasedEvent must reject any reason field",
   );
 
-  const drainingEvent = readValidFixture("resources", "ResourceDrainingEvent") as Record<string, unknown>;
+  const drainingWithoutReason = {
+    resourceId: "res-1",
+    activeLeaseCount: 1,
+    drainedRequestCount: 2,
+  };
   assert.equal(
-    accepted(validateResourceDrainingEvent, { ...drainingEvent, reason: canary }),
+    accepted(validateResourceDrainingEvent, drainingWithoutReason),
+    true,
+    "ResourceDrainingEvent must accept payload without reason",
+  );
+  assert.equal(
+    accepted(validateResourceDrainingEvent, { ...drainingWithoutReason, reason: "decommissioned" }),
     false,
-    "ResourceDrainingEvent must reject free-text/credential reason",
+    "ResourceDrainingEvent must reject any reason field",
   );
 
-  const retiredEvent = readValidFixture("resources", "ResourceRetiredEvent") as Record<string, unknown>;
+  const retiredWithoutReason = {
+    resourceId: "res-1",
+    drainedRequestCount: 0,
+  };
   assert.equal(
-    accepted(validateResourceRetiredEvent, { ...retiredEvent, reason: canary }),
+    accepted(validateResourceRetiredEvent, retiredWithoutReason),
+    true,
+    "ResourceRetiredEvent must accept payload without reason",
+  );
+  assert.equal(
+    accepted(validateResourceRetiredEvent, { ...retiredWithoutReason, reason: "decommissioned" }),
     false,
-    "ResourceRetiredEvent must reject free-text/credential reason",
+    "ResourceRetiredEvent must reject any reason field",
   );
 });

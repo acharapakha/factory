@@ -7,5 +7,4 @@ export interface ResourceDrainingEvent {
   resourceId: Id;
   activeLeaseCount: number;
   drainedRequestCount: number;
-  reason: "decommissioned" | "replaced" | "maintenance" | "policy_revoked";
 }

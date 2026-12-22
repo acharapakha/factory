@@ -48,7 +48,17 @@ function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
 /** A copy of the package files the temporal and freshness checks read. */
 function copyOfPackage(): string {
   const dir = mkdtempSync(join(tmpdir(), "contracts-temporal-"));
-  for (const part of ["package.json", "schemas", "settings", "generated", "events", "mcp", "temporal", "documents"]) {
+  for (const part of [
+    "package.json",
+    "schemas",
+    "settings",
+    "generated",
+    "events",
+    "mcp",
+    "http",
+    "temporal",
+    "documents",
+  ]) {
     cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
   }
   return dir;
@@ -132,6 +142,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     execution: "control",
     callers: ["session.RunWorkflow", "pipeline.WorkItemWorkflow"],
     identity: "none",
+  },
+  {
+    id: "context.recordSummary.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "requestIdentity",
   },
   {
     id: "effect.dispatch.v1",
@@ -684,7 +701,14 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
  * on their input schema unless the operation admits a caller-identified entity whose own ID is the retry key,
  * stated here with its reason and verified against the input schema.
  */
-const STATED_REQUEST_IDENTITY_FIELDS: Readonly<Record<string, { readonly field: string; readonly reason: string }>> = {
+const STATED_REQUEST_IDENTITY_FIELDS: Readonly<
+  Record<string, { readonly field: string; readonly ref?: string; readonly reason: string }>
+> = {
+  "context.recordSummary.v1": {
+    field: "runId",
+    ref: "urn:factory:common:RunId:1",
+    reason: "RecordSummaryRequest uses runId so repeated summary calls for the same run return the stored summary",
+  },
   "intake.admitLinked.v1": {
     field: "intakeId",
     reason: "LinkedIntakeRequest carries the caller-allocated intakeId that keeps a repeated admission one admission",
@@ -840,7 +864,9 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
   const missingRequestIdentity: string[] = [];
   for (const decl of catalogue.declarations) {
     if (decl.identity !== "requestIdentity") continue;
-    const field = STATED_REQUEST_IDENTITY_FIELDS[decl.id]?.field ?? "requestId";
+    const stated = STATED_REQUEST_IDENTITY_FIELDS[decl.id];
+    const field = stated?.field ?? "requestId";
+    const expectedRef = stated?.ref ?? "urn:factory:common:Id:1";
     const inputSchema = expandedById.get(decl.input);
     const required = isRecord(inputSchema) && Array.isArray(inputSchema.required) ? inputSchema.required : [];
     const props = isRecord(inputSchema) && isRecord(inputSchema.properties) ? inputSchema.properties : undefined;
@@ -849,11 +875,9 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
       !isRecord(inputSchema) ||
       inputSchema.type !== "object" ||
       !required.includes(field) ||
-      fieldSchema?.$ref !== "urn:factory:common:Id:1"
+      fieldSchema?.$ref !== expectedRef
     ) {
-      missingRequestIdentity.push(
-        `${decl.id} (${decl.input}): missing required ${field} ($ref urn:factory:common:Id:1)`,
-      );
+      missingRequestIdentity.push(`${decl.id} (${decl.input}): missing required ${field} ($ref ${expectedRef})`);
     }
   }
   assert.deepEqual(missingRequestIdentity, []);

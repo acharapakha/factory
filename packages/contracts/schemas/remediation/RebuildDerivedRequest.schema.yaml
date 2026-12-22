@@ -10,5 +10,5 @@ additionalProperties: false
 required: [projectId, scopeRef, causation]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
-  scopeRef: { $ref: "urn:factory:common:Id:1" }
+  scopeRef: { type: string, format: uuid }
   causation: { $ref: "urn:factory:common:Causation:1" }
