@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:evidence:EntryStanding:1
+title: EntryStanding
+description: >-
+  The derived standing of a recorded non-fact ledger entry after folding its birth basis and later follow-ups.
+type: string
+enum:
+  - unverified
+  - reported
+  - verified
+  - user_confirmed
+  - pending
+  - accepted
+  - rejected
+  - refuted
+  - superseded

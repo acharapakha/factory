@@ -54,13 +54,13 @@ test("only ready routes are callable, with scoped paths, queries and one depreca
     Response.json(fixture("usage/SpendRollup/chain-complete"), { headers }),
   );
   assert.equal((await client.getVersions()).bootstrap, 1);
-  assert.equal((await client.getWorkContext("item-1", 1)).depth, 1);
+  assert.equal((await client.getWorkContext("item-1", "full")).depth, "full");
   assert.equal((await client.getSpend("item-1", "chain")).scope, "chain");
   assert.deepEqual(
     requests.map((r) => [r.url, r.headers.get("authorization")]),
     [
       [`${baseUrl}/versions`, null],
-      [`${baseUrl}/v1/projects/proj-1/work/item-1/context?depth=1`, "Bearer example"],
+      [`${baseUrl}/v1/projects/proj-1/work/item-1/context?depth=full`, "Bearer example"],
       [`${baseUrl}/v1/projects/proj-1/work/item-1/spend?scope=chain`, "Bearer example"],
     ],
   );
@@ -79,12 +79,17 @@ test("invalid inputs, malformed responses, inconsistent or unrelated receipts fa
     Response.json(receipt),
     Response.json({ ...receipt, projectId: "other" }),
     Response.json(receipt, { status: 202 }),
+    Response.json(fixture("evidence/WorkContext/briefing")),
   );
   await assert.rejects(client.getCommand("../other"), /invalid/i);
+  // @ts-expect-error WorkContext accepts named depths only, including at runtime.
   await assert.rejects(client.getWorkContext("item-1", -1), /invalid/i);
+  // @ts-expect-error Numeric depths are invalid even within the previous range.
+  await assert.rejects(client.getWorkContext("item-1", 1), /invalid/i);
   assert.equal(requests.length, 0);
   await assert.rejects(client.getVersions(), /invalid/i);
   for (const id of ["cmd-1", "other", "cmd-1", "cmd-1"]) await assert.rejects(client.getCommand(id), /invalid/i);
+  await assert.rejects(client.getWorkContext("item-1", "summary"), /invalid/i);
 });
 
 // Why: callers need the frozen upgrade hint even when a newer server adds unfamiliar fields.

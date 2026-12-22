@@ -1,0 +1,26 @@
+schemaVersion: 1
+roleId: architect
+description: Deep design and planning role with artifact-only write access.
+modelClass: deep_reasoning
+writeAccess: artifacts_only
+independentContext: true
+quorumEligible: true
+discretionaryEgress: forbidden
+modes:
+  - default
+skills:
+  - to-spec
+  - state-modeling
+  - domain-boundaries
+  - least-change
+  - security-review
+  - prototype
+  - to-tickets
+tools:
+  - pipeline_send
+  - pipeline_ask
+  - check_in
+  - request_human_step
+permittedEffectClasses:
+  - plan_publication
+  - artifact_publish

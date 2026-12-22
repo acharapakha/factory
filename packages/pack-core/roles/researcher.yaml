@@ -1,0 +1,17 @@
+schemaVersion: 1
+roleId: researcher
+description: Read-only investigation in code or web mode with independent context.
+modelClass: research
+writeAccess: none
+independentContext: true
+quorumEligible: false
+discretionaryEgress: mode_dependent
+modes:
+  - code
+  - web
+skills:
+  - research
+tools:
+  - pipeline_send
+  - check_in
+permittedEffectClasses: []

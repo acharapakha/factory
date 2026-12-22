@@ -1,0 +1,21 @@
+{
+  "value": {
+    "variant": "correction",
+    "statement": "Summaries reuse committed run results.",
+    "basis": {
+      "variant": "reported"
+    },
+    "reason": "A correction only refutes or replaces an earlier entry.",
+    "follows": {
+      "entryId": "ev-0",
+      "relation": "confirms"
+    },
+    "evidence": [
+      {
+        "variant": "citation",
+        "citationId": "cite-1"
+      }
+    ]
+  },
+  "rejectedBy": "schema"
+}
