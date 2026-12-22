@@ -48,7 +48,6 @@ interface WorkflowHolder extends Work {
 type ReleaseReason = LeaseReleasePendingEvent["releaseReason"];
 type UntimedRelease = Exclude<ReleaseReason, "hold_deadline" | "lease_expired">;
 type FailureReason = LeaseQuarantinedEvent["failureReason"];
-type ForceReason = LeaseForceReleasedEvent["reason"];
 
 type PendingHold = {
   readonly releaseReason: "hold_deadline";
@@ -145,7 +144,6 @@ export type LeaseEvent =
       readonly type: "force_release";
       readonly now: number;
       readonly leaseGeneration: number;
-      readonly reason: ForceReason;
     } & Claim &
       OwnerProof);
 
@@ -158,11 +156,11 @@ type LeaseFact =
   | "verification_hold_expired"
   | "verification_hold_extended"
   | "lease_reset_verified"
-  | "lease_quarantined";
+  | "lease_quarantined"
+  | "lease_force_released";
 
 export type LeaseEffect =
   | { readonly kind: "record_fact"; readonly fact: LeaseFact }
-  | { readonly kind: "record_fact"; readonly fact: "lease_force_released"; readonly reason: ForceReason }
   | { readonly kind: "update_expiry"; readonly expiresAt: number }
   | { readonly kind: "bump_resource_fence" }
   | { readonly kind: "revoke_holder_access" }
@@ -239,12 +237,6 @@ const failureReasons: Readonly<Record<FailureReason, true>> = {
   hook_authorization_denied: true,
 };
 
-const forceReasons: Readonly<Record<ForceReason, true>> = {
-  owner_verified_clean: true,
-  manual_reset_completed: true,
-  incident_recovery: true,
-};
-
 const guards: Record<VerificationLeaseGuard, (s: LeaseState, e: LeaseEvent) => boolean> = {
   stage_declares_hold: (_s, e) => e.type === "run_enters_wait" && e.stageDeclaresHold === true,
   lease_gen_matches_and_not_expired: (s, e) =>
@@ -291,8 +283,7 @@ const guards: Record<VerificationLeaseGuard, (s: LeaseState, e: LeaseEvent) => b
     e.now >= s.quarantinedAt &&
     e.resetAttemptId !== s.resetAttemptId &&
     positive(e.leaseGeneration) &&
-    e.leaseGeneration > s.leaseGeneration &&
-    Object.hasOwn(forceReasons, e.reason),
+    e.leaseGeneration > s.leaseGeneration,
 };
 
 function fact(name: LeaseFact): LeaseEffect {
@@ -427,11 +418,7 @@ const build: { [K in VerificationLeaseTransitionId]: Build<K> } = {
     const next = resetting({ ...at(s), leaseGeneration: e.leaseGeneration }, e);
     return {
       state: next.state,
-      effects: [
-        { kind: "bump_resource_fence" },
-        { kind: "record_fact", fact: "lease_force_released", reason: e.reason },
-        ...next.effects,
-      ],
+      effects: [{ kind: "bump_resource_fence" }, fact("lease_force_released"), ...next.effects],
     };
   },
 };

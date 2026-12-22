@@ -219,7 +219,6 @@ test("quarantines an expired claim and fences a forced reset", () => {
     now: 501,
     claimExpiresAt: 701,
     leaseGeneration: 8,
-    reason: "incident_recovery",
   } as const;
   refuses(claimed, force);
   refuses(expired.value.state, { ...force, ownerAuthorized: false });
