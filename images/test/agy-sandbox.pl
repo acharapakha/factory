@@ -111,7 +111,7 @@ sub facts {
 sub real {
   my @deny  = qw(clone3 setns pivot_root mount umount2 move_mount unshare);
   my @rules = (
-    (map { [ $_, 2 ] } qw(/usr /lib /bin /opt /etc /home)),       # read-only
+    (map { [ $_, 2 ] } grep { -e } qw(/usr /lib /lib64 /bin /opt /etc /home)),    # read-only
     (map { [ $_, 3 ] } qw(/dev /tmp /workspace)),                 # read-write
     [ '/home/sandbox', 0 ],                                       # hidden
   );
