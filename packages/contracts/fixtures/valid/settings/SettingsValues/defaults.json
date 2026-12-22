@@ -81,6 +81,8 @@
     "spend.hard_cap": {
       "variant": "off"
     },
+    "session.skills": ["code-review"],
+    "session.tools": ["pipeline_read"],
     "check_in.triggers": {
       "every_turns": 15,
       "every_minutes": 45,

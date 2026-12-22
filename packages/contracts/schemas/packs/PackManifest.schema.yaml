@@ -1,0 +1,41 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:packs:PackManifest:1
+title: PackManifest
+description: The pack identity, core compatibility requirement and relative paths to its data.
+type: object
+additionalProperties: false
+required: [schemaVersion, packId, version, kind, description, contents]
+properties:
+  schemaVersion: { const: 1 }
+  packId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  version:
+    type: string
+    pattern: '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+  kind: { type: string, enum: [core, work_type] }
+  description: { type: string, minLength: 1 }
+  requiresCorePack:
+    description: Required only for a work-type pack.
+    type: string
+    pattern: '^[~^]?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+  contents:
+    type: object
+    additionalProperties: false
+    required: [workTypes]
+    properties:
+      commonDefaults: { type: string, pattern: '^[a-z0-9][a-z0-9_-]*(/[a-z0-9_-]+)*\.yaml$' }
+      roles:
+        type: array
+        uniqueItems: true
+        x-factory-set: true
+        items: { type: string, pattern: '^[a-z0-9][a-z0-9_-]*(/[a-z0-9_-]+)*\.yaml$' }
+      policyPresets:
+        type: array
+        uniqueItems: true
+        x-factory-set: true
+        items: { type: string, pattern: '^[a-z0-9][a-z0-9_-]*(/[a-z0-9_-]+)*\.yaml$' }
+      workTypes:
+        type: array
+        minItems: 1
+        uniqueItems: true
+        x-factory-set: true
+        items: { type: string, pattern: '^[a-z0-9][a-z0-9_-]*(/[a-z0-9_-]+)*\.yaml$' }

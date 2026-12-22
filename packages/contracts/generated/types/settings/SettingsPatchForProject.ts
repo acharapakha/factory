@@ -46,6 +46,8 @@ export interface SettingsPatchForProject {
   "communicator.live_checkin"?: SettingsValues["communicator.live_checkin"] | null;
   "spend.warn_thresholds"?: SettingsValues["spend.warn_thresholds"] | null;
   "spend.hard_cap"?: SettingsValues["spend.hard_cap"] | null;
+  "session.skills"?: SettingsValues["session.skills"] | null;
+  "session.tools"?: SettingsValues["session.tools"] | null;
   "check_in.triggers"?: SettingsValues["check_in.triggers"] | null;
   "human_step.remind_schedule"?: SettingsValues["human_step.remind_schedule"] | null;
   "project.bindings.{role}"?: { [key: string]: SettingsValues["project.bindings.{role}"][string] | null };

@@ -7,6 +7,7 @@ import { compile, type HardDenyFloor, matchProtected, type PolicyValues } from "
 const CATALOGUE_DEFAULT = [".github/**", "**/CHARTER.md", "**/policy/**", "**/evals/**"];
 
 const RESOLVED: PolicyValues = {
+  "session.tools": ["pipeline_read"],
   "policy.preset": "supervised",
   "policy.hard_deny": ["poc-to-main", "agent-writes-policy"],
   "policy.protected_paths": ["**/policy/**", "biome.json"],
