@@ -1,19 +1,11 @@
 {
   "value": {
-    "gateId": "gate-1",
     "gateKind": "ship",
     "scope": {
       "projectId": "proj-1",
-      "itemId": "item-1"
+      "itemId": "item-1",
+      "traversalId": "trav-1"
     },
-    "steerListRef": "steer-1",
-    "contractAmendmentRefs": [],
-    "scopeReportRef": "scope-rep-1",
-    "labels": {
-      "untrusted": false,
-      "sensitive": false,
-      "uSources": [],
-      "sSources": []
-    }
+    "operationKey": "op-1"
   }
 }

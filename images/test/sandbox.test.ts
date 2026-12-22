@@ -574,6 +574,57 @@ after(() => {
   rmSync(clientConfig, { recursive: true, force: true });
 });
 
+// Why: a runtime loading a changed profile must reject each weakening before starting a container.
+const agyRules = exceptionsOf("sandbox-agy");
+const withRules = (rules: readonly Exception[]) => ({ exceptions: { ...profile.exceptions, "sandbox-agy": rules } });
+const extraRule = { seccompAllow: { names: ["ptrace", "unshare", "clone3", "mount"] }, reason: "extra" };
+const { limits, runtimeMounts, configRewrite } = profile;
+const weakened: [string, Partial<Profile>][] = [
+  ["missing masks", { runtimeMounts: { ...runtimeMounts, masked: ["/nonexistent"] } }],
+  ["missing read-only paths", { runtimeMounts: { ...runtimeMounts, readOnly: ["/nonexistent"] } }],
+  ["higher pids", { limits: { ...limits, pids: 65536 } }],
+  ["higher memory", { limits: { ...limits, memory: "64g" } }],
+  ["more CPUs", { limits: { ...limits, cpus: 32 } }],
+  ["larger shm", { limits: { ...limits, shm: "16g" } }],
+  ["missing rewrites", { configRewrite: { ...configRewrite, files: { ...configRewrite.files, "sandbox-codex": [] } } }],
+  [
+    "missing immutable files",
+    { configRewrite: { ...configRewrite, immutable: { ...configRewrite.immutable, "sandbox-claude": [] } } },
+  ],
+  ["an extra syscall rule", withRules([...agyRules, extraRule])],
+  ["reordered rules", withRules(agyRules.toReversed())],
+  ["a truncated rule list", withRules(agyRules.slice(0, -1))],
+];
+for (const [i, rule] of agyRules.entries()) {
+  const replace = (replacement: Exception) => withRules(agyRules.with(i, replacement));
+  if ("seccompNarrow" in rule) {
+    const zero = [{ index: 0, value: 0, valueTwo: 0, op: "SCMP_CMP_MASKED_EQ" }] as const;
+    weakened.push(
+      ["a changed base clone match", replace({ ...rule, seccompNarrow: { ...rule.seccompNarrow, from: zero } })],
+      ["a zero clone mask", replace({ ...rule, seccompNarrow: { ...rule.seccompNarrow, to: zero } })],
+      ["removing the clone restriction", withRules(agyRules.toSpliced(i, 1))],
+    );
+  } else if ("seccompAllow" in rule && rule.seccompAllow.args) {
+    const { names } = rule.seccompAllow;
+    weakened.push([`unrestricted ${names.join(", ")} in rule ${i + 1}`, replace({ ...rule, seccompAllow: { names } })]);
+  } else {
+    weakened.push([`replacing rule ${i + 1} with unrestricted syscalls`, replace(extraRule)]);
+  }
+}
+for (const [change, override] of weakened) {
+  test(`the profile schema rejects ${change}`, () => {
+    assert.equal(validateProfile({ ...profile, ...override }), false);
+  });
+}
+
+test("the profile schema accepts revised reasons but rejects blank ones", () => {
+  for (const [i, rule] of agyRules.entries()) {
+    const revised = (reason: string) => ({ ...profile, ...withRules(agyRules.with(i, { ...rule, reason })) });
+    assert.ok(validateProfile(revised("Updated explanation")), `rule ${i + 1}`);
+    assert.equal(validateProfile(revised("  ")), false, `rule ${i + 1}`);
+  }
+});
+
 // Why: a typo in a nested security policy must fail even when the required fields are present.
 test("the profile schema rejects an unknown network option", () => {
   const malformed = {
@@ -601,18 +652,13 @@ test("the profile schema requires the privilege setting", () => {
 
 // Why: a profile change must never give the native Claude credential to another image.
 test("the profile schema permits the native token only for Claude", () => {
-  const token = ["CLAUDE_CODE_OAUTH_TOKEN"];
-  const native = { "sandbox-base": [], "sandbox-agy": [], "sandbox-claude": token, "sandbox-codex": [] };
-  assert.deepEqual(profile.environment.credentials.token_in_sandbox_exception, native);
+  const { environment } = profile;
+  const { credentials } = environment;
+  const native = credentials.token_in_sandbox_exception;
+  const leaked = { ...native, "sandbox-codex": native["sandbox-claude"] };
   const malformed = {
     ...profile,
-    environment: {
-      ...profile.environment,
-      credentials: {
-        ...profile.environment.credentials,
-        token_in_sandbox_exception: { ...native, "sandbox-codex": token },
-      },
-    },
+    environment: { ...environment, credentials: { ...credentials, token_in_sandbox_exception: leaked } },
   };
   assert.equal(validateProfile(malformed), false);
 });
@@ -661,18 +707,17 @@ test("the CA mount and variables follow bundle availability and auth mode", () =
     gatewayUrl: "http://192.0.2.10/",
   };
   const caBundle = "/fixture-ca.pem";
-  const caTarget = "/etc/factory/ca/bundle.pem";
   for (const mode of MODES.filter((mode) => mode !== "proxy_injected")) {
-    assert.ok(!runArgs("sandbox-base", mode, values).some((arg) => arg.includes(caTarget)), mode);
+    assert.ok(!runArgs("sandbox-base", mode, values).some((arg) => arg.includes(CA_TARGET)), mode);
     assert.equal(
-      runArgs("sandbox-base", mode, { ...values, caBundle }).filter((arg) => arg.includes(caTarget)).length,
+      runArgs("sandbox-base", mode, { ...values, caBundle }).filter((arg) => arg.includes(CA_TARGET)).length,
       4,
       mode,
     );
   }
   assert.throws(() => runArgs("sandbox-base", "proxy_injected", values), /caBundle/);
   assert.equal(
-    runArgs("sandbox-base", "proxy_injected", { ...values, caBundle }).filter((arg) => arg.includes(caTarget)).length,
+    runArgs("sandbox-base", "proxy_injected", { ...values, caBundle }).filter((arg) => arg.includes(CA_TARGET)).length,
     4,
   );
 });
@@ -698,89 +743,6 @@ test("the probe reports environment matches without leaking values", () => {
   assert.equal(report.UNEXPECTED, false);
 });
 
-// Why: every loosening of the profile weakens the boundary for everything in that container, so each
-// one is reviewed. Only sandbox-agy has exceptions (an owner decision: agy's own terminal sandbox
-// is its credential boundary and must start, ADR-0015 v2), and only these: the two clones agy's sandbox
-// makes (its startup check, and a command, which also gets a network namespace), mount with only the flag sets it uses, the four calls that finish its root, AppArmor that
-// allows only its mounts, and /proc without masks (the kernel refuses agy's new proc otherwise; /sys keeps its masks). Any
-// other image, syscall, argument or path fails here until it is reviewed.
-test("the profile's per-image exceptions are exactly the reviewed ones", () => {
-  const CLONE_NAMESPACE_FLAGS = 0x7e020000;
-  const CLONE_UNTRACED = 0x800000;
-  const AGY_SANDBOX_NAMESPACES = 0x34020000; // CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWUSER | CLONE_NEWPID
-  const CLONE_NEWNET = 0x40000000;
-  const mountWithFlags = (flags: number) => ({
-    seccompAllow: { names: ["mount"], args: [{ index: 3, value: flags, op: "SCMP_CMP_EQ" }] },
-  });
-  const reviewed: Readonly<Record<string, readonly unknown[]>> = {
-    "sandbox-agy": [
-      {
-        seccompAllow: {
-          names: ["clone"],
-          args: [
-            {
-              index: 0,
-              value: CLONE_NAMESPACE_FLAGS + CLONE_UNTRACED,
-              valueTwo: AGY_SANDBOX_NAMESPACES,
-              op: "SCMP_CMP_MASKED_EQ",
-            },
-          ],
-        },
-      },
-      {
-        seccompAllow: {
-          names: ["clone"],
-          args: [
-            {
-              index: 0,
-              value: CLONE_NAMESPACE_FLAGS + CLONE_UNTRACED,
-              valueTwo: AGY_SANDBOX_NAMESPACES + CLONE_NEWNET,
-              op: "SCMP_CMP_MASKED_EQ",
-            },
-          ],
-        },
-      },
-      {
-        seccompNarrow: {
-          names: ["clone"],
-          from: [{ index: 0, value: CLONE_NAMESPACE_FLAGS, op: "SCMP_CMP_MASKED_EQ" }],
-          to: [{ index: 0, value: CLONE_NAMESPACE_FLAGS + CLONE_UNTRACED, op: "SCMP_CMP_MASKED_EQ" }],
-        },
-      },
-      mountWithFlags(0x44000), // MS_REC | MS_PRIVATE
-      mountWithFlags(0), // the two tmpfs mounts
-      mountWithFlags(0xe), // MS_NOSUID | MS_NODEV | MS_NOEXEC, the new proc
-      mountWithFlags(0x45000), // MS_BIND | MS_REC | MS_PRIVATE, each host path a command may see
-      mountWithFlags(6), // MS_NOSUID | MS_NODEV, a fresh /dev/shm and /tmp
-      mountWithFlags(0x1021), // MS_BIND | MS_REMOUNT | MS_RDONLY, the new root
-      {
-        seccompAllow: {
-          names: ["mount_setattr"],
-          args: [
-            { index: 0, value: 0xffffffff, valueTwo: 0xffffff9c, op: "SCMP_CMP_MASKED_EQ" }, // AT_FDCWD
-            { index: 2, value: 0x8100, op: "SCMP_CMP_EQ" }, // AT_SYMLINK_NOFOLLOW | AT_RECURSIVE
-            { index: 4, value: 32, op: "SCMP_CMP_EQ" }, // the structure's size
-          ],
-        },
-      },
-      { seccompAllow: { names: ["pivot_root"] } },
-      { seccompAllow: { names: ["sethostname"], args: [{ index: 1, value: 7, op: "SCMP_CMP_EQ" }] } }, // "sandbox"
-      { seccompAllow: { names: ["umount2"], args: [{ index: 1, value: 2, op: "SCMP_CMP_EQ" }] } }, // MNT_DETACH
-      { appArmor: "sandbox-agy" },
-      { unmaskPaths: "/proc" },
-    ],
-  };
-  const { $comment: _comment, ...perImage } = profile.exceptions;
-  const lists = Object.entries(perImage);
-  assert.deepEqual(
-    Object.fromEntries(lists.map(([image, list]) => [image, (list ?? []).map(({ reason: _, ...rest }) => rest)])),
-    reviewed,
-  );
-  for (const exception of lists.flatMap(([, list]) => list ?? [])) {
-    assert.ok(exception.reason.trim().length > 0, `no reason stated for ${JSON.stringify(exception)}`);
-  }
-});
-
 // Why: the exceptions are per image; every other image must run exactly the profile it ran before
 // them. Its seccomp policy is the profile's file itself, unmodified, it names no AppArmor profile
 // (the daemon's default applies) and runs with the daemon's default masks (a plain `docker run`).
@@ -795,14 +757,20 @@ test("every image without exceptions runs the base profile unchanged", () => {
   const changed = basePolicy.syscalls.flatMap((rule, i) =>
     isDeepStrictEqual(rule, agyPolicy.syscalls[i]) ? [] : [[rule, agyPolicy.syscalls[i]]],
   );
-  const plainClone = (mask: number) => ({
-    names: ["clone"],
+  const narrowed = agyRules.find((rule) => "seccompNarrow" in rule);
+  assert.ok(narrowed);
+  const { names, from, to } = narrowed.seccompNarrow;
+  const plainClone = (args: SeccompNarrowing["from"]) => ({
+    names,
     action: "SCMP_ACT_ALLOW",
-    args: [{ index: 0, value: mask, op: "SCMP_CMP_MASKED_EQ" }],
+    args,
     excludes: { caps: ["CAP_SYS_ADMIN"], arches: ["s390", "s390x"] },
   });
-  assert.deepEqual(changed, [[plainClone(0x7e020000), plainClone(0x7e820000)]]);
-  assert.equal(agyPolicy.syscalls.length, basePolicy.syscalls.length + 12);
+  assert.deepEqual(changed, [[plainClone(from), plainClone(to)]]);
+  assert.deepEqual(
+    agyPolicy.syscalls.slice(basePolicy.syscalls.length),
+    agyRules.flatMap((rule) => ("seccompAllow" in rule ? [{ ...rule.seccompAllow, action: "SCMP_ACT_ALLOW" }] : [])),
+  );
   for (const image of IMAGES.filter((name) => exceptionsOf(name).length === 0)) {
     const args = runArgs(image, "native_isolated", {
       runId,

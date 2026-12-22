@@ -1,0 +1,8 @@
+{
+  "rejectedBy": "approval-void-cause",
+  "value": {
+    "approvalId": "appr-1",
+    "scopeDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+    "state": "voided"
+  }
+}

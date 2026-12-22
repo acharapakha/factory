@@ -1,0 +1,58 @@
+{
+  "rejectedBy": "gate-question-answer",
+  "value": {
+    "assessmentId": "assess-1",
+    "gateKind": "ship",
+    "scope": {
+      "projectId": "proj-1",
+      "itemId": "item-1",
+      "traversalId": "trav-1"
+    },
+    "operationKey": "op-1",
+    "baseRevision": "0000000000000000000000000000000000000001",
+    "headRevision": "0000000000000000000000000000000000000002",
+    "policyVersion": "pol-3",
+    "inputDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "questions": [
+      {
+        "question": "reversibility",
+        "answer": "two_way",
+        "basis": "not_judged",
+        "findingIds": []
+      },
+      {
+        "question": "risk",
+        "answer": "undetermined",
+        "basis": "not_judged",
+        "findingIds": []
+      },
+      {
+        "question": "toggle",
+        "answer": "undetermined",
+        "basis": "not_judged",
+        "findingIds": []
+      }
+    ],
+    "findings": [
+      {
+        "findingId": "f-1",
+        "rule": "O1",
+        "effect": "asks_owner",
+        "code": "policy_always_ask",
+        "subjects": [],
+        "subjectCount": 0,
+        "evidenceRefs": ["ev-1"]
+      }
+    ],
+    "ci": "green",
+    "verdict": "owner_required",
+    "approvalId": "appr-1",
+    "scopeDigest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+    "labels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    }
+  }
+}

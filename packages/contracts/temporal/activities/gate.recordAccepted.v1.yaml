@@ -1,0 +1,18 @@
+id: gate.recordAccepted.v1
+kind: activity
+execution: control
+owner: ship
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:ship:RecordAcceptedInput:1
+output: urn:factory:security:AcceptedRevision:1
+identity: operationKey
+authority: policyDecision
+evidence:
+  - RevisionAccepted
+failures:
+  - invalid_request
+  - IDEMPOTENCY_CONFLICT
+  - POLICY_STORE_UNAVAILABLE
+lifecycle: draft
+version: 1.0.0

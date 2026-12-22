@@ -1,0 +1,8 @@
+{
+  "value": {
+    "requestId": "req-1",
+    "resourceIds": [],
+    "waitMode": "wait"
+  },
+  "rejectedBy": "schema"
+}

@@ -19,6 +19,7 @@ import type { Finding } from "./checks.ts";
 import { DOCUMENTS, type DocumentSource, formatJson, formatText } from "./documents.ts";
 import { EVENTS_FILE } from "./events.ts";
 import { bundle, expand, lintedSchemas } from "./generate.ts";
+import { catalogueOperations } from "./http.ts";
 import { isTemplate } from "./profile.ts";
 import { type Authored, isJson, isObject, type JsonObject, parseId } from "./schemas.ts";
 import { TOOLS_FILE } from "./tools.ts";
@@ -26,6 +27,7 @@ import { TOOLS_FILE } from "./tools.ts";
 export const TEMPORAL_DIR = "temporal";
 export const TEMPORAL_MODULE_FILE = `${DOCUMENTS}/temporal.ts`;
 export const ACTIVITY_VALIDATORS_FILE = `${DOCUMENTS}/activity-validators.ts`;
+export const SIGNAL_VALIDATORS_FILE = `${DOCUMENTS}/signal-validators.ts`;
 export const CATALOGUE_FILE = `${DOCUMENTS}/catalogue.json`;
 
 const CHECK = "temporal";
@@ -61,7 +63,16 @@ export interface TemporalDeclaration {
   readonly receivers?: readonly string[];
   readonly input: string;
   readonly output?: string | readonly string[];
-  readonly identity: "logicalTurn" | "commandId" | "operationKey" | "stepKey" | "requestIdentity" | "none";
+  readonly identity:
+    | "logicalTurn"
+    | "commandId"
+    | "operationKey"
+    | "stepKey"
+    | "stepNoticeSeq"
+    | "stepObservationSeq"
+    | "workflowEffectSeq"
+    | "requestIdentity"
+    | "none";
   readonly authority: "activeAttempt" | "workflowControl" | "policyDecision" | "authenticatedDispatcher" | "none";
   readonly evidence: readonly string[];
   readonly failures: readonly string[];
@@ -625,8 +636,8 @@ function renderActivityValidators(
 
   const entries = activities.map((d) => ({
     id: d.id,
-    input: addValidator(d.input),
-    outputs: outputsOf(d).map(addValidator),
+    input: { fn: addValidator(d.input), schemaId: d.input },
+    outputs: outputsOf(d).map((schemaId) => ({ fn: addValidator(schemaId), schemaId })),
   }));
 
   const validatorImports = [...byFamily.entries()]
@@ -654,28 +665,99 @@ function renderActivityValidators(
     '  return errors.map((e) => [e.instancePath || "/", e.message ?? "is invalid"].join(" "));',
     "}",
     "",
-    "function checkOne(validator: SchemaValidator, value: unknown): readonly string[] {",
+    "function checkOne(validator: SchemaValidator, schemaId: string, value: unknown): readonly string[] {",
     "  if (!validator(value)) return formatErrors(validator.errors);",
-    '  return checkRules(value).map((v) => [v.rule, v.what].join(": "));',
+    '  return checkRules(value, { schemaId }).map((v) => [v.rule, v.what].join(": "));',
     "}",
     "",
-    "function checkAny(validators: readonly SchemaValidator[], value: unknown): readonly string[] {",
-    "  for (const validator of validators) {",
-    '    if (validator(value)) return checkRules(value).map((v) => [v.rule, v.what].join(": "));',
+    "function checkAny(validators: readonly (readonly [SchemaValidator, string])[], value: unknown): readonly string[] {",
+    "  for (const [validator, schemaId] of validators) {",
+    '    if (validator(value)) return checkRules(value, { schemaId }).map((v) => [v.rule, v.what].join(": "));',
     "  }",
-    "  return validators.flatMap((v) => formatErrors(v.errors));",
+    "  return validators.flatMap(([v]) => formatErrors(v.errors));",
     "}",
     "",
     "export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidator>> = {",
     ...entries.map((e) => {
       const outCheck =
-        e.outputs.length === 1 ? `checkOne(${e.outputs[0]}, v)` : `checkAny([${e.outputs.join(", ")}], v)`;
-      return `  ${JSON.stringify(e.id)}: { validateInput: (v) => checkOne(${e.input}, v), validateOutput: (v) => ${outCheck} },`;
+        e.outputs.length === 1
+          ? `checkOne(${e.outputs[0]?.fn}, ${JSON.stringify(e.outputs[0]?.schemaId)}, v)`
+          : `checkAny([${e.outputs.map((o) => `[${o.fn}, ${JSON.stringify(o.schemaId)}]`).join(", ")}], v)`;
+      return `  ${JSON.stringify(e.id)}: { validateInput: (v) => checkOne(${e.input.fn}, ${JSON.stringify(e.input.schemaId)}, v), validateOutput: (v) => ${outCheck} },`;
     }),
     "};",
     "",
   ];
   return formatText(lines.join("\n"), ACTIVITY_VALIDATORS_FILE);
+}
+
+/** Emits documents/signal-validators.ts: runtime validator map for checkSignal (never imported by ./temporal). */
+function renderSignalValidators(
+  declarations: readonly TemporalDeclaration[],
+  schemas: ReadonlyMap<string, SchemaInfo>,
+): string {
+  const signals = [...declarations].filter((d) => d.kind === "signal").sort((a, b) => compareOrdinal(a.id, b.id));
+
+  const byFamily = new Map<string, Set<string>>();
+  const addValidator = (id: string): string => {
+    const info = schemas.get(id);
+    if (info === undefined) throw new Error(`missing schema info for ${id}`);
+    const fn = `validate${info.name}`;
+    const set = byFamily.get(info.family) ?? new Set<string>();
+    set.add(fn);
+    byFamily.set(info.family, set);
+    return fn;
+  };
+
+  const entries = signals.map((d) => ({
+    id: d.id,
+    fn: addValidator(d.input),
+    schemaId: d.input,
+  }));
+
+  const validatorImports = [...byFamily.entries()]
+    .sort(([a], [b]) => compareOrdinal(a, b))
+    .map(
+      ([family, fns]) =>
+        `import { ${[...fns].sort(compareOrdinal).join(", ")} } from "../generated/validators/${family}.js";`,
+    );
+
+  const lines: string[] = [
+    "// Generated by contracts generate from temporal/signals/*.yaml. Do not edit by hand.",
+    "// Imported by src/signal.ts (entry `.`) only; never imported by `./temporal`.",
+    "",
+    'import type { ErrorObject } from "ajv";',
+    ...validatorImports,
+    'import { checkRules, type RuleContext } from "../src/rules.ts";',
+    'import type { SignalName } from "./temporal.ts";',
+    "",
+    "type SchemaValidator = ((value: unknown) => boolean) & { readonly errors?: readonly ErrorObject[] | null };",
+    "",
+    'export type SignalValidator = (value: unknown, context?: Omit<RuleContext, "schemaId">) => readonly string[];',
+    "",
+    "function formatErrors(errors: readonly ErrorObject[] | null | undefined): readonly string[] {",
+    '  if (errors === undefined || errors === null || errors.length === 0) return ["schema validation failed"];',
+    '  return errors.map((e) => [e.instancePath || "/", e.message ?? "is invalid"].join(" "));',
+    "}",
+    "",
+    "function checkOne(",
+    "  validator: SchemaValidator,",
+    "  schemaId: string,",
+    "  value: unknown,",
+    '  context?: Omit<RuleContext, "schemaId">,',
+    "): readonly string[] {",
+    "  if (!validator(value)) return formatErrors(validator.errors);",
+    '  return checkRules(value, { ...context, schemaId }).map((v) => [v.rule, v.what].join(": "));',
+    "}",
+    "",
+    "export const SIGNAL_VALIDATORS: Readonly<Record<SignalName, SignalValidator>> = {",
+    ...entries.map(
+      (e) => `  ${JSON.stringify(e.id)}: (v, ctx) => checkOne(${e.fn}, ${JSON.stringify(e.schemaId)}, v, ctx),`,
+    ),
+    "};",
+    "",
+  ];
+  return formatText(lines.join("\n"), SIGNAL_VALIDATORS_FILE);
 }
 
 /** Reads events/events.yaml entries for catalogue.json (empty when absent or unreadable). */
@@ -793,7 +875,7 @@ function renderCatalogue(
     pending: PENDING,
     events: catalogueEvents(root, schemas),
     tools: catalogueTools(root, schemas),
-    operations: [],
+    operations: catalogueOperations(root, schemas),
     rules: [...RULES].sort(),
   };
   return formatJson(catalogue, CATALOGUE_FILE);
@@ -832,6 +914,7 @@ export function buildTemporal(root: string): {
   const documents = new Map<string, string>([
     [TEMPORAL_MODULE_FILE, renderTemporalModule(declarations, schemaIndex)],
     [ACTIVITY_VALIDATORS_FILE, renderActivityValidators(declarations, schemaIndex)],
+    [SIGNAL_VALIDATORS_FILE, renderSignalValidators(declarations, schemaIndex)],
     [CATALOGUE_FILE, renderCatalogue(root, declarations, schemaIndex)],
   ]);
   return { findings: [], documents };

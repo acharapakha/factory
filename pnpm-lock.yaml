@@ -211,6 +211,24 @@ importers:
         specifier: 6.0.0
         version: 6.0.0
 
+  packages/connector-container-docker:
+    dependencies:
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+
+  packages/connector-github:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+
   packages/connector-secrets-file:
     dependencies:
       '@acharapakha/factory-ports':
@@ -238,6 +256,9 @@ importers:
       '@asyncapi/specs':
         specifier: 6.11.1
         version: 6.11.1
+      '@readme/openapi-schemas':
+        specifier: 5.0.0
+        version: 5.0.0
       acorn:
         specifier: 8.19.2
         version: 8.19.2
@@ -782,6 +803,10 @@ packages:
 
   '@protobufjs/utf8@1.1.2':
     resolution: {integrity: sha512-b1UQwcEZ4yCnMCD8DAL1VlbvBJE9/IX4FTIp7BG1xYpf29SLazLSrqUkj4w7Y5y7cCVP6E5tcqqcI0xemPkHug==}
+
+  '@readme/openapi-schemas@5.0.0':
+    resolution: {integrity: sha512-6Ow9rLabv8I8PUJcO/elcRgihux34HpfuJGhPneuHkv2WSoarkqnSRTmnr0K0igkeDcOcpPS2CM3tZnGIIE2tA==}
+    engines: {node: '>=22'}
 
   '@swc/core-darwin-arm64@1.16.32':
     resolution: {integrity: sha512-9KXC4ynhUASF2ZNGiALlGm52bcpSc/Fi9AVBdCDE75gHkxnE2n7pJkzLJ9MQb7AX3tNhobUtirfw93/lQOQtYA==}
@@ -2117,6 +2142,10 @@ snapshots:
   '@protobufjs/pool@1.1.0': {}
 
   '@protobufjs/utf8@1.1.2': {}
+
+  '@readme/openapi-schemas@5.0.0':
+    dependencies:
+      '@types/json-schema': 7.0.15
 
   '@swc/core-darwin-arm64@1.16.32':
     optional: true

@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanStepClosedSignal:1
+title: HumanStepClosedSignal
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Input to pipeline.humanStepClosed.v1: delivers a human step's verified outcome to one waiting
+  assignment in WorkItemWorkflow.
+type: object
+additionalProperties: false
+required: [assignmentId, outcome]
+properties:
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  outcome: { $ref: "urn:factory:human-desk:VerifiedHumanOutcome:1" }

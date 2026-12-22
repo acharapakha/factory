@@ -1,0 +1,16 @@
+id: context.recordSummary.v1
+kind: activity
+execution: control
+owner: context
+callers:
+  - session.RunWorkflow
+input: urn:factory:context:RecordSummaryRequest:1
+output: urn:factory:context:RecordSummaryResult:1
+identity: requestIdentity
+authority: workflowControl
+evidence:
+  - SummaryRecorded
+failures:
+  - invalid_request
+lifecycle: draft
+version: 1.0.0

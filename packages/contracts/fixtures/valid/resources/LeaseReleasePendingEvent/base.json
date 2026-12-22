@@ -1,0 +1,8 @@
+{
+  "value": {
+    "leaseId": "lease-1",
+    "resourceIds": ["res-1"],
+    "leaseGeneration": 1,
+    "releaseReason": "holder_released"
+  }
+}

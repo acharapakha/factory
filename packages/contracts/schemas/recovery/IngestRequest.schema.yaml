@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:recovery:IngestRequest:1
+title: IngestRequest
+description: >-
+  The input of recovery.ingestJournal.v1: drain buffered journal records for a project, or for one run of it.
+type: object
+additionalProperties: false
+required: [projectId]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }

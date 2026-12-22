@@ -4,6 +4,7 @@
 import type { ErrorObject } from "ajv";
 import { validateAssessmentInput } from "../generated/validators/check-in.js";
 import { validateFence, validateLogicalTurn } from "../generated/validators/common.js";
+import { validateRecordSummaryRequest, validateRecordSummaryResult } from "../generated/validators/context.js";
 import {
   validateEffectProposal,
   validateProbeFailure,
@@ -17,7 +18,13 @@ import {
   validateApprovalRef,
   validateExternalObservation,
   validateHumanStepObservationRequest,
+  validateHumanStepRefusal,
+  validateHumanStepRequest,
+  validateOpenStepRequest,
+  validateOpenStepResult,
   validatePolicyApprovalRequest,
+  validateRecordStepReceipt,
+  validateRecordStepRequest,
   validateStepNotificationReceipt,
   validateStepNotificationRequest,
 } from "../generated/validators/human-desk.js";
@@ -50,6 +57,7 @@ import {
 import {
   validateDivergenceReport,
   validateIngestionDisposition,
+  validateIngestRequest,
   validateReconciliationScope,
 } from "../generated/validators/recovery.js";
 import {
@@ -88,13 +96,19 @@ import {
   validateVerifyDeploymentRequest,
 } from "../generated/validators/releases.js";
 import {
+  validateQuarantineDisposition,
   validateQuarantineRequest,
+  validateRebuildDerivedDisposition,
   validateRebuildDerivedRequest,
-  validateRemediationDisposition,
+  validateRotationVerificationDisposition,
   validateRotationVerificationRequest,
+  validateTombstoneDisposition,
   validateTombstoneRequest,
 } from "../generated/validators/remediation.js";
-import { validateLeaseReleaseDisposition, validateLeaseReleaseRequest } from "../generated/validators/resources.js";
+import {
+  validateLeaseReleaseActivityInput,
+  validateLeaseReleaseDisposition,
+} from "../generated/validators/resources.js";
 import {
   validateAdmissionRequest,
   validateProfileChoice,
@@ -103,6 +117,7 @@ import {
   validateSlotDisposition,
   validateSlotRelease,
 } from "../generated/validators/scheduling.js";
+import { validateAcceptedRevision } from "../generated/validators/security.js";
 import {
   validateAssemblyReceipt,
   validateAttemptRequest,
@@ -122,9 +137,14 @@ import {
   validateSettingsSnapshotRequest,
   validateSettingsSnapshotResult,
 } from "../generated/validators/settings.js";
-import { validateGateAssessmentInput, validateGateVerdict } from "../generated/validators/ship.js";
+import {
+  validateGateAssessmentInput,
+  validateGateVerdict,
+  validateRecordAcceptedInput,
+} from "../generated/validators/ship.js";
 import {
   validateAssessmentOutcome,
+  validateHumanStepRef,
   validateLeaseDisposition,
   validateLeaseRequest,
   validateProposalReceipt,
@@ -151,257 +171,313 @@ function formatErrors(errors: readonly ErrorObject[] | null | undefined): readon
   return errors.map((e) => [e.instancePath || "/", e.message ?? "is invalid"].join(" "));
 }
 
-function checkOne(validator: SchemaValidator, value: unknown): readonly string[] {
+function checkOne(validator: SchemaValidator, schemaId: string, value: unknown): readonly string[] {
   if (!validator(value)) return formatErrors(validator.errors);
-  return checkRules(value).map((v) => [v.rule, v.what].join(": "));
+  return checkRules(value, { schemaId }).map((v) => [v.rule, v.what].join(": "));
 }
 
-function checkAny(validators: readonly SchemaValidator[], value: unknown): readonly string[] {
-  for (const validator of validators) {
-    if (validator(value)) return checkRules(value).map((v) => [v.rule, v.what].join(": "));
+function checkAny(validators: readonly (readonly [SchemaValidator, string])[], value: unknown): readonly string[] {
+  for (const [validator, schemaId] of validators) {
+    if (validator(value)) return checkRules(value, { schemaId }).map((v) => [v.rule, v.what].join(": "));
   }
-  return validators.flatMap((v) => formatErrors(v.errors));
+  return validators.flatMap(([v]) => formatErrors(v.errors));
 }
 
 export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidator>> = {
   "approval.request.v1": {
-    validateInput: (v) => checkOne(validatePolicyApprovalRequest, v),
-    validateOutput: (v) => checkOne(validateApprovalRef, v),
+    validateInput: (v) => checkOne(validatePolicyApprovalRequest, "urn:factory:human-desk:PolicyApprovalRequest:1", v),
+    validateOutput: (v) => checkOne(validateApprovalRef, "urn:factory:human-desk:ApprovalRef:1", v),
   },
   "checkIn.assess.v1": {
-    validateInput: (v) => checkOne(validateAssessmentInput, v),
-    validateOutput: (v) => checkOne(validateAssessmentOutcome, v),
+    validateInput: (v) => checkOne(validateAssessmentInput, "urn:factory:check-in:AssessmentInput:1", v),
+    validateOutput: (v) => checkOne(validateAssessmentOutcome, "urn:factory:tools:AssessmentOutcome:1", v),
+  },
+  "context.recordSummary.v1": {
+    validateInput: (v) => checkOne(validateRecordSummaryRequest, "urn:factory:context:RecordSummaryRequest:1", v),
+    validateOutput: (v) => checkOne(validateRecordSummaryResult, "urn:factory:context:RecordSummaryResult:1", v),
   },
   "effect.dispatch.v1": {
-    validateInput: (v) => checkOne(validateStepDispatchRequest, v),
-    validateOutput: (v) => checkOne(validateStepDisposition, v),
+    validateInput: (v) => checkOne(validateStepDispatchRequest, "urn:factory:effects:StepDispatchRequest:1", v),
+    validateOutput: (v) => checkOne(validateStepDisposition, "urn:factory:effects:StepDisposition:1", v),
   },
   "effect.probe.v1": {
-    validateInput: (v) => checkOne(validateStepProbeRequest, v),
-    validateOutput: (v) => checkAny([validateProbeResult, validateProbeFailure], v),
+    validateInput: (v) => checkOne(validateStepProbeRequest, "urn:factory:effects:StepProbeRequest:1", v),
+    validateOutput: (v) =>
+      checkAny(
+        [
+          [validateProbeResult, "urn:factory:effects:ProbeResult:1"],
+          [validateProbeFailure, "urn:factory:effects:ProbeFailure:1"],
+        ],
+        v,
+      ),
   },
   "effect.propose.v1": {
-    validateInput: (v) => checkOne(validateEffectProposal, v),
-    validateOutput: (v) => checkOne(validateProposalReceipt, v),
+    validateInput: (v) => checkOne(validateEffectProposal, "urn:factory:effects:EffectProposal:1", v),
+    validateOutput: (v) => checkOne(validateProposalReceipt, "urn:factory:tools:ProposalReceipt:1", v),
   },
   "effect.reconcile.v1": {
-    validateInput: (v) => checkOne(validateStepReconciliation, v),
-    validateOutput: (v) => checkOne(validateStepDisposition, v),
+    validateInput: (v) => checkOne(validateStepReconciliation, "urn:factory:effects:StepReconciliation:1", v),
+    validateOutput: (v) => checkOne(validateStepDisposition, "urn:factory:effects:StepDisposition:1", v),
   },
   "gate.assess.v1": {
-    validateInput: (v) => checkOne(validateGateAssessmentInput, v),
-    validateOutput: (v) => checkOne(validateGateVerdict, v),
+    validateInput: (v) => checkOne(validateGateAssessmentInput, "urn:factory:ship:GateAssessmentInput:1", v),
+    validateOutput: (v) => checkOne(validateGateVerdict, "urn:factory:ship:GateVerdict:1", v),
+  },
+  "gate.recordAccepted.v1": {
+    validateInput: (v) => checkOne(validateRecordAcceptedInput, "urn:factory:ship:RecordAcceptedInput:1", v),
+    validateOutput: (v) => checkOne(validateAcceptedRevision, "urn:factory:security:AcceptedRevision:1", v),
   },
   "humanDesk.notifyStep.v1": {
-    validateInput: (v) => checkOne(validateStepNotificationRequest, v),
-    validateOutput: (v) => checkOne(validateStepNotificationReceipt, v),
+    validateInput: (v) =>
+      checkOne(validateStepNotificationRequest, "urn:factory:human-desk:StepNotificationRequest:1", v),
+    validateOutput: (v) =>
+      checkOne(validateStepNotificationReceipt, "urn:factory:human-desk:StepNotificationReceipt:1", v),
   },
   "humanDesk.observeStep.v1": {
-    validateInput: (v) => checkOne(validateHumanStepObservationRequest, v),
-    validateOutput: (v) => checkOne(validateExternalObservation, v),
+    validateInput: (v) =>
+      checkOne(validateHumanStepObservationRequest, "urn:factory:human-desk:HumanStepObservationRequest:1", v),
+    validateOutput: (v) => checkOne(validateExternalObservation, "urn:factory:human-desk:ExternalObservation:1", v),
+  },
+  "humanDesk.openStep.v1": {
+    validateInput: (v) => checkOne(validateOpenStepRequest, "urn:factory:human-desk:OpenStepRequest:1", v),
+    validateOutput: (v) => checkOne(validateOpenStepResult, "urn:factory:human-desk:OpenStepResult:1", v),
+  },
+  "humanDesk.recordStep.v1": {
+    validateInput: (v) => checkOne(validateRecordStepRequest, "urn:factory:human-desk:RecordStepRequest:1", v),
+    validateOutput: (v) => checkOne(validateRecordStepReceipt, "urn:factory:human-desk:RecordStepReceipt:1", v),
+  },
+  "humanDesk.requestStep.v1": {
+    validateInput: (v) => checkOne(validateHumanStepRequest, "urn:factory:human-desk:HumanStepRequest:1", v),
+    validateOutput: (v) =>
+      checkAny(
+        [
+          [validateHumanStepRef, "urn:factory:tools:HumanStepRef:1"],
+          [validateHumanStepRefusal, "urn:factory:human-desk:HumanStepRefusal:1"],
+        ],
+        v,
+      ),
   },
   "intake.admitLinked.v1": {
-    validateInput: (v) => checkOne(validateLinkedIntakeRequest, v),
-    validateOutput: (v) => checkOne(validateAdmissionResult, v),
+    validateInput: (v) => checkOne(validateLinkedIntakeRequest, "urn:factory:intake:LinkedIntakeRequest:1", v),
+    validateOutput: (v) => checkOne(validateAdmissionResult, "urn:factory:intake:AdmissionResult:1", v),
   },
   "intake.prepareAdmission.v1": {
-    validateInput: (v) => checkOne(validateIntakeRef, v),
-    validateOutput: (v) => checkOne(validateAdmissionAssessment, v),
+    validateInput: (v) => checkOne(validateIntakeRef, "urn:factory:intake:IntakeRef:1", v),
+    validateOutput: (v) => checkOne(validateAdmissionAssessment, "urn:factory:intake:AdmissionAssessment:1", v),
   },
   "knowledge.recordAdr.v1": {
-    validateInput: (v) => checkOne(validateOutcomeInputs, v),
-    validateOutput: (v) => checkOne(validateArchitectureOutcomeRef, v),
+    validateInput: (v) => checkOne(validateOutcomeInputs, "urn:factory:work:OutcomeInputs:1", v),
+    validateOutput: (v) => checkOne(validateArchitectureOutcomeRef, "urn:factory:work:ArchitectureOutcomeRef:1", v),
   },
   "lease.acquire.v1": {
-    validateInput: (v) => checkOne(validateLeaseRequest, v),
-    validateOutput: (v) => checkOne(validateLeaseDisposition, v),
+    validateInput: (v) => checkOne(validateLeaseRequest, "urn:factory:tools:LeaseRequest:1", v),
+    validateOutput: (v) => checkOne(validateLeaseDisposition, "urn:factory:tools:LeaseDisposition:1", v),
   },
   "lease.release.v1": {
-    validateInput: (v) => checkOne(validateLeaseReleaseRequest, v),
-    validateOutput: (v) => checkOne(validateLeaseReleaseDisposition, v),
+    validateInput: (v) =>
+      checkOne(validateLeaseReleaseActivityInput, "urn:factory:resources:LeaseReleaseActivityInput:1", v),
+    validateOutput: (v) =>
+      checkOne(validateLeaseReleaseDisposition, "urn:factory:resources:LeaseReleaseDisposition:1", v),
   },
   "messaging.bindBatch.v1": {
-    validateInput: (v) => checkOne(validateBatchRequest, v),
-    validateOutput: (v) => checkOne(validateBoundBatch, v),
+    validateInput: (v) => checkOne(validateBatchRequest, "urn:factory:messaging:BatchRequest:1", v),
+    validateOutput: (v) => checkOne(validateBoundBatch, "urn:factory:messaging:BoundBatch:1", v),
   },
   "messaging.present.v1": {
-    validateInput: (v) => checkOne(validatePresentationRequest, v),
-    validateOutput: (v) => checkOne(validatePresentationDisposition, v),
+    validateInput: (v) => checkOne(validatePresentationRequest, "urn:factory:messaging:PresentationRequest:1", v),
+    validateOutput: (v) =>
+      checkOne(validatePresentationDisposition, "urn:factory:messaging:PresentationDisposition:1", v),
   },
   "messaging.redirect.v1": {
-    validateInput: (v) => checkOne(validateRedirectRequest, v),
-    validateOutput: (v) => checkOne(validateDeliveryDisposition, v),
+    validateInput: (v) => checkOne(validateRedirectRequest, "urn:factory:messaging:RedirectRequest:1", v),
+    validateOutput: (v) => checkOne(validateDeliveryDisposition, "urn:factory:messaging:DeliveryDisposition:1", v),
   },
   "messaging.scanMailbox.v1": {
-    validateInput: (v) => checkOne(validateMailboxScanRequest, v),
-    validateOutput: (v) => checkOne(validateMailboxScanDisposition, v),
+    validateInput: (v) => checkOne(validateMailboxScanRequest, "urn:factory:messaging:MailboxScanRequest:1", v),
+    validateOutput: (v) =>
+      checkOne(validateMailboxScanDisposition, "urn:factory:messaging:MailboxScanDisposition:1", v),
   },
   "pipeline.recordTransition.v1": {
-    validateInput: (v) => checkOne(validateTransitionRecordRequest, v),
-    validateOutput: (v) => checkOne(validateTransitionRecordReceipt, v),
+    validateInput: (v) =>
+      checkOne(validateTransitionRecordRequest, "urn:factory:pipeline:TransitionRecordRequest:1", v),
+    validateOutput: (v) =>
+      checkOne(validateTransitionRecordReceipt, "urn:factory:pipeline:TransitionRecordReceipt:1", v),
   },
   "projects.create.v1": {
-    validateInput: (v) => checkOne(validateCreateProjectRequest, v),
-    validateOutput: (v) => checkOne(validateProjectCreated, v),
+    validateInput: (v) => checkOne(validateCreateProjectRequest, "urn:factory:projects:CreateProjectRequest:1", v),
+    validateOutput: (v) => checkOne(validateProjectCreated, "urn:factory:projects:ProjectCreated:1", v),
   },
   "publication.plan.v1": {
-    validateInput: (v) => checkOne(validateReviewedPlanRef, v),
-    validateOutput: (v) => checkOne(validatePublicationStepPlan, v),
+    validateInput: (v) => checkOne(validateReviewedPlanRef, "urn:factory:publication:ReviewedPlanRef:1", v),
+    validateOutput: (v) => checkOne(validatePublicationStepPlan, "urn:factory:publication:PublicationStepPlan:1", v),
   },
   "publication.readBack.v1": {
-    validateInput: (v) => checkOne(validatePublicationRef, v),
-    validateOutput: (v) => checkOne(validatePublicationDisposition, v),
+    validateInput: (v) => checkOne(validatePublicationRef, "urn:factory:publication:PublicationRef:1", v),
+    validateOutput: (v) =>
+      checkOne(validatePublicationDisposition, "urn:factory:publication:PublicationDisposition:1", v),
   },
   "recovery.checkDivergence.v1": {
-    validateInput: (v) => checkOne(validateReconciliationScope, v),
-    validateOutput: (v) => checkOne(validateDivergenceReport, v),
+    validateInput: (v) => checkOne(validateReconciliationScope, "urn:factory:recovery:ReconciliationScope:1", v),
+    validateOutput: (v) => checkOne(validateDivergenceReport, "urn:factory:recovery:DivergenceReport:1", v),
   },
   "recovery.ingestJournal.v1": {
-    validateInput: (v) => checkOne(validateJournalRef, v),
-    validateOutput: (v) => checkOne(validateIngestionDisposition, v),
+    validateInput: (v) => checkOne(validateIngestRequest, "urn:factory:recovery:IngestRequest:1", v),
+    validateOutput: (v) => checkOne(validateIngestionDisposition, "urn:factory:recovery:IngestionDisposition:1", v),
   },
   "releases.assessImpact.v1": {
-    validateInput: (v) => checkOne(validateAssessImpactRequest, v),
-    validateOutput: (v) => checkOne(validateImpactAssessment, v),
+    validateInput: (v) => checkOne(validateAssessImpactRequest, "urn:factory:releases:AssessImpactRequest:1", v),
+    validateOutput: (v) => checkOne(validateImpactAssessment, "urn:factory:releases:ImpactAssessment:1", v),
   },
   "releases.checkMigration.v1": {
-    validateInput: (v) => checkOne(validateMigrationRequest, v),
-    validateOutput: (v) => checkOne(validateMigrationDisposition, v),
+    validateInput: (v) => checkOne(validateMigrationRequest, "urn:factory:releases:MigrationRequest:1", v),
+    validateOutput: (v) => checkOne(validateMigrationDisposition, "urn:factory:releases:MigrationDisposition:1", v),
   },
   "releases.checkRetirement.v1": {
-    validateInput: (v) => checkOne(validateCheckRetirementRequest, v),
-    validateOutput: (v) => checkOne(validateRetirementCheck, v),
+    validateInput: (v) => checkOne(validateCheckRetirementRequest, "urn:factory:releases:CheckRetirementRequest:1", v),
+    validateOutput: (v) => checkOne(validateRetirementCheck, "urn:factory:releases:RetirementCheck:1", v),
   },
   "releases.commitSelection.v1": {
-    validateInput: (v) => checkOne(validateCommitSelectionRequest, v),
-    validateOutput: (v) => checkOne(validateSelectionCommit, v),
+    validateInput: (v) => checkOne(validateCommitSelectionRequest, "urn:factory:releases:CommitSelectionRequest:1", v),
+    validateOutput: (v) => checkOne(validateSelectionCommit, "urn:factory:releases:SelectionCommit:1", v),
   },
   "releases.freeze.v1": {
-    validateInput: (v) => checkOne(validateFreezeRequest, v),
-    validateOutput: (v) => checkOne(validateFrozenCandidate, v),
+    validateInput: (v) => checkOne(validateFreezeRequest, "urn:factory:releases:FreezeRequest:1", v),
+    validateOutput: (v) => checkOne(validateFrozenCandidate, "urn:factory:releases:FrozenCandidate:1", v),
   },
   "releases.haltSelection.v1": {
-    validateInput: (v) => checkOne(validateHaltSelectionRequest, v),
-    validateOutput: (v) => checkOne(validateHaltRecord, v),
+    validateInput: (v) => checkOne(validateHaltSelectionRequest, "urn:factory:releases:HaltSelectionRequest:1", v),
+    validateOutput: (v) => checkOne(validateHaltRecord, "urn:factory:releases:HaltRecord:1", v),
   },
   "releases.readExposureReport.v1": {
-    validateInput: (v) => checkOne(validateReadExposureReportRequest, v),
-    validateOutput: (v) => checkOne(validateExposureReport, v),
+    validateInput: (v) =>
+      checkOne(validateReadExposureReportRequest, "urn:factory:releases:ReadExposureReportRequest:1", v),
+    validateOutput: (v) => checkOne(validateExposureReport, "urn:factory:releases:ExposureReport:1", v),
   },
   "releases.recordIncident.v1": {
-    validateInput: (v) => checkOne(validateRecordIncidentRequest, v),
-    validateOutput: (v) => checkOne(validateIncidentRecord, v),
+    validateInput: (v) => checkOne(validateRecordIncidentRequest, "urn:factory:releases:RecordIncidentRequest:1", v),
+    validateOutput: (v) => checkOne(validateIncidentRecord, "urn:factory:releases:IncidentRecord:1", v),
   },
   "releases.reserveBuildSlots.v1": {
-    validateInput: (v) => checkOne(validateReserveBuildSlotsRequest, v),
-    validateOutput: (v) => checkOne(validateSlotReservation, v),
+    validateInput: (v) =>
+      checkOne(validateReserveBuildSlotsRequest, "urn:factory:releases:ReserveBuildSlotsRequest:1", v),
+    validateOutput: (v) => checkOne(validateSlotReservation, "urn:factory:releases:SlotReservation:1", v),
   },
   "releases.resolveItemManifest.v1": {
-    validateInput: (v) => checkOne(validateAdmissionScope, v),
-    validateOutput: (v) => checkOne(validateItemManifest, v),
+    validateInput: (v) => checkOne(validateAdmissionScope, "urn:factory:releases:AdmissionScope:1", v),
+    validateOutput: (v) => checkOne(validateItemManifest, "urn:factory:releases:ItemManifest:1", v),
   },
   "releases.resolveRuntime.v1": {
-    validateInput: (v) => checkOne(validateResolutionScope, v),
-    validateOutput: (v) => checkOne(validateRuntimeResolution, v),
+    validateInput: (v) => checkOne(validateResolutionScope, "urn:factory:releases:ResolutionScope:1", v),
+    validateOutput: (v) => checkOne(validateRuntimeResolution, "urn:factory:releases:RuntimeResolution:1", v),
   },
   "releases.runEvaluations.v1": {
-    validateInput: (v) => checkOne(validateRunEvaluationsRequest, v),
-    validateOutput: (v) => checkOne(validateEvaluationReport, v),
+    validateInput: (v) => checkOne(validateRunEvaluationsRequest, "urn:factory:releases:RunEvaluationsRequest:1", v),
+    validateOutput: (v) => checkOne(validateEvaluationReport, "urn:factory:releases:EvaluationReport:1", v),
   },
   "releases.setCanarySelection.v1": {
-    validateInput: (v) => checkOne(validateSetCanarySelectionRequest, v),
-    validateOutput: (v) => checkOne(validateSelectionPointer, v),
+    validateInput: (v) =>
+      checkOne(validateSetCanarySelectionRequest, "urn:factory:releases:SetCanarySelectionRequest:1", v),
+    validateOutput: (v) => checkOne(validateSelectionPointer, "urn:factory:releases:SelectionPointer:1", v),
   },
   "releases.validateProjectOverrides.v1": {
-    validateInput: (v) => checkOne(validateValidateOverridesRequest, v),
-    validateOutput: (v) => checkOne(validateOverrideValidationReport, v),
+    validateInput: (v) =>
+      checkOne(validateValidateOverridesRequest, "urn:factory:releases:ValidateOverridesRequest:1", v),
+    validateOutput: (v) =>
+      checkOne(validateOverrideValidationReport, "urn:factory:releases:OverrideValidationReport:1", v),
   },
   "releases.verifyComponents.v1": {
-    validateInput: (v) => checkOne(validateVerifyComponentsRequest, v),
-    validateOutput: (v) => checkOne(validateComponentVerification, v),
+    validateInput: (v) =>
+      checkOne(validateVerifyComponentsRequest, "urn:factory:releases:VerifyComponentsRequest:1", v),
+    validateOutput: (v) => checkOne(validateComponentVerification, "urn:factory:releases:ComponentVerification:1", v),
   },
   "releases.verifyDeployment.v1": {
-    validateInput: (v) => checkOne(validateVerifyDeploymentRequest, v),
-    validateOutput: (v) => checkOne(validateDeploymentVerification, v),
+    validateInput: (v) =>
+      checkOne(validateVerifyDeploymentRequest, "urn:factory:releases:VerifyDeploymentRequest:1", v),
+    validateOutput: (v) => checkOne(validateDeploymentVerification, "urn:factory:releases:DeploymentVerification:1", v),
   },
   "remediation.quarantine.v1": {
-    validateInput: (v) => checkOne(validateQuarantineRequest, v),
-    validateOutput: (v) => checkOne(validateRemediationDisposition, v),
+    validateInput: (v) => checkOne(validateQuarantineRequest, "urn:factory:remediation:QuarantineRequest:1", v),
+    validateOutput: (v) =>
+      checkOne(validateQuarantineDisposition, "urn:factory:remediation:QuarantineDisposition:1", v),
   },
   "remediation.rebuildDerived.v1": {
-    validateInput: (v) => checkOne(validateRebuildDerivedRequest, v),
-    validateOutput: (v) => checkOne(validateRemediationDisposition, v),
+    validateInput: (v) => checkOne(validateRebuildDerivedRequest, "urn:factory:remediation:RebuildDerivedRequest:1", v),
+    validateOutput: (v) =>
+      checkOne(validateRebuildDerivedDisposition, "urn:factory:remediation:RebuildDerivedDisposition:1", v),
   },
   "remediation.tombstone.v1": {
-    validateInput: (v) => checkOne(validateTombstoneRequest, v),
-    validateOutput: (v) => checkOne(validateRemediationDisposition, v),
+    validateInput: (v) => checkOne(validateTombstoneRequest, "urn:factory:remediation:TombstoneRequest:1", v),
+    validateOutput: (v) => checkOne(validateTombstoneDisposition, "urn:factory:remediation:TombstoneDisposition:1", v),
   },
   "remediation.verifyRotation.v1": {
-    validateInput: (v) => checkOne(validateRotationVerificationRequest, v),
-    validateOutput: (v) => checkOne(validateRemediationDisposition, v),
+    validateInput: (v) =>
+      checkOne(validateRotationVerificationRequest, "urn:factory:remediation:RotationVerificationRequest:1", v),
+    validateOutput: (v) =>
+      checkOne(validateRotationVerificationDisposition, "urn:factory:remediation:RotationVerificationDisposition:1", v),
   },
   "scheduling.admit.v1": {
-    validateInput: (v) => checkOne(validateAdmissionRequest, v),
-    validateOutput: (v) => checkOne(validateSlotDisposition, v),
+    validateInput: (v) => checkOne(validateAdmissionRequest, "urn:factory:scheduling:AdmissionRequest:1", v),
+    validateOutput: (v) => checkOne(validateSlotDisposition, "urn:factory:scheduling:SlotDisposition:1", v),
   },
   "scheduling.chooseProfile.v1": {
-    validateInput: (v) => checkOne(validateProfileChoiceRequest, v),
-    validateOutput: (v) => checkOne(validateProfileChoice, v),
+    validateInput: (v) => checkOne(validateProfileChoiceRequest, "urn:factory:scheduling:ProfileChoiceRequest:1", v),
+    validateOutput: (v) => checkOne(validateProfileChoice, "urn:factory:scheduling:ProfileChoice:1", v),
   },
   "scheduling.release.v1": {
-    validateInput: (v) => checkOne(validateSlotRelease, v),
-    validateOutput: (v) => checkOne(validateReleaseDisposition, v),
+    validateInput: (v) => checkOne(validateSlotRelease, "urn:factory:scheduling:SlotRelease:1", v),
+    validateOutput: (v) => checkOne(validateReleaseDisposition, "urn:factory:scheduling:ReleaseDisposition:1", v),
   },
   "session.abandonTurn.v1": {
-    validateInput: (v) => checkOne(validateTurnAbandonRequest, v),
-    validateOutput: (v) => checkOne(validateTurnAbandonDisposition, v),
+    validateInput: (v) => checkOne(validateTurnAbandonRequest, "urn:factory:session:TurnAbandonRequest:1", v),
+    validateOutput: (v) => checkOne(validateTurnAbandonDisposition, "urn:factory:session:TurnAbandonDisposition:1", v),
   },
   "session.commitTurn.v1": {
-    validateInput: (v) => checkOne(validateTurnCommit, v),
-    validateOutput: (v) => checkOne(validateTurnDisposition, v),
+    validateInput: (v) => checkOne(validateTurnCommit, "urn:factory:messaging:TurnCommit:1", v),
+    validateOutput: (v) => checkOne(validateTurnDisposition, "urn:factory:messaging:TurnDisposition:1", v),
   },
   "session.fenceAttempt.v1": {
-    validateInput: (v) => checkOne(validateAttemptRequest, v),
-    validateOutput: (v) => checkOne(validateFence, v),
+    validateInput: (v) => checkOne(validateAttemptRequest, "urn:factory:session:AttemptRequest:1", v),
+    validateOutput: (v) => checkOne(validateFence, "urn:factory:common:Fence:1", v),
   },
   "session.pollQuota.v1": {
-    validateInput: (v) => checkOne(validateQuotaPollRequest, v),
-    validateOutput: (v) => checkOne(validateQuotaObservation, v),
+    validateInput: (v) => checkOne(validateQuotaPollRequest, "urn:factory:session:QuotaPollRequest:1", v),
+    validateOutput: (v) => checkOne(validateQuotaObservation, "urn:factory:usage:QuotaObservation:1", v),
   },
   "session.provision.v1": {
-    validateInput: (v) => checkOne(validateAssemblyReceipt, v),
-    validateOutput: (v) => checkOne(validateProvisionDisposition, v),
+    validateInput: (v) => checkOne(validateAssemblyReceipt, "urn:factory:session:AssemblyReceipt:1", v),
+    validateOutput: (v) => checkOne(validateProvisionDisposition, "urn:factory:session:ProvisionDisposition:1", v),
   },
   "session.readJournal.v1": {
-    validateInput: (v) => checkOne(validateJournalRequest, v),
-    validateOutput: (v) => checkOne(validateJournalRef, v),
+    validateInput: (v) => checkOne(validateJournalRequest, "urn:factory:session:JournalRequest:1", v),
+    validateOutput: (v) => checkOne(validateJournalRef, "urn:factory:session:JournalRef:1", v),
   },
   "session.recordAssembly.v1": {
-    validateInput: (v) => checkOne(validateSessionAssembly, v),
-    validateOutput: (v) => checkOne(validateAssemblyReceipt, v),
+    validateInput: (v) => checkOne(validateSessionAssembly, "urn:factory:releases:SessionAssembly:1", v),
+    validateOutput: (v) => checkOne(validateAssemblyReceipt, "urn:factory:session:AssemblyReceipt:1", v),
   },
   "session.reserveTurn.v1": {
-    validateInput: (v) => checkOne(validateTurnReservationRequest, v),
-    validateOutput: (v) => checkOne(validateLogicalTurn, v),
+    validateInput: (v) => checkOne(validateTurnReservationRequest, "urn:factory:session:TurnReservationRequest:1", v),
+    validateOutput: (v) => checkOne(validateLogicalTurn, "urn:factory:common:LogicalTurn:1", v),
   },
   "session.runTurn.v1": {
-    validateInput: (v) => checkOne(validateTurnExecution, v),
-    validateOutput: (v) => checkOne(validateTurnExecutionResult, v),
+    validateInput: (v) => checkOne(validateTurnExecution, "urn:factory:session:TurnExecution:1", v),
+    validateOutput: (v) => checkOne(validateTurnExecutionResult, "urn:factory:session:TurnExecutionResult:1", v),
   },
   "settings.recordItemExtension.v1": {
-    validateInput: (v) => checkOne(validateItemExtensionRequest, v),
-    validateOutput: (v) => checkOne(validateItemExtensionReceipt, v),
+    validateInput: (v) => checkOne(validateItemExtensionRequest, "urn:factory:settings:ItemExtensionRequest:1", v),
+    validateOutput: (v) => checkOne(validateItemExtensionReceipt, "urn:factory:settings:ItemExtensionReceipt:1", v),
   },
   "settings.snapshot.v1": {
-    validateInput: (v) => checkOne(validateSettingsSnapshotRequest, v),
-    validateOutput: (v) => checkOne(validateSettingsSnapshotResult, v),
+    validateInput: (v) =>
+      checkOne(validateSettingsSnapshotRequest, "urn:factory:settings:SettingsSnapshotRequest:1", v),
+    validateOutput: (v) => checkOne(validateSettingsSnapshotResult, "urn:factory:settings:SettingsSnapshotResult:1", v),
   },
   "usage.observe.v1": {
-    validateInput: (v) => checkOne(validateQuotaObservation, v),
-    validateOutput: (v) => checkOne(validateObservationDisposition, v),
+    validateInput: (v) => checkOne(validateQuotaObservation, "urn:factory:usage:QuotaObservation:1", v),
+    validateOutput: (v) => checkOne(validateObservationDisposition, "urn:factory:usage:ObservationDisposition:1", v),
   },
   "usage.quotaState.v1": {
-    validateInput: (v) => checkOne(validateQuotaQuery, v),
-    validateOutput: (v) => checkOne(validateQuotaState, v),
+    validateInput: (v) => checkOne(validateQuotaQuery, "urn:factory:usage:QuotaQuery:1", v),
+    validateOutput: (v) => checkOne(validateQuotaState, "urn:factory:usage:QuotaState:1", v),
   },
 };

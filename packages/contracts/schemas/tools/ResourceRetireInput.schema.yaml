@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:ResourceRetireInput:1
+title: ResourceRetireInput
+description: >-
+  Input to the administrator-only resource_retire MCP tool: drain queued waiters and retire a project
+  resource.
+type: object
+additionalProperties: false
+required: [commandId, resourceId, reason]
+properties:
+  commandId: { $ref: "urn:factory:common:CommandId:1" }
+  resourceId: { $ref: "urn:factory:common:Id:1" }
+  reason: { type: string, minLength: 1, maxLength: 512 }

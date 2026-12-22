@@ -1,0 +1,9 @@
+{
+  "value": {
+    "resourceId": "res-1",
+    "name": "staging-chrome",
+    "kind": "browser_staging",
+    "capacity": 1,
+    "providerConnector": "resource-container"
+  }
+}
