@@ -2,8 +2,8 @@
 // Every input is a fact read under the new fence; the plan only names the continuation, the caller applies it.
 import { err, ok, type Result, type RunId } from "@acharapakha/factory-kernel";
 import type { LogicalTurnEvent, LogicalTurnState } from "./logical-turn.ts";
-import type { RunFenceState } from "./run-fence.ts";
-import type { FenceBumpReason, LogicalTurn } from "./types.ts";
+import { isNewAttempt, type RunFenceState } from "./run-fence.ts";
+import { type FenceBumpReason, type LogicalTurn, sameTurn } from "./types.ts";
 
 /** The runner's journal of the unfinished turn: never written, written `started`, or renamed `completed`. */
 export type TurnJournal =
@@ -53,10 +53,6 @@ export interface RecoveryRefused {
 
 type Reserved = Extract<LogicalTurnState, { tag: "reserved" }>;
 
-function sameTurn(a: LogicalTurn, b: LogicalTurn): boolean {
-  return a.projectId === b.projectId && a.assignmentId === b.assignmentId && a.logicalTurnSeq === b.logicalTurnSeq;
-}
-
 /** Whether the run is a new attempt of the run that holds the turn, its linked successor, or neither. */
 function takeover(
   row: Reserved,
@@ -67,9 +63,7 @@ function takeover(
   if (fence.runId !== row.fence.runId) {
     return predecessorId === row.fence.runId ? ok("successor") : err({ rejected: "not_a_successor" });
   }
-  return fence.attemptId !== row.fence.attemptId && fence.generation > row.fence.generation
-    ? ok("same")
-    : err({ rejected: "not_a_new_attempt" });
+  return isNewAttempt(row.fence, fence) ? ok("same") : err({ rejected: "not_a_new_attempt" });
 }
 
 /**

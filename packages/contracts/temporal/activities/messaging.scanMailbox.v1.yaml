@@ -1,0 +1,17 @@
+id: messaging.scanMailbox.v1
+kind: activity
+execution: control
+owner: messaging
+callers:
+  - session.RunWorkflow
+  - recovery.ReconcileWorkflow
+input: urn:factory:messaging:MailboxScanRequest:1
+output: urn:factory:messaging:MailboxScanDisposition:1
+identity: none
+authority: workflowControl
+evidence: []
+failures:
+  - invalid_request
+  - attempt_superseded
+lifecycle: draft
+version: 1.0.0

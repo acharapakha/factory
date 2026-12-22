@@ -1,0 +1,16 @@
+id: scheduling.release.v1
+kind: activity
+execution: control
+owner: scheduling
+callers:
+  - session.RunWorkflow
+input: urn:factory:scheduling:SlotRelease:1
+output: urn:factory:scheduling:ReleaseDisposition:1
+identity: none
+authority: activeAttempt
+evidence:
+  - SlotReleased
+failures:
+  - invalid_request
+lifecycle: draft
+version: 1.0.0

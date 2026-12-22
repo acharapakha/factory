@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:remediation:QuarantineRequest:1
+title: QuarantineRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Input to remediation.quarantine.v1: quarantine a referenced artifact or record so reads withhold it.
+type: object
+additionalProperties: false
+required: [projectId, targetRef, reason, causation]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  targetRef: { $ref: "urn:factory:common:Id:1" }
+  reason: { type: string, minLength: 1, maxLength: 512 }
+  causation: { $ref: "urn:factory:common:Causation:1" }

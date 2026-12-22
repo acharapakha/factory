@@ -9,7 +9,17 @@ import {
   type TurnExecutionTransitionId,
   turnExecutionStep,
 } from "./machines/turn_execution.generated.ts";
-import type { Fence, FenceReason, Interrupt, LogicalTurn, RunsEffect, TurnOutcome } from "./types.ts";
+import { isCurrent, isNewAttempt } from "./run-fence.ts";
+import {
+  type Fence,
+  type FenceReason,
+  type Interrupt,
+  type LogicalTurn,
+  type RunsEffect,
+  sameAssignment,
+  sameTurn,
+  type TurnOutcome,
+} from "./types.ts";
 
 /** Why a turn went to recovery. */
 export type RecoveryCause =
@@ -24,14 +34,22 @@ type Batched = Base & { readonly batchId: Id };
 /** Final substates: the run machine reads the handoff and takes the matching event. */
 type HandoffTag = Exclude<
   TurnExecutionTag,
-  "binding_batch" | "presenting" | "executing" | "committing" | "limit_hit" | "recovering_handoff" | "stopping_handoff"
+  | "binding_batch"
+  | "presenting"
+  | "executing"
+  | "committing"
+  | "limit_hit"
+  | "recovering_handoff"
+  | "stopping_handoff"
+  | "suspended_handoff"
+  | "failover_handoff"
 >;
 
 export type TurnExecutionState =
   | (Base & { readonly tag: "binding_batch" })
   | Each<"presenting" | "executing", Batched>
   | (Base & { readonly tag: "committing" })
-  | (Base & { readonly tag: "limit_hit" })
+  | Each<"limit_hit" | "suspended_handoff" | "failover_handoff", Base & { readonly journalLimit?: true }>
   | (Base & { readonly tag: "recovering_handoff"; readonly cause: RecoveryCause })
   | (Base & { readonly tag: "stopping_handoff"; readonly interrupt: Interrupt })
   | Each<HandoffTag, Base>;
@@ -42,6 +60,8 @@ export type TurnExecutionEvent =
   | { readonly type: "delivery_refused_by_policy"; readonly deliveryId: Id; readonly rule: Id }
   | { readonly type: "turn_committed"; readonly outcome: TurnOutcome }
   | { readonly type: "run_fenced"; readonly reason: FenceReason }
+  /** Control confirmed a sealed limit for this turn and its original writer. */
+  | ({ readonly type: "journal_limit" } & Base)
   /**
    * A new attempt took over under `fence`, continuing `turn` (or a fresh one) the way recovery chose:
    * `continuation` is the logical-turn event recovery applied.
@@ -64,6 +84,7 @@ export type TurnExecutionEvent =
       | "policy_failover_next_profile"
       | "provider_down"
       | "commit_retry"
+      | "recovery_exhausted"
     >;
 
 const outcomeIs =
@@ -76,9 +97,19 @@ const guards: { readonly [G in TurnExecutionGuard]: (s: TurnExecutionState, e: T
   end_or_max_steps: outcomeIs("continue"),
   waiting: outcomeIs("waiting_for"),
   approval_required: outcomeIs("approval_requested"),
-  // A fresh session after a failover is a successor run, not a replaced attempt of this one.
-  journal_completed: (_s, e) => e.type === "attempt_replaced" && e.continuation === "adopt_completed_journal",
-  adopted_staged_or_rehydrated: (_s, e) => e.type === "attempt_replaced" && e.continuation !== "failover_fresh_session",
+  journal_completed: (s, e) =>
+    e.type === "attempt_replaced" &&
+    e.continuation === "adopt_completed_journal" &&
+    isNewAttempt(s.fence, e.fence) &&
+    sameTurn(s.turn, e.turn),
+  adopted_staged_or_rehydrated: (s, e) =>
+    e.type === "attempt_replaced" &&
+    isNewAttempt(s.fence, e.fence) &&
+    ((e.continuation === "adopt_native_resume" && sameTurn(s.turn, e.turn)) ||
+      (e.continuation === "fresh_rehydration" &&
+        sameAssignment(s.turn, e.turn) &&
+        e.turn.logicalTurnSeq > s.turn.logicalTurnSeq)),
+  journal_matches: (s, e) => e.type === "journal_limit" && sameTurn(s.turn, e.turn) && isCurrent(s.fence, e.fence),
 };
 
 type At<T extends TurnExecutionTag> = Extract<TurnExecutionState, { tag: T }>;
@@ -152,11 +183,11 @@ const build: Builders<TurnExecutionState, TurnExecutionEvent, RunsEffect, TurnEx
   }),
   "committing.commit_retry.committing": commit,
   "limit_hit.policy_wait_reset.suspended_handoff": (s) => ({
-    state: { tag: "suspended_handoff", ...keep(s) },
+    state: { ...s, tag: "suspended_handoff" },
     effects: [],
   }),
   "limit_hit.policy_failover_next_profile.failover_handoff": (s) => ({
-    state: { tag: "failover_handoff", ...keep(s) },
+    state: { ...s, tag: "failover_handoff" },
     effects: [],
   }),
   // The journal holds the finished turn: checkpoint it under the new fence; the model never runs again.
@@ -171,6 +202,14 @@ const build: Builders<TurnExecutionState, TurnExecutionEvent, RunsEffect, TurnEx
   }),
   "recovering_handoff.provider_down.failover_handoff": (s) => ({
     state: { tag: "failover_handoff", ...keep(s) },
+    effects: [],
+  }),
+  "recovering_handoff.recovery_exhausted.failover_handoff": (s) => ({
+    state: { tag: "failover_handoff", ...keep(s) },
+    effects: [],
+  }),
+  "recovering_handoff.journal_limit.limit_hit": (s) => ({
+    state: { tag: "limit_hit", ...keep(s), journalLimit: true },
     effects: [],
   }),
   "binding_batch.cmd_authorized_stop.stopping_handoff": onStop,
