@@ -115,7 +115,8 @@ export function transport({
       const versions = negotiate
         ? await request("/versions", "GET", 200, validateVersionsResponse, { signal }).catch(() => undefined)
         : undefined;
-      signal.throwIfAborted();
+      // Running out of time here is part of that failure. The caller's own abort still wins.
+      if (signal.reason?.name !== "TimeoutError") signal.throwIfAborted();
       throw new ApiError(problem, versions);
     }
     const context = projectId && path.startsWith("/v1/projects/") ? { projectId } : {};

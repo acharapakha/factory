@@ -122,6 +122,32 @@ test("awaitDisposition polls the selected namespace through application or decli
   );
 });
 
+// Why: the server has already answered. A slow lookup may cost the time limit, but only the caller's own abort may replace the answer.
+test("a stalled versions lookup keeps the original problem unless the caller aborts", async (t) => {
+  const client = sdk.createClient(options);
+  const core = fixture("bootstrap/BootstrapProblem/client-too-old");
+  const controller = new AbortController();
+  let abortOnLookup = false;
+  t.mock.method(globalThis, "fetch", (url: unknown, init: RequestInit) => {
+    if (!String(url).endsWith("/versions"))
+      return Promise.resolve(
+        Response.json(core, { status: 410, headers: { "Content-Type": "application/problem+json" } }),
+      );
+    return new Promise<Response>((_, reject) => {
+      init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      if (abortOnLookup) controller.abort();
+    });
+  });
+  const isProblem = (error: unknown) => error instanceof sdk.ApiError && error.versions === undefined;
+  // A real timer keeps the process alive while the time limit, which does not, runs out.
+  const alive = setTimeout(() => undefined, 5_000);
+  t.after(() => clearTimeout(alive));
+  await assert.rejects(client.getCommand("cmd-1", { timeoutMs: 20 }), isProblem);
+  await assert.rejects(client.awaitDisposition("cmd-1", { timeoutMs: 20 }), isProblem);
+  abortOnLookup = true;
+  await assert.rejects(client.getCommand("cmd-1", { signal: controller.signal }), { name: "AbortError" });
+});
+
 // Why: discovery can fail independently and must not hide the original upgrade instructions.
 test("a failed versions lookup preserves the original problem", async (t) => {
   const client = sdk.createClient(options);
