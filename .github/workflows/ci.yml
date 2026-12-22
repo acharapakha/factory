@@ -8,8 +8,9 @@ name: ci
 #   audit (lockfile only, runs at once)
 #   prepare ── isolation (required PostgreSQL proofs)
 #   prepare ── local-stack (stack, migration or workflow changes)
-#   prepare ── images (only when images/, its toolchain inputs or this file changed): build the sandbox images,
-#              start each with its container profile and check it from inside
+#   prepare ── images (only when images/, the Docker connector or its port, their toolchain inputs or this file changed):
+#              build the sandbox images, start each with its container profile and check it from inside,
+#              then run the container runtime conformance suite on this runner's Docker Engine
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
 #                                          all of them ── ci-ok (the one required check)
@@ -73,8 +74,8 @@ jobs:
           else
             echo "local-stack=false" >> "$GITHUB_OUTPUT"
           fi
-          # images: its files, plus what its typecheck and setup read.
-          if grep -qE '^(images/|tsconfig\.base\.json$|package\.json$|pnpm-lock\.yaml$|\.nvmrc$|\.github/actions/setup/|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
+          # images: its files, the connector and port whose conformance runs on them, plus what its typecheck and setup read.
+          if grep -qE '^(images/|packages/connector-container-docker/|packages/ports/src/container-runtime/|tsconfig\.base\.json$|package\.json$|pnpm-lock\.yaml$|\.nvmrc$|\.github/actions/setup/|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
             echo "images=true" >> "$GITHUB_OUTPUT"
           else
             echo "images=false" >> "$GITHUB_OUTPUT"
@@ -211,6 +212,7 @@ jobs:
       - name: load sandbox-agy's AppArmor profile (profile.json exceptions)
         run: sudo apparmor_parser -r -W images/sandbox-agy/apparmor
       - run: node --test images/test/sandbox.test.ts
+      - run: pnpm --filter @acharapakha/factory-connector-container-docker run conformance
       - name: image sizes
         if: always()
         run: docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep '^sandbox-' | tee -a "$GITHUB_STEP_SUMMARY"
