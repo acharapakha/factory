@@ -3103,7 +3103,10 @@ const schema59 = {
     holdDeadline: { $ref: "urn:factory:common:Instant:1" },
     accessHandleRef: { $ref: "urn:factory:common:Id:1" },
     queueDepth: { type: "integer", minimum: 0, maximum: 9007199254740991 },
-    failureReason: { type: "string", minLength: 1, maxLength: 256 },
+    failureReason: {
+      type: "string",
+      enum: ["revocation_failed", "reset_failed", "reset_claim_expired_ambiguous", "hook_authorization_denied"],
+    },
     updatedAt: { $ref: "urn:factory:common:Instant:1" },
   },
 };
@@ -3819,39 +3822,8 @@ function validate32(
     }
     if (data.failureReason !== undefined) {
       let data14 = data.failureReason;
-      if (typeof data14 === "string") {
-        if (func6(data14) > 256) {
-          const err40 = {
-            instancePath: instancePath + "/failureReason",
-            schemaPath: "#/properties/failureReason/maxLength",
-            keyword: "maxLength",
-            params: { limit: 256 },
-            message: "must NOT have more than 256 characters",
-          };
-          if (vErrors === null) {
-            vErrors = [err40];
-          } else {
-            vErrors.push(err40);
-          }
-          errors++;
-        }
-        if (func6(data14) < 1) {
-          const err41 = {
-            instancePath: instancePath + "/failureReason",
-            schemaPath: "#/properties/failureReason/minLength",
-            keyword: "minLength",
-            params: { limit: 1 },
-            message: "must NOT have fewer than 1 characters",
-          };
-          if (vErrors === null) {
-            vErrors = [err41];
-          } else {
-            vErrors.push(err41);
-          }
-          errors++;
-        }
-      } else {
-        const err42 = {
+      if (typeof data14 !== "string") {
+        const err40 = {
           instancePath: instancePath + "/failureReason",
           schemaPath: "#/properties/failureReason/type",
           keyword: "type",
@@ -3859,9 +3831,31 @@ function validate32(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err42];
+          vErrors = [err40];
         } else {
-          vErrors.push(err42);
+          vErrors.push(err40);
+        }
+        errors++;
+      }
+      if (
+        !(
+          data14 === "revocation_failed" ||
+          data14 === "reset_failed" ||
+          data14 === "reset_claim_expired_ambiguous" ||
+          data14 === "hook_authorization_denied"
+        )
+      ) {
+        const err41 = {
+          instancePath: instancePath + "/failureReason",
+          schemaPath: "#/properties/failureReason/enum",
+          keyword: "enum",
+          params: { allowedValues: schema59.properties.failureReason.enum },
+          message: "must be equal to one of the allowed values",
+        };
+        if (vErrors === null) {
+          vErrors = [err41];
+        } else {
+          vErrors.push(err41);
         }
         errors++;
       }
@@ -3870,12 +3864,27 @@ function validate32(
       let data15 = data.updatedAt;
       if (typeof data15 === "string") {
         if (!pattern19.test(data15)) {
-          const err43 = {
+          const err42 = {
             instancePath: instancePath + "/updatedAt",
             schemaPath: "urn:factory:common:Instant:1/pattern",
             keyword: "pattern",
             params: { pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" },
             message: 'must match pattern "' + "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err42];
+          } else {
+            vErrors.push(err42);
+          }
+          errors++;
+        }
+        if (!formats0(data15)) {
+          const err43 = {
+            instancePath: instancePath + "/updatedAt",
+            schemaPath: "urn:factory:common:Instant:1/format",
+            keyword: "format",
+            params: { format: "date-time" },
+            message: 'must match format "' + "date-time" + '"',
           };
           if (vErrors === null) {
             vErrors = [err43];
@@ -3884,23 +3893,8 @@ function validate32(
           }
           errors++;
         }
-        if (!formats0(data15)) {
-          const err44 = {
-            instancePath: instancePath + "/updatedAt",
-            schemaPath: "urn:factory:common:Instant:1/format",
-            keyword: "format",
-            params: { format: "date-time" },
-            message: 'must match format "' + "date-time" + '"',
-          };
-          if (vErrors === null) {
-            vErrors = [err44];
-          } else {
-            vErrors.push(err44);
-          }
-          errors++;
-        }
       } else {
-        const err45 = {
+        const err44 = {
           instancePath: instancePath + "/updatedAt",
           schemaPath: "urn:factory:common:Instant:1/type",
           keyword: "type",
@@ -3908,15 +3902,15 @@ function validate32(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err45];
+          vErrors = [err44];
         } else {
-          vErrors.push(err45);
+          vErrors.push(err44);
         }
         errors++;
       }
     }
   } else {
-    const err46 = {
+    const err45 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -3924,9 +3918,9 @@ function validate32(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err46];
+      vErrors = [err45];
     } else {
-      vErrors.push(err46);
+      vErrors.push(err45);
     }
     errors++;
   }

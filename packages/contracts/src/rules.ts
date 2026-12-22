@@ -58,6 +58,9 @@ export const RULES = [
   "lease-generation-advances",
   "lease-release-input",
   "lease-release-outcomes-disjoint",
+  "lease-queue-position",
+  "lease-status-state",
+  "resource-status-state",
   "correction-chain",
   ...WORK_RULES,
 ] as const;
@@ -838,6 +841,211 @@ function leaseReleaseOutcomesDisjoint(node: Readonly<Record<string, unknown>>, p
   return out;
 }
 
+/**
+ * Each QueuePosition status carries exactly its own fields: queued carries position only,
+ * held carries leaseId and leaseGeneration only, denied and cancelled carry reasonCode only,
+ * and quarantined carries none of those optional fields.
+ */
+function leaseQueuePosition(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.requestId !== "string" || typeof node.status !== "string" || !Array.isArray(node.resourceIds)) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  const fail = (what: string): void => {
+    out.push({ rule: "lease-queue-position", path, what });
+  };
+
+  const hasPosition = node.position !== undefined;
+  const hasLeaseId = node.leaseId !== undefined;
+  const hasLeaseGeneration = node.leaseGeneration !== undefined;
+  const hasReasonCode = node.reasonCode !== undefined;
+
+  switch (node.status) {
+    case "queued":
+      if (!hasPosition) fail("queued QueuePosition must carry position");
+      if (hasLeaseId || hasLeaseGeneration) fail("queued QueuePosition must not carry leaseId or leaseGeneration");
+      if (hasReasonCode) fail("queued QueuePosition must not carry reasonCode");
+      break;
+    case "held":
+      if (!hasLeaseId || !hasLeaseGeneration) fail("held QueuePosition must carry both leaseId and leaseGeneration");
+      if (hasPosition) fail("held QueuePosition must not carry position");
+      if (hasReasonCode) fail("held QueuePosition must not carry reasonCode");
+      break;
+    case "denied":
+    case "cancelled":
+      if (!hasReasonCode) fail(`${node.status} QueuePosition must carry reasonCode`);
+      if (hasPosition) fail(`${node.status} QueuePosition must not carry position`);
+      if (hasLeaseId || hasLeaseGeneration) {
+        fail(`${node.status} QueuePosition must not carry leaseId or leaseGeneration`);
+      }
+      break;
+    case "quarantined":
+      if (hasPosition) fail("quarantined QueuePosition must not carry position");
+      if (hasLeaseId || hasLeaseGeneration) {
+        fail("quarantined QueuePosition must not carry leaseId or leaseGeneration");
+      }
+      if (hasReasonCode) fail("quarantined QueuePosition must not carry reasonCode");
+      break;
+    default:
+      break;
+  }
+  return out;
+}
+
+const LEASE_STATUS_OPTIONAL_FIELDS = [
+  "holderKind",
+  "holderRunId",
+  "itemId",
+  "assignmentId",
+  "verificationRef",
+  "expiresAt",
+  "holdDeadline",
+  "accessHandleRef",
+  "failureReason",
+] as const;
+
+type LeaseStatusOptionalField = (typeof LEASE_STATUS_OPTIONAL_FIELDS)[number];
+
+const LEASE_STATUS_SPEC: Readonly<
+  Record<
+    string,
+    {
+      readonly required: readonly LeaseStatusOptionalField[];
+      readonly allowed: ReadonlySet<LeaseStatusOptionalField>;
+      readonly holderKind?: "run" | "workflow";
+    }
+  >
+> = {
+  held_by_run: {
+    required: ["holderKind", "holderRunId", "itemId", "assignmentId", "expiresAt", "accessHandleRef"],
+    allowed: new Set(["holderKind", "holderRunId", "itemId", "assignmentId", "expiresAt", "accessHandleRef"]),
+    holderKind: "run",
+  },
+  held_for_verification: {
+    required: [
+      "holderKind",
+      "itemId",
+      "assignmentId",
+      "verificationRef",
+      "expiresAt",
+      "holdDeadline",
+      "accessHandleRef",
+    ],
+    allowed: new Set([
+      "holderKind",
+      "itemId",
+      "assignmentId",
+      "verificationRef",
+      "expiresAt",
+      "holdDeadline",
+      "accessHandleRef",
+    ]),
+    holderKind: "workflow",
+  },
+  release_pending: {
+    required: ["itemId"],
+    allowed: new Set(["itemId", "verificationRef"]),
+  },
+  resetting: {
+    required: [],
+    allowed: new Set(),
+  },
+  available: {
+    required: [],
+    allowed: new Set(),
+  },
+  quarantined: {
+    required: ["failureReason"],
+    allowed: new Set(["failureReason"]),
+  },
+};
+
+/**
+ * LeaseStatus ownership, holderKind, accessHandleRef, deadlines and failureReason must match the
+ * lease lifecycle state.
+ */
+function leaseStatusState(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.leaseId !== "string" ||
+    !Array.isArray(node.resourceIds) ||
+    typeof node.leaseGeneration !== "number" ||
+    typeof node.state !== "string" ||
+    typeof node.queueDepth !== "number"
+  ) {
+    return [];
+  }
+  const spec = LEASE_STATUS_SPEC[node.state];
+  if (spec === undefined) return [];
+  const out: RuleViolation[] = [];
+  for (const field of spec.required) {
+    if (node[field] === undefined) {
+      out.push({
+        rule: "lease-status-state",
+        path,
+        what: `LeaseStatus in state ${node.state} must carry ${field}`,
+      });
+    }
+  }
+  if (spec.holderKind !== undefined && node.holderKind !== undefined && node.holderKind !== spec.holderKind) {
+    out.push({
+      rule: "lease-status-state",
+      path,
+      what: `LeaseStatus in state ${node.state} must have holderKind ${spec.holderKind}, not ${String(node.holderKind)}`,
+    });
+  }
+  for (const field of LEASE_STATUS_OPTIONAL_FIELDS) {
+    if (node[field] !== undefined && !spec.allowed.has(field)) {
+      out.push({
+        rule: "lease-status-state",
+        path,
+        what: `LeaseStatus in state ${node.state} must not carry ${field}`,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * ResourceStatus must keep activeLeaseCount within capacity, zero when retired, registering or
+ * registration_failed, and at least one when draining.
+ */
+function resourceStatusState(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.resourceId !== "string" ||
+    typeof node.capacity !== "number" ||
+    typeof node.activeLeaseCount !== "number" ||
+    typeof node.status !== "string"
+  ) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  if (node.activeLeaseCount > node.capacity) {
+    out.push({
+      rule: "resource-status-state",
+      path,
+      what: `activeLeaseCount ${node.activeLeaseCount} exceeds capacity ${node.capacity}`,
+    });
+  }
+  if (
+    (node.status === "retired" || node.status === "registering" || node.status === "registration_failed") &&
+    node.activeLeaseCount !== 0
+  ) {
+    out.push({
+      rule: "resource-status-state",
+      path,
+      what: `ResourceStatus in status ${node.status} must have activeLeaseCount 0, not ${node.activeLeaseCount}`,
+    });
+  }
+  if (node.status === "draining" && node.activeLeaseCount === 0) {
+    out.push({
+      rule: "resource-status-state",
+      path,
+      what: "ResourceStatus in status draining must have at least one active lease",
+    });
+  }
+  return out;
+}
+
 /** Within one run, the later fence has a higher generation; generations of different runs have no order. */
 function fenceAdvances(
   earlier: Readonly<Record<string, unknown>>,
@@ -1424,6 +1632,9 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...leaseGenerationAdvances(node, path),
       ...leaseReleaseInput(node, path),
       ...leaseReleaseOutcomesDisjoint(node, path),
+      ...leaseQueuePosition(node, path),
+      ...leaseStatusState(node, path),
+      ...resourceStatusState(node, path),
       ...workRules(node, path, context.meter),
     ]) {
       out.push(violation);

@@ -9,4 +9,10 @@ required: [resourceId, drainedRequestCount, reason]
 properties:
   resourceId: { $ref: "urn:factory:common:Id:1" }
   drainedRequestCount: { type: integer, minimum: 0, maximum: 9007199254740991 }
-  reason: { type: string, minLength: 1, maxLength: 512 }
+  reason:
+    type: string
+    enum:
+      - decommissioned
+      - replaced
+      - maintenance
+      - policy_revoked

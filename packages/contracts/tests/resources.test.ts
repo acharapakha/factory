@@ -822,3 +822,453 @@ test("implementActivity enforces finalized lease.release.v1 input and dispositio
     (err: unknown) => err instanceof ActivityContractError && err.code === "contract_violation",
   );
 });
+
+// Why: QueuePosition must carry only the fields that match its status so a denied request cannot
+// also report a queue position or granted lease, queued cannot carry a lease, and held cannot carry a position.
+test("QueuePosition enforces status-specific fields and forbids incompatible combinations", () => {
+  const base = { requestId: "req-1", resourceIds: ["res-1"] };
+
+  const validCases: readonly [string, Record<string, unknown>][] = [
+    ["queued", { ...base, status: "queued", position: 1 }],
+    ["held", { ...base, status: "held", leaseId: "lease-1", leaseGeneration: 2 }],
+    ["denied", { ...base, status: "denied", reasonCode: "resource_busy" }],
+    ["cancelled", { ...base, status: "cancelled", reasonCode: "holder_fenced" }],
+    ["quarantined", { ...base, status: "quarantined" }],
+  ];
+  for (const [label, value] of validCases) {
+    assert.equal(accepted(validateQueuePosition, value), true, `${label} must be accepted`);
+  }
+
+  const invalidCases: readonly [string, Record<string, unknown>][] = [
+    [
+      "denied with position and lease",
+      { ...base, status: "denied", position: 1, leaseId: "L", leaseGeneration: 7, reasonCode: "resource_busy" },
+    ],
+    ["denied with position", { ...base, status: "denied", position: 1, reasonCode: "resource_busy" }],
+    [
+      "denied with lease",
+      { ...base, status: "denied", leaseId: "lease-1", leaseGeneration: 1, reasonCode: "resource_busy" },
+    ],
+    ["denied missing reasonCode", { ...base, status: "denied" }],
+    ["queued missing position", { ...base, status: "queued" }],
+    ["queued with lease", { ...base, status: "queued", position: 1, leaseId: "lease-1", leaseGeneration: 1 }],
+    ["queued with reasonCode", { ...base, status: "queued", position: 1, reasonCode: "resource_busy" }],
+    ["held with position", { ...base, status: "held", position: 1, leaseId: "lease-1", leaseGeneration: 1 }],
+    ["held missing leaseId", { ...base, status: "held", leaseGeneration: 1 }],
+    ["held missing leaseGeneration", { ...base, status: "held", leaseId: "lease-1" }],
+    ["held with reasonCode", { ...base, status: "held", leaseId: "lease-1", leaseGeneration: 1, reasonCode: "ok" }],
+    ["cancelled missing reasonCode", { ...base, status: "cancelled" }],
+    ["cancelled with position", { ...base, status: "cancelled", position: 1, reasonCode: "holder_fenced" }],
+    [
+      "cancelled with lease",
+      { ...base, status: "cancelled", leaseId: "lease-1", leaseGeneration: 1, reasonCode: "holder_fenced" },
+    ],
+    ["quarantined with position", { ...base, status: "quarantined", position: 1 }],
+    ["quarantined with lease", { ...base, status: "quarantined", leaseId: "lease-1", leaseGeneration: 1 }],
+    ["quarantined with reasonCode", { ...base, status: "quarantined", reasonCode: "reset_failed" }],
+  ];
+  for (const [label, value] of invalidCases) {
+    assert.equal(accepted(validateQueuePosition, value), false, `${label} must be rejected`);
+  }
+});
+
+// Why: LeaseStatus ownership, holderKind, accessHandleRef and failureReason must match the lease
+// lifecycle state both standalone and when nested inside LeasePage.
+test("LeaseStatus enforces state-specific holder, holderKind and accessHandleRef, including inside LeasePage", () => {
+  const common = {
+    leaseId: "lease-1",
+    resourceIds: ["res-1"],
+    leaseGeneration: 1,
+    queueDepth: 0,
+    updatedAt: "2026-12-22T10:00:00.000Z",
+  };
+  const ts = "2026-12-22T11:00:00.000Z";
+
+  const stateTable: readonly {
+    readonly state: string;
+    readonly valid: Record<string, unknown>;
+    readonly extraValid?: readonly [string, Record<string, unknown>][];
+    readonly invalid: readonly [string, Record<string, unknown>][];
+  }[] = [
+    {
+      state: "held_by_run",
+      valid: {
+        ...common,
+        state: "held_by_run",
+        holderKind: "run",
+        holderRunId: "run-1",
+        itemId: "item-1",
+        assignmentId: "asgn-1",
+        expiresAt: ts,
+        accessHandleRef: "handle-1",
+      },
+      invalid: [
+        [
+          "wrong holderKind workflow",
+          {
+            ...common,
+            state: "held_by_run",
+            holderKind: "workflow",
+            holderRunId: "run-1",
+            itemId: "item-1",
+            assignmentId: "asgn-1",
+            expiresAt: ts,
+            accessHandleRef: "handle-1",
+          },
+        ],
+        [
+          "missing holderRunId",
+          {
+            ...common,
+            state: "held_by_run",
+            holderKind: "run",
+            itemId: "item-1",
+            assignmentId: "asgn-1",
+            expiresAt: ts,
+            accessHandleRef: "handle-1",
+          },
+        ],
+        [
+          "missing accessHandleRef",
+          {
+            ...common,
+            state: "held_by_run",
+            holderKind: "run",
+            holderRunId: "run-1",
+            itemId: "item-1",
+            assignmentId: "asgn-1",
+            expiresAt: ts,
+          },
+        ],
+        [
+          "unexpected verificationRef",
+          {
+            ...common,
+            state: "held_by_run",
+            holderKind: "run",
+            holderRunId: "run-1",
+            itemId: "item-1",
+            assignmentId: "asgn-1",
+            verificationRef: "step-1",
+            expiresAt: ts,
+            accessHandleRef: "handle-1",
+          },
+        ],
+        [
+          "unexpected failureReason",
+          {
+            ...common,
+            state: "held_by_run",
+            holderKind: "run",
+            holderRunId: "run-1",
+            itemId: "item-1",
+            assignmentId: "asgn-1",
+            expiresAt: ts,
+            accessHandleRef: "handle-1",
+            failureReason: "reset_failed",
+          },
+        ],
+      ],
+    },
+    {
+      state: "held_for_verification",
+      valid: {
+        ...common,
+        state: "held_for_verification",
+        holderKind: "workflow",
+        itemId: "item-1",
+        assignmentId: "asgn-1",
+        verificationRef: "step-1",
+        expiresAt: ts,
+        holdDeadline: ts,
+        accessHandleRef: "handle-1",
+      },
+      invalid: [
+        [
+          "wrong holderKind run",
+          {
+            ...common,
+            state: "held_for_verification",
+            holderKind: "run",
+            itemId: "item-1",
+            assignmentId: "asgn-1",
+            verificationRef: "step-1",
+            expiresAt: ts,
+            holdDeadline: ts,
+            accessHandleRef: "handle-1",
+          },
+        ],
+        [
+          "unexpected holderRunId",
+          {
+            ...common,
+            state: "held_for_verification",
+            holderKind: "workflow",
+            holderRunId: "run-1",
+            itemId: "item-1",
+            assignmentId: "asgn-1",
+            verificationRef: "step-1",
+            expiresAt: ts,
+            holdDeadline: ts,
+            accessHandleRef: "handle-1",
+          },
+        ],
+        [
+          "missing verificationRef",
+          {
+            ...common,
+            state: "held_for_verification",
+            holderKind: "workflow",
+            itemId: "item-1",
+            assignmentId: "asgn-1",
+            expiresAt: ts,
+            holdDeadline: ts,
+            accessHandleRef: "handle-1",
+          },
+        ],
+        [
+          "missing holdDeadline",
+          {
+            ...common,
+            state: "held_for_verification",
+            holderKind: "workflow",
+            itemId: "item-1",
+            assignmentId: "asgn-1",
+            verificationRef: "step-1",
+            expiresAt: ts,
+            accessHandleRef: "handle-1",
+          },
+        ],
+        [
+          "missing accessHandleRef",
+          {
+            ...common,
+            state: "held_for_verification",
+            holderKind: "workflow",
+            itemId: "item-1",
+            assignmentId: "asgn-1",
+            verificationRef: "step-1",
+            expiresAt: ts,
+            holdDeadline: ts,
+          },
+        ],
+      ],
+    },
+    {
+      state: "release_pending",
+      valid: { ...common, state: "release_pending", itemId: "item-1" },
+      extraValid: [
+        ["with verificationRef", { ...common, state: "release_pending", itemId: "item-1", verificationRef: "step-1" }],
+      ],
+      invalid: [
+        ["missing itemId", { ...common, state: "release_pending" }],
+        ["retains holderKind", { ...common, state: "release_pending", itemId: "item-1", holderKind: "run" }],
+        ["retains holderRunId", { ...common, state: "release_pending", itemId: "item-1", holderRunId: "run-1" }],
+        [
+          "retains accessHandleRef",
+          { ...common, state: "release_pending", itemId: "item-1", accessHandleRef: "handle-1" },
+        ],
+        ["retains expiresAt", { ...common, state: "release_pending", itemId: "item-1", expiresAt: ts }],
+      ],
+    },
+    {
+      state: "resetting",
+      valid: { ...common, state: "resetting" },
+      invalid: [
+        ["retains holderKind", { ...common, state: "resetting", holderKind: "run" }],
+        ["retains holderRunId", { ...common, state: "resetting", holderRunId: "run-1" }],
+        ["retains itemId", { ...common, state: "resetting", itemId: "item-1" }],
+        ["retains accessHandleRef", { ...common, state: "resetting", accessHandleRef: "handle-1" }],
+        ["retains failureReason", { ...common, state: "resetting", failureReason: "reset_failed" }],
+      ],
+    },
+    {
+      state: "available",
+      valid: { ...common, state: "available" },
+      invalid: [
+        [
+          "retains run holder and accessHandleRef",
+          {
+            ...common,
+            state: "available",
+            holderKind: "run",
+            holderRunId: "run-1",
+            itemId: "item-1",
+            assignmentId: "asgn-1",
+            expiresAt: ts,
+            accessHandleRef: "handle-1",
+          },
+        ],
+        ["retains accessHandleRef", { ...common, state: "available", accessHandleRef: "handle-1" }],
+        ["retains failureReason", { ...common, state: "available", failureReason: "reset_failed" }],
+      ],
+    },
+    {
+      state: "quarantined",
+      valid: { ...common, state: "quarantined", failureReason: "reset_failed" },
+      invalid: [
+        ["missing failureReason", { ...common, state: "quarantined" }],
+        ["retains holderKind", { ...common, state: "quarantined", failureReason: "reset_failed", holderKind: "run" }],
+        [
+          "retains holderRunId",
+          { ...common, state: "quarantined", failureReason: "reset_failed", holderRunId: "run-1" },
+        ],
+        [
+          "retains accessHandleRef",
+          { ...common, state: "quarantined", failureReason: "reset_failed", accessHandleRef: "handle-1" },
+        ],
+      ],
+    },
+  ];
+
+  assert.equal(stateTable.length, 6, "table must cover all six LeaseStatus states");
+  for (const row of stateTable) {
+    assert.equal(accepted(validateLeaseStatus, row.valid), true, `${row.state} valid LeaseStatus must pass`);
+    assert.equal(accepted(validateLeasePage, { items: [row.valid] }), true, `${row.state} valid LeasePage must pass`);
+    for (const [label, extra] of row.extraValid ?? []) {
+      assert.equal(accepted(validateLeaseStatus, extra), true, `${row.state} (${label}) valid LeaseStatus must pass`);
+      assert.equal(
+        accepted(validateLeasePage, { items: [extra] }),
+        true,
+        `${row.state} (${label}) valid LeasePage must pass`,
+      );
+    }
+    for (const [label, bad] of row.invalid) {
+      assert.equal(accepted(validateLeaseStatus, bad), false, `${row.state} (${label}) must fail LeaseStatus`);
+      assert.equal(accepted(validateLeasePage, { items: [bad] }), false, `${row.state} (${label}) must fail LeasePage`);
+    }
+  }
+});
+
+// Why: ResourceStatus must enforce the retirement guard (zero active leases when retired) and
+// capacity invariant (activeLeaseCount <= capacity).
+test("ResourceStatus requires zero active leases when retired and activeLeaseCount not exceeding capacity", () => {
+  const base = readValidFixture("tools", "ResourceStatus") as Record<string, unknown>;
+  assert.equal(accepted(validateResourceStatus, base), true, "valid draining fixture must pass");
+  assert.equal(
+    accepted(validateResourceStatus, { ...base, status: "retired", activeLeaseCount: 0 }),
+    true,
+    "retired with zero active leases must pass",
+  );
+  assert.equal(
+    accepted(validateResourceStatus, { ...base, status: "active", capacity: 2, activeLeaseCount: 2 }),
+    true,
+    "active at capacity must pass",
+  );
+  assert.equal(
+    accepted(validateResourceStatus, { ...base, status: "registering", activeLeaseCount: 0 }),
+    true,
+    "registering with zero active leases must pass",
+  );
+  assert.equal(
+    accepted(validateResourceStatus, { ...base, status: "registration_failed", activeLeaseCount: 0 }),
+    true,
+    "registration_failed with zero active leases must pass",
+  );
+
+  assert.equal(
+    accepted(validateResourceStatus, { ...base, status: "retired", activeLeaseCount: 1 }),
+    false,
+    "retired with active leases must be rejected",
+  );
+  assert.equal(
+    accepted(validateResourceStatus, { ...base, status: "active", capacity: 1, activeLeaseCount: 2 }),
+    false,
+    "activeLeaseCount exceeding capacity must be rejected",
+  );
+  assert.equal(
+    accepted(validateResourceStatus, { ...base, status: "draining", capacity: 2, activeLeaseCount: 3 }),
+    false,
+    "draining activeLeaseCount exceeding capacity must be rejected",
+  );
+  assert.equal(
+    accepted(validateResourceStatus, { ...base, status: "draining", activeLeaseCount: 0 }),
+    false,
+    "draining with zero active leases must be rejected",
+  );
+  assert.equal(
+    accepted(validateResourceStatus, { ...base, status: "registering", activeLeaseCount: 1 }),
+    false,
+    "registering with active leases must be rejected",
+  );
+  assert.equal(
+    accepted(validateResourceStatus, { ...base, status: "registration_failed", activeLeaseCount: 1 }),
+    false,
+    "registration_failed with active leases must be rejected",
+  );
+});
+
+// Why: published lease and resource events and LeaseStatus must never accept free-text hook output
+// or credential-bearing strings in diagnostic/reason fields; only closed diagnostic codes are allowed.
+test("LeaseQuarantinedEvent, LeaseStatus and published events restrict diagnostic and reason fields to closed codes", () => {
+  const canary = "reset stderr: Authorization: Bearer CANARY_TOKEN";
+  const quarantineCodes = [
+    "revocation_failed",
+    "reset_failed",
+    "reset_claim_expired_ambiguous",
+    "hook_authorization_denied",
+  ] as const;
+
+  const qEvent = readValidFixture("resources", "LeaseQuarantinedEvent") as Record<string, unknown>;
+  const qStatus = {
+    leaseId: "lease-1",
+    resourceIds: ["res-1"],
+    leaseGeneration: 1,
+    state: "quarantined",
+    queueDepth: 0,
+    updatedAt: "2026-12-22T10:00:00.000Z",
+  };
+  for (const code of quarantineCodes) {
+    assert.equal(
+      accepted(validateLeaseQuarantinedEvent, { ...qEvent, failureReason: code }),
+      true,
+      `LeaseQuarantinedEvent must accept ${code}`,
+    );
+    assert.equal(
+      accepted(validateLeaseStatus, { ...qStatus, failureReason: code }),
+      true,
+      `LeaseStatus must accept ${code}`,
+    );
+  }
+  assert.equal(
+    accepted(validateLeaseQuarantinedEvent, { ...qEvent, failureReason: canary }),
+    false,
+    "LeaseQuarantinedEvent must reject hook stderr/token output",
+  );
+  assert.equal(
+    accepted(validateLeaseQuarantinedEvent, { ...qEvent, failureReason: "unknown_code" }),
+    false,
+    "LeaseQuarantinedEvent must reject unknown diagnostic code",
+  );
+  assert.equal(
+    accepted(validateLeaseStatus, { ...qStatus, failureReason: canary }),
+    false,
+    "LeaseStatus must reject hook stderr/token output",
+  );
+  assert.equal(
+    accepted(validateLeaseStatus, { ...qStatus, failureReason: "unknown_code" }),
+    false,
+    "LeaseStatus must reject unknown diagnostic code",
+  );
+
+  const forceEvent = readValidFixture("resources", "LeaseForceReleasedEvent") as Record<string, unknown>;
+  assert.equal(
+    accepted(validateLeaseForceReleasedEvent, { ...forceEvent, reason: canary }),
+    false,
+    "LeaseForceReleasedEvent must reject free-text/credential reason",
+  );
+
+  const drainingEvent = readValidFixture("resources", "ResourceDrainingEvent") as Record<string, unknown>;
+  assert.equal(
+    accepted(validateResourceDrainingEvent, { ...drainingEvent, reason: canary }),
+    false,
+    "ResourceDrainingEvent must reject free-text/credential reason",
+  );
+
+  const retiredEvent = readValidFixture("resources", "ResourceRetiredEvent") as Record<string, unknown>;
+  assert.equal(
+    accepted(validateResourceRetiredEvent, { ...retiredEvent, reason: canary }),
+    false,
+    "ResourceRetiredEvent must reject free-text/credential reason",
+  );
+});

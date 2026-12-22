@@ -661,7 +661,10 @@
             "previousGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
             "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
             "resetAttemptId": { "type": "string", "format": "uuid" },
-            "reason": { "type": "string", "minLength": 1, "maxLength": 512 }
+            "reason": {
+              "type": "string",
+              "enum": ["owner_verified_clean", "manual_reset_completed", "incident_recovery"]
+            }
           }
         }
       },
@@ -741,7 +744,15 @@
               "items": { "$ref": "#/components/schemas/Id_v1/schema" }
             },
             "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
-            "failureReason": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "failureReason": {
+              "type": "string",
+              "enum": [
+                "revocation_failed",
+                "reset_failed",
+                "reset_claim_expired_ambiguous",
+                "hook_authorization_denied"
+              ]
+            },
             "quarantinedAt": { "$ref": "#/components/schemas/Instant_v1/schema" }
           }
         }
@@ -977,7 +988,7 @@
             "resourceId": { "$ref": "#/components/schemas/Id_v1/schema" },
             "activeLeaseCount": { "type": "integer", "minimum": 1, "maximum": 10000 },
             "drainedRequestCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
-            "reason": { "type": "string", "minLength": 1, "maxLength": 512 }
+            "reason": { "type": "string", "enum": ["decommissioned", "replaced", "maintenance", "policy_revoked"] }
           }
         }
       },
@@ -1041,7 +1052,7 @@
           "properties": {
             "resourceId": { "$ref": "#/components/schemas/Id_v1/schema" },
             "drainedRequestCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
-            "reason": { "type": "string", "minLength": 1, "maxLength": 512 }
+            "reason": { "type": "string", "enum": ["decommissioned", "replaced", "maintenance", "policy_revoked"] }
           }
         }
       },

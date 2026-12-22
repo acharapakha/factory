@@ -3,6 +3,6 @@
     "resourceId": "res-1",
     "activeLeaseCount": 1,
     "drainedRequestCount": 2,
-    "reason": "decommissioning staging cluster"
+    "reason": "decommissioned"
   }
 }

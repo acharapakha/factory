@@ -11,6 +11,6 @@ export interface LeaseQuarantinedEvent {
    */
   resourceIds: Id[];
   leaseGeneration: number;
-  failureReason: string;
+  failureReason: "revocation_failed" | "reset_failed" | "reset_claim_expired_ambiguous" | "hook_authorization_denied";
   quarantinedAt: Instant;
 }

@@ -1055,7 +1055,7 @@
       "family": "resources",
       "name": "LeaseForceReleasedEvent",
       "major": 1,
-      "digest": "sha256:b2a811f8b383c6c15bc1871204108611514621bd8eab281fb4797bb93037d3e0"
+      "digest": "sha256:a681818df7fb9ca5625f20aadd80dd58f4d3cd871f9ebf0405b7ece13ed82c43"
     },
     "urn:factory:resources:LeaseGrantedEvent:1": {
       "family": "resources",
@@ -1079,7 +1079,7 @@
       "family": "resources",
       "name": "LeaseQuarantinedEvent",
       "major": 1,
-      "digest": "sha256:27d50a06c1f5bb14e4a699ba24a0f30a03dcc302d3f746235f1ba475c22a40e6"
+      "digest": "sha256:3f33728414aaf2f8e46a9cd5e1449afed662029441b36b1d0d08a450e95a8239"
     },
     "urn:factory:resources:LeaseQueueCancelledEvent:1": {
       "family": "resources",
@@ -1151,7 +1151,7 @@
       "family": "resources",
       "name": "ResourceDrainingEvent",
       "major": 1,
-      "digest": "sha256:f80746f0b27bcf00da24596226cd13629d59a123d45a07d19b68e68f69a29b0f"
+      "digest": "sha256:335faa3d7f76e032663f8e633d7384af53dbecb2bda9623345b190731f37a428"
     },
     "urn:factory:resources:ResourceHealthChangedEvent:1": {
       "family": "resources",
@@ -1175,7 +1175,7 @@
       "family": "resources",
       "name": "ResourceRetiredEvent",
       "major": 1,
-      "digest": "sha256:d5a3781da15f3163a584726032734495a1c4f9a748450d84d6d11ddf15b9794d"
+      "digest": "sha256:f62019c39ec7bd8d14c4bc44dcea6f8971f00073126809cf175d81fe2893e7e9"
     },
     "urn:factory:scheduling:AdmissionRequest:1": {
       "family": "scheduling",
@@ -1613,7 +1613,7 @@
       "family": "tools",
       "name": "LeaseStatus",
       "major": 1,
-      "digest": "sha256:111bde243b4324b9d7f06321db4b70ea58b4c76e55f3502c44c0093b64d00f7f"
+      "digest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d"
     },
     "urn:factory:tools:ProposalReceipt:1": {
       "family": "tools",
@@ -3380,7 +3380,7 @@
       "type": "factory.lease.force_released.v1",
       "version": "1.0.0",
       "data": "urn:factory:resources:LeaseForceReleasedEvent:1",
-      "dataDigest": "sha256:b2a811f8b383c6c15bc1871204108611514621bd8eab281fb4797bb93037d3e0",
+      "dataDigest": "sha256:a681818df7fb9ca5625f20aadd80dd58f4d3cd871f9ebf0405b7ece13ed82c43",
       "aggregate": "lease",
       "producer": "resources",
       "consumers": ["pipeline", "human-desk", "recovery"]
@@ -3407,7 +3407,7 @@
       "type": "factory.lease.quarantined.v1",
       "version": "1.0.0",
       "data": "urn:factory:resources:LeaseQuarantinedEvent:1",
-      "dataDigest": "sha256:27d50a06c1f5bb14e4a699ba24a0f30a03dcc302d3f746235f1ba475c22a40e6",
+      "dataDigest": "sha256:3f33728414aaf2f8e46a9cd5e1449afed662029441b36b1d0d08a450e95a8239",
       "aggregate": "lease",
       "producer": "resources",
       "consumers": ["pipeline", "human-desk", "recovery"]
@@ -3488,7 +3488,7 @@
       "type": "factory.resource.draining.v1",
       "version": "1.0.0",
       "data": "urn:factory:resources:ResourceDrainingEvent:1",
-      "dataDigest": "sha256:f80746f0b27bcf00da24596226cd13629d59a123d45a07d19b68e68f69a29b0f",
+      "dataDigest": "sha256:335faa3d7f76e032663f8e633d7384af53dbecb2bda9623345b190731f37a428",
       "aggregate": "resource",
       "producer": "resources",
       "consumers": ["pipeline", "human-desk", "recovery"]
@@ -3524,7 +3524,7 @@
       "type": "factory.resource.retired.v1",
       "version": "1.0.0",
       "data": "urn:factory:resources:ResourceRetiredEvent:1",
-      "dataDigest": "sha256:d5a3781da15f3163a584726032734495a1c4f9a748450d84d6d11ddf15b9794d",
+      "dataDigest": "sha256:f62019c39ec7bd8d14c4bc44dcea6f8971f00073126809cf175d81fe2893e7e9",
       "aggregate": "resource",
       "producer": "resources",
       "consumers": ["pipeline", "human-desk", "recovery"]
@@ -3557,7 +3557,7 @@
       "inputSchemaId": "urn:factory:tools:LeaseForceReleaseInput:1",
       "inputDigest": "sha256:78d5b43601a98e7a639abe8c89a356da8e6847dded75549d3a76787daa3f8b68",
       "outputSchemaId": "urn:factory:tools:LeaseStatus:1",
-      "outputDigest": "sha256:111bde243b4324b9d7f06321db4b70ea58b4c76e55f3502c44c0093b64d00f7f",
+      "outputDigest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d",
       "outageSafe": false
     },
     {
@@ -3587,7 +3587,7 @@
       "inputSchemaId": "urn:factory:tools:LeaseReleaseInput:1",
       "inputDigest": "sha256:6c4f6189680cefec4cbccc953ed1683b92e688b8a1a0586367a44b881da327f1",
       "outputSchemaId": "urn:factory:tools:LeaseStatus:1",
-      "outputDigest": "sha256:111bde243b4324b9d7f06321db4b70ea58b4c76e55f3502c44c0093b64d00f7f",
+      "outputDigest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d",
       "outageSafe": false
     },
     {
@@ -3597,7 +3597,7 @@
       "inputSchemaId": "urn:factory:tools:LeaseRenewInput:1",
       "inputDigest": "sha256:6401d0b24699bc9a33055c19f50efff2121f4495ac7ed22bab0806ec54d6b899",
       "outputSchemaId": "urn:factory:tools:LeaseStatus:1",
-      "outputDigest": "sha256:111bde243b4324b9d7f06321db4b70ea58b4c76e55f3502c44c0093b64d00f7f",
+      "outputDigest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d",
       "outageSafe": false
     },
     {
@@ -3650,8 +3650,10 @@
     "intake-source-bound",
     "keys-distinct",
     "lease-generation-advances",
+    "lease-queue-position",
     "lease-release-input",
     "lease-release-outcomes-disjoint",
+    "lease-status-state",
     "lease-wait-cycle-denial",
     "lineage-grant-bound",
     "link-not-self",
@@ -3674,6 +3676,7 @@
     "receipt-disposition",
     "ref-in-project",
     "release-receipt-bound",
+    "resource-status-state",
     "retirement-consumers-bound",
     "retirement-decision",
     "retirement-representations-bound",

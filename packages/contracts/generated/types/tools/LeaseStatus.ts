@@ -24,6 +24,6 @@ export interface LeaseStatus {
   holdDeadline?: Instant;
   accessHandleRef?: Id;
   queueDepth: number;
-  failureReason?: string;
+  failureReason?: "revocation_failed" | "reset_failed" | "reset_claim_expired_ambiguous" | "hook_authorization_denied";
   updatedAt: Instant;
 }

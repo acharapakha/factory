@@ -18,4 +18,9 @@ properties:
   previousGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
   leaseGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
   resetAttemptId: { type: string, format: uuid }
-  reason: { type: string, minLength: 1, maxLength: 512 }
+  reason:
+    type: string
+    enum:
+      - owner_verified_clean
+      - manual_reset_completed
+      - incident_recovery

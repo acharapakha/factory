@@ -1766,7 +1766,7 @@ const schema50 = {
     previousGeneration: { type: "integer", minimum: 1, maximum: 9007199254740991 },
     leaseGeneration: { type: "integer", minimum: 1, maximum: 9007199254740991 },
     resetAttemptId: { type: "string", format: "uuid" },
-    reason: { type: "string", minLength: 1, maxLength: 512 },
+    reason: { type: "string", enum: ["owner_verified_clean", "manual_reset_completed", "incident_recovery"] },
   },
 };
 const formats2 = req2.uuid;
@@ -2164,39 +2164,8 @@ function validate24(
     }
     if (data.reason !== undefined) {
       let data6 = data.reason;
-      if (typeof data6 === "string") {
-        if (func1(data6) > 512) {
-          const err22 = {
-            instancePath: instancePath + "/reason",
-            schemaPath: "#/properties/reason/maxLength",
-            keyword: "maxLength",
-            params: { limit: 512 },
-            message: "must NOT have more than 512 characters",
-          };
-          if (vErrors === null) {
-            vErrors = [err22];
-          } else {
-            vErrors.push(err22);
-          }
-          errors++;
-        }
-        if (func1(data6) < 1) {
-          const err23 = {
-            instancePath: instancePath + "/reason",
-            schemaPath: "#/properties/reason/minLength",
-            keyword: "minLength",
-            params: { limit: 1 },
-            message: "must NOT have fewer than 1 characters",
-          };
-          if (vErrors === null) {
-            vErrors = [err23];
-          } else {
-            vErrors.push(err23);
-          }
-          errors++;
-        }
-      } else {
-        const err24 = {
+      if (typeof data6 !== "string") {
+        const err22 = {
           instancePath: instancePath + "/reason",
           schemaPath: "#/properties/reason/type",
           keyword: "type",
@@ -2204,15 +2173,30 @@ function validate24(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err24];
+          vErrors = [err22];
         } else {
-          vErrors.push(err24);
+          vErrors.push(err22);
+        }
+        errors++;
+      }
+      if (!(data6 === "owner_verified_clean" || data6 === "manual_reset_completed" || data6 === "incident_recovery")) {
+        const err23 = {
+          instancePath: instancePath + "/reason",
+          schemaPath: "#/properties/reason/enum",
+          keyword: "enum",
+          params: { allowedValues: schema50.properties.reason.enum },
+          message: "must be equal to one of the allowed values",
+        };
+        if (vErrors === null) {
+          vErrors = [err23];
+        } else {
+          vErrors.push(err23);
         }
         errors++;
       }
     }
   } else {
-    const err25 = {
+    const err24 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -2220,9 +2204,9 @@ function validate24(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err25];
+      vErrors = [err24];
     } else {
-      vErrors.push(err25);
+      vErrors.push(err24);
     }
     errors++;
   }
@@ -2257,7 +2241,7 @@ const schema53 = {
     expiresAt: { $ref: "urn:factory:common:Instant:1" },
   },
 };
-const func7 = Object.prototype.hasOwnProperty;
+const func5 = Object.prototype.hasOwnProperty;
 function validate25(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -2394,7 +2378,7 @@ function validate25(
       errors++;
     }
     for (const key0 in data) {
-      if (!func7.call(schema53.properties, key0)) {
+      if (!func5.call(schema53.properties, key0)) {
         const err8 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -3710,7 +3694,10 @@ const schema73 = {
       items: { $ref: "urn:factory:common:Id:1" },
     },
     leaseGeneration: { type: "integer", minimum: 1, maximum: 9007199254740991 },
-    failureReason: { type: "string", minLength: 1, maxLength: 256 },
+    failureReason: {
+      type: "string",
+      enum: ["revocation_failed", "reset_failed", "reset_claim_expired_ambiguous", "hook_authorization_denied"],
+    },
     quarantinedAt: { $ref: "urn:factory:common:Instant:1" },
   },
 };
@@ -4008,39 +3995,8 @@ function validate28(
     }
     if (data.failureReason !== undefined) {
       let data4 = data.failureReason;
-      if (typeof data4 === "string") {
-        if (func1(data4) > 256) {
-          const err16 = {
-            instancePath: instancePath + "/failureReason",
-            schemaPath: "#/properties/failureReason/maxLength",
-            keyword: "maxLength",
-            params: { limit: 256 },
-            message: "must NOT have more than 256 characters",
-          };
-          if (vErrors === null) {
-            vErrors = [err16];
-          } else {
-            vErrors.push(err16);
-          }
-          errors++;
-        }
-        if (func1(data4) < 1) {
-          const err17 = {
-            instancePath: instancePath + "/failureReason",
-            schemaPath: "#/properties/failureReason/minLength",
-            keyword: "minLength",
-            params: { limit: 1 },
-            message: "must NOT have fewer than 1 characters",
-          };
-          if (vErrors === null) {
-            vErrors = [err17];
-          } else {
-            vErrors.push(err17);
-          }
-          errors++;
-        }
-      } else {
-        const err18 = {
+      if (typeof data4 !== "string") {
+        const err16 = {
           instancePath: instancePath + "/failureReason",
           schemaPath: "#/properties/failureReason/type",
           keyword: "type",
@@ -4048,9 +4004,31 @@ function validate28(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err18];
+          vErrors = [err16];
         } else {
-          vErrors.push(err18);
+          vErrors.push(err16);
+        }
+        errors++;
+      }
+      if (
+        !(
+          data4 === "revocation_failed" ||
+          data4 === "reset_failed" ||
+          data4 === "reset_claim_expired_ambiguous" ||
+          data4 === "hook_authorization_denied"
+        )
+      ) {
+        const err17 = {
+          instancePath: instancePath + "/failureReason",
+          schemaPath: "#/properties/failureReason/enum",
+          keyword: "enum",
+          params: { allowedValues: schema73.properties.failureReason.enum },
+          message: "must be equal to one of the allowed values",
+        };
+        if (vErrors === null) {
+          vErrors = [err17];
+        } else {
+          vErrors.push(err17);
         }
         errors++;
       }
@@ -4059,12 +4037,27 @@ function validate28(
       let data5 = data.quarantinedAt;
       if (typeof data5 === "string") {
         if (!pattern23.test(data5)) {
-          const err19 = {
+          const err18 = {
             instancePath: instancePath + "/quarantinedAt",
             schemaPath: "urn:factory:common:Instant:1/pattern",
             keyword: "pattern",
             params: { pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" },
             message: 'must match pattern "' + "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err18];
+          } else {
+            vErrors.push(err18);
+          }
+          errors++;
+        }
+        if (!formats0(data5)) {
+          const err19 = {
+            instancePath: instancePath + "/quarantinedAt",
+            schemaPath: "urn:factory:common:Instant:1/format",
+            keyword: "format",
+            params: { format: "date-time" },
+            message: 'must match format "' + "date-time" + '"',
           };
           if (vErrors === null) {
             vErrors = [err19];
@@ -4073,23 +4066,8 @@ function validate28(
           }
           errors++;
         }
-        if (!formats0(data5)) {
-          const err20 = {
-            instancePath: instancePath + "/quarantinedAt",
-            schemaPath: "urn:factory:common:Instant:1/format",
-            keyword: "format",
-            params: { format: "date-time" },
-            message: 'must match format "' + "date-time" + '"',
-          };
-          if (vErrors === null) {
-            vErrors = [err20];
-          } else {
-            vErrors.push(err20);
-          }
-          errors++;
-        }
       } else {
-        const err21 = {
+        const err20 = {
           instancePath: instancePath + "/quarantinedAt",
           schemaPath: "urn:factory:common:Instant:1/type",
           keyword: "type",
@@ -4097,15 +4075,15 @@ function validate28(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err21];
+          vErrors = [err20];
         } else {
-          vErrors.push(err21);
+          vErrors.push(err20);
         }
         errors++;
       }
     }
   } else {
-    const err22 = {
+    const err21 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -4113,9 +4091,9 @@ function validate28(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err22];
+      vErrors = [err21];
     } else {
-      vErrors.push(err22);
+      vErrors.push(err21);
     }
     errors++;
   }
@@ -9073,7 +9051,7 @@ const schema132 = {
     resourceId: { $ref: "urn:factory:common:Id:1" },
     activeLeaseCount: { type: "integer", minimum: 1, maximum: 10000 },
     drainedRequestCount: { type: "integer", minimum: 0, maximum: 9007199254740991 },
-    reason: { type: "string", minLength: 1, maxLength: 512 },
+    reason: { type: "string", enum: ["decommissioned", "replaced", "maintenance", "policy_revoked"] },
   },
 };
 function validate40(
@@ -9306,39 +9284,8 @@ function validate40(
     }
     if (data.reason !== undefined) {
       let data3 = data.reason;
-      if (typeof data3 === "string") {
-        if (func1(data3) > 512) {
-          const err13 = {
-            instancePath: instancePath + "/reason",
-            schemaPath: "#/properties/reason/maxLength",
-            keyword: "maxLength",
-            params: { limit: 512 },
-            message: "must NOT have more than 512 characters",
-          };
-          if (vErrors === null) {
-            vErrors = [err13];
-          } else {
-            vErrors.push(err13);
-          }
-          errors++;
-        }
-        if (func1(data3) < 1) {
-          const err14 = {
-            instancePath: instancePath + "/reason",
-            schemaPath: "#/properties/reason/minLength",
-            keyword: "minLength",
-            params: { limit: 1 },
-            message: "must NOT have fewer than 1 characters",
-          };
-          if (vErrors === null) {
-            vErrors = [err14];
-          } else {
-            vErrors.push(err14);
-          }
-          errors++;
-        }
-      } else {
-        const err15 = {
+      if (typeof data3 !== "string") {
+        const err13 = {
           instancePath: instancePath + "/reason",
           schemaPath: "#/properties/reason/type",
           keyword: "type",
@@ -9346,15 +9293,32 @@ function validate40(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err15];
+          vErrors = [err13];
         } else {
-          vErrors.push(err15);
+          vErrors.push(err13);
+        }
+        errors++;
+      }
+      if (
+        !(data3 === "decommissioned" || data3 === "replaced" || data3 === "maintenance" || data3 === "policy_revoked")
+      ) {
+        const err14 = {
+          instancePath: instancePath + "/reason",
+          schemaPath: "#/properties/reason/enum",
+          keyword: "enum",
+          params: { allowedValues: schema132.properties.reason.enum },
+          message: "must be equal to one of the allowed values",
+        };
+        if (vErrors === null) {
+          vErrors = [err14];
+        } else {
+          vErrors.push(err14);
         }
         errors++;
       }
     }
   } else {
-    const err16 = {
+    const err15 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -9362,9 +9326,9 @@ function validate40(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err16];
+      vErrors = [err15];
     } else {
-      vErrors.push(err16);
+      vErrors.push(err15);
     }
     errors++;
   }
@@ -10233,7 +10197,7 @@ const schema140 = {
   properties: {
     resourceId: { $ref: "urn:factory:common:Id:1" },
     drainedRequestCount: { type: "integer", minimum: 0, maximum: 9007199254740991 },
-    reason: { type: "string", minLength: 1, maxLength: 512 },
+    reason: { type: "string", enum: ["decommissioned", "replaced", "maintenance", "policy_revoked"] },
   },
 };
 function validate44(
@@ -10399,39 +10363,8 @@ function validate44(
     }
     if (data.reason !== undefined) {
       let data2 = data.reason;
-      if (typeof data2 === "string") {
-        if (func1(data2) > 512) {
-          const err9 = {
-            instancePath: instancePath + "/reason",
-            schemaPath: "#/properties/reason/maxLength",
-            keyword: "maxLength",
-            params: { limit: 512 },
-            message: "must NOT have more than 512 characters",
-          };
-          if (vErrors === null) {
-            vErrors = [err9];
-          } else {
-            vErrors.push(err9);
-          }
-          errors++;
-        }
-        if (func1(data2) < 1) {
-          const err10 = {
-            instancePath: instancePath + "/reason",
-            schemaPath: "#/properties/reason/minLength",
-            keyword: "minLength",
-            params: { limit: 1 },
-            message: "must NOT have fewer than 1 characters",
-          };
-          if (vErrors === null) {
-            vErrors = [err10];
-          } else {
-            vErrors.push(err10);
-          }
-          errors++;
-        }
-      } else {
-        const err11 = {
+      if (typeof data2 !== "string") {
+        const err9 = {
           instancePath: instancePath + "/reason",
           schemaPath: "#/properties/reason/type",
           keyword: "type",
@@ -10439,15 +10372,32 @@ function validate44(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err11];
+          vErrors = [err9];
         } else {
-          vErrors.push(err11);
+          vErrors.push(err9);
+        }
+        errors++;
+      }
+      if (
+        !(data2 === "decommissioned" || data2 === "replaced" || data2 === "maintenance" || data2 === "policy_revoked")
+      ) {
+        const err10 = {
+          instancePath: instancePath + "/reason",
+          schemaPath: "#/properties/reason/enum",
+          keyword: "enum",
+          params: { allowedValues: schema140.properties.reason.enum },
+          message: "must be equal to one of the allowed values",
+        };
+        if (vErrors === null) {
+          vErrors = [err10];
+        } else {
+          vErrors.push(err10);
         }
         errors++;
       }
     }
   } else {
-    const err12 = {
+    const err11 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -10455,9 +10405,9 @@ function validate44(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err12];
+      vErrors = [err11];
     } else {
-      vErrors.push(err12);
+      vErrors.push(err11);
     }
     errors++;
   }
