@@ -11,7 +11,7 @@ The containers agent CLIs run in (P04 §7). `images/` is not a pnpm workspace.
 
 - `sandbox-base/profile.json` is the container profile every image runs with: read-only root, `/tmp` tmpfs, all capabilities dropped, `no-new-privileges`, default seccomp, limits, one internal network per run with an isolated gateway (no host address on it) and no resolver for outside names (Docker's embedded resolver still answers names on that network), the environment allowlist, the mount rule and the rewrite hook.
 - No image contains a credential, a login or a session. The home, the workspace and the CA bundle are mounted per run.
-- `sandbox-claude` ships `/etc/claude-code/managed-mcp.json`: on the read-only root and exclusive, so an MCP server an agent plants in `~/.claude.json` or a workspace `.mcp.json` never loads.
+- `sandbox-claude` ships, on the read-only root: an exclusive `/etc/claude-code/managed-mcp.json` (an MCP server an agent plants in `~/.claude.json` or a workspace `.mcp.json` never loads), `managed-settings.json` with every hook off, and a `claude` wrapper that loads no user, project or local settings file, so a planted hook, `apiKeyHelper` or `env` entry never runs. The adapter must not pass `--setting-sources`; the wrapper refuses it.
 - `harness/` in each CLI image holds the config files `sandbox-entry` restores in `$HOME` before every process start.
 
 ```sh

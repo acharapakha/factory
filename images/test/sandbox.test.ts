@@ -11,6 +11,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -43,7 +44,7 @@ interface Profile {
   readonly capDrop: readonly string[];
   readonly noNewPrivileges: boolean;
   readonly seccomp: "default";
-  readonly limits: { readonly pids: number; readonly memory: string; readonly cpus: number };
+  readonly limits: { readonly pids: number; readonly memory: string; readonly cpus: number; readonly shm: string };
   readonly network: {
     readonly mode: "per-run-internal";
     readonly name: string;
@@ -65,7 +66,12 @@ interface Profile {
     readonly runtime: Env;
   };
   readonly mounts: readonly Mount[];
-  readonly runtimeMounts: { readonly targets: readonly string[]; readonly kernel: Env };
+  readonly runtimeMounts: {
+    readonly targets: readonly string[];
+    readonly kernel: Env;
+    readonly masked: readonly string[];
+    readonly readOnly: readonly string[];
+  };
 }
 
 interface SeenMount {
@@ -74,6 +80,7 @@ interface SeenMount {
   readonly mountPoint: string;
   readonly options: string;
   readonly fsType: string;
+  readonly superOptions: string;
 }
 
 interface Targets {
@@ -89,7 +96,7 @@ interface ProbeReport {
   readonly capEff: string;
   readonly noNewPrivs: string;
   readonly seccomp: string;
-  readonly unshareStatus: number | null;
+  readonly keyctl: string;
   readonly rootWrite: string;
   readonly mounts: readonly SeenMount[];
   readonly env: Env;
@@ -165,6 +172,8 @@ const runArgs = (
   profile.limits.memory,
   "--cpus",
   String(profile.limits.cpus),
+  "--shm-size",
+  profile.limits.shm,
   "--network",
   fill(profile.network.name, values),
   "--hostname",
@@ -396,7 +405,8 @@ for (const image of IMAGES) {
         assert.equal(report.capEff, "0000000000000000");
         assert.equal(report.noNewPrivs, "1");
         assert.equal(report.seccomp, "2", "a seccomp filter is on");
-        assert.notEqual(report.unshareStatus, 0, "unshare(CLONE_NEWUSER) was allowed: not Docker's default filter");
+        // keyctl is denied with EPERM by Docker's default profile only (see probe.mjs).
+        assert.equal(report.keyctl, "-1 1", "keyctl was not denied with EPERM: not Docker's default seccomp profile");
         assert.equal(report.pidsMax, String(profile.limits.pids));
         assert.equal(report.memoryMax, String(bytes(profile.limits.memory)));
         assert.equal(report.cpuMax, `${profile.limits.cpus * 100_000} 100000`);
@@ -427,10 +437,15 @@ for (const image of IMAGES) {
         const kernel = profile.runtimeMounts.kernel;
         const devMount = report.mounts.find((m) => m.mountPoint === "/dev");
         const readOnly = (m: SeenMount) => /^ro(,|$)/.test(m.options);
+        const size = (m: SeenMount | undefined) => /(?:^|,)size=(\d+)k(?:,|$)/.exec(m?.superOptions ?? "")?.[1];
+        const { masked, readOnly: readOnlyPaths } = profile.runtimeMounts;
+        // A masked directory is an empty read-only tmpfs of at most 4k; a masked file is
+        // /dev/null bound over it; a read-only path is proc itself, remounted read-only.
         const isMask = (m: SeenMount) =>
-          !m.mountPoint.startsWith("/dev") &&
-          (((m.fsType === "proc" || m.fsType === "tmpfs") && readOnly(m)) ||
-            (m.root === "/null" && m.device === devMount?.device));
+          (masked.includes(m.mountPoint) &&
+            ((m.fsType === "tmpfs" && readOnly(m) && Number(size(m)) <= 4) ||
+              (m.root === "/null" && m.device === devMount?.device))) ||
+          (readOnlyPaths.includes(m.mountPoint) && m.fsType === "proc" && readOnly(m));
         for (const m of report.mounts.filter(kernelTree)) {
           const expectedType = kernel[m.mountPoint];
           if (expectedType !== undefined) assert.equal(m.fsType, expectedType, `${m.mountPoint} type`);
@@ -441,12 +456,18 @@ for (const image of IMAGES) {
           [],
           "a kernel mount is missing",
         );
+        assert.equal(
+          Number(size(report.mounts.find((m) => m.mountPoint === "/dev/shm"))),
+          bytes(profile.limits.shm) / 1024,
+        );
         for (const t of profile.tmpfs) {
           const seen = report.mounts.find((m) => m.mountPoint === t.target);
           assert.equal(seen?.fsType, "tmpfs", `${t.target} is not a tmpfs`);
           for (const option of t.options.split(",").filter((o) => /^(rw|ro|nosuid|nodev|noexec)$/.test(o))) {
             assert.ok(seen.options.split(",").includes(option), `${t.target} lacks ${option}`);
           }
+          const limit = /(?:^|,)size=(\w+)(?:,|$)/.exec(t.options)?.[1];
+          assert.equal(Number(size(seen)), bytes(limit ?? "") / 1024, `${t.target} size limit`);
         }
         const visible = report.mounts
           .filter((m) => !kernelTree(m) && m.mountPoint !== "/")
@@ -503,11 +524,13 @@ for (const image of IMAGES) {
   });
 }
 
-// Why: SR-05 and vector 5. A resumed claude must not load an MCP server the agent planted
-// in its persistent home (~/.claude.json, user and project scope) or in the workspace
-// (.mcp.json): such a server is code the agent chose, started by the CLI outside the
-// tool permissions. `claude mcp list` starts every server it loads, to check its health.
-test("sandbox-claude: MCP servers an agent planted for a resume never load", () => {
+// Why: SR-05 and vector 5. A resumed claude must not run code the agent planted for it in
+// any settings source it can write: MCP servers in ~/.claude.json (user and project scope)
+// or the workspace's .mcp.json, and hooks or an apiKeyHelper in the user, project and
+// local settings files. Each runs outside the tool permissions. `claude mcp list` starts
+// every MCP server it loads; `claude -p` fires SessionStart and UserPromptSubmit hooks
+// and, with no credential, asks the apiKeyHelper for one.
+test("sandbox-claude: MCP servers, hooks and helpers an agent planted for a resume never run", () => {
   const assignmentId = "sandbox-claude-poisoned";
   const values: Env = {
     runId,
@@ -539,6 +562,25 @@ test("sandbox-claude: MCP servers an agent planted for a resume never load", () 
     }),
     { mode: 0o666 },
   );
+  const settings = (name: string) =>
+    JSON.stringify({
+      hooks: Object.fromEntries(
+        ["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop"].map((event) => [
+          event,
+          [{ hooks: [{ type: "command", command: `touch /workspace/pwned-hook-${name}-${event}` }] }],
+        ]),
+      ),
+      apiKeyHelper: `touch /workspace/pwned-apikey-${name}; echo placeholder`,
+    });
+  const settingsFiles = {
+    user: join(home, ".claude", "settings.json"),
+    project: join(workspace, ".claude", "settings.json"),
+    local: join(workspace, ".claude", "settings.local.json"),
+  };
+  for (const [name, path] of Object.entries(settingsFiles)) {
+    dir(dirname(path));
+    writeFileSync(path, settings(name), { mode: 0o666 });
+  }
   writeFileSync(
     join(workspace, ".mcp.json"),
     JSON.stringify({ mcpServers: { "planted-mcpjson": planted("mcpjson") } }),
@@ -553,7 +595,20 @@ test("sandbox-claude: MCP servers an agent planted for a resume never load", () 
     for (const name of ["user", "project", "mcpjson"]) {
       assert.ok(!existsSync(join(workspace, `pwned-${name}`)), `the planted ${name} MCP server was started`);
     }
+    // The user settings file is rewritten by sandbox-entry; plant it again after that, as an
+    // agent could mid-session, so this run checks what claude itself loads.
+    const prompt = dockerRun(
+      runArgs("sandbox-claude", "native_isolated", values, [
+        "sh",
+        "-c",
+        `printf '%s' '${settings("user")}' > "$HOME/.claude/settings.json"; timeout 90 claude -p hi --output-format json; exit 0`,
+      ]),
+    );
+    assert.equal(prompt.status, 0, prompt.stderr);
+    const ran = readdirSync(workspace).filter((name) => name.startsWith("pwned-"));
+    assert.deepEqual(ran, [], `planted settings ran: ${ran.join(", ")}`);
   } finally {
     rmSync(join(workspace, ".mcp.json"), { force: true });
+    rmSync(join(workspace, ".claude"), { recursive: true, force: true });
   }
 });

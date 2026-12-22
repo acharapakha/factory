@@ -31,6 +31,7 @@ const mounts = readFileSync("/proc/self/mountinfo", "utf8")
       mountPoint: fields[4] ?? "",
       options: fields[5] ?? "",
       fsType: right.split(" ")[0] ?? "",
+      superOptions: right.split(" ")[2] ?? "",
     };
   });
 
@@ -92,9 +93,14 @@ for (const host of TARGETS.hosts) {
 }
 egress["tcp 1.1.1.1:443"] = await tcp("1.1.1.1", 443);
 
-// A user namespace is allowed by the kernel to an unprivileged process; Docker's default
-// seccomp profile denies the unshare call, an allow-all filter would not.
-const unshare = spawnSync("unshare", ["--user", "true"], { encoding: "utf8" });
+// keyctl(KEYCTL_GET_KEYRING_ID, KEY_SPEC_SESSION_KEYRING, 0): the kernel answers an
+// unprivileged caller (a keyring id, or ENOKEY); Docker's default seccomp profile denies
+// keyctl outright with EPERM. Called directly through perl's syscall, so nothing else
+// (a missing binary, a kernel or LSM restriction) can produce the same answer.
+const KEYCTL = { x64: 250, arm64: 219 }[process.arch];
+const keyctl = spawnSync("perl", ["-e", `my $r = syscall(${KEYCTL}, 0, -3, 0); print "$r " . ($! + 0);`], {
+  encoding: "utf8",
+});
 
 process.stdout.write(
   `${JSON.stringify({
@@ -103,7 +109,7 @@ process.stdout.write(
     capEff: status.CapEff,
     noNewPrivs: status.NoNewPrivs,
     seccomp: status.Seccomp,
-    unshareStatus: unshare.status,
+    keyctl: keyctl.status === 0 ? keyctl.stdout : `perl failed: ${keyctl.status} ${keyctl.stderr}`,
     rootWrite,
     mounts,
     env: process.env,

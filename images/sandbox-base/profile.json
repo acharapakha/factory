@@ -15,7 +15,8 @@
   "limits": {
     "pids": 1024,
     "memory": "4g",
-    "cpus": 2
+    "cpus": 2,
+    "shm": "64m"
   },
   "network": {
     "$comment": "One network per run, created internal and with an isolated gateway: no address of the host is on it, so no host service is reachable, only the proxy (a peer, addressed by IP). No upstream resolver: Docker's embedded resolver answers only names on this network and forwards nothing; the proxy resolves everything else (SR-09).",
@@ -37,7 +38,7 @@
     "config": {}
   },
   "configRewrite": {
-    "$comment": "sandbox-entry restores each file under templates at the same path in $HOME before every process start, a resume included (SR-05). Files under immutable sit on the read-only root and take precedence: claude's managed MCP config is exclusive, so servers an agent adds to ~/.claude.json or a workspace .mcp.json never load. Security-relevant settings are also passed as CLI flags by the adapter.",
+    "$comment": "sandbox-entry restores each file under templates at the same path in $HOME before every process start, a resume included (SR-05). Files under immutable sit on the read-only root and win over anything an agent can write: claude's managed MCP config is exclusive, its managed settings turn hooks off, and its wrapper loads no user, project or local settings file (--setting-sources \"\"). Security-relevant settings are also passed as CLI flags by the adapter.",
     "templates": "/etc/factory/harness",
     "files": {
       "sandbox-agy": [".gemini/config/mcp_config.json"],
@@ -48,7 +49,11 @@
     "immutable": {
       "sandbox-agy": [],
       "sandbox-base": [],
-      "sandbox-claude": ["/etc/claude-code/managed-mcp.json"],
+      "sandbox-claude": [
+        "/etc/claude-code/managed-mcp.json",
+        "/etc/claude-code/managed-settings.json",
+        "/usr/local/bin/claude"
+      ],
       "sandbox-codex": []
     }
   },
@@ -115,7 +120,7 @@
     }
   ],
   "runtimeMounts": {
-    "$comment": "Mounts the container runtime makes itself; no other mount may appear. kernel: the exact kernel filesystems by mount point. Any other mount under /proc or /sys must be one of the runtime's read-only masks.",
+    "$comment": "Mounts the container runtime makes itself; no other mount may appear. kernel: the exact kernel filesystems by mount point. masked: paths the runtime hides (an empty read-only tmpfs of at most 4k for a directory, /dev/null for a file); readOnly: proc paths it remounts read-only. These are the runtime's defaults; a path the host kernel lacks is simply absent.",
     "targets": ["/etc/hostname", "/etc/hosts", "/etc/resolv.conf"],
     "kernel": {
       "/proc": "proc",
@@ -125,6 +130,21 @@
       "/dev/shm": "tmpfs",
       "/sys": "sysfs",
       "/sys/fs/cgroup": "cgroup2"
-    }
+    },
+    "masked": [
+      "/proc/acpi",
+      "/proc/asound",
+      "/proc/interrupts",
+      "/proc/kcore",
+      "/proc/keys",
+      "/proc/latency_stats",
+      "/proc/sched_debug",
+      "/proc/scsi",
+      "/proc/timer_list",
+      "/proc/timer_stats",
+      "/sys/devices/virtual/powercap",
+      "/sys/firmware"
+    ],
+    "readOnly": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"]
   }
 }
