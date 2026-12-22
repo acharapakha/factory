@@ -20,8 +20,8 @@ A token is never read from the command line. Text reaches the terminal only thro
 
 ## Interface
 
-- `factory <command> [--json]`, `factory --help`. Exit 0 for a read or an applied change, 1 for a refusal or error, 2 for wrong usage, 3 for pending or unknown, with the command ID.
-- `.`: `createRegistry()`, where each feature of the app adds its verbs, and the types a verb uses. A verb gets its input from the registry and returns its outcome; it never writes to a stream.
+- `factory [--project <id>] <command> [--json]`, `factory --help`. Exit 0 for a read or an applied change, 1 for a refusal or error, 2 for wrong usage, 3 for pending or unknown, with the command ID.
+- `.`: `createRegistry()`, where each feature of the app adds its verbs, and the types a verb uses. A verb gets its input and the named project from the registry and returns its outcome; it never writes to a stream.
 
 ## State
 

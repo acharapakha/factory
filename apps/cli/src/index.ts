@@ -8,10 +8,11 @@ export interface Io {
   readonly err: Writable;
 }
 
-/** How a verb ended; the registry prints it and picks the exit code. */
+/** How a verb ended. The registry prints the declared fields, nothing else, and picks the exit code. */
 export type Outcome =
   | { readonly status: "ok"; readonly data: object; readonly text: string }
-  | { readonly status: "refused" | "usage"; readonly message: string }
+  | { readonly status: "refused"; readonly code: string; readonly message: string }
+  | { readonly status: "usage"; readonly message: string }
   | { readonly status: "pending"; readonly commandId: string };
 
 export interface Verb {
@@ -21,116 +22,162 @@ export interface Verb {
   run(call: {
     readonly args: readonly string[];
     readonly options: Readonly<Record<string, unknown>>;
-    /** The line a person types. Without a terminal the command ends as wrong usage, reading nothing. */
+    /** The project named with --project, checked for shape only: not that it exists or may be used. */
+    readonly project: string | undefined;
+    /**
+     * The line a person types, shown as typed: never ask for a secret with it.
+     * Without a terminal the command ends as wrong usage, reading nothing.
+     */
     ask(question: string): Promise<string>;
   }): Promise<Outcome>;
 }
 
 const EXIT = { ok: 0, refused: 1, usage: 2, pending: 3 } as const;
 
+/** Options every command takes, before the verb or after it. */
+const GLOBALS = {
+  json: { type: "boolean" },
+  help: { type: "boolean", short: "h" },
+  project: { type: "string" },
+} as const;
+
+/** The shape of a project ID in the wire contracts. */
+const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
+
 /** Option names that would put a credential on the command line, where other processes and shell history see it. */
-const CREDENTIAL = /token|bearer|secret|password|credential/i;
+const CREDENTIAL =
+  /token|bearer|secret|password|passwd|passphrase|pwd|credential|(api|access|private|auth)[-_]?key|^key$/i;
 
 class NoTerminal extends Error {}
 
-/** The only way to the terminal: every control and bidirectional code but newline and tab is shown, not sent. */
-function write(stream: Writable, text: string): void {
-  stream.write(
-    text.replace(
-      /[^\P{Cc}\n\t]|\p{Bidi_Control}/gu,
-      (code) => `\\u${code.charCodeAt(0).toString(16).padStart(4, "0")}`,
-    ),
+/** Shows every control and bidirectional code instead of sending it; a block of text keeps its newlines and tabs. */
+function escaped(text: string, block: boolean): string {
+  return text.replace(/\p{Cc}|\p{Bidi_Control}|[\u2028\u2029]/gu, (code) =>
+    block && (code === "\n" || code === "\t") ? code : `\\u${code.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
 }
 
+// These two are the only ways to the terminal.
+const writeLine = (stream: Writable, text: string): void => void stream.write(`${escaped(text, false)}\n`);
+const writeBlock = (stream: Writable, text: string): void => void stream.write(`${escaped(text, true)}\n`);
+
 async function ask(io: Io, question: string): Promise<string> {
   if (!io.input.isTTY) throw new NoTerminal();
-  write(io.err, `${question} `);
-  for await (const line of createInterface({ input: io.input, terminal: false })) return line;
-  throw new NoTerminal();
+  io.err.write(`${escaped(question, false)} `);
+  const lines = createInterface({ input: io.input, terminal: false });
+  try {
+    for await (const line of lines) return line;
+    throw new NoTerminal();
+  } finally {
+    // A terminal never ends its input: left open, the command would not exit.
+    lines.close();
+  }
 }
 
 export function createRegistry(): { add(verb: Verb): void; run(argv: readonly string[], io: Io): Promise<number> } {
   const verbs = new Map<string, Verb>();
+  let broken: string | undefined;
 
   const help = (): string =>
     [
-      "Usage: factory <command> [--json]",
+      "Usage: factory [--project <id>] <command> [--json]",
       "",
       "Commands:",
       ...[...verbs.values()].map((verb) => `  ${verb.name.padEnd(12)}${verb.summary}`),
       "",
       "factory <command> --help describes one command.",
       "Exit: 0 done, 1 refused or failed, 2 wrong usage, 3 pending or unknown.",
-      "",
     ].join("\n");
 
   const usage = (verb: Verb): string => {
     const options = Object.entries(verb.options ?? {}).map(
       ([name, { type }]) => ` [--${name}${type === "string" ? " <value>" : ""}]`,
     );
-    return `Usage: factory ${verb.name}${options.join("")} [--json]\n${verb.summary}\n`;
+    return `Usage: factory [--project <id>] ${verb.name}${options.join("")} [--json]\n${verb.summary}`;
   };
 
   return {
+    // A bad registration is kept for run(), which reports it in one line instead of a stack.
     add(verb) {
-      if (verbs.has(verb.name)) throw new Error(`command already added: ${verb.name}`);
       const credential = Object.keys(verb.options ?? {}).find((name) => CREDENTIAL.test(name));
-      if (credential !== undefined) throw new Error(`never taken from the command line: --${credential}`);
-      verbs.set(verb.name, verb);
+      if (verbs.has(verb.name)) broken ??= `command already added: ${verb.name}`;
+      else if (credential !== undefined) broken ??= `never taken from the command line: --${credential}`;
+      else verbs.set(verb.name, verb);
     },
 
-    // No message repeats an argument: a mistyped one may be a secret.
+    // No message about the command line repeats an argument: a mistyped one may be a secret.
     async run(argv, io) {
       const fail = (status: "refused" | "usage", message: string): number => {
-        write(io.err, `factory: ${message}\n`);
+        writeLine(io.err, `factory: ${message}`);
         return EXIT[status];
       };
-      const at = argv.findIndex((arg) => !arg.startsWith("-"));
-      if (at < 0) {
-        const asked = argv.includes("--help") || argv.includes("-h");
-        write(asked ? io.out : io.err, help());
-        return asked ? EXIT.ok : EXIT.usage;
-      }
-      const verb = verbs.get(argv[at] ?? "");
-      if (verb === undefined) return fail("usage", "unknown command; see factory --help");
+      if (broken !== undefined) return fail("refused", `a command could not be added: ${broken}`);
 
+      // The verb is the first argument that is neither a global option nor the value of one.
+      const { tokens } = parseArgs({ args: [...argv], options: GLOBALS, strict: false, tokens: true });
+      const at = tokens.find((token) => token.kind === "positional")?.index;
+      let verb: Verb | undefined;
       let parsed: ReturnType<typeof parseArgs>;
       try {
-        parsed = parseArgs({
-          args: argv.toSpliced(at, 1),
-          options: { ...verb.options, json: { type: "boolean" }, help: { type: "boolean", short: "h" } },
-          allowPositionals: true,
-        });
+        parsed = parseArgs({ args: argv.slice(0, at), options: GLOBALS, allowPositionals: true });
+        if (at !== undefined) {
+          verb = verbs.get(argv[at] ?? "");
+          if (verb === undefined) return fail("usage", "unknown command; see factory --help");
+          parsed = parseArgs({
+            args: argv.toSpliced(at, 1),
+            options: { ...verb.options, ...GLOBALS },
+            allowPositionals: true,
+          });
+        }
       } catch {
-        return fail("usage", `unknown or incomplete option; see factory ${verb.name} --help`);
+        const of = verb === undefined ? "" : `${verb.name} `;
+        return fail("usage", `unknown or incomplete option; see factory ${of}--help`);
       }
       const { values, positionals } = parsed;
+      const project = typeof values.project === "string" ? values.project : undefined;
+      if (project !== undefined && !PROJECT_ID.test(project)) return fail("usage", "--project is not a project ID");
+      if (verb === undefined) {
+        writeBlock(values.help === true ? io.out : io.err, help());
+        return values.help === true ? EXIT.ok : EXIT.usage;
+      }
       if (values.help === true) {
-        write(io.out, usage(verb));
+        writeBlock(io.out, usage(verb));
         return EXIT.ok;
       }
 
-      let outcome: Outcome;
+      const json = values.json === true;
       try {
-        outcome = await verb.run({ args: positionals, options: values, ask: (question) => ask(io, question) });
+        const outcome = await verb.run({
+          args: positionals,
+          options: values,
+          project,
+          ask: (question) => ask(io, question),
+        });
+        switch (outcome.status) {
+          case "ok":
+            if (json) writeLine(io.out, JSON.stringify(outcome.data));
+            else writeBlock(io.out, outcome.text);
+            break;
+          case "pending": {
+            const { status, commandId } = outcome;
+            writeLine(io.out, json ? JSON.stringify({ status, commandId }) : `Pending: ${commandId}`);
+            break;
+          }
+          case "refused": {
+            const { status, code, message } = outcome;
+            writeLine(io.err, json ? JSON.stringify({ status, code, message }) : `factory: ${code}: ${message}`);
+            break;
+          }
+          default:
+            return fail("usage", outcome.message);
+        }
+        return EXIT[outcome.status];
       } catch (error) {
-        // The error itself is not printed: it may carry private text.
+        // Neither the message nor the stack is printed: they may carry private text.
         return error instanceof NoTerminal
           ? fail("usage", "this needs an answer typed at a terminal")
           : fail("refused", "the command failed");
       }
-      switch (outcome.status) {
-        case "ok":
-          write(io.out, `${values.json === true ? JSON.stringify(outcome.data) : outcome.text}\n`);
-          break;
-        case "pending":
-          write(io.out, `${values.json === true ? JSON.stringify(outcome) : `Pending: ${outcome.commandId}`}\n`);
-          break;
-        default:
-          return fail(outcome.status, outcome.message);
-      }
-      return EXIT[outcome.status];
     },
   };
 }

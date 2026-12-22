@@ -15,17 +15,31 @@ const registry = createRegistry();
 registry.add(
   verb(
     "say",
-    async ({ args, options }) => ({
+    async ({ args, options, project }) => ({
       status: "ok",
-      data: { said: HOSTILE, args, loud: options.loud === true },
+      data: { said: HOSTILE, args, loud: options.loud === true, project },
       text: `${HOSTILE}\n\tsecond line`,
     }),
     { loud: { type: "boolean" } },
   ),
 );
-registry.add(verb("refuse", async () => ({ status: "refused", message: HOSTILE })));
+registry.add(
+  verb("refuse", async () => ({
+    status: "refused",
+    code: `not_found\n${HOSTILE}`,
+    message: `gone\n\tfake: ${HOSTILE}`,
+  })),
+);
 registry.add(verb("misuse", async () => ({ status: "usage", message: "name an item" })));
-registry.add(verb("wait", async () => ({ status: "pending", commandId: "command-1" })));
+// An outcome may be a larger object than its declared fields, such as a server's reply passed on.
+const reply = { status: "pending", commandId: "command-1", token: "private-canary" } as const;
+registry.add(verb("wait", async () => reply));
+const unprintable = {
+  toJSON() {
+    throw new Error("private-canary");
+  },
+};
+registry.add(verb("garble", async () => ({ status: "ok", data: unprintable, text: "" })));
 registry.add(
   verb("crash", async () => {
     throw new Error("private-canary");
@@ -38,10 +52,14 @@ registry.add(
   }),
 );
 
-const mode = process.env.HARNESS;
-if (mode === "duplicate") registry.add(verb("say", async () => ({ status: "refused", message: "second" })));
-if (mode === "token-option")
-  registry.add(verb("login", async () => ({ status: "refused", message: "" }), { "api-token": { type: "string" } }));
+const mode = process.env.HARNESS ?? "";
+const again = async () => ({ status: "usage", message: "second" }) as const;
+if (mode === "duplicate") registry.add(verb("say", again));
+if (mode === "hostile-duplicate") {
+  registry.add(verb("bad\u202e\nname", again));
+  registry.add(verb("bad\u202e\nname", again));
+}
+if (mode.startsWith("option:")) registry.add(verb("login", again, { [mode.slice(7)]: { type: "string" } }));
 
 process.exitCode = await registry.run(process.argv.slice(2), {
   input: mode === "terminal" ? Object.assign(process.stdin, { isTTY: true }) : process.stdin,
