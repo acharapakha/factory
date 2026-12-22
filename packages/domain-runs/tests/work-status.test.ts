@@ -15,6 +15,7 @@ test("a committed turn's approval wait round trips through work status", () => {
     JSON.stringify({
       projectId: T1.projectId,
       itemId: "item-1",
+      revision: "rev-1",
       status: "running",
       tasks: {
         variant: "known",
@@ -22,6 +23,7 @@ test("a committed turn's approval wait round trips through work status", () => {
         omitted: 0,
       },
       openSteers: { variant: "unknown" },
+      spend: { variant: "unknown" },
     }),
   );
   assert.ok(validateWorkStatus(decoded));

@@ -37,7 +37,9 @@ export function workStates(root: string, write = false): Finding[] {
         title: name,
         description: `State of the ${machine} machine, or unknown when the reader has no reliable state.`,
         type: "string",
+        pattern: "^[a-z][a-z0-9_]{0,63}$",
         enum: [...data.states, "unknown"],
+        "x-factory-open": true,
       });
     const path = join(root, file);
     if (existsSync(path) && readFileSync(path, "utf8") === expected) continue;

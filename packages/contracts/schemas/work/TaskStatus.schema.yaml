@@ -4,6 +4,7 @@ $id: urn:factory:work:TaskStatus:1
 title: TaskStatus
 description: State of the task machine, or unknown when the reader has no reliable state.
 type: string
+pattern: ^[a-z][a-z0-9_]{0,63}$
 enum:
   - pending
   - ready
@@ -20,3 +21,4 @@ enum:
   - failed
   - cancelled
   - unknown
+x-factory-open: true

@@ -18,4 +18,5 @@ export type RunPhase =
   | "attached"
   | "completed"
   | "admitting"
-  | "unknown";
+  | "unknown"
+  | (string & {});

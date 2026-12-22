@@ -16,4 +16,5 @@ export type TaskStatus =
   | "done"
   | "failed"
   | "cancelled"
-  | "unknown";
+  | "unknown"
+  | (string & {});

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { checkRules, RULE_REPORT_CAP, type RuleMeter, type RuleViolation } from "../src/index.ts";
+import { checkRules, RULE_REPORT_CAP, type RuleMeter, type RuleViolation, validateContract } from "../src/index.ts";
 
 const VALID = resolve(import.meta.dirname, "..", "fixtures", "valid");
 
@@ -41,6 +41,24 @@ function metered(value: unknown): { found: RuleViolation[]; steps: number } {
 const PER_ITEM = 6;
 
 const LENGTH = 20_000;
+
+test("a fact payload uses the caller's step counter once", () => {
+  const value = {
+    ...fixtureValue("publication/ReviewedPlan/without-grant.json"),
+    edges: [{ edgeId: "edge-1", fromNodeId: "node-a", toNodeId: "node-b", kind: "blocks" }],
+  };
+  const fact = {
+    variant: "fact",
+    statement: "Plan reviewed.",
+    factType: "plan_reviewed",
+    subjectId: "plan-1",
+    evidence: [],
+    data: { schemaId: "urn:factory:publication:ReviewedPlan:1", value },
+  };
+  const meter = { steps: 1 };
+  assert.ok(validateContract("urn:factory:evidence:EvidenceBody:1", fact, { meter }).ok);
+  assert.equal(meter.steps, 2);
+});
 
 // Why: a recursive cycle search overflows the stack on a long plan; a long chain must pass and the same chain
 // closed into a loop must be one plan-graph finding, in steps linear in the plan.

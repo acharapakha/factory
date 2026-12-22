@@ -4,6 +4,7 @@ $id: urn:factory:work:RunPhase:1
 title: RunPhase
 description: State of the run machine, or unknown when the reader has no reliable state.
 type: string
+pattern: ^[a-z][a-z0-9_]{0,63}$
 enum:
   - requested
   - provisioning
@@ -22,3 +23,4 @@ enum:
   - completed
   - admitting
   - unknown
+x-factory-open: true
