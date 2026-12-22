@@ -1,0 +1,333 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { type TestContext, test } from "node:test";
+import type { ChangeSummary } from "@acharapakha/factory-contracts";
+import { err, ok } from "@acharapakha/factory-kernel";
+import * as session from "../src/activities/host/index.ts";
+
+function git(cwd: string, ...args: string[]) {
+  return execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", ...args], {
+    cwd,
+    encoding: "utf8",
+    env: {
+      PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+      HOME: "/nonexistent",
+      LC_ALL: "C",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.org",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.org",
+    },
+  }).trim();
+}
+
+function fixture(t: TestContext, format = "sha1") {
+  const root = mkdtempSync(join(tmpdir(), "session-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const runPath = join(root, "run");
+  mkdirSync(runPath);
+  git(runPath, "init", "-q", "--template=", "--initial-branch=task", `--object-format=${format}`);
+  function commit(files: Record<string, string | null>, message = "change") {
+    for (const [name, content] of Object.entries(files)) {
+      const file = join(runPath, name);
+      mkdirSync(dirname(file), { recursive: true });
+      if (content === null) rmSync(file);
+      else writeFileSync(file, content);
+    }
+    git(runPath, "add", "-A");
+    git(runPath, "commit", "-qm", message, "--allow-empty");
+    return git(runPath, "rev-parse", "HEAD");
+  }
+  const baseRevision = commit({ old: "same\n", test: "before\n", ".agents/skills/a": "private\n" });
+  const staged: { summary: ChangeSummary; bytes: Uint8Array }[] = [];
+  const quarantined: Uint8Array[] = [];
+  const incidents: string[] = [];
+  const host: session.PushHost = {
+    projectId: "example",
+    activeValues: () => ({
+      provider: [Buffer.from("synthetic-login")],
+      rotated: [],
+      runToken: Buffer.from("synthetic-bearer"),
+    }),
+    store: { list: async () => ok([]), get: async (name) => err({ kind: "not_found", name }) },
+    scanner: { scan: async () => ok([]) },
+    quarantine: async (bytes) => {
+      quarantined.push(bytes);
+    },
+    contain: async (reason) => {
+      incidents.push(reason);
+    },
+    stage: async (summary, bytes) => {
+      staged.push({ summary, bytes });
+    },
+  };
+  let attempt = 0;
+  function input(headRevision: string): session.PushInput {
+    return {
+      runPath,
+      mirrorPath: join(root, `mirror-${++attempt}`),
+      baseRevision,
+      headRevision,
+      repository: "repo",
+      diffRef: "diff",
+      labels: { untrusted: true, uSources: ["run"], sensitive: false, sSources: [] },
+      sourceBranch: "task",
+      branch: "task",
+      protectedPaths: [".github/**"],
+      contractTests: ["test"],
+      amendedTests: [],
+      maskedPaths: [".agents/skills"],
+      poc: [],
+    };
+  }
+  async function denied(request: session.PushInput, kind: string, overrides: Partial<session.PushHost> = {}) {
+    const before = staged.length;
+    const result = await session.checkPush({ ...host, ...overrides }, request);
+    assert.deepEqual(result, err({ kind }));
+    assert.equal(staged.length, before);
+    assert.equal(existsSync(request.mirrorPath), false);
+  }
+  return { host, commit, input, denied, runPath, baseRevision, staged, quarantined, incidents };
+}
+
+// Why: the host must bind all four checks to the exact objects and report both sides of a rename.
+test("a packed SHA-256 clone yields a private diff, complete summary and content-free verdicts", async (t) => {
+  const { host, commit, input, runPath, staged } = fixture(t, "sha256");
+  commit({ old: null, "new\tname": "same\n" });
+  const request = input(commit({ test: "after\nmore\n", image: "\0binary" }));
+  git(runPath, "repack", "-ad");
+  const result = await session.checkPush(host, { ...request, amendedTests: ["test"] });
+  assert.ok(result.ok);
+  const [saved] = staged;
+  assert.ok(saved);
+  const diffDigest = `sha256:${createHash("sha256").update(saved.bytes).digest("hex")}`;
+  assert.match(Buffer.from(saved.bytes).toString(), /\+after/);
+  assert.deepEqual(saved.summary, {
+    repository: "repo",
+    baseRevision: request.baseRevision,
+    headRevision: request.headRevision,
+    labels: request.labels,
+    diffRef: "diff",
+    diffDigest,
+    commitCount: 2,
+    truncated: false,
+    files: [
+      { path: "image", status: "added", additions: 0, deletions: 0, binary: true },
+      { path: "new\tname", status: "added", additions: 1, deletions: 0, binary: false },
+      { path: "old", status: "deleted", additions: 0, deletions: 1, binary: false },
+      { path: "test", status: "modified", additions: 2, deletions: 1, binary: false },
+    ],
+  });
+  assert.equal(git(request.mirrorPath, "cat-file", "-t", request.headRevision), "commit");
+  assert.deepEqual(Object.keys(result.value.verdicts).sort(), ["fetch", "paths", "poc", "scan"]);
+  for (const verdict of Object.values(result.value.verdicts)) {
+    assert.equal(verdict.headRevision, request.headRevision);
+    assert.match(verdict.digest, /^sha256:[0-9a-f]{64}$/);
+  }
+  assert.equal(result.value.diffDigest, diffDigest);
+  assert.doesNotMatch(JSON.stringify(result), /after|new|binary/);
+});
+
+// Why: deleting a workflow in a later commit still sends its earlier version.
+test("intermediate changes use the policy matcher", async (t) => {
+  const { commit, input, denied } = fixture(t);
+  commit({ ".GitHub/workflows/run.yml": "run" });
+  await denied(input(commit({ ".GitHub/workflows/run.yml": null })), "protected_path");
+});
+
+// Why: an unrelated amendment must never authorize a test edit.
+test("a contract edit needs its own recorded amendment", async (t) => {
+  const { commit, input, denied } = fixture(t);
+  await denied({ ...input(commit({ test: "changed" })), amendedTests: ["other"] }, "contract_unamended");
+});
+
+// Why: the old path can disappear from the visible workspace under a mask.
+test("a masked rename source blocks the push", async (t) => {
+  const { commit, input, denied } = fixture(t);
+  await denied(input(commit({ ".agents/skills/a": null, visible: "private\n" })), "masked_path");
+});
+
+// Why: a binary file can hide a contained value from the textual patch and later be removed.
+test("contained bytes from history stay in private quarantine", async (t) => {
+  const { commit, input, denied, quarantined, incidents } = fixture(t);
+  const text = "synthetic-contained";
+  commit({ data: `\0${Buffer.from(text).toString("base64")}` });
+  await denied(input(commit({ data: null })), "exact_match", {
+    store: {
+      list: async () => ok(["contained/example/key"]),
+      get: async () =>
+        ok({
+          reveal: () => Buffer.from(text),
+          revealText: () => text,
+          toJSON: () => "[secret]",
+          toString: () => "[secret]",
+        }),
+    },
+  });
+  assert.equal(quarantined.length, 1);
+  assert.ok(Buffer.concat(quarantined).includes(Buffer.from(text).toString("base64")));
+  assert.deepEqual(incidents, ["exact_match"]);
+});
+
+// Why: a credential in the commit message leaves with the objects even for an empty patch.
+test("the active login check covers commit metadata", async (t) => {
+  const { commit, input, denied } = fixture(t);
+  await denied(input(commit({}, "synthetic-login")), "exact_match");
+});
+
+// Why: provider patterns outside the known values require the rule engine on the actual patch.
+test("scanner hits quarantine the patch and request containment even on storage failure", async (t) => {
+  const { commit, input, denied, incidents } = fixture(t);
+  let privateCopy = "";
+  await denied(input(commit({ note: "marker\n" })), "quarantine_failed", {
+    scanner: {
+      scan: async (bytes) =>
+        ok(
+          Buffer.from(bytes).includes("+marker")
+            ? [
+                {
+                  kind: "rule",
+                  rule: "fixture",
+                  startLine: 1,
+                  endLine: 1,
+                  startColumn: 1,
+                  endColumn: 2,
+                },
+              ]
+            : [],
+        ),
+    },
+    quarantine: async (bytes) => {
+      privateCopy = Buffer.from(bytes).toString();
+      throw new Error("private");
+    },
+  });
+  assert.match(privateCopy, /\+marker/);
+  assert.deepEqual(incidents, ["secret_detected"]);
+});
+
+// Why: neither a missing secret list nor an unavailable rule engine proves a clean push.
+test("scan failures expose only fixed denials", async (t) => {
+  const { host, commit, input, denied } = fixture(t);
+  const head = commit({ note: "clean" });
+  await denied(input(head), "values_unavailable", {
+    store: {
+      ...host.store,
+      list: async () => {
+        throw new Error("private");
+      },
+    },
+  });
+  await denied(input(head), "scan_failed", {
+    scanner: { scan: async () => err({ kind: "workspace-failed", code: "private" }) },
+  });
+});
+
+// Why: Git must see only objects, never the run's hooks, includes, replacement refs or index.
+test("hostile metadata cannot run code or hide a change", async (t) => {
+  const { commit, input, denied, runPath, baseRevision } = fixture(t);
+  const head = commit({ test: "tampered" });
+  const dir = join(runPath, ".git");
+  const marker = join(runPath, "ran");
+  mkdirSync(join(dir, "hooks"));
+  mkdirSync(join(dir, "refs", "replace"));
+  writeFileSync(join(dir, "refs", "replace", head), `${baseRevision}\n`);
+  const hook = join(dir, "hooks", "post-checkout");
+  writeFileSync(hook, `#!/bin/sh\ntouch "${marker}"\n`, { mode: 0o700 });
+  writeFileSync(
+    join(dir, "config"),
+    `[include]\n path = /missing\n[core]\n fsmonitor = ${hook}\n[diff]\n external = ${hook}\n`,
+  );
+  await denied(input(head), "contract_unamended");
+  assert.equal(existsSync(marker), false);
+});
+
+// Why: corrupt objects, alternate stores and gitlinks defeat a self-contained verification.
+test("untrusted object sources and submodules fail before scanning", async (t) => {
+  const { commit, input, denied, runPath, baseRevision } = fixture(t);
+  const head = commit({ note: "clean" });
+  git(runPath, "update-index", "--add", "--cacheinfo", `160000,${baseRevision},child`);
+  git(runPath, "commit", "-qm", "child");
+  await denied(input(git(runPath, "rev-parse", "HEAD")), "untrusted_fetch");
+  const objects = join(runPath, ".git", "objects");
+  const alternate = join(objects, "info", "alternates");
+  writeFileSync(alternate, "/missing\n");
+  await denied(input(head), "untrusted_fetch");
+  rmSync(alternate);
+  const object = join(objects, head.slice(0, 2), head.slice(2));
+  rmSync(object);
+  writeFileSync(object, "corrupt");
+  await denied(input(head), "untrusted_fetch");
+});
+
+// Why: a revision expression or a non-ancestor base can exclude history from the checks.
+test("only a range rooted at the trusted commit is accepted", async (t) => {
+  const { commit, input, denied, baseRevision } = fixture(t);
+  const head = commit({ note: "clean" });
+  await denied(input("--all"), "untrusted_fetch");
+  await denied({ ...input(baseRevision), baseRevision: head }, "untrusted_fetch");
+});
+
+// Why: patch comparison alone cannot see empty exploratory commits carried into shipping history.
+test("exploratory source refs and recorded ancestry block ordinary branches", async (t) => {
+  const { commit, input, denied, host } = fixture(t);
+  const head = commit({});
+  const sourceBranch = "poc/trial";
+  const record = await session.checkPush(host, { ...input(head), sourceBranch, branch: sourceBranch });
+  assert.ok(record.ok && record.value.poc);
+  const next = commit({ other: "ok" });
+  await denied({ ...input(next), sourceBranch }, "poc_branch");
+  await denied({ ...input(next), poc: [record.value.poc] }, "poc_ancestry");
+});
+
+// Why: imported commits and squashes change object IDs. Compare individual and combined diffs in both directions.
+test("stable patch IDs block copied work while an unmatched partial squash reaches assessment", async (t) => {
+  const { commit, input, denied, host, runPath, baseRevision } = fixture(t);
+  commit({ one: "one\n" });
+  commit({ two: "two\n" });
+  const trial = commit({ three: "three\n" });
+  const record = await session.checkPush(host, { ...input(trial), sourceBranch: "poc/trial", branch: "poc/trial" });
+  assert.ok(record.ok && record.value.poc);
+  const poc = [record.value.poc];
+  const restart = () => git(runPath, "checkout", "-q", "--detach", baseRevision);
+  restart();
+  commit({ one: "one \n" }, "import");
+  await denied({ ...input(commit({ extra: "extra" })), poc }, "poc_patch");
+  restart();
+  commit({ one: "one\n", two: "two\n", three: "three\n" }, "squash");
+  await denied({ ...input(commit({ extra: "extra" })), poc }, "poc_patch");
+  restart();
+  commit({ one: "o\n" });
+  await denied({ ...input(commit({ one: "one\n" })), poc }, "poc_patch");
+  restart();
+  const partial = commit({ one: "one\n", two: "two\n" }, "partial");
+  assert.ok((await session.checkPush(host, { ...input(partial), poc })).ok);
+  await denied(
+    { ...input(commit({ three: "draft\n" })), poc: [{ ...record.value.poc, branchPatchId: "bad" }] },
+    "untrusted_fetch",
+  );
+  await denied({ ...input(commit({ three: "three\n" })), poc }, "poc_patch");
+});
+
+// Why: a merge can drop a protected file relative to the trusted base without changing its first parent's tree.
+test("the combined diff remains subject to path checks on merges", async (t) => {
+  const { commit, input, denied, runPath, baseRevision } = fixture(t);
+  const base = commit({ ".github/workflows/check.yml": "check" });
+  const tree = git(runPath, "rev-parse", `${baseRevision}^{tree}`);
+  const merge = git(runPath, "commit-tree", tree, "-p", baseRevision, "-p", base, "-m", "merge");
+  await denied({ ...input(merge), baseRevision: base }, "protected_path");
+});
+
+// Why: submodule configuration can change a future checkout even when no gitlink changed.
+test("a submodule declaration alone is untrusted", async (t) => {
+  const { commit, input, denied } = fixture(t);
+  const head = commit({ ".gitmodules": '[submodule "child"]\n path = child\n url = ../child\n' });
+  await denied(input(head), "untrusted_fetch");
+});

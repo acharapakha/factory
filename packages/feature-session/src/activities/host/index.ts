@@ -1,7 +1,9 @@
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
-import { EXACT_LIMITS, scanExact } from "@acharapakha/factory-platform-scan";
-import { SECRET_NAME, type SecretStore } from "@acharapakha/factory-ports/secret-store";
+import { EXACT_LIMITS } from "@acharapakha/factory-platform-scan";
 import type { RuntimeEvent, RuntimeValues } from "@acharapakha/factory-ports/worker-runtime";
+import { type ScanHost, type ScanReason, scan, withhold } from "./scan.ts";
+
+export { checkPush, type PocRecord, type PushHost, type PushInput } from "./push.ts";
 
 export type SessionOutput =
   | { readonly kind: "transcript"; readonly events: AsyncIterable<RuntimeEvent<RuntimeValues>> }
@@ -11,21 +13,11 @@ export type SessionOutput =
       readonly chunks: Iterable<Uint8Array> | AsyncIterable<Uint8Array>;
     };
 
-export type OutputReason = "incomplete" | "overflow" | "values_unavailable" | "scan_failed" | "exact_match";
+export type OutputReason = "incomplete" | "overflow" | ScanReason;
 
-export interface OutputHost {
-  readonly projectId: string;
-  readonly store: Pick<SecretStore, "list" | "get">;
-  /** Trusted snapshot at release, including every value replaced during this output interval. */
-  activeValues(): {
-    readonly provider: readonly Uint8Array[];
-    readonly rotated: readonly Uint8Array[];
-    readonly runToken: Uint8Array;
-  };
+export interface OutputHost extends ScanHost<OutputReason> {
   /** Private content destinations bound to this run and its access controls. */
   release(kind: Exclude<SessionOutput["kind"], "log">, bytes: Uint8Array): Promise<void>;
-  quarantine(bytes: Uint8Array): Promise<void>;
-  contain(reason: OutputReason): Promise<void>;
 }
 
 type OutputSummary = { readonly kind: SessionOutput["kind"]; readonly byteLength: number };
@@ -103,75 +95,6 @@ async function transcript(
     }
   }
   return ended ? undefined : "incomplete";
-}
-
-function check(bytes: Uint8Array, values: readonly Uint8Array[]): OutputReason | undefined {
-  try {
-    const result = scanExact(bytes, values);
-    if (!result.ok) return "scan_failed";
-    return result.value.length === 0 ? undefined : "exact_match";
-  } catch {
-    return "scan_failed";
-  }
-}
-
-async function scan(host: OutputHost, bytes: Uint8Array): Promise<OutputReason | undefined> {
-  try {
-    const { projectId, store } = host;
-    if (typeof projectId !== "string" || projectId.includes("/") || !SECRET_NAME.test(projectId))
-      return "values_unavailable";
-    const prefix = `contained/${projectId}/`;
-    const names = await store.list();
-    if (names.ok !== true || !Array.isArray(names.value)) return "values_unavailable";
-    const batch: Uint8Array[] = [];
-    function add(value: Uint8Array): OutputReason | undefined {
-      if (!(value instanceof Uint8Array) || value.byteLength === 0) return "values_unavailable";
-      batch.push(value);
-      if (batch.length < EXACT_LIMITS.maxValues) return undefined;
-      const failure = check(bytes, batch);
-      batch.length = 0;
-      return failure;
-    }
-    for (const name of names.value) {
-      if (typeof name !== "string" || !SECRET_NAME.test(name)) return "values_unavailable";
-      if (!name.startsWith(prefix)) continue;
-      const secret = await store.get(name);
-      if (secret.ok !== true) return "values_unavailable";
-      const failure = add(secret.value.reveal());
-      if (failure) return failure;
-    }
-
-    const { provider, rotated, runToken } = host.activeValues();
-    if (!Array.isArray(provider) || provider.length === 0 || !Array.isArray(rotated)) return "values_unavailable";
-    for (const values of [provider, rotated, [runToken]]) {
-      for (const value of values) {
-        const failure = add(value);
-        if (failure) return failure;
-      }
-    }
-    return batch.length === 0 ? undefined : check(bytes, batch);
-  } catch {
-    return "values_unavailable";
-  }
-}
-
-async function withhold(
-  host: OutputHost,
-  bytes: Uint8Array,
-  reason: OutputReason,
-): Promise<Result<never, OutputError>> {
-  let kind: OutputError["kind"] = reason;
-  try {
-    await host.quarantine(bytes);
-  } catch {
-    kind = "quarantine_failed";
-  }
-  try {
-    await host.contain(reason);
-  } catch {
-    kind = "containment_failed";
-  }
-  return err({ kind });
 }
 
 /** One complete logical output. Only fixed fields and counters can leave the host in the result. */

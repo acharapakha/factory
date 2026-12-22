@@ -13,6 +13,8 @@
     "test": "node --test 'tests/**/*.test.ts'"
   },
   "dependencies": {
+    "@acharapakha/factory-contracts": "workspace:*",
+    "@acharapakha/factory-domain-policy": "workspace:*",
     "@acharapakha/factory-kernel": "workspace:*",
     "@acharapakha/factory-platform-scan": "workspace:*",
     "@acharapakha/factory-ports": "workspace:*"
