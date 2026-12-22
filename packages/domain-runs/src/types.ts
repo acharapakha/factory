@@ -4,6 +4,14 @@ import type { RunId } from "@acharapakha/factory-kernel";
 
 export type { Fence, LogicalTurn };
 
+export function sameAssignment(a: LogicalTurn, b: LogicalTurn): boolean {
+  return a.projectId === b.projectId && a.assignmentId === b.assignmentId;
+}
+
+export function sameTurn(a: LogicalTurn, b: LogicalTurn): boolean {
+  return sameAssignment(a, b) && a.logicalTurnSeq === b.logicalTurnSeq;
+}
+
 /** Why a fence was bumped without a recovery: the run receives `run_fenced` with this reason. */
 export type FenceReason = "revoked" | "contained" | "binding_removed";
 
@@ -28,7 +36,7 @@ export type RunsEffect =
   | { readonly type: "withdraw_slot_request"; readonly runId: RunId }
   /** Pass the run's interrupt to the turn sub-machine running inside `in_turn`. */
   | { readonly type: "interrupt_turn"; readonly runId: RunId; readonly interrupt: Interrupt }
-  /** Release the owner's attach view: the run left `attached` by an interrupt. */
+  /** Release interactive attach when the run leaves a state with active control. */
   | { readonly type: "release_attach"; readonly runId: RunId }
   /** A cancel closes the run's open waits: approvals go voided, asks go cancelled. */
   | { readonly type: "close_open_waits"; readonly runId: RunId }

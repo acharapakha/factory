@@ -1,0 +1,8 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "projectId": "proj-1",
+    "kind": "artifact",
+    "id": "art-1"
+  }
+}
