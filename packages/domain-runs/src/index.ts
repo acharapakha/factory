@@ -4,6 +4,17 @@ export type { InvalidTransition } from "./machine.ts";
 export { holdsTurnSlot, type RunEvent, type RunFailure, type RunState, runTransition } from "./run.ts";
 export { isCurrent, type RunFenceEvent, type RunFenceState, runFenceTransition } from "./run-fence.ts";
 export {
+  type Continuation,
+  type ContinuationRefused,
+  continuation,
+  type RecoveryCapabilities,
+  type RecoveryPlan,
+  type RecoveryRefused,
+  type RecoverySession,
+  recoveryPlan,
+  type TurnJournal,
+} from "./recovery.ts";
+export {
   type RecoveryCause,
   type TurnExecutionEvent,
   type TurnExecutionState,
