@@ -3653,6 +3653,7 @@ const schema79 = {
     "PRIVILEGED_KEY_UNCITED",
     "SETTINGS_VALIDATION_FAILED",
     "EMPTY_ACTIVE_BINDING",
+    "UNVERIFIED_CLOSING_EVIDENCE",
   ],
 };
 const formats4 = req0.uri;
@@ -4930,7 +4931,8 @@ function validate37(
           data3 === "INVARIANT_FLOOR_VIOLATION" ||
           data3 === "PRIVILEGED_KEY_UNCITED" ||
           data3 === "SETTINGS_VALIDATION_FAILED" ||
-          data3 === "EMPTY_ACTIVE_BINDING"
+          data3 === "EMPTY_ACTIVE_BINDING" ||
+          data3 === "UNVERIFIED_CLOSING_EVIDENCE"
         )
       ) {
         const err17 = {
@@ -5323,7 +5325,8 @@ function validate42(
       data === "INVARIANT_FLOOR_VIOLATION" ||
       data === "PRIVILEGED_KEY_UNCITED" ||
       data === "SETTINGS_VALIDATION_FAILED" ||
-      data === "EMPTY_ACTIVE_BINDING"
+      data === "EMPTY_ACTIVE_BINDING" ||
+      data === "UNVERIFIED_CLOSING_EVIDENCE"
     )
   ) {
     const err1 = {
@@ -6576,8 +6579,78 @@ function validate51(
   return errors === 0;
 }
 validate51.evaluated = { dynamicProps: false, dynamicItems: false };
-export const validateScope = validate52;
+export const validateScheduleDuration = validate52;
 const schema113 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:common:ScheduleDuration:1",
+  title: "ScheduleDuration",
+  description:
+    "A positive compact settings duration of at least 1 millisecond and within safe integer milliseconds, used by schedule settings whose resolved millisecond values must stay within [1, MAX_SAFE_INTEGER].",
+  type: "string",
+  pattern:
+    "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$",
+};
+const pattern78 = new RegExp(
+  "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$",
+  "u",
+);
+function validate52(
+  data,
+  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
+) {
+  /*# sourceURL="urn:factory:common:ScheduleDuration:1" */
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate52.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (typeof data === "string") {
+    if (!pattern78.test(data)) {
+      const err0 = {
+        instancePath,
+        schemaPath: "#/pattern",
+        keyword: "pattern",
+        params: {
+          pattern:
+            "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$",
+        },
+        message:
+          'must match pattern "' +
+          "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$" +
+          '"',
+      };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+  } else {
+    const err1 = {
+      instancePath,
+      schemaPath: "#/type",
+      keyword: "type",
+      params: { type: "string" },
+      message: "must be string",
+    };
+    if (vErrors === null) {
+      vErrors = [err1];
+    } else {
+      vErrors.push(err1);
+    }
+    errors++;
+  }
+  validate52.errors = vErrors;
+  return errors === 0;
+}
+validate52.evaluated = { dynamicProps: false, dynamicItems: false };
+export const validateScope = validate53;
+const schema114 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Scope:1",
   title: "Scope",
@@ -6594,14 +6667,14 @@ const schema113 = {
     sessionId: { $ref: "urn:factory:common:Id:1" },
   },
 };
-function validate52(
+function validate53(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:common:Scope:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate52.evaluated;
+  const evaluated0 = validate53.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -6869,19 +6942,19 @@ function validate52(
     }
     errors++;
   }
-  validate52.errors = vErrors;
+  validate53.errors = vErrors;
   return errors === 0;
 }
-validate52.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateText = validate53;
-function validate53(
+validate53.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateText = validate54;
+function validate54(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:common:Text:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate53.evaluated;
+  const evaluated0 = validate54.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -6903,19 +6976,19 @@ function validate53(
     }
     errors++;
   }
-  validate53.errors = vErrors;
+  validate54.errors = vErrors;
   return errors === 0;
 }
-validate53.evaluated = { dynamicProps: false, dynamicItems: false };
-export const validateTurnSeq = validate54;
-function validate54(
+validate54.evaluated = { dynamicProps: false, dynamicItems: false };
+export const validateTurnSeq = validate55;
+function validate55(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:common:TurnSeq:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate54.evaluated;
+  const evaluated0 = validate55.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -6969,7 +7042,7 @@ function validate54(
       errors++;
     }
   }
-  validate54.errors = vErrors;
+  validate55.errors = vErrors;
   return errors === 0;
 }
-validate54.evaluated = { dynamicProps: false, dynamicItems: false };
+validate55.evaluated = { dynamicProps: false, dynamicItems: false };

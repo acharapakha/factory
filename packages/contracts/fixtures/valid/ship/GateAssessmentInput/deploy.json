@@ -1,0 +1,10 @@
+{
+  "value": {
+    "gateKind": "deploy",
+    "scope": {
+      "projectId": "proj-1"
+    },
+    "operationKey": "op-2",
+    "previousApprovalId": "appr-0"
+  }
+}

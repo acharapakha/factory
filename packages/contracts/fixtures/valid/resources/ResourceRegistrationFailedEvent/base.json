@@ -1,0 +1,8 @@
+{
+  "value": {
+    "resourceId": "res-1",
+    "name": "staging-chrome",
+    "kind": "browser_staging",
+    "reasonCode": "hook_authorization_denied"
+  }
+}

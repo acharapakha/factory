@@ -1,0 +1,8 @@
+{
+  "value": {
+    "leaseId": "lease-1",
+    "resourceIds": ["res-1"],
+    "leaseGeneration": 1,
+    "holderRunId": "run-1"
+  }
+}
