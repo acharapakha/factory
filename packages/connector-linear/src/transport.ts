@@ -62,20 +62,49 @@ export function isUuid(value: unknown): value is string {
   return typeof value === "string" && UUID_PATTERN.test(value);
 }
 
-function validateMutationData(data: Record<string, unknown>, operation: string): GraphqlClassification {
-  const values = Object.values(data);
-  if (values.length !== 1 || !isRecord(values[0])) {
+export function normalizeUuid(value: unknown): string | null {
+  return isUuid(value) ? value.toLowerCase() : null;
+}
+
+export interface MutationReceiptSpec {
+  readonly rootField: string;
+  readonly idPath: readonly string[];
+}
+
+function validateMutationData(
+  data: Record<string, unknown>,
+  operation: string,
+  receipt: MutationReceiptSpec | undefined,
+): GraphqlClassification {
+  if (receipt === undefined || receipt.rootField.length === 0 || receipt.idPath.length === 0) {
+    return failEnvelope(true, operation, "Linear GraphQL mutation lacked receipt specification");
+  }
+  const keys = Object.keys(data);
+  if (keys.length !== 1 || !Object.hasOwn(data, receipt.rootField)) {
+    return failEnvelope(true, operation, "Linear GraphQL mutation returned unexpected root field");
+  }
+  const payload = data[receipt.rootField];
+  if (!isRecord(payload)) {
     return failEnvelope(true, operation, "Linear GraphQL mutation returned malformed payload");
   }
-  const payload = values[0];
   if (payload.success === false) {
     return {
       ok: false,
       error: { kind: "unavailable", statusCode: 200, reason: "Linear GraphQL mutation reported success=false" },
     };
   }
-  const hasId = isUuid(payload.id) || Object.values(payload).some((v) => isRecord(v) && isUuid(v.id));
-  if (payload.success !== true || !hasId) {
+  if (payload.success !== true) {
+    return failEnvelope(true, operation, "Linear GraphQL mutation lacked confirmed success and id");
+  }
+  let current: unknown = payload;
+  for (const segment of receipt.idPath) {
+    if (!isRecord(current) || !Object.hasOwn(current, segment)) {
+      current = undefined;
+      break;
+    }
+    current = current[segment];
+  }
+  if (!isUuid(current)) {
     return failEnvelope(true, operation, "Linear GraphQL mutation lacked confirmed success and id");
   }
   return { ok: true, data };
@@ -127,18 +156,28 @@ export type GraphqlClassification =
   | { readonly ok: true; readonly data: Record<string, unknown> }
   | { readonly ok: false; readonly error: WorkSourceError; readonly isRateLimited?: boolean };
 
+export type ClassifyGraphqlResponseOptions =
+  | {
+      readonly body: string;
+      readonly operation: string;
+      readonly isMutation: false;
+      readonly retryAfterMs?: number;
+    }
+  | {
+      readonly body: string;
+      readonly operation: string;
+      readonly isMutation: true;
+      readonly mutationReceipt: MutationReceiptSpec;
+      readonly retryAfterMs?: number;
+    };
+
 /**
  * Classifies an HTTP 200 GraphQL response body with fixed diagnostic texts:
  * - Malformed envelopes or errors fields fail closed.
  * - Errors alongside non-null data fail closed (`ambiguous_uncertain` for mutations, `unavailable` for reads).
  * - Mutations are classified only when every error agrees on a known code; otherwise `ambiguous_uncertain`.
  */
-export function classifyGraphqlResponse(options: {
-  readonly body: string;
-  readonly operation: string;
-  readonly isMutation: boolean;
-  readonly retryAfterMs?: number;
-}): GraphqlClassification {
+export function classifyGraphqlResponse(options: ClassifyGraphqlResponseOptions): GraphqlClassification {
   let parsed: unknown;
   try {
     parsed = JSON.parse(options.body);
@@ -208,5 +247,7 @@ export function classifyGraphqlResponse(options: {
   if (!isRecord(parsed.data)) {
     return failEnvelope(options.isMutation, options.operation, "Linear GraphQL response omitted data object");
   }
-  return options.isMutation ? validateMutationData(parsed.data, options.operation) : { ok: true, data: parsed.data };
+  return options.isMutation
+    ? validateMutationData(parsed.data, options.operation, options.mutationReceipt)
+    : { ok: true, data: parsed.data };
 }

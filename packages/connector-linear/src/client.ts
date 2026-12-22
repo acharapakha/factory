@@ -15,6 +15,7 @@ import {
 } from "./rate-limit.ts";
 import { createSecretRedactor, type LinearCredential, type SecretRedactor } from "./redactor.ts";
 import {
+  dispatchWith401Policy,
   initialTokenState,
   isValidCredentialText,
   type TokenFailureKind,
@@ -28,6 +29,7 @@ import {
   isRecord,
   type LinearTransport,
   type LinearTransportResponse,
+  type MutationReceiptSpec,
 } from "./transport.ts";
 
 export type LinearClock = () => number;
@@ -42,12 +44,20 @@ export interface LinearClientOptions {
   readonly observer?: WorkSourceObserver;
 }
 
-export interface LinearGraphqlRequest {
-  readonly operation: string;
-  readonly query: string;
-  readonly variables?: Readonly<Record<string, unknown>>;
-  readonly isMutation: boolean;
-}
+export type LinearGraphqlRequest =
+  | {
+      readonly operation: string;
+      readonly query: string;
+      readonly variables?: Readonly<Record<string, unknown>>;
+      readonly isMutation: false;
+    }
+  | {
+      readonly operation: string;
+      readonly query: string;
+      readonly variables?: Readonly<Record<string, unknown>>;
+      readonly isMutation: true;
+      readonly mutationReceipt: MutationReceiptSpec;
+    };
 
 export interface LinearGraphqlSuccess {
   readonly data: Record<string, unknown>;
@@ -58,11 +68,148 @@ export interface LinearClient {
   execute(request: LinearGraphqlRequest): Promise<WorkSourceResult<LinearGraphqlSuccess>>;
 }
 
-interface RequestSnapshot {
+export const DEFAULT_MAX_PAGES = 50;
+
+export interface LinearPaginatedReadOptions<TNode> {
   readonly operation: string;
-  readonly payload: string;
-  readonly isMutation: boolean;
+  readonly query: string;
+  readonly variables?: Readonly<Record<string, unknown>>;
+  readonly cursorVariable?: string;
+  readonly extractConnection: (data: Record<string, unknown>) => unknown;
+  readonly parseNode: (node: unknown) => TNode | undefined;
+  readonly maxPages?: number;
 }
+
+export interface LinearPaginatedReadSuccess<TNode> {
+  readonly nodes: readonly TNode[];
+  readonly firstPageData: Record<string, unknown>;
+  readonly pagesFetched: number;
+  readonly rateLimit?: WorkSourceRateLimitSnapshot;
+}
+
+/**
+ * Executes a Relay-style paginated GraphQL read until `pageInfo.hasNextPage` is false.
+ * Fails closed on malformed connection/pageInfo, missing or repeating cursors, or reaching `maxPages`.
+ */
+export async function executePaginatedRead<TNode>(
+  client: LinearClient,
+  options: LinearPaginatedReadOptions<TNode>,
+): Promise<WorkSourceResult<LinearPaginatedReadSuccess<TNode>>> {
+  const maxPages = options.maxPages ?? DEFAULT_MAX_PAGES;
+  if (!Number.isInteger(maxPages) || maxPages < 1) {
+    return {
+      ok: false,
+      error: { kind: "invalid_input", field: "maxPages", reason: "Pagination maxPages must be a positive integer" },
+    };
+  }
+  const cursorVariable = options.cursorVariable ?? "after";
+  const nodes: TNode[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  let firstPageData: Record<string, unknown> | undefined;
+  let lastRateLimit: WorkSourceRateLimitSnapshot | undefined;
+  let pagesFetched = 0;
+
+  while (true) {
+    const variables =
+      cursor !== undefined
+        ? { ...(options.variables ?? {}), [cursorVariable]: cursor }
+        : options.variables !== undefined
+          ? { ...options.variables }
+          : undefined;
+    const result = await client.execute({
+      operation: options.operation,
+      query: options.query,
+      ...(variables !== undefined ? { variables } : {}),
+      isMutation: false,
+    });
+    if (!result.ok) return result;
+
+    pagesFetched += 1;
+    if (firstPageData === undefined) firstPageData = result.value.data;
+    if (result.value.rateLimit !== undefined) lastRateLimit = result.value.rateLimit;
+
+    const connection = options.extractConnection(result.value.data);
+    if (!isRecord(connection) || !Array.isArray(connection.nodes)) {
+      return {
+        ok: false,
+        error: { kind: "malformed_payload", reason: "Linear GraphQL connection returned missing nodes array" },
+      };
+    }
+    const pageInfo = connection.pageInfo;
+    if (!isRecord(pageInfo) || typeof pageInfo.hasNextPage !== "boolean") {
+      return {
+        ok: false,
+        error: { kind: "malformed_payload", reason: "Linear GraphQL connection returned invalid pageInfo" },
+      };
+    }
+
+    for (const rawNode of connection.nodes) {
+      const parsed = options.parseNode(rawNode);
+      if (parsed === undefined) {
+        return {
+          ok: false,
+          error: { kind: "malformed_payload", reason: "Linear GraphQL connection returned invalid node" },
+        };
+      }
+      nodes.push(parsed);
+    }
+
+    if (!pageInfo.hasNextPage) {
+      return {
+        ok: true,
+        value: {
+          nodes,
+          firstPageData,
+          pagesFetched,
+          ...(lastRateLimit !== undefined ? { rateLimit: lastRateLimit } : {}),
+        },
+      };
+    }
+
+    const endCursor = pageInfo.endCursor;
+    if (typeof endCursor !== "string" || endCursor.length === 0) {
+      return {
+        ok: false,
+        error: {
+          kind: "malformed_payload",
+          reason: "Linear GraphQL connection had hasNextPage=true without endCursor",
+        },
+      };
+    }
+    if (seenCursors.has(endCursor)) {
+      return {
+        ok: false,
+        error: { kind: "malformed_payload", reason: "Linear GraphQL connection returned repeating pagination cursor" },
+      };
+    }
+    if (pagesFetched >= maxPages) {
+      return {
+        ok: false,
+        error: {
+          kind: "unavailable",
+          statusCode: 200,
+          reason: "Linear GraphQL pagination exceeded maximum page limit",
+        },
+      };
+    }
+    seenCursors.add(endCursor);
+    cursor = endCursor;
+  }
+}
+
+type RequestSnapshot =
+  | {
+      readonly operation: string;
+      readonly payload: string;
+      readonly isMutation: false;
+    }
+  | {
+      readonly operation: string;
+      readonly payload: string;
+      readonly isMutation: true;
+      readonly mutationReceipt: MutationReceiptSpec;
+    };
 
 type TokenAcquireResult =
   | { readonly ok: true; readonly accessToken: string; readonly generation: number }
@@ -303,11 +450,10 @@ export function createLinearClient(options: LinearClientOptions): LinearClient {
     return { kind: "rate_limited", retryAfterMs: decision.allowed ? 1_000 : decision.retryAfterMs };
   }
 
-  async function dispatchOnce(
+  async function dispatchRequest(
     request: RequestSnapshot,
-    accessToken: string,
-    generation: number,
-    alreadyRetried: boolean,
+    initialToken: string,
+    initialGeneration: number,
     startedAtMs: number,
     releases: Array<() => void>,
   ): Promise<WorkSourceResult<LinearGraphqlSuccess>> {
@@ -316,119 +462,172 @@ export function createLinearClient(options: LinearClientOptions): LinearClient {
       return { ok: false, error };
     };
 
-    const check = transitionRateLimitState(rateLimitState, { type: "check", nowMs: clock() });
-    rateLimitState = check.state;
-    if (!check.allowed) return fail({ kind: "rate_limited", retryAfterMs: check.retryAfterMs });
+    let currentToken = initialToken;
+    let currentGeneration = initialGeneration;
+    let lastNowMs = startedAtMs;
+    let lastParsedHeaders = parseRateLimitHeaders({}, startedAtMs);
 
-    releases.push(redactor.retainToken(generation));
-    let response: LinearTransportResponse;
-    try {
-      response = await transport.post({
-        target: "graphql",
-        headers: {
-          authorization: `Bearer ${accessToken}`,
-          "content-type": "application/json",
-          accept: "application/json",
-        },
-        body: request.payload,
-        timeoutMs,
-      });
-    } catch (err) {
-      return fail(
-        request.isMutation
-          ? { kind: "ambiguous_uncertain", operation: request.operation, reason: "Linear mutation transport failure" }
-          : isTimeoutError(err)
-            ? { kind: "timeout", operation: request.operation, timeoutMs }
-            : { kind: "unavailable", statusCode: null, reason: "Linear request failed" },
-      );
-    }
+    return dispatchWith401Policy<LinearTransportResponse, WorkSourceResult<LinearGraphqlSuccess>>({
+      flags: request,
+      async send(isMutation) {
+        const check = transitionRateLimitState(rateLimitState, { type: "check", nowMs: clock() });
+        rateLimitState = check.state;
+        if (!check.allowed) {
+          return { kind: "done", result: fail({ kind: "rate_limited", retryAfterMs: check.retryAfterMs }) };
+        }
 
-    const nowMs = clock();
-    const parsedHeaders = parseRateLimitHeaders(response.headers, nowMs);
-    applyRateLimitHeaders(parsedHeaders, nowMs);
-
-    if (response.status === 401) {
-      const tr = transitionTokenState(tokenState, {
-        type: "unauthorized_401",
-        tokenGeneration: generation,
-        nowMs,
-        isMutation: request.isMutation,
-        alreadyRetried,
-      });
-      if (!tr.ok) return fail({ kind: "unauthenticated", reason: "Linear API returned HTTP 401" }, 401);
-      tokenState = tr.state;
-
-      if (tr.action.kind === "retry_with_current") {
-        return dispatchOnce(request, tr.action.accessToken, tr.action.generation, true, startedAtMs, releases);
-      }
-      if (tr.action.kind === "start_fetch" || tr.action.kind === "retry_after_inflight") {
-        const next =
-          tr.action.kind === "start_fetch"
-            ? await startTokenExchange()
-            : inflightToken !== null
-              ? await inflightToken
-              : await acquireToken();
-        if (!next.ok) return fail(next.error, 401);
-        return dispatchOnce(request, next.accessToken, next.generation, true, startedAtMs, releases);
-      }
-      if (tr.action.kind === "fast_fail") {
-        return fail(tokenErrorForKind(tr.action.errorKind, tr.action.reason, tr.action.statusCode), 401);
-      }
-      const reason = tr.action.kind === "return_unauthenticated" ? tr.action.reason : "Linear API returned HTTP 401";
-      return fail({ kind: "unauthenticated", reason }, 401);
-    }
-
-    if (response.status === 429) return fail(engageRateLimit(parsedHeaders, nowMs), 429);
-    if (response.status === 403) return fail({ kind: "forbidden", reason: "Linear API returned HTTP 403" }, 403);
-    if (response.status !== 200) {
-      return fail(
-        request.isMutation
-          ? {
-              kind: "ambiguous_uncertain",
-              operation: request.operation,
-              reason: `Linear mutation returned HTTP ${response.status}`,
-            }
-          : {
-              kind: "unavailable",
-              statusCode: response.status,
-              reason: `Linear API returned HTTP ${response.status}`,
+        releases.push(redactor.retainToken(currentGeneration));
+        let response: LinearTransportResponse;
+        try {
+          response = await transport.post({
+            target: "graphql",
+            headers: {
+              authorization: `Bearer ${currentToken}`,
+              "content-type": "application/json",
+              accept: "application/json",
             },
-        response.status,
-      );
-    }
+            body: request.payload,
+            timeoutMs,
+          });
+        } catch (err) {
+          return {
+            kind: "done",
+            result: fail(
+              isMutation
+                ? {
+                    kind: "ambiguous_uncertain",
+                    operation: request.operation,
+                    reason: "Linear mutation transport failure",
+                  }
+                : isTimeoutError(err)
+                  ? { kind: "timeout", operation: request.operation, timeoutMs }
+                  : { kind: "unavailable", statusCode: null, reason: "Linear request failed" },
+            ),
+          };
+        }
 
-    const retryAfterMs =
-      parsedHeaders.latestResetAtMs !== undefined ? Math.max(1_000, parsedHeaders.latestResetAtMs - nowMs) : 1_000;
-    const classified = classifyGraphqlResponse({
-      body: response.body,
-      operation: request.operation,
-      isMutation: request.isMutation,
-      retryAfterMs,
+        lastNowMs = clock();
+        lastParsedHeaders = parseRateLimitHeaders(response.headers, lastNowMs);
+        applyRateLimitHeaders(lastParsedHeaders, lastNowMs);
+        return { kind: "response", response };
+      },
+      async on401(_response, isMutation, alreadyRetried) {
+        const tr = transitionTokenState(tokenState, {
+          type: "unauthorized_401",
+          tokenGeneration: currentGeneration,
+          nowMs: lastNowMs,
+          isMutation,
+          alreadyRetried,
+        });
+        if (!tr.ok) {
+          return {
+            retry: false,
+            result: fail({ kind: "unauthenticated", reason: "Linear API returned HTTP 401" }, 401),
+          };
+        }
+        tokenState = tr.state;
+
+        if (tr.action.kind === "retry_with_current") {
+          currentToken = tr.action.accessToken;
+          currentGeneration = tr.action.generation;
+          return { retry: true };
+        }
+        if (tr.action.kind === "start_fetch" || tr.action.kind === "retry_after_inflight") {
+          const next =
+            tr.action.kind === "start_fetch"
+              ? await startTokenExchange()
+              : inflightToken !== null
+                ? await inflightToken
+                : await acquireToken();
+          if (!next.ok) return { retry: false, result: fail(next.error, 401) };
+          currentToken = next.accessToken;
+          currentGeneration = next.generation;
+          return { retry: true };
+        }
+        if (tr.action.kind === "fast_fail") {
+          return {
+            retry: false,
+            result: fail(tokenErrorForKind(tr.action.errorKind, tr.action.reason, tr.action.statusCode), 401),
+          };
+        }
+        const reason = tr.action.kind === "return_unauthenticated" ? tr.action.reason : "Linear API returned HTTP 401";
+        return { retry: false, result: fail({ kind: "unauthenticated", reason }, 401) };
+      },
+      onResponse(response, isMutation) {
+        if (response.status === 429) return fail(engageRateLimit(lastParsedHeaders, lastNowMs), 429);
+        if (response.status === 403) return fail({ kind: "forbidden", reason: "Linear API returned HTTP 403" }, 403);
+        if (response.status !== 200) {
+          return fail(
+            isMutation
+              ? {
+                  kind: "ambiguous_uncertain",
+                  operation: request.operation,
+                  reason: `Linear mutation returned HTTP ${response.status}`,
+                }
+              : {
+                  kind: "unavailable",
+                  statusCode: response.status,
+                  reason: `Linear API returned HTTP ${response.status}`,
+                },
+            response.status,
+          );
+        }
+
+        const retryAfterMs =
+          lastParsedHeaders.latestResetAtMs !== undefined
+            ? Math.max(1_000, lastParsedHeaders.latestResetAtMs - lastNowMs)
+            : 1_000;
+        const classified = request.isMutation
+          ? classifyGraphqlResponse({
+              body: response.body,
+              operation: request.operation,
+              isMutation: true,
+              mutationReceipt: request.mutationReceipt,
+              retryAfterMs,
+            })
+          : classifyGraphqlResponse({
+              body: response.body,
+              operation: request.operation,
+              isMutation: false,
+              retryAfterMs,
+            });
+
+        if (!classified.ok) {
+          return fail(classified.isRateLimited ? engageRateLimit(lastParsedHeaders, lastNowMs) : classified.error, 200);
+        }
+
+        if (containsRegisteredSecret(classified.data, redactor)) {
+          return fail({ kind: "unsafe_content", reason: "Linear response contained a registered credential" }, 200);
+        }
+
+        observe(request.operation, startedAtMs, true, 200);
+        const rateLimit = rateLimitState.snapshot;
+        return { ok: true, value: { data: classified.data, ...(rateLimit !== undefined ? { rateLimit } : {}) } };
+      },
     });
-
-    if (!classified.ok) {
-      return fail(classified.isRateLimited ? engageRateLimit(parsedHeaders, nowMs) : classified.error, 200);
-    }
-
-    if (containsRegisteredSecret(classified.data, redactor)) {
-      return fail({ kind: "unsafe_content", reason: "Linear response contained a registered credential" }, 200);
-    }
-
-    observe(request.operation, startedAtMs, true, 200);
-    const rateLimit = rateLimitState.snapshot;
-    return { ok: true, value: { data: classified.data, ...(rateLimit !== undefined ? { rateLimit } : {}) } };
   }
 
   return {
     async execute(request: LinearGraphqlRequest): Promise<WorkSourceResult<LinearGraphqlSuccess>> {
-      const snapshot: RequestSnapshot = {
-        operation: request.operation,
-        isMutation: Boolean(request.isMutation),
-        payload:
-          request.variables !== undefined
-            ? JSON.stringify({ query: request.query, variables: request.variables })
-            : JSON.stringify({ query: request.query }),
-      };
+      const payload =
+        request.variables !== undefined
+          ? JSON.stringify({ query: request.query, variables: request.variables })
+          : JSON.stringify({ query: request.query });
+      const snapshot: RequestSnapshot = request.isMutation
+        ? {
+            operation: request.operation,
+            isMutation: true,
+            mutationReceipt: {
+              rootField: request.mutationReceipt.rootField,
+              idPath: [...request.mutationReceipt.idPath],
+            },
+            payload,
+          }
+        : {
+            operation: request.operation,
+            isMutation: false,
+            payload,
+          };
 
       const startedAtMs = clock();
       const check = transitionRateLimitState(rateLimitState, { type: "check", nowMs: startedAtMs });
@@ -446,7 +645,7 @@ export function createLinearClient(options: LinearClientOptions): LinearClient {
       }
       const releases: Array<() => void> = [];
       try {
-        return await dispatchOnce(snapshot, token.accessToken, token.generation, false, startedAtMs, releases);
+        return await dispatchRequest(snapshot, token.accessToken, token.generation, startedAtMs, releases);
       } finally {
         for (const release of releases) release();
       }

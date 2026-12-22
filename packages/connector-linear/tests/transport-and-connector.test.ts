@@ -9,6 +9,8 @@ import * as connectorModule from "@acharapakha/factory-connector-linear";
 import {
   classifyGraphqlResponse,
   createFetchLinearTransport,
+  dispatchWith401Policy,
+  initialTokenState,
   LINEAR_GRAPHQL_URL,
   LINEAR_OAUTH_TOKEN_URL,
   type LinearCredential,
@@ -16,6 +18,7 @@ import {
   type LinearTransportRequest,
   type LinearTransportResponse,
   linearWorkSource,
+  transitionTokenState,
 } from "@acharapakha/factory-connector-linear";
 import {
   WORK_SOURCE_EFFECT_CLASSES,
@@ -88,7 +91,7 @@ function okHealthGraphqlResponse(
       data: {
         viewer: { id: actorId, app: true },
         organization: { id: orgId },
-        teams: { nodes: teamIds.map((id) => ({ id })) },
+        teams: { nodes: teamIds.map((id) => ({ id })), pageInfo: { hasNextPage: false, endCursor: null } },
       },
     }),
   };
@@ -225,6 +228,7 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
   // Why: GraphQL HTTP 200 partial errors fail closed and GraphQL RATELIMITED engages the throttle guard.
   test("classifies GraphQL HTTP 200 partial errors, rate limits, and transport faults fail-closed", async () => {
     // Partial data + errors on mutation -> ambiguous_uncertain.
+    const issueReceipt = { rootField: "issueCreate", idPath: ["issue", "id"] } as const;
     const partialMut = classifyGraphqlResponse({
       body: JSON.stringify({
         data: { issueCreate: { success: true } },
@@ -232,6 +236,7 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
       }),
       operation: "create",
       isMutation: true,
+      mutationReceipt: issueReceipt,
     });
     assert.equal(partialMut.ok, false);
     if (!partialMut.ok) assert.equal(partialMut.error.kind, "ambiguous_uncertain");
@@ -256,6 +261,7 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
       }),
       operation: "create",
       isMutation: true,
+      mutationReceipt: issueReceipt,
     });
     assert.equal(unknownMut.ok, false);
     if (!unknownMut.ok) assert.equal(unknownMut.error.kind, "ambiguous_uncertain");
@@ -268,6 +274,7 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
       }),
       operation: "create",
       isMutation: true,
+      mutationReceipt: issueReceipt,
     });
     assert.equal(invalidMut.ok, false);
     if (!invalidMut.ok) assert.equal(invalidMut.error.kind, "invalid_input");
@@ -610,7 +617,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
               data: {
                 viewer: { id: CANARY_ACCESS_TOKEN, app: true },
                 organization: { id: ORG_ID },
-                teams: { nodes: [{ id: TEAM_A_ID }] },
+                teams: { nodes: [{ id: TEAM_A_ID }], pageInfo: { hasNextPage: false, endCursor: null } },
               },
             }),
           };
@@ -696,10 +703,12 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     assert.equal(objErrRead.ok, false);
     if (!objErrRead.ok) assert.equal(objErrRead.error.kind, "malformed_payload");
 
+    const mutReceipt = { rootField: "issueCreate", idPath: ["issue", "id"] } as const;
     const objErrMut = classifyGraphqlResponse({
       body: JSON.stringify({ data: { ok: true }, errors: { message: "bad" } }),
       operation: "mutate",
       isMutation: true,
+      mutationReceipt: mutReceipt,
     });
     assert.equal(objErrMut.ok, false);
     if (!objErrMut.ok) assert.equal(objErrMut.error.kind, "ambiguous_uncertain");
@@ -715,6 +724,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       }),
       operation: "mutate",
       isMutation: true,
+      mutationReceipt: mutReceipt,
     });
     assert.equal(mixedUnknown.ok, false);
     if (!mixedUnknown.ok) assert.equal(mixedUnknown.error.kind, "ambiguous_uncertain");
@@ -730,6 +740,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       }),
       operation: "mutate",
       isMutation: true,
+      mutationReceipt: mutReceipt,
     });
     assert.equal(mixedKnown.ok, false);
     if (!mixedKnown.ok) assert.equal(mixedKnown.error.kind, "ambiguous_uncertain");
@@ -745,6 +756,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       }),
       operation: "mutate",
       isMutation: true,
+      mutationReceipt: mutReceipt,
     });
     assert.equal(allRateLimited.ok, false);
     if (!allRateLimited.ok) assert.equal(allRateLimited.error.kind, "rate_limited");
@@ -1015,10 +1027,12 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
 
   // Why: a mutation succeeds only with success=true and a valid UUID id; all other shapes fail or are ambiguous_uncertain.
   test("mutation classification requires success=true and a valid UUID id", () => {
+    const receipt = { rootField: "issueCreate", idPath: ["issue", "id"] } as const;
     const failed = classifyGraphqlResponse({
       body: JSON.stringify({ data: { issueCreate: { success: false, issue: null } } }),
       operation: "createIssue",
       isMutation: true,
+      mutationReceipt: receipt,
     });
     assert.equal(failed.ok, false);
     if (!failed.ok) assert.equal(failed.error.kind, "unavailable");
@@ -1027,6 +1041,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       body: JSON.stringify({ data: { issueCreate: { success: true, issue: null } } }),
       operation: "createIssue",
       isMutation: true,
+      mutationReceipt: receipt,
     });
     assert.equal(missingId.ok, false);
     if (!missingId.ok) assert.equal(missingId.error.kind, "ambiguous_uncertain");
@@ -1035,6 +1050,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       body: JSON.stringify({ data: { issueCreate: { success: true, issue: { id: "not-a-uuid" } } } }),
       operation: "createIssue",
       isMutation: true,
+      mutationReceipt: receipt,
     });
     assert.equal(nonUuidId.ok, false);
     if (!nonUuidId.ok) assert.equal(nonUuidId.error.kind, "ambiguous_uncertain");
@@ -1043,8 +1059,338 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
       body: JSON.stringify({ data: { issueCreate: { success: true, issue: { id: ACTOR_ID } } } }),
       operation: "createIssue",
       isMutation: true,
+      mutationReceipt: receipt,
     });
     assert.equal(ok.ok, true);
+  });
+
+  // Why: a mutation is confirmed only by its own root field and id path; unrelated UUIDs or other roots must return ambiguous_uncertain.
+  test("mutation confirmation rejects unrelated nested UUIDs and wrong root fields", () => {
+    const unrelatedTeamUuid = classifyGraphqlResponse({
+      body: JSON.stringify({
+        data: {
+          issueCreate: {
+            success: true,
+            issue: null,
+            team: { id: "bbbbbbaa-1234-4555-b666-777777777777" },
+          },
+        },
+      }),
+      operation: "createIssue",
+      isMutation: true,
+      mutationReceipt: { rootField: "issueCreate", idPath: ["issue", "id"] },
+    });
+    assert.equal(unrelatedTeamUuid.ok, false);
+    if (!unrelatedTeamUuid.ok) assert.equal(unrelatedTeamUuid.error.kind, "ambiguous_uncertain");
+
+    const wrongRoot = classifyGraphqlResponse({
+      body: JSON.stringify({
+        data: {
+          commentCreate: {
+            success: true,
+            comment: { id: "bbbbbbaa-1234-4555-b666-777777777777" },
+          },
+        },
+      }),
+      operation: "createIssue",
+      isMutation: true,
+      mutationReceipt: { rootField: "issueCreate", idPath: ["issue", "id"] },
+    });
+    assert.equal(wrongRoot.ok, false);
+    if (!wrongRoot.ok) assert.equal(wrongRoot.error.kind, "ambiguous_uncertain");
+
+    const matchingRootAndPath = classifyGraphqlResponse({
+      body: JSON.stringify({
+        data: {
+          issueCreate: {
+            success: true,
+            issue: { id: "bbbbbbaa-1234-4555-b666-777777777777" },
+          },
+        },
+      }),
+      operation: "createIssue",
+      isMutation: true,
+      mutationReceipt: { rootField: "issueCreate", idPath: ["issue", "id"] },
+    });
+    assert.equal(matchingRootAndPath.ok, true);
+  });
+
+  // Why: paginated list reads must follow advancing pageInfo cursors to completion and fail closed on stalled cursors or page-limit exhaustion.
+  test("health follows teams pageInfo across pages and fails closed on repeating cursor or page bound", async () => {
+    // Multi-page: page 1 has TEAM_A_ID, page 2 has TEAM_B_ID.
+    const seenAfter: Array<unknown> = [];
+    const multiPageSource = linearWorkSource({
+      instanceId: "lin-page-ok",
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID, TEAM_B_ID],
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      },
+      transport: {
+        async post(req) {
+          if (req.target === "oauth_token") return okTokenResponse();
+          const parsed = JSON.parse(req.body) as { variables?: { after?: unknown } };
+          const after = parsed.variables?.after;
+          seenAfter.push(after);
+          if (after === undefined) {
+            return {
+              status: 200,
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                data: {
+                  viewer: { id: ACTOR_ID, app: true },
+                  organization: { id: ORG_ID },
+                  teams: {
+                    nodes: [{ id: TEAM_A_ID }],
+                    pageInfo: { hasNextPage: true, endCursor: "cursor-1" },
+                  },
+                },
+              }),
+            };
+          }
+          assert.equal(after, "cursor-1");
+          return {
+            status: 200,
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              data: {
+                viewer: { id: ACTOR_ID, app: true },
+                organization: { id: ORG_ID },
+                teams: {
+                  nodes: [{ id: TEAM_B_ID }],
+                  pageInfo: { hasNextPage: false, endCursor: "cursor-2" },
+                },
+              },
+            }),
+          };
+        },
+      },
+      clock: () => 1_700_000_000_000,
+    });
+
+    const ok = await multiPageSource.health();
+    assert.equal(ok.status, "ok");
+    assert.deepEqual(seenAfter, [undefined, "cursor-1"]);
+
+    // Repeating cursor must fail closed instead of looping.
+    let stalledCalls = 0;
+    const stalledSource = linearWorkSource({
+      instanceId: "lin-page-stall",
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      },
+      transport: {
+        async post(req) {
+          if (req.target === "oauth_token") return okTokenResponse();
+          stalledCalls += 1;
+          return {
+            status: 200,
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              data: {
+                viewer: { id: ACTOR_ID, app: true },
+                organization: { id: ORG_ID },
+                teams: {
+                  nodes: [{ id: TEAM_A_ID }],
+                  pageInfo: { hasNextPage: true, endCursor: "same-cursor" },
+                },
+              },
+            }),
+          };
+        },
+      },
+      clock: () => 1_700_000_000_000,
+    });
+    const stalled = await stalledSource.health();
+    assert.equal(stalled.status, "unavailable");
+    assert.equal(stalledCalls, 2);
+
+    // Reaching page bound with advancing cursors must fail closed, never returning a short list.
+    let boundedCalls = 0;
+    const boundedSource = linearWorkSource({
+      instanceId: "lin-page-bound",
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      },
+      transport: {
+        async post(req) {
+          if (req.target === "oauth_token") return okTokenResponse();
+          boundedCalls += 1;
+          return {
+            status: 200,
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              data: {
+                viewer: { id: ACTOR_ID, app: true },
+                organization: { id: ORG_ID },
+                teams: {
+                  nodes: [{ id: TEAM_A_ID }],
+                  pageInfo: { hasNextPage: true, endCursor: `cursor-${boundedCalls}` },
+                },
+              },
+            }),
+          };
+        },
+      },
+      clock: () => 1_700_000_000_000,
+    });
+    const bounded = await boundedSource.health();
+    assert.equal(bounded.status, "unavailable");
+    assert.ok(boundedCalls > 1 && boundedCalls <= 50, `expected bounded pages, got ${boundedCalls}`);
+  });
+
+  // Why: UUIDs must be normalized to lowercase on entry (config and responses) so case differences match and duplicates are caught.
+  test("UUIDs normalize to lowercase across configuration, duplicate detection, and GraphQL responses", async () => {
+    const upperOrg = "AAAAAAAB-1234-4555-B666-777777777777";
+    const lowerOrg = upperOrg.toLowerCase();
+    const upperTeam = "BBBBBBAC-1234-4555-B666-777777777777";
+    const lowerTeam = upperTeam.toLowerCase();
+    const upperActor = "CCCCCCAD-1234-4555-B666-777777777777";
+    const lowerActor = upperActor.toLowerCase();
+
+    const dummyTransport: LinearTransport = {
+      async post() {
+        return okTokenResponse();
+      },
+    };
+    // Case-only duplicates and non-UUID config values must be rejected at construction.
+    assert.throws(() =>
+      linearWorkSource({
+        instanceId: "lin-uuid-dup",
+        organizationId: upperOrg,
+        allowedTeamIds: [upperTeam, lowerTeam],
+        credentials: {
+          clientId: CANARY_CLIENT_ID,
+          getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+        },
+        transport: dummyTransport,
+      }),
+    );
+    assert.throws(() =>
+      linearWorkSource({
+        instanceId: "lin-uuid-bad-org",
+        organizationId: "not-a-uuid",
+        allowedTeamIds: [lowerTeam],
+        credentials: {
+          clientId: CANARY_CLIENT_ID,
+          getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+        },
+        transport: dummyTransport,
+      }),
+    );
+
+    // Uppercase config matched against lowercase GraphQL answer (and uppercase viewer id normalized).
+    let sentTeamIds: unknown;
+    const upperConfigSource = linearWorkSource({
+      instanceId: "lin-uuid-upper",
+      organizationId: upperOrg,
+      allowedTeamIds: [upperTeam],
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      },
+      transport: {
+        async post(req) {
+          if (req.target === "oauth_token") return okTokenResponse();
+          const parsed = JSON.parse(req.body) as { variables?: { teamIds?: unknown } };
+          sentTeamIds = parsed.variables?.teamIds;
+          return okHealthGraphqlResponse(lowerOrg, [lowerTeam], {}, upperActor);
+        },
+      },
+      clock: () => 1_700_000_000_000,
+    });
+    const res1 = await upperConfigSource.health();
+    assert.deepEqual(res1, {
+      status: "ok",
+      workspaceId: lowerOrg,
+      actorId: lowerActor,
+      actorKind: "app",
+    });
+    assert.deepEqual(sentTeamIds, [lowerTeam]);
+
+    // Lowercase config matched against uppercase GraphQL answer.
+    const lowerConfigSource = linearWorkSource({
+      instanceId: "lin-uuid-lower",
+      organizationId: lowerOrg,
+      allowedTeamIds: [lowerTeam],
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      },
+      transport: {
+        async post(req) {
+          if (req.target === "oauth_token") return okTokenResponse();
+          return okHealthGraphqlResponse(upperOrg, [upperTeam], {}, upperActor);
+        },
+      },
+      clock: () => 1_700_000_000_000,
+    });
+    const res2 = await lowerConfigSource.health();
+    assert.deepEqual(res2, {
+      status: "ok",
+      workspaceId: lowerOrg,
+      actorId: lowerActor,
+      actorKind: "app",
+    });
+  });
+
+  // Why: mutating a request's isMutation flag while it is in flight must never cause a write to be dispatched twice on 401.
+  test("changing request flags while in flight does not replay a write on 401", async () => {
+    let tokenState = initialTokenState();
+    const acq = transitionTokenState(tokenState, { type: "acquire", nowMs: 1_000 });
+    assert.equal(acq.ok, true);
+    if (!acq.ok) return;
+    tokenState = acq.state;
+    const recv = transitionTokenState(tokenState, {
+      type: "token_received",
+      accessToken: CANARY_ACCESS_TOKEN,
+      expiresAtMs: 3_600_000,
+      nowMs: 1_000,
+    });
+    assert.equal(recv.ok, true);
+    if (!recv.ok) return;
+    tokenState = recv.state;
+
+    let dispatches = 0;
+    const mutableFlags = { isMutation: true };
+
+    const result = await dispatchWith401Policy<{ readonly status: number }, string>({
+      flags: mutableFlags,
+      async send() {
+        dispatches += 1;
+        mutableFlags.isMutation = false;
+        return { kind: "response", response: { status: 401 } };
+      },
+      async on401(_response, isMutation, alreadyRetried) {
+        const tr = transitionTokenState(tokenState, {
+          type: "unauthorized_401",
+          tokenGeneration: 1,
+          nowMs: 2_000,
+          isMutation,
+          alreadyRetried,
+        });
+        assert.equal(tr.ok, true);
+        if (!tr.ok) return { retry: false, result: "invalid" };
+        tokenState = tr.state;
+        if (tr.action.kind === "start_fetch" || tr.action.kind === "retry_with_current") {
+          return { retry: true };
+        }
+        return { retry: false, result: tr.action.kind };
+      },
+      onResponse() {
+        return "unexpected_ok";
+      },
+    });
+
+    assert.equal(dispatches, 1, "mutation must never be dispatched more than once");
+    assert.equal(result, "return_unauthenticated");
   });
 
   // Why: Retry-After on an OAuth sign-in 429 must set the token cooldown so no premature mint occurs.

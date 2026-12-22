@@ -240,3 +240,42 @@ export function transitionTokenState(state: TokenState, event: TokenEvent): Toke
     }
   }
 }
+
+export interface GuardedRequestFlags {
+  readonly isMutation: boolean;
+}
+
+export type DispatchAttemptOutcome<TResponse, TResult> =
+  { readonly kind: "response"; readonly response: TResponse } | { readonly kind: "done"; readonly result: TResult };
+
+export type Unauthorized401Decision<TResult> =
+  { readonly retry: true } | { readonly retry: false; readonly result: TResult };
+
+/**
+ * Executes a request attempt and, on HTTP 401, consults the caller's 401 policy.
+ * Snapshots `flags.isMutation` at entry so mutating request flags mid-flight can never replay a write.
+ */
+export async function dispatchWith401Policy<TResponse extends { readonly status: number }, TResult>(options: {
+  readonly flags: GuardedRequestFlags;
+  readonly send: (isMutation: boolean) => Promise<DispatchAttemptOutcome<TResponse, TResult>>;
+  readonly on401: (
+    response: TResponse,
+    isMutation: boolean,
+    alreadyRetried: boolean,
+  ) => Promise<Unauthorized401Decision<TResult>>;
+  readonly onResponse: (response: TResponse, isMutation: boolean) => TResult;
+}): Promise<TResult> {
+  const isMutation = Boolean(options.flags.isMutation);
+  let alreadyRetried = false;
+
+  while (true) {
+    const outcome = await options.send(isMutation);
+    if (outcome.kind === "done") return outcome.result;
+    if (outcome.response.status !== 401) {
+      return options.onResponse(outcome.response, isMutation);
+    }
+    const decision = await options.on401(outcome.response, isMutation, alreadyRetried);
+    if (!decision.retry) return decision.result;
+    alreadyRetried = true;
+  }
+}

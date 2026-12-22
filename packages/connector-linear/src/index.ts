@@ -11,9 +11,9 @@ import type {
   WorkSourceResult,
   WorkSourceTier,
 } from "@acharapakha/factory-ports/work-source";
-import { createLinearClient, type LinearClock } from "./client.ts";
+import { createLinearClient, executePaginatedRead, type LinearClock } from "./client.ts";
 import type { LinearCredential } from "./redactor.ts";
-import { isRecord, isUuid, type LinearTransport } from "./transport.ts";
+import { isRecord, type LinearTransport, normalizeUuid } from "./transport.ts";
 
 export type { LinearClock } from "./client.ts";
 export {
@@ -24,13 +24,18 @@ export {
 } from "./rate-limit.ts";
 export { createSecretRedactor, type LinearCredential, type SecretRedactor } from "./redactor.ts";
 export {
+  type DispatchAttemptOutcome,
+  dispatchWith401Policy,
+  type GuardedRequestFlags,
   initialTokenState,
   TOKEN_REFRESH_LEAD_MS,
   type TokenFailureKind,
   type TokenState,
   transitionTokenState,
+  type Unauthorized401Decision,
 } from "./token-state.ts";
 export {
+  type ClassifyGraphqlResponseOptions,
   classifyGraphqlResponse,
   createFetchLinearTransport,
   LINEAR_GRAPHQL_URL,
@@ -38,6 +43,7 @@ export {
   type LinearTransport,
   type LinearTransportRequest,
   type LinearTransportResponse,
+  type MutationReceiptSpec,
 } from "./transport.ts";
 
 export interface LinearWorkSourceCredentials {
@@ -106,10 +112,13 @@ const EFFECT_DECLARATIONS: readonly WorkSourceEffectDeclaration[] = [
   effectDecl("work_source_create_relation", [], "find_blocking_relation", "T1"),
 ];
 
-const HEALTH_QUERY = `query ConnectorHealth($teamIds: [ID!]!) {
+const HEALTH_QUERY = `query ConnectorHealth($teamIds: [ID!]!, $after: String) {
   viewer { id app }
   organization { id }
-  teams(first: 50, filter: { id: { in: $teamIds } }) { nodes { id } }
+  teams(first: 50, after: $after, filter: { id: { in: $teamIds } }) {
+    nodes { id }
+    pageInfo { hasNextPage endCursor }
+  }
 }`;
 
 function requireNonEmpty(value: string, field: string): string {
@@ -118,12 +127,18 @@ function requireNonEmpty(value: string, field: string): string {
   return trimmed;
 }
 
+function requireUuid(value: string, field: string): string {
+  const normalized = normalizeUuid(value.trim());
+  if (normalized === null) throw new Error(`linearWorkSource: ${field} must be a valid UUID`);
+  return normalized;
+}
+
 function validateAllowedTeamIds(teamIds: readonly string[]): readonly string[] {
   if (teamIds.length === 0) throw new Error("linearWorkSource: allowedTeamIds must be non-empty");
   if (teamIds.length > 50) throw new Error("linearWorkSource: allowedTeamIds cannot exceed 50 teams");
   const seen = new Set<string>();
   return teamIds.map((id) => {
-    const clean = requireNonEmpty(id, "allowedTeamIds[]");
+    const clean = requireUuid(id, "allowedTeamIds[]");
     if (seen.has(clean)) throw new Error(`linearWorkSource: duplicate teamId "${clean}" in allowedTeamIds`);
     seen.add(clean);
     return clean;
@@ -140,7 +155,7 @@ function unsupported<T>(capability: string): WorkSourceResult<T> {
 /** Creates a project-scoped Linear `WorkSource` connector instance. */
 export function linearWorkSource(options: LinearWorkSourceOptions): WorkSource {
   const instanceId = requireNonEmpty(options.instanceId, "instanceId");
-  const organizationId = requireNonEmpty(options.organizationId, "organizationId");
+  const organizationId = requireUuid(options.organizationId, "organizationId");
   const allowedTeamIds = validateAllowedTeamIds(options.allowedTeamIds);
   const clientId = requireNonEmpty(options.credentials.clientId, "credentials.clientId");
 
@@ -159,11 +174,12 @@ export function linearWorkSource(options: LinearWorkSourceOptions): WorkSource {
     effectDeclarations: () => EFFECT_DECLARATIONS,
 
     async health(): Promise<WorkSourceHealth> {
-      const result = await client.execute({
+      const result = await executePaginatedRead(client, {
         operation: "health",
         query: HEALTH_QUERY,
         variables: { teamIds: allowedTeamIds },
-        isMutation: false,
+        extractConnection: (data) => data.teams,
+        parseNode: (node) => (isRecord(node) ? (normalizeUuid(node.id) ?? undefined) : undefined),
       });
 
       if (!result.ok) {
@@ -176,36 +192,31 @@ export function linearWorkSource(options: LinearWorkSourceOptions): WorkSource {
         return { status: "unavailable", reason: `${result.error.kind}: ${detail}` };
       }
 
-      const { data, rateLimit } = result.value;
+      const { firstPageData: data, nodes: teamIds, rateLimit } = result.value;
       const viewer = isRecord(data.viewer) ? data.viewer : null;
       const organization = isRecord(data.organization) ? data.organization : null;
-      const teams = isRecord(data.teams) && Array.isArray(data.teams.nodes) ? data.teams.nodes : null;
+      const actorId = viewer !== null ? normalizeUuid(viewer.id) : null;
+      const workspaceId = organization !== null ? normalizeUuid(organization.id) : null;
 
-      if (viewer === null || !isUuid(viewer.id)) {
+      if (viewer === null || actorId === null) {
         return { status: "unavailable", reason: "Linear health query returned invalid viewer identity" };
       }
       if (viewer.app !== true) {
         return { status: "unavailable", reason: "Linear credentials must authenticate as an OAuth2 app actor" };
       }
-      if (organization === null || !isUuid(organization.id) || organization.id !== organizationId) {
+      if (workspaceId === null || workspaceId !== organizationId) {
         return { status: "unavailable", reason: "Linear workspace organizationId does not match configured scope" };
       }
-      if (teams === null) {
-        return { status: "unavailable", reason: "Linear health query returned missing teams list" };
-      }
 
-      const foundTeamIds = new Set<string>();
-      for (const node of teams) {
-        if (isRecord(node) && isUuid(node.id)) foundTeamIds.add(node.id);
-      }
+      const foundTeamIds = new Set<string>(teamIds);
       if (allowedTeamIds.some((id) => !foundTeamIds.has(id))) {
         return { status: "unavailable", reason: "Linear app cannot access all configured allowed teams" };
       }
 
       return {
         status: "ok",
-        workspaceId: organization.id,
-        actorId: viewer.id,
+        workspaceId,
+        actorId,
         actorKind: "app",
         ...(rateLimit !== undefined ? { rateLimit } : {}),
       };
