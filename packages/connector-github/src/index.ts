@@ -6,7 +6,8 @@ import type {
   CodeHostRepo,
   CodeHostResult,
 } from "@acharapakha/factory-ports/code-host";
-import { type GitExec, gitOperations, runGit } from "./git.ts";
+import { gitOperations } from "./git.ts";
+import { type GitExec, gitRunner } from "./git-runner.ts";
 import {
   apiBase,
   authFailed,
@@ -23,7 +24,7 @@ import {
 } from "./http.ts";
 import { verifyWebhook } from "./webhook.ts";
 
-export { type GitExec, runGit } from "./git.ts";
+export type { GitExec } from "./git-runner.ts";
 export type { HttpTransport } from "./http.ts";
 
 export interface Credential {
@@ -142,7 +143,9 @@ function encode(value: unknown) {
 export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
   const { appId, installationId, auth, now = Date.now, maxPages = 20 } = options;
   const base = configuration(options);
-  const request = client(options.transport ?? fetch, options.timeoutMs ?? 15000, now);
+  const timeoutMs = options.timeoutMs ?? 15000;
+  const request = client(options.transport ?? fetch, timeoutMs, now);
+  const runner = gitRunner(timeoutMs, options.gitExec);
   const tokens = new Set<Minting | Token | Rejected>();
   let disposed = false;
 
@@ -315,7 +318,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
 
   async function dispose() {
     disposed = true;
-    const pending: Promise<unknown>[] = [];
+    const pending: Promise<unknown>[] = [runner.dispose()];
     for (const entry of tokens) {
       if (entry.state === "minting") pending.push(entry.pending);
       else if (entry.expiresAtMs <= now()) tokens.delete(entry);
@@ -333,7 +336,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
       supportsBranchProtectionCheck: true,
       supportsPerRevisionEditAuthorship: false,
     }),
-    ...gitOperations(verifiedToken, options.gitExec ?? runGit, options.timeoutMs ?? 15000, now),
+    ...gitOperations(verifiedToken, runner, base, now),
     health,
     checkAccess,
     dispose,

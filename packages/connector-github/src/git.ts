@@ -1,9 +1,6 @@
-import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
-import { debuglog } from "node:util";
+import { lstatSync } from "node:fs";
+import { opendir } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
 import {
   type CodeHost,
   type CodeHostError,
@@ -15,52 +12,27 @@ import {
   GIT_OBJECT_ID,
   POC_BRANCH_NAME,
 } from "@acharapakha/factory-ports/code-host";
-import { fail, invalid, ok, unavailable, validRepo } from "./http.ts";
+import type { GitReply, gitRunner } from "./git-runner.ts";
+import { authFailed, fail, invalid, ok, unavailable, validRepo } from "./http.ts";
 
-interface GitReply {
-  readonly code: number | null;
-  readonly stdout: string;
-  readonly timedOut?: boolean;
-}
-
-export type GitExec = (command: {
-  readonly args: readonly string[];
-  readonly env: Readonly<Record<string, string>>;
-  readonly cwd: string;
-  readonly timeoutMs: number;
-}) => Promise<GitReply>;
-
-// Keep stderr out of exceptions and logs. A helper can outlive Git and keep its pipes open.
-export const runGit: GitExec = ({ args, env, cwd, timeoutMs }) =>
-  new Promise((resolve) => {
-    // Node's child-process debug output includes the entire environment.
-    if (debuglog("child_process").enabled) return resolve({ code: null, stdout: "" });
-    const child = spawn("git", args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
-    let stdout = "";
-    let stopped = false;
-    function finish(result: GitReply = { code: null, stdout: "" }) {
-      if (stopped) return;
-      stopped = true;
-      clearTimeout(deadline);
-      if (child.pid !== undefined) {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {
-          /* The group may already have exited. */
-        }
-      }
-      child.stdout.destroy();
-      resolve(result);
+// Only the caller's own object store may be visible to Git, including loose objects and packs.
+async function objectStore(mirrorPath: string) {
+  try {
+    const path = resolve(mirrorPath);
+    if (!lstatSync(path).isDirectory()) return;
+    const dotGit = join(path, ".git");
+    const nested = lstatSync(dotGit, { throwIfNoEntry: false });
+    if (nested && !nested.isDirectory()) return;
+    const objects = join(nested ? dotGit : path, "objects");
+    if (!lstatSync(objects).isDirectory()) return;
+    for await (const entry of await opendir(objects, { recursive: true })) {
+      if (entry.isSymbolicLink() || /^(http-)?alternates$/i.test(entry.name)) return;
     }
-    const deadline = setTimeout(() => finish({ code: null, stdout: "", timedOut: true }), timeoutMs);
-    child.on("error", () => finish());
-    child.stdout.on("error", () => finish());
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      stdout += chunk;
-      if (stdout.length > 65536) finish();
-    });
-    child.on("close", (code) => finish({ code, stdout }));
-  });
+    return objects;
+  } catch {
+    return;
+  }
+}
 
 const environment = {
   PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
@@ -109,57 +81,41 @@ type Access = (
 
 export function gitOperations(
   access: Access,
-  execute: GitExec,
-  timeoutMs: number,
+  runner: ReturnType<typeof gitRunner>,
+  base: CodeHostResult<string>,
   now: () => number,
 ): Pick<CodeHost, "pushBranch" | "probeRef"> {
   async function dispatch(
     repo: CodeHostRepo,
     args: string[],
     ref: string,
-    source?: { mirrorPath: string; headSha: string },
+    objectId: string,
+    mirrorPath?: string,
   ): Promise<CodeHostResult<GitReply>> {
+    if (!base.ok) return base;
+    if (runner.signal.aborted) return authFailed("Installation disposed");
     const { owner, name } = repo;
+    const objects = mirrorPath && (await objectStore(mirrorPath));
+    if (mirrorPath && !objects) return invalid("mirrorPath");
     const url = `https://github.com/${owner}/${name}.git`;
-    const env: Record<string, string> = { ...environment };
-    // A mirror's local config can rewrite push URLs or start external helpers. Use only its objects.
-    const cwd = await mkdtemp(join(tmpdir(), "github-git-"));
-    try {
-      if (source) {
-        const format = source.headSha.length === 64 ? "sha256" : "sha1";
-        const init = await execute({
-          args: ["init", "--bare", "--template=", `--object-format=${format}`],
-          cwd,
-          env,
-          timeoutMs,
-        });
-        if (init.code !== 0) return unavailable("Could not prepare Git repository");
-        const gitDir = existsSync(join(source.mirrorPath, ".git"))
-          ? join(source.mirrorPath, ".git")
-          : source.mirrorPath;
-        env.GIT_OBJECT_DIRECTORY = join(gitDir, "objects");
-      } else {
-        env.GIT_CEILING_DIRECTORIES = tmpdir();
-      }
-      const result = await access({ owner, name }, source ? "push" : "read");
+    // Both operations must ignore mirror and ancestor configuration.
+    return runner.run(async (execute) => {
+      const format = objectId.length === 64 ? "sha256" : "sha1";
+      const init = await execute(["init", "--bare", "--template=", `--object-format=${format}`], environment);
+      if (init.code !== 0) return unavailable("Could not prepare Git repository");
+      const result = await access({ owner, name }, objects ? "push" : "read");
       if (!result.ok) return result;
       const basic = Buffer.from(`x-access-token:${result.value.token.reveal()}`).toString("base64");
       return ok(
-        await execute({
-          args: [...flags, ...args, url, source ? `${source.headSha}:${ref}` : ref],
-          cwd,
-          timeoutMs,
-          env: {
-            ...env,
-            GIT_CONFIG_COUNT: "1",
-            GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader",
-            GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
-          },
+        await execute([...flags, ...args, url, objects ? `${objectId}:${ref}` : ref], {
+          ...environment,
+          ...(objects && { GIT_OBJECT_DIRECTORY: objects }),
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader",
+          GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
         }),
       );
-    } finally {
-      await rm(cwd, { recursive: true, force: true });
-    }
+    });
   }
 
   return {
@@ -183,10 +139,13 @@ export function gitOperations(
       const ref = `refs/heads/${branch}`;
       const lease = `--force-with-lease=${ref}:${expectedOldSha ?? ""}`;
       try {
-        const reply = await dispatch(repo, ["push", "--porcelain", "--atomic", "--no-verify", lease], ref, {
-          mirrorPath,
+        const reply = await dispatch(
+          repo,
+          ["push", "--porcelain", "--atomic", "--no-verify", lease],
+          ref,
           headSha,
-        });
+          mirrorPath,
+        );
         if (!reply.ok) return reply;
         const { code, stdout, timedOut } = reply.value;
         if (timedOut) return ambiguous();
@@ -219,7 +178,7 @@ export function gitOperations(
         return failure("invalid_spec", false);
       const targetId = `refs/heads/${branch}`;
       try {
-        const reply = await dispatch(repo, ["ls-remote", "--exit-code", "--refs"], targetId);
+        const reply = await dispatch(repo, ["ls-remote", "--exit-code", "--refs"], targetId, expectedSha);
         if (!reply.ok) return probeError(reply.error);
         const { code, stdout, timedOut } = reply.value;
         if (timedOut) return failure("timeout", true);

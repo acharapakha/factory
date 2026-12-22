@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
+import { type ChildProcess, execFile, execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { test } from "node:test";
+import { dirname, join } from "node:path";
+import { after, type TestContext, test } from "node:test";
+import { promisify } from "node:util";
 import * as github from "@acharapakha/factory-connector-github";
 import type { CodeHostResult } from "@acharapakha/factory-ports/code-host";
 
@@ -19,19 +31,32 @@ const remote = "https://github.com/octo/widget.git";
 const branch = "feat/new";
 const ref = `refs/heads/${branch}`;
 const headSha = "a".repeat(40);
-const push = { repo, branch, headSha, expectedOldSha: null, mirrorPath: "/virtual/mirror.git" };
+const env = { PATH: "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+const root = mkdtempSync(join(tmpdir(), "github-test-"));
+after(() => rmSync(root, { recursive: true, force: true }));
+const mirrorPath = join(root, "mirror");
+function local(...args: string[]) {
+  return execFileSync(
+    "git",
+    ["-c", "init.defaultBranch=main", "-c", "user.name=Tester", "-c", "user.email=test@example.com", ...args],
+    { env, cwd: root, encoding: "utf8" },
+  ).trim();
+}
+local("init", "--template=", "--object-format=sha1", mirrorPath);
+local("-C", mirrorPath, "commit", "--allow-empty", "-m", "outside");
+const push = { repo, branch, headSha, expectedOldSha: null, mirrorPath };
 const probe = { repo, branch, expectedSha: headSha };
 const page = { total_count: 1, repositories: [{ full_name: "octo/widget" }] };
 const success = { code: 0, stdout: "" };
 
-function open(gitExec: github.GitExec, scope = page, init: github.GitExec = async () => success) {
+function open(gitExec?: github.GitExec, scope = page, init: github.GitExec = async () => success, timeoutMs = 5000) {
   const grants: unknown[] = [];
   const host = github.githubCodeHost({
     appId: "12",
     installationId: "34",
     now: () => now,
-    timeoutMs: 5000,
-    gitExec: (command) => (command.args[0] === "init" ? init(command) : gitExec(command)),
+    timeoutMs,
+    ...(gitExec && { gitExec: (command) => (command.args[0] === "init" ? init(command) : gitExec(command)) }),
     auth: { getPrivateKey: async () => ({ reveal: () => Buffer.from(pem), revealText: () => pem }) },
     transport: async (request) => {
       if (request.method === "DELETE") return new Response(null, { status: 204 });
@@ -177,53 +202,155 @@ test("rejects malformed, failed and interrupted remote reads without echoing the
   }
 });
 
+const runGit: github.GitExec = async ({ args, env, cwd, timeoutMs, signal }) => {
+  try {
+    const { stdout } = await promisify(execFile)("git", args, { cwd, env, timeout: timeoutMs, signal });
+    return { code: 0, stdout };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      typeof error.code === "number" &&
+      "stdout" in error &&
+      typeof error.stdout === "string"
+    )
+      return { code: error.code, stdout: error.stdout };
+    throw error;
+  }
+};
+
+function redirect(destination: string): github.GitExec {
+  return (command) => runGit({ ...command, args: command.args.map((arg) => (arg === remote ? destination : arg)) });
+}
+
+// Why: an apparently empty mirror can borrow an unrelated repository's commits.
+const outside = join(mirrorPath, ".git");
+const outsideSha = local("-C", mirrorPath, "rev-parse", "HEAD");
+const store = join(outside, "objects");
+const loose = outsideSha.slice(0, 2);
+for (const [kind, path, link, contents] of [
+  ["alternates", "objects/info/alternates", null, store],
+  ["http-alternates", "objects/info/http-alternates", null, store],
+  ["objects link", "objects", store],
+  ["objects file", "objects", null, ""],
+  [".git link", ".", outside],
+  ["linked bare root", ".", outside],
+  [".git file", ".", null, `gitdir: ${outside}`],
+  ["loose link", `objects/${loose}`, join(store, loose)],
+  ["pack link", "objects/pack", join(store, "pack")],
+] as const) {
+  test(`rejects a mirror with ${kind} before Git or authentication`, async () => {
+    const cwd = mkdtempSync(join(root, "source-"));
+    const target = join(cwd, "remote.git");
+    local("init", "--bare", "--template=", target);
+    const entry = join(cwd, ".git", path);
+    mkdirSync(dirname(entry), { recursive: true });
+    if (link) symlinkSync(link, entry);
+    else writeFileSync(entry, `${contents}\n`);
+    const source = kind === "linked bare root" ? `${entry}/` : cwd;
+    let starts = 0;
+    const { host, grants } = open(redirect(target), page, (command) => {
+      starts++;
+      return runGit(command);
+    });
+    const result = await host.pushBranch({ ...push, mirrorPath: source, headSha: outsideSha });
+    assert.deepEqual(
+      { starts, grants: grants.length, outcome: result.ok ? "pushed" : result.error.kind },
+      { starts: 0, grants: 0, outcome: "invalid_spec" },
+    );
+    assert.partialDeepStrictEqual(failure(result), { field: "mirrorPath" });
+  });
+}
+
+// Why: a parent repository can redirect a credentialed probe through its URL settings.
+test("isolates probes even when the temporary path contains a colon", async (t) => {
+  const parent = join(root, "parent:repo");
+  local("init", "--template=", parent);
+  const target = join(root, "empty.git");
+  local("init", "--bare", "--template=", target);
+  local("-C", parent, "config", `url.${root}/missing.insteadOf`, target);
+  const saved = process.env.TMPDIR;
+  process.env.TMPDIR = parent;
+  t.after(() => {
+    if (saved === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = saved;
+  });
+  const { host } = open(redirect(target), page, runGit);
+  const reply = await host.probeRef(probe);
+  assert.equal(reply.ok ? reply.result.variant : reply.failure.code, "absent");
+});
+
+// Why: an invalid deadline must not start Git or become a retryable setup failure.
+test("checks options before preparing either repository", async () => {
+  let starts = 0;
+  const { host, grants } = open(
+    async () => success,
+    page,
+    async () => {
+      starts++;
+      return { code: null, stdout: "" };
+    },
+    0,
+  );
+  const error = failure(await host.pushBranch(push));
+  const reply = await host.probeRef(probe);
+  assert.deepEqual(
+    [error.kind, reply.ok || reply.failure.code, starts, grants.length],
+    ["invalid_spec", "invalid_spec", 0, 0],
+  );
+});
+
+// Why: a committed update stays successful if the temporary folder cannot be removed.
+test("cleanup failure preserves a successful push receipt", async (t) => {
+  const { host } = open(async ({ cwd }) => {
+    const locked = join(cwd, "locked");
+    mkdirSync(locked);
+    writeFileSync(join(locked, "file"), "");
+    chmodSync(locked, 0);
+    t.after(() => {
+      if (existsSync(locked)) chmodSync(locked, 0o700);
+      rmSync(cwd, { recursive: true, force: true });
+    });
+    return { code: 0, stdout: `*\t${headSha}:${ref}\t[new branch]\n` };
+  });
+  assert.equal((await host.pushBranch(push)).ok, true);
+});
+
 for (const format of ["sha1", "sha256"]) {
   // Why: only real Git can prove the lease survives concurrent writers, and a lost reply requires remote evidence.
   test(`pushes and reconciles ${format} branches against a bare remote`, async (t) => {
     const cwd = mkdtempSync(join(tmpdir(), "github-push-"));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
-    const env = { PATH: "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-    async function git(...args: string[]) {
-      const result = await github.runGit({
-        cwd,
-        env,
-        args: ["-c", "user.name=Tester", "-c", "user.email=test@example.com", ...args],
-        timeoutMs: 5000,
-      });
-      assert.equal(result.code, 0, args[0]);
-      return result.stdout.trim();
-    }
+    const git = (...args: string[]) => local("-C", cwd, ...args);
     const destination = join(cwd, "remote.git");
     const mirrorPath = join(cwd, ".git");
-    await git("init", "--template=", `--object-format=${format}`, ".");
-    await git("init", "--bare", "--template=", `--object-format=${format}`, destination);
-    async function commit(message: string) {
-      await git("commit", "--allow-empty", "-m", message);
+    git("init", "--template=", `--object-format=${format}`, ".");
+    git("init", "--bare", "--template=", `--object-format=${format}`, destination);
+    function commit(message: string) {
+      git("commit", "--allow-empty", "-m", message);
       return git("rev-parse", "HEAD");
     }
-    const first = await commit("first");
-    const second = await commit("second");
-    const third = await commit("third");
+    const first = commit("first");
+    const second = commit("second");
+    const third = commit("third");
     const marker = join(cwd, "unexpected");
     const trap = `touch "${marker}"; exit 1`;
     writeFileSync(join(cwd, "pre-push"), `#!/bin/sh\n${trap}\n`, { mode: 0o755 });
-    await git("config", "core.hooksPath", cwd);
-    await git("config", "credential.helper", `!${trap}`);
-    await git("config", `url.${cwd}/wrong.pushInsteadOf`, destination);
+    git("config", "core.hooksPath", cwd);
+    git("config", "credential.helper", `!${trap}`);
+    git("config", `url.${cwd}/wrong.pushInsteadOf`, destination);
     const config = readFileSync(join(mirrorPath, "config"));
     let drop = false;
+    const send = redirect(destination);
     const { host } = open(
       async (command) => {
         if (!command.args.includes(remote)) throw new Error("unexpected remote");
-        const reply = await github.runGit({
-          ...command,
-          args: command.args.map((arg) => (arg === remote ? destination : arg)),
-        });
+        const reply = await send(command);
         if (drop && command.args.includes("push")) throw new Error("lost reply");
         return reply;
       },
       page,
-      github.runGit,
+      runGit,
     );
     const read = (expectedSha: string) => host.probeRef({ ...probe, expectedSha });
     const write = (headSha: string, expectedOldSha: string | null) =>
@@ -253,24 +380,68 @@ for (const format of ["sha1", "sha256"]) {
       ok: true,
       result: { variant: "present_matching", targetId: ref, evidence: { ...evidence, headSha: first } },
     });
-    assert.equal(await git("--git-dir", destination, "rev-parse", ref), first);
+    assert.equal(git("--git-dir", destination, "rev-parse", ref), first);
     assert.ok(!existsSync(marker));
     assert.ok(config.equals(readFileSync(join(mirrorPath, "config"))));
   });
 }
 
-// Why: killing Git alone can leave a credential-bearing helper running after the caller times out.
-test("a deadline ends Git and its descendants", async (t) => {
-  const cwd = mkdtempSync(join(tmpdir(), "github-timeout-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const result = await github.runGit({
-    cwd,
-    env: { PATH: "/usr/bin:/bin" },
-    timeoutMs: 500,
-    args: ["-c", "alias.stall=!echo started > started && (sleep 1 && touch survived) & wait", "stall"],
+// Exercise the default runner offline by substituting a local Git alias for the push.
+function stall(t: TestContext, timeoutMs: number) {
+  const started = Promise.withResolvers<{ child: ChildProcess; cwd: string }>();
+  function intercept(message: unknown) {
+    const {
+      process: child,
+      options: { args, cwd },
+    } = message as { process: ChildProcess; options: { args: string[]; cwd: string } };
+    if (!args.includes("push")) return;
+    args.splice(
+      1,
+      args.length,
+      "-c",
+      `alias.stall=!echo ready && (sleep 1 && touch "${root}/survived") & wait`,
+      "stall",
+    );
+    child.once("spawn", () => child.stdout?.once("data", () => started.resolve({ child, cwd })));
+  }
+  const channel = "tracing:child_process.spawn:start";
+  subscribe(channel, intercept);
+  t.after(() => {
+    unsubscribe(channel, intercept);
   });
-  assert.equal(result.code, null);
-  assert.ok(existsSync(join(cwd, "started")));
+  const { host } = open(undefined, page, undefined, timeoutMs);
+  const pending = host.pushBranch(push);
+  return { host, pending, started: started.promise };
+}
+
+// Why: disposal must wait for credential-bearing Git processes and remove their working directories.
+test("dispose stops an active push and waits for cleanup", { timeout: 5000 }, async (t) => {
+  const { host, pending, started } = stall(t, 3000);
+  const { child, cwd } = await started;
+  await host.dispose();
+  const stopped = child.signalCode;
+  const removed = !existsSync(cwd);
+  await pending;
+  assert.deepEqual([stopped, removed], ["SIGKILL", true]);
+  assert.equal(failure(await host.pushBranch(push)).kind, "auth_failed");
+  const reply = await host.probeRef(probe);
+  assert.equal(!reply.ok && reply.failure.code, "auth_failed");
+});
+
+// Why: a kill request can precede exit and a helper can outlive Git.
+test("a deadline waits for Git and ends its descendants", { timeout: 5000 }, async (t) => {
+  const { pending, started } = stall(t, 500);
+  const { child, cwd } = await started;
+  const kill = process.kill;
+  t.mock.method(process, "kill", (pid: number, signal: NodeJS.Signals) => {
+    if (pid !== -(child.pid ?? 0)) return kill(pid, signal);
+    setTimeout(() => kill(pid, signal), 100);
+    return true;
+  });
+  const result = await pending;
+  assert.equal(failure(result).kind, "ambiguous");
+  assert.equal(child.signalCode, "SIGKILL");
+  assert.ok(!existsSync(cwd));
   await new Promise((resolve) => setTimeout(resolve, 1100));
-  assert.ok(!existsSync(join(cwd, "survived")));
+  assert.ok(!existsSync(join(root, "survived")));
 });
