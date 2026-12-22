@@ -25,3 +25,7 @@ Skills and the tools they call live in [acharapakha/skills](https://github.com/a
 ## Contributing
 
 The project is not ready for outside contributions yet. Issues with ideas or questions are welcome.
+
+## License
+
+Source-available under [PolyForm Noncommercial 1.0.0](LICENSE); commercial use by grant, see [COMMERCIAL.md](COMMERCIAL.md).

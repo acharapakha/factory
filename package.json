@@ -2,7 +2,7 @@
   "name": "factory",
   "private": true,
   "type": "module",
-  "license": "MIT",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "engines": {
     "node": ">=26"
   },
