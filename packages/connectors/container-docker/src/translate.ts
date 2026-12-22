@@ -14,6 +14,7 @@ import { mounts, validPolicy, verifyImage, verifyNetwork } from "./checks.ts";
 import { healthCheck } from "./health.ts";
 import { violation } from "./ownership.ts";
 import { digest, invalid, loadProfile } from "./profile.ts";
+import { skillsTarget, verifySkills } from "./skills.ts";
 import { type Client, connect, type DockerEngineOptions, fail, ok } from "./transport.ts";
 
 export interface DockerProfileOptions extends DockerEngineOptions {
@@ -23,10 +24,12 @@ export interface DockerProfileOptions extends DockerEngineOptions {
   readonly imagePolicy: ImageClassPolicy;
 }
 
+// PID 1. It waits on a pipe that never ends, and Bash collects every process whose parent is gone. Node does
+// not, so each command that was ended would leave dead entries until the process limit blocks the sandbox.
 const keeper = [
-  "node",
-  "-e",
-  "process.on('SIGTERM',()=>process.exit(0));process.on('SIGINT',()=>process.exit(0));require('fs').writeFileSync('/tmp/.keeper-ready','');setInterval(()=>{},2147483647);",
+  "bash",
+  "-c",
+  "trap 'exit 0' TERM INT; exec 3<> <(:); : > /tmp/.keeper-ready; while :; do read -r -u 3 _; done",
 ];
 const environment = (env: Readonly<Record<string, string>> = {}) =>
   Object.keys(env)
@@ -155,13 +158,21 @@ export function dockerProfile(options: DockerProfileOptions) {
       return violation("limits", "sandbox limits can only be tightened");
     const quota = limits(requested);
     if (!quota.ok) return quota;
-    const paths = [
-      { path: `harness-home/${spec.provider}/${scope.assignmentId}`, target: "/home/sandbox", readOnly: false },
-    ];
-    if (spec.workspace === "isolated_clone")
-      paths.unshift({ path: `runs/${scope.runId}/workspace`, target: "/workspace", readOnly: false });
+    const run = `runs/${scope.runId}`;
+    const paths = [{ path: `${run}/home/${scope.assignmentId}`, target: "/home/sandbox", readOnly: false }];
+    if (spec.workspace !== "none")
+      paths.unshift({
+        path: `${run}/workspace`,
+        target: "/workspace",
+        readOnly: spec.workspace === "read_only_clone",
+      });
+    if (spec.skills) paths.push({ path: `${run}/skills`, target: skillsTarget, readOnly: true });
     // Reject invalid paths before transport, then recheck after all daemon I/O.
-    const verifyMounts = () => mounts(dataRoot, scope, paths, options.fs?.readAcl);
+    const verifyMounts = async () => {
+      const binds = await mounts(dataRoot, scope, paths, options.fs?.readAcl);
+      const skills = binds.ok && (await verifySkills(binds.value, spec.skills));
+      return skills && !skills.ok ? skills : binds;
+    };
     const initial = await verifyMounts();
     if (!initial.ok) return initial;
     const connection = await network(spec);

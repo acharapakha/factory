@@ -3,6 +3,8 @@
 
 import type {
   BoundIntakeSignal,
+  CheckInGateSignal,
+  CheckInOccurrence,
   HumanStepClosedSignal,
   HumanStepRefusal,
   HumanStepRequest,
@@ -146,6 +148,17 @@ export class ItemRun {
     };
     call.then(mark, mark);
     await this.waitUntil(() => settled);
+    return call;
+  }
+
+  /** `during` for what must be known before the item closes: a cancel is carried out meanwhile and does not leave. */
+  async finish<T>(call: Promise<T>): Promise<T> {
+    let settled = false;
+    const mark = () => {
+      settled = true;
+    };
+    call.then(mark, mark);
+    await this.settle(() => settled);
     return call;
   }
 
@@ -330,6 +343,11 @@ export class ItemRun {
     const assignmentId = runs[runId];
     delete runs[runId];
     const task = assignmentId && tasks[assignmentId];
+    // The item has one profile for a task, so a successor would meet the provider the run just had to leave.
+    if (task && "runId" in task && task.runId === runId && outcome?.variant === "superseded") {
+      this.state.unfinishable = "run_needs_another_provider";
+      return;
+    }
     // A run that ended while its task waits is succeeded when the wait ends.
     if (task?.tag === "running" && task.runId === runId) await this.task(task.assignmentId, runEnded(outcome));
   }
@@ -346,6 +364,26 @@ export class ItemRun {
     await this.#signal(() =>
       signalExternal("session.runFenced.v1", `run/${runId}`, { projectId, reason: "revoked", causeRef }),
     );
+  }
+
+  /**
+   * No accepted stage has a check-in gate, so nobody looks at a due check-in. The run takes no turn until it is
+   * answered, so it is released and that is recorded.
+   */
+  async releaseCheckIn({ runId, assignmentId, trigger, triggerId = uuid4() }: CheckInOccurrence): Promise<void> {
+    const open = this.openRuns().find(([id, owner]) => (runId === undefined ? owner === assignmentId : id === runId));
+    if (open === undefined) return;
+    const [openId, owner] = open;
+    this.state.releasedCheckIns.push({ runId: openId, trigger, triggerId });
+    const { projectId } = this.state;
+    const release: CheckInGateSignal = { variant: "release", projectId, assignmentId: owner, triggerId };
+    await this.#signal(() => signalExternal("session.checkInGate.v1", `run/${openId}`, release));
+  }
+
+  /** A stopped run whose provider is gone waits for a successor. None is started, so the item ends and the run with it. */
+  refuseSuccessor(runId: RunId, assignmentId: AssignmentId): void {
+    const { runs } = this.state;
+    if (runs[runId] === assignmentId) this.state.unfinishable = "run_needs_another_provider";
   }
 
   /** A signal to a child that already closed has nothing left to do. */

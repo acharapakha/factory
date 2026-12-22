@@ -2,12 +2,17 @@
 // sessions and turns in the world, so a call of an old attempt or about another run's turn is refused.
 
 import { readFileSync } from "node:fs";
-import type { Digest, LogicalTurn, SettingsSnapshotResult } from "@acharapakha/factory-contracts";
-import { validateLogicalTurn, validateSettingsSnapshotResult } from "@acharapakha/factory-contracts";
+import type { CheckInOccurrence, Digest, LogicalTurn, SettingsSnapshotResult } from "@acharapakha/factory-contracts";
+import {
+  validateAssignmentId,
+  validateItemId,
+  validateLogicalTurn,
+  validateSettingsSnapshotResult,
+} from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { AT, type StandIn } from "./item-stand-ins.ts";
-import { commit, type RunRow, type World } from "./world.ts";
+import { commit, type RunRow, sameFence, type World } from "./world.ts";
 
 export const PROVIDER = "claude";
 export const PROFILE = "profile-1";
@@ -62,7 +67,7 @@ export const resolveRuntime: StandIn<"releases.resolveRuntime.v1"> =
         selectionRevision,
       });
     } else {
-      world.traversals.set(traversalId, { itemId, runtimeManifestRef });
+      world.traversals.set(traversalId, itemId);
     }
     return {
       variant: "resolved",
@@ -116,6 +121,8 @@ export const chooseProfile: StandIn<"scheduling.chooseProfile.v1"> = (world: Wor
     run.work.itemId === itemId && run.work.traversalId === traversalId && run.work.assignmentId === assignmentId,
     `run ${run.runId} works on ${run.work.assignmentId}, not ${assignmentId}`,
   );
+  if (world.providerGone && world.count("session.runTurn.v1") > 0)
+    return { variant: "no_eligible_profile", skipped: [] };
   return { variant: "selected", profileId: PROFILE, provider: PROVIDER, providerAccountRef: ACCOUNT, skipped: [] };
 };
 
@@ -230,9 +237,16 @@ export const reserveTurn: StandIn<"session.reserveTurn.v1"> =
     runOf(world, fence, assignmentId);
     if (adoption) {
       const row = world.turn(adoption.turn);
+      const { priorFence } = adoption;
       world.must(
-        row.state === "reserved" && row.fence.attemptId === adoption.priorFence.attemptId,
-        `turn ${adoption.turn.logicalTurnSeq} was not reserved by ${adoption.priorFence.attemptId}`,
+        row.state === "reserved" && sameFence(row.fence, priorFence),
+        `turn ${adoption.turn.logicalTurnSeq} was not reserved by ${priorFence.attemptId}`,
+      );
+      world.must(
+        fence.runId === priorFence.runId &&
+          fence.attemptId !== priorFence.attemptId &&
+          fence.generation > priorFence.generation,
+        `${fence.attemptId} is not a newer attempt of the run that held the turn`,
       );
       row.fence = fence;
       return row.turn;
@@ -312,6 +326,8 @@ export const runTurn: StandIn<"session.runTurn.v1"> =
       });
     }
     row.journal = { ref: world.id("journal"), digest: digest({ journal: batchId }), head: commit("a") };
+    row.outcome = world.checkIns > 0 ? "continue" : "result";
+    if (row.outcome === "continue") world.checkIns -= 1;
     return {
       variant: "completed",
       logicalTurn,
@@ -323,7 +339,7 @@ export const runTurn: StandIn<"session.runTurn.v1"> =
       stagedRequests: [],
       failureObservations: [],
       stopReason: "end",
-      turnOutcome: "result",
+      turnOutcome: row.outcome,
       usageRef: "usage-1",
     };
   };
@@ -373,6 +389,7 @@ export const commitTurn: StandIn<"session.commitTurn.v1"> =
     const row = sealed(world, logicalTurn, fence, journalRef);
     world.must(row.checkpointId === checkpointId, `checkpoint ${checkpointId} was not prepared`);
     row.state = "committed";
+    world.turnCommitted.push(row);
     return {
       logicalTurn,
       checkpointId,
@@ -391,21 +408,34 @@ export const readTurn: StandIn<"session.readTurn.v1"> =
   async ({ logicalTurn, checkpointId }) => {
     const row = world.turn(logicalTurn);
     world.must(row.state === "committed" && row.checkpointId === checkpointId, `${checkpointId} was not committed`);
-    return {
-      logicalTurn,
-      checkpointId,
-      turnOutcome: "result",
-      askIds: [],
-      checkIns: [],
-      failureObservations: [],
-      resultRef: `result-${checkpointId}`,
+    const read = { logicalTurn, checkpointId, askIds: [], failureObservations: [] };
+    if (row.outcome !== "continue") {
+      return { ...read, turnOutcome: "result", checkIns: [], resultRef: `result-${checkpointId}` };
+    }
+    const run = world.live(row.fence);
+    const { itemId, traversalId, assignmentId } = world.known(run.work, `the work of ${run.runId}`);
+    const { projectId } = logicalTurn;
+    if (!validateItemId(itemId) || !validateAssignmentId(assignmentId))
+      return world.refuse("the run's IDs are not valid");
+    const checkIn: CheckInOccurrence = {
+      projectId,
+      itemId,
+      traversalId,
+      assignmentId,
+      runId: row.fence.runId,
+      trigger: "forbidden_config_write",
+      sourceId: checkpointId,
+      settingsRevision: "settings-1",
+      evidenceCutRef: checkpointId,
     };
+    return { ...read, turnOutcome: "continue", checkIns: [checkIn] };
   };
 
 export const abandonTurn: StandIn<"session.abandonTurn.v1"> =
   (world: World) =>
-  async ({ logicalTurn, event }) => {
+  async ({ logicalTurn, event, fence }) => {
     const row = world.turn(logicalTurn);
+    world.must(sameFence(row.fence, fence), `${fence.attemptId} does not hold turn ${logicalTurn.logicalTurnSeq}`);
     if (row.state === "committed") return world.refuse("a committed turn is given up");
     row.state = "abandoned";
     return { variant: "abandoned", logicalTurn, event };

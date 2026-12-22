@@ -1,0 +1,448 @@
+import { isDeepStrictEqual as equal } from "node:util";
+import * as C from "@acharapakha/factory-contracts";
+import { digest, sortSet } from "@acharapakha/factory-contracts/digest";
+import type { Result } from "@acharapakha/factory-contracts/kernel";
+import type { ProjectContext } from "../bindings.ts";
+import * as sql from "../statements/channel.ts";
+import * as turns from "../statements/runs.ts";
+import { TransactionError, type Tx } from "../transaction.ts";
+import { recordActivityWith, repository } from "./activity.ts";
+import type { LedgerEntry } from "./evidence.ts";
+import type { Intent } from "./outbox.ts";
+import type { TurnRules } from "./runs.ts";
+import { assertFence, bytes, conflict, json, key, reserved, superseded } from "./runs.ts";
+
+interface PresentationRules {
+  deliveryTransition(
+    state: { tag: C.Delivery["state"]; delivery: C.Delivery },
+    event: { type: "bind_batch"; batchId: string; fence: C.Fence; verdict: "present" },
+  ): Result<{ state: { tag: "posted" } | { tag: C.Delivery["state"]; delivery: C.Delivery } }, unknown>;
+}
+interface StageRules {
+  stagedMessageTransition(
+    state: { tag: "allocated" } | { tag: C.StagedRequest["state"]; request: C.StagedRequest },
+    event:
+      | { type: "adopt"; fence: C.Fence; transferRef: string }
+      | { type: "staged_insert"; currentFence: C.Fence; request: C.StagedRequest; admissionRef: string },
+  ): Result<{ state: { tag: "allocated" } | { tag: C.StagedRequest["state"]; request: C.StagedRequest } }, unknown>;
+}
+interface Audience {
+  projectId: C.ProjectId;
+  pipelineId: string;
+  assignmentId: C.AssignmentId;
+  runId: C.RunId;
+  role: string;
+  eligible: boolean;
+}
+interface Publication {
+  proposalRef: string;
+  message: Omit<C.Message, "sequence" | "resolvedAssignmentIds" | "correlationId" | "replyTo">;
+  address:
+    | { variant: "pipeline" }
+    | { variant: "human" }
+    | { variant: "role"; role: string }
+    | { variant: "run"; runId: C.RunId };
+  admittedAssignments: readonly C.AssignmentId[];
+  recipients: readonly { assignmentId: C.AssignmentId; deliveryId: string }[];
+  humanAuthorized?: boolean;
+}
+interface CheckpointRules extends TurnRules, StageRules {
+  checkpointMutations(input: {
+    command: C.TurnCommit;
+    currentFence: C.Fence;
+    lineage: C.Fence[];
+    staged: C.StagedRequest[];
+    bound: readonly C.Delivery[];
+  }): Result<{ staged: readonly C.StagedRequest[]; deliveries: readonly C.Delivery[] }, string>;
+  publicationMutations(input: {
+    projectId: C.ProjectId;
+    pipelineId: string;
+    senderAssignmentId: C.AssignmentId;
+    roster: readonly Audience[];
+    latestSequence: number;
+    promoted: C.RequestIdentity[];
+    publications: readonly Publication[];
+  }): Result<
+    readonly { message: C.Message; deliveries: readonly C.Delivery[]; ask?: unknown; spawn?: unknown }[],
+    string
+  >;
+}
+async function saveDelivery(tx: Tx, t: C.LogicalTurn, d: C.Delivery) {
+  const f = d.presentedFence;
+  await tx.query(
+    sql.updateDelivery,
+    d.deliveryId,
+    f ? t.logicalTurnSeq : null,
+    f?.runId ?? null,
+    f?.generation ?? null,
+    f?.attemptId ?? null,
+    JSON.stringify(d),
+  );
+}
+export async function bindBatch(
+  ctx: ProjectContext,
+  input: C.BatchRequest,
+  value: C.BoundBatch,
+  channel: PresentationRules,
+  objectiveDigest?: C.Digest,
+) {
+  const request = structuredClone(input);
+  const batch = structuredClone(value);
+  const { logicalTurn: t, fence } = request;
+  if (
+    !C.validateBatchRequest(request) ||
+    !C.validateBoundBatch(batch) ||
+    !equal(t, batch.logicalTurn) ||
+    (batch.variant === "empty"
+      ? objectiveDigest !== undefined
+      : !C.validateDigest(objectiveDigest) ||
+        (request.objectiveRef !== undefined && request.objectiveRef !== batch.objectiveRef))
+  )
+    throw new Error("Invalid batch");
+  return repository(ctx).run(async (tx) => {
+    await reserved(tx, ctx.projectId, t, fence);
+    const [stored] = await tx.query(sql.binding, ...key(t));
+    if (stored) {
+      if (!equal(batch, stored.batch) || stored.objectiveDigest !== (objectiveDigest ?? null)) conflict();
+      return stored.batch;
+    }
+    if (batch.variant === "bound") {
+      const pending = await tx.query(sql.pending, t.assignmentId, batch.deliveryIds);
+      if (pending.length !== batch.deliveryIds.length) throw new Error("Missing delivery");
+      for (const delivery of pending) {
+        const changed = channel.deliveryTransition(
+          { tag: delivery.state, delivery },
+          { type: "bind_batch", batchId: batch.batchId, fence, verdict: "present" },
+        );
+        if (!changed.ok || changed.value.state.tag !== "presented") throw new Error("Invalid presentation");
+        await saveDelivery(tx, t, changed.value.state.delivery);
+      }
+    }
+    await tx.query(
+      sql.bind,
+      ctx.projectId,
+      ...key(t),
+      batch.variant === "empty" ? null : batch.batchId,
+      objectiveDigest ? bytes(objectiveDigest) : null,
+      JSON.stringify(batch),
+    );
+    return batch;
+  });
+}
+
+export async function readBinding(ctx: ProjectContext, input: C.BatchRequest) {
+  const request = structuredClone(input);
+  return repository(ctx).run(async (tx) => {
+    if (!C.validateBatchRequest(request)) throw new Error("Invalid batch request");
+    await reserved(tx, ctx.projectId, request.logicalTurn, request.fence, true);
+    return (await tx.query(sql.binding, ...key(request.logicalTurn)))[0];
+  });
+}
+
+// Adoption is recorded on the turn. Only messaging or the checkpoint materializes it on a staged request.
+function adopted(request: C.StagedRequest, lineage: C.Fence[], transferRef: string, channel: StageRules) {
+  const index = lineage.findIndex((f) => equal(f, request.originatingFence));
+  if (index < 0) superseded();
+  let row = request;
+  for (const fence of lineage.slice(index + 1)) {
+    const changed = channel.stagedMessageTransition(
+      { tag: row.state, request: row },
+      { type: "adopt", fence, transferRef },
+    );
+    if (!changed.ok || changed.value.state.tag !== "staged") superseded();
+    row = changed.value.state.request;
+  }
+  return row;
+}
+interface Proposal {
+  tool: string;
+  inputDigest: C.Digest;
+  proposalRef: string;
+  admissionRef: string;
+}
+export async function stageMessage(ctx: ProjectContext, input: C.BatchRequest, value: Proposal, channel: StageRules) {
+  const request = structuredClone(input);
+  const { tool, inputDigest, proposalRef, admissionRef } = structuredClone(value);
+  const { logicalTurn: t, fence } = request;
+  if (
+    !C.validateBatchRequest(request) ||
+    tool !== "pipeline_send" ||
+    !C.validateDigest(inputDigest) ||
+    !C.validateId(proposalRef) ||
+    !C.validateId(admissionRef)
+  )
+    throw new Error("Invalid staging request");
+  return repository(ctx).run(async (tx) => {
+    const row = await reserved(tx, ctx.projectId, t, fence, true);
+    const slots = await tx.query(sql.slots, ...key(t));
+    const match = slots.find((s) => s.tool === tool && s.request.inputDigest === inputDigest);
+    if (match) return adopted(match.request, row.lineage, admissionRef, channel);
+    const publicationSlot = (slots.at(-1)?.request.requestIdentity.publicationSlot ?? 0) + 1;
+    const staged: C.StagedRequest = {
+      requestIdentity: { logicalTurn: t, publicationSlot },
+      inputDigest,
+      proposalRef,
+      state: "staged",
+      originatingFence: fence,
+      adoptedFences: [],
+    };
+    const next = channel.stagedMessageTransition(
+      { tag: "allocated" },
+      { type: "staged_insert", request: staged, currentFence: fence, admissionRef },
+    );
+    if (!next.ok || next.value.state.tag !== "staged") throw new Error("Invalid staged request");
+    if (
+      !(
+        await tx.query(
+          sql.stage,
+          ctx.projectId,
+          ...key(t),
+          publicationSlot,
+          tool,
+          bytes(inputDigest),
+          JSON.stringify(staged),
+        )
+      )[0]
+    )
+      throw new TransactionError("conflict");
+    return next.value.state.request;
+  });
+}
+
+interface Checkpoint {
+  completion: Extract<C.TurnExecutionResult, { variant: "completed" }>;
+  resultRef?: string;
+  labels: C.Labels;
+  publication?: {
+    pipelineId: string;
+    roster: readonly Audience[];
+    proposals: readonly Publication[];
+  };
+  entries?: readonly LedgerEntry[];
+  intents?: readonly Intent[];
+}
+const identities = (ids: readonly C.RequestIdentity[]) => sortSet(ids.map(json));
+function validate(command: C.TurnCommit, data: Checkpoint) {
+  const { completion: c, publication } = data;
+  if (
+    c.turnOutcome === "approval_requested" ||
+    c.turnOutcome === "waiting_for" ||
+    publication?.proposals.some((p) => "wait" in p || p.message.kind === "question" || "spawn" in p || "ask" in p) ||
+    Object.keys(data).some(
+      (k) => !["completion", "resultRef", "labels", "publication", "entries", "intents"].includes(k),
+    ) ||
+    data.intents?.some((i) => i.kind === "dispatch" && i.contract === "pipeline.spawnRequested.v1")
+  )
+    throw new Error("Asks, spawns and approval requests are unsupported");
+  if (
+    !C.validateTurnCommit(command) ||
+    C.checkRules(command).length ||
+    !C.validateContract("urn:factory:session:TurnExecutionResult:1", c).ok ||
+    c.variant !== "completed" ||
+    !equal(command.logicalTurn, c.logicalTurn) ||
+    command.journalRef !== c.journalRef ||
+    !equal(sortSet(command.consumedDeliveryIds), sortSet(c.consumedDeliveryIds)) ||
+    !equal(identities(command.stagedRequestIds), identities(c.stagedRequests)) ||
+    !C.validateContract("urn:factory:common:Labels:1", data.labels).ok
+  )
+    throw new Error("Invalid checkpoint");
+  const outcome: C.CommittedTurn = {
+    logicalTurn: command.logicalTurn,
+    checkpointId: command.checkpointId,
+    turnOutcome: c.turnOutcome,
+    askIds: [],
+    checkIns: [],
+    failureObservations: c.failureObservations,
+    ...(data.resultRef === undefined ? {} : { resultRef: data.resultRef }),
+  };
+  if (!C.validateContract("urn:factory:session:CommittedTurn:1", outcome).ok) throw new Error("Invalid turn outcome");
+  return outcome;
+}
+
+async function publications(
+  tx: Tx,
+  command: C.TurnCommit,
+  data: Checkpoint,
+  staged: C.StagedRequest[],
+  channel: CheckpointRules,
+) {
+  const { publication } = data;
+  if (!publication) {
+    if (command.stagedRequestIds.length) throw new Error("Missing publication");
+    return [];
+  }
+  const { pipelineId, roster, proposals } = publication;
+  for (const { message, proposalRef } of proposals) {
+    const origin = message.identity;
+    if (
+      origin.variant !== "turn" ||
+      !staged.some((r) => equal(r.requestIdentity, origin.requestIdentity) && r.proposalRef === proposalRef) ||
+      !equal(message.body.labels, data.labels) ||
+      message.from.actorId !== command.fence.runId
+    )
+      throw new Error("Invalid publication");
+  }
+  const [latestSequence] = await tx.query(sql.sequence, pipelineId);
+  if (latestSequence === undefined) throw new Error("Missing message sequence");
+  const result = channel.publicationMutations({
+    projectId: command.logicalTurn.projectId,
+    senderAssignmentId: command.logicalTurn.assignmentId,
+    pipelineId,
+    roster,
+    latestSequence,
+    promoted: command.stagedRequestIds,
+    publications: proposals,
+  });
+  if (!result.ok) throw new Error(result.error);
+  if (result.value.some((r) => r.ask || r.spawn)) throw new Error("Asks and spawns are unsupported");
+  return result.value;
+}
+
+async function checkpoint(
+  tx: Tx,
+  command: C.TurnCommit,
+  data: Checkpoint,
+  outcome: C.CommittedTurn,
+  hash: C.Digest,
+  channel: CheckpointRules,
+) {
+  const { logicalTurn: t, fence, checkpointId, batchId, consumedDeliveryIds, evidenceIds, outcomeRef } = command;
+  const current = await assertFence(tx, fence);
+  const [row] = await tx.query(turns.lockTurn, ...key(t));
+  if (!row || row.reason || !equal(row.fence, fence)) superseded();
+  if (row.committed) {
+    if (row.committed.digest !== hash) conflict();
+    return { disposition: row.committed.disposition, replay: true };
+  }
+  const next = channel.logicalTurnTransition(
+    { tag: "reserved", turn: t, fence: row.fence },
+    { type: "commit", fence, current: { tag: "live", fence: current.fence }, digest: hash },
+  );
+  if (!next.ok || next.value.state.tag !== "committed") superseded();
+  const source = row.sealed ? row.lineage.at(-2) : row.fence;
+  if (!source || !equal(source, data.completion.fence) || (row.sealed && row.sealed !== digest(json(data.completion))))
+    superseded();
+  const [binding] = await tx.query(sql.binding, ...key(t));
+  if (!binding || binding.batch.variant === "empty" || binding.batch.batchId !== batchId)
+    throw new Error("Invalid batch");
+  const staged = (await tx.query(sql.lockSlots, ...key(t))).map((s) =>
+    adopted(s.request, row.lineage, checkpointId, channel),
+  );
+  const bound = await tx.query(sql.bound, ...key(t));
+  if (
+    !equal(
+      sortSet(binding.batch.variant === "bound" ? binding.batch.deliveryIds : []),
+      sortSet(bound.map((d) => d.deliveryId)),
+    )
+  )
+    throw new Error("Invalid membership");
+  const mutations = channel.checkpointMutations({ command, currentFence: fence, lineage: row.lineage, staged, bound });
+  if (!mutations.ok) throw new Error(mutations.error);
+  if (evidenceIds.length && (await tx.query(sql.evidence, evidenceIds))[0] !== evidenceIds.length)
+    throw new Error("Missing evidence");
+  const { labels } = data;
+  for (const source of await tx.query(sql.labelSources, fence.runId, t.assignmentId)) {
+    if (
+      source.uSources.some((id) => !labels.uSources.includes(id)) ||
+      source.sSources.some((id) => !labels.sSources.includes(id))
+    )
+      throw new Error("Missing context labels");
+  }
+  const posts = await publications(tx, command, data, staged, channel);
+  const disposition: C.TurnDisposition = {
+    logicalTurn: t,
+    checkpointId,
+    committedFence: fence,
+    consumedDeliveryIds,
+    postedMessageIds: posts.map((p) => p.message.messageId),
+    evidenceIds,
+    labels,
+    outcomeRef,
+    committedAt: new Date().toISOString(),
+  };
+  if (!C.validateContract("urn:factory:messaging:TurnDisposition:1", disposition).ok)
+    throw new Error("Invalid disposition");
+  if (
+    !(
+      await tx.query(
+        turns.commit,
+        ...key(t),
+        checkpointId,
+        bytes(hash),
+        JSON.stringify({ command, completion: data.completion, disposition, outcome }),
+      )
+    )[0]
+  )
+    superseded();
+  for (const request of mutations.value.staged)
+    await tx.query(sql.finish, ...key(t), request.requestIdentity.publicationSlot, JSON.stringify(request));
+  for (const delivery of mutations.value.deliveries) await saveDelivery(tx, t, delivery);
+  for (const { message, deliveries } of posts) {
+    if (message.identity.variant !== "turn") throw new Error("Invalid publication identity");
+    await tx.query(
+      sql.post,
+      t.projectId,
+      message.messageId,
+      ...key(t),
+      message.identity.requestIdentity.publicationSlot,
+      message.pipelineId,
+      message.sequence,
+      JSON.stringify(message),
+    );
+    for (const d of deliveries)
+      await tx.query(sql.deliver, t.projectId, d.deliveryId, d.messageId, d.recipientAssignmentId, JSON.stringify(d));
+  }
+  return { disposition, replay: false };
+}
+
+const activity = recordActivityWith((tx) => ({ checkpoint: checkpoint.bind(undefined, tx) }));
+export async function commitTurn(
+  ctx: ProjectContext,
+  input: C.TurnCommit,
+  prepared: Checkpoint,
+  channel: CheckpointRules,
+): Promise<C.TurnDisposition> {
+  const command = structuredClone(input);
+  const data = structuredClone(prepared);
+  const outcome = validate(command, data);
+  if (command.logicalTurn.projectId !== ctx.projectId) superseded();
+  const normalized = json({
+    ...command,
+    stagedRequestIds: identities(command.stagedRequestIds),
+    consumedDeliveryIds: sortSet(command.consumedDeliveryIds),
+    evidenceIds: sortSet(command.evidenceIds),
+  });
+  const hash = digest(normalized);
+  let checked = false;
+  const stored = await activity(
+    ctx,
+    {
+      workflowId: `checkpoint/${command.checkpointId}`,
+      effectSeq: 0,
+      operation: "session.commitTurn.v1",
+      input: normalized,
+    },
+    async ({ area }) => {
+      const { disposition, replay } = await area.checkpoint(command, data, outcome, hash, channel);
+      checked = true;
+      const intents: Intent[] = disposition.postedMessageIds.map((eventId) => ({
+        kind: "wake",
+        topic: "message",
+        eventId,
+      }));
+      return {
+        result: json(disposition),
+        ...(replay ? {} : { entries: data.entries ?? [], intents: [...intents, ...(data.intents ?? [])] }),
+      };
+    },
+  );
+  if (!checked) await repository(ctx).run((tx) => assertFence(tx, command.fence));
+  if (
+    !C.validateTurnDisposition(stored) ||
+    !equal(stored.logicalTurn, command.logicalTurn) ||
+    !equal(stored.committedFence, command.fence) ||
+    stored.checkpointId !== command.checkpointId
+  )
+    throw new Error("Invalid stored disposition");
+  return stored;
+}

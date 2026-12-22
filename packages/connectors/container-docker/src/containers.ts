@@ -27,6 +27,7 @@ import {
 } from "./ownership.ts";
 import { invalid } from "./profile.ts";
 import { type CreateBody, difference, type Observed, observe, type Translator } from "./readback.ts";
+import { verifySkills } from "./skills.ts";
 import { execOutcome, execStreams, frames } from "./stream.ts";
 import type { DockerProfileOptions } from "./translate.ts";
 import { type Client, connect, fail, io, type Outcome, ok, readJson, record } from "./transport.ts";
@@ -43,6 +44,7 @@ interface Created {
   readonly body: CreateBody;
   readonly context: Context;
   readonly scanner: SandboxCreateSpec["outputScanner"];
+  readonly skills: SandboxCreateSpec["skills"];
   /** The persistent keeper signals readiness. A one-shot command and a resource do not. */
   readonly keeper: boolean;
   verified: boolean;
@@ -67,7 +69,7 @@ const settleMs = 1000;
 const maxStopSeconds = 86_400;
 const statusFailed = 70;
 const mountFailed = 71;
-// Runs before any agent exec: PID 1 is ready, its restrictions hold and its mounts are writable.
+// Runs before any agent exec: PID 1 is ready, its restrictions hold and its writable mounts are.
 const readiness = `[ -e /tmp/.keeper-ready ] || exit 1
 n=0
 while read -r key value _; do
@@ -139,7 +141,7 @@ export function containers(options: ContainerOptions, translator: Translator) {
   async function check(
     client: Client,
     seen: Observed,
-    { body, context }: Created,
+    { body, context, skills }: Created,
     running: boolean,
   ): Promise<Outcome<Observed>> {
     const { id, imageId, raw } = seen;
@@ -160,6 +162,8 @@ export function containers(options: ContainerOptions, translator: Translator) {
     }));
     const binds = await mounts(dataRoot, scope, paths, options.fs?.readAcl);
     if (!binds.ok) return binds;
+    const staged = await verifySkills(binds.value, skills);
+    if (!staged.ok) return staged;
     if (!running) return ok(seen);
     const info = await client.call("info", "", "GET", "/info");
     if (!info.ok) return info;
@@ -195,7 +199,7 @@ export function containers(options: ContainerOptions, translator: Translator) {
     return checked;
   }
 
-  async function create(body: CreateBody, details: Pick<Created, "context" | "scanner" | "keeper">) {
+  async function create(body: CreateBody, details: Pick<Created, "context" | "scanner" | "skills" | "keeper">) {
     const request: Created = { ...details, body, verified: false };
     const labels = scopeLabels(instanceId, details.context.scope);
     if (!labels.ok) return labels;
@@ -225,7 +229,7 @@ export function containers(options: ContainerOptions, translator: Translator) {
     }
     const signal = AbortSignal.timeout(keeperReadyTimeoutMs);
     const [entry] = "Entrypoint" in body ? body.Entrypoint : [];
-    const targets = body.HostConfig.Mounts.map((m) => m.Target);
+    const targets = body.HostConfig.Mounts.filter((m) => !m.ReadOnly).map((m) => m.Target);
     const run = execStreams();
     while (!signal.aborted) {
       const exec = await client.call("createExec", id, "POST", `/containers/${id}/exec`, {
@@ -317,7 +321,9 @@ export function containers(options: ContainerOptions, translator: Translator) {
         authMode,
         hasOutputScanner: !!scanner,
       } as const;
-      return create(body.value, { context, scanner, keeper: oneshotCommand === undefined });
+      // Its own copy, so a later change by the caller cannot move the digests.
+      const skills = structuredClone(request.skills);
+      return create(body.value, { context, scanner, skills, keeper: oneshotCommand === undefined });
     },
 
     async createResource(input) {
@@ -325,7 +331,12 @@ export function containers(options: ContainerOptions, translator: Translator) {
       if (!body.ok) return body;
       const scope = labelScope(body.value.Labels);
       if (scope?.kind !== "resource") return invalid("scope");
-      return create(body.value, { context: { kind: "resource", scope }, scanner: undefined, keeper: false });
+      return create(body.value, {
+        context: { kind: "resource", scope },
+        scanner: undefined,
+        skills: undefined,
+        keeper: false,
+      });
     },
 
     async reconcileContainer(operationId, input) {

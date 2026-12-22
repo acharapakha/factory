@@ -4,23 +4,27 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type {
-  ApprovalScope,
-  BoundIntakeSignal,
-  Digest,
-  OwnerCommand,
-  OwnerCommandDisposition,
-  PipelineApprovalResolved,
-  RunStart,
-  SettingsSnapshotResult,
-  WorkDefinition,
+import {
+  type ApprovalScope,
+  type BoundIntakeSignal,
+  type Digest,
+  type EffectProposal,
+  type OwnerCommand,
+  type OwnerCommandDisposition,
+  type PipelineApprovalResolved,
+  type RunStart,
+  type SettingsSnapshotResult,
+  type ShipPlan,
+  type StageRequest,
+  validateWorkTypePackEntry,
+  type WorkDefinition,
 } from "@acharapakha/factory-contracts";
-import type { AssignmentId, ItemId, ProjectId } from "@acharapakha/factory-contracts/kernel";
+import type { AssignmentId, CommandId, ItemId, ProjectId } from "@acharapakha/factory-contracts/kernel";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { bundleWorkflowCode, Worker, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
+import { parse } from "yaml";
 import {
-  type ShipOperation,
   type StagePlan,
   type TaskPlan,
   WORK_ITEM_STATE_QUERY,
@@ -28,13 +32,20 @@ import {
   type WorkItemSnapshot,
   type WorkItemStart,
 } from "../src/workflows/index.ts";
-import { checkHistories, childStarts, contractChecked, type Fakes, type Sent, sentSignals } from "./contract-checks.ts";
+import {
+  checkHistories,
+  childStarts,
+  continuedInput,
+  contractChecked,
+  type Fakes,
+  type Sent,
+  sentSignals,
+} from "./contract-checks.ts";
 
 export const PROJECT = "proj-1" as ProjectId;
 export const DIGEST: Digest = `sha256:${"a".repeat(64)}`;
 export const OTHER_DIGEST: Digest = `sha256:${"b".repeat(64)}`;
 export const AT = "2026-12-22T12:00:00.000Z";
-const REVISION = "0123456789abcdef0123456789abcdef01234567";
 const LABELS = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
 
 export const task = (taskId: string, profileId = "default", dependsOn: readonly string[] = []): TaskPlan => ({
@@ -46,16 +57,26 @@ export const task = (taskId: string, profileId = "default", dependsOn: readonly 
 });
 export const stage = (...tasks: TaskPlan[]): StagePlan => ({ gates: [], tasks });
 
-const mergeStep = (stepId: string, dependsOn: string[]): ShipOperation["steps"][number] => ({
+/** The steps of a ship operation, each approved by a digest of its own. */
+export const STEP_DIGESTS: Readonly<Record<string, Digest>> = {
+  push: `sha256:${"c".repeat(64)}`,
+  pr: `sha256:${"d".repeat(64)}`,
+  merge: `sha256:${"e".repeat(64)}`,
+};
+const STEPS = Object.keys(STEP_DIGESTS);
+/** What the step of this name changes. */
+export const targetOf = (stepId: string) => `tgt-${stepId}`;
+
+const shipStep = (stepId: string, effectClass: string, dependsOn: string[]): EffectProposal["steps"][number] => ({
   stepId,
   dependsOn,
-  targetRef: "tgt-1",
+  targetRef: targetOf(stepId),
   expectedTargetState: "merged",
   inputDigest: DIGEST,
   destination: {
-    effectClass: "merge",
+    effectClass,
     connectorInstanceId: "ci-1",
-    targetRef: "tgt-1",
+    targetRef: targetOf(stepId),
     audience: "aud-1",
     reach: "outside",
     shipping: true,
@@ -67,17 +88,28 @@ const mergeStep = (stepId: string, dependsOn: string[]): ShipOperation["steps"][
   actionContract: "act-1",
   completionContract: "done-1",
 });
-export const SHIP_OPERATION: ShipOperation = {
-  operationKey: "op-key-1",
-  effectClass: "merge",
-  inputDigest: DIGEST,
-  onPartial: "complete_forward",
-  steps: [mergeStep("prepare", []), mergeStep("merge", ["prepare"])],
+/** The gate's plan for `head`, a commit number and, after a dot, the base it was planned on: the key is of both. */
+export const shipPlan = (
+  { projectId, itemId, traversalId }: Pick<StageRequest, "projectId" | "itemId" | "traversalId">,
+  head = "1",
+): ShipPlan => ({
+  proposal: {
+    commandId: crypto.randomUUID() as CommandId,
+    scope: { projectId, itemId, traversalId },
+    operationKey: `op-key-${head}`,
+    effectClass: "merge",
+    inputDigest: DIGEST,
+    onPartial: "complete_forward",
+    steps: [shipStep("push", "git_push", []), shipStep("pr", "open_pr", ["push"]), shipStep("merge", "merge", ["pr"])],
+  },
   mergeStepId: "merge",
-};
-export const SHIP: StagePlan = { gates: ["ship_gate"], tasks: [], ship: SHIP_OPERATION };
+});
+export const SHIP: StagePlan = { gates: ["ship_gate"], tasks: [] };
 
-export function approvalScope(approvalId: string, stepIds = ["prepare", "merge"]): ApprovalScope {
+/** The commit an operation key is of. */
+const revisionOf = (operationKey: string) => (/^op-key-(\d)/.exec(operationKey)?.[1] ?? "9").repeat(40);
+
+export function approvalScope(approvalId: string, stepIds = STEPS, operationKey = "op-key-1"): ApprovalScope {
   return {
     approvalId,
     kind: "gate",
@@ -88,23 +120,37 @@ export function approvalScope(approvalId: string, stepIds = ["prepare", "merge"]
     evidenceRefs: ["ev-1"],
     evidenceDigest: DIGEST,
     steps: stepIds.map((stepId) => ({
-      operationKey: SHIP_OPERATION.operationKey,
+      operationKey,
       stepId,
       action: "vcs.pull_request.merge",
       targetRef: { system: "vcs", object: "example-org/example-repo#42", revision: "0".repeat(40) },
       audience: DIGEST,
       finalRepresentationDigest: DIGEST,
-      artifactRevision: REVISION,
+      artifactRevision: revisionOf(operationKey),
       evidenceDigest: DIGEST,
       conditions: [
         { variant: "base_precondition", parameters: { base: "0".repeat(40) } },
-        { variant: "ci_green", parameters: { head: REVISION } },
+        { variant: "ci_green", parameters: { head: revisionOf(operationKey) } },
       ],
       maximumInvocations: 1,
-      stepScopeDigest: DIGEST,
+      stepScopeDigest: STEP_DIGESTS[stepId] ?? OTHER_DIGEST,
     })),
     scopeDigest: DIGEST,
   };
+}
+
+/** A work type as the ticket pack ships it, with one task in each stage that does not ship. */
+export function shippedType(file: "ticket" | "ticket-first") {
+  const url = new URL(`../../../packs/pack-ticket/work-types/${file}.yaml`, import.meta.url);
+  const entry: unknown = parse(readFileSync(url, "utf8"));
+  assert.ok(validateWorkTypePackEntry(entry));
+  const stagePlans: Record<string, StagePlan> = Object.fromEntries(
+    entry.stageBindings.map(({ stageId, gates }) => [
+      stageId,
+      { gates, tasks: gates.includes("ship_gate") ? [] : [task(`${stageId}-1`)] },
+    ]),
+  );
+  return { entry, stagePlans };
 }
 
 /** build → ship → delivered, with rework from ship to build; `stages` picks a prefix-free subset. */
@@ -132,12 +178,18 @@ export function workType(...stageIds: string[]): WorkDefinition {
               onOutcome: "ship_condition_unmet",
               to: { variant: "stage" as const, stageId: stageIds[0] ?? "build" },
             },
+            {
+              edgeId: "fix",
+              from: last,
+              onOutcome: "local_fix",
+              to: { variant: "stage" as const, stageId: stageIds[0] ?? "build" },
+            },
           ]
         : []),
     ],
     requiredOutputs: [],
     humanCheckpoints: [],
-    permittedEffectClasses: ["merge"],
+    permittedEffectClasses: ["git_push", "open_pr", "merge"],
     completionPredicates: [],
     terminationOutcomes: [{ outcomeId: "delivered", successful: true }],
     linkedAdmissionRules: [],
@@ -225,30 +277,39 @@ function healthy(): Fakes {
     }),
     "lease.release.v1": async () => RELEASED,
     "humanDesk.requestStep.v1": async () => ({ refused: true, reason: "unsupported_step" }),
+    "gate.planShip.v1": async (request) => shipPlan(request),
     "effect.propose.v1": async () => ({
       proposalId: "prop-1",
       operationId: "opn-1",
       disposition: "allowed",
       permittedNextSteps: [],
     }),
-    "gate.assess.v1": async ({ previousApprovalId }) => ({
+    "gate.assess.v1": async ({ operationKey, previousApprovalId }) => ({
       variant: "owner_required",
       assessmentRef: "assess-1",
       reasons: ["one_way_door"],
-      approvalScope: approvalScope(previousApprovalId === undefined ? "appr-1" : `${previousApprovalId}-next`),
+      approvalScope: approvalScope(
+        previousApprovalId === undefined ? operationKey.replace("op-key", "appr") : `${previousApprovalId}-next`,
+        undefined,
+        operationKey,
+      ),
     }),
     "approval.request.v1": async (request) => {
       assert.ok(request.variant === "open");
       const { approvalId, scopeDigest } = request.approvalScope;
       return { approvalId, scopeDigest, state: "pending" };
     },
-    "effect.dispatch.v1": async ({ operationId, stepId }) => ({
+    "effect.dispatch.v1": async ({ operationId, stepId, approval }) => ({
       operationId,
       stepId,
-      receiptState: "observed",
+      receiptState: approval?.stepScopeDigest === STEP_DIGESTS[stepId] ? "observed" : "denied",
       observationRefs: [],
     }),
-    "effect.probe.v1": async () => ({ variant: "present_matching", targetRef: "tgt-1", evidenceRef: "ev-probe" }),
+    "effect.probe.v1": async ({ stepId }) => ({
+      variant: "present_matching",
+      targetRef: targetOf(stepId),
+      evidenceRef: "ev-probe",
+    }),
     "effect.reconcile.v1": async ({ operationId, stepId }) => ({
       operationId,
       stepId,
@@ -331,7 +392,6 @@ export class Lab {
       intake: { projectId: PROJECT, sourceConnectorId: "ci-1", sourceObjectId: "obj-1" },
       lineageDepth: 0,
       riskRef: "risk-1",
-      typeConfidence: { value: 1, threshold: 0.5 },
       waiters: [],
       observeWindowMs: 1000,
       historySoftLimit: 10_000,
@@ -345,7 +405,7 @@ export class Lab {
         signal: "pipeline.intakeReceived.v1",
         signalArgs: [intakeSignal()],
       });
-      const item = new Item(this.env, itemId, calls);
+      const item = new Item(this.env, itemId, calls, handle.signaledRunId);
       await script(item);
       await checkHistories(this.env.client.workflow, this.#bundle, handle.workflowId, handle.signaledRunId);
     });
@@ -360,10 +420,12 @@ interface Call {
 export class Item {
   readonly itemId: ItemId;
   readonly calls: readonly Call[];
+  readonly firstRunId: string;
   readonly #env: TestWorkflowEnvironment;
   readonly #handle;
 
-  constructor(env: TestWorkflowEnvironment, itemId: ItemId, calls: readonly Call[]) {
+  constructor(env: TestWorkflowEnvironment, itemId: ItemId, calls: readonly Call[], firstRunId: string) {
+    this.firstRunId = firstRunId;
     this.#env = env;
     this.itemId = itemId;
     this.calls = calls;
@@ -402,7 +464,7 @@ export class Item {
     return this.#handle.signal(name, payload);
   }
 
-  sleep(duration: "2 days" | "1 minute"): Promise<void> {
+  sleep(duration: "2 days" | "3 hours" | "10 minutes" | "1 minute"): Promise<void> {
     return this.#env.sleep(duration);
   }
 
@@ -477,6 +539,20 @@ export class Item {
   async child(workflowId: string): Promise<string> {
     const { status } = await this.#env.client.workflow.getHandle(workflowId).describe();
     return status.name;
+  }
+
+  /** The server's time, which it skips forward. */
+  now(): Promise<number> {
+    return this.#env.currentTimeMs();
+  }
+
+  /** Runs the item's first continue-as-new once more, with its state changed by `change`. */
+  async continueAgain(change: (state: Record<string, unknown>) => void): Promise<WorkItemResult> {
+    const { client } = this.#env;
+    const { workflowId } = this.#handle;
+    const input = continuedInput(await client.workflow.getHandle(workflowId, this.firstRunId).fetchHistory());
+    change(input.state);
+    return client.workflow.execute("WorkItemWorkflow", { workflowId, taskQueue: this.itemId, args: [input] });
   }
 
   result(): Promise<WorkItemResult> {

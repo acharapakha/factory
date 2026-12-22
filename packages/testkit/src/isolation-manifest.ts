@@ -32,6 +32,8 @@ export const required = [
   "item facts rebuild the route, lineage and edge counts within each project",
   "item writers serialize revisions and reject wait cycles",
   "owner citations require the authenticated channel and list only local rows",
+  "runtime releases pin manifests and stage runtimes, refuse revoked releases and block change while items are open",
+  "capacity slots serialize polls and withdrawals, preserve host affinity and require the original fence",
 ];
 
 export const unverified = [
@@ -52,3 +54,18 @@ required.push(
   "step-up conformance: PostgreSQL",
   "approval reservations serialize per step and settle only on definite results",
 );
+
+// Promote the session cases together so a partial run cannot certify this group.
+required.push(
+  "assemblies pin run identity, launch content and per-head change summaries",
+  "both token callers lose the binding on a fence bump or expiry",
+  "one reservation wins and native adoption and cleanup preserve its number",
+  "a sealed checkpoint survives attempt replacement without a second launch",
+  "checkpoint replay, publication and delivery acknowledgement are atomic",
+  "run facts follow the machine and compare the prior state before assembly",
+  "a concurrent fence bump admits no partial or late checkpoint",
+);
+const sessionProof = unverified.indexOf(
+  "Live run-token lookup and fencing, checkpoint races and activity crash recovery",
+);
+if (sessionProof >= 0) unverified.splice(sessionProof, 1);

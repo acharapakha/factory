@@ -10,24 +10,23 @@ import type { World } from "./world.ts";
 
 export interface Line {
   readonly name: ActivityName;
-  readonly by: "stand-in" | "real" | "nobody";
   bind(world: World): ImplementedActivity;
 }
 
 /** The contract is checked on both sides of the stand-in, by the wrapper that real activities use. */
 function standIn<N extends ActivityName>(name: N, answer: (world: World) => ActivityHandler<N>): Line {
-  return { name, by: "stand-in", bind: (world) => implementActivity(name, answer(world)) };
+  return { name, bind: (world) => implementActivity(name, answer(world)) };
 }
 
 /** The activity a feature registers, given what it needs from the world. */
-export function real(name: ActivityName, bind: (world: World) => ImplementedActivity): Line {
-  return { name, by: "real", bind };
+export function real<N extends ActivityName>(name: N, bind: (world: World) => ImplementedActivity<N>): Line {
+  return { name, bind };
 }
 
 /** Declared by a workflow, but this path must not reach it. Give it an answer when a test does. */
 function offThePath(name: ActivityName): Line {
   const refuse = (world: World) => async () => world.refuse(`${name} was called, but is not on this path`);
-  return { name, by: "nobody", bind: (world) => implementActivity(name, refuse(world)) };
+  return { name, bind: (world) => implementActivity(name, refuse(world)) };
 }
 
 export const TABLE: readonly Line[] = [
@@ -37,6 +36,7 @@ export const TABLE: readonly Line[] = [
   standIn("pipeline.recordTransition.v1", item.recordTransition),
   standIn("pipeline.assessStage.v1", item.assessStage),
   standIn("lease.release.v1", item.releaseLeases),
+  standIn("gate.planShip.v1", item.planShip),
   standIn("effect.propose.v1", item.propose),
   standIn("gate.assess.v1", item.assessGate),
   standIn("approval.request.v1", item.requestApproval),

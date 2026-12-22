@@ -1,6 +1,7 @@
 // The test worker's workflows: the real WorkItemWorkflow, and stand-ins for the two children other packages own.
 
 import type {
+  CheckInGateSignal,
   HumanStepStart,
   HumanStepWithdrawnSignal,
   RunCommandSignal,
@@ -15,7 +16,10 @@ export { WorkItemWorkflow } from "../src/workflows/index.ts";
 /** Sent by a test to a `held` run or an open step to let it finish. */
 const finish = defineSignal("test.finish");
 
-/** `profileId` picks the behaviour: `held` runs until told, `gives_up` and `breaks` fail, any other completes. */
+/**
+ * `profileId` picks the behaviour: `held` runs until told, `checks_in` until its check-in is released, `gives_up` and
+ * `breaks` fail, `moves` needs another provider, any other completes.
+ */
 async function run({ runId, profileId, assignmentId }: RunStart): Promise<RunOutcome> {
   let told: "finish" | "cancel" | null = null;
   setHandler(defineSignal<[RunCommandSignal]>("session.runCommand.v1"), ({ kind }) => {
@@ -24,6 +28,12 @@ async function run({ runId, profileId, assignmentId }: RunStart): Promise<RunOut
   setHandler(finish, () => {
     told = "finish";
   });
+  let released = false;
+  setHandler(defineSignal<[CheckInGateSignal]>("session.checkInGate.v1"), ({ variant }) => {
+    released = variant === "release";
+  });
+  if (profileId === "checks_in") await condition(() => released);
+  if (profileId === "moves") return { variant: "superseded", runId, cause: "failover_decided" };
   if (profileId === "breaks") throw ApplicationFailure.nonRetryable("the run broke");
   if (profileId === "gives_up") return { variant: "failed", runId, cause: "recovery_exhausted" };
   if (profileId === "held") await condition(() => told !== null);

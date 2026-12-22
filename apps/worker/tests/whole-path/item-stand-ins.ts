@@ -1,7 +1,16 @@
 // The stand-ins for what WorkItemWorkflow calls. Each does the least its contract allows and checks every ID it is
 // given against the world. None decides anything a real activity would refuse to decide.
 
-import type { ActivityHandler, ApprovalScope, Digest } from "@acharapakha/factory-contracts";
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import {
+  type ActivityHandler,
+  type ApprovalScope,
+  type Digest,
+  type EffectProposal,
+  type StepDisposition,
+  validateCommandId,
+} from "@acharapakha/factory-contracts";
 import {
   approvalScopeDigest,
   digest,
@@ -106,8 +115,56 @@ export const releaseLeases: StandIn<"lease.release.v1"> =
     };
   };
 
+/** The ship operation for the run's commit on the present base, which its key and digest are of. */
+export const planShip: StandIn<"gate.planShip.v1"> =
+  (world: World) =>
+  async ({ projectId, itemId, traversalId }) => {
+    world.traversal({ itemId, traversalId });
+    const head = world.result(itemId)?.journal?.head ?? world.refuse("there is no commit to ship", "stale_revision");
+    const base = world.codeHost.main;
+    const operationKey = `ship-${digest({ itemId, base, head }).slice("sha256:".length)}`;
+    const step = (stepId: string, effectClass: string, dependsOn: string[]): EffectProposal["steps"][number] => ({
+      stepId,
+      dependsOn,
+      targetRef: `target-${stepId}`,
+      expectedTargetState: `${stepId}-done`,
+      inputDigest: digest({ stepId, base, head }),
+      destination: {
+        effectClass,
+        connectorInstanceId: "vcs-1",
+        targetRef: `target-${stepId}`,
+        audience: "repository",
+        reach: "outside",
+        shipping: true,
+        triggersExecutor: "unknown",
+        factsRevision: "facts-1",
+        checkedAt: AT,
+      },
+      probeContract: "probe-1",
+      actionContract: "action-1",
+      completionContract: "completion-1",
+    });
+    const commandId: string = randomUUID();
+    if (!validateCommandId(commandId)) return world.refuse("the command ID is not valid");
+    const proposal: EffectProposal = {
+      commandId,
+      scope: { projectId, itemId, traversalId },
+      operationKey,
+      effectClass: "merge",
+      inputDigest: digest({ base, head }),
+      onPartial: "complete_forward",
+      steps: [step("push", "git_push", []), step("pr", "open_pr", ["push"]), step("merge", "merge", ["pr"])],
+    };
+    world.plans.set(operationKey, proposal);
+    return { proposal, mergeStepId: "merge" };
+  };
+
 export const propose: StandIn<"effect.propose.v1"> = (world: World) => async (proposal) => {
   world.traversal(proposal.scope);
+  world.must(
+    isDeepStrictEqual(world.plans.get(proposal.operationKey), proposal),
+    "the proposal is not the gate's plan",
+  );
   const { operationKey, inputDigest } = proposal;
   const row = world.operations.get(operationKey) ?? {
     operationId: world.id("operation"),
@@ -125,7 +182,7 @@ export const propose: StandIn<"effect.propose.v1"> = (world: World) => async (pr
 /** The action on the code host behind each step of the ship operation. */
 const ACTIONS = new Map([
   ["push", "vcs.branch.push"],
-  ["pull_request", "vcs.pull_request.open"],
+  ["pr", "vcs.pull_request.open"],
   ["merge", "vcs.pull_request.merge"],
 ]);
 
@@ -200,23 +257,38 @@ export const requestApproval: StandIn<"approval.request.v1"> = (world: World) =>
   return { approvalId, scopeDigest, state: "pending" };
 };
 
-export const dispatch: StandIn<"effect.dispatch.v1"> =
-  (world: World) =>
-  async ({ operationId, operationKey, stepId, scope, approval }) => {
-    world.traversal(scope);
-    const operation = world.operation(operationId);
-    world.must(operation.proposal.operationKey === operationKey, `operation ${operationId} is not ${operationKey}`);
-    const row = world.known(world.approvals.get(approval?.approvalId ?? ""), `approval ${approval?.approvalId}`);
-    const step = world.known(
-      row.scope.steps.find((s) => s.stepId === stepId && s.stepScopeDigest === approval?.stepScopeDigest),
-      `the approved step ${stepId} with this digest`,
-    );
-    world.must(row.operationId === operationId && row.state === "approved", `step ${stepId} is not approved`);
-    world.must(!row.used.has(stepId), `step ${stepId} was sent twice under one approval`);
-    row.used.add(stepId);
-    send(world, stepId, step.artifactRevision ?? "", step.targetRef.revision ?? "");
-    return { operationId, stepId, receiptState: "observed", observationRefs: [] };
+export const dispatch: StandIn<"effect.dispatch.v1"> = (world: World) => async (input) => {
+  const { operationId, operationKey, stepId, scope, approval, dispatchAttemptId } = input;
+  const request = JSON.stringify(input);
+  const stored = world.attempts.get(dispatchAttemptId);
+  if (stored) {
+    world.must(stored.request === request, `attempt ${dispatchAttemptId} was another request`);
+    return stored.answer;
+  }
+  const answered = (receiptState: StepDisposition["receiptState"]) => {
+    const answer: StepDisposition = { operationId, stepId, receiptState, observationRefs: [] };
+    world.attempts.set(dispatchAttemptId, { request, answer });
+    return answer;
   };
+  world.traversal(scope);
+  const operation = world.operation(operationId);
+  world.must(operation.proposal.operationKey === operationKey, `operation ${operationId} is not ${operationKey}`);
+  const row = world.known(world.approvals.get(approval?.approvalId ?? ""), `approval ${approval?.approvalId}`);
+  const step = world.known(
+    row.scope.steps.find((s) => s.stepId === stepId && s.stepScopeDigest === approval?.stepScopeDigest),
+    `the approved step ${stepId} with this digest`,
+  );
+  world.must(row.operationId === operationId && row.state === "approved", `step ${stepId} is not approved`);
+  world.must(!row.used.has(stepId), `step ${stepId} was sent twice under one approval`);
+  if (stepId === "merge" && world.ciPending > 0) {
+    world.must(world.codeHost.pullRequest === "open", "the merge is asked for before its pull request is open");
+    world.ciPending -= 1;
+    return answered("proposed");
+  }
+  row.used.add(stepId);
+  send(world, stepId, step.artifactRevision ?? "", step.targetRef.revision ?? "");
+  return answered("observed");
+};
 
 /** What the code host does with a step. */
 function send(world: World, stepId: string, head: string, base: string): void {
@@ -225,7 +297,7 @@ function send(world: World, stepId: string, head: string, base: string): void {
     case "push":
       codeHost.branch = head;
       return;
-    case "pull_request":
+    case "pr":
       world.must(codeHost.branch === head, "the pull request has no pushed branch");
       codeHost.pullRequest = "open";
       return;
@@ -254,7 +326,7 @@ export const probe: StandIn<"effect.probe.v1"> =
       `step ${stepId}`,
     );
     const { branch, pullRequest } = world.codeHost;
-    const done = { push: branch !== null, pull_request: pullRequest !== "none", merge: pullRequest === "merged" };
+    const done = { push: branch !== null, pr: pullRequest !== "none", merge: pullRequest === "merged" };
     world.must(
       Object.entries(done).some(([id, there]) => id === stepId && there),
       `step ${stepId} left no trace`,

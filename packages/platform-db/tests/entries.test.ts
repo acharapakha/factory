@@ -9,25 +9,51 @@ test("no package entry opens a transaction", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.deepEqual(manifest.exports, { ".": "./src/index.ts", "./migrate": "./src/migrate.ts" });
   assert.deepEqual(Object.keys(root), [
+    "abandonTurn",
     "acceptCommand",
+    "admitCapacitySlot",
+    "bindBatch",
+    "bindRunToken",
+    "commitTurn",
     "effectTransaction",
+    "fenceAttempt",
     "listCitations",
     "listPositions",
     "openRepositories",
     "readApproval",
+    "readBinding",
+    "readCapacityPools",
+    "readChangeSummary",
     "readEffect",
     "readItem",
+    "readItemManifest",
+    "readLaunchContent",
     "readLedger",
     "readReleaseReceipt",
+    "readRuntimeProfile",
     "readSettingsLayer",
     "readStageOutputs",
+    "readStageRuntime",
+    "readTurn",
     "readiness",
     "recordActivity",
     "recordApproval",
+    "recordAssembly",
+    "recordCapacityPool",
+    "recordChangeSummary",
     "recordCitation",
+    "recordItemManifest",
     "recordItemTransition",
+    "recordRunTransition",
+    "recordRuntimeRelease",
     "recordSettingsLayer",
     "recordSnapshot",
+    "recordStageRuntime",
+    "recordTranscript",
+    "releaseCapacitySlot",
+    "reserveTurn",
+    "revokeRuntimeRelease",
+    "stageMessage",
     "stepUpStore",
   ]);
   assert.deepEqual(Object.keys(migrate), ["migrationPlan"]);
@@ -43,10 +69,7 @@ test("only statement modules declare SQL and only the live suite uses the proof 
     if (!path.endsWith(".ts") || path === "tests/entries.test.ts") continue;
     const source = readFileSync(new URL(path, base), "utf8");
     if (/["'][^"']*\/declare\.ts["']/.test(source)) {
-      assert.match(
-        path,
-        /^src\/statements\/(core|delivery|evidence|settings|items|citations|ledger|approvals|effects|step-up)\.ts$/,
-      );
+      assert.match(path, /^src\/statements\/[a-z-]+\.ts$/);
       declarations.push(path);
     }
     if (source.replace(/export \{[^}]*\} from "\.\/declare\.ts";/g, "").includes("declareForLiveProofOnly"))

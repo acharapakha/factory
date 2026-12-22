@@ -21,6 +21,11 @@ The host also removes those directories; the connector never does. On Linux the 
 
 ## Interface
 
+- Every sandbox gets these mounts, derived from its scope below `<dataRoot>/projects/<projectId>/runs/<runId>`:
+  - `workspace` at `/workspace`, read-only for `read_only_clone`, absent for `none`;
+  - `home/<assignmentId>` at `/home/sandbox`, a new and empty folder for each run. The mount list in the image profile still names the home the provider images were built for;
+  - `skills` at `/etc/factory/skills`, read-only, when the specification lists skills. Each skill must match its digest and hold no writable file or link, before the create, before the start and after it. Anything else is refused with the rule `skills`.
+- PID 1 collects every process that lost its parent, so ended commands don't fill the process limit.
 - `dockerRuntime(options)` returns the port's `ContainerRuntime`, or an error if the sandbox profile or an option is invalid.
   - `proxyContainerId` names the only container outside this connector that may join a sandbox network.
   - `LogOptions.since` is in Unix seconds.

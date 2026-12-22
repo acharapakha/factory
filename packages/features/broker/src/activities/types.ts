@@ -1,0 +1,162 @@
+import type {
+  Destination,
+  Digest,
+  EffectProposal,
+  FinalCheck,
+  Labels,
+  ProbeFailure,
+  ProbeResult,
+  StepDispatchRequest,
+  StepDisposition,
+  StepScopeFacts,
+} from "@acharapakha/factory-contracts";
+import type { Clock } from "@acharapakha/factory-contracts/kernel";
+import type { OperationPlan } from "@acharapakha/factory-domain/effects";
+import type {
+  ApprovalEffect,
+  ApprovalState,
+  AuthorizationState,
+  Decision,
+  IdentityCheck,
+  InvocationRow,
+  LiveFacts,
+  TriggeredPath,
+} from "@acharapakha/factory-domain/policy";
+import type {
+  AudienceFact,
+  CodeHost,
+  CodeHostEffectClass,
+  CodeHostLiveFacts,
+  CodeHostProbeObservation,
+  CodeHostRepo,
+  MergeMethod,
+  MergeReceipt,
+  PrReceipt,
+  PushReceipt,
+  RenderedBody,
+  TriggeredWorkflowJob,
+} from "@acharapakha/factory-ports/code-host";
+
+export type BrokerHost = Pick<
+  CodeHost,
+  | "manifest"
+  | "liveFacts"
+  | "render"
+  | "pushBranch"
+  | "openPr"
+  | "updatePr"
+  | "mergePr"
+  | "probeRef"
+  | "probePr"
+  | "probeMerge"
+>;
+
+export interface BrokerDependencies {
+  store: BrokerStore;
+  clock: Clock;
+  host: BrokerHost;
+  connectorInstanceId: string;
+  repositories: readonly CodeHostRepo[];
+  audience(fact: Extract<AudienceFact, { status: "known" }>): "project" | "wider" | "unknown";
+  runner(job: TriggeredWorkflowJob): TriggeredPath;
+}
+
+/** Resolved from the checked change and the configured destination for this proposal. */
+export interface ShipSource {
+  repo: CodeHostRepo;
+  /** Project membership is independent of permission to use a connector. */
+  destination: LiveFacts["destination"];
+  branch: string;
+  headRevision: string;
+  baseBranch: string;
+  baseRevision: string;
+  expectedOldRevision: string | null;
+  title: string;
+  body: string;
+  mergeMethod: MergeMethod;
+  requiredChecks: readonly string[];
+  labels: Labels;
+  provenanceDigest: Digest;
+  /** Null means there is no previous open PR on this branch. Fail resolution if unknown. */
+  openPr: number | null;
+  /** Local to the dispatch host. Only a frozen, checked mirror qualifies. */
+  mirror: { path: string; headSha: string } | null;
+}
+
+export interface BrokerApproval {
+  state: ApprovalState;
+  rows: InvocationRow[];
+  notifications: ApprovalEffect[];
+  /** Copied when the gate reads the broker's proposal for this approval. */
+  bindingDigest: Digest;
+}
+
+export interface BrokerAccess {
+  identity: IdentityCheck;
+  access: "allow" | "acl_deny" | "hard_deny";
+  policyRevision: string;
+  revocationClear: boolean;
+  approverEligible: boolean;
+}
+
+/** Serialize even creation. Commit changes to the draft and locked approval before returning. */
+export interface BrokerStore {
+  transaction<T>(operationId: string, work: (tx: BrokerTransaction) => Promise<T>): Promise<T>;
+}
+
+export interface BrokerTransaction {
+  operation: BrokerOperation | null;
+  /** Claim in project scope, rejecting a prior command for a different operation. */
+  claim(proposal: EffectProposal): Promise<void>;
+  /** Resolve the pinned proposal, rechecking current provenance and the mirror on this host.
+   * Keep openPr pinned to the original target even after a new PR has been proved. */
+  resolve(proposal: EffectProposal): Promise<ShipSource>;
+  /** Only the approval linked to this operation, under the same lock used for withdrawal. */
+  lockApproval(approvalId: string): Promise<BrokerApproval | null>;
+  /** Check current identity, fence, ACL, policy, cancellation and approver eligibility under lock. */
+  access(request: StepDispatchRequest, decision: Decision): Promise<BrokerAccess>;
+}
+
+export interface Snapshot {
+  facts: StepScopeFacts;
+  destination: Destination;
+  decision: Decision;
+  action: CodeHostEffectClass;
+  live: CodeHostLiveFacts | null;
+  rendered?: RenderedBody;
+}
+
+export type WriteReceipt = PushReceipt | PrReceipt | MergeReceipt;
+
+export interface Attempt {
+  request: StepDispatchRequest;
+  authorization?: AuthorizationState;
+  check?: FinalCheck;
+  snapshot?: Snapshot;
+  reason?: string;
+  receipt?: WriteReceipt;
+  answer?: StepDisposition;
+}
+
+export interface Observation {
+  stepId: string;
+  ref: string;
+  result: ProbeResult | ProbeFailure;
+  observation?: CodeHostProbeObservation;
+  reconcileAttempt?: number;
+}
+
+export interface BrokerOperation {
+  operationId: string;
+  proposal: EffectProposal;
+  plan: OperationPlan;
+  source: Omit<ShipSource, "mirror">;
+  bindingDigest: Digest;
+  steps: Snapshot[];
+  attempts: Attempt[];
+  observations: Observation[];
+  /** The approval that started this operation. */
+  approvalId?: string;
+  /** Set only by a matching PR probe. */
+  verifiedPrNumber?: number;
+}

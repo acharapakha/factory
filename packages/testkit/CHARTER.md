@@ -14,6 +14,7 @@ imports:
     platform-fault-hook,
     ports,
   ]
+domains: [domain-runs, domain-channel]
 external: []
 entries: [".", "./isolation-manifest"]
 ---
@@ -48,3 +49,5 @@ Whether `startFaults` has run, and whether its point is still armed, in module m
 ### Approval and effect storage proofs
 
 The PostgreSQL tests use the local step-up connector with its port conformance suite and the policy and effects machines through the testkit entry. The fixture accepts the store from the test. It owns no database access.
+
+The live storage proofs pass the domain functions in `testRunRules` and `testChannelRules` to the same repository seams as control.

@@ -15,7 +15,7 @@ test("the shipped ticket pack passes check-pack", () => {
     encoding: "utf8",
   });
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.match(result.stdout, /^packs ok \(authoring, 2 files,/);
+  assert.match(result.stdout, /^packs ok \(authoring, 3 files,/);
 });
 
 test("the ticket pack keeps its shipping and execution policies", () => {

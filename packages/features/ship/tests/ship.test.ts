@@ -1,0 +1,713 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ActivityContractError, validateContract } from "@acharapakha/factory-contracts";
+import {
+  approvalScopeDigest,
+  digest,
+  stepScopeDigest,
+  verifyApprovalScopeDigest,
+  verifyStepScopeDigest,
+} from "@acharapakha/factory-contracts/digest";
+import { base, completed, fixture, head, merged, Store, stage } from "./fixture.ts";
+
+// Why: replay must not publish twice and rework must not inherit an old approval.
+test("plans pin the original request, key the operation by head and base, and update an existing PR", async () => {
+  const { store, proposal, mergeStepId } = await fixture();
+  const plan = store.run["gate.planShip.v1"];
+  assert.deepEqual(
+    proposal.steps.map((s) => [s.stepId, s.destination.effectClass, s.dependsOn]),
+    [
+      ["push", "git_push", []],
+      ["pr", "open_pr", ["push"]],
+      ["merge", "merge", ["pr"]],
+    ],
+  );
+  assert.equal(mergeStepId, "merge");
+  const same = await plan({ ...stage, requestId: "again" });
+  assert.equal(same.proposal.operationKey, proposal.operationKey);
+  assert.equal(same.proposal.inputDigest, proposal.inputDigest);
+  assert.ok(store.source);
+  const { source } = store;
+  store.source = { ...source, baseRevision: merged };
+  const moved = await plan({ ...stage, requestId: "moved-base" });
+  assert.notEqual(moved.proposal.operationKey, proposal.operationKey);
+  store.source = { ...source, headRevision: merged, openPr: 17, expectedOldRevision: head };
+  assert.deepEqual(await plan(stage), { proposal, mergeStepId });
+  const next = await plan({ ...stage, requestId: "rework" });
+  assert.notEqual(next.proposal.operationKey, proposal.operationKey);
+  assert.equal(next.proposal.steps[1]?.actionContract, "update_pr");
+  assert.equal(next.proposal.steps[1]?.probeContract, "pr_matches_digest");
+});
+
+// Why: an absent head cannot produce an approvable plan and the base is never a push destination.
+test("invalid sources stop planning before proposal", async () => {
+  const store = new Store();
+  assert.ok(store.source);
+  store.source.branch = "main";
+  await assert.rejects(store.run["gate.planShip.v1"](stage), /branch/);
+  store.source = null;
+  await assert.rejects(
+    store.run["gate.planShip.v1"](stage),
+    (e) => e instanceof Error && e.constructor.name === "stale_revision" && e.message.includes("headRevision"),
+  );
+  assert.equal(store.plans.size, 0);
+});
+
+// Why: the owner must see the lack of validation and approve all steps, their order, and their evidence together.
+test("one digest-bound owner review covers the push, PR and conditional merge before CI", async () => {
+  const { assess, store, snapshot, proposal, input } = await fixture();
+  snapshot.steps.reverse();
+  const result = await assess();
+  assert.equal(result.variant, "owner_required");
+  assert.ok(result.reasons.includes("tainted_change"));
+  assert.ok(result.reasons.includes("evidence_missing"));
+  const approval = result.approvalScope;
+  assert.equal(approval.kind, "gate");
+  assert.equal(approval.riskTier, "T3");
+  assert.equal(approval.expiresAt, undefined);
+  assert.equal(approval.approverEligibilityRef, "settings");
+  assert.equal(approval.policyRevision, "policy");
+  assert.deepEqual(
+    approval.steps.map((s) => s.stepId),
+    proposal.steps.map((s) => s.stepId),
+  );
+  assert.ok(
+    approval.steps.every(
+      (s) =>
+        verifyStepScopeDigest(s) &&
+        s.evidenceDigest === approval.evidenceDigest &&
+        s.maximumInvocations === 1 &&
+        s.artifactRevision === head,
+    ),
+  );
+  assert.ok(verifyApprovalScopeDigest(approval));
+  const record = store.records.get(result.assessmentRef);
+  assert.ok(record?.bundle);
+  assert.deepEqual(record.approvalScope, approval);
+  assert.equal(record.assessment.ci, "deferred");
+  assert.equal(record.assessment.scopeDigest, approval.scopeDigest);
+  assert.deepEqual(record.assessment.findings.find((f) => f.code === "evidence_missing")?.subjects, [
+    "validation_report",
+  ]);
+  assert.ok(validateContract("urn:factory:security:ApprovalEvidenceBundle:1", record.bundle).ok);
+  assert.deepEqual(record.bundle.labels.sSources, ["private"]);
+  assert.ok(record.review);
+  assert.equal(record.review.approvalId, undefined);
+  assert.equal(record.review.scopeDigest, undefined);
+  assert.equal(record.bindingDigest, snapshot.operation?.bindingDigest);
+  assert.deepEqual(store.targets, [
+    {
+      repo: snapshot.source.repo,
+      branch: "topic",
+      baseBranch: "main",
+      headSha: head,
+      effectClass: "git_push",
+      pushedCommitTree: { commitSha: head, mirrorPath: "/mirror" },
+    },
+  ]);
+  assert.deepEqual(await assess(), result);
+  assert.equal(store.records.size, 1);
+  const retry = await assess({ ...input, previousApprovalId: approval.approvalId });
+  assert.equal(retry.variant, "owner_required");
+  assert.notEqual(retry.approvalScope.approvalId, approval.approvalId);
+  assert.notEqual(retry.approvalScope.scopeDigest, approval.scopeDigest);
+});
+
+// Why: no missing, incomplete or foreign input can become an owner override.
+test("unbound facts are named in the stored failure", async () => {
+  const cases: [string, (f: Awaited<ReturnType<typeof fixture>>) => void][] = [
+    [
+      "operation",
+      ({ store }) => {
+        store.snapshot = null;
+      },
+    ],
+    [
+      "operation",
+      ({ proposal }) => {
+        proposal.scope.traversalId = "elsewhere";
+      },
+    ],
+    [
+      "operationState",
+      ({ snapshot }) => {
+        assert.ok(snapshot.operation);
+        snapshot.operation.state = "complete";
+      },
+    ],
+    [
+      "changeSummary",
+      ({ snapshot }) => {
+        assert.ok(snapshot.summary);
+        snapshot.summary.truncated = true;
+      },
+    ],
+    [
+      "changeSummary",
+      ({ snapshot }) => {
+        assert.ok(snapshot.summary);
+        snapshot.summary.headRevision = base;
+      },
+    ],
+    [
+      "changeSet",
+      ({ snapshot }) => {
+        assert.ok(snapshot.changeSet);
+        snapshot.changeSet.headRevision = base;
+      },
+    ],
+    [
+      "labels",
+      ({ snapshot }) => {
+        assert.ok(snapshot.changeSet);
+        snapshot.changeSet.labels = null;
+      },
+    ],
+    [
+      "settings",
+      ({ snapshot }) => {
+        snapshot.settings = null;
+      },
+    ],
+    [
+      "policyVersion",
+      ({ snapshot }) => {
+        snapshot.policy = null;
+      },
+    ],
+    [
+      "stepScopeFacts",
+      ({ snapshot }) => {
+        snapshot.steps.pop();
+      },
+    ],
+    [
+      "stepScopeFacts.push",
+      ({ snapshot }) => {
+        Reflect.deleteProperty(snapshot.steps, 0);
+      },
+    ],
+    [
+      "stepScopeFacts.merge",
+      ({ snapshot }) => {
+        snapshot.steps[2]?.conditions.pop();
+      },
+    ],
+    [
+      "stepScopeFacts.merge",
+      ({ snapshot }) => {
+        snapshot.steps[2]?.conditions.shift();
+      },
+    ],
+    [
+      "artifactRevision.pr",
+      ({ snapshot }) => {
+        const pr = snapshot.steps[1];
+        assert.ok(pr);
+        pr.artifactRevision = base;
+      },
+    ],
+    [
+      "evidence",
+      ({ snapshot }) => {
+        snapshot.evidence = [];
+      },
+    ],
+    [
+      "headIncludesBase",
+      ({ store, snapshot }) => {
+        for (const step of snapshot.steps) step.headIncludesBase = true;
+        store.live = { ...store.live, headIncludesBase: { status: "unknown", reason: "ancestry_unverified" } };
+      },
+    ],
+    [
+      "headIncludesBase",
+      ({ store }) => {
+        store.live = {
+          ...store.live,
+          headIncludesBase: { status: "known", headSha: merged, baseBranch: "main", baseSha: base, includesBase: true },
+        };
+      },
+    ],
+    [
+      "branchHead",
+      ({ store }) => {
+        store.live = { ...store.live, ref_state: { status: "unknown", reason: "timeout" } };
+      },
+    ],
+
+    [
+      "operation",
+      ({ input }) => {
+        input.operationKey = "other";
+      },
+    ],
+    [
+      "actor",
+      ({ snapshot }) => {
+        snapshot.actor.kind = "run";
+      },
+    ],
+    [
+      "proposal",
+      ({ proposal }) => {
+        proposal.inputDigest = digest("different");
+      },
+    ],
+    [
+      "stepScopeFacts.push",
+      ({ snapshot }) => {
+        const push = snapshot.steps[0];
+        assert.ok(push);
+        push.operationKey = "other";
+      },
+    ],
+    [
+      "targetRef.push",
+      ({ snapshot }) => {
+        const push = snapshot.steps[0];
+        assert.ok(push);
+        push.targetRef.system = "other";
+      },
+    ],
+    [
+      "expectedOldRevision",
+      ({ snapshot }) => {
+        const push = snapshot.steps[0];
+        assert.ok(push);
+        push.targetRef.revision = base;
+      },
+    ],
+    [
+      "baseRevision",
+      ({ snapshot }) => {
+        const merge = snapshot.steps[2];
+        assert.ok(merge);
+        merge.targetRef.revision = merged;
+        merge.conditions[0] = { variant: "base_precondition", parameters: { base: merged } };
+      },
+    ],
+    [
+      "checks",
+      ({ store }) => {
+        store.live = {
+          ...store.live,
+          checks_on_head: { status: "known", checks: { headSha: merged, overall: "green", entries: [] } },
+        };
+      },
+    ],
+    [
+      "evidence",
+      ({ snapshot }) => {
+        const diff = snapshot.evidence[0];
+        assert.ok(diff);
+        diff.digest = digest("other");
+      },
+    ],
+  ];
+  for (const [name, alter] of cases) {
+    const f = await fixture();
+    alter(f);
+    const result = await f.assess();
+    assert.equal(result.variant, "failed", name);
+    assert.equal(result.reasonCode, "inputs_unbound", name);
+    const record = f.store.records.get(result.assessmentRef);
+    assert.deepEqual(record?.assessment.findings[0]?.subjects, [name]);
+    assert.equal(record?.approvalScope, undefined);
+  }
+});
+
+// Why: branch movement and an old validation result must reach the domain even if stored step facts look good.
+test("the gate uses live ancestry, the expected remote ref and the committed validation report", async () => {
+  const { store, snapshot, assess } = await fixture({ expectedOldRevision: base });
+  for (const step of snapshot.steps) {
+    step.headIncludesBase = true;
+    step.branchHead = base;
+  }
+  const original = store.live;
+  store.live = {
+    ...original,
+    headIncludesBase: { status: "known", headSha: head, baseBranch: "main", baseSha: merged, includesBase: false },
+  };
+  assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "head_moved" });
+  store.live = { ...original, ref_state: { status: "known", state: "present", sha: merged } };
+  assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "head_moved" });
+  store.live = original;
+  snapshot.validation = { status: "present", headRevision: base, passed: true };
+  assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "validation_failed" });
+  snapshot.validation = { status: "present", headRevision: head, passed: false };
+  assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "validation_failed" });
+});
+
+// Why: renaming a protected file must not lose the old path or erase the declared scope.
+test("classifies both halves of a rename using policy and scope globs", async () => {
+  const { snapshot, assess, store } = await fixture();
+  assert.ok(snapshot.summary && snapshot.policy);
+  snapshot.policy.protectedPaths = ["private/**"];
+  snapshot.policy.oneWayPaths = ["private/**"];
+  snapshot.summary.files.push({
+    path: "private/original",
+    status: "deleted",
+    additions: 0,
+    deletions: 1,
+    binary: false,
+  });
+  const result = await assess();
+  assert.partialDeepStrictEqual(result, { variant: "failed", reasonCode: "out_of_scope" });
+  const findings = store.records.get(result.assessmentRef)?.assessment.findings;
+  assert.deepEqual(findings?.find((f) => f.code === "one_way_door")?.subjects, ["private/original"]);
+  assert.deepEqual(findings?.find((f) => f.code === "protected_path")?.subjects, ["private/original"]);
+});
+
+// Why: an already pushed branch after denial needs a CI finding and must never receive new authority.
+test("a denied merge can report red CI on the pushed head only", async () => {
+  const { store, snapshot, assess } = await fixture();
+  assert.ok(snapshot.operation);
+  snapshot.operation.state = "needs_owner";
+  snapshot.operation.mergeDenied = true;
+  store.live = {
+    ...store.live,
+    ref_state: { status: "known", state: "present", sha: head },
+    checks_on_head: { status: "known", checks: { headSha: head, overall: "failed", entries: [] } },
+  };
+  assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "ci_failed" });
+  store.live = {
+    ...store.live,
+    checks_on_head: { status: "known", checks: { headSha: head, overall: "green", entries: [] } },
+  };
+  assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "inputs_unbound" });
+  store.live = { ...store.live, checks_on_head: { status: "unknown", reason: "timeout" } };
+  const failed = await assess();
+  assert.deepEqual(store.records.get(failed.assessmentRef)?.assessment.findings[0]?.subjects, ["checks"]);
+});
+
+// Why: the workflow cannot show a scope if evidence storage failed, or ask to approve deployment.
+test("assessment requires a commit and refuses deployment", async () => {
+  const { store, assess, input } = await fixture();
+  const result = await assess({ ...input, gateKind: "deploy" });
+  assert.partialDeepStrictEqual(result, {
+    variant: "failed",
+    reasonCode: "unsupported_gate_kind",
+  });
+  assert.partialDeepStrictEqual(store.records.get(result.assessmentRef)?.assessment.findings[0], {
+    rule: "B1",
+    subjects: [],
+    subjectCount: 0,
+  });
+  store.recordAssessment = async () => {
+    throw new Error("offline");
+  };
+  await assert.rejects(assess(), /offline/);
+});
+
+// Why: accepting the task head instead of the resulting commit would attest to different bytes.
+test("records the merge with its approval, preserves unknown ancestry and detects conflicting retries", async () => {
+  const { store, accept, input, merge } = await completed();
+  const revision = await accept();
+  assert.deepEqual(revision, store.saved);
+  assert.deepEqual(revision.target, { system: "host", object: "org/repo:refs/heads/main", revision: merged });
+  assert.equal(revision.revisionDigest, digest({ ...revision.target }));
+  assert.equal(revision.integrityDecisionRef, input.approvalId);
+  assert.ok(revision.evidenceRefs.includes(merge.assessment.assessmentId));
+  assert.deepEqual(revision.parents, []);
+  assert.deepEqual(revision.snapshotLabels.sSources, ["proof"]);
+  assert.ok(revision.snapshotLabels.uSources.includes("text"));
+  assert.deepEqual(await accept(), revision);
+  merge.approver = { ...merge.approver, actorId: "different" };
+  await assert.rejects(accept(), /IDEMPOTENCY_CONFLICT/);
+  assert.equal(store.saved?.approver.actorId, "owner");
+});
+
+// Why: only a recorded first parent on this branch can supply inherited labels.
+test("inherits the accepted first parent's labels and refuses a different branch", async () => {
+  const { accept, merge } = await completed();
+  const parentRun = await completed({ baseRevision: "4".repeat(40) });
+  parentRun.merge.completion.mergedRevision = base;
+  parentRun.merge.completion.evidenceRef = "prior-proof";
+  const parent = await parentRun.accept();
+  merge.parent = parent;
+  const result = await accept();
+  assert.deepEqual(result.parents, [parent.revisionRef]);
+  assert.deepEqual(result.snapshotLabels.sSources, ["prior-proof"]);
+  merge.parent.target.object = "another";
+  merge.parent.revisionDigest = digest({ ...merge.parent.target });
+  await assert.rejects(accept(), /parent/);
+});
+
+// Why: an unrelated approval, incomplete operation or mismatched completion cannot attest a revision.
+test("requires completed evidence bound to the exact approved operation and merge", async () => {
+  const wrongStep = await completed();
+  wrongStep.input.mergeStepId = "push";
+  await assert.rejects(wrongStep.accept(), /ship plan/);
+  assert.equal(wrongStep.store.saved, null);
+  const incomplete = await completed();
+  incomplete.merge.approval.scope.steps.pop();
+  await assert.rejects(incomplete.accept(), { details: ["approval"] });
+  const changes: ((f: Awaited<ReturnType<typeof completed>>) => void)[] = [
+    ({ input }) => {
+      input.approvalId = "other";
+    },
+    ({ merge }) => {
+      merge.approval.scope.approvalId = "other";
+    },
+    ({ merge }) => {
+      merge.state = "in_progress";
+    },
+    ({ merge }) => {
+      merge.approval = { ...merge.approval, tag: "denied" };
+    },
+    ({ merge }) => {
+      merge.assessment.operationKey = "other";
+    },
+    ({ merge }) => {
+      merge.completion.baseBranch = "elsewhere";
+    },
+    ({ merge }) => {
+      merge.completion.stepId = "pr";
+    },
+    ({ merge }) => {
+      const diff = merge.bundle.items[0];
+      assert.ok(diff);
+      diff.digest = digest("another");
+    },
+    ({ merge }) => {
+      merge.completion.headRevision = base;
+    },
+    ({ merge }) => {
+      merge.completion.mergedRevision = "not-a-commit";
+    },
+    ({ merge }) => {
+      merge.completion.approvalId = "other";
+    },
+    ({ merge }) => {
+      merge.assessment.labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+    },
+    ({ merge }) => {
+      merge.approval.scope.evidenceRefs = [];
+    },
+  ];
+  for (const change of changes) {
+    const f = await completed();
+    change(f);
+    await assert.rejects(f.accept(), ActivityContractError);
+    assert.equal(f.store.saved, null);
+  }
+});
+
+// Why: the same host must resolve every target, including an update of an existing PR.
+test("plans refuse unsafe coordinates, split or missing hosts and unsupported merge proof", async () => {
+  const store = new Store();
+  assert.ok(store.source);
+  const original = store.source;
+  const plan = () => store.run["gate.planShip.v1"](stage);
+  for (const repo of [
+    { owner: "", name: "repo" },
+    { owner: "org", name: ".." },
+    { owner: "org/repo", name: "other" },
+    { owner: "org", name: "repo", defaultBranch: "bad//name" },
+  ]) {
+    store.source = { ...original, repo };
+    await assert.rejects(plan(), { details: ["repo"] });
+  }
+  for (const id of ["push", "pr", "merge"] as const) {
+    store.source = structuredClone(original);
+    const destination = store.source.destinations[id];
+    delete destination.connectorInstanceId;
+    await assert.rejects(plan(), /connectorInstanceId/);
+    destination.connectorInstanceId = "other";
+    await assert.rejects(plan(), /connectorInstanceId/);
+  }
+  store.source = { ...original, mergeMethod: "rebase" };
+  await assert.rejects(plan(), { details: ["mergeMethod"] });
+});
+
+// Why: a missing target must fail before hashing a proposal or asking for approval.
+test("missing target references are named before plan and gate digests are computed", async () => {
+  const { snapshot, store, assess } = await fixture();
+  Reflect.deleteProperty(snapshot.source.destinations.merge, "targetRef");
+  await assert.rejects(store.run["gate.planShip.v1"]({ ...stage, requestId: "new" }), { details: ["targetRef.merge"] });
+  const result = await assess();
+  assert.partialDeepStrictEqual(result, { variant: "failed", reasonCode: "inputs_unbound" });
+  assert.deepEqual(store.records.get(result.assessmentRef)?.assessment.findings[0]?.subjects, ["proposal"]);
+});
+
+// Why: every public string needs an affirmative classification before a proposal is stored.
+test("private and unclassified branch and PR text stop planning", async () => {
+  for (const field of ["branch", "title", "body"] as const) {
+    const store = new Store();
+    assert.ok(store.source);
+    store.source.textVisibility[field] = "private";
+    await assert.rejects(store.run["gate.planShip.v1"](stage), { details: [field] });
+    Reflect.deleteProperty(store.source.textVisibility, field);
+    await assert.rejects(store.run["gate.planShip.v1"](stage), { details: [field] });
+    assert.equal(store.plans.size, 0);
+  }
+});
+
+// Why: a changed connector or merge method must invalidate a plan even when the head is unchanged.
+test("each planned step commits to the source host and PR and merge binds its method", async () => {
+  const { store, proposal } = await fixture();
+  assert.ok(store.source);
+  for (const d of Object.values(store.source.destinations)) d.connectorInstanceId = "elsewhere";
+  const moved = await store.run["gate.planShip.v1"]({ ...stage, requestId: "moved" });
+  const updated = await fixture({ openPr: 17 });
+  for (const [i, step] of proposal.steps.entries()) {
+    assert.notEqual(step.inputDigest, moved.proposal.steps[i]?.inputDigest);
+    assert.notEqual(step.inputDigest, updated.proposal.steps[i]?.inputDigest);
+  }
+  const squash = await fixture({ mergeMethod: "squash" });
+  assert.notEqual(proposal.steps[2]?.inputDigest, squash.proposal.steps[2]?.inputDigest);
+});
+
+// Why: neither a new PR nor an existing PR can authorize a different host, repository, branch or number.
+test("the gate checks each broker target before asking for approval", async () => {
+  for (const openPr of [null, 17]) {
+    const { snapshot, store, assess } = await fixture({ openPr });
+    assert.equal((await assess()).variant, "owner_required");
+    for (const step of snapshot.steps) {
+      const original = step.targetRef;
+      for (const target of [
+        { ...original, object: original.object.replace("org/repo", "other/repo") },
+        { ...original, object: original.object.replace("topic", "other").replace("#17", "#18") },
+        { ...original, system: "other" },
+        ...(step.stepId === "pr" ? [{ ...original, revision: base }] : []),
+      ]) {
+        step.targetRef = target;
+        const result = await assess();
+        assert.partialDeepStrictEqual(result, { variant: "failed", reasonCode: "inputs_unbound" });
+        assert.deepEqual(store.records.get(result.assessmentRef)?.assessment.findings[0]?.subjects, [
+          `targetRef.${step.stepId}`,
+        ]);
+      }
+      step.targetRef = original;
+    }
+  }
+});
+
+// Why: valid digests alone cannot make a different target or action part of the proved operation.
+test("accept checks every step in a freshly digested approval against the source", async () => {
+  for (const [index, field] of [
+    [2, "object"],
+    [2, "system"],
+    [2, "action"],
+    [1, "object"],
+    [0, "system"],
+    [0, "object"],
+    [1, "system"],
+  ] as const) {
+    const { merge, accept, store } = await completed({ openPr: 17 });
+    const scope = merge.approval.scope;
+    const step = scope.steps[index];
+    assert.ok(step);
+    if (field === "action") step.action = "update_pr";
+    else step.targetRef[field] = field === "system" ? "other" : "org/repo#18";
+    const { stepScopeDigest: _, ...fields } = step;
+    step.stepScopeDigest = stepScopeDigest(fields);
+    const { scopeDigest: __, ...rest } = scope;
+    scope.scopeDigest = approvalScopeDigest(rest);
+    merge.assessment.scopeDigest = scope.scopeDigest;
+    assert.ok(verifyApprovalScopeDigest(scope));
+    await assert.rejects(accept(), { details: [`${step.stepId} scope`] });
+    assert.equal(store.saved, null);
+  }
+});
+
+// Why: both supported merge proofs identify the approved base, even without an accepted parent record.
+test("merge and squash require a valid distinct first parent equal to the approved base", async () => {
+  for (const mergeMethod of ["merge", "squash"] as const) {
+    const { merge, accept, store } = await completed({ mergeMethod });
+    for (const firstParent of ["9".repeat(40), "bad", merged, undefined]) {
+      Object.assign(merge.completion, { firstParent });
+      await assert.rejects(accept(), { details: ["merge evidence"] });
+      assert.equal(store.saved, null);
+    }
+    merge.completion.firstParent = base;
+    merge.completion.mergedRevision = base;
+    await assert.rejects(accept(), { details: ["merge evidence"] });
+    merge.completion.mergedRevision = merged;
+    assert.equal((await accept()).target.revision, merged);
+  }
+});
+
+// Why: the owner must see missing CI when a check read fails or the branch is already at head.
+test("only checks awaiting a new push may be deferred", async () => {
+  for (const expectedOldRevision of [head, null]) {
+    const { store, snapshot, assess } = await fixture({ expectedOldRevision });
+    snapshot.validation = { status: "present", headRevision: head, passed: true };
+    for (const checks of [
+      { status: "unknown", reason: "truncated_checks" },
+      { status: "unknown", reason: "timeout" },
+      { status: "unknown", reason: "missing_permission" },
+      { status: "unknown", reason: "unverified_404" },
+      { status: "not_applicable" },
+      store.live.checks_on_head,
+    ] as const) {
+      store.live = { ...store.live, checks_on_head: checks };
+      const deferred =
+        expectedOldRevision !== head && (checks.status !== "unknown" || checks.reason === "unverified_404");
+      const result = await assess();
+      assert.equal(result.variant, "owner_required");
+      const record = store.records.get(result.assessmentRef)?.assessment;
+      assert.equal(record?.ci, deferred ? "deferred" : "missing");
+      assert.deepEqual(
+        record?.findings.find((f) => f.code === "evidence_missing")?.subjects,
+        deferred ? undefined : ["ci_result"],
+      );
+    }
+  }
+});
+
+// Why: the workflow needs a diagnosis after a denied merge even after routing supersedes the operation.
+test("reassessment returns CI and movement reasons without granting fresh authority", async () => {
+  const { store, snapshot, assess, input } = await fixture();
+  assert.ok(snapshot.operation);
+  snapshot.operation.mergeDenied = true;
+  snapshot.operation.state = "superseded_by_route";
+  const request = { ...input, previousApprovalId: "prior" };
+  store.live = {
+    ...store.live,
+    ref_state: { status: "known", state: "present", sha: head },
+    checks_on_head: { status: "known", checks: { headSha: head, overall: "failed", entries: [] } },
+  };
+  assert.partialDeepStrictEqual(await assess(request), { variant: "failed", reasonCode: "ci_failed" });
+  store.live = { ...store.live, ref_state: { status: "known", state: "present", sha: merged } };
+  assert.partialDeepStrictEqual(await assess(request), { variant: "failed", reasonCode: "head_moved" });
+  store.live = {
+    ...store.live,
+    ref_state: { status: "known", state: "present", sha: head },
+    checks_on_head: { status: "unknown", reason: "timeout" },
+  };
+  const result = await assess(request);
+  assert.partialDeepStrictEqual(result, { variant: "failed", reasonCode: "inputs_unbound" });
+  assert.deepEqual(store.records.get(result.assessmentRef)?.assessment.findings[0]?.subjects, ["checks"]);
+  assert.ok([...store.records.values()].every((r) => !r.approvalScope && r.assessment.previousApprovalId === "prior"));
+});
+
+// Why: a missing reader field must yield a durable, named failure even when it cannot be fingerprinted.
+test("undefined evidence never reaches the canonical encoder", async () => {
+  for (const name of ["validation", "steers", "amendments", "justifications", "declaredScope"]) {
+    const { snapshot, assess, store } = await fixture();
+    Reflect.set(snapshot, name, undefined);
+    const result = await assess();
+    Reflect.deleteProperty(snapshot, name);
+    assert.deepEqual(await assess(), result);
+    assert.partialDeepStrictEqual(result, { variant: "failed", reasonCode: "inputs_unbound" });
+    assert.deepEqual(store.records.get(result.assessmentRef)?.assessment.findings[0]?.subjects, [name]);
+  }
+  const { snapshot, assess } = await fixture();
+  Object.assign(snapshot.validation, { evidenceRefs: undefined });
+  assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "inputs_unbound" });
+});
+
+// Why: an empty project policy cannot erase migration or SQL risk.
+test("migration and SQL paths are one-way by default", async () => {
+  const { snapshot, assess, store } = await fixture();
+  assert.ok(snapshot.summary);
+  const paths = ["src/migrations/change.ts", "src/schema.sql"];
+  snapshot.summary.files = paths.map((path) => ({ path, status: "added", additions: 1, deletions: 0, binary: false }));
+  const result = await assess();
+  assert.equal(result.variant, "owner_required");
+  const record = store.records.get(result.assessmentRef)?.assessment;
+  assert.deepEqual(record?.findings.find((f) => f.code === "one_way_door")?.subjects, paths);
+  assert.equal(record?.questions.find((q) => q.question === "reversibility")?.answer, "one_way");
+});

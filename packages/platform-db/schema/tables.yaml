@@ -93,3 +93,32 @@ tables:
   effect_commands: { owner: platform, scope: tenant }
   steps: { owner: platform, scope: tenant }
   step_invocations: { owner: platform, scope: tenant }
+
+  # Session storage and channel custody
+  attempts: { owner: session, scope: tenant }
+  run_fences: { owner: session, scope: tenant }
+  runs: { owner: session, scope: tenant }
+  turns: { owner: session, scope: tenant }
+  turn_reservations: { owner: session, scope: tenant }
+  session_assemblies: { owner: session, scope: tenant }
+  assembly_results: { owner: session, scope: tenant }
+  transcripts: { owner: session, scope: tenant }
+  change_summaries: { owner: session, scope: tenant }
+  run_tokens: { owner: session, scope: global }
+  staged_messages: { owner: messaging, scope: tenant }
+  messages: { owner: messaging, scope: tenant }
+  deliveries: { owner: messaging, scope: tenant }
+  resolutions: { owner: messaging, scope: tenant }
+  asks: { owner: messaging, scope: tenant }
+  spawn_intents: { owner: messaging, scope: tenant }
+  runtime_releases: { owner: platform, scope: tenant }
+  runtime_revocations: { owner: platform, scope: tenant }
+  active_release: { owner: platform, scope: tenant }
+  item_manifests: { owner: platform, scope: tenant }
+  stage_runtime_pins: { owner: platform, scope: tenant }
+  capacity_pools: { owner: platform, scope: tenant }
+  capacity_reservations: { owner: platform, scope: tenant }
+co_writes:
+  activity: session.commitTurn
+  owner: messaging
+  tables: [deliveries, messages, staged_messages, asks, spawn_intents]

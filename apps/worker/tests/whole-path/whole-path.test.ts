@@ -36,7 +36,8 @@ describe("the whole path", () => {
       const { item, lastEscalation } = await ticket.end();
       assert.deepEqual([item.tag, lastEscalation], ["closed", null]);
       assert.deepEqual(world.codeHost, { main: mergeOf(commit("a")), branch: commit("a"), pullRequest: "merged" });
-      assert.equal(world.count("effect.dispatch.v1"), 3);
+      // Three steps, and one more ask for the merge: CI was not finished at the first.
+      assert.equal(world.count("effect.dispatch.v1"), 4);
       assert.equal(world.count("session.runTurn.v1"), 1);
       clean(ticket);
     });
@@ -87,6 +88,38 @@ describe("the whole path", () => {
     });
   });
 
+  // Why: a run waits for an answer to a due check-in before it goes on. Nobody looks at one yet, so the item has to let
+  // the run go on, or both wait for ever.
+  test("a run with a check-in due is let go on and finishes", async () => {
+    await lab.ticket(TABLE, async (ticket) => {
+      const { world } = ticket;
+      world.checkIns = 1;
+      await ticket.start();
+      await ticket.committed();
+      await ticket.mail();
+      await ticket.resolve(await ticket.asked(), "approved");
+      const { item } = await ticket.end();
+      assert.equal(item.tag, "closed");
+      assert.equal(world.count("session.runTurn.v1"), 2);
+      clean(ticket);
+    });
+  });
+
+  // Why: a run that has to leave its provider ends without a result. No other run is started for it, so the item must
+  // end and say why.
+  test("a run that needs another provider ends the item with that reason", async () => {
+    await lab.ticket(TABLE, async (ticket) => {
+      const { world } = ticket;
+      world.losses = 1;
+      world.providerGone = true;
+      await ticket.start();
+      const { item, lastEscalation } = await ticket.end();
+      assert.deepEqual([item.tag, lastEscalation], ["failed", "run_needs_another_provider"]);
+      nothingShipped(ticket);
+      clean(ticket);
+    });
+  });
+
   // Why: two starts of one ticket must not become two runs, two approvals or two merges.
   test("a second start of a running ticket joins the first", async () => {
     await lab.ticket(TABLE, async (ticket) => {
@@ -99,7 +132,7 @@ describe("the whole path", () => {
       const { item } = await ticket.end();
       assert.equal(item.tag, "closed");
       assert.deepEqual([world.items.size, world.runs.size, world.approvals.size], [1, 1, 1]);
-      assert.equal(world.count("effect.dispatch.v1"), 3);
+      assert.equal(world.count("effect.dispatch.v1"), 4);
       clean(ticket);
     });
   });
