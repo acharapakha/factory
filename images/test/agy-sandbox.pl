@@ -5,6 +5,8 @@
 #   perl agy-sandbox.pl stand-in <step> <command...>
 #                                         the same setup made here, leaving out <step> ("none":
 #                                         nothing), then the command runs in it
+#   perl agy-sandbox.pl untraced <command...>
+#                                         the command runs in a child the kernel attaches no tracer to
 # The steps and their arguments are agy 1.6.1's, from strace.
 use strict;
 use warnings;
@@ -108,6 +110,16 @@ sub facts {
   }
 }
 
+# Runs the command in a child no tracer is attached to (CLONE_UNTRACED), in no sandbox.
+sub untraced {
+  my (@command) = @_;
+  my $pid = syscall($NR{clone}, 0x800000 | POSIX::SIGCHLD, $zero, $zero, $zero, $zero);
+  die "clone: $!\n" if $pid < 0;
+  if ($pid == 0) { exec { $command[0] } @command }
+  waitpid $pid, 0;
+  exit($? >> 8);
+}
+
 sub real {
   my @deny  = qw(clone3 setns pivot_root mount umount2 move_mount unshare);
   my @rules = (
@@ -154,4 +166,4 @@ sub real {
 
 my ($mode, @rest) = @ARGV;
 $| = 1;
-$mode eq 'real' ? real() : stand_in(@rest);
+$mode eq 'real' ? real() : $mode eq 'untraced' ? untraced(@rest) : stand_in(@rest);

@@ -122,12 +122,12 @@ sub preflight {
     # Then what a command's sandbox adds: a host path bound read-only, a fresh /dev/shm, the root
     # made read-only and switched to.
     my $done = sub { $_[1] == 0 or $fail->("$_[0]: $!") };
-    my ($usr, $susr, $sdev, $name, $rdonly) = ('/usr', "$sandbox/usr", "$sandbox/dev", 'sandbox', pack('Q4', 1, 0, 0, 0));
-    mkdir $_ or $fail->("mkdir: $!") for $susr, $sdev;
+    my ($usr, $susr, $sshm, $name, $rdonly) = ('/usr', "$sandbox/usr", "$sandbox/dev/shm", 'sandbox', pack('Q4', 1, 0, 0, 0));
+    mkdir $_ or $fail->("mkdir: $!") for $susr, "$sandbox/dev", $sshm;
     $mount->($usr, $susr, $zero, 0x45000);     # MS_BIND|MS_REC|MS_PRIVATE
     # AT_FDCWD; AT_SYMLINK_NOFOLLOW|AT_RECURSIVE; MOUNT_ATTR_RDONLY
     $done->("mount_setattr $susr", syscall($SYS_MOUNT_SETATTR, -100, $susr, 0x8100, $rdonly, 32));
-    $mount->($tmpfs, $sdev, $tmpfs, 0x6);      # MS_NOSUID|MS_NODEV
+    $mount->($tmpfs, $sshm, $tmpfs, 0x6);      # MS_NOSUID|MS_NODEV
     $mount->($none, $sandbox, $zero, 0x1021);  # MS_BIND|MS_REMOUNT|MS_RDONLY
     $done->('pivot_root', syscall($SYS_PIVOT_ROOT, $sandbox, $sandbox));
     $done->('umount2 /', syscall($SYS_UMOUNT2, $root, 2));    # MNT_DETACH

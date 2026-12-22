@@ -69,7 +69,7 @@ A `failed` probe can never be lifted this way.
 
 1. The exception is decided by the owner per CLI, and recorded.
 2. It applies to that CLI's image only; every other image runs the profile unchanged.
-3. It holds only the least the sandbox needs to start and to finish its setup for a command, found by measurement: each syscall, flag, argument and path is dropped in turn, and anything whose removal does not stop the sandbox is left out. Where a rule can name arguments (syscall flags, filesystem types, mount targets), it names the measured ones only. Each entry carries its reason.
+3. It holds only the least the sandbox needs to start and to finish its setup for a command, found by measurement: each syscall, flag, argument and path is dropped in turn, and anything whose removal does not stop the sandbox is left out. Where a rule can name arguments (syscall flags, filesystem types, mount targets), it names the measured ones only. An entry may also tighten a base rule for that image. Each entry carries its reason.
 4. The image's entry point makes the CLI fail closed from the kernel's view, never from anything the CLI or the agent can write, such as a log:
    - **Before the CLI starts**, it takes the same steps the CLI's sandbox takes for a command: namespaces, mounts, the new root. If the kernel refuses any step, the CLI is never started, so nothing of the agent's can run.
    - **While the CLI runs**, every process under it is traced. A process about to run any program but the CLI's own binary must be in a **finished** sandbox, or everything under the CLI is killed at that exec, before the program's first instruction. A new user namespace alone is not enough: a sandbox half built has one too. Finished is the measured end state of the CLI's setup: its own user, mount, PID and UTS namespaces, one new read-only root with the old one detached, no capability in any set, and a seccomp filter added to the container's, which the CLI loads last. Everything under the CLI dies with the entry point.
@@ -91,7 +91,9 @@ A `failed` probe can never be lifted this way.
   - The entry point catches a command run outside the sandbox. It does not judge what the CLI does in its own process: a CLI tool that reads files itself, not through a command, is not covered by the CLI's terminal sandbox. Probe vector 1 settles that per CLI.
   - The entry point sees that the CLI's sandbox is finished, not how good it is: it cannot see what the added seccomp filter denies, or whether the paths the CLI put in the new root hide the login. The probe settles that.
   - `no-new-privileges` is set on the whole container, so it says nothing about the CLI's sandbox and is not checked.
-  - Code already running in the entry point's namespaces could start an untraced child. The only such code is the CLI itself, since every other program is killed at its exec.
+  - A child started with `CLONE_UNTRACED` has no tracer. So the seccomp policy of an image with a tracer refuses that flag in every clone rule, and `clone3` stays refused, because seccomp cannot see its flags.
+  - Some of the exception stays wide, because the values come from the CLI's rules for a run, which are not known without a login: which host paths it binds, which targets under its new root it binds, hides or covers with a tmpfs. AppArmor limits these to targets under that root. The fixed paths (`/dev/shm`, the new root, its `/proc`, `pivot_root`, and the one unmount, at `/`) are pinned. Any process that makes the allowed namespaces can use these calls, inside its own namespaces only.
+  - Seccomp cannot see arguments in memory: the attributes of `mount_setattr`, and every path. A host without AppArmor therefore has no path limit; the kernel still confines each call to namespaces the caller owns.
 
 The alternative, `proxy_injected` for that CLI, keeps the strict profile. It is kept as a fallback design and is not built in the first milestones.
 

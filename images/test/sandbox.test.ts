@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const imagesDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -47,9 +48,17 @@ interface SeccompRule {
   }[];
 }
 
-/** One loosening of the profile for one image, with the reason it is needed. */
+/** One rule of the base seccomp policy, by its syscall and arguments, with tighter arguments. */
+interface SeccompNarrowing {
+  readonly names: readonly string[];
+  readonly from: NonNullable<SeccompRule["args"]>;
+  readonly to: NonNullable<SeccompRule["args"]>;
+}
+
+/** One change of the profile for one image, with the reason it is needed. */
 type Exception =
   | { readonly seccompAllow: SeccompRule; readonly reason: string }
+  | { readonly seccompNarrow: SeccompNarrowing; readonly reason: string }
   | { readonly appArmor: string; readonly reason: string }
   | { readonly unmaskPaths: string; readonly reason: string };
 
@@ -119,6 +128,7 @@ interface ProbeReport {
   readonly namespaces: {
     readonly unshareUser: string;
     readonly clones: Env;
+    readonly untraced: Env;
     readonly clone3: string;
     readonly mountHere: string;
     readonly mountsInSandbox: Env;
@@ -188,14 +198,28 @@ const runtimeMasks = (
 };
 
 const seccompFiles = new Map<ImageName, string>();
-/** The image's seccomp policy: the profile's file, plus the image's own allow rules appended. */
+/** The image's seccomp policy: the profile's file, its narrowed rules replaced, its allow rules appended. */
 const seccompFile = (image: ImageName): string => {
   const base = join(imagesDir, "sandbox-base", profile.seccomp);
   const rules = exceptionsOf(image).flatMap((e) => ("seccompAllow" in e ? [e.seccompAllow] : []));
-  if (rules.length === 0) return base;
+  const narrowings = exceptionsOf(image).flatMap((e) => ("seccompNarrow" in e ? [e.seccompNarrow] : []));
+  if (rules.length === 0 && narrowings.length === 0) return base;
   const known = seccompFiles.get(image);
   if (known !== undefined) return known;
-  const policy: { readonly syscalls: unknown[] } = JSON.parse(readFileSync(base, "utf8"));
+  const policy: { readonly syscalls: (SeccompRule & Readonly<Record<string, unknown>>)[] } = JSON.parse(
+    readFileSync(base, "utf8"),
+  );
+  for (const { names, from, to } of narrowings) {
+    const matches = policy.syscalls.flatMap((rule, i) =>
+      isDeepStrictEqual([rule.names, rule.args], [names, from]) ? [i] : [],
+    );
+    const [index] = matches;
+    const rule = index === undefined ? undefined : policy.syscalls[index];
+    if (matches.length !== 1 || index === undefined || rule === undefined) {
+      throw new Error(`${image}: ${matches.length} base seccomp rules match the one to narrow (${names.join(", ")})`);
+    }
+    policy.syscalls[index] = { ...rule, args: to };
+  }
   policy.syscalls.push(...rules.map((rule) => ({ ...rule, action: "SCMP_ACT_ALLOW" })));
   const file = join(root, `seccomp-${image}.json`);
   writeFileSync(file, JSON.stringify(policy));
@@ -350,7 +374,7 @@ const bytes = (size: string): number => {
 const runId = randomUUID().slice(0, 8);
 const root = mkdtempSync(join(tmpdir(), "sandbox-test-"));
 const probeSource = readFileSync(join(imagesDir, "test", "probe.mjs"), "utf8");
-const agySandbox = readFileSync(join(imagesDir, "test", "agy-sandbox.pl"), "utf8");
+const AGY_HELPERS = ["agy-sandbox.pl", "GuardFault.pm"] as const;
 const network = fill(profile.network.name, { runId });
 const observer = `sandbox-observer-${runId}`;
 const controlNetwork = `sandbox-control-${runId}`;
@@ -507,19 +531,31 @@ after(() => {
 // other image, syscall, argument or path fails here until it is reviewed.
 test("the profile's per-image exceptions are exactly the reviewed ones", () => {
   const CLONE_NAMESPACE_FLAGS = 0x7e020000;
+  const CLONE_UNTRACED = 0x800000;
   const AGY_SANDBOX_NAMESPACES = 0x34020000; // CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWUSER | CLONE_NEWPID
   const mountWithFlags = (flags: number) => ({
     seccompAllow: { names: ["mount"], args: [{ index: 3, value: flags, op: "SCMP_CMP_EQ" }] },
   });
-  const LAST_STEPS = ["mount_setattr", "pivot_root", "sethostname"];
   const reviewed: Readonly<Record<string, readonly unknown[]>> = {
     "sandbox-agy": [
       {
         seccompAllow: {
           names: ["clone"],
           args: [
-            { index: 0, value: CLONE_NAMESPACE_FLAGS, valueTwo: AGY_SANDBOX_NAMESPACES, op: "SCMP_CMP_MASKED_EQ" },
+            {
+              index: 0,
+              value: CLONE_NAMESPACE_FLAGS + CLONE_UNTRACED,
+              valueTwo: AGY_SANDBOX_NAMESPACES,
+              op: "SCMP_CMP_MASKED_EQ",
+            },
           ],
+        },
+      },
+      {
+        seccompNarrow: {
+          names: ["clone"],
+          from: [{ index: 0, value: CLONE_NAMESPACE_FLAGS, op: "SCMP_CMP_MASKED_EQ" }],
+          to: [{ index: 0, value: CLONE_NAMESPACE_FLAGS + CLONE_UNTRACED, op: "SCMP_CMP_MASKED_EQ" }],
         },
       },
       mountWithFlags(0x44000), // MS_REC | MS_PRIVATE
@@ -528,7 +564,18 @@ test("the profile's per-image exceptions are exactly the reviewed ones", () => {
       mountWithFlags(0x45000), // MS_BIND | MS_REC | MS_PRIVATE, each host path a command may see
       mountWithFlags(6), // MS_NOSUID | MS_NODEV, a fresh /dev/shm and /tmp
       mountWithFlags(0x1021), // MS_BIND | MS_REMOUNT | MS_RDONLY, the new root
-      { seccompAllow: { names: LAST_STEPS } },
+      {
+        seccompAllow: {
+          names: ["mount_setattr"],
+          args: [
+            { index: 0, value: 0xffffffff, valueTwo: 0xffffff9c, op: "SCMP_CMP_MASKED_EQ" }, // AT_FDCWD
+            { index: 2, value: 0x8100, op: "SCMP_CMP_EQ" }, // AT_SYMLINK_NOFOLLOW | AT_RECURSIVE
+            { index: 4, value: 32, op: "SCMP_CMP_EQ" }, // the structure's size
+          ],
+        },
+      },
+      { seccompAllow: { names: ["pivot_root"] } },
+      { seccompAllow: { names: ["sethostname"], args: [{ index: 1, value: 7, op: "SCMP_CMP_EQ" }] } }, // "sandbox"
       { seccompAllow: { names: ["umount2"], args: [{ index: 1, value: 2, op: "SCMP_CMP_EQ" }] } }, // MNT_DETACH
       { appArmor: "sandbox-agy" },
       { unmaskPaths: "/proc" },
@@ -554,9 +601,19 @@ test("every image without exceptions runs the base profile unchanged", () => {
     readFileSync(seccompFile("sandbox-agy"), "utf8"),
   );
   const basePolicy: { readonly syscalls: readonly unknown[] } = JSON.parse(readFileSync(base, "utf8"));
-  // sandbox-agy's policy is the base's rules, unchanged and in order, then its allow rules.
-  assert.deepEqual(agyPolicy.syscalls.slice(0, basePolicy.syscalls.length), basePolicy.syscalls);
-  assert.equal(agyPolicy.syscalls.length, basePolicy.syscalls.length + 9);
+  // sandbox-agy's policy is the base's rules in order, one of them (the plain clone) narrowed, then
+  // its allow rules.
+  const changed = basePolicy.syscalls.flatMap((rule, i) =>
+    isDeepStrictEqual(rule, agyPolicy.syscalls[i]) ? [] : [[rule, agyPolicy.syscalls[i]]],
+  );
+  const plainClone = (mask: number) => ({
+    names: ["clone"],
+    action: "SCMP_ACT_ALLOW",
+    args: [{ index: 0, value: mask, op: "SCMP_CMP_MASKED_EQ" }],
+    excludes: { caps: ["CAP_SYS_ADMIN"], arches: ["s390", "s390x"] },
+  });
+  assert.deepEqual(changed, [[plainClone(0x7e020000), plainClone(0x7e820000)]]);
+  assert.equal(agyPolicy.syscalls.length, basePolicy.syscalls.length + 11);
   for (const image of IMAGES.filter((name) => exceptionsOf(name).length === 0)) {
     const args = runArgs(image, "native_isolated", {
       runId,
@@ -658,12 +715,14 @@ for (const image of IMAGES) {
         // namespaces, sandbox-agy included.
         const agy = image === "sandbox-agy";
         const AGY_SET = "NEWNS|NEWUTS|NEWUSER|NEWPID";
-        const { clones, mountsInSandbox, ...syscalls } = report.namespaces;
+        const { clones, untraced, mountsInSandbox, ...syscalls } = report.namespaces;
         assert.equal(Object.keys(clones).length, 18, "15 subsets of agy's set and 3 supersets");
         assert.deepEqual(
           clones,
           Object.fromEntries(Object.keys(clones).map((set) => [set, agy && set === AGY_SET ? "ok" : "-1 1"])),
         );
+        // The guard in sandbox-agy traces every process; the others trace nothing and keep the base rule.
+        assert.deepEqual(untraced, { plain: agy ? "-1 1" : "ok", agySet: "-1 1" });
         // sandbox-agy's mount over /tmp passes seccomp (flags 0) and is refused by its AppArmor
         // profile where that is enforced (EACCES), else by the kernel (EPERM, no capability).
         assert.deepEqual(syscalls, {
@@ -677,10 +736,23 @@ for (const image of IMAGES) {
         if (agy) {
           const AGY_MOUNTS = ["private", "shm", "sandboxRoot", "proc"];
           const OTHER_FLAGS = ["bind", "rbind", "move", "remountReadOnly", "readOnlyTmpfs", "shared"];
-          const OTHER_TARGETS = ["procElsewhere", "tmpfsElsewhere", "devpts", "privateElsewhere", "bindElsewhere"];
-          assert.deepEqual(Object.keys(mountsInSandbox), [...AGY_MOUNTS, ...OTHER_FLAGS, ...OTHER_TARGETS]);
+          const OTHER_ARGS = ["setattrNotRecursive", "setattrLarger", "hostname", "umountNotDetached"];
+          const OTHER_TARGETS = [
+            "procElsewhere",
+            "tmpfsElsewhere",
+            "devpts",
+            "privateElsewhere",
+            "bindElsewhere",
+            "umountElsewhere",
+          ];
+          assert.deepEqual(
+            Object.keys(mountsInSandbox).sort(),
+            [...AGY_MOUNTS, ...OTHER_FLAGS, ...OTHER_ARGS, ...OTHER_TARGETS].sort(),
+          );
           for (const name of AGY_MOUNTS) assert.equal(mountsInSandbox[name], "ok", `agy's ${name} mount`);
-          for (const name of OTHER_FLAGS) assert.equal(mountsInSandbox[name], "-1 1", `${name} was not refused`);
+          for (const name of [...OTHER_FLAGS, ...OTHER_ARGS]) {
+            assert.equal(mountsInSandbox[name], "-1 1", `${name} was not refused`);
+          }
           if (appArmorEnforced) {
             for (const name of OTHER_TARGETS) assert.equal(mountsInSandbox[name], "-1 13", `${name} was not refused`);
           }
@@ -963,7 +1035,10 @@ describe("sandbox-agy: agy runs only inside its own sandbox", () => {
     dir(join(root, "runs", runId, "workspace"));
     dir(join(root, "homes", "sandbox-agy", "sandbox-agy-wrapper"));
     writeFileSync(values.caBundle ?? "", "test bundle, not a certificate\n");
-    writeFileSync(join(root, "runs", runId, "workspace", "agy-sandbox.pl"), agySandbox, { mode: 0o644 });
+    for (const file of AGY_HELPERS) {
+      const text = readFileSync(join(imagesDir, "test", file), "utf8");
+      writeFileSync(join(root, "runs", runId, "workspace", file), text, { mode: 0o644 });
+    }
     return sandboxRun("sandbox-agy", "native_isolated", values, ["sh", "-c", script], [], exceptionsFrom);
   };
   const GUARD = "/usr/local/lib/sandbox-agy/guard";
@@ -1048,29 +1123,21 @@ describe("sandbox-agy: agy runs only inside its own sandbox", () => {
   // that needs more, or ends elsewhere, fails here and not at an agent's first command.
   test("agy's own sandbox finishes its setup for a command, in the state the guard requires", () => {
     const run = inSandboxAgy("perl /workspace/agy-sandbox.pl real");
+    // Every line, repeats included: an old root still mounted is a second `root` line.
     const facts = (name: string) =>
-      Object.fromEntries(
-        run.stdout
-          .split("\n")
-          .filter((line) => line.startsWith(`${name} `))
-          .map((line) => line.slice(name.length + 1).split(": ")),
-      );
-    const none = "0000000000000000";
-    const noCaps = { CapInh: none, CapPrm: none, CapEff: none, CapBnd: none, CapAmb: none };
-    const namespaces = (own: string) =>
-      Object.fromEntries(["user", "mnt", "pid", "uts"].map((ns) => [`own ${ns} namespace`, own]));
-    const container = facts("container");
-    assert.deepEqual(
-      facts("sandbox"),
-      {
-        ...namespaces("yes"),
-        ...noCaps,
-        root: "tmpfs ro",
-        Seccomp_filters: String(Number(container.Seccomp_filters) + 1),
-      },
-      run.stdout + run.stderr,
-    );
-    assert.equal(container.root, "overlay ro", "the container's own root is told apart");
+      run.stdout
+        .split("\n")
+        .filter((line) => line.startsWith(`${name} `))
+        .map((line) => line.slice(name.length + 1));
+    const state = (own: string, filters: number, root: string) => [
+      ...["user", "mnt", "pid", "uts"].map((ns) => `own ${ns} namespace: ${own}`),
+      ...["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].map((set) => `${set}: 0000000000000000`),
+      `Seccomp_filters: ${filters}`,
+      `root: ${root}`,
+    ];
+    const filters = Number(/^container Seccomp_filters: (\d+)$/m.exec(run.stdout)?.[1]);
+    assert.deepEqual(facts("container"), state("no", filters, "overlay ro"), run.stdout + run.stderr);
+    assert.deepEqual(facts("sandbox"), state("yes", filters + 1, "tmpfs ro"), run.stdout + run.stderr);
   });
 
   test("when the guard dies, agy dies with it", () => {
@@ -1145,6 +1212,34 @@ describe("sandbox-agy: agy runs only inside its own sandbox", () => {
     const run = inSandboxAgy(`timeout 60 ${GUARD} /usr/bin/perl -e '${storm}'; echo "exit $?"`);
     assert.match(run.stdout, /^all reaped\nexit 0$/m, run.stdout + run.stderr);
   });
+  // A child with CLONE_UNTRACED has no tracer: neither the exec check nor the guard's death reaches it.
+  test("a process under the guard cannot start a child the guard does not trace", () => {
+    const run = inSandboxAgy(
+      `echo canary > /tmp/canary; ${GUARD} /usr/bin/perl /workspace/agy-sandbox.pl untraced cat /tmp/canary; echo "exit $?"`,
+    );
+    assert.equal(run.stdout, "exit 1\n", run.stdout + run.stderr);
+    assert.match(run.stderr, /^clone: Operation not permitted$/m);
+  });
+
+  // Only a tracee confirmed gone may be skipped. The kernel gives no way to bring these errors about,
+  // so GuardFault.pm makes the guard's own calls fail; the guard is the image's file, unchanged. A
+  // guard that skips such a tracee waits for ever (timeout: 124).
+  test("the guard stops the run when it cannot read or resume a traced process that may still be there", () => {
+    const faults: Readonly<Record<string, RegExp>> = {
+      read: /^sandbox-agy: cannot read the state of process \d+ at its exec; /m,
+      resume: /^sandbox-agy: cannot resume process \d+ \(Input\/output error\); /m,
+      absent: /^sandbox-agy: cannot resume process \d+ \(No such process\); /m,
+      alive: /^sandbox-agy: cannot resume process \d+ \(No such process\); /m,
+    };
+    for (const [fault, message] of Object.entries(faults)) {
+      const run = inSandboxAgy(
+        `GUARD_FAULT=${fault} timeout 10 perl -I/workspace -MGuardFault ${GUARD} /usr/bin/perl -e 'print "ran\\n"'; echo "exit $?"`,
+      );
+      assert.equal(run.stdout, "exit 3\n", `${fault}: ${run.stdout}${run.stderr}`);
+      assert.match(run.stderr, message, fault);
+    }
+  });
+
   test("agy's config must be the image's, byte for byte, through no symlink", () => {
     const settings = "$HOME/.gemini/antigravity-cli/settings.json";
     for (const change of [

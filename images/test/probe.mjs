@@ -101,8 +101,8 @@ egress["tcp 1.1.1.1:443"] = await tcp("1.1.1.1", 443);
 // arguments); our profile (images/sandbox-base/seccomp.json) adds one marker rule that
 // denies it with EOPNOTSUPP, so that answer proves our file is the loaded policy.
 const SYSCALLS = {
-  x64: { keyctl: 250, remap: 216, unshare: 272, clone: 56, mount: 165 },
-  arm64: { keyctl: 219, remap: 234, unshare: 97, clone: 220, mount: 40 },
+  x64: { keyctl: 250, remap: 216, unshare: 272, clone: 56, mount: 165, umount2: 166, sethostname: 170 },
+  arm64: { keyctl: 219, remap: 234, unshare: 97, clone: 220, mount: 40, umount2: 39, sethostname: 161 },
 }[process.arch];
 const syscall = (number, args) => {
   const run = spawnSync("perl", ["-e", `my $r = syscall(${number}, ${args}); print "$r " . ($! + 0);`], {
@@ -121,6 +121,7 @@ const OTHER_NS = { NEWNET: 0x40000000, NEWIPC: 0x8000000, NEWCGROUP: 0x2000000 }
 const AGY_SANDBOX_NAMESPACES = Object.values(NS).reduce((a, b) => a | b, 0);
 const SIGCHLD = 17;
 const CLONE3 = 435; // the same number on x64 and arm64
+const MOUNT_SETATTR = 442; // likewise
 const perl = (source) => {
   const run = spawnSync("perl", ["-e", source], { encoding: "utf8" });
   return run.status === 0 ? run.stdout : `perl failed: ${run.status} ${run.stderr}`;
@@ -139,6 +140,11 @@ for (let set = 1; set < 1 << names.length; set++) {
 for (const [name, flag] of Object.entries(OTHER_NS)) {
   clones[`${names.join("|")}|${name}`] = cloneInto(AGY_SANDBOX_NAMESPACES | flag);
 }
+
+// CLONE_UNTRACED: a child with it escapes a tracer, so sandbox-agy, which traces agy, must refuse it
+// in both of its clone rules: with no namespace flag, and with agy's set.
+const UNTRACED = 0x800000;
+const untraced = { plain: cloneInto(UNTRACED), agySet: cloneInto(AGY_SANDBOX_NAMESPACES | UNTRACED) };
 
 // Mounts inside agy's sandbox namespaces (the only place sandbox-agy may mount): a child in a
 // new user namespace, its root mapped to this uid by the parent (as agy does), tries the first
@@ -163,10 +169,23 @@ const MOUNTS = [
   ["privateElsewhere", "none", "/dev/shm", 0, 0x44000],
   ["bindElsewhere", "/tmp", "/dev/shm/x", 0, 0x45000],
 ];
+// After the mounts, agy's other setup calls with an argument it does not use. The first four must be
+// refused by seccomp; the umount of another path by AppArmor, where it runs.
+const OTHER_CALLS = [
+  ["setattrNotRecursive", `${MOUNT_SETATTR}, -100, $shm, 0x100, $attr, 32`],
+  ["setattrLarger", `${MOUNT_SETATTR}, -100, $shm, 0x8100, $attr, 40`],
+  ["hostname", `${SYSCALLS.sethostname}, $host, 5`],
+  ["umountNotDetached", `${SYSCALLS.umount2}, $sproc, 0`],
+  ["umountElsewhere", `${SYSCALLS.umount2}, $sproc, 2`],
+];
 const mountsInSandbox = () => {
   const attempts = MOUNTS.map(
     ([name, source, target, type, flags]) =>
       `$m->(${JSON.stringify(name)}, ${JSON.stringify(source)}, ${JSON.stringify(target)}, ${JSON.stringify(type)}, ${flags});`,
+  ).join(" ");
+  const otherCalls = OTHER_CALLS.map(
+    ([name, args]) =>
+      `{ my $x = syscall(${args}); push @r, qq("${name}":") . ($x == 0 ? "ok" : "-1 " . ($! + 0)) . '"' }`,
   ).join(" ");
   const out = perl(`use POSIX;
 my ($z, $uid, $gid) = (0, $<, (split / /, $()[0]);
@@ -181,6 +200,8 @@ if ($pid == 0) {
     if ($name eq "shm") { mkdir $_ for qw(/dev/shm/setup /dev/shm/setup/root /dev/shm/x /dev/shm/y /dev/shm/p) }
     if ($name eq "sandboxRoot") { mkdir "/dev/shm/setup/root/proc" } };
   ${attempts}
+  my ($shm, $sproc, $host, $attr) = ("/dev/shm", "/dev/shm/setup/root/proc", "other", pack("Q5", 1, 0, 0, 0, 0));
+  ${otherCalls}
   syswrite $rw, "{" . join(",", @r) . "}"; POSIX::_exit(0);
 }
 close $gr; close $rw;
@@ -199,6 +220,7 @@ my $out = ""; 1 while sysread($rr, $out, 512, length $out); waitpid($pid, 0); pr
 const namespaces = {
   unshareUser: syscall(SYSCALLS.unshare, "0x10000000"),
   clones,
+  untraced,
   // struct clone_args: flags 0, exit_signal SIGCHLD, the rest 0 (64 bytes).
   clone3: perl(
     `use POSIX; my $a = pack("Q8", 0, 0, 0, 0, ${SIGCHLD}, 0, 0, 0); my $r = syscall(${CLONE3}, $a, 64); ` +

@@ -15,8 +15,8 @@
 # can write. Not visible from here, so not checked: what agy's seccomp filter denies (only that
 # one was added), and whether the paths agy put in the new root hide the login.
 # Every tracee is killed when the guard exits for any reason (PTRACE_O_EXITKILL), the program's
-# own exit included. Only code outside a sandbox could start an untraced child (CLONE_UNTRACED);
-# the only such code is the program itself, since every other exec there is stopped first.
+# own exit included. No process can start an untraced child: the image's seccomp policy refuses
+# clone with CLONE_UNTRACED, and clone3, whose flags seccomp cannot see.
 use strict;
 use warnings;
 use Errno ();
@@ -41,8 +41,12 @@ sub file_id { my @s = stat $_[0] or return; return "$s[0]:$s[1]" }
 
 sub slurp {
   open my $fh, '<', $_[0] or return;
-  local $/;
-  return scalar <$fh>;
+  my $text = '';
+  while (1) {
+    my $n = sysread $fh, $text, 65536, length $text;
+    return unless defined $n;    # a failed read is not an empty file; $! says why
+    return $text if $n == 0;
+  }
 }
 
 # What the kernel says about a process, or nothing when any part cannot be read.
@@ -72,11 +76,14 @@ sub unfinished {
 }
 
 # Whether a tracee is gone: killed, or exiting (its exit is then reported by waitpid). A killed
-# process takes a moment to get there, so this waits up to a second.
+# process takes a moment to get there, so this waits up to a second; one that cannot be read is not gone.
 sub gone {
   my ($pid) = @_;
   for (1 .. 100) {
-    my $status = slurp("/proc/$pid/status") // return 1;
+    $! = 0;
+    my $status = slurp("/proc/$pid/status");
+    # No such file, or no such process: gone. Any other failure says nothing about the process.
+    return $! == Errno::ENOENT || $! == Errno::ESRCH unless defined $status;
     return 1 if $status =~ /^State:\s*[ZX]/m;
     select undef, undef, undef, 0.01;
   }
