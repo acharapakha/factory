@@ -5,6 +5,14 @@ import { type ScanHost, type ScanReason, scan, withhold } from "./scan.ts";
 
 export { checkPush, type PocRecord, type PushHost, type PushInput } from "./push.ts";
 
+export {
+  emptyRunFolders,
+  serveWorkspaceTools,
+  WORKSPACE_TOOL_NAMES,
+  type WorkspaceToolsOptions,
+  type WorkspaceToolsServer,
+} from "./workspace-tools/index.ts";
+
 export type SessionOutput =
   | { readonly kind: "transcript"; readonly events: AsyncIterable<RuntimeEvent<RuntimeValues>> }
   | {

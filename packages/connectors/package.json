@@ -14,7 +14,8 @@
     "./linear": "./linear/src/index.ts",
     "./linear-agent": "./linear-agent/src/index.ts",
     "./secrets-file": "./secrets-file/src/index.ts",
-    "./stepup-local": "./stepup-local/src/index.ts"
+    "./stepup-local": "./stepup-local/src/index.ts",
+    "./workspace-clone": "./workspace-clone/src/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

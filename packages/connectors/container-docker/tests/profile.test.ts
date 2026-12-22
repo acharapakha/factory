@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
@@ -113,7 +114,7 @@ function fixture(t: TestContext, policy: ImageClassPolicy = manifest) {
   t.after(() => rmSync(dataRoot, { recursive: true, force: true }));
   const project = join(dataRoot, "projects/project");
   const workspace = join(project, "runs/run/workspace");
-  const home = join(project, "harness-home/agy/task");
+  const home = join(project, "runs/run/home/task");
   const data = join(project, "resources/db/data");
   for (const dir of [workspace, home, data]) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const calls: docker.EngineRequest[] = [];
@@ -188,9 +189,9 @@ test("strict payload pins every field, ignores image labels and keeps the enviro
     User: "10001:10001",
     Entrypoint: [entry],
     Cmd: [
-      "node",
-      "-e",
-      "process.on('SIGTERM',()=>process.exit(0));process.on('SIGINT',()=>process.exit(0));require('fs').writeFileSync('/tmp/.keeper-ready','');setInterval(()=>{},2147483647);",
+      "bash",
+      "-c",
+      "trap 'exit 0' TERM INT; exec 3<> <(:); : > /tmp/.keeper-ready; while :; do read -r -u 3 _; done",
     ],
     Env: ["FACTORY_GATEWAY_URL=http://gateway"],
     Labels: {
@@ -290,7 +291,7 @@ for (const [reason, change] of [
 for (const [path, target] of [
   ["runs/run/workspace", "runs/run/journal"],
   ["runs/run", "runs/other"],
-  ["harness-home/agy/task", "harness-home/agy/other"],
+  ["runs/run/home/task", "runs/run/home/other"],
   ["resources/db/data", "resources/other/data"],
 ] as const) {
   test(`a symlink cannot redirect a mount to ${target}`, async (t) => {
@@ -306,9 +307,47 @@ for (const [path, target] of [
     assert.equal(calls.length, 0);
   });
 }
+function stagedSkill(project: string) {
+  const root = join(project, "runs/run/skills");
+  mkdirSync(join(root, "review/scripts"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, "review/SKILL.md"), "read this\n", { mode: 0o444 });
+  writeFileSync(join(root, "review/scripts/check"), "#!/bin/sh\n", { mode: 0o555 });
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+  const listing = `${sha("read this\n")} - SKILL.md\n${sha("#!/bin/sh\n")} x scripts/check\n`;
+  return { root, skills: [{ name: "review", digest: `sha256:${sha(listing)}` }] };
+}
+test("a checking run's workspace and the skills are mounted read-only", async (t) => {
+  const { project, load, workspace, home } = fixture(t);
+  const { root, skills } = stagedSkill(project);
+  const body = success(await load().sandbox({ ...sandbox, workspace: "read_only_clone", skills }));
+  assert.deepEqual(body.HostConfig.Mounts, [
+    { Type: "bind", Source: workspace, Target: "/workspace", ReadOnly: true },
+    { Type: "bind", Source: home, Target: "/home/sandbox", ReadOnly: false },
+    { Type: "bind", Source: root, Target: "/etc/factory/skills", ReadOnly: true },
+  ]);
+});
+
+// Why: an agent follows its skills, so one that differs from what was approved must stop the run.
+for (const [reason, change] of [
+  ["changed", (root: string) => writeFileSync(join(root, "review/SKILL.md"), "read that\n", { mode: 0o444 })],
+  ["writable", (root: string) => chmodSync(join(root, "review/SKILL.md"), 0o644)],
+  ["linked elsewhere", (root: string) => symlinkSync("/etc/hosts", join(root, "review/hosts"))],
+  ["missing", (root: string) => rmSync(join(root, "review"), { recursive: true })],
+  ["accompanied by another", (root: string) => mkdirSync(join(root, "extra"))],
+] as const) {
+  test(`a skill that is ${reason} stops the create before transport`, async (t) => {
+    const { project, load, calls } = fixture(t);
+    const { root, skills } = stagedSkill(project);
+    if (reason === "changed") rmSync(join(root, "review/SKILL.md"));
+    change(root);
+    assert.equal(failure(await load().sandbox({ ...sandbox, skills })), "policy_violation");
+    assert.equal(calls.length, 0);
+  });
+}
+
 test("a public ancestor exposes private homes even when the leaf is private", async (t) => {
   const { project, load, calls } = fixture(t);
-  chmodSync(join(project, "harness-home"), 0o755);
+  chmodSync(join(project, "runs/run/home"), 0o755);
   assert.equal(failure(await load().sandbox(sandbox)), "policy_violation");
   assert.equal(calls.length, 0);
 });
@@ -354,7 +393,7 @@ test("Linux permits the provisioned ACL mask only on workspace and assignment ho
   for (const dir of [home, workspace, data]) chmodSync(dir, 0o770);
   const translator = load();
   success(await translator.sandbox(sandbox));
-  chmodSync(join(project, "harness-home"), 0o750);
+  chmodSync(join(project, "runs/run/home"), 0o750);
   assert.equal(failure(await translator.sandbox(sandbox)), "policy_violation");
   routes[`/networks/${networkId}`] = resourceNetwork;
   assert.equal(failure(await translator.resource(resource)), "policy_violation");
@@ -487,7 +526,7 @@ for (const armor of [true, false]) {
 }
 test("a class-specific token needs scanning and never enters ownership labels", async (t) => {
   const { load, project } = fixture(t, local);
-  mkdirSync(join(project, "harness-home/claude/task"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(project, "runs/run/home/task"), { recursive: true, mode: 0o700 });
   const body = success(
     await load().sandbox({
       ...sandbox,
@@ -506,7 +545,7 @@ test("a class-specific token needs scanning and never enters ownership labels", 
 });
 test("Codex uses the rewrite helper only for the keeper and enforces the exec environment", async (t) => {
   const { load, project } = fixture(t, local);
-  mkdirSync(join(project, "harness-home/codex/task"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(project, "runs/run/home/task"), { recursive: true, mode: 0o700 });
   const codex = { ...sandbox, profileClass: "sandbox-codex", provider: "codex", image: "codex:local" } as const;
   const translate = load();
   const argv = ["codex", "--version"];

@@ -28,6 +28,8 @@ entries:
   - ./resource-provider/conformance
   - ./comms
   - ./comms/conformance
+  - ./workspace
+  - ./workspace/conformance
   - ./connector-resolver
 ---
 
@@ -110,6 +112,10 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - `send(operation, rendered)` observes the binding again and refuses unless every fact is proven safe and the notice is the pinned one. The delivery reference follows the whole operation. `uncertain` means the notice may have been sent, and only a probe settles it; every other error means that this call sent nothing.
   - `probe(operation, observation)` compares what the caller just read with the pinned operation. A failed read or an unsafe binding is a failure, never an absence.
 - `./comms/conformance`: `commsConformance(label, open)` registers the suite for a factory that opens a fixture for any target, and `commsCases(open)` returns the same cases for testing the suite itself. The fixture controls what the connector observes and plants a login that must never come back out. A connector that dispatches also exposes its channel, so the suite can count deliveries and lose replies; for one that does not, the lost-reply case is skipped by name. Reach and step states are left to the policy and effects domains.
+- `./workspace`: the `Workspace` port, the private folders of one run on the host.
+  - `prepare({ scope, repository? })` creates an isolated Git copy at a full commit ID, an empty home and an empty skills folder, and returns their paths. The source is a repository on the same host. Each refusal has its own kind and leaves no folder. Existing folders are never reused.
+  - `remove(scope)` removes these folders and nothing else of the run. `not_emptied` means that the agent left folders the host can't open.
+- `./workspace/conformance`: `workspaceConformance(label, open)` registers the suite on real repositories: no shared file between runs, no remote, login or hook in the copy, clear refusals, private and empty folders, and exact removal.
 - `./connector-resolver` exposes the type-only `ConnectorResolver<P>`. It takes a structural project ID and returns the bound port or a closed refusal.
 - Other ports join as entries when the parts that need them land.
 

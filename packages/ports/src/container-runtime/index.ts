@@ -24,6 +24,17 @@ export type SandboxProfileClass = "sandbox-base" | "sandbox-agy" | "sandbox-clau
 export type SandboxAuthMode = "native_isolated" | "token_in_sandbox_exception";
 export type ProviderKind = "claude" | "codex" | "agy";
 
+/** One skill folder the host staged for the run, and the digest its content must have. */
+export interface SkillMount {
+  readonly name: SafeId;
+  /**
+   * `sha256:` and the SHA-256, in hex, of one line per file, sorted by path in UTF-8 byte order:
+   * the content's SHA-256 in hex, a space, `x` if the owner may execute it or else `-`, a space, the path
+   * inside the skill with `/` separators, and a line feed.
+   */
+  readonly digest: string;
+}
+
 export type ContainerScope =
   | { readonly kind: "sandbox"; readonly projectId: SafeId; readonly runId: SafeId; readonly assignmentId: SafeId }
   | { readonly kind: "resource"; readonly projectId: SafeId; readonly resourceId: SafeId };
@@ -139,7 +150,9 @@ interface SandboxCreateSpecBase {
   /** Pinned `@sha256:` image reference in production, or a tag matching an explicit `local_dev` trust policy. */
   readonly image: string;
   /** Workspace mount policy; exact host paths are derived from the connector's data root and scope. */
-  readonly workspace: "isolated_clone" | "none";
+  readonly workspace: "isolated_clone" | "read_only_clone" | "none";
+  /** Mounted read-only at one path. The connector refuses a missing, extra, changed or writable one. */
+  readonly skills?: readonly SkillMount[];
   readonly networkId: NetworkId;
   /** Allowlisted environment variables only; parent process environment is never inherited. */
   readonly env: Readonly<Record<string, string>>;
@@ -631,12 +644,14 @@ const SANDBOX_SPEC_KEYS: ReadonlySet<string> = new Set([
   "image",
   "authMode",
   "workspace",
+  "skills",
   "networkId",
   "env",
   "limits",
   "outputScanner",
   "oneshotCommand",
 ]);
+const SKILL_MOUNT_KEYS: ReadonlySet<string> = new Set(["name", "digest"]);
 const RESOURCE_SPEC_KEYS: ReadonlySet<string> = new Set([
   "operationId",
   "scope",
@@ -1890,6 +1905,21 @@ function checkProviderProfileConsistency(
   return null;
 }
 
+function checkSkills(skills: unknown): ContainerRuntimeError | null {
+  if (!Array.isArray(skills) || skills.length === 0) return invalidSpec("skills", "must be a non-empty array");
+  const names = new Set<unknown>();
+  for (const skill of skills) {
+    if (!isPlainObject(skill)) return invalidSpec("skills", "must hold skill mounts");
+    const err = checkClosedKeys(skill, SKILL_MOUNT_KEYS, "skills") ?? checkSafeId(skill.name, "skills.name");
+    if (err !== null) return err;
+    if (typeof skill.digest !== "string" || !SHA256_IMAGE_ID.test(skill.digest))
+      return invalidSpec("skills.digest", "must be sha256: and 64 lowercase hex digits");
+    if (names.has(skill.name)) return invalidSpec("skills.name", "must be unique");
+    names.add(skill.name);
+  }
+  return null;
+}
+
 function checkSandboxSpec(spec: unknown, imagePolicy: unknown): ContainerRuntimeError | null {
   if (!isPlainObject(spec)) return invalidSpec("spec", "must be an object");
   const closedErr = checkClosedKeys(spec, SANDBOX_SPEC_KEYS, "spec");
@@ -1919,8 +1949,12 @@ function checkSandboxSpec(spec: unknown, imagePolicy: unknown): ContainerRuntime
   if (spec.authMode !== "native_isolated" && spec.authMode !== "token_in_sandbox_exception") {
     return invalidSpec("authMode", "must be native_isolated or token_in_sandbox_exception");
   }
-  if (spec.workspace !== "isolated_clone" && spec.workspace !== "none") {
-    return invalidSpec("workspace", "must be isolated_clone or none");
+  if (spec.workspace !== "isolated_clone" && spec.workspace !== "read_only_clone" && spec.workspace !== "none") {
+    return invalidSpec("workspace", "must be isolated_clone, read_only_clone or none");
+  }
+  if (spec.skills !== undefined) {
+    const skillsErr = checkSkills(spec.skills);
+    if (skillsErr !== null) return skillsErr;
   }
   if (spec.networkId === "host") {
     return policyViolation("no_host_namespace", "sandbox containers cannot join the host network namespace");

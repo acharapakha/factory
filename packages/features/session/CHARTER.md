@@ -58,7 +58,17 @@ workflow:
       - session.spawnResolved.v1
       - session.successorStarted.v1
 host_activities:
-  imports: [contracts, domain-policy, kernel, platform-scan, ports/code-host, ports/secret-store, ports/worker-runtime]
+  imports:
+    [
+      contracts,
+      domain-policy,
+      kernel,
+      platform-scan,
+      ports/code-host,
+      ports/container-runtime,
+      ports/secret-store,
+      ports/worker-runtime,
+    ]
 ---
 
 # feature-session (feature)

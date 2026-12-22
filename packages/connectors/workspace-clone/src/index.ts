@@ -1,0 +1,155 @@
+import { execFile } from "node:child_process";
+import { mkdir, rm, stat } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
+import type {
+  Workspace,
+  WorkspaceError,
+  WorkspaceFolders,
+  WorkspaceRepository,
+  WorkspaceResult,
+  WorkspaceScope,
+} from "@acharapakha/factory-ports/workspace";
+
+export interface WorkspaceCloneOptions {
+  /** The host's private data folder, the same one the container connector mounts from. */
+  readonly dataRoot: string;
+}
+
+const run = promisify(execFile);
+const SAFE_SEGMENT = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const REVISION = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const timeout = 10 * 60_000;
+
+// Only the local transport is allowed, and no configuration outside the new folder is read.
+const env = {
+  PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+  HOME: "/nonexistent",
+  LC_ALL: "C",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_ATTR_NOSYSTEM: "1",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_ALLOW_PROTOCOL: "file",
+  GIT_NO_REPLACE_OBJECTS: "1",
+};
+// The push check refuses broken objects at the end of a run, so refuse them before it starts.
+const settings = [
+  "core.hooksPath=/dev/null",
+  "credential.helper=",
+  "submodule.recurse=false",
+  "fetch.fsckObjects=true",
+  "core.protectHFS=true",
+  "core.protectNTFS=true",
+].flatMap((setting) => ["-c", setting]);
+
+const fail = (error: WorkspaceError): { readonly ok: false; readonly error: WorkspaceError } => ({ ok: false, error });
+const invalid = (field: string, reason: string) => fail({ kind: "invalid_spec", field, reason });
+const codeOf = (error: unknown) =>
+  error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
+
+/** On Linux the sandbox user is another user of the same files, so it gets access by name and nobody else does. */
+async function privateFolder(path: string) {
+  await mkdir(path, { mode: 0o700 });
+  if (process.platform !== "linux") return;
+  const acl = `u:10001:rwX,d:u:10001:rwX,d:u:${process.getuid?.()}:rwX,d:g::---,d:o::---`;
+  await run("setfacl", ["-m", acl, path], { env, timeout });
+}
+
+async function clone(target: string, { path, revision }: WorkspaceRepository): Promise<WorkspaceResult<void>> {
+  const git = (...args: string[]) =>
+    run("git", [...settings, "-C", target, ...args], { env, timeout, maxBuffer: 256 * 1024 * 1024 });
+  const format = revision.length === 64 ? "sha256" : "sha1";
+  try {
+    await git("init", "--quiet", "--template=", "--initial-branch=work", `--object-format=${format}`);
+    try {
+      await git("ls-remote", "--quiet", "--", path);
+    } catch {
+      return fail({ kind: "source_unavailable" });
+    }
+    // Fetching by path packs the objects anew. A clone would link the files of a local source instead.
+    const fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance"];
+    try {
+      await git(...fetch, "--no-recurse-submodules", "--", path, revision);
+    } catch (error) {
+      const text = error instanceof Error && "stderr" in error ? String(error.stderr) : "";
+      return fail({ kind: /not our ref|unadvertised object/.test(text) ? "revision_missing" : "clone_failed" });
+    }
+    await git("reset", "--quiet", "--hard", revision);
+    const { stdout: entries } = await git("ls-files", "--stage");
+    if (/^160000 /m.test(entries)) return fail({ kind: "unsupported", feature: "submodules" });
+    const { stdout: large } = await git("ls-files", "--", ":(attr:filter=lfs)");
+    return large ? fail({ kind: "unsupported", feature: "large_file_storage" }) : { ok: true, value: undefined };
+  } catch {
+    // Git's own text can quote the source, so only the kind is reported.
+    return fail({ kind: "clone_failed" });
+  }
+}
+
+export function workspaceClone({ dataRoot }: WorkspaceCloneOptions): Workspace {
+  if (!isAbsolute(dataRoot)) throw new TypeError("dataRoot must be an absolute path");
+
+  /** The run's folder and what this connector owns in it. Other parts of the run, such as its journal, stay. */
+  function locate({ projectId, runId, assignmentId }: WorkspaceScope) {
+    for (const id of [projectId, runId, assignmentId])
+      if (typeof id !== "string" || !SAFE_SEGMENT.test(id)) return undefined;
+    const root = join(dataRoot, "projects", projectId, "runs", runId);
+    const homes = join(root, "home");
+    const folders = {
+      workspace: join(root, "workspace"),
+      home: join(homes, assignmentId),
+      skills: join(root, "skills"),
+    };
+    return { root, homes, folders, owned: [folders.workspace, homes, folders.skills] };
+  }
+  const badScope = () => invalid("scope", "each ID must be one safe path segment");
+
+  async function removeAll(paths: readonly string[]): Promise<WorkspaceResult<void>> {
+    try {
+      for (const path of paths) await rm(path, { recursive: true, force: true });
+      return { ok: true, value: undefined };
+    } catch (error) {
+      const code = codeOf(error);
+      return fail(["EACCES", "EPERM", "ENOTEMPTY"].includes(code) ? { kind: "not_emptied" } : { kind: "io", code });
+    }
+  }
+
+  return {
+    capabilities: () => ({ port: "workspace", connector: "workspace-clone" }),
+
+    async prepare({ scope, repository }): Promise<WorkspaceResult<WorkspaceFolders>> {
+      const place = locate(scope);
+      if (!place) return badScope();
+      if (repository && (!isAbsolute(repository.path) || repository.path.includes("\0")))
+        return invalid("repository.path", "must be an absolute path on this host, network addresses are unsupported");
+      if (repository && !REVISION.test(repository.revision))
+        return invalid("repository.revision", "must be a full commit ID");
+      const { root, homes, folders, owned } = place;
+      for (const path of owned)
+        if (await stat(path).then(Boolean, () => false)) return fail({ kind: "already_prepared" });
+      let failed: ReturnType<typeof fail>;
+      try {
+        await mkdir(root, { recursive: true, mode: 0o700 });
+        // Each of these fails if the folder appeared meanwhile, so two callers never share one.
+        await mkdir(homes, { mode: 0o700 });
+        for (const path of [folders.home, folders.skills]) await privateFolder(path);
+        if (!repository) return { ok: true, value: { ...folders, workspace: null } };
+        await privateFolder(folders.workspace);
+        const cloned = await clone(folders.workspace, repository);
+        if (cloned.ok) return { ok: true, value: folders };
+        failed = cloned;
+      } catch (error) {
+        const code = codeOf(error);
+        if (code === "EEXIST") return fail({ kind: "already_prepared" });
+        failed = fail({ kind: "io", code });
+      }
+      const removed = await removeAll(owned);
+      return removed.ok ? failed : removed;
+    },
+
+    async remove(scope) {
+      const place = locate(scope);
+      return place ? removeAll(place.owned) : badScope();
+    },
+  };
+}
