@@ -9,3 +9,10 @@ events:
     aggregate: settings
     producer: settings
     consumers: [pipeline, session, gateway, proxy, scheduling]
+  - type: factory.remediation.secret_detected.v1
+    version: 1.0.0
+    summary: A secret detection quarantined targets and awaits owner notification.
+    data: urn:factory:remediation:SecretDetectedEvent:1
+    aggregate: remediation
+    producer: remediation
+    consumers: [human-desk]

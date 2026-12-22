@@ -1,0 +1,28 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:remediation:QuarantineDisposition:1
+title: QuarantineDisposition
+description: >-
+  Result of remediation.quarantine.v1: restricted to the states reachable by quarantine steps
+  (quarantined, contained, or cleared_false_positive), never clean or any post-containment state.
+type: object
+additionalProperties: false
+required: [remediationId, state, completedAt, affectedRunIds, remaining]
+properties:
+  remediationId: { type: string, format: uuid }
+  state:
+    type: string
+    enum:
+      - quarantined
+      - contained
+      - cleared_false_positive
+  completedAt: { $ref: "urn:factory:common:Instant:1" }
+  affectedRunIds:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:RunId:1" }
+  remaining:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { type: string, format: uuid }

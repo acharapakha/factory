@@ -4,6 +4,8 @@
 import type { AssessmentInput } from "../generated/types/check-in/AssessmentInput.ts";
 import type { Fence } from "../generated/types/common/Fence.ts";
 import type { LogicalTurn } from "../generated/types/common/LogicalTurn.ts";
+import type { RecordSummaryRequest } from "../generated/types/context/RecordSummaryRequest.ts";
+import type { RecordSummaryResult } from "../generated/types/context/RecordSummaryResult.ts";
 import type { EffectProposal } from "../generated/types/effects/EffectProposal.ts";
 import type { ProbeFailure } from "../generated/types/effects/ProbeFailure.ts";
 import type { ProbeResult } from "../generated/types/effects/ProbeResult.ts";
@@ -47,6 +49,7 @@ import type { PublicationStepPlan } from "../generated/types/publication/Publica
 import type { ReviewedPlanRef } from "../generated/types/publication/ReviewedPlanRef.ts";
 import type { DivergenceReport } from "../generated/types/recovery/DivergenceReport.ts";
 import type { IngestionDisposition } from "../generated/types/recovery/IngestionDisposition.ts";
+import type { IngestRequest } from "../generated/types/recovery/IngestRequest.ts";
 import type { ReconciliationScope } from "../generated/types/recovery/ReconciliationScope.ts";
 import type { AdmissionScope } from "../generated/types/releases/AdmissionScope.ts";
 import type { ApprovalResolved } from "../generated/types/releases/ApprovalResolved.ts";
@@ -86,10 +89,13 @@ import type { SlotReservation } from "../generated/types/releases/SlotReservatio
 import type { ValidateOverridesRequest } from "../generated/types/releases/ValidateOverridesRequest.ts";
 import type { VerifyComponentsRequest } from "../generated/types/releases/VerifyComponentsRequest.ts";
 import type { VerifyDeploymentRequest } from "../generated/types/releases/VerifyDeploymentRequest.ts";
+import type { QuarantineDisposition } from "../generated/types/remediation/QuarantineDisposition.ts";
 import type { QuarantineRequest } from "../generated/types/remediation/QuarantineRequest.ts";
+import type { RebuildDerivedDisposition } from "../generated/types/remediation/RebuildDerivedDisposition.ts";
 import type { RebuildDerivedRequest } from "../generated/types/remediation/RebuildDerivedRequest.ts";
-import type { RemediationDisposition } from "../generated/types/remediation/RemediationDisposition.ts";
+import type { RotationVerificationDisposition } from "../generated/types/remediation/RotationVerificationDisposition.ts";
 import type { RotationVerificationRequest } from "../generated/types/remediation/RotationVerificationRequest.ts";
+import type { TombstoneDisposition } from "../generated/types/remediation/TombstoneDisposition.ts";
 import type { TombstoneRequest } from "../generated/types/remediation/TombstoneRequest.ts";
 import type { LeaseReleaseDisposition } from "../generated/types/resources/LeaseReleaseDisposition.ts";
 import type { LeaseReleaseRequest } from "../generated/types/resources/LeaseReleaseRequest.ts";
@@ -139,6 +145,7 @@ import type { OutcomeInputs } from "../generated/types/work/OutcomeInputs.ts";
 export const activityNames = [
   "approval.request.v1",
   "checkIn.assess.v1",
+  "context.recordSummary.v1",
   "effect.dispatch.v1",
   "effect.probe.v1",
   "effect.propose.v1",
@@ -214,6 +221,7 @@ export interface ActivityRef<
 export const activities = {
   "approval.request.v1": { kind: "activity", name: "approval.request.v1", execution: "control" } as const,
   "checkIn.assess.v1": { kind: "activity", name: "checkIn.assess.v1", execution: "control" } as const,
+  "context.recordSummary.v1": { kind: "activity", name: "context.recordSummary.v1", execution: "control" } as const,
   "effect.dispatch.v1": { kind: "activity", name: "effect.dispatch.v1", execution: "control" } as const,
   "effect.probe.v1": { kind: "activity", name: "effect.probe.v1", execution: "control" } as const,
   "effect.propose.v1": { kind: "activity", name: "effect.propose.v1", execution: "control" } as const,
@@ -338,6 +346,7 @@ export const activities = {
 export interface AllActivities {
   readonly "approval.request.v1": (input: PolicyApprovalRequest) => Promise<ApprovalRef>;
   readonly "checkIn.assess.v1": (input: AssessmentInput) => Promise<AssessmentOutcome>;
+  readonly "context.recordSummary.v1": (input: RecordSummaryRequest) => Promise<RecordSummaryResult>;
   readonly "effect.dispatch.v1": (input: StepDispatchRequest) => Promise<StepDisposition>;
   readonly "effect.probe.v1": (input: StepProbeRequest) => Promise<ProbeResult | ProbeFailure>;
   readonly "effect.propose.v1": (input: EffectProposal) => Promise<ProposalReceipt>;
@@ -359,7 +368,7 @@ export interface AllActivities {
   readonly "publication.plan.v1": (input: ReviewedPlanRef) => Promise<PublicationStepPlan>;
   readonly "publication.readBack.v1": (input: PublicationRef) => Promise<PublicationDisposition>;
   readonly "recovery.checkDivergence.v1": (input: ReconciliationScope) => Promise<DivergenceReport>;
-  readonly "recovery.ingestJournal.v1": (input: JournalRef) => Promise<IngestionDisposition>;
+  readonly "recovery.ingestJournal.v1": (input: IngestRequest) => Promise<IngestionDisposition>;
   readonly "releases.assessImpact.v1": (input: AssessImpactRequest) => Promise<ImpactAssessment>;
   readonly "releases.checkMigration.v1": (input: MigrationRequest) => Promise<MigrationDisposition>;
   readonly "releases.checkRetirement.v1": (input: CheckRetirementRequest) => Promise<RetirementCheck>;
@@ -378,10 +387,12 @@ export interface AllActivities {
   ) => Promise<OverrideValidationReport>;
   readonly "releases.verifyComponents.v1": (input: VerifyComponentsRequest) => Promise<ComponentVerification>;
   readonly "releases.verifyDeployment.v1": (input: VerifyDeploymentRequest) => Promise<DeploymentVerification>;
-  readonly "remediation.quarantine.v1": (input: QuarantineRequest) => Promise<RemediationDisposition>;
-  readonly "remediation.rebuildDerived.v1": (input: RebuildDerivedRequest) => Promise<RemediationDisposition>;
-  readonly "remediation.tombstone.v1": (input: TombstoneRequest) => Promise<RemediationDisposition>;
-  readonly "remediation.verifyRotation.v1": (input: RotationVerificationRequest) => Promise<RemediationDisposition>;
+  readonly "remediation.quarantine.v1": (input: QuarantineRequest) => Promise<QuarantineDisposition>;
+  readonly "remediation.rebuildDerived.v1": (input: RebuildDerivedRequest) => Promise<RebuildDerivedDisposition>;
+  readonly "remediation.tombstone.v1": (input: TombstoneRequest) => Promise<TombstoneDisposition>;
+  readonly "remediation.verifyRotation.v1": (
+    input: RotationVerificationRequest,
+  ) => Promise<RotationVerificationDisposition>;
   readonly "scheduling.admit.v1": (input: AdmissionRequest) => Promise<SlotDisposition>;
   readonly "scheduling.chooseProfile.v1": (input: ProfileChoiceRequest) => Promise<ProfileChoice>;
   readonly "scheduling.release.v1": (input: SlotRelease) => Promise<ReleaseDisposition>;

@@ -1,0 +1,12 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "outcome": {
+      "variant": "completed",
+      "runId": "run-2",
+      "resultRef": "art-2"
+    }
+  },
+  "rejectedBy": "summary-run-bound"
+}
