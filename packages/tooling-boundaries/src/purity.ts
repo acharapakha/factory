@@ -309,6 +309,119 @@ function unwired(root: string): string[] {
   }
 }
 
+/** Names a computed access may never be rooted in, even when the file binds them: the global objects and built-ins. */
+const BUILTIN_ROOTS = new Set([
+  "Math",
+  "Date",
+  "globalThis",
+  "global",
+  "self",
+  "window",
+  "process",
+  "Reflect",
+  "Function",
+  "Object",
+  "Symbol",
+  "Proxy",
+  "Array",
+  "String",
+  "Number",
+  "Boolean",
+  "Promise",
+  "JSON",
+  "Intl",
+  "Error",
+  "RegExp",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "Temporal",
+  "Atomics",
+  "SharedArrayBuffer",
+  "module",
+  "exports",
+  "require",
+  "eval",
+  "console",
+]);
+
+/** The names a binding pattern declares. */
+function patternNames(pattern: unknown): string[] {
+  const node = field(pattern, "pat") ?? pattern;
+  switch (typeOf(node)) {
+    case "Identifier":
+      return [identifierName(node) ?? ""].filter((n) => n !== "");
+    case "ArrayPattern": {
+      const elements = field(node, "elements");
+      return Array.isArray(elements) ? elements.flatMap(patternNames) : [];
+    }
+    case "ObjectPattern": {
+      const properties = field(node, "properties");
+      return Array.isArray(properties)
+        ? properties.flatMap((p) =>
+            typeOf(p) === "AssignmentPatternProperty"
+              ? patternNames(field(p, "key"))
+              : typeOf(p) === "KeyValuePatternProperty"
+                ? patternNames(field(p, "value"))
+                : patternNames(field(p, "argument")),
+          )
+        : [];
+    }
+    case "AssignmentPattern":
+      return patternNames(field(node, "left"));
+    case "RestElement":
+      return patternNames(field(node, "argument"));
+    default:
+      return [];
+  }
+}
+
+/** Every name the file binds: variables, parameters, functions, classes, imports and catch parameters. */
+function localBindings(body: readonly unknown[]): ReadonlySet<string> {
+  const names = new Set<string>();
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if (typeof node !== "object" || node === null) return;
+    const type = typeOf(node);
+    if (type === "VariableDeclarator") for (const n of patternNames(field(node, "id"))) names.add(n);
+    if (type === "CatchClause") for (const n of patternNames(field(node, "param"))) names.add(n);
+    if (type === "FunctionDeclaration" || type === "FunctionExpression" || type === "ArrowFunctionExpression") {
+      const params = field(node, "params");
+      if (Array.isArray(params)) for (const n of params.flatMap(patternNames)) names.add(n);
+    }
+    if (type === "ClassMethod" || type === "Constructor") {
+      const fn = field(node, "function");
+      const params = field(fn ?? node, "params");
+      if (Array.isArray(params))
+        for (const n of params.flatMap((p) => patternNames(field(p, "param") ?? p))) names.add(n);
+    }
+    if (type === "FunctionDeclaration" || type === "ClassDeclaration") {
+      const name = identifierName(field(node, "identifier"));
+      if (name !== undefined) names.add(name);
+    }
+    if (type === "ImportSpecifier" || type === "ImportDefaultSpecifier" || type === "ImportNamespaceSpecifier") {
+      const name = identifierName(field(node, "local"));
+      if (name !== undefined) names.add(name);
+    }
+    for (const value of Object.values(node)) visit(value);
+  };
+  visit(body);
+  for (const name of BUILTIN_ROOTS) names.delete(name);
+  return names;
+}
+
+/** True when a member chain is rooted in a name the file binds itself (not a global, call result or literal). */
+function rootedInLocal(object: unknown, locals: ReadonlySet<string>): boolean {
+  let current = unwrap(object);
+  while (typeOf(current) === "MemberExpression") current = unwrap(field(current, "object"));
+  const name = identifierName(current);
+  return name !== undefined && locals.has(name);
+}
+
 /** Keys that reach Function or a shared prototype. */
 const UNSAFE_KEYS = ["constructor", "prototype", "__proto__"];
 /** Objects that must only be used through their members, and the methods that hand them on. */
@@ -418,6 +531,7 @@ function analyse(zone: Zone, file: string, body: readonly unknown[], unit: Unit)
       findings.push({ check: "C4", rule, file, detail });
   };
   const globals = GLOBALS[zone];
+  const locals = localBindings(body);
   const forbidden = (name: string): string | undefined =>
     Object.hasOwn(globals, name) ? globals[name] : GLOBAL_OBJECTS.some((g) => g === name) ? DYNAMIC : undefined;
   const reference = (name: string, declares: boolean): void => {
@@ -462,7 +576,7 @@ function analyse(zone: Zone, file: string, body: readonly unknown[], unit: Unit)
     if (member && name === undefined)
       add(
         `${zone}-global`,
-        "has a computed member access whose key is not a string or number literal. Use a literal key, or a Map",
+        "has a computed member access with a non-literal key on something other than a local binding. Use a literal key, or index a local",
       );
     visit(field(node, "expression"));
   };
@@ -503,8 +617,9 @@ function analyse(zone: Zone, file: string, body: readonly unknown[], unit: Unit)
                 : "uses a computed member of Math, which may be Math.random. Take randomness through Random",
             );
         } else visit(field(node, "object"));
-        // A computed member of Math in a domain is already a domain-random finding.
-        property(prop, !(zone === "domain" && base === "Math"));
+        // A computed member of Math in a domain is already a domain-random finding; a non-literal
+        // key is fine on a chain rooted in a local binding (`items[i]`, `byId[key]`).
+        property(prop, !(zone === "domain" && base === "Math") && !rootedInLocal(field(node, "object"), locals));
         return;
       }
       case "ImportDeclaration":
