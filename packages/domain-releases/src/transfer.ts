@@ -56,17 +56,19 @@ const OBLIGATION_KINDS: readonly unknown[] = ["approval", "ask", "human_step", "
 const isObligation = (value: unknown): value is Obligation =>
   isRecord(value) && OBLIGATION_KINDS.includes(value.kind) && isText(value.ref);
 const isDeadline = (value: unknown): value is Deadline => isRecord(value) && isText(value.kind) && isInstant(value.at);
+const isAccepted = (major: unknown): major is ItemTransfer["transferMajor"] =>
+  ACCEPTS_TRANSFER.some((accepted) => accepted === major);
 const isCounters = (value: unknown): value is ItemTransfer["edgeCounters"] =>
   isRecord(value) && Object.values(value).every(isCount);
 const isTexts = isListOf(isText);
 
 /**
  * Reads a transfer as it arrives across continue-as-new. A major this build does not accept is
- * refused by name; a field of the wrong shape is refused with its name. Unknown fields are dropped.
+ * refused by name; a field of the wrong shape is refused with its name. Fields it does not know are dropped, nested ones included.
  */
 export function readTransfer(raw: unknown): Result<ItemTransfer, TransferRejection> {
   if (!isRecord(raw)) return err({ reason: "malformed", field: "(transfer)" });
-  if (raw.transferMajor !== 1) return err({ reason: "major_not_accepted", major: raw.transferMajor });
+  if (!isAccepted(raw.transferMajor)) return err({ reason: "major_not_accepted", major: raw.transferMajor });
   const { item, intakeRecordRef, itemManifestRef, pinnedRuntimeRef, edgeCounters, extensions } = raw;
   const { openObligations, deadlines, assignmentLineage, lineageDepth, effectSeq } = raw;
   const { committedEffects, evidenceRefs, linkedWaits } = raw;
@@ -93,8 +95,8 @@ export function readTransfer(raw: unknown): Result<ItemTransfer, TransferRejecti
     ...(pinnedRuntimeRef === undefined ? {} : { pinnedRuntimeRef }),
     edgeCounters,
     extensions,
-    openObligations,
-    deadlines,
+    openObligations: openObligations.map(({ kind, ref }) => ({ kind, ref })),
+    deadlines: deadlines.map(({ kind, at }) => ({ kind, at })),
     assignmentLineage,
     lineageDepth,
     effectSeq,

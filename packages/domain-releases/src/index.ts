@@ -16,7 +16,7 @@ export {
 } from "./runtime.ts";
 export {
   admitItem,
-  type SelectionEffect,
+  type ReleasesEffect,
   type SelectionEvent,
   type SelectionRejection,
   type SelectionState,

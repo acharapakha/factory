@@ -59,18 +59,18 @@ export type SelectionEvent =
   | { readonly type: "item_finished" };
 
 /** Runs on the traversal are fenced before anything else happens on a revocation. */
-export type SelectionEffect = {
+export type ReleasesEffect = {
   readonly kind: "fence_traversal";
   readonly traversalId: string;
   readonly revokedDigest: string;
 };
 
-export type SelectionRejection = "not_accepted";
+export type SelectionRejection = "invalid_transition";
 
 type Id = ItemRuntimeSelectionTransitionId;
 type StateAt<T> = Extract<SelectionState, { readonly tag: T }>;
 type EventFor<T> = Extract<SelectionEvent, { readonly type: T }>;
-type Built<K extends Id> = { readonly state: StateAt<ToOf<K>>; readonly effects: readonly SelectionEffect[] };
+type Built<K extends Id> = { readonly state: StateAt<ToOf<K>>; readonly effects: readonly ReleasesEffect[] };
 type Builders = { readonly [K in Id]: (state: StateAt<FromOf<K>>, event: EventFor<EventOf<K>>) => Built<K> };
 
 const guards: Record<ItemRuntimeSelectionGuard, (event: SelectionEvent) => boolean> = {
@@ -83,7 +83,7 @@ const between = ({ itemManifestRef }: { readonly itemManifestRef: string }) => (
   state: { tag: "between_stages", itemManifestRef } as const,
   effects: [],
 });
-const fence = (traversalId: string, revokedDigest: string): readonly SelectionEffect[] => [
+const fence = (traversalId: string, revokedDigest: string): readonly ReleasesEffect[] => [
   { kind: "fence_traversal", traversalId, revokedDigest },
 ];
 /** The target build of an authorized disposition; the guard has already established it is one. */
@@ -171,11 +171,11 @@ export function admitItem(): SelectionState {
 }
 
 /** The selection machine; guards are computed from the event's data, never supplied. */
-export const selectionTransition: Transition<SelectionState, SelectionEvent, SelectionEffect, SelectionRejection> = (
+export const selectionTransition: Transition<SelectionState, SelectionEvent, ReleasesEffect, SelectionRejection> = (
   state,
   event,
 ) => {
   const hit = itemRuntimeSelectionStep(state.tag, event.type, (guard) => guards[guard](event));
-  if (hit === null) return err({ rejected: "not_accepted", state, event });
+  if (hit === null) return err({ rejected: "invalid_transition", state, event });
   return ok(fire(hit.id, state, event));
 };

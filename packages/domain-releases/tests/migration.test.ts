@@ -76,10 +76,16 @@ const TRANSFER: ItemTransfer = {
 };
 
 // Why: the new build reads exactly the state the old build wrote, as it crosses continue-as-new
-// in serialized form.
-test("readTransfer reads back a serialized major-1 transfer", () => {
+// in serialized form, and carries no field it does not know into the new execution.
+test("readTransfer reads back a serialized major-1 transfer and drops unknown fields", () => {
   assert.deepEqual(ACCEPTS_TRANSFER, [1]);
-  assert.deepEqual(readTransfer(JSON.parse(JSON.stringify(TRANSFER))), { ok: true, value: TRANSFER });
+  const serialized = JSON.parse(
+    JSON.stringify({ ...TRANSFER, extra: 1, openObligations: [{ kind: "ask", ref: "ask-1", extra: 2 }] }),
+  );
+  assert.deepEqual(readTransfer(serialized), {
+    ok: true,
+    value: { ...TRANSFER, openObligations: [{ kind: "ask", ref: "ask-1" }] },
+  });
 });
 
 // Why: a transfer of a major this build has no reader for is refused by name, never read as if

@@ -22,7 +22,7 @@ Runs the human-only step machine: the factory gives exact instructions, waits fo
 
 - `openStep(step: HumanStep): HumanStepState`: a step in `preparing`.
 - `stepTransition: Transition<HumanStepState, HumanStepEvent, HandoverEffect, HumanStepRejection>`, driven by the generated table. Effects: `send_instructions` on hand-over, `send_reminder` on a reminder, `verify` on entering or rechecking `verifying`.
-- A rejection is `late_report` for a report that arrives after the step is `done` or `cancelled` (the caller records it as evidence and applies it to nothing), else `not_accepted`.
+- A rejection is `late_report` for a report that arrives after the step is `done` or `cancelled` (the caller records it as evidence and applies it to nothing), else `invalid_transition`.
 - `reminderDue(state: HumanStepState, now: Instant): boolean`: true only in `with_human`, once `step.reminderEveryMs` has passed since `remindFrom` (the hand-over, the last reminder or the last failed verification).
 - Once a step is handed over, the factory does not perform it; an external observation is the only evidence that verifies it. No timer leaves `with_human`: a reminder stays there.
 

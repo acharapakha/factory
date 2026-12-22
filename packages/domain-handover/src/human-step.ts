@@ -14,7 +14,7 @@ import {
 /** What a step is, fixed when it is opened. */
 export interface HumanStep {
   readonly stepId: string;
-  /** How long the step may sit with the person, since hand-over or the last reminder, before a reminder is due. */
+  /** How long the step may sit with the person, since hand-over, the last reminder or the last failed verification, before a reminder is due. */
   readonly reminderEveryMs: number;
 }
 
@@ -51,7 +51,7 @@ export type HandoverEffect =
   | { readonly kind: "verify"; readonly stepId: string };
 
 /** `late_report`: a report for a step already closed, to be recorded as evidence and applied to nothing. */
-export type HumanStepRejection = "late_report" | "not_accepted";
+export type HumanStepRejection = "late_report" | "invalid_transition";
 
 type Id = HumanStepTransitionId;
 type StateAt<T> = Extract<HumanStepState, { readonly tag: T }>;
@@ -120,7 +120,7 @@ export const stepTransition: Transition<HumanStepState, HumanStepEvent, Handover
   const hit = humanStepStep(state.tag, event.type, () => false);
   if (hit === null) {
     const closed = state.tag === "done" || state.tag === "cancelled";
-    const rejected = closed && event.type === "report_received" ? "late_report" : "not_accepted";
+    const rejected = closed && event.type === "report_received" ? "late_report" : "invalid_transition";
     return err({ rejected, state, event });
   }
   return ok(fire(hit.id, state, event));

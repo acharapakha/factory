@@ -194,6 +194,6 @@ test("an event the state does not accept is rejected", () => {
     runtime: { runtimeManifestRef: "rt", compatibilityEvidenceRef: "e" },
   });
   assert.ok(!refused.ok);
-  assert.equal(refused.error.rejected, "not_accepted");
+  assert.equal(refused.error.rejected, "invalid_transition");
   assert.equal(refused.error.state, finished);
 });

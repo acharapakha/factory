@@ -86,29 +86,32 @@ test("hand-over sends the instructions and an observation starts verification", 
   assert.deepEqual(observed.value.effects, [{ kind: "verify", stepId: "hs-1" }]);
 });
 
-// Why: a report that arrives after the step closed is not applied, and is named `late_report`
-// so the caller records it as evidence instead of treating it as a fault.
-test("a report after done is rejected as late_report and leaves the step done", () => {
-  const done = run(openStep(STEP), [
+// Why: the late-report scenario end to end: reminders stop outside `with_human` and resume after a
+// failed check, and a report after `done` is not applied but named `late_report`, so the caller
+// records it as evidence; any other refused event is `invalid_transition`, naming state and event.
+test("late-report scenario: reminders pause during verification, a late report is late_report", () => {
+  let state = run(openStep(STEP), [
     { type: "handed_over", at: at(0) },
+    { type: "reminder_due", at: at(24 * HOUR) },
+    { type: "external_observed" },
+  ]);
+  const paused = stepTransition(state, { type: "reminder_due", at: at(48 * HOUR) });
+  assert.deepEqual(paused, {
+    ok: false,
+    error: { rejected: "invalid_transition", state, event: { type: "reminder_due", at: at(48 * HOUR) } },
+  });
+  state = run(state, [
+    { type: "verify_not_ok", at: at(49 * HOUR) },
+    { type: "reminder_due", at: at(73 * HOUR) },
     { type: "external_observed" },
     { type: "verify_ok", evidenceRef: "ev-app" },
   ]);
-  const late = stepTransition(done, { type: "report_received", report: { outcome: "done" } });
-  assert.deepEqual(late, {
+  assert.equal(state.tag, "done");
+  const report = { type: "report_received", report: { outcome: "done" } } as const;
+  assert.deepEqual(stepTransition(state, report), {
     ok: false,
-    error: { rejected: "late_report", state: done, event: { type: "report_received", report: { outcome: "done" } } },
+    error: { rejected: "late_report", state, event: report },
   });
-});
-
-// Why: any other event a state does not accept fails clearly, naming the state and event, so a
-// reminder outside `with_human` is never silently applied.
-test("an event the state does not accept is rejected as not_accepted", () => {
-  const verifying = run(openStep(STEP), [{ type: "handed_over", at: at(0) }, { type: "external_observed" }]);
-  const refused = stepTransition(verifying, { type: "reminder_due", at: at(HOUR) });
-  assert.ok(!refused.ok);
-  assert.equal(refused.error.rejected, "not_accepted");
-  assert.equal(refused.error.state, verifying);
 });
 
 // Why: the parent's cancel closes an open step from any state that is not already final.
