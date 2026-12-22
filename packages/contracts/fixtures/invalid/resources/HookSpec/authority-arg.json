@@ -1,0 +1,15 @@
+{
+  "value": {
+    "hookId": "staging.reset",
+    "executionSite": "control",
+    "targetRef": "res-staging-1",
+    "declaredReach": "project_active",
+    "triggersExecutor": false,
+    "shipping": false,
+    "args": {
+      "projectId": "proj-1"
+    },
+    "timeoutMs": 120000
+  },
+  "rejectedBy": "schema"
+}

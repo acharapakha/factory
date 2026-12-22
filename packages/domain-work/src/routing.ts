@@ -98,7 +98,13 @@ export function resolveRoutingOutcome(
     return { outcome: "systemic_redesign", reason: "systemic_redesign" };
   }
   if (kinds.size > 1) return conflictingFindings();
-  for (const kind of kinds) return { outcome: kind, reason: kind };
+  for (const kind of kinds) {
+    // Only an owner-authenticated remediation clearance may end an incident as a false positive.
+    if (kind === "cleared_false_positive") {
+      return { outcome: "escalated", reason: "owner_clearance_required" };
+    }
+    return { outcome: kind, reason: kind };
+  }
   return { outcome: "passed", reason: "clean_pass" };
 }
 

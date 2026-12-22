@@ -1,0 +1,10 @@
+{
+  "rejectedBy": "lease-release-outcomes-disjoint",
+  "value": {
+    "releasedLeaseIds": ["lease-1"],
+    "alreadyReleasedLeaseIds": [],
+    "heldForVerificationLeaseIds": ["lease-1"],
+    "cancelledRequestIds": [],
+    "quarantinedResourceIds": []
+  }
+}

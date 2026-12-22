@@ -3,7 +3,7 @@ kind: activity
 execution: control
 owner: resources
 callers:
-  - session.RunWorkflow
+  - pipeline.WorkItemWorkflow
 input: urn:factory:tools:LeaseRequest:1
 output: urn:factory:tools:LeaseDisposition:1
 identity: requestIdentity
@@ -11,8 +11,9 @@ authority: activeAttempt
 evidence:
   - LeaseAcquired
 failures:
-  - invalid_request
+  - access_denied
   - attempt_superseded
   - IDEMPOTENCY_CONFLICT
+  - invalid_request
 lifecycle: published
 version: 1.0.0

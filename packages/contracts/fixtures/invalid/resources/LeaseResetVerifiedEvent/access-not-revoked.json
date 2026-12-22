@@ -1,0 +1,12 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "leaseId": "lease-1",
+    "resourceIds": ["res-1"],
+    "leaseGeneration": 1,
+    "resetAttemptId": "550e8400-e29b-41d4-a716-446655440000",
+    "accessRevoked": false,
+    "enforcedMinGeneration": 2,
+    "verifiedAt": "2026-12-22T10:00:00.000Z"
+  }
+}

@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:resources:LeaseHolderFencedEvent:1
+title: LeaseHolderFencedEvent
+description: >-
+  Payload of factory.lease.holder_fenced.v1: a lease's holding run attempt was superseded or terminated,
+  moving the lease into release_pending for revocation and reset.
+type: object
+additionalProperties: false
+required: [leaseId, resourceIds, leaseGeneration, holderRunId]
+properties:
+  leaseId: { $ref: "urn:factory:common:Id:1" }
+  resourceIds:
+    type: array
+    minItems: 1
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  leaseGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  holderRunId: { $ref: "urn:factory:common:RunId:1" }

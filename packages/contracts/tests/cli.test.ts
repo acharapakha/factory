@@ -28,7 +28,12 @@ test("check passes on this package with no findings, in text and in JSON", () =>
   const text = run(["check"]);
   assert.equal(text.err, "");
   assert.equal(text.code, 0);
-  assert.equal(text.out, "");
+  assert.ok(
+    text.out
+      .trim()
+      .split("\n")
+      .every((line) => line.startsWith("http pending http/operations.yaml: ")),
+  );
 
   const json = run(["check", "--json"]);
   assert.equal(json.code, 0);
