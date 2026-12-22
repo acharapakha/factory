@@ -4,6 +4,7 @@
 
 import { ACTIVITY_VALIDATORS } from "../documents/activity-validators.ts";
 import type { ActivityName, ActivityRef, AllActivities } from "../documents/temporal.ts";
+import { type JsonValue, plainJson } from "./canonical.ts";
 
 /** Failure codes raised by implementActivity at the activity boundary. */
 export type ActivityContractErrorCode = "invalid_request" | "contract_violation";
@@ -52,16 +53,28 @@ export function implementActivity<N extends ActivityName>(
   }
   const invoke: (input: unknown) => Promise<unknown> = fn as (input: unknown) => Promise<unknown>;
   const run = (async (input: unknown): Promise<unknown> => {
-    const inputErrors = validators.validateInput(input);
+    let plainInput: JsonValue;
+    try {
+      plainInput = plainJson(input);
+    } catch (e) {
+      throw new ActivityContractError("invalid_request", name, [e instanceof Error ? e.message : String(e)]);
+    }
+    const inputErrors = validators.validateInput(plainInput);
     if (inputErrors.length > 0) {
       throw new ActivityContractError("invalid_request", name, inputErrors);
     }
-    const result = await invoke(input);
-    const outputErrors = validators.validateOutput(result);
+    const result = await invoke(plainInput);
+    let plainResult: JsonValue;
+    try {
+      plainResult = plainJson(result);
+    } catch (e) {
+      throw new ActivityContractError("contract_violation", name, [e instanceof Error ? e.message : String(e)]);
+    }
+    const outputErrors = validators.validateOutput(plainResult);
     if (outputErrors.length > 0) {
       throw new ActivityContractError("contract_violation", name, outputErrors);
     }
-    return result;
+    return plainResult;
   }) as ActivityHandler<N>;
   return { name, run };
 }

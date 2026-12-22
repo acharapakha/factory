@@ -6,7 +6,7 @@ callers:
   - pipeline.WorkItemWorkflow
 input: urn:factory:settings:ItemExtensionRequest:1
 output: urn:factory:settings:ItemExtensionReceipt:1
-identity: commandId
+identity: requestIdentity
 authority: workflowControl
 evidence:
   - ItemExtensionRecorded

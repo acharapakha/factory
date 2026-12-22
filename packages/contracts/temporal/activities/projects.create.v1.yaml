@@ -6,7 +6,7 @@ callers:
   - promotion.PromotionWorkflow
 input: urn:factory:projects:CreateProjectRequest:1
 output: urn:factory:projects:ProjectCreated:1
-identity: commandId
+identity: requestIdentity
 authority: workflowControl
 evidence:
   - ProjectCreated

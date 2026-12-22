@@ -18,7 +18,7 @@ import { closureGaps, type Published } from "./authority.ts";
 import type { Finding } from "./checks.ts";
 import { DOCUMENTS, type DocumentSource, formatJson, formatText } from "./documents.ts";
 import { EVENTS_FILE } from "./events.ts";
-import { expand, lintedSchemas } from "./generate.ts";
+import { bundle, expand, lintedSchemas } from "./generate.ts";
 import { isTemplate } from "./profile.ts";
 import { type Authored, isJson, isObject, type JsonObject, parseId } from "./schemas.ts";
 import { TOOLS_FILE } from "./tools.ts";
@@ -411,22 +411,30 @@ interface SchemaInfo {
   readonly digest: string;
 }
 
-/** Builds a lookup of authored non-template schemas with their published RFC 8785 digest. */
-function indexSchemas(authored: readonly Authored[], published: Published): Map<string, SchemaInfo> {
+/** Ordinal UTF-16 code-unit comparator; independent of system locale. */
+function compareOrdinal(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Builds a lookup of authored non-template schemas with their canonical bundled RFC 8785 digest. */
+function indexSchemas(
+  authored: readonly Authored[],
+  bundled: Readonly<Record<string, JsonObject>>,
+): Map<string, SchemaInfo> {
   const index = new Map<string, SchemaInfo>();
   for (const s of authored) {
     if (isTemplate(s.schema)) continue;
     const id = String(s.schema.$id);
     const parsed = parseId(id);
     if (parsed === undefined) continue;
-    const pub = published.get(id);
-    if (pub === undefined) continue;
+    const component = bundled[`${parsed.name}_v${parsed.major}`];
+    if (component === undefined) continue;
     index.set(id, {
       id,
       family: s.family,
       name: s.name,
       major: parsed.major,
-      digest: digest(pub),
+      digest: digest(component),
     });
   }
   return index;
@@ -437,7 +445,7 @@ function renderTemporalModule(
   declarations: readonly TemporalDeclaration[],
   schemas: ReadonlyMap<string, SchemaInfo>,
 ): string {
-  const sorted = [...declarations].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const sorted = [...declarations].sort((a, b) => compareOrdinal(a.id, b.id));
   const activities = sorted.filter((d) => d.kind === "activity");
   const children = sorted.filter((d) => d.kind === "child");
   const signals = sorted.filter((d) => d.kind === "signal");
@@ -452,7 +460,7 @@ function renderTemporalModule(
     }
   }
   const importLines = [...typeImports.values()]
-    .sort((a, b) => `${a.family}/${a.name}`.localeCompare(`${b.family}/${b.name}`))
+    .sort((a, b) => compareOrdinal(`${a.family}/${a.name}`, `${b.family}/${b.name}`))
     .map((s) => `import type { ${s.name} } from "../generated/types/${s.family}/${s.name}.ts";`);
 
   const typeName = (id: string): string => {
@@ -798,7 +806,8 @@ export function buildTemporal(root: string): {
   const lintFindings = lintDeclarations(loaded, schemas, published);
   if (lintFindings.length > 0) return { ...none, findings: lintFindings };
 
-  const schemaIndex = indexSchemas(schemas, published);
+  const bundled = bundle(expanded);
+  const schemaIndex = indexSchemas(schemas, bundled);
   const declarations = loaded.map((l) => l.declaration);
   const documents = new Map<string, string>([
     [TEMPORAL_MODULE_FILE, renderTemporalModule(declarations, schemaIndex)],

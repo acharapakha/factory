@@ -10,6 +10,11 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { parse as parseJs } from "acorn";
+import { bundle, expand, lintedSchemas } from "../scripts/generate.ts";
+import { parseId } from "../scripts/schemas.ts";
+import { buildTemporal } from "../scripts/temporal.ts";
+import { digest } from "../src/digest.ts";
 import {
   ActivityContractError,
   implementActivity,
@@ -87,10 +92,13 @@ interface CatalogueSchema {
 interface CatalogueDeclaration {
   readonly id: string;
   readonly kind: "activity" | "child" | "signal" | "update";
+  readonly execution?: "control" | "host" | "workflow";
+  readonly callers: readonly string[];
   readonly input: string;
   readonly inputDigest: string;
   readonly output: readonly string[];
   readonly outputDigests: Readonly<Record<string, string>>;
+  readonly identity: string;
 }
 
 interface Catalogue {
@@ -100,61 +108,717 @@ interface Catalogue {
   readonly rules: readonly string[];
 }
 
+interface ExpectedDeclaration {
+  readonly id: string;
+  readonly kind: "activity" | "child" | "signal" | "update";
+  readonly execution?: "control" | "host" | "workflow";
+  readonly callers: readonly string[];
+  readonly identity: string;
+}
+
+/** Independent inventory of every declared Temporal contract (caller, execution and retry identity). */
+const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
+  {
+    id: "approval.request.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow", "promotion.PromotionWorkflow"],
+    identity: "operationKey",
+  },
+  {
+    id: "checkIn.assess.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow", "pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "effect.dispatch.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow", "humanDesk.HumanStepWorkflow", "promotion.PromotionWorkflow"],
+    identity: "stepKey",
+  },
+  {
+    id: "effect.probe.v1",
+    kind: "activity",
+    execution: "control",
+    callers: [
+      "pipeline.WorkItemWorkflow",
+      "humanDesk.HumanStepWorkflow",
+      "promotion.PromotionWorkflow",
+      "recovery.ReconcileWorkflow",
+    ],
+    identity: "stepKey",
+  },
+  {
+    id: "effect.propose.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow", "humanDesk.HumanStepWorkflow", "promotion.PromotionWorkflow"],
+    identity: "operationKey",
+  },
+  {
+    id: "effect.reconcile.v1",
+    kind: "activity",
+    execution: "control",
+    callers: [
+      "pipeline.WorkItemWorkflow",
+      "humanDesk.HumanStepWorkflow",
+      "promotion.PromotionWorkflow",
+      "recovery.ReconcileWorkflow",
+    ],
+    identity: "stepKey",
+  },
+  {
+    id: "gate.assess.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow", "promotion.PromotionWorkflow"],
+    identity: "operationKey",
+  },
+  {
+    id: "humanDesk.HumanStepWorkflow.v1",
+    kind: "child",
+    execution: "workflow",
+    callers: ["pipeline.WorkItemWorkflow", "promotion.PromotionWorkflow"],
+    identity: "stepKey",
+  },
+  {
+    id: "humanDesk.notifyStep.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["humanDesk.HumanStepWorkflow"],
+    identity: "stepKey",
+  },
+  {
+    id: "humanDesk.observeStep.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["humanDesk.HumanStepWorkflow"],
+    identity: "stepKey",
+  },
+  {
+    id: "humanDesk.reportReceived.v1",
+    kind: "signal",
+    callers: ["humanDesk.dispatcher"],
+    identity: "stepKey",
+  },
+  {
+    id: "intake.admitLinked.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
+    id: "intake.prepareAdmission.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "commandId",
+  },
+  {
+    id: "knowledge.recordAdr.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "commandId",
+  },
+  {
+    id: "lease.acquire.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow", "humanDesk.HumanStepWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
+    id: "lease.release.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow", "humanDesk.HumanStepWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "messaging.bindBatch.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "logicalTurn",
+  },
+  {
+    id: "messaging.present.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "logicalTurn",
+  },
+  {
+    id: "messaging.redirect.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow", "pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "messaging.scanMailbox.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow", "recovery.ReconcileWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "pipeline.approvalResolved.v1",
+    kind: "signal",
+    callers: ["humanDesk.dispatcher"],
+    identity: "operationKey",
+  },
+  {
+    id: "pipeline.intakeReceived.v1",
+    kind: "signal",
+    callers: ["intake.dispatcher"],
+    identity: "commandId",
+  },
+  {
+    id: "pipeline.linkedOutcome.v1",
+    kind: "signal",
+    callers: ["pipeline.dispatcher"],
+    identity: "none",
+  },
+  {
+    id: "pipeline.ownerCommand.v1",
+    kind: "update",
+    callers: ["pipeline.dispatcher"],
+    identity: "commandId",
+  },
+  {
+    id: "pipeline.recordTransition.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "pipeline.runtimeRevoked.v1",
+    kind: "signal",
+    callers: ["promotion.dispatcher"],
+    identity: "commandId",
+  },
+  {
+    id: "pipeline.snapshotActivated.v1",
+    kind: "signal",
+    callers: ["settings.dispatcher"],
+    identity: "none",
+  },
+  {
+    id: "projects.create.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["promotion.PromotionWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
+    id: "publication.plan.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "operationKey",
+  },
+  {
+    id: "publication.readBack.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "operationKey",
+  },
+  {
+    id: "recovery.checkDivergence.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["recovery.ReconcileWorkflow", "pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "recovery.ingestJournal.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["recovery.ReconcileWorkflow", "session.RunWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "releases.approvalResolved.v1",
+    kind: "signal",
+    callers: ["humanDesk.dispatcher"],
+    identity: "operationKey",
+  },
+  {
+    id: "releases.assessImpact.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["promotion.PromotionWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "releases.checkMigration.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "releases.checkRetirement.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["promotion.PromotionWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "releases.commitSelection.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["promotion.PromotionWorkflow"],
+    identity: "commandId",
+  },
+  {
+    id: "releases.exposureChanged.v1",
+    kind: "signal",
+    callers: ["promotion.dispatcher"],
+    identity: "none",
+  },
+  {
+    id: "releases.freeze.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["promotion.PromotionWorkflow"],
+    identity: "commandId",
+  },
+  {
+    id: "releases.haltSelection.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["promotion.PromotionWorkflow"],
+    identity: "commandId",
+  },
+  {
+    id: "releases.healthChanged.v1",
+    kind: "signal",
+    callers: ["promotion.dispatcher"],
+    identity: "none",
+  },
+  {
+    id: "releases.readExposureReport.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["promotion.PromotionWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "releases.recordIncident.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["promotion.PromotionWorkflow"],
+    identity: "commandId",
+  },
+  {
+    id: "releases.reserveBuildSlots.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["promotion.PromotionWorkflow"],
+    identity: "operationKey",
+  },
+  {
+    id: "releases.resolveItemManifest.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "releases.resolveRuntime.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow", "session.RunWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "releases.revoked.v1",
+    kind: "signal",
+    callers: ["promotion.dispatcher"],
+    identity: "commandId",
+  },
+  {
+    id: "releases.rollbackRequested.v1",
+    kind: "signal",
+    callers: ["promotion.dispatcher"],
+    identity: "commandId",
+  },
+  {
+    id: "releases.runEvaluations.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["promotion.PromotionWorkflow"],
+    identity: "operationKey",
+  },
+  {
+    id: "releases.setCanarySelection.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["promotion.PromotionWorkflow"],
+    identity: "commandId",
+  },
+  {
+    id: "releases.validateProjectOverrides.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["promotion.PromotionWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "releases.verifyComponents.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["promotion.PromotionWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "releases.verifyDeployment.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["promotion.PromotionWorkflow"],
+    identity: "operationKey",
+  },
+  {
+    id: "remediation.quarantine.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "commandId",
+  },
+  {
+    id: "remediation.rebuildDerived.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "commandId",
+  },
+  {
+    id: "remediation.tombstone.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "commandId",
+  },
+  {
+    id: "remediation.verifyRotation.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "scheduling.admit.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "scheduling.chooseProfile.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "scheduling.release.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "session.RunWorkflow.v1",
+    kind: "child",
+    execution: "workflow",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "session.abandonTurn.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "logicalTurn",
+  },
+  {
+    id: "session.commitTurn.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "logicalTurn",
+  },
+  {
+    id: "session.fenceAttempt.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "session.mailboxReady.v1",
+    kind: "signal",
+    callers: ["messaging.dispatcher"],
+    identity: "none",
+  },
+  {
+    id: "session.pollQuota.v1",
+    kind: "activity",
+    execution: "host",
+    callers: ["session.RunWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "session.provision.v1",
+    kind: "activity",
+    execution: "host",
+    callers: ["session.RunWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "session.readJournal.v1",
+    kind: "activity",
+    execution: "host",
+    callers: ["session.RunWorkflow", "recovery.ReconcileWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "session.recordAssembly.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "session.reserveTurn.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "logicalTurn",
+  },
+  {
+    id: "session.runCancelled.v1",
+    kind: "signal",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "session.runFenced.v1",
+    kind: "signal",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "session.runTurn.v1",
+    kind: "activity",
+    execution: "host",
+    callers: ["session.RunWorkflow"],
+    identity: "logicalTurn",
+  },
+  {
+    id: "session.snapshotActivated.v1",
+    kind: "signal",
+    callers: ["settings.dispatcher"],
+    identity: "none",
+  },
+  {
+    id: "session.stopAuthorized.v1",
+    kind: "signal",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "settings.recordItemExtension.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
+    id: "settings.snapshot.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow", "session.RunWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "usage.observe.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "usage.quotaState.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "none",
+  },
+];
+
+/** Strips TypeScript types via Node's TS parser so Acorn can inspect the exact runtime AST. */
+function stripTs(sourceText: string): string {
+  const r = spawnSync(
+    process.execPath,
+    [
+      "--no-warnings",
+      "--input-type=module",
+      "-e",
+      'import { readFileSync } from "node:fs"; import { stripTypeScriptTypes } from "node:module"; process.stdout.write(stripTypeScriptTypes(readFileSync(0, "utf8")));',
+    ],
+    { input: sourceText, encoding: "utf8" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+}
+
+/** Inspects a TypeScript module's erased runtime AST for runtime imports, re-exports, and dynamic loads. */
+function checkWorkflowSafeAst(sourceText: string, allowedReExports: ReadonlySet<string>): readonly string[] {
+  const js = stripTs(sourceText);
+  const ast: unknown = parseJs(js, { ecmaVersion: "latest", sourceType: "module" });
+  const violations: string[] = [];
+  const sourceValue = (node: Readonly<Record<string, unknown>>): string => {
+    const src = node.source;
+    return isRecord(src) && typeof src.value === "string" ? src.value : "<unknown>";
+  };
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (!isRecord(value)) return;
+    if (value.type === "ImportDeclaration") {
+      violations.push(`runtime import from ${sourceValue(value)}`);
+    } else if (value.type === "ExportAllDeclaration") {
+      const spec = sourceValue(value);
+      if (!allowedReExports.has(spec)) violations.push(`runtime re-export from ${spec}`);
+    } else if (value.type === "ExportNamedDeclaration" && value.source !== null && value.source !== undefined) {
+      const spec = sourceValue(value);
+      if (!allowedReExports.has(spec)) violations.push(`runtime re-export from ${spec}`);
+    } else if (value.type === "ImportExpression") {
+      violations.push("dynamic import() call");
+    } else if (
+      value.type === "CallExpression" &&
+      isRecord(value.callee) &&
+      value.callee.type === "Identifier" &&
+      value.callee.name === "require"
+    ) {
+      violations.push("require() call");
+    }
+    for (const child of Object.values(value)) visit(child);
+  };
+  visit(ast);
+  return violations;
+}
+
 // Why: C6 and preflight depend on catalogue.json carrying every Temporal declaration with its
-// RFC 8785 schema digests; a missing declaration or mismatched digest would hide wire drift.
-test("catalogue.json lists every declaration with its published schema digests", () => {
+// RFC 8785 bundled schema digests; a substituted declaration or unbundled digest would hide wire drift.
+test("catalogue.json matches the exact declaration inventory and bundled schema digests", () => {
   const catalogue = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
   assert.equal(catalogue.version, 1);
-  assert.ok(catalogue.declarations.length >= 79);
   assert.ok(catalogue.rules.length > 0);
 
-  const byKind = {
-    activity: catalogue.declarations.filter((d) => d.kind === "activity").map((d) => d.id),
-    child: catalogue.declarations.filter((d) => d.kind === "child").map((d) => d.id),
-    signal: catalogue.declarations.filter((d) => d.kind === "signal").map((d) => d.id),
-    update: catalogue.declarations.filter((d) => d.kind === "update").map((d) => d.id),
-  };
-  assert.deepEqual([...activityNames], byKind.activity);
-  assert.deepEqual([...childNames], byKind.child);
-  assert.deepEqual([...signalNames], byKind.signal);
-  assert.deepEqual([...updateNames], byKind.update);
+  // Exact independent declaration inventory: kind, execution, callers and retry identity.
+  const actualInventory: ExpectedDeclaration[] = catalogue.declarations.map((d) => ({
+    id: d.id,
+    kind: d.kind,
+    ...(d.execution !== undefined ? { execution: d.execution } : {}),
+    callers: d.callers,
+    identity: d.identity,
+  }));
+  assert.deepEqual(actualInventory, EXPECTED_DECLARATIONS);
 
-  const digestPattern = /^sha256:[0-9a-f]{64}$/;
+  // Exported name tuples match the independent inventory.
+  assert.deepEqual(
+    [...activityNames],
+    EXPECTED_DECLARATIONS.filter((d) => d.kind === "activity").map((d) => d.id),
+  );
+  assert.deepEqual(
+    [...childNames],
+    EXPECTED_DECLARATIONS.filter((d) => d.kind === "child").map((d) => d.id),
+  );
+  assert.deepEqual(
+    [...signalNames],
+    EXPECTED_DECLARATIONS.filter((d) => d.kind === "signal").map((d) => d.id),
+  );
+  assert.deepEqual(
+    [...updateNames],
+    EXPECTED_DECLARATIONS.filter((d) => d.kind === "update").map((d) => d.id),
+  );
+
+  // Independently recompute every schema digest from its canonical bundled component.
+  const { schemas } = lintedSchemas(PACKAGE);
+  assert.ok(schemas !== undefined, "schemas must lint clean");
+  const bundled = bundle(expand(schemas));
+  const bundledDigest = (schemaId: string): string => {
+    const parsed = parseId(schemaId);
+    assert.ok(parsed !== undefined, `invalid schema ID ${schemaId}`);
+    const component = bundled[`${parsed.name}_v${parsed.major}`];
+    assert.ok(component !== undefined, `missing bundled component for ${schemaId}`);
+    return digest(component);
+  };
+
+  for (const [id, entry] of Object.entries(catalogue.schemas)) {
+    assert.equal(entry.digest, bundledDigest(id), `catalogue.schemas[${id}].digest must hash the bundled component`);
+  }
   for (const decl of catalogue.declarations) {
-    const inSchema = catalogue.schemas[decl.input];
-    assert.ok(inSchema !== undefined, `missing input schema ${decl.input} for ${decl.id}`);
-    assert.match(decl.inputDigest, digestPattern);
-    assert.equal(decl.inputDigest, inSchema.digest);
+    assert.equal(decl.inputDigest, bundledDigest(decl.input), `inputDigest mismatch for ${decl.id}`);
     for (const outId of decl.output) {
-      const outSchema = catalogue.schemas[outId];
-      assert.ok(outSchema !== undefined, `missing output schema ${outId} for ${decl.id}`);
-      const outDigest = decl.outputDigests[outId];
-      assert.ok(outDigest !== undefined, `missing outputDigest for ${outId} in ${decl.id}`);
-      assert.match(outDigest, digestPattern);
-      assert.equal(outDigest, outSchema.digest);
+      assert.equal(decl.outputDigests[outId], bundledDigest(outId), `outputDigest mismatch for ${decl.id} -> ${outId}`);
     }
   }
 });
 
-// Why: workflow bundles import `./temporal`; any runtime import (validators, node:*, ajv, Temporal SDK)
-// would break workflow determinism or bloat the workflow bundle allowlist.
-test("./temporal imports types only and exports typed refs for every kind", () => {
+// Why: workflow bundles import `./temporal`; any runtime import or re-export (validators, node:*,
+// ajv, Temporal SDK) would break workflow determinism or bloat the workflow bundle allowlist.
+test("./temporal imports types only, has no runtime re-exports, and exports typed refs for every kind", () => {
   const entrySource = readFileSync(TEMPORAL_ENTRY, "utf8");
-  const entryImports = entrySource.match(/^\s*import\b.*$/gm) ?? [];
-  assert.deepEqual(entryImports, []);
-  assert.match(entrySource, /export \* from "\.\.\/documents\/temporal\.ts";/);
+  assert.deepEqual(checkWorkflowSafeAst(entrySource, new Set(["../documents/temporal.ts"])), []);
 
   const docSource = readFileSync(TEMPORAL_DOC, "utf8");
-  const docImports = (docSource.match(/^[ \t]*import\b.*$/gm) ?? []).map((l) => l.trim());
-  assert.ok(docImports.length > 0, "documents/temporal.ts should have type imports");
-  for (const line of docImports) {
-    assert.match(line, /^import type \{ [^}]+ \} from "\.\.\/generated\/types\/[^"]+\.ts";$/, line);
-  }
+  assert.deepEqual(checkWorkflowSafeAst(docSource, new Set()), []);
+
+  // Negative proof: a runtime re-export such as `export * from "../src/activity.ts"` is caught.
+  const poisoned = `${entrySource}\nexport * from "../src/activity.ts";\n`;
+  assert.deepEqual(checkWorkflowSafeAst(poisoned, new Set(["../documents/temporal.ts"])), [
+    "runtime re-export from ../src/activity.ts",
+  ]);
+
   assert.equal(activities["session.commitTurn.v1"].execution, "control");
   assert.equal(activities["session.runTurn.v1"].execution, "host");
   assert.equal(children["session.RunWorkflow.v1"].execution, "workflow");
   assert.equal(signals["session.runFenced.v1"].kind, "signal");
   assert.equal(updates["pipeline.ownerCommand.v1"].kind, "update");
+});
+
+// Why: generated import ordering must not depend on locale collation (e.g. Czech sorts "ch" after "h").
+test("generated temporal.ts import order is locale-independent", () => {
+  const originalLocaleCompare = String.prototype.localeCompare;
+  // Simulate Czech collation where "ch" sorts after "h".
+  const czech = new Intl.Collator("cs-CZ");
+  String.prototype.localeCompare = function (that: string): number {
+    return czech.compare(String(this), that);
+  };
+  let renderedCzech: string | undefined;
+  try {
+    renderedCzech = buildTemporal(PACKAGE).documents.get("documents/temporal.ts");
+  } finally {
+    String.prototype.localeCompare = originalLocaleCompare;
+  }
+  const renderedDefault = buildTemporal(PACKAGE).documents.get("documents/temporal.ts");
+  assert.ok(renderedCzech !== undefined && renderedDefault !== undefined);
+  assert.equal(renderedCzech, renderedDefault);
+  assert.equal(renderedDefault, readFileSync(TEMPORAL_DOC, "utf8"));
 });
 
 // Why: only session.commitTurn.v1 holds the single-writer co_writes exception; a second checkpoint
@@ -356,4 +1020,54 @@ test("registerActivities builds a keyed activities object and rejects duplicates
   assert.equal(fence.generation, 1);
 
   assert.throws(() => registerActivities([a1, a1]), /duplicate activity registration/);
+});
+
+// Why: Ajv reads inherited properties on objects whose JSON serialization is `{}`; implementActivity
+// must normalize with plainJson before both input and output validation so invalid data cannot enter
+// a handler or escape as a successful result.
+test("implementActivity rejects inherited properties and non-plain values on input and output", async () => {
+  let called = 0;
+  const wrapped = implementActivity("projects.create.v1", async (input) => {
+    called += 1;
+    assert.equal(Object.getPrototypeOf(input), Object.prototype);
+    return {
+      projectId: "proj-1" as unknown as never,
+      createdAt: "2026-12-22T10:00:00.000Z",
+    };
+  });
+  const invokeRaw: (input: unknown) => Promise<unknown> = wrapped.run as (input: unknown) => Promise<unknown>;
+
+  // Input whose required fields live only on its prototype (JSON.stringify === "{}").
+  const inheritedInput: unknown = Object.create({ name: "alpha", kind: "ordinary" });
+  assert.equal(JSON.stringify(inheritedInput), "{}");
+  await assert.rejects(
+    () => invokeRaw(inheritedInput),
+    (err: unknown) => {
+      assert.ok(err instanceof ActivityContractError);
+      assert.equal(err.code, "invalid_request");
+      assert.equal(err.nonRetryable, true);
+      assert.equal(err.activity, "projects.create.v1");
+      assert.ok(err.details.length > 0);
+      return true;
+    },
+  );
+  assert.equal(called, 0, "handler must not run on inherited-property input");
+
+  // Output whose required fields live only on its prototype (JSON.stringify === "{}").
+  const badOutput = implementActivity("projects.create.v1", (async () =>
+    Object.create({
+      projectId: "proj-1",
+      createdAt: "2026-12-22T10:00:00.000Z",
+    })) as unknown as Parameters<typeof implementActivity<"projects.create.v1">>[1]);
+  await assert.rejects(
+    () => badOutput.run({ name: "alpha", kind: "ordinary" }),
+    (err: unknown) => {
+      assert.ok(err instanceof ActivityContractError);
+      assert.equal(err.code, "contract_violation");
+      assert.equal(err.nonRetryable, true);
+      assert.equal(err.activity, "projects.create.v1");
+      assert.ok(err.details.length > 0);
+      return true;
+    },
+  );
 });

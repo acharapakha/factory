@@ -10,5 +10,5 @@ additionalProperties: false
 required: [leaseId, state]
 properties:
   leaseId: { $ref: "urn:factory:common:Id:1" }
-  state: { type: string, enum: [released, reset_pending, already_released] }
+  state: { type: string, enum: [released, reset_pending, already_released, stale_generation] }
   releasedAt: { $ref: "urn:factory:common:Instant:1" }

@@ -6,6 +6,6 @@ import type { Instant } from "../common/Instant.ts";
  */
 export interface LeaseReleaseDisposition {
   leaseId: Id;
-  state: "released" | "reset_pending" | "already_released";
+  state: "released" | "reset_pending" | "already_released" | "stale_generation";
   releasedAt?: Instant;
 }

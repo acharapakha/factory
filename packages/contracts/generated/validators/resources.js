@@ -19,7 +19,7 @@ const schema31 = {
   required: ["leaseId", "state"],
   properties: {
     leaseId: { $ref: "urn:factory:common:Id:1" },
-    state: { type: "string", enum: ["released", "reset_pending", "already_released"] },
+    state: { type: "string", enum: ["released", "reset_pending", "already_released", "stale_generation"] },
     releasedAt: { $ref: "urn:factory:common:Instant:1" },
   },
 };
@@ -158,7 +158,14 @@ function validate20(
         }
         errors++;
       }
-      if (!(data1 === "released" || data1 === "reset_pending" || data1 === "already_released")) {
+      if (
+        !(
+          data1 === "released" ||
+          data1 === "reset_pending" ||
+          data1 === "already_released" ||
+          data1 === "stale_generation"
+        )
+      ) {
         const err6 = {
           instancePath: instancePath + "/state",
           schemaPath: "#/properties/state/enum",
@@ -255,7 +262,7 @@ const schema34 = {
   required: ["leaseId", "generation"],
   properties: {
     leaseId: { $ref: "urn:factory:common:Id:1" },
-    generation: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+    generation: { type: "integer", minimum: 1, maximum: 9007199254740991 },
     reason: { type: "string", minLength: 1, maxLength: 256 },
   },
 };
@@ -389,13 +396,13 @@ function validate21(
           }
           errors++;
         }
-        if (data1 < 0 || isNaN(data1)) {
+        if (data1 < 1 || isNaN(data1)) {
           const err7 = {
             instancePath: instancePath + "/generation",
             schemaPath: "#/properties/generation/minimum",
             keyword: "minimum",
-            params: { comparison: ">=", limit: 0 },
-            message: "must be >= 0",
+            params: { comparison: ">=", limit: 1 },
+            message: "must be >= 1",
           };
           if (vErrors === null) {
             vErrors = [err7];

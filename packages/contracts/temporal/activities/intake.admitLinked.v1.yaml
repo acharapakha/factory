@@ -6,7 +6,7 @@ callers:
   - pipeline.WorkItemWorkflow
 input: urn:factory:intake:LinkedIntakeRequest:1
 output: urn:factory:intake:AdmissionResult:1
-identity: commandId
+identity: requestIdentity
 authority: workflowControl
 evidence:
   - LinkedItemAdmitted
