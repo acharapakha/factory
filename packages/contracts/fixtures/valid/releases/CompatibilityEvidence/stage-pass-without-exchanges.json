@@ -1,0 +1,28 @@
+{
+  "value": {
+    "evidenceId": "ce-1",
+    "testedManifestIds": ["rm-1"],
+    "subjectManifestRefs": ["rm-1"],
+    "itemContractRef": "contract-item-1",
+    "workDefinitionRefs": ["wd-feature-2"],
+    "mode": "stage",
+    "suiteRef": "suite-1",
+    "goldenTaskRefs": ["golden-1"],
+    "goldenResults": ["golden-result-1"],
+    "mixedSetTaskRefs": ["mixed-1"],
+    "exchanges": [],
+    "credentialProbeRefs": ["probe-a"],
+    "servingBuilds": [
+      {
+        "kind": "workflow_build",
+        "family": "factory-worker",
+        "version": "1.4.0",
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceRevision": "rev-factory-worker",
+        "provenanceRef": "prov-factory-worker",
+        "contractRefs": ["contract-work-1"]
+      }
+    ],
+    "outcome": "pass"
+  }
+}

@@ -10,6 +10,7 @@ export const WORK_RULES = [
   "components-distinct",
   "runtime-closure",
   "assembly-closure",
+  "component-kind",
   "version-set-changes",
   "compatibility-evidence",
   "intake-source-bound",
@@ -70,6 +71,16 @@ function repeats(values: readonly string[]): string[] {
     seen.add(v);
   }
   return [...out];
+}
+
+/** The list under `key`, created empty on first use, so lists grow in place. */
+function bucket<K, V>(map: Map<K, V[]>, key: K): V[] {
+  let list = map.get(key);
+  if (list === undefined) {
+    list = [];
+    map.set(key, list);
+  }
+  return list;
 }
 
 /** Array fields whose objects are identified by one field: no identity may appear twice in one list. */
@@ -187,6 +198,67 @@ function assemblyClosure(node: Node, path: string): Violation[] {
   return out;
 }
 
+/** The component kind each role must hold. */
+const ROLE_KIND = {
+  workflowBuild: "workflow_build",
+  pack: "work_type_pack",
+  skills: "skill",
+  tools: "tool",
+  sandboxImage: "sandbox_image",
+  adapter: "adapter",
+  cli: "cli",
+  skillDigests: "skill",
+  toolDigests: "tool",
+  sandboxImageDigest: "sandbox_image",
+  cliDigest: "cli",
+  adapterDigest: "adapter",
+} as const;
+type Role = keyof typeof ROLE_KIND;
+
+/**
+ * Each role holds a component of its kind: an item manifest's workflowBuild and pack (`workflowBuild` beside
+ * `pack`), a runtime manifest's skills, tools, sandbox image and profile adapters and CLIs, and the components a
+ * session assembly's digests resolve to. So one artifact cannot stand in for another role, such as a skill
+ * recorded as the sandbox image or the adapter's digest as the CLI's.
+ */
+function componentKind(node: Node, path: string): Violation[] {
+  const out: Violation[] = [];
+  const check = (role: Role, component: unknown, where: string): void => {
+    if (isComponent(component) && component.kind !== ROLE_KIND[role]) {
+      out.push({
+        rule: "component-kind",
+        path: `${path}/${where}`,
+        what: `${role} holds a ${String(component.kind)}, not a ${ROLE_KIND[role]}`,
+      });
+    }
+  };
+  if (isRecord(node.workflowBuild) && isRecord(node.pack)) {
+    check("workflowBuild", node.workflowBuild, "workflowBuild");
+    check("pack", node.pack, "pack");
+  }
+  if (Array.isArray(node.components) && isRecord(node.sandboxImage) && Array.isArray(node.profiles)) {
+    for (const role of ["skills", "tools"] as const) {
+      records(node[role]).forEach((c, i) => {
+        check(role, c, `${role}/${i}`);
+      });
+    }
+    check("sandboxImage", node.sandboxImage, "sandboxImage");
+    records(node.profiles).forEach((p, i) => {
+      check("adapter", p.adapter, `profiles/${i}/adapter`);
+      check("cli", p.cli, `profiles/${i}/cli`);
+    });
+  }
+  if (Array.isArray(node.resolvedComponents) && typeof node.sandboxImageDigest === "string") {
+    const byDigest = new Map(records(node.resolvedComponents).map((c) => [c.digest, c]));
+    for (const role of ["skillDigests", "toolDigests", "sandboxImageDigest", "cliDigest", "adapterDigest"] as const) {
+      for (const d of strings(Array.isArray(node[role]) ? node[role] : [node[role]])) {
+        check(role, byDigest.get(d), role);
+      }
+    }
+  }
+  return out;
+}
+
 /** A version-set fact (`oldDigests` beside `newDigests`) records a change: the two sets differ. */
 function versionSetChanges(node: Node, path: string): Violation[] {
   if (!Array.isArray(node.oldDigests) || !Array.isArray(node.newDigests)) return [];
@@ -198,7 +270,11 @@ function versionSetChanges(node: Node, path: string): Violation[] {
 
 const EXCHANGE_CHECKS = ["schemaPass", "semanticPass", "gateMeaningPreserved"] as const;
 
-/** Compatibility evidence (`exchanges` beside `outcome`): pass needs every exchange to pass; none is listed twice. */
+/**
+ * Compatibility evidence (`exchanges` beside `outcome`): pass is never vacuous. It needs at least one golden task,
+ * a result for each, at least one exchange in session mode, and every exchange passing. No exchange is listed
+ * twice. Whether the exchanges cover every permitted one is the resolver's to decide.
+ */
 function compatibilityEvidence(node: Node, path: string): Violation[] {
   if (!Array.isArray(node.exchanges) || typeof node.outcome !== "string") return [];
   const out: Violation[] = [];
@@ -210,6 +286,14 @@ function compatibilityEvidence(node: Node, path: string): Violation[] {
     out.push({ rule: "compatibility-evidence", path: `${path}/exchanges`, what: "an exchange is listed twice" });
   }
   if (node.outcome === "pass") {
+    const golden = strings(node.goldenTaskRefs).length;
+    const results = strings(node.goldenResults).length;
+    const vacuous = (what: string): void => {
+      out.push({ rule: "compatibility-evidence", path, what: `outcome is pass but ${what}` });
+    };
+    if (golden === 0) vacuous("no golden task was declared");
+    if (results < golden) vacuous(`${golden} golden tasks have ${results} results`);
+    if (node.mode === "session" && exchanges.length === 0) vacuous("a session comparison tested no exchange");
     exchanges.forEach((x, i) => {
       const failed = EXCHANGE_CHECKS.filter((check) => x[check] !== true);
       if (failed.length > 0) {
@@ -275,6 +359,8 @@ interface Pack {
   readonly edgeIds: ReadonlyMap<string, Node>;
   /** Each stage's next stages along stage edges. */
   readonly next: ReadonlyMap<string, readonly string[]>;
+  /** The stages with an edge to a successful termination. */
+  readonly succeeds: ReadonlySet<string>;
   readonly outcomes: ReadonlyMap<string, boolean>;
   readonly outputs: readonly Node[];
   readonly checkpoints: readonly Node[];
@@ -300,12 +386,11 @@ function readPack(node: Node, path: string): Pack | undefined {
   }
   const edges = records(node.edges);
   const next = new Map<string, string[]>();
+  const succeeds = new Set<string>();
   for (const e of edges) {
     const to = target(e);
-    if (to.variant === "stage" && typeof to.stageId === "string") {
-      const from = String(e.from);
-      next.set(from, [...(next.get(from) ?? []), to.stageId]);
-    }
+    if (to.variant === "stage" && typeof to.stageId === "string") bucket(next, String(e.from)).push(to.stageId);
+    if (to.variant === "terminate" && outcomes.get(String(to.outcomeId)) === true) succeeds.add(String(e.from));
   }
   return {
     node,
@@ -315,6 +400,7 @@ function readPack(node: Node, path: string): Pack | undefined {
     edges,
     edgeIds: new Map(edges.map((e) => [String(e.edgeId), e])),
     next,
+    succeeds,
     outcomes,
     outputs: records(node.requiredOutputs),
     checkpoints: records(node.humanCheckpoints),
@@ -373,21 +459,35 @@ function workRefs(pack: Pack): Violation[] {
   return out;
 }
 
-/** What is wrong with an edge's cap: an onCap edge exactly when capped, out of the same stage, ending uncapped. */
-function capProblem(e: Node, edges: ReadonlyMap<string, Node>): string | undefined {
-  if (e.cap !== undefined && e.onCap === undefined) return "has a cap but no onCap edge";
-  if (e.cap === undefined && e.onCap !== undefined) return "has an onCap edge but no cap";
-  if (e.onCap === undefined) return undefined;
-  if (e.onCap === e.edgeId) return "takes itself above its cap";
-  const other = edges.get(String(e.onCap));
-  if (other !== undefined && other.from !== e.from) return `takes ${String(e.onCap)}, which leaves another stage`;
-  // Above every cap there must be a route that is not capped, or the chain could only skip silently.
-  const chain = new Set([String(e.edgeId)]);
-  for (let at = other; at?.onCap !== undefined; at = edges.get(String(at.onCap))) {
-    chain.add(String(at.edgeId));
-    if (chain.has(String(at.onCap))) return `has an onCap chain that returns to ${String(at.onCap)}`;
+/** What is wrong with each capped edge's onCap chain, by edgeId: each chain is followed once. */
+function capChains(pack: Pack): Map<string, string> {
+  const problems = new Map<string, string>();
+  const state = new Map<string, "open" | "ends" | "loops">();
+  for (const start of pack.edges) {
+    const walked: string[] = [];
+    let at: Node | undefined = start;
+    while (at?.onCap !== undefined && state.get(String(at.edgeId)) === undefined) {
+      state.set(String(at.edgeId), "open");
+      walked.push(String(at.edgeId));
+      at = pack.edgeIds.get(String(at.onCap));
+    }
+    // The walk stopped at an uncapped or unknown edge (the chain ends), an edge already resolved, or one still
+    // open in this walk (a loop).
+    const reached = at === undefined || at.onCap === undefined ? "ends" : state.get(String(at.edgeId));
+    const verdict = reached === "ends" ? "ends" : "loops";
+    for (const id of walked) state.set(id, verdict);
   }
-  return undefined;
+  for (const e of pack.edges) {
+    const id = String(e.edgeId);
+    if (e.cap !== undefined && e.onCap === undefined) problems.set(id, "has a cap but no onCap edge");
+    else if (e.cap === undefined && e.onCap !== undefined) problems.set(id, "has an onCap edge but no cap");
+    else if (e.onCap === undefined) continue;
+    else if (e.onCap === e.edgeId) problems.set(id, "takes itself above its cap");
+    else if ((pack.edgeIds.get(String(e.onCap)) ?? e).from !== e.from) {
+      problems.set(id, `takes ${String(e.onCap)}, which leaves another stage`);
+    } else if (state.get(id) === "loops") problems.set(id, "has an onCap chain that never reaches an uncapped edge");
+  }
+  return problems;
 }
 
 /**
@@ -400,10 +500,11 @@ function workEdges(pack: Pack): Violation[] {
       .filter((r) => r.variant === "route_spawn")
       .map((r) => stable([r.edgeId, r.typeId])),
   );
+  const caps = capChains(pack);
   const out: Violation[] = [];
   pack.edges.forEach((e, i) => {
     const to = target(e);
-    let what = capProblem(e, pack.edgeIds);
+    let what = caps.get(String(e.edgeId));
     if (what === undefined && to.variant === "spawn" && !spawnRules.has(stable([e.edgeId, to.typeId]))) {
       what = `spawns ${String(to.typeId)} with no route_spawn rule`;
     }
@@ -414,45 +515,47 @@ function workEdges(pack: Pack): Violation[] {
   return out;
 }
 
-/** The stages reachable from the initial stage along stage edges, never entering `avoid`. Linear in the pack. */
-function reachable(pack: Pack, avoid?: string): Set<string> {
-  const seen = new Set<string>();
-  if (pack.initial === undefined || !pack.stages.has(pack.initial) || pack.initial === avoid) return seen;
+/** The stages reachable from the initial stage along stage edges, each with its fewest transitions from it. */
+function distances(pack: Pack): Map<string, number> {
+  const dist = new Map<string, number>();
+  if (pack.initial === undefined || !pack.stages.has(pack.initial)) return dist;
   const queue = [pack.initial];
-  seen.add(pack.initial);
+  dist.set(pack.initial, 0);
   for (let i = 0; i < queue.length; i += 1) {
-    for (const next of pack.next.get(queue[i] ?? "") ?? []) {
-      if (next === avoid || seen.has(next) || !pack.stages.has(next)) continue;
-      seen.add(next);
+    const stage = queue[i] ?? "";
+    for (const next of pack.next.get(stage) ?? []) {
+      if (dist.has(next) || !pack.stages.has(next)) continue;
+      dist.set(next, (dist.get(stage) ?? 0) + 1);
       queue.push(next);
     }
   }
-  return seen;
+  return dist;
 }
 
-/** The successful terminations reachable from `stages`, as "edge → outcome". */
-function successes(pack: Pack, stages: ReadonlySet<string>): string[] {
-  return pack.edges
-    .filter((e) => {
-      const to = target(e);
-      return (
-        stages.has(String(e.from)) && to.variant === "terminate" && pack.outcomes.get(String(to.outcomeId)) === true
-      );
-    })
-    .map((e) => `${String(e.edgeId)} → ${String(target(e).outcomeId)}`);
-}
-
-/** Every stage is reachable from the initial stage, and some successful termination is. */
-function workGraph(pack: Pack, seen: ReadonlySet<string>): Violation[] {
+/**
+ * Every stage is reachable from the initial stage, and some successful termination is, within the pack's
+ * transition limit (counted in stage transitions).
+ */
+function workGraph(pack: Pack, dist: ReadonlyMap<string, number>): Violation[] {
   if (pack.initial === undefined || !pack.stages.has(pack.initial)) return [];
   const out: Violation[] = [];
   for (const stage of pack.stages) {
-    if (!seen.has(stage)) {
+    if (!dist.has(stage)) {
       out.push({ rule: "work-graph", path: `${pack.path}/stages`, what: `stage ${stage} is unreachable` });
     }
   }
-  if (successes(pack, seen).length === 0) {
+  let shortest = Number.POSITIVE_INFINITY;
+  for (const stage of pack.succeeds) shortest = Math.min(shortest, dist.get(stage) ?? shortest);
+  const limits = isRecord(pack.node.limits) ? pack.node.limits : {};
+  const limit = typeof limits.maxTransitions === "number" ? limits.maxTransitions : Number.POSITIVE_INFINITY;
+  if (shortest === Number.POSITIVE_INFINITY) {
     out.push({ rule: "work-graph", path: `${pack.path}/edges`, what: "no successful termination is reachable" });
+  } else if (shortest > limit) {
+    out.push({
+      rule: "work-graph",
+      path: `${pack.path}/limits`,
+      what: `the shortest successful path takes ${shortest} transitions, over maxTransitions ${limit}`,
+    });
   }
   return out;
 }
@@ -476,33 +579,107 @@ function workPredicatesCover(pack: Pack): Violation[] {
   return out;
 }
 
+/** Stands for "the item completed successfully": every stage with a successful termination edge leads to it. */
+const SUCCESS: unique symbol = Symbol("success");
+type Vertex = string | typeof SUCCESS;
+
+/**
+ * The stages every path from the initial stage to a successful termination passes through: the dominators of a
+ * success sink, by the iterative algorithm of Cooper, Harvey and Kennedy (near-linear on pack-shaped graphs).
+ * Empty when no successful termination is reachable.
+ */
+function successDominators(pack: Pack, dist: ReadonlyMap<string, number>): Set<Vertex> {
+  const root = pack.initial;
+  if (root === undefined || !dist.has(root)) return new Set();
+  const children = (v: Vertex): Vertex[] => {
+    if (v === SUCCESS) return [];
+    const next: Vertex[] = (pack.next.get(v) ?? []).filter((s) => dist.has(s));
+    if (pack.succeeds.has(v)) next.push(SUCCESS);
+    return next;
+  };
+  // Postorder by an iterative depth-first search, so a long pack cannot exhaust the stack.
+  const order = new Map<Vertex, number>();
+  const postorder: Vertex[] = [];
+  const preds = new Map<Vertex, Vertex[]>();
+  const stack: [Vertex, Vertex[]][] = [[root, children(root)]];
+  const visited = new Set<Vertex>([root]);
+  while (stack.length > 0) {
+    const top = stack[stack.length - 1];
+    if (top === undefined) break;
+    const child = top[1].pop();
+    if (child === undefined) {
+      stack.pop();
+      order.set(top[0], postorder.length);
+      postorder.push(top[0]);
+      continue;
+    }
+    const list = preds.get(child);
+    if (list === undefined) preds.set(child, [top[0]]);
+    else list.push(top[0]);
+    if (!visited.has(child)) {
+      visited.add(child);
+      stack.push([child, children(child)]);
+    }
+  }
+  if (!order.has(SUCCESS)) return new Set();
+  const idom = new Map<Vertex, Vertex>([[root, root]]);
+  const rank = (v: Vertex): number => order.get(v) ?? -1;
+  const intersect = (a: Vertex, b: Vertex): Vertex => {
+    let x: Vertex = a;
+    let y: Vertex = b;
+    while (x !== y) {
+      while (rank(x) < rank(y)) x = idom.get(x) ?? root;
+      while (rank(y) < rank(x)) y = idom.get(y) ?? root;
+    }
+    return x;
+  };
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (let i = postorder.length - 2; i >= 0; i -= 1) {
+      const v = postorder[i];
+      if (v === undefined) continue;
+      let next: Vertex | undefined;
+      for (const p of preds.get(v) ?? []) {
+        if (!idom.has(p)) continue;
+        next = next === undefined ? p : intersect(p, next);
+      }
+      if (next !== undefined && idom.get(v) !== next) {
+        idom.set(v, next);
+        changed = true;
+      }
+    }
+  }
+  const dominators = new Set<Vertex>([SUCCESS]);
+  for (let v: Vertex = SUCCESS; v !== root; ) {
+    v = idom.get(v) ?? root;
+    dominators.add(v);
+  }
+  return dominators;
+}
+
 /**
  * No path from the initial stage to a successful termination bypasses the stage that produces a required output
- * or holds a human checkpoint: with that stage removed, no successful termination is reachable. A stage that is
- * not reachable at all is work-graph's finding, not this rule's.
+ * or holds a human checkpoint: each such stage dominates success. A stage that is not reachable at all is
+ * work-graph's finding, not this rule's.
  */
-function workPathGuarded(pack: Pack, seen: ReadonlySet<string>): Violation[] {
+function workPathGuarded(pack: Pack, dist: ReadonlyMap<string, number>): Violation[] {
+  const dominators = successDominators(pack, dist);
+  if (dominators.size === 0) return [];
   const mandatory = new Map<string, string[]>();
   for (const [items, id, kind] of [
     [pack.outputs, "outputId", "output"],
     [pack.checkpoints, "checkpointId", "checkpoint"],
   ] as const) {
-    for (const item of items) {
-      const stage = String(item.stageId);
-      mandatory.set(stage, [...(mandatory.get(stage) ?? []), `${kind} ${String(item[id])}`]);
-    }
+    for (const item of items) bucket(mandatory, String(item.stageId)).push(`${kind} ${String(item[id])}`);
   }
   const out: Violation[] = [];
   for (const [stage, held] of mandatory) {
-    if (!seen.has(stage) || stage === pack.initial) continue;
-    const bypass = successes(pack, reachable(pack, stage));
-    if (bypass.length > 0) {
-      out.push({
-        rule: "work-path-guarded",
-        path: `${pack.path}/edges`,
-        what: `${bypass.join(", ")} is reachable without stage ${stage}, which holds ${held.join(", ")}`,
-      });
-    }
+    if (!dist.has(stage) || dominators.has(stage)) continue;
+    out.push({
+      rule: "work-path-guarded",
+      path: `${pack.path}/edges`,
+      what: `a successful termination is reachable without stage ${stage}, which holds ${held.join(", ")}`,
+    });
   }
   return out;
 }
@@ -511,13 +688,13 @@ function workPathGuarded(pack: Pack, seen: ReadonlySet<string>): Violation[] {
 function workDefinition(node: Node, path: string): Violation[] {
   const pack = readPack(node, path);
   if (pack === undefined) return [];
-  const seen = reachable(pack);
+  const dist = distances(pack);
   return [
     ...workRefs(pack),
     ...workEdges(pack),
-    ...workGraph(pack, seen),
+    ...workGraph(pack, dist),
     ...workPredicatesCover(pack),
-    ...workPathGuarded(pack, seen),
+    ...workPathGuarded(pack, dist),
   ];
 }
 
@@ -571,11 +748,15 @@ function quorumConsistent(node: Node, path: string): Violation[] {
   }
   const members = new Set(strings(quorum.memberRefs));
   const candidates = new Set(strings(node.candidateRefs));
+  const scenarios = new Set(strings(node.scenarioRefs));
   dissent.forEach((d, i) => {
     const where = `${at}/dissent/${i}`;
     if (!members.has(String(d.memberRef))) violation(`dissent by ${String(d.memberRef)}, who is not a member`, where);
     if (d.candidateRef !== undefined && !candidates.has(String(d.candidateRef))) {
       violation(`dissent about ${String(d.candidateRef)}, which is not a candidate`, where);
+    }
+    for (const scenario of strings(d.scenarioRefs)) {
+      if (!scenarios.has(scenario)) violation(`dissent cites ${scenario}, which is not a scenario`, where);
     }
   });
   for (const dup of repeats(dissent.map((d) => stable([d.memberRef, d.candidateRef ?? null])))) {
@@ -596,7 +777,7 @@ function planGraph(node: Node, path: string): Violation[] {
     let what: string | undefined;
     if (!nodes.has(from) || !nodes.has(to)) what = `joins ${from} and ${to}, which are not both nodes`;
     else if (from === to) what = `joins node ${from} to itself`;
-    else next.set(from, [...(next.get(from) ?? []), to]);
+    else bucket(next, from).push(to);
     if (what !== undefined) {
       out.push({ rule: "plan-graph", path: `${path}/edges/${i}`, what: `edge ${String(e.edgeId)} ${what}` });
     }
@@ -700,6 +881,7 @@ export function workRules(node: Node, path: string): RuleViolation[] {
   return [
     ...idsDistinct(node, path),
     ...componentsDistinct(node, path),
+    ...componentKind(node, path),
     ...runtimeClosure(node, path),
     ...assemblyClosure(node, path),
     ...versionSetChanges(node, path),

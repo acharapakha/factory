@@ -42,37 +42,108 @@ test("a 20,000-node plan chain passes, and closing it into a loop is a plan-grap
   );
 });
 
-// Why: the bypass check walks the stage graph once per mandatory stage; on a long pack it must stay fast enough
-// to run on every accepted pack, and still find the one bypass.
-test("a 1,000-stage pack with a checkpoint in every stage is checked in under a second, bypass included", () => {
-  const pack = fixtureValue("work/WorkDefinition/feature.json");
-  const n = 1_000;
-  const stages = Array.from({ length: n }, (_, i) => ({ stageId: `s-${i}` }));
-  const edges = [
-    ...Array.from({ length: n - 1 }, (_, i) => ({
-      edgeId: `e-${i}`,
-      from: `s-${i}`,
-      onOutcome: "passed",
-      to: { variant: "stage", stageId: `s-${i + 1}` },
-    })),
-    { edgeId: "done", from: `s-${n - 1}`, onOutcome: "passed", to: { variant: "terminate", outcomeId: "delivered" } },
-  ];
-  const humanCheckpoints = stages.map((s) => ({ checkpointId: `c-${s.stageId}`, stageId: s.stageId }));
-  const value = {
-    ...pack,
-    initialStage: "s-0",
-    stages,
+interface Edge {
+  readonly edgeId: string;
+  readonly from: string;
+  readonly onOutcome: string;
+  readonly to:
+    | { readonly variant: "stage"; readonly stageId: string }
+    | { readonly variant: "terminate"; readonly outcomeId: string };
+  readonly cap?: number;
+  readonly onCap?: string;
+}
+
+const toStage = (edgeId: string, from: string, stageId: string): Edge => ({
+  edgeId,
+  from,
+  onOutcome: edgeId,
+  to: { variant: "stage", stageId },
+});
+const deliver = (edgeId: string, from: string): Edge => ({
+  edgeId,
+  from,
+  onOutcome: edgeId,
+  to: { variant: "terminate", outcomeId: "delivered" },
+});
+
+/** The feature pack with its graph replaced: a human checkpoint in every listed stage, no spawns. */
+function pack(stages: readonly string[], edges: readonly Edge[], checkpointStages: readonly string[]): object {
+  const humanCheckpoints = checkpointStages.map((stageId) => ({ checkpointId: `c-${stageId}`, stageId }));
+  return {
+    ...fixtureValue("work/WorkDefinition/feature.json"),
+    initialStage: stages[0],
+    stages: stages.map((stageId) => ({ stageId })),
     edges,
     requiredOutputs: [],
     humanCheckpoints,
     completionPredicates: humanCheckpoints.map((c) => ({ variant: "checkpoint_passed", checkpointId: c.checkpointId })),
     linkedAdmissionRules: [],
+    limits: { maxTransitions: stages.length },
   };
+}
+
+/** Runs `body` and fails if it took a second or more. */
+function fast<T>(body: () => T): T {
   const started = performance.now();
-  assert.deepEqual(checkRules(value), []);
-  const skip = { edgeId: "skip", from: "s-0", onOutcome: "trivial", to: { variant: "stage", stageId: `s-${n - 1}` } };
-  const found = checkRules({ ...value, edges: [...edges, skip] }).map((v) => v.rule);
-  assert.ok(performance.now() - started < 1_000, `took ${performance.now() - started} ms`);
+  const result = body();
+  const took = performance.now() - started;
+  assert.ok(took < 1_000, `took ${Math.round(took)} ms`);
+  return result;
+}
+
+// Why: the bypass check must stay near-linear on a long pack and still find each bypassed stage.
+test("a 5,000-stage chain with a checkpoint in every stage is checked fast, and a shortcut bypasses each one", () => {
+  const stages = Array.from({ length: 5_000 }, (_, i) => `s-${i}`);
+  const edges = [...stages.slice(1).map((s, i) => toStage(`e-${i}`, `s-${i}`, s)), deliver("done", "s-4999")];
+  const found = fast(() => [
+    ...checkRules(pack(stages, edges, stages)),
+    ...checkRules(pack(stages, [...edges, toStage("skip", "s-0", "s-4999")], stages)),
+  ]).map((v) => v.rule);
   assert.deepEqual(new Set(found), new Set(["work-path-guarded"]));
-  assert.equal(found.length, n - 2);
+  assert.equal(found.length, 4_998);
+});
+
+// Why: a hub with many branches, each with its own checkpoint and its own delivery, bypasses every branch's
+// checkpoint through the others; one search per checkpoint would be quadratic.
+test("a 20,000-branch star pack is checked fast and reports every bypassed branch", () => {
+  const branches = Array.from({ length: 20_000 }, (_, i) => `b-${i}`);
+  const edges = branches.flatMap((b) => [toStage(`to-${b}`, "hub", b), deliver(`done-${b}`, b)]);
+  const found = fast(() => checkRules(pack(["hub", ...branches], edges, branches))).map((v) => v.rule);
+  assert.deepEqual(new Set(found), new Set(["work-path-guarded"]));
+  assert.equal(found.length, 20_000);
+});
+
+// Why: each capped edge's onCap chain must be resolved once, not walked again from every edge.
+test("a 20,000-edge onCap chain that ends uncapped passes fast, and closing it into a loop is a work-edges finding", () => {
+  const n = 20_000;
+  const chain = Array.from(
+    { length: n },
+    (_, i): Edge => ({
+      ...deliver(`e-${i}`, "s"),
+      ...(i < n - 1 ? { cap: 1, onCap: `e-${i + 1}` } : {}),
+    }),
+  );
+  assert.deepEqual(
+    fast(() => checkRules(pack(["s"], chain, []))),
+    [],
+  );
+  const loop = [...chain.slice(0, -1), { ...deliver(`e-${n - 1}`, "s"), cap: 1, onCap: "e-0" }];
+  const found = fast(() => checkRules(pack(["s"], [...loop, deliver("out", "s")], []))).map((v) => v.rule);
+  assert.deepEqual(new Set(found), new Set(["work-edges"]));
+  assert.equal(found.length, n);
+});
+
+// Why: building the plan's adjacency by copying arrays is quadratic on a node with many relationships.
+test("a 20,000-leaf star plan passes fast", () => {
+  const plan = fixtureValue("publication/ReviewedPlan/without-grant.json");
+  const [node] = Array.isArray(plan.nodes) ? plan.nodes : [];
+  assert.ok(isRecord(node));
+  const nodes = Array.from({ length: 20_001 }, (_, i) => ({ ...node, nodeId: `n-${i}` }));
+  const edges = nodes
+    .slice(1)
+    .map((n) => ({ edgeId: `e-${n.nodeId}`, fromNodeId: "n-0", toNodeId: n.nodeId, kind: "blocks" }));
+  assert.deepEqual(
+    fast(() => checkRules({ ...plan, nodes, edges })),
+    [],
+  );
 });

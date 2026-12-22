@@ -297,7 +297,7 @@ const schema33 = {
   $id: "urn:factory:releases:CompatibilityEvidence:1",
   title: "CompatibilityEvidence",
   description:
-    "What a compatibility suite showed for a set of manifests: golden and mixed-set results and each tested producer-to-consumer artifact exchange. An absent, incomplete or failed comparison cannot authorize advancement: outcome pass needs every exchange to pass its schema, semantic and gate-meaning checks, and no exchange is listed twice (rule compatibility-evidence in src/rules-work.ts).",
+    "What a compatibility suite showed for a set of manifests: golden and mixed-set results and each tested producer-to-consumer artifact exchange. An absent, incomplete or failed comparison cannot authorize advancement: outcome pass needs a golden task, a result for each, an exchange in session mode, and every exchange passing its schema, semantic and gate-meaning checks; no exchange is listed twice (rule compatibility-evidence in src/rules-work.ts).",
   type: "object",
   additionalProperties: false,
   required: [
@@ -406,7 +406,7 @@ const schema50 = {
   $id: "urn:factory:releases:ComponentRef:1",
   title: "ComponentRef",
   description:
-    "An immutable component identity: what it is (kind, family), its human-readable version, and the digest of its exact bytes, with its source revision, provenance and the contracts it serves. The digest decides identity; an independently moving tag never stands in for it.",
+    "An immutable component identity: what it is (kind, family), its human-readable version, and the digest of its exact bytes, with its source revision, provenance and the contracts it serves. The digest decides identity; an independently moving tag never stands in for it. A role holds a component of its kind (rule component-kind in src/rules-work.ts): workflow_build, work_type_pack, skill, tool, sandbox_image, adapter, cli.",
   type: "object",
   additionalProperties: false,
   required: ["kind", "family", "version", "digest", "sourceRevision", "provenanceRef", "contractRefs"],

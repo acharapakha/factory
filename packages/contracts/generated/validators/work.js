@@ -8,7 +8,7 @@ const schema31 = {
   $id: "urn:factory:work:ArchitectureOutcome:1",
   title: "ArchitectureOutcome",
   description:
-    "The durable final artifact of an architecture item, which preserves the actual disagreement: the quorum with every dissent, the owner's cited decision, and a complete manifest of the records it rests on. A quorum with dissent is never unanimous, and a result that is not unanimous records its dissent; each dissent is by a quorum member about a listed candidate, once per member and candidate; mixedProvider says whether the provider set has more than one provider (rule quorum-consistent in src/rules-work.ts).",
+    "The durable final artifact of an architecture item, which preserves the actual disagreement: the quorum with every dissent, the owner's cited decision, and a complete manifest of the records it rests on. A quorum with dissent is never unanimous, and a result that is not unanimous records its dissent; each dissent is by a quorum member about a listed candidate and listed scenarios, once per member and candidate; mixedProvider says whether the provider set has more than one provider (rule quorum-consistent in src/rules-work.ts).",
   type: "object",
   additionalProperties: false,
   required: [
@@ -4290,7 +4290,7 @@ const schema79 = {
   $id: "urn:factory:work:WorkDefinition:1",
   title: "WorkDefinition",
   description:
-    "A work-type pack's declarative definition: stages (with any verification hold) and the edges between them (with caps), required outputs, human checkpoints, permitted effect classes, completion predicates, termination outcomes, linked-item admission rules, lineage rules and the transition limit. Predicates and edge targets are closed unions, so an unknown predicate fails the schema. The pack validator (the work-* rules in src/rules-work.ts) rejects missing references; invalid edges (an onCap chain that never reaches an uncapped edge, a spawn edge with no route_spawn rule); unreachable stages; a required output or checkpoint no completion predicate checks; and any path to a successful termination that bypasses the stage of a required output or checkpoint.",
+    "A work-type pack's declarative definition: stages (with any verification hold) and the edges between them (with caps), required outputs, human checkpoints, permitted effect classes, completion predicates, termination outcomes, linked-item admission rules, lineage rules and the transition limit. Predicates and edge targets are closed unions, so an unknown predicate fails the schema. The pack validator (the work-* rules in src/rules-work.ts) rejects missing references; invalid edges (an onCap chain that never reaches an uncapped edge, a spawn edge with no route_spawn rule); unreachable stages; no successful termination within limits.maxTransitions; a required output or checkpoint no completion predicate checks; and any path to a successful termination that bypasses the stage of a required output or checkpoint.",
   type: "object",
   additionalProperties: false,
   required: [
