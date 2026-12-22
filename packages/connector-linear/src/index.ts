@@ -13,7 +13,7 @@ import type {
 } from "@acharapakha/factory-ports/work-source";
 import { createLinearClient, type LinearClock } from "./client.ts";
 import type { LinearCredential } from "./redactor.ts";
-import { isRecord, type LinearTransport } from "./transport.ts";
+import { isRecord, isUuid, type LinearTransport } from "./transport.ts";
 
 export type { LinearClock } from "./client.ts";
 export {
@@ -181,13 +181,13 @@ export function linearWorkSource(options: LinearWorkSourceOptions): WorkSource {
       const organization = isRecord(data.organization) ? data.organization : null;
       const teams = isRecord(data.teams) && Array.isArray(data.teams.nodes) ? data.teams.nodes : null;
 
-      if (viewer === null || typeof viewer.id !== "string" || viewer.id.length === 0) {
-        return { status: "unavailable", reason: "Linear health query returned missing viewer identity" };
+      if (viewer === null || !isUuid(viewer.id)) {
+        return { status: "unavailable", reason: "Linear health query returned invalid viewer identity" };
       }
       if (viewer.app !== true) {
         return { status: "unavailable", reason: "Linear credentials must authenticate as an OAuth2 app actor" };
       }
-      if (organization === null || typeof organization.id !== "string" || organization.id !== organizationId) {
+      if (organization === null || !isUuid(organization.id) || organization.id !== organizationId) {
         return { status: "unavailable", reason: "Linear workspace organizationId does not match configured scope" };
       }
       if (teams === null) {
@@ -196,7 +196,7 @@ export function linearWorkSource(options: LinearWorkSourceOptions): WorkSource {
 
       const foundTeamIds = new Set<string>();
       for (const node of teams) {
-        if (isRecord(node) && typeof node.id === "string") foundTeamIds.add(node.id);
+        if (isRecord(node) && isUuid(node.id)) foundTeamIds.add(node.id);
       }
       if (allowedTeamIds.some((id) => !foundTeamIds.has(id))) {
         return { status: "unavailable", reason: "Linear app cannot access all configured allowed teams" };

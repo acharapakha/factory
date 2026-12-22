@@ -14,7 +14,13 @@ import {
   transitionRateLimitState,
 } from "./rate-limit.ts";
 import { createSecretRedactor, type LinearCredential, type SecretRedactor } from "./redactor.ts";
-import { initialTokenState, type TokenFailureKind, type TokenState, transitionTokenState } from "./token-state.ts";
+import {
+  initialTokenState,
+  isValidCredentialText,
+  type TokenFailureKind,
+  type TokenState,
+  transitionTokenState,
+} from "./token-state.ts";
 import {
   classifyGraphqlResponse,
   createFetchLinearTransport,
@@ -83,39 +89,21 @@ function loadSecretWithTimeout(
 ): Promise<
   { readonly ok: true; readonly credential: LinearCredential } | { readonly ok: false; readonly timedOut: boolean }
 > {
-  return new Promise((resolve) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      resolve({ ok: false, timedOut: true });
-    }, timeoutMs);
-
-    let pending: Promise<LinearCredential>;
-    try {
-      pending = getClientSecret();
-    } catch {
-      clearTimeout(timer);
-      settled = true;
-      resolve({ ok: false, timedOut: false });
-      return;
-    }
-
-    pending.then(
-      (credential) => {
-        clearTimeout(timer);
-        if (settled) return;
-        settled = true;
-        resolve({ ok: true, credential });
-      },
-      () => {
-        clearTimeout(timer);
-        if (settled) return;
-        settled = true;
-        resolve({ ok: false, timedOut: false });
-      },
-    );
+  let pending: Promise<LinearCredential>;
+  try {
+    pending = getClientSecret();
+  } catch {
+    return Promise.resolve({ ok: false, timedOut: false });
+  }
+  const secretPromise = pending.then(
+    (credential) => ({ ok: true as const, credential }),
+    () => ({ ok: false as const, timedOut: false }),
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<{ readonly ok: false; readonly timedOut: true }>((resolve) => {
+    timer = setTimeout(() => resolve({ ok: false, timedOut: true }), timeoutMs);
   });
+  return Promise.race([secretPromise, timeoutPromise]).finally(() => clearTimeout(timer));
 }
 
 /** Creates an internal authenticated Linear GraphQL client. Not exported from the package entry point. */
@@ -160,6 +148,7 @@ export function createLinearClient(options: LinearClientOptions): LinearClient {
     reason: string,
     retryable: boolean,
     statusCode?: number | null,
+    retryAfterAtMs?: number,
   ): TokenAcquireResult {
     const tr = transitionTokenState(tokenState, {
       type: "fetch_failed",
@@ -168,6 +157,7 @@ export function createLinearClient(options: LinearClientOptions): LinearClient {
       retryable,
       errorKind,
       ...(statusCode !== undefined ? { statusCode } : {}),
+      ...(retryAfterAtMs !== undefined ? { retryAfterAtMs } : {}),
     });
     if (tr.ok) tokenState = tr.state;
     return { ok: false, error: tokenErrorForKind(errorKind, reason, statusCode) };
@@ -183,13 +173,17 @@ export function createLinearClient(options: LinearClientOptions): LinearClient {
       }
 
       let secretText: string;
+      let secretBytes: Uint8Array;
       try {
-        const bytes = secretResult.credential.reveal();
+        secretBytes = secretResult.credential.reveal();
         secretText = secretResult.credential.revealText();
-        redactor.setClientSecret(options.clientId, bytes, secretText);
       } catch {
         return failTokenExchange("unauthenticated", "Failed to load Linear client secret", false);
       }
+      if (!isValidCredentialText(secretText)) {
+        return failTokenExchange("unauthenticated", "Linear client secret is invalid", false);
+      }
+      redactor.setClientSecret(options.clientId, secretBytes, secretText);
 
       const basicAuth = Buffer.from(`${options.clientId}:${secretText}`, "utf8").toString("base64");
       let response: LinearTransportResponse;
@@ -212,12 +206,17 @@ export function createLinearClient(options: LinearClientOptions): LinearClient {
 
       if (response.status !== 200) {
         const retryable = response.status >= 500 || response.status === 429;
+        const retryAfterAtMs =
+          response.status === 429 || response.status === 503
+            ? parseRateLimitHeaders(response.headers, clock()).latestResetAtMs
+            : undefined;
         const reason = `Linear OAuth token endpoint returned HTTP ${response.status}`;
         return failTokenExchange(
           retryable ? "unavailable" : "unauthenticated",
           reason,
           retryable,
           retryable ? response.status : undefined,
+          retryAfterAtMs,
         );
       }
 
@@ -280,25 +279,15 @@ export function createLinearClient(options: LinearClientOptions): LinearClient {
   }
 
   function applyRateLimitHeaders(parsed: ReturnType<typeof parseRateLimitHeaders>, nowMs: number): void {
-    if (parsed.exhausted !== undefined) {
-      rateLimitState = transitionRateLimitState(rateLimitState, {
-        type: "headers",
-        remaining: 0,
-        resetAtMs: parsed.exhausted.resetAtMs,
-        scope: parsed.exhausted.scope,
-        nowMs,
-        ...(parsed.snapshot !== undefined ? { snapshot: parsed.snapshot } : {}),
-      }).state;
-    } else if (parsed.snapshot !== undefined) {
-      rateLimitState = transitionRateLimitState(rateLimitState, {
-        type: "headers",
-        remaining: 1,
-        resetAtMs: parsed.latestResetAtMs ?? nowMs,
-        scope: "requests",
-        nowMs,
-        snapshot: parsed.snapshot,
-      }).state;
-    }
+    if (parsed.exhausted === undefined && parsed.snapshot === undefined) return;
+    rateLimitState = transitionRateLimitState(rateLimitState, {
+      type: "headers",
+      remaining: parsed.exhausted !== undefined ? 0 : 1,
+      resetAtMs: parsed.exhausted?.resetAtMs ?? parsed.latestResetAtMs ?? nowMs,
+      scope: parsed.exhausted?.scope ?? "requests",
+      nowMs,
+      ...(parsed.snapshot !== undefined ? { snapshot: parsed.snapshot } : {}),
+    }).state;
   }
 
   function engageRateLimit(parsed: ReturnType<typeof parseRateLimitHeaders>, nowMs: number): WorkSourceError {
@@ -320,6 +309,7 @@ export function createLinearClient(options: LinearClientOptions): LinearClient {
     generation: number,
     alreadyRetried: boolean,
     startedAtMs: number,
+    releases: Array<() => void>,
   ): Promise<WorkSourceResult<LinearGraphqlSuccess>> {
     const fail = (error: WorkSourceError, statusCode?: number): WorkSourceResult<LinearGraphqlSuccess> => {
       observe(request.operation, startedAtMs, false, statusCode, error.kind);
@@ -330,7 +320,7 @@ export function createLinearClient(options: LinearClientOptions): LinearClient {
     rateLimitState = check.state;
     if (!check.allowed) return fail({ kind: "rate_limited", retryAfterMs: check.retryAfterMs });
 
-    const releaseToken = redactor.retainToken(generation);
+    releases.push(redactor.retainToken(generation));
     let response: LinearTransportResponse;
     try {
       response = await transport.post({
@@ -344,7 +334,6 @@ export function createLinearClient(options: LinearClientOptions): LinearClient {
         timeoutMs,
       });
     } catch (err) {
-      releaseToken();
       return fail(
         request.isMutation
           ? { kind: "ambiguous_uncertain", operation: request.operation, reason: "Linear mutation transport failure" }
@@ -354,87 +343,80 @@ export function createLinearClient(options: LinearClientOptions): LinearClient {
       );
     }
 
-    try {
-      const nowMs = clock();
-      const parsedHeaders = parseRateLimitHeaders(response.headers, nowMs);
-      applyRateLimitHeaders(parsedHeaders, nowMs);
+    const nowMs = clock();
+    const parsedHeaders = parseRateLimitHeaders(response.headers, nowMs);
+    applyRateLimitHeaders(parsedHeaders, nowMs);
 
-      if (response.status === 401) {
-        const tr = transitionTokenState(tokenState, {
-          type: "unauthorized_401",
-          tokenGeneration: generation,
-          nowMs,
-          isMutation: request.isMutation,
-          alreadyRetried,
-        });
-        if (!tr.ok) return fail({ kind: "unauthenticated", reason: "Linear API returned HTTP 401" }, 401);
-        tokenState = tr.state;
-
-        if (tr.action.kind === "retry_with_current") {
-          releaseToken();
-          return dispatchOnce(request, tr.action.accessToken, tr.action.generation, true, startedAtMs);
-        }
-        if (tr.action.kind === "start_fetch") {
-          releaseToken();
-          const refreshed = await startTokenExchange();
-          if (!refreshed.ok) return fail(refreshed.error, 401);
-          return dispatchOnce(request, refreshed.accessToken, refreshed.generation, true, startedAtMs);
-        }
-        if (tr.action.kind === "retry_after_inflight") {
-          releaseToken();
-          const waited = inflightToken !== null ? await inflightToken : await acquireToken();
-          if (!waited.ok) return fail(waited.error, 401);
-          return dispatchOnce(request, waited.accessToken, waited.generation, true, startedAtMs);
-        }
-        if (tr.action.kind === "fast_fail") {
-          return fail(tokenErrorForKind(tr.action.errorKind, tr.action.reason, tr.action.statusCode), 401);
-        }
-        const reason = tr.action.kind === "return_unauthenticated" ? tr.action.reason : "Linear API returned HTTP 401";
-        return fail({ kind: "unauthenticated", reason }, 401);
-      }
-
-      if (response.status === 429) return fail(engageRateLimit(parsedHeaders, nowMs), 429);
-      if (response.status === 403) return fail({ kind: "forbidden", reason: "Linear API returned HTTP 403" }, 403);
-      if (response.status !== 200) {
-        return fail(
-          request.isMutation
-            ? {
-                kind: "ambiguous_uncertain",
-                operation: request.operation,
-                reason: `Linear mutation returned HTTP ${response.status}`,
-              }
-            : {
-                kind: "unavailable",
-                statusCode: response.status,
-                reason: `Linear API returned HTTP ${response.status}`,
-              },
-          response.status,
-        );
-      }
-
-      const retryAfterMs =
-        parsedHeaders.latestResetAtMs !== undefined ? Math.max(1_000, parsedHeaders.latestResetAtMs - nowMs) : 1_000;
-      const classified = classifyGraphqlResponse({
-        body: response.body,
-        operation: request.operation,
+    if (response.status === 401) {
+      const tr = transitionTokenState(tokenState, {
+        type: "unauthorized_401",
+        tokenGeneration: generation,
+        nowMs,
         isMutation: request.isMutation,
-        retryAfterMs,
+        alreadyRetried,
       });
+      if (!tr.ok) return fail({ kind: "unauthenticated", reason: "Linear API returned HTTP 401" }, 401);
+      tokenState = tr.state;
 
-      if (!classified.ok) {
-        return fail(classified.isRateLimited ? engageRateLimit(parsedHeaders, nowMs) : classified.error, 200);
+      if (tr.action.kind === "retry_with_current") {
+        return dispatchOnce(request, tr.action.accessToken, tr.action.generation, true, startedAtMs, releases);
       }
-
-      if (containsRegisteredSecret(classified.data, redactor)) {
-        return fail({ kind: "unsafe_content", reason: "Linear response contained a registered credential" }, 200);
+      if (tr.action.kind === "start_fetch" || tr.action.kind === "retry_after_inflight") {
+        const next =
+          tr.action.kind === "start_fetch"
+            ? await startTokenExchange()
+            : inflightToken !== null
+              ? await inflightToken
+              : await acquireToken();
+        if (!next.ok) return fail(next.error, 401);
+        return dispatchOnce(request, next.accessToken, next.generation, true, startedAtMs, releases);
       }
-
-      observe(request.operation, startedAtMs, true, 200);
-      const rateLimit = rateLimitState.snapshot;
-      return { ok: true, value: { data: classified.data, ...(rateLimit !== undefined ? { rateLimit } : {}) } };
-    } finally {
-      releaseToken();
+      if (tr.action.kind === "fast_fail") {
+        return fail(tokenErrorForKind(tr.action.errorKind, tr.action.reason, tr.action.statusCode), 401);
+      }
+      const reason = tr.action.kind === "return_unauthenticated" ? tr.action.reason : "Linear API returned HTTP 401";
+      return fail({ kind: "unauthenticated", reason }, 401);
     }
+
+    if (response.status === 429) return fail(engageRateLimit(parsedHeaders, nowMs), 429);
+    if (response.status === 403) return fail({ kind: "forbidden", reason: "Linear API returned HTTP 403" }, 403);
+    if (response.status !== 200) {
+      return fail(
+        request.isMutation
+          ? {
+              kind: "ambiguous_uncertain",
+              operation: request.operation,
+              reason: `Linear mutation returned HTTP ${response.status}`,
+            }
+          : {
+              kind: "unavailable",
+              statusCode: response.status,
+              reason: `Linear API returned HTTP ${response.status}`,
+            },
+        response.status,
+      );
+    }
+
+    const retryAfterMs =
+      parsedHeaders.latestResetAtMs !== undefined ? Math.max(1_000, parsedHeaders.latestResetAtMs - nowMs) : 1_000;
+    const classified = classifyGraphqlResponse({
+      body: response.body,
+      operation: request.operation,
+      isMutation: request.isMutation,
+      retryAfterMs,
+    });
+
+    if (!classified.ok) {
+      return fail(classified.isRateLimited ? engageRateLimit(parsedHeaders, nowMs) : classified.error, 200);
+    }
+
+    if (containsRegisteredSecret(classified.data, redactor)) {
+      return fail({ kind: "unsafe_content", reason: "Linear response contained a registered credential" }, 200);
+    }
+
+    observe(request.operation, startedAtMs, true, 200);
+    const rateLimit = rateLimitState.snapshot;
+    return { ok: true, value: { data: classified.data, ...(rateLimit !== undefined ? { rateLimit } : {}) } };
   }
 
   return {
@@ -462,7 +444,12 @@ export function createLinearClient(options: LinearClientOptions): LinearClient {
         observe(snapshot.operation, startedAtMs, false, undefined, token.error.kind);
         return token;
       }
-      return dispatchOnce(snapshot, token.accessToken, token.generation, false, startedAtMs);
+      const releases: Array<() => void> = [];
+      try {
+        return await dispatchOnce(snapshot, token.accessToken, token.generation, false, startedAtMs, releases);
+      } finally {
+        for (const release of releases) release();
+      }
     },
   };
 }

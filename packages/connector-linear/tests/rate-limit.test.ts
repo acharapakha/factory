@@ -121,5 +121,19 @@ describe("RateLimitState guard", () => {
       1_700_000_000_000,
     );
     assert.equal(retryAfterDate.latestResetAtMs, 1_700_000_120_000);
+
+    // Out-of-range counts and timestamps (such as numeric tokens) must be dropped.
+    const outOfRange = parseRateLimitHeaders(
+      {
+        "x-ratelimit-requests-remaining": "789123456789",
+        "x-ratelimit-requests-reset": "9999999999999",
+        "x-ratelimit-complexity-remaining": "999999999999",
+        "x-ratelimit-complexity-reset": "1000000000000",
+        "Retry-After": "9999999",
+      },
+      1_700_000_000_000,
+    );
+    assert.equal(outOfRange.snapshot, undefined);
+    assert.equal(outOfRange.latestResetAtMs, undefined);
   });
 });

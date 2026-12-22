@@ -48,6 +48,10 @@ export interface ParsedRateLimitHeaders {
 
 const MIN_THROTTLE_MS = 1_000;
 const EPOCH_MS_THRESHOLD = 100_000_000_000;
+const MAX_REQUESTS_REMAINING = 1_000_000;
+const MAX_COMPLEXITY_REMAINING = 10_000_000;
+const MAX_RESET_PAST_MS = 60_000;
+const MAX_RESET_FUTURE_MS = 86_400_000;
 
 export function initialRateLimitState(): RateLimitState {
   return { kind: "open" };
@@ -125,28 +129,29 @@ export function transitionRateLimitState(state: RateLimitState, event: RateLimit
   }
 }
 
-function parseNonNegativeInt(raw: string | undefined): number | undefined {
+function parseNonNegativeInt(raw: string | undefined, max: number): number | undefined {
   if (raw === undefined) return undefined;
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) return undefined;
   const parsed = Number(trimmed);
-  return Number.isSafeInteger(parsed) ? parsed : undefined;
+  return Number.isSafeInteger(parsed) && parsed <= max ? parsed : undefined;
 }
 
 function parseResetMs(raw: string | undefined, nowMs: number): number | undefined {
-  const value = parseNonNegativeInt(raw);
+  const value = parseNonNegativeInt(raw, Number.MAX_SAFE_INTEGER);
   if (value === undefined || value === 0) return undefined;
-  return nowMs >= EPOCH_MS_THRESHOLD && value < EPOCH_MS_THRESHOLD ? value * 1_000 : value;
+  const ms = nowMs >= EPOCH_MS_THRESHOLD && value < EPOCH_MS_THRESHOLD ? value * 1_000 : value;
+  return ms >= nowMs - MAX_RESET_PAST_MS && ms <= nowMs + MAX_RESET_FUTURE_MS ? ms : undefined;
 }
 
 function parseRetryAfterMs(raw: string | undefined, nowMs: number): number | undefined {
   if (raw === undefined) return undefined;
   const trimmed = raw.trim();
   if (trimmed.length === 0) return undefined;
-  const seconds = parseNonNegativeInt(trimmed);
+  const seconds = parseNonNegativeInt(trimmed, MAX_RESET_FUTURE_MS / 1_000);
   if (seconds !== undefined) return nowMs + seconds * 1_000;
   const dateMs = Date.parse(trimmed);
-  return Number.isFinite(dateMs) ? dateMs : undefined;
+  return Number.isFinite(dateMs) && dateMs >= nowMs && dateMs <= nowMs + MAX_RESET_FUTURE_MS ? dateMs : undefined;
 }
 
 function getHeader(headers: Readonly<Record<string, string>>, name: string): string | undefined {
@@ -157,14 +162,20 @@ function getHeader(headers: Readonly<Record<string, string>>, name: string): str
   return undefined;
 }
 
-/** Parses Linear rate-limit and Retry-After headers without throwing on malformed input. */
+/** Parses Linear rate-limit and Retry-After headers, dropping malformed or out-of-range values. */
 export function parseRateLimitHeaders(
   headers: Readonly<Record<string, string>>,
   nowMs: number,
 ): ParsedRateLimitHeaders {
-  const requestsRemaining = parseNonNegativeInt(getHeader(headers, "x-ratelimit-requests-remaining"));
+  const requestsRemaining = parseNonNegativeInt(
+    getHeader(headers, "x-ratelimit-requests-remaining"),
+    MAX_REQUESTS_REMAINING,
+  );
   const requestsResetAtMs = parseResetMs(getHeader(headers, "x-ratelimit-requests-reset"), nowMs);
-  const complexityRemaining = parseNonNegativeInt(getHeader(headers, "x-ratelimit-complexity-remaining"));
+  const complexityRemaining = parseNonNegativeInt(
+    getHeader(headers, "x-ratelimit-complexity-remaining"),
+    MAX_COMPLEXITY_REMAINING,
+  );
   const complexityResetAtMs = parseResetMs(getHeader(headers, "x-ratelimit-complexity-reset"), nowMs);
   const retryAfterResetAtMs = parseRetryAfterMs(getHeader(headers, "retry-after"), nowMs);
 

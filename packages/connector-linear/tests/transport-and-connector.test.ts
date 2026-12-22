@@ -27,6 +27,11 @@ const CANARY_CLIENT_ID = "linear-app-client-id";
 const CANARY_CLIENT_SECRET = "linear-client-secret-canary-9a4e2b8c";
 const CANARY_WEBHOOK_SECRET = "linear-webhook-secret-canary-3f7c5a1e";
 const CANARY_ACCESS_TOKEN = "linear-access-token-canary-6d2e8f4a";
+const ORG_ID = "11111111-1111-4111-8111-111111111111";
+const ORG_OTHER_ID = "22222222-2222-4222-8222-222222222222";
+const TEAM_A_ID = "33333333-3333-4333-8333-333333333333";
+const TEAM_B_ID = "44444444-4444-4444-8444-444444444444";
+const ACTOR_ID = "55555555-5555-4555-8555-555555555555";
 
 function makeCredential(text: string): LinearCredential {
   const raw = new TextEncoder().encode(text);
@@ -71,16 +76,17 @@ function okTokenResponse(accessToken = CANARY_ACCESS_TOKEN, expiresIn = 3600): L
 }
 
 function okHealthGraphqlResponse(
-  orgId = "org-1",
-  teamIds: readonly string[] = ["team-a", "team-b"],
+  orgId = ORG_ID,
+  teamIds: readonly string[] = [TEAM_A_ID, TEAM_B_ID],
   headers: Readonly<Record<string, string>> = {},
+  actorId = ACTOR_ID,
 ): LinearTransportResponse {
   return {
     status: 200,
     headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify({
       data: {
-        viewer: { id: "app-actor-1", app: true },
+        viewer: { id: actorId, app: true },
         organization: { id: orgId },
         teams: { nodes: teamIds.map((id) => ({ id })) },
       },
@@ -148,14 +154,14 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
         }
         graphqlCalls += 1;
         assert.equal(req.headers.authorization, `Bearer ${CANARY_ACCESS_TOKEN}`);
-        return okHealthGraphqlResponse("org-1", ["team-a"]);
+        return okHealthGraphqlResponse(ORG_ID, [TEAM_A_ID]);
       },
     };
 
     const source = linearWorkSource({
       instanceId: "lin-1",
-      organizationId: "org-1",
-      allowedTeamIds: ["team-a"],
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
       credentials: {
         clientId: CANARY_CLIENT_ID,
         getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
@@ -193,14 +199,14 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
         if (auth.endsWith("-gen-1")) {
           return { status: 401, headers: {}, body: JSON.stringify({ error: "expired" }) };
         }
-        return okHealthGraphqlResponse("org-1", ["team-a"]);
+        return okHealthGraphqlResponse(ORG_ID, [TEAM_A_ID]);
       },
     };
 
     const source = linearWorkSource({
       instanceId: "lin-1",
-      organizationId: "org-1",
-      allowedTeamIds: ["team-a"],
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
       credentials: {
         clientId: CANARY_CLIENT_ID,
         getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
@@ -279,8 +285,8 @@ describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits",
     const observed: WorkSourceRequestMetadata[] = [];
     const source = linearWorkSource({
       instanceId: "lin-1",
-      organizationId: "org-1",
-      allowedTeamIds: ["team-a"],
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
       credentials: {
         clientId: CANARY_CLIENT_ID,
         getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
@@ -317,8 +323,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     };
     const base = {
       instanceId: "lin-1",
-      organizationId: "org-1",
-      allowedTeamIds: ["team-a"],
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
       credentials: {
         clientId: CANARY_CLIENT_ID,
         getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
@@ -329,7 +335,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     assert.throws(() => linearWorkSource({ ...base, instanceId: " " }));
     assert.throws(() => linearWorkSource({ ...base, organizationId: "" }));
     assert.throws(() => linearWorkSource({ ...base, allowedTeamIds: [] }));
-    assert.throws(() => linearWorkSource({ ...base, allowedTeamIds: ["team-a", "team-a"] }));
+    assert.throws(() => linearWorkSource({ ...base, allowedTeamIds: [TEAM_A_ID, TEAM_A_ID] }));
     assert.throws(() => linearWorkSource({ ...base, credentials: { ...base.credentials, clientId: "" } }));
   });
 
@@ -342,8 +348,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     };
     const source = linearWorkSource({
       instanceId: "lin-1",
-      organizationId: "org-1",
-      allowedTeamIds: ["team-a"],
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
       credentials: {
         clientId: CANARY_CLIENT_ID,
         getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
@@ -401,7 +407,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     const observed: WorkSourceRequestMetadata[] = [];
     const observer: WorkSourceObserver = { onRequest: (meta) => observed.push(meta) };
 
-    let nextGraphql: LinearTransportResponse = okHealthGraphqlResponse("org-1", ["team-a", "team-b"], {
+    let nextGraphql: LinearTransportResponse = okHealthGraphqlResponse(ORG_ID, [TEAM_A_ID, TEAM_B_ID], {
       "x-ratelimit-requests-remaining": "1499",
       "x-ratelimit-requests-reset": "1700003600000",
     });
@@ -428,8 +434,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
 
     const source = linearWorkSource({
       instanceId: "lin-1",
-      organizationId: "org-1",
-      allowedTeamIds: ["team-a", "team-b"],
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID, TEAM_B_ID],
       credentials: {
         clientId: CANARY_CLIENT_ID,
         getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
@@ -443,8 +449,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     const ok = await source.health();
     assert.deepEqual(ok, {
       status: "ok",
-      workspaceId: "org-1",
-      actorId: "app-actor-1",
+      workspaceId: ORG_ID,
+      actorId: ACTOR_ID,
       actorKind: "app",
       rateLimit: {
         requestsRemaining: 1499,
@@ -457,13 +463,13 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     assertNoCanaryLeak(observed, "observer metadata");
 
     // Organization mismatch -> unavailable.
-    nextGraphql = okHealthGraphqlResponse("org-other", ["team-a", "team-b"]);
+    nextGraphql = okHealthGraphqlResponse(ORG_OTHER_ID, [TEAM_A_ID, TEAM_B_ID]);
     const wrongOrg = await source.health();
     assert.equal(wrongOrg.status, "unavailable");
     assertNoCanaryLeak(wrongOrg, "wrong org health");
 
     // Missing allowed team -> unavailable.
-    nextGraphql = okHealthGraphqlResponse("org-1", ["team-a"]);
+    nextGraphql = okHealthGraphqlResponse(ORG_ID, [TEAM_A_ID]);
     const missingTeam = await source.health();
     assert.equal(missingTeam.status, "unavailable");
     assertNoCanaryLeak(missingTeam, "missing team health");
@@ -471,8 +477,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     // OAuth failure leaking secret in upstream body -> unavailable, canary redacted.
     const failingSource = linearWorkSource({
       instanceId: "lin-2",
-      organizationId: "org-1",
-      allowedTeamIds: ["team-a"],
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
       credentials: {
         clientId: CANARY_CLIENT_ID,
         getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
@@ -495,8 +501,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     };
     const source = linearWorkSource({
       instanceId: "lin-1",
-      organizationId: "org-1",
-      allowedTeamIds: ["team-a"],
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
       credentials: {
         clientId: CANARY_CLIENT_ID,
         getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
@@ -512,7 +518,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     assert.equal(rendered.ok, false);
     if (!rendered.ok) assert.equal(rendered.error.kind, "unsupported");
 
-    const live = await source.liveFacts({ kind: "team", teamId: "team-a" });
+    const live = await source.liveFacts({ kind: "team", teamId: TEAM_A_ID });
     assert.equal(live.ok, false);
     if (!live.ok) assert.equal(live.error.kind, "unsupported");
   });
@@ -523,8 +529,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     // 1a: getClientSecret rejects with secret before registration
     const rejectedSource = linearWorkSource({
       instanceId: "lin-f1a",
-      organizationId: "org-1",
-      allowedTeamIds: ["team-a"],
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
       credentials: {
         clientId: CANARY_CLIENT_ID,
         getClientSecret: async () => {
@@ -550,8 +556,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     const paddedBody = `${"x".repeat(180)}${secret21}`;
     const oauthErrSource = linearWorkSource({
       instanceId: "lin-f1b",
-      organizationId: "org-1",
-      allowedTeamIds: ["team-a"],
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
       credentials: {
         clientId: CANARY_CLIENT_ID,
         getClientSecret: async () => makeCredential(secret21),
@@ -588,8 +594,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     // 1d: Successful health response echoing minted access token as viewer.id is refused
     const echoSource = linearWorkSource({
       instanceId: "lin-f1d",
-      organizationId: "org-1",
-      allowedTeamIds: ["team-a"],
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
       credentials: {
         clientId: CANARY_CLIENT_ID,
         getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
@@ -603,8 +609,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
             body: JSON.stringify({
               data: {
                 viewer: { id: CANARY_ACCESS_TOKEN, app: true },
-                organization: { id: "org-1" },
-                teams: { nodes: [{ id: "team-a" }] },
+                organization: { id: ORG_ID },
+                teams: { nodes: [{ id: TEAM_A_ID }] },
               },
             }),
           };
@@ -625,8 +631,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
 
     const source = linearWorkSource({
       instanceId: "lin-f2",
-      organizationId: "org-1",
-      allowedTeamIds: ["team-a"],
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
       timeoutMs: 25,
       credentials: {
         clientId: CANARY_CLIENT_ID,
@@ -757,8 +763,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
 
     const source = linearWorkSource({
       instanceId: "lin-f5",
-      organizationId: "org-1",
-      allowedTeamIds: ["team-a"],
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
       clock: () => now,
       observer: { onRequest: (m) => observed.push(m) },
       credentials: {
@@ -780,7 +786,7 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
             await second401Gate;
             return { status: 401, headers: {}, body: "expired" };
           }
-          return okHealthGraphqlResponse("org-1", ["team-a"]);
+          return okHealthGraphqlResponse(ORG_ID, [TEAM_A_ID]);
         },
       },
     });
@@ -807,8 +813,8 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     let rlDispatches = 0;
     const rlSource = linearWorkSource({
       instanceId: "lin-f5-rl",
-      organizationId: "org-1",
-      allowedTeamIds: ["team-a"],
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
       clock: () => now,
       credentials: {
         clientId: CANARY_CLIENT_ID,
@@ -831,5 +837,256 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     const duringRetryAfter = await rlSource.health();
     assert.equal(duringRetryAfter.status, "unavailable");
     assert.equal(rlDispatches, 1, "must not dispatch again before Retry-After elapses");
+  });
+
+  // Why: health rejects non-UUID ids and drops out-of-range rate-limit numbers so tokens cannot leave health.
+  test("health enforces UUID ids and drops out-of-range rate-limit numbers", async () => {
+    const observed: WorkSourceRequestMetadata[] = [];
+    let viewerId = "not-a-uuid-token-value";
+    let rlHeader = "789123456789";
+
+    const source = linearWorkSource({
+      instanceId: "lin-fmt",
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      },
+      observer: { onRequest: (m) => observed.push(m) },
+      transport: {
+        async post(req) {
+          if (req.target === "oauth_token") return okTokenResponse();
+          return okHealthGraphqlResponse(ORG_ID, [TEAM_A_ID], { "x-ratelimit-requests-remaining": rlHeader }, viewerId);
+        },
+      },
+      clock: () => 1_700_000_000_000,
+    });
+
+    const badActor = await source.health();
+    assert.equal(badActor.status, "unavailable");
+
+    viewerId = ACTOR_ID;
+    const droppedRl = await source.health();
+    assert.equal(droppedRl.status, "ok");
+    if (droppedRl.status === "ok") {
+      assert.equal(droppedRl.rateLimit, undefined);
+    }
+    assert.equal(observed[1]?.rateLimit, undefined);
+
+    rlHeader = "42";
+    const okRl = await source.health();
+    assert.equal(okRl.status, "ok");
+    if (okRl.status === "ok") {
+      assert.equal(okRl.rateLimit?.requestsRemaining, 42);
+    }
+  });
+
+  // Why: client secrets and access tokens shorter than 16 chars or with header-unsafe characters must be refused at acquisition.
+  test("refuses short or header-unsafe client secrets and access tokens when obtained", async () => {
+    for (const badSecret of ["xyz", "short-15-chars!", "valid-length-with\r\nheader"]) {
+      let calls = 0;
+      const source = linearWorkSource({
+        instanceId: "lin-bad-sec",
+        organizationId: ORG_ID,
+        allowedTeamIds: [TEAM_A_ID],
+        credentials: {
+          clientId: CANARY_CLIENT_ID,
+          getClientSecret: async () => makeCredential(badSecret),
+        },
+        transport: {
+          async post() {
+            calls += 1;
+            return okTokenResponse();
+          },
+        },
+        clock: () => 1_700_000_000_000,
+      });
+      const res = await source.health();
+      assert.equal(res.status, "unavailable");
+      assert.equal(calls, 0, `must refuse bad client secret before HTTP call: ${JSON.stringify(badSecret)}`);
+    }
+
+    let gqlCalls = 0;
+    const badTokSource = linearWorkSource({
+      instanceId: "lin-bad-tok",
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      },
+      transport: {
+        async post(req) {
+          if (req.target === "oauth_token") return okTokenResponse("xyz");
+          gqlCalls += 1;
+          return okHealthGraphqlResponse(ORG_ID, [TEAM_A_ID]);
+        },
+      },
+      clock: () => 1_700_000_000_000,
+    });
+    const badTokRes = await badTokSource.health();
+    assert.equal(badTokRes.status, "unavailable");
+    assert.equal(gqlCalls, 0, "must refuse short access token before GraphQL call");
+  });
+
+  // Why: a request must retain every credential generation it used (both client secret and bearer token) until it ends.
+  test("retains client secret and bearer token across sibling rotation and 401 retry until request ends", async () => {
+    // Use UUID-shaped credentials so only request-scoped retention (not format validation) catches them.
+    const secret1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const secret2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const token1 = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const token2 = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+
+    // Case A: held response echoes original client secret after sibling rotates secret during 401 refresh.
+    let currentSecret = secret1;
+    let mints = 0;
+    let gqlCall = 0;
+    let releaseHeld: (() => void) | undefined;
+    const heldGate = new Promise<void>((resolve) => {
+      releaseHeld = resolve;
+    });
+
+    const sourceA = linearWorkSource({
+      instanceId: "lin-rot-a",
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(currentSecret),
+      },
+      transport: {
+        async post(req) {
+          if (req.target === "oauth_token") {
+            mints += 1;
+            return okTokenResponse(mints === 1 ? token1 : token2);
+          }
+          gqlCall += 1;
+          if (gqlCall === 1) {
+            await heldGate;
+            return okHealthGraphqlResponse(ORG_ID, [TEAM_A_ID], {}, secret1);
+          }
+          if (gqlCall === 2) {
+            currentSecret = secret2;
+            return { status: 401, headers: {}, body: "expired" };
+          }
+          return okHealthGraphqlResponse(ORG_ID, [TEAM_A_ID]);
+        },
+      },
+      clock: () => 1_700_000_000_000,
+    });
+
+    const pHeld = sourceA.health();
+    const pSibling = sourceA.health();
+    const siblingRes = await pSibling;
+    assert.equal(siblingRes.status, "ok");
+
+    releaseHeld?.();
+    const heldRes = await pHeld;
+    assert.equal(heldRes.status, "unavailable");
+
+    // Case B: retried read returns its original bearer token after 401 refresh.
+    let mintsB = 0;
+    let gqlB = 0;
+    const sourceB = linearWorkSource({
+      instanceId: "lin-rot-b",
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(secret1),
+      },
+      transport: {
+        async post(req) {
+          if (req.target === "oauth_token") {
+            mintsB += 1;
+            return okTokenResponse(mintsB === 1 ? token1 : token2);
+          }
+          gqlB += 1;
+          if (gqlB === 1) return { status: 401, headers: {}, body: "expired" };
+          return okHealthGraphqlResponse(ORG_ID, [TEAM_A_ID], {}, token1);
+        },
+      },
+      clock: () => 1_700_000_000_000,
+    });
+    const retriedRes = await sourceB.health();
+    assert.equal(retriedRes.status, "unavailable");
+  });
+
+  // Why: a mutation succeeds only with success=true and a valid UUID id; all other shapes fail or are ambiguous_uncertain.
+  test("mutation classification requires success=true and a valid UUID id", () => {
+    const failed = classifyGraphqlResponse({
+      body: JSON.stringify({ data: { issueCreate: { success: false, issue: null } } }),
+      operation: "createIssue",
+      isMutation: true,
+    });
+    assert.equal(failed.ok, false);
+    if (!failed.ok) assert.equal(failed.error.kind, "unavailable");
+
+    const missingId = classifyGraphqlResponse({
+      body: JSON.stringify({ data: { issueCreate: { success: true, issue: null } } }),
+      operation: "createIssue",
+      isMutation: true,
+    });
+    assert.equal(missingId.ok, false);
+    if (!missingId.ok) assert.equal(missingId.error.kind, "ambiguous_uncertain");
+
+    const nonUuidId = classifyGraphqlResponse({
+      body: JSON.stringify({ data: { issueCreate: { success: true, issue: { id: "not-a-uuid" } } } }),
+      operation: "createIssue",
+      isMutation: true,
+    });
+    assert.equal(nonUuidId.ok, false);
+    if (!nonUuidId.ok) assert.equal(nonUuidId.error.kind, "ambiguous_uncertain");
+
+    const ok = classifyGraphqlResponse({
+      body: JSON.stringify({ data: { issueCreate: { success: true, issue: { id: ACTOR_ID } } } }),
+      operation: "createIssue",
+      isMutation: true,
+    });
+    assert.equal(ok.ok, true);
+  });
+
+  // Why: Retry-After on an OAuth sign-in 429 must set the token cooldown so no premature mint occurs.
+  test("Retry-After on OAuth 429 sets token cooldown", async () => {
+    let now = 1_700_000_000_000;
+    let tokenCalls = 0;
+
+    const source = linearWorkSource({
+      instanceId: "lin-oauth-ra",
+      organizationId: ORG_ID,
+      allowedTeamIds: [TEAM_A_ID],
+      clock: () => now,
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      },
+      transport: {
+        async post(req) {
+          if (req.target === "oauth_token") {
+            tokenCalls += 1;
+            if (tokenCalls === 1) {
+              return { status: 429, headers: { "Retry-After": "60" }, body: "rate limited" };
+            }
+            return okTokenResponse();
+          }
+          return okHealthGraphqlResponse(ORG_ID, [TEAM_A_ID]);
+        },
+      },
+    });
+
+    const first = await source.health();
+    assert.equal(first.status, "unavailable");
+    assert.equal(tokenCalls, 1);
+
+    now += 2_000;
+    const second = await source.health();
+    assert.equal(second.status, "unavailable");
+    assert.equal(tokenCalls, 1, "must not re-mint before OAuth Retry-After elapses");
+
+    now += 58_000;
+    const third = await source.health();
+    assert.equal(third.status, "ok");
+    assert.equal(tokenCalls, 2);
   });
 });

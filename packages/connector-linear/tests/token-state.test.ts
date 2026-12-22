@@ -198,24 +198,26 @@ describe("TokenState machine", () => {
     assert.deepEqual(staleInUnauth.action, { kind: "start_fetch", generation: 5 });
   });
 
-  // Why: empty or already-expired tokens must fail closed into auth_failed instead of entering valid state.
-  test("token_received rejects empty or already-expired tokens", () => {
+  // Why: empty, short, header-unsafe, or already-expired tokens must fail closed into auth_failed.
+  test("token_received rejects empty, short, header-unsafe, or already-expired tokens", () => {
     const fetching: TokenState = { kind: "fetching", generation: 1 };
 
-    const empty = transitionTokenState(fetching, {
-      type: "token_received",
-      accessToken: "",
-      expiresAtMs: 100_000,
-      nowMs: 1_000,
-    });
-    assert.equal(empty.ok, true);
-    if (!empty.ok) return;
-    assert.equal(empty.state.kind, "auth_failed");
-    assert.equal(empty.action.kind, "fail_waiters");
+    for (const badToken of ["", "xyz", "short-15-chars!", "valid-length-with\r\ncrlf", "valid-length-with space"]) {
+      const bad = transitionTokenState(fetching, {
+        type: "token_received",
+        accessToken: badToken,
+        expiresAtMs: 100_000,
+        nowMs: 1_000,
+      });
+      assert.equal(bad.ok, true);
+      if (!bad.ok) return;
+      assert.equal(bad.state.kind, "auth_failed", `expected auth_failed for ${JSON.stringify(badToken)}`);
+      assert.equal(bad.action.kind, "fail_waiters");
+    }
 
     const expired = transitionTokenState(fetching, {
       type: "token_received",
-      accessToken: "tok-expired",
+      accessToken: "linear-token-expired-16",
       expiresAtMs: 1_000,
       nowMs: 1_000,
     });
@@ -226,7 +228,7 @@ describe("TokenState machine", () => {
 
     const ok = transitionTokenState(fetching, {
       type: "token_received",
-      accessToken: "tok-ok",
+      accessToken: "linear-token-valid-16",
       expiresAtMs: 100_000,
       nowMs: 1_000,
     });
@@ -235,10 +237,10 @@ describe("TokenState machine", () => {
     assert.deepEqual(ok.state, {
       kind: "valid",
       generation: 1,
-      accessToken: "tok-ok",
+      accessToken: "linear-token-valid-16",
       expiresAtMs: 100_000,
     });
-    assert.deepEqual(ok.action, { kind: "resolved", accessToken: "tok-ok", generation: 1 });
+    assert.deepEqual(ok.action, { kind: "resolved", accessToken: "linear-token-valid-16", generation: 1 });
   });
 
   // Why: failed token fetches must back off and fast-fail acquire calls until retryAfterMs elapses.
@@ -308,6 +310,19 @@ describe("TokenState machine", () => {
     }
     if (nonRetryableFail.action.kind === "fail_waiters") {
       assert.equal(nonRetryableFail.action.errorKind, "unauthenticated");
+    }
+
+    // Explicit Retry-After deadline extends cooldown beyond default retryable backoff.
+    const withRetryAfter = transitionTokenState(fetching, {
+      type: "fetch_failed",
+      reason: "oauth 429",
+      nowMs: 10_000,
+      retryable: true,
+      retryAfterAtMs: 70_000,
+    });
+    assert.equal(withRetryAfter.ok, true);
+    if (withRetryAfter.ok && withRetryAfter.state.kind === "auth_failed") {
+      assert.equal(withRetryAfter.state.retryAfterMs, 70_000);
     }
   });
 

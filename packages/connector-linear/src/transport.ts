@@ -52,33 +52,52 @@ export function createFetchLinearTransport(
   };
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function isUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_PATTERN.test(value);
+}
+
+function validateMutationData(data: Record<string, unknown>, operation: string): GraphqlClassification {
+  const values = Object.values(data);
+  if (values.length !== 1 || !isRecord(values[0])) {
+    return failEnvelope(true, operation, "Linear GraphQL mutation returned malformed payload");
+  }
+  const payload = values[0];
+  if (payload.success === false) {
+    return {
+      ok: false,
+      error: { kind: "unavailable", statusCode: 200, reason: "Linear GraphQL mutation reported success=false" },
+    };
+  }
+  const hasId = isUuid(payload.id) || Object.values(payload).some((v) => isRecord(v) && isUuid(v.id));
+  if (payload.success !== true || !hasId) {
+    return failEnvelope(true, operation, "Linear GraphQL mutation lacked confirmed success and id");
+  }
+  return { ok: true, data };
+}
+
 type MappedCode = "rate_limited" | "unauthenticated" | "forbidden" | "conflict" | "invalid_input" | "not_found";
 
+const CODE_MAP: Readonly<Record<string, MappedCode>> = {
+  RATELIMITED: "rate_limited",
+  AUTHENTICATION_ERROR: "unauthenticated",
+  FORBIDDEN: "forbidden",
+  CONFLICT: "conflict",
+  DUPLICATE: "conflict",
+  INPUT_ERROR: "invalid_input",
+  INVALID_INPUT: "invalid_input",
+  BAD_USER_INPUT: "invalid_input",
+  ENTITY_NOT_FOUND: "not_found",
+  NOT_FOUND: "not_found",
+};
+
 function mapGraphqlCode(code: string | undefined): MappedCode | null {
-  switch (code) {
-    case "RATELIMITED":
-      return "rate_limited";
-    case "AUTHENTICATION_ERROR":
-      return "unauthenticated";
-    case "FORBIDDEN":
-      return "forbidden";
-    case "CONFLICT":
-    case "DUPLICATE":
-      return "conflict";
-    case "INPUT_ERROR":
-    case "INVALID_INPUT":
-    case "BAD_USER_INPUT":
-      return "invalid_input";
-    case "ENTITY_NOT_FOUND":
-    case "NOT_FOUND":
-      return "not_found";
-    default:
-      return null;
-  }
+  return code !== undefined ? (CODE_MAP[code] ?? null) : null;
 }
 
 function errorForKind(kind: MappedCode, operation: string, retryAfterMs: number): GraphqlClassification {
@@ -189,5 +208,5 @@ export function classifyGraphqlResponse(options: {
   if (!isRecord(parsed.data)) {
     return failEnvelope(options.isMutation, options.operation, "Linear GraphQL response omitted data object");
   }
-  return { ok: true, data: parsed.data };
+  return options.isMutation ? validateMutationData(parsed.data, options.operation) : { ok: true, data: parsed.data };
 }
