@@ -62,6 +62,27 @@ const OWN_RULE: ReadonlyMap<string, string> = new Map([
   ["exclusiveMaximum", "no-exclusive-bounds"],
 ]);
 
+const FORMAT_SET: ReadonlySet<string> = new Set(FORMATS);
+
+/** §6.4: an instant has exactly the spelling of Date.prototype.toISOString. */
+export const INSTANT_PATTERN = "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$";
+
+/** §6.4: an opaque identifier, ASCII only. */
+export const ID_PATTERN = "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$";
+
+/** What a union node may hold beside its variants (§6.2). */
+const UNION_KEYS: ReadonlySet<string> = new Set([
+  "$schema",
+  "$id",
+  "title",
+  "description",
+  "$comment",
+  "examples",
+  "type",
+  "oneOf",
+  "discriminator",
+]);
+
 const TYPES = new Set(["string", "number", "integer", "boolean", "object", "array"]);
 
 const meta = (() => {
@@ -96,13 +117,14 @@ function lintNode(
       report(own, `${where} uses ${key}, whose type differs between drafts`, "Use minimum or maximum");
     } else if (key.startsWith("x-") && !ALLOWED.has(key)) {
       report("annotation-unknown", `${where} has the annotation ${key}`, `Use one of ${ANNOTATIONS.join(", ")}`);
-    } else if (key === "patternProperties" && !isMap) {
+    } else if (key === "patternProperties") {
+      // The published form of a map has patternProperties; the authored form has one way to say it.
       report(
         "keyword-not-allowed",
-        `${where} uses patternProperties outside a declared map`,
-        "Declare the map with x-factory-map",
+        `${where} uses patternProperties`,
+        "Declare a map with x-factory-map: { key: <pattern> } and additionalProperties: <value schema>",
       );
-    } else if (!ALLOWED.has(key) && key !== "patternProperties") {
+    } else if (!ALLOWED.has(key)) {
       report(
         "keyword-not-allowed",
         `${where} uses ${key}, which is outside the wire profile`,
@@ -147,9 +169,16 @@ function lintNode(
 
   const isObjectType = type === "object" || (Array.isArray(type) && type[0] === "object");
   const isUnion = node.oneOf !== undefined;
-  if ((isObjectType || node.properties !== undefined) && !isUnion) {
-    const ap = node.additionalProperties;
-    if (isMap ? ap === true : ap !== false) {
+  if (isMap) {
+    if (!isObject(node.additionalProperties) || node.properties !== undefined) {
+      report(
+        "closed-objects",
+        `${where} is a declared map without exactly one value schema`,
+        "Give the map additionalProperties: <value schema> and no properties",
+      );
+    }
+  } else if ((isObjectType || node.properties !== undefined) && !isUnion) {
+    if (node.additionalProperties !== false) {
       report(
         "closed-objects",
         `${where} is an object without additionalProperties: false`,
@@ -164,7 +193,7 @@ function lintNode(
     );
   }
 
-  if (typeof node.format === "string" && !(FORMATS as readonly string[]).includes(node.format)) {
+  if (typeof node.format === "string" && !FORMAT_SET.has(node.format)) {
     report(
       "format-closed",
       `${where} uses the format ${node.format}`,
@@ -172,9 +201,44 @@ function lintNode(
     );
   }
 
+  if (node.format === "date-time" && node.pattern !== INSTANT_PATTERN) {
+    report(
+      "instant-pattern",
+      `${where} is a date-time without the instant pattern, so one instant could have two spellings`,
+      `Add pattern: ${INSTANT_PATTERN}, or $ref the common Instant`,
+    );
+  }
+
+  if (node["x-factory-brand"] !== undefined && (node.type !== "string" || node.pattern !== ID_PATTERN)) {
+    report(
+      "brand-pattern",
+      `${where} is a branded ID without type: string and the ID pattern`,
+      `Add type: string and pattern: ${ID_PATTERN}`,
+    );
+  }
+
+  lintPlacement(node, where, report);
+
+  for (const [label, source] of [
+    ["pattern", node.pattern],
+    ["x-factory-map key", isObject(node["x-factory-map"]) ? node["x-factory-map"].key : undefined],
+  ] as const) {
+    if (typeof source !== "string") continue;
+    try {
+      new RegExp(source, "u");
+    } catch {
+      report("pattern-invalid", `${where} has a ${label} that is not a valid regular expression`, "Fix the pattern");
+    }
+  }
+
   lintUnion(node, path, report);
 
-  const children: [string, Json | undefined][] = [
+  for (const [childPath, child] of children(node, path)) lintNode(child, childPath, false, report);
+}
+
+/** The subschemas of a node that the profile allows, with their JSON pointers. */
+function children(node: JsonObject, path: string): [string, JsonObject][] {
+  const all: [string, Json | undefined][] = [
     ...Object.entries(isObject(node.properties) ? node.properties : {}).map(([k, v]): [string, Json] => [
       `${path}/properties/${k}`,
       v,
@@ -187,8 +251,32 @@ function lintNode(
     [`${path}/items`, node.items],
     ...(Array.isArray(node.oneOf) ? node.oneOf : []).map((v, i): [string, Json] => [`${path}/oneOf/${i}`, v]),
   ];
-  for (const [childPath, child] of children) {
-    if (isObject(child)) lintNode(child, childPath, false, report);
+  return all.filter((entry): entry is [string, JsonObject] => isObject(entry[1]));
+}
+
+/** Each annotation sits where §6.3 says it means something. */
+function lintPlacement(
+  node: JsonObject,
+  where: string,
+  report: (rule: string, what: string, fix: string) => void,
+): void {
+  const misplaced = (annotation: string, need: string): void =>
+    report(
+      "annotation-placement",
+      `${where} has ${annotation} on a node that is not ${need}`,
+      `Put ${annotation} on ${need}, or remove it`,
+    );
+  if (node["x-factory-set"] !== undefined && (node.type !== "array" || node.uniqueItems !== true)) {
+    misplaced("x-factory-set", "an array with uniqueItems: true");
+  }
+  if (
+    node["x-factory-open"] !== undefined &&
+    !(Array.isArray(node.enum) && node.enum.every((v) => typeof v === "string"))
+  ) {
+    misplaced("x-factory-open", "a string enum");
+  }
+  if (node["x-factory-map"] !== undefined && node.type !== "object") {
+    misplaced("x-factory-map", "type: object");
   }
 }
 
@@ -201,6 +289,14 @@ function lintUnion(node: JsonObject, path: string, report: (rule: string, what: 
   if (oneOf === undefined) {
     if (discriminator !== undefined) report("tagged-unions-only", `${where} has a discriminator without oneOf`, fix);
     return;
+  }
+  const extra = Object.keys(node).filter((k) => !UNION_KEYS.has(k));
+  if (extra.length > 0 || (node.type !== undefined && node.type !== "object")) {
+    report(
+      "tagged-unions-only",
+      `${where} has ${extra.length > 0 ? extra.join(", ") : "a type"} beside its oneOf`,
+      "Keep a union node to type: object, oneOf, discriminator and documentation; put fields in each variant",
+    );
   }
   if (!isObject(discriminator) || discriminator.propertyName !== "variant" || Object.keys(discriminator).length !== 1) {
     report("tagged-unions-only", `${where} has a oneOf without discriminator: { propertyName: variant }`, fix);
@@ -220,13 +316,10 @@ function lintUnion(node: JsonObject, path: string, report: (rule: string, what: 
   }
 }
 
-/** Every `$ref` value in a schema, with its JSON pointer. */
-function refs(node: Json, path: string): [string, string][] {
-  if (Array.isArray(node)) return node.flatMap((v, i) => refs(v, `${path}/${i}`));
-  if (!isObject(node)) return [];
-  return Object.entries(node).flatMap(([k, v]): [string, string][] =>
-    k === "$ref" && typeof v === "string" ? [[path, v]] : refs(v, `${path}/${k}`),
-  );
+/** Every `$ref` in a schema's subschemas (not inside examples, const or enum values), with its pointer. */
+function refs(node: JsonObject, path: string): [string, string][] {
+  const own: [string, string][] = typeof node.$ref === "string" ? [[path, node.$ref]] : [];
+  return [...own, ...children(node, path).flatMap(([p, child]) => refs(child, p))];
 }
 
 /** Meta-schema, §6.1 rules and validity for loaded schemas. */
@@ -267,6 +360,21 @@ export function lintSchemas(schemas: readonly Authored[]): Finding[] {
     // A matching $id is unique: two files cannot share a family folder and a file name.
     ids.set(id, s.file);
     lintNode(s.schema, "", true, report);
+  }
+  const byName = new Map<string, string>();
+  for (const s of schemas) {
+    const first = byName.get(s.name);
+    if (first === undefined) {
+      byName.set(s.name, s.file);
+    } else {
+      findings.push({
+        check: "profile",
+        rule: "name-unique",
+        file: s.file,
+        what: `the name ${s.name} is also used by ${first}; generated types and components are named by it`,
+        fix: "Give the shape a name no other family uses",
+      });
+    }
   }
   const known = new Set(ids.keys());
   for (const s of schemas) {

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { _, Ajv2020 } from "ajv/dist/2020.js";
 import standaloneModule from "ajv/dist/standalone/index.js";
-import { compile, type JSONSchema } from "json-schema-to-typescript";
+import { compile } from "json-schema-to-typescript";
 import type { Finding } from "./checks.ts";
 import { ANNOTATIONS, FORMATS, lintSchemas } from "./profile.ts";
 import { type Authored, isObject, type Json, type JsonObject, loadSchemas, parseId } from "./schemas.ts";
@@ -35,6 +35,8 @@ function idOf(s: Authored): string {
 }
 
 /** Deep map over a JSON value: `fn` sees each object first and may replace it. */
+function mapObjects(value: JsonObject, fn: (node: JsonObject) => JsonObject): JsonObject;
+function mapObjects(value: Json, fn: (node: JsonObject) => JsonObject): Json;
 function mapObjects(value: Json, fn: (node: JsonObject) => JsonObject): Json {
   if (Array.isArray(value)) return value.map((v) => mapObjects(v, fn));
   if (!isObject(value)) return value;
@@ -67,7 +69,7 @@ export function expand(schemas: readonly Authored[]): Authored[] {
       if (!isObject(map) || typeof map.key !== "string" || !isObject(node.additionalProperties)) return node;
       return { ...node, patternProperties: { [map.key]: node.additionalProperties }, additionalProperties: false };
     });
-    return { ...s, schema: schema as JsonObject };
+    return { ...s, schema };
   });
 }
 
@@ -96,7 +98,7 @@ export function bundle(schemas: readonly Authored[]): Record<string, JsonObject>
     const { $id: _id, $schema: _schema, ...rest } = s.schema;
     out[name] = mapObjects(rest, (node) =>
       typeof node.$ref === "string" ? { ...node, $ref: `#/components/schemas/${componentName(node.$ref)}` } : node,
-    ) as JsonObject;
+    );
   }
   return out;
 }
@@ -134,8 +136,8 @@ async function emitTypes(schemas: readonly Authored[]): Promise<Map<string, stri
       }
       return node;
     });
-    const { $id: _id, $schema: _schema, ...root } = prepared as JsonObject;
-    const ts = await compile({ ...root, title: s.name } as JSONSchema, s.name, {
+    const { $id: _id, $schema: _schema, ...root } = prepared;
+    const ts = await compile({ ...root, title: s.name }, s.name, {
       bannerComment: "",
       additionalProperties: false,
       declareExternallyReferenced: true,
@@ -154,19 +156,29 @@ async function emitTypes(schemas: readonly Authored[]): Promise<Map<string, stri
 }
 
 /**
+ * The code of a generated module with the contents of its double-quoted string literals blanked.
+ * Ajv writes every literal (schemas, messages, patterns) with JSON.stringify, so `"` opens and closes
+ * them and an escaped `\"` never does. This keeps schema text such as a description out of the check.
+ */
+function codeOutsideStrings(source: string): string {
+  return source.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+}
+
+/**
  * Turns Ajv's standalone output into ESM: every `require("<m>")` expression (not statement: formats
  * appear as `require(...)["date-time"]`) becomes a hoisted static import, and `ajv/dist/runtime/*`
- * gets its `.js`. Throws if any `require(` is left (§8.3 step 6).
+ * gets its `.js`. Throws if any `require(` is left in code, outside string literals (§8.3 step 6).
  */
 export function toEsm(source: string): string {
   const names = new Map<string, string>(); // module specifier -> binding
-  const body = source.replace(/require\("([^"]+)"\)/g, (_match, module: string) => {
+  // Inside a JSON.stringify literal every quote is escaped, so this only matches calls in code.
+  const body = source.replace(/require\("([^"\\]+)"\)/g, (_match, module: string) => {
     const spec = module.startsWith("ajv/dist/runtime/") && !module.endsWith(".js") ? `${module}.js` : module;
     const name = names.get(spec) ?? `req${names.size}`;
     names.set(spec, name);
     return name;
   });
-  if (/\brequire\s*\(/.test(body)) {
+  if (/\brequire\s*\(/.test(codeOutsideStrings(body))) {
     throw new GenerationError("the standalone validator code still holds require( after the ESM rewrite");
   }
   const imports = [...names].map(
@@ -179,15 +191,20 @@ export function toEsm(source: string): string {
 /** Step 6, validators: one standalone module per family, generated/validators/<family>.js + .d.ts. */
 function emitValidators(schemas: readonly Authored[]): Map<string, string> {
   const stub = (): boolean => true; // compile-time only: the code refers to FORMATS_MODULE instead
-  const ajv = new Ajv2020({
-    strict: true,
-    allErrors: true,
-    discriminator: true,
-    code: { source: true, esm: true, formats: _`require(${FORMATS_MODULE})` },
-    formats: Object.fromEntries(FORMATS.map((f) => [f, stub])),
-  });
-  for (const keyword of [...ANNOTATIONS, "x-extensible-enum"]) ajv.addKeyword(keyword);
-  for (const s of schemas) ajv.addSchema(s.schema, idOf(s));
+  // One Ajv per family: its counters (validateN, schemaN) then depend only on what that family's
+  // module reaches, so adding a schema elsewhere does not rewrite this family's file.
+  const ajvFor = (): Ajv2020 => {
+    const ajv = new Ajv2020({
+      strict: true,
+      allErrors: true,
+      discriminator: true,
+      code: { source: true, esm: true, formats: _`require(${FORMATS_MODULE})` },
+      formats: Object.fromEntries(FORMATS.map((f) => [f, stub])),
+    });
+    for (const keyword of [...ANNOTATIONS, "x-extensible-enum"]) ajv.addKeyword(keyword);
+    for (const s of schemas) ajv.addSchema(s.schema, idOf(s));
+    return ajv;
+  };
 
   const files = new Map<string, string>();
   const families = [...new Set(schemas.map((s) => s.family))].sort();
@@ -196,7 +213,7 @@ function emitValidators(schemas: readonly Authored[]): Map<string, string> {
     const exportsMap = Object.fromEntries(members.map((s) => [`validate${s.name}`, idOf(s)]));
     let source: string;
     try {
-      source = standalone(ajv, exportsMap);
+      source = standalone(ajvFor(), exportsMap);
     } catch (e) {
       throw new GenerationError(
         `family ${family}: Ajv refused the schemas: ${e instanceof Error ? e.message : String(e)}`,
@@ -276,16 +293,17 @@ function format(files: ReadonlyMap<string, string>): Map<string, string> {
   }
 }
 
-/** Every generated file, formatted, keyed by its path under generated/. Throws if the profile has findings. */
-export async function generateFiles(root: string): Promise<Map<string, string>> {
+/** Loads and lints once; `undefined` when the profile has findings. */
+function lintedSchemas(root: string): { readonly schemas: readonly Authored[] | undefined; readonly count: number } {
   const loaded = loadSchemas(root);
-  const findings = [...loaded.findings, ...lintSchemas(loaded.schemas)];
-  if (findings.length > 0) {
-    throw new GenerationError(`the profile has ${findings.length} finding(s); run "contracts check --only profile"`);
-  }
-  const authored = [...loaded.schemas].sort((a, b) => (idOf(a) < idOf(b) ? -1 : 1));
+  const count = loaded.findings.length + lintSchemas(loaded.schemas).length;
+  return { schemas: count === 0 ? loaded.schemas : undefined, count };
+}
+
+/** Every generated file, formatted, keyed by its path under generated/. */
+async function generateFrom(schemas: readonly Authored[]): Promise<Map<string, string>> {
+  const authored = [...schemas].sort((a, b) => (idOf(a) < idOf(b) ? -1 : 1));
   const published = expand(authored);
-  bundle(published); // fails on component-name clashes now, before the documents (P03-T15, T16) need it
   // Types read the authored form: a map's `additionalProperties: <value>` is already the TS index signature.
   const files = new Map([...(await emitTypes(authored)), ...emitValidators(published), ...emitIndex(authored)]);
   return format(files);
@@ -293,7 +311,14 @@ export async function generateFiles(root: string): Promise<Map<string, string>> 
 
 /** `contracts generate`: replaces <root>/generated with fresh output. */
 export async function writeGenerated(root: string): Promise<number> {
-  const files = await generateFiles(root);
+  if (!existsSync(join(root, "schemas"))) {
+    throw new GenerationError(`${root} has no schemas/ folder; refusing to clear generated/`);
+  }
+  const { schemas, count } = lintedSchemas(root);
+  if (schemas === undefined) {
+    throw new GenerationError(`the profile has ${count} finding(s); run "contracts check --only profile"`);
+  }
+  const files = await generateFrom(schemas);
   rmSync(join(root, "generated"), { recursive: true, force: true });
   writeTree(join(root, "generated"), files);
   return files.size;
@@ -304,8 +329,8 @@ const REGENERATE =
 
 /** The `freshness` check: the committed generated/ equals what the generator writes now. */
 export async function freshness(root: string): Promise<readonly Finding[]> {
-  const loaded = loadSchemas(root);
-  if (loaded.findings.length > 0 || lintSchemas(loaded.schemas).length > 0) {
+  const { schemas } = lintedSchemas(root);
+  if (schemas === undefined) {
     return [
       {
         check: "freshness",
@@ -316,7 +341,7 @@ export async function freshness(root: string): Promise<readonly Finding[]> {
       },
     ];
   }
-  const want = await generateFiles(root);
+  const want = await generateFrom(schemas);
   const have = readTree(join(root, "generated"));
   const findings: Finding[] = [];
   for (const path of [...new Set([...want.keys(), ...have.keys()])].sort()) {

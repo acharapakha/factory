@@ -130,6 +130,51 @@ test("freshness reports blocked, and generate refuses, while the profile has fin
   });
 });
 
+// Why: one family's validator module must not change when another family gains a schema, or
+// unrelated PRs churn each other's generated files; and Finder's dotfiles are not schemas.
+test("adding a schema to one family leaves the other family's validators unchanged; dotfiles are ignored", () => {
+  withCopyOfSet((dir) => {
+    writeFileSync(join(dir, "schemas", ".DS_Store"), "");
+    writeFileSync(join(dir, "schemas", "sample", ".DS_Store"), "");
+    writeFileSync(
+      join(dir, "schemas", "common", "Note.schema.yaml"),
+      "$schema: https://json-schema.org/draft/2020-12/schema\n$id: urn:factory:common:Note:1\ntype: string\nmaxLength: 8\n",
+    );
+    const generated = run(["generate", "--root", dir]);
+    assert.equal(generated.code, 0, generated.err);
+    const r = findings(["check", "--only", "freshness", "--root", dir]);
+    assert.deepEqual(r.rules, []);
+    const changed = spawnSync("diff", ["-rq", join(SET, "generated"), join(dir, "generated")], { encoding: "utf8" });
+    assert.deepEqual(
+      changed.stdout
+        .trim()
+        .split("\n")
+        .map((l) => l.replace(dir, "<copy>").replace(SET, "<set>"))
+        .sort(),
+      [
+        "Files <set>/generated/index.ts and <copy>/generated/index.ts differ",
+        "Files <set>/generated/validators/common.d.ts and <copy>/generated/validators/common.d.ts differ",
+        "Files <set>/generated/validators/common.js and <copy>/generated/validators/common.js differ",
+        "Only in <copy>/generated/types/common: Note.ts",
+      ],
+    );
+  });
+});
+
+// Why: a wrong --root must not wipe committed output and report success.
+test("generate refuses a root without a schemas folder", () => {
+  const dir = mkdtempSync(join(tmpdir(), "contracts-empty-"));
+  try {
+    mkdirSync(join(dir, "generated"));
+    writeFileSync(join(dir, "generated", "keep.ts"), "export {};\n");
+    const generated = run(["generate", "--root", dir]);
+    assert.equal(generated.code, 2);
+    assert.match(generated.err, /has no schemas\/ folder/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // Why: generics need P03-T05's templates; until then a schema using one must fail, never half-generate.
 test("generate refuses x-factory-generic until the generic templates exist", () => {
   withCopyOfSet((dir) => {
@@ -164,6 +209,8 @@ test("the ESM rewrite turns each require into one import, and fails on a leftove
   assert.match(out, /const f = req0\["date-time"\];const g = req0\.uri;const h = req1\.default;/);
 
   assert.throws(() => toEsm("const x = require('single-quoted');"), /still holds require\(/);
+  // Schema text inside a string literal is data, not a call: a description may say require("x").
+  assert.doesNotThrow(() => toEsm('const s = {"description":"Do not require(\\"x\\") or require(y)"};'));
 });
 
 // Why: oasdiff refuses urn: references (P03-T01 d), so the bundled form must hold none, and no

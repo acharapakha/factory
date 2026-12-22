@@ -6,8 +6,8 @@ import * as req1__ns from "../../src/formats.ts";
 
 const req1 = req1__ns.default ?? req1__ns;
 ("use strict");
-export const validateEnvelope = validate22;
-const schema33 = {
+export const validateEnvelope = validate20;
+const schema31 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:sample:Envelope:1",
   title: "Envelope",
@@ -44,7 +44,7 @@ const schema33 = {
     attempts: { type: "array", items: { type: "integer" }, minItems: 1, maxItems: 3 },
   },
 };
-const schema31 = {
+const schema32 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Channel:1",
   description: "An open enum; consumers accept members they do not know.",
@@ -54,9 +54,9 @@ const schema31 = {
 };
 const func1 = Object.prototype.hasOwnProperty;
 const func2 = req0.default;
-const formats2 = req1.uuid;
-const formats4 = req1.uri;
-const schema35 = {
+const formats0 = req1.uuid;
+const formats2 = req1.uri;
+const schema33 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:sample:Probe:1",
   description: "A tagged union with an empty variant.",
@@ -86,7 +86,7 @@ const schema35 = {
     { type: "object", additionalProperties: false, required: ["variant"], properties: { variant: { const: "none" } } },
   ],
 };
-const schema32 = {
+const schema34 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Instant:1",
   description: "A UTC instant, spelled exactly as Date.prototype.toISOString writes it.",
@@ -94,17 +94,17 @@ const schema32 = {
   format: "date-time",
   pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
 };
-const formats0 = req1["date-time"];
+const formats4 = req1["date-time"];
 const pattern4 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
-const pattern6 = new RegExp("^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
-function validate23(
+const pattern5 = new RegExp("^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
+function validate21(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:sample:Probe:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate23.evaluated;
+  const evaluated0 = validate21.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -230,7 +230,7 @@ function validate23(
                 }
                 errors++;
               }
-              if (!formats0(data2)) {
+              if (!formats4(data2)) {
                 const err7 = {
                   instancePath: instancePath + "/at",
                   schemaPath: "urn:factory:common:Instant:1/format",
@@ -361,7 +361,7 @@ function validate23(
           if (data.projectId !== undefined) {
             let data4 = data.projectId;
             if (typeof data4 === "string") {
-              if (!pattern6.test(data4)) {
+              if (!pattern5.test(data4)) {
                 const err15 = {
                   instancePath: instancePath + "/projectId",
                   schemaPath: "#/oneOf/1/properties/projectId/pattern",
@@ -607,21 +607,21 @@ function validate23(
     }
     errors++;
   }
-  validate23.errors = vErrors;
+  validate21.errors = vErrors;
   evaluated0.props = props0;
   return errors === 0;
 }
-validate23.evaluated = { dynamicProps: true, dynamicItems: false };
-const pattern7 = new RegExp("^-?\\d+(\\.\\d+)?$", "u");
-const pattern8 = new RegExp("^[a-z][a-z0-9-]*$", "u");
-function validate22(
+validate21.evaluated = { dynamicProps: true, dynamicItems: false };
+const pattern6 = new RegExp("^-?\\d+(\\.\\d+)?$", "u");
+const pattern7 = new RegExp("^[a-z][a-z0-9-]*$", "u");
+function validate20(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:sample:Envelope:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate22.evaluated;
+  const evaluated0 = validate20.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -690,7 +690,7 @@ function validate22(
       errors++;
     }
     for (const key0 in data) {
-      if (!func1.call(schema33.properties, key0)) {
+      if (!func1.call(schema31.properties, key0)) {
         const err4 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -709,7 +709,7 @@ function validate22(
     if (data.requestId !== undefined) {
       let data0 = data.requestId;
       if (typeof data0 === "string") {
-        if (!formats2(data0)) {
+        if (!formats0(data0)) {
           const err5 = {
             instancePath: instancePath + "/requestId",
             schemaPath: "#/properties/requestId/format",
@@ -743,7 +743,7 @@ function validate22(
     if (data.source !== undefined) {
       let data1 = data.source;
       if (typeof data1 === "string") {
-        if (!formats4(data1)) {
+        if (!formats2(data1)) {
           const err7 = {
             instancePath: instancePath + "/source",
             schemaPath: "#/properties/source/format",
@@ -793,7 +793,7 @@ function validate22(
     }
     if (data.probe !== undefined) {
       if (
-        !validate23(data.probe, {
+        !validate21(data.probe, {
           instancePath: instancePath + "/probe",
           parentData: data,
           parentDataProperty: "probe",
@@ -801,7 +801,7 @@ function validate22(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate21.errors : vErrors.concat(validate21.errors);
         errors = vErrors.length;
       }
     }
@@ -812,7 +812,7 @@ function validate22(
           instancePath: instancePath + "/note",
           schemaPath: "#/properties/note/type",
           keyword: "type",
-          params: { type: schema33.properties.note.type },
+          params: { type: schema31.properties.note.type },
           message: "must be string,null",
         };
         if (vErrors === null) {
@@ -943,7 +943,7 @@ function validate22(
         if (data6.amount !== undefined) {
           let data7 = data6.amount;
           if (typeof data7 === "string") {
-            if (!pattern7.test(data7)) {
+            if (!pattern6.test(data7)) {
               const err18 = {
                 instancePath: instancePath + "/amount/amount",
                 schemaPath: "#/properties/amount/properties/amount/pattern",
@@ -996,7 +996,7 @@ function validate22(
               instancePath: instancePath + "/amount/currency",
               schemaPath: "#/properties/amount/properties/currency/enum",
               keyword: "enum",
-              params: { allowedValues: schema33.properties.amount.properties.currency.enum },
+              params: { allowedValues: schema31.properties.amount.properties.currency.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -1027,7 +1027,7 @@ function validate22(
       let data9 = data.labels;
       if (data9 && typeof data9 == "object" && !Array.isArray(data9)) {
         for (const key2 in data9) {
-          if (!pattern8.test(key2)) {
+          if (!pattern7.test(key2)) {
             const err23 = {
               instancePath: instancePath + "/labels",
               schemaPath: "#/properties/labels/additionalProperties",
@@ -1044,7 +1044,7 @@ function validate22(
           }
         }
         for (const key3 in data9) {
-          if (pattern8.test(key3)) {
+          if (pattern7.test(key3)) {
             if (typeof data9[key3] !== "string") {
               const err24 = {
                 instancePath: instancePath + "/labels/" + key3.replace(/~/g, "~0").replace(/\//g, "~1"),
@@ -1161,8 +1161,8 @@ function validate22(
     }
     errors++;
   }
-  validate22.errors = vErrors;
+  validate20.errors = vErrors;
   return errors === 0;
 }
-validate22.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateProbe = validate23;
+validate20.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateProbe = validate21;

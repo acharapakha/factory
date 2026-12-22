@@ -16,6 +16,15 @@ export function isObject(value: Json | undefined): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** A parsed YAML value that is plain JSON: YAML's `.nan` and `.inf` are not. */
+function isJson(value: unknown): value is Json {
+  if (value === null || typeof value === "boolean" || typeof value === "string") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every(isJson);
+  if (typeof value !== "object") return false;
+  return Object.values(value).every(isJson);
+}
+
 /** One authored schema file, parsed. */
 export interface Authored {
   /** Path relative to the package root. */
@@ -57,10 +66,24 @@ export function loadSchemas(root: string): {
   const schemas: Authored[] = [];
   const findings: Finding[] = [];
   if (!existsSync(dir)) return { schemas, findings };
-  for (const family of readdirSync(dir).sort()) {
+  // Dotfiles (.DS_Store and the like) are not authored content and are skipped.
+  const visible = <E extends { readonly name: string }>(names: readonly E[]): E[] =>
+    names.filter((e) => !e.name.startsWith(".")).sort((a, b) => (a.name < b.name ? -1 : 1));
+  for (const familyEntry of visible(readdirSync(dir, { withFileTypes: true }))) {
+    const family = familyEntry.name;
     const familyDir = join(dir, family);
-    const entries = readdirSync(familyDir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
-    for (const entry of entries) {
+    if (!familyEntry.isDirectory()) {
+      findings.push(
+        finding(
+          "file-name",
+          `schemas/${family}`,
+          "schemas/ holds only family folders",
+          "Move the file into a family folder",
+        ),
+      );
+      continue;
+    }
+    for (const entry of visible(readdirSync(familyDir, { withFileTypes: true }))) {
       const file = `schemas/${family}/${entry.name}`;
       const m = FILE.exec(entry.name);
       if (!FAMILY.test(family) || !entry.isFile() || m === null) {
@@ -82,11 +105,18 @@ export function loadSchemas(root: string): {
         findings.push(finding("parse", file, `the YAML does not parse: ${message}`, "Fix the YAML"));
         continue;
       }
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        findings.push(finding("parse", file, "the file is not a YAML mapping", "Write the schema as one mapping"));
+      if (!isJson(parsed) || !isObject(parsed)) {
+        findings.push(
+          finding(
+            "parse",
+            file,
+            "the file is not one YAML mapping of plain JSON values",
+            "Write the schema as one mapping, without .nan or .inf",
+          ),
+        );
         continue;
       }
-      schemas.push({ file, family, name: m[1] ?? "", schema: parsed as JsonObject });
+      schemas.push({ file, family, name: m[1] ?? "", schema: parsed });
     }
   }
   return { schemas, findings };
