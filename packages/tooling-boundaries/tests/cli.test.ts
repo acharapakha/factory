@@ -301,3 +301,31 @@ test("C4 reports a clock read in a domain with its rule, file and line", () => {
     );
   });
 });
+
+// Why: extending the purity config is not enough; a later override or include that turns
+// the rules off for a zone must fail C4, or the lint job would pass impure code silently.
+test("C4 fails as not wired when biome.json switches a purity rule off for a zone", () => {
+  withCopy(join(FIXTURES, "clean"), (dir) => {
+    const config = join(dir, "biome.json");
+    const parsed: unknown = JSON.parse(readFileSync(config, "utf8"));
+    assert.ok(typeof parsed === "object" && parsed !== null);
+    writeFileSync(
+      config,
+      JSON.stringify({
+        ...parsed,
+        overrides: [
+          {
+            includes: ["packages/domain-*/src/**"],
+            linter: { rules: { style: { noRestrictedGlobals: "off" } } },
+          },
+        ],
+      }),
+    );
+    const run = boundaries("check", "--only", "C4", "--root", dir);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(
+      run.stdout,
+      /^C4 purity-not-wired biome\.json: the purity rules do not apply: unflagged domain-global \(packages\/domain-canary\/src\/canary\.ts:2\)\. /m,
+    );
+  });
+});
