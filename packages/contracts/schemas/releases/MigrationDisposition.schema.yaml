@@ -1,26 +1,47 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:releases:MigrationDisposition:1
 title: MigrationDisposition
-$comment: >-
-  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+$comment: "lifecycle: draft."
 description: >-
-  The result of releases.checkMigration.v1: the migration is compatible, with the authorization it needs and the evidence it owes, or the item must migrate first (MIGRATION_REQUIRED).
+  The migration check for one item. Only authorized permits a move. Its authorization records
+  the rule or the owner's approval for this item. A pending decision leaves the move unavailable.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
   - type: object
     additionalProperties: false
-    required: [variant, compatibilityEvidenceRef, authorization, evidenceObligationRefs]
+    required: [variant]
     properties:
-      variant: { const: compatible }
+      variant: { const: not_needed }
+  - type: object
+    additionalProperties: false
+    required: [variant, toBuild, compatibilityEvidenceRef, authorization, evidenceObligationRefs]
+    properties:
+      variant: { const: authorized }
+      toBuild: { $ref: "urn:factory:common:Id:1" }
       compatibilityEvidenceRef: { $ref: "urn:factory:common:Id:1" }
-      authorization: { type: string, enum: [rule, owner] }
-      ruleRef: { $ref: "urn:factory:common:Id:1" }
+      authorization:
+        type: object
+        discriminator: { propertyName: variant }
+        oneOf:
+          - type: object
+            additionalProperties: false
+            required: [variant, ruleRef]
+            properties:
+              variant: { const: rule }
+              ruleRef: { $ref: "urn:factory:common:Id:1" }
+          - type: object
+            additionalProperties: false
+            required: [variant, ownerAuthorizationRef]
+            properties:
+              variant: { const: owner }
+              ownerAuthorizationRef: { $ref: "urn:factory:common:Id:1" }
       evidenceObligationRefs:
         { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
   - type: object
     additionalProperties: false
-    required: [variant, evidenceRef]
+    required: [variant, reason, evidenceRef]
     properties:
-      variant: { const: migration_required }
+      variant: { const: unavailable }
+      reason: { type: string, enum: [transfer_not_accepted, policy_never, untested, decision_required, declined] }
       evidenceRef: { $ref: "urn:factory:common:Id:1" }

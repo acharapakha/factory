@@ -1,0 +1,8 @@
+{
+  "value": {
+    "variant": "unavailable",
+    "reason": "migration_required",
+    "evidenceRef": "ev-1"
+  },
+  "rejectedBy": "schema"
+}

@@ -1,0 +1,17 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "itemManifestRef": "im-1",
+    "workflowId": "wi/item-1",
+    "effectSeq": 2,
+    "boundaryTraversalId": "trav-1",
+    "checkKey": {
+      "variant": "trigger",
+      "triggerRef": "retirement-1"
+    },
+    "target": {
+      "variant": "unplanned"
+    }
+  }
+}

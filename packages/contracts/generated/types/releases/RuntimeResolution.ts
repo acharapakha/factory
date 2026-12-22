@@ -1,16 +1,27 @@
 import type { Id } from "../common/Id.ts";
 
 /**
- * The result of resolving a runtime. The two parked reasons stay distinct in responses, status and history: runtime_revoked is a lost runtime while a substitute or reassessment is sought; MIGRATION_REQUIRED is an item that cannot go on without changing its pinned semantics.
+ * Only resolved supplies a runtime. No eligible set leaves the traversal waiting. A revoked runtime parks the item for substitution, while MIGRATION_REQUIRED parks it for a change to its pinned manifest. Only runtime_revoked can return revocation_not_affecting, which records a fact without a new selection.
  */
 export type RuntimeResolution =
   | {
       variant: "resolved";
       stageRuntimeRef: Id;
       runtimeManifestRef: Id;
+      compatibilityEvidenceRef: Id;
+      selectionRevision: number;
+    }
+  | {
+      variant: "unavailable";
+      reason: "no_eligible_runtime";
+      evidenceRef: Id;
     }
   | {
       variant: "parked";
       reason: "runtime_revoked" | "MIGRATION_REQUIRED";
+      evidenceRef: Id;
+    }
+  | {
+      variant: "revocation_not_affecting";
       evidenceRef: Id;
     };

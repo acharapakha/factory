@@ -24,6 +24,7 @@ import {
   validateAttemptRequest,
   validateFence,
   validateLogicalTurn,
+  validateResolutionScope,
   validateStepProbeRequest,
 } from "../src/index.ts";
 import {
@@ -111,6 +112,7 @@ interface CatalogueDeclaration {
   readonly output: readonly string[];
   readonly outputDigests: Readonly<Record<string, string>>;
   readonly identity: string;
+  readonly failures: readonly string[];
 }
 
 interface Catalogue {
@@ -448,7 +450,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["pipeline.WorkItemWorkflow"],
-    identity: "none",
+    identity: "workflowEffectSeq",
   },
   {
     id: "releases.checkRetirement.v1",
@@ -523,7 +525,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["pipeline.WorkItemWorkflow", "session.RunWorkflow"],
-    identity: "none",
+    identity: "workflowEffectSeq",
   },
   {
     id: "releases.revoked.v1",
@@ -1030,6 +1032,14 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
   assert.deepEqual(missingSequenceIdentity, []);
 });
 
+test("release resolution and migration declare a conflict when an effect key is reused with changed input", () => {
+  const catalogue = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
+  for (const id of ["releases.resolveRuntime.v1", "releases.checkMigration.v1"]) {
+    const declaration = catalogue.declarations.find((entry) => entry.id === id);
+    assert.ok(declaration?.failures.includes("IDEMPOTENCY_CONFLICT"), id);
+  }
+});
+
 // Why: workflow bundles import `./temporal`; any runtime import or re-export (validators, node:*,
 // ajv, Temporal SDK) would break workflow determinism or bloat the workflow bundle allowlist.
 test("./temporal imports types only, has no runtime re-exports, and exports typed refs for every kind", () => {
@@ -1198,6 +1208,27 @@ test("implementActivity accepts valid I/O and rejects invalid input and invalid 
       return true;
     },
   );
+});
+
+test("runtime resolution accepts an unaffected result only for revocation", async () => {
+  const result = { variant: "revocation_not_affecting", evidenceRef: "ev-2" } as const;
+  const wrapped = implementActivity("releases.resolveRuntime.v1", async () => result);
+  for (const fixture of ["stage", "availability", "session", "revocation"]) {
+    const file = join(PACKAGE, "fixtures/valid/releases/ResolutionScope", `${fixture}.json`);
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    assert.ok(isRecord(parsed) && validateResolutionScope(parsed.value), fixture);
+    const input = parsed.value;
+    if (input.trigger.variant === "runtime_revoked") {
+      assert.deepEqual(await wrapped.run(input), result);
+    } else {
+      await assert.rejects(() => wrapped.run(input), {
+        name: "ActivityContractError",
+        code: "contract_violation",
+        nonRetryable: true,
+        activity: "releases.resolveRuntime.v1",
+      });
+    }
+  }
 });
 
 // Why: effect.probe.v1 returns a union of two schemas (ProbeResult | ProbeFailure); the wrapper
