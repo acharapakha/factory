@@ -1,7 +1,8 @@
 // The hand-written generic types for the schema templates (`x-factory-generic`). A field
-// authored as `x-factory-generic: { of: Content, arg: <id> }` has the TS type `Content<Arg>` from here;
+// authored as `x-factory-generic: { of: Content, arg: <id> }` has the TS type `Content<Arg, "<id>">` from here;
 // its validator checks the concrete instance the generator derives from schemas/common/Content.schema.yaml.
-// Each type here must spell its template field for field.
+// Each type here must spell its template field for field. The second argument is the argument's schema ID:
+// every instance's schemaId is that ID (generate.ts pinSchemaId), and a generated use passes it as a literal.
 
 import type { ActorRef } from "../generated/types/common/ActorRef.ts";
 import type { Causation } from "../generated/types/common/Causation.ts";
@@ -14,7 +15,8 @@ import type { Ref } from "../generated/types/common/Ref.ts";
 import type { Aggregate } from "../generated/types/events/Aggregate.ts";
 
 /** Content carried inline or by reference, with its labels, provenance and disclosure scope */
-export interface Content<T> {
+export interface Content<T, S extends string> {
+  schemaId: S;
   value: { variant: "inline"; data: T } | { variant: "ref"; ref: Ref };
   labels: Labels;
   provenanceRef: Id;
@@ -23,30 +25,30 @@ export interface Content<T> {
 }
 
 /** A project command: one logical intent, identified by commandId within the caller's principal scope */
-export interface Command<T> {
+export interface Command<T, S extends string> {
   commandId: CommandId;
-  schemaId: string;
+  schemaId: S;
   expectedRevision?: Id;
   supersedesCommandId?: CommandId;
   payload: T;
 }
 
 /** A machine command: one logical intent in the global receipt namespace; content-free, payload included */
-export interface MachineCommand<T> {
+export interface MachineCommand<T, S extends string> {
   commandId: CommandId;
-  schemaId: string;
+  schemaId: S;
   expectedRevision?: Id;
   supersedesCommandId?: CommandId;
   payload: T;
 }
 
 /** A published representation of one committed project fact */
-export interface FactEvent<T> {
+export interface FactEvent<T, S extends string> {
   eventId: Id;
   instanceId: Id;
   projectId: ProjectId;
   type: string;
-  schemaId: string;
+  schemaId: S;
   schemaVersion: string;
   aggregate: Aggregate;
   causation: Causation;
@@ -62,11 +64,11 @@ export interface FactEvent<T> {
 }
 
 /** A published representation of one committed machine fact; content-free, data included */
-export interface MachineFactEvent<T> {
+export interface MachineFactEvent<T, S extends string> {
   eventId: Id;
   instanceId: Id;
   type: string;
-  schemaId: string;
+  schemaId: S;
   schemaVersion: string;
   aggregate: Aggregate;
   causationRef: Causation;

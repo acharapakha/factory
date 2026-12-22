@@ -26,6 +26,7 @@
     "resolvedAssignmentIds": ["asg-2"],
     "kind": "question",
     "body": {
+      "schemaId": "urn:factory:messaging:TypedMessageBody:1",
       "value": {
         "variant": "inline",
         "data": {

@@ -19,6 +19,7 @@
     "resolvedAssignmentIds": ["asg-2"],
     "kind": "no_answer",
     "body": {
+      "schemaId": "urn:factory:messaging:TypedMessageBody:1",
       "value": {
         "variant": "inline",
         "data": {

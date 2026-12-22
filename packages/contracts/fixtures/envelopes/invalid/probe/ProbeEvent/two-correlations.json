@@ -38,6 +38,7 @@
       "provenanceRef": "prov-1",
       "data": {
         "note": {
+          "schemaId": "urn:factory:common:Text:1",
           "value": {
             "variant": "inline",
             "data": "€😀 text"

@@ -134,6 +134,7 @@ test("verifyStepScopeDigest accepts a matching stored digest and refuses a stale
   const stored: ApprovalStepScope = { ...entry("v01-base"), stepScopeDigest: expected("v01-base") };
   assert.equal(verifyStepScopeDigest(stored), true);
   assert.equal(verifyStepScopeDigest({ ...stored, conditions: [] }), false);
+  // @ts-expect-error: not a Digest; the runtime check matters for untyped callers.
   assert.throws(() => verifyStepScopeDigest({ ...stored, stepScopeDigest: "md5:00" }), InvalidStepScope);
 });
 
@@ -186,4 +187,16 @@ test("nx-step-scope-digest-mismatch fails verifyStepScopeDigest alone", () => {
   assert.equal(verifyStepScopeDigest(value), false);
   const { stepScopeDigest: _stale, ...entryOnly } = value;
   assert.equal(verifyStepScopeDigest({ ...value, stepScopeDigest: stepScopeDigest(entryOnly) }), true);
+});
+
+/** True only when A and B are the same type, neither wider (the usual mutual-assignability trick). */
+type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+
+// Why: the "./digest" entry's generated types must carry the Digest brand, so passing a plain string
+// where a digest goes fails to compile; if the generated type falls back to string, typecheck fails here.
+test("the ./digest entry types spell their digests as Digest, not string", () => {
+  const branded: Same<ApprovalStepScope["stepScopeDigest"], Digest> = true;
+  // @ts-expect-error a plain string is not a Digest
+  const plain: ApprovalStepScope["evidenceDigest"] = "not-a-digest" as string;
+  assert.deepEqual([branded, typeof plain], [true, "string"]);
 });

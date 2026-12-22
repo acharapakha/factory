@@ -19,5 +19,5 @@ export interface Observation {
   schemaId: string;
   digest: Digest;
   classification: "observed" | "reported";
-  content: Content<EvidenceBody>;
+  content: Content<EvidenceBody, "urn:factory:evidence:EvidenceBody:1">;
 }

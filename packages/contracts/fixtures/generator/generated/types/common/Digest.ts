@@ -1,1 +1,1 @@
-export type Digest = string;
+export type Digest = `sha256:${string}`;
