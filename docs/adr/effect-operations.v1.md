@@ -2,11 +2,11 @@
 id: ADR-0023
 feature: effect-operations
 version: 1
-status: accepted
+status: superseded
 date: 2026-12-22
 repos: [factory]
 supersedes: null
-superseded_by: null
+superseded_by: effect-operations.v2.md
 related: [ADR-0013, ADR-0029, ADR-0031, ADR-0001, ADR-0004, ADR-0005, ADR-0017]
 knowledge_links: []
 ---

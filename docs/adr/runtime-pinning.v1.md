@@ -2,11 +2,11 @@
 id: ADR-0006
 feature: runtime-pinning
 version: 1
-status: accepted
+status: superseded
 date: 2026-12-22
 repos: [factory]
 supersedes: null
-superseded_by: null
+superseded_by: runtime-pinning.v2.md
 related: [ADR-0005, ADR-0007, ADR-0011, ADR-0016, ADR-0017]
 knowledge_links: []
 ---

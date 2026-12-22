@@ -2,11 +2,11 @@
 id: ADR-0021
 feature: temporal-lifecycle
 version: 1
-status: accepted
+status: superseded
 date: 2026-12-22
 repos: [factory]
 supersedes: null
-superseded_by: null
+superseded_by: temporal-lifecycle.v2.md
 related: [ADR-0001, ADR-0003, ADR-0005, ADR-0006, ADR-0016, ADR-0017, ADR-0022, ADR-0023, ADR-0027, ADR-0032]
 knowledge_links: []
 ---
