@@ -24,7 +24,7 @@ Using an npm scope the project does not own (such as `@factory`, where `@factory
 ## Decision
 
 - **Scope and naming:** every workspace package is named `@acharapakha/factory-<dir>`, where `<dir>` is its folder name under `packages/` or `apps/` (for example `@acharapakha/factory-kernel`, `@acharapakha/factory-domain-work`, `@acharapakha/factory-feature-session`, `@acharapakha/factory-worker`, `@acharapakha/factory-cli`).
-- **Unique folder names:** folder names are unique across `apps/` and `packages/` (case-insensitive), so package names and CI matrix identifiers never collide.
+- **Unique folder names:** folder names are lowercase and unique across `apps/` and `packages/`, so package names and CI matrix identifiers never collide.
 - **Charter references:** charters refer to workspace units by folder name (for example `domain-work`, `ports/worker-runtime`); `tooling-boundaries` maps them to `@acharapakha/factory-<dir>` package names when generating rules and checking manifests.
 - **Private by default:** every workspace package carries `"private": true` until it is explicitly chosen for publication.
 - **Publication candidates:** only packages needed by a client outside the monorepo — `apps/cli` (`@acharapakha/factory-cli`) and `packages/contracts` (`@acharapakha/factory-contracts`, for its `./sdk` entry point) — are candidates for publication, and only when an external consumer needs them. The first publish of any package is a manual owner step.
@@ -43,11 +43,11 @@ Using an npm scope the project does not own (such as `@factory`, where `@factory
 
 ## Seam or foundational
 
-Not foundational: renaming workspace packages early is mechanical, though pinning the owned scope from the start avoids registry conflicts and later churn.
+Foundational: every workspace manifest, import specifier, charter mapping and generated boundary rule builds on the `@acharapakha/factory-<dir>` package name, and the scope is not swappable by configuration.
 
 ## How it's enforced and tested
 
-- C1 (`folder-not-unique`) fails if two units across `apps/` and `packages/` share a folder name (case-insensitive).
+- C1 (`folder-not-unique`) fails if two units across `apps/` and `packages/` share an exact folder name; case clashes are prevented because C1 (`charter-invalid`, `kind-mismatch`) requires charter names to be lowercase (`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`) and match the folder name, and `boundaries new` also checks folder uniqueness case-insensitively.
 - C2 (`undeclared-dep`, `missing-dep`) checks that every runtime workspace dependency matches the charter's declared imports and resolves to its workspace unit.
 - C7 (`unit-name-invalid`) verifies that every unit's package name is a valid npm name before linking workflow bundles.
 - `boundaries new <kind> <name>` scaffolds new packages with `"name": "@acharapakha/factory-<folder>"` and `"private": true`.
