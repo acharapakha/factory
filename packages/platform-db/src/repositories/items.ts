@@ -1,0 +1,222 @@
+import {
+  type Cohort,
+  checkRules,
+  type ItemLink,
+  type TransitionRecordRequest,
+  validateCohort,
+  validateId,
+  validateItemLink,
+  validateTransitionRecordReceipt,
+  validateTransitionRecordRequest,
+} from "@acharapakha/factory-contracts";
+import { canonicalJson, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import type { Result } from "@acharapakha/factory-contracts/kernel";
+import type { ProjectContext } from "../bindings.ts";
+import * as sql from "../statements/items.ts";
+import { recordActivityWith, repository } from "./activity.ts";
+import type { LedgerEntry } from "./evidence.ts";
+import type { Intent } from "./outbox.ts";
+
+type AddWaitForEdge = (
+  graph: readonly sql.WaitForEdge[],
+  edge: sql.WaitForEdge,
+) => Result<readonly sql.WaitForEdge[], { rejected: "wait_cycle" }>;
+
+interface Change {
+  expectedRevision: number;
+  workType?: string;
+  cohort?: Cohort;
+  manifestId?: string;
+  links?: ItemLink[];
+  edge?: { edgeId: string; cap?: number };
+  enter?: sql.Traversal;
+  headRevision?: string;
+}
+type Fact = Omit<Extract<LedgerEntry, { eventId: string }>, "aggregate" | "body" | "labelCursor" | "inputs">;
+const schemaId = "urn:factory:pipeline:TransitionRecordRequest:1";
+
+export async function readItem(ctx: ProjectContext, itemId: string) {
+  if (!validateId(itemId)) throw new Error("Invalid item");
+  return repository(ctx).run(async (tx) => (await tx.query(sql.item, itemId))[0]);
+}
+export async function readStageOutputs(ctx: ProjectContext, itemId: string) {
+  if (!validateId(itemId)) throw new Error("Invalid item");
+  return repository(ctx).run((tx) => tx.query(sql.outputs, itemId));
+}
+
+const activity = recordActivityWith((tx, project) => ({
+  async projectTransition(
+    request: TransitionRecordRequest,
+    change: Change,
+    eventId: string,
+    addWaitForEdge?: AddWaitForEdge,
+  ) {
+    const { itemId, stageEvidence, fromState, toState } = request;
+    const [prior] = await tx.query(sql.item, itemId);
+    if ((prior?.revision ?? 0) !== change.expectedRevision || (prior?.status ?? "received") !== fromState)
+      throw new Error("STALE_ITEM");
+    const revision = change.expectedRevision + 1;
+    let waits: readonly sql.WaitForEdge[] | undefined;
+    let depth = prior?.depth ?? 0;
+    for (const link of change.links ?? []) {
+      if (
+        !validateItemLink(link) ||
+        checkRules(link, { projectId: project }).length ||
+        link.targetItemId !== itemId ||
+        !["spawned", "blocks", "informs"].includes(link.kind)
+      )
+        throw new Error("Invalid item link");
+      if (link.kind === "blocks") {
+        if (!addWaitForEdge) throw new Error("Missing wait rule");
+        waits ??= await tx.query(sql.waits, project);
+        const result = addWaitForEdge(waits, { waiter: itemId, waitsOn: link.sourceItemId });
+        if (!result.ok) throw new Error(result.error.rejected);
+        waits = result.value;
+      }
+      if (link.kind === "spawned") {
+        if (prior || depth !== 0) throw new Error("Item already has lineage");
+        const [parent] = await tx.query(sql.item, link.sourceItemId);
+        if (!parent) throw new Error("Missing spawn parent");
+        depth = parent.depth + 1;
+      }
+    }
+    const route = prior?.route ?? [];
+    if (stageEvidence) {
+      const { traversalId, stageId, outputs } = stageEvidence;
+      const active = route.at(-1);
+      if (active?.traversalId !== traversalId || active.stageId !== stageId) throw new Error("STALE_TRAVERSAL");
+      if (new Set(outputs.map((o) => o.outputId)).size !== outputs.length) throw new Error("Duplicate stage output");
+      for (const { outputId, outputRef } of outputs) {
+        const fields = [itemId, traversalId, outputId, outputRef, change.headRevision ?? null] as const;
+        if (
+          !(await tx.query(sql.saveOutput, project, ...fields))[0] &&
+          !(await tx.query(sql.matchingOutput, ...fields))[0]
+        )
+          throw new Error("IDEMPOTENCY_CONFLICT");
+      }
+    }
+    const { enter, edge } = change;
+    if (enter) {
+      if (
+        toState !== "running" ||
+        !sql.traversal(enter) ||
+        route.some((r) => r.traversalId === enter.traversalId) ||
+        (await tx.query(sql.usedTraversal, itemId, enter.traversalId))[0]
+      )
+        throw new Error("Invalid traversal");
+      const previous = route.findIndex((r) => r.stageId === enter.stageId);
+      if (previous >= 0) route.splice(previous);
+      route.push(enter);
+    }
+    const workType = change.workType ?? prior?.workType ?? null;
+    const cohort = change.cohort ?? prior?.cohort ?? { variant: "stable" };
+    const manifest = change.manifestId ?? prior?.manifestId ?? null;
+    if (
+      !validateCohort(cohort) ||
+      (workType !== null && !validateId(workType)) ||
+      (manifest !== null && !validateId(manifest))
+    )
+      throw new Error("Invalid item selection");
+    await tx.query(
+      sql.saveItem,
+      project,
+      itemId,
+      workType,
+      toState,
+      depth,
+      JSON.stringify(cohort),
+      manifest,
+      JSON.stringify(route),
+      revision,
+      eventId,
+    );
+    for (const link of change.links ?? [])
+      await tx.query(sql.link, project, link.sourceItemId, itemId, link.kind, link.evidenceRef);
+    if (edge) {
+      const previousCap = prior?.edges.find((e) => e.edgeId === edge.edgeId)?.cap;
+      if (previousCap != null && edge.cap === undefined) throw new Error("Missing edge cap");
+      if (!validateId(edge.edgeId) || (edge.cap !== undefined && (!Number.isSafeInteger(edge.cap) || edge.cap < 1)))
+        throw new Error("Invalid edge");
+      const [count] = await tx.query(sql.takeEdge, project, itemId, edge.edgeId, edge.cap ?? null, revision);
+      if (!count || (edge.cap !== undefined && count > edge.cap)) throw new Error("EDGE_CAP_EXCEEDED");
+    }
+    return revision;
+  },
+}));
+
+// The workflow supplies the machine decision. Only a new activity may advance the read model.
+export async function recordItemTransition(
+  ctx: ProjectContext,
+  input: TransitionRecordRequest,
+  decision: Change,
+  metadata: Fact,
+  outbox: readonly Intent[] = [],
+  addWaitForEdge?: AddWaitForEdge,
+) {
+  const [request, change, fact, intents] = structuredClone([input, decision, metadata, outbox] as const);
+  if (
+    !validateTransitionRecordRequest(request) ||
+    request.projectId !== ctx.projectId ||
+    checkRules(request, { projectId: ctx.projectId }).length
+  )
+    throw new Error("Invalid item transition");
+  if (
+    Object.keys(change).some(
+      (key) =>
+        !["expectedRevision", "workType", "cohort", "manifestId", "links", "edge", "enter", "headRevision"].includes(
+          key,
+        ),
+    ) ||
+    (change.links !== undefined && !Array.isArray(change.links)) ||
+    (change.edge !== undefined &&
+      (!change.edge || Object.keys(change.edge).some((key) => key !== "edgeId" && key !== "cap"))) ||
+    (change.enter !== undefined && (!sql.traversal(change.enter) || Object.keys(change.enter).length !== 2))
+  )
+    throw new Error("Unsupported item change");
+  const statement = canonicalJson(change as unknown as JsonValue);
+  if (statement.length > 4000) throw new Error("Item change exceeds fact limit");
+  if (change.headRevision !== undefined && (!request.stageEvidence || !validateId(change.headRevision)))
+    throw new Error("Invalid output head");
+  const { workflowId, effectSeq, itemId, stageEvidence } = request;
+  const result = await activity(
+    ctx,
+    {
+      workflowId,
+      effectSeq,
+      operation: "pipeline.recordTransition.v1",
+      input: { request, change, eventId: fact.eventId, intents } as unknown as JsonValue,
+    },
+    async ({ area, labelCursor }) => {
+      // The project label lock also serializes first inserts, where there is no item row to lock yet.
+      const cursor = await labelCursor();
+      const revision = await area.projectTransition(request, change, fact.eventId, addWaitForEdge);
+      const inputs = [...new Set(stageEvidence?.outputs.map((o) => o.outputRef))].map((id) => ({
+        kind: "artifact",
+        id,
+      }));
+      const entry: LedgerEntry = {
+        eventId: fact.eventId,
+        contexts: fact.contexts,
+        labels: fact.labels,
+        provenance: fact.provenance,
+        servingBuild: fact.servingBuild,
+        causation: request.causation ?? fact.causation,
+        aggregate: { kind: "item", id: itemId },
+        inputs,
+        labelCursor: cursor,
+        body: {
+          variant: "fact",
+          factType: "item.transition",
+          subjectId: itemId,
+          statement,
+          data: { schemaId, value: { ...request } },
+          evidence: [],
+        },
+      };
+      return { result: { itemId, revision, recordedAt: fact.provenance.observedAt }, entries: [entry], intents };
+    },
+  );
+  if (!validateTransitionRecordReceipt(result) || result.itemId !== itemId)
+    throw new Error("Invalid stored transition");
+  return result;
+}

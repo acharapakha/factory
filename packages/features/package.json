@@ -16,6 +16,7 @@
     "./pipeline/workflows": "./pipeline/src/workflows/index.ts",
     "./recovery/activities": "./recovery/src/activities/index.ts",
     "./resources/activities": "./resources/src/activities/index.ts",
+    "./settings/activities": "./settings/src/activities/index.ts",
     "./session/activities/host": "./session/src/activities/host/index.ts",
     "./session/workflows": "./session/src/workflows/index.ts",
     "./ship/activities": "./ship/src/activities/index.ts"
@@ -28,6 +29,7 @@
     "@acharapakha/factory-contracts": "workspace:*",
     "@acharapakha/factory-domain": "workspace:*",
     "@acharapakha/factory-platform": "workspace:*",
+    "@acharapakha/factory-platform-db": "workspace:*",
     "@acharapakha/factory-ports": "workspace:*",
     "@temporalio/activity": "^1.28.0",
     "@modelcontextprotocol/server": "2.6.0",

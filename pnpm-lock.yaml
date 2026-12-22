@@ -341,6 +341,9 @@ importers:
       '@acharapakha/factory-platform':
         specifier: workspace:*
         version: link:../platform
+      '@acharapakha/factory-platform-db':
+        specifier: workspace:*
+        version: link:../platform-db
       '@acharapakha/factory-ports':
         specifier: workspace:*
         version: link:../ports

@@ -5,6 +5,8 @@ purpose: Work item lifecycle workflow interpreting work and effects domain machi
 owner: core
 imports: []
 machines: [ship_stage]
+tables:
+  owns: [item_links, items_projection, edge_counter_projection, stage_outputs]
 external:
   - name: "@temporalio/workflow"
     verdict: direct

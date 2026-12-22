@@ -10,11 +10,19 @@ test("no package entry opens a transaction", () => {
   assert.deepEqual(manifest.exports, { ".": "./src/index.ts", "./migrate": "./src/migrate.ts" });
   assert.deepEqual(Object.keys(root), [
     "acceptCommand",
+    "listCitations",
     "listPositions",
     "openRepositories",
+    "readItem",
     "readLedger",
+    "readSettingsLayer",
+    "readStageOutputs",
     "readiness",
     "recordActivity",
+    "recordCitation",
+    "recordItemTransition",
+    "recordSettingsLayer",
+    "recordSnapshot",
   ]);
   assert.deepEqual(Object.keys(migrate), ["migrationPlan"]);
 });

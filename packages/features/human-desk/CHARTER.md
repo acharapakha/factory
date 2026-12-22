@@ -4,6 +4,8 @@ name: human-desk
 purpose: Coordinate human-only steps, and decide desk conversations and what an interpretation may claim.
 owner: core
 imports: []
+tables:
+  owns: [citations]
 external:
   - name: "@temporalio/workflow"
     verdict: direct
@@ -18,7 +20,7 @@ external:
     reason: test worker and history replay
 entries: ["./activities", "./workflows"]
 activities:
-  imports: [contracts, domain-ledger, kernel]
+  imports: [contracts, domain-ledger, kernel, platform-db]
 workflow:
   imports: [kernel, contracts, domain-handover]
   types: [HumanStepWorkflow]
@@ -43,7 +45,7 @@ workflow:
 **Human steps.** One workflow coordinates every assignment waiting for the same human action, so shared steps
 stay open until verification succeeds or the step is cancelled.
 
-**Desk conversations.** The desk decides how an admitted interpretation proceeds and what can be recovered from authorized facts.
+**Desk conversations.** The desk captures citations with the ledger domain and verifies their channel against the authenticated session at storage. It decides how an admitted interpretation proceeds and what can be recovered from authorized facts.
 
 ## Boundary
 
@@ -68,7 +70,9 @@ observation can prove completion. An owner decline or the final withdrawal cance
 
 ### Desk conversations
 
-`./activities` exports `deskTransition`, `buildDeskSummary`, `validateInterpretation` and `validateDraft`. Inputs are authorized and scoped to one item and pipeline. Model output is untrusted. The validators reject malformed Unicode in proposed text. Transition effects are intents for the caller.
+`./activities` exports `captureCitation(context, activity, input, provenance)`. It hashes the exact text, checks it with the ledger domain and returns the stored citation ID. Storage verifies the caller and owner channel.
+
+`./activities` also exports `deskTransition`, `buildDeskSummary`, `validateInterpretation` and `validateDraft`. Inputs are authorized and scoped to one item and pipeline. Model output is untrusted. The validators reject malformed Unicode in proposed text. Transition effects are intents for the caller.
 
 Summaries report each omission with its count and flag sections the ledger did not load at the requested depth. Unloaded lists are absent. Partial decisions and open human steps remain visible. Spend must be complete, directly measured and limited to the item. Known zero spend is a fact. A briefing with only unknowns and metadata is unavailable.
 
