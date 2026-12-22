@@ -67,6 +67,8 @@ export interface SettingsValues {
   "communicator.live_checkin": "on" | "off";
   "spend.warn_thresholds": number[];
   "spend.hard_cap": { variant: "off" } | { variant: "money"; limit: Money } | { variant: "tokens"; limit: number };
+  "session.skills": Id[];
+  "session.tools": string[];
   "check_in.triggers": {
     every_turns: number;
     every_minutes: number;

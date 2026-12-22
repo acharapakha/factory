@@ -309,6 +309,9 @@ importers:
       '@acharapakha/factory-platform-fault-hook':
         specifier: workspace:*
         version: link:../platform-fault-hook
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
 
   packages/tooling-boundaries:
     dependencies:

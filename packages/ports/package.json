@@ -9,9 +9,12 @@
     "./attach-view": "./src/attach-view/index.ts",
     "./attach-view/conformance": "./src/attach-view/conformance.ts",
     "./secret-store": "./src/secret-store/index.ts",
-    "./secret-store/conformance": "./src/secret-store/conformance.ts"
+    "./secret-store/conformance": "./src/secret-store/conformance.ts",
+    "./worker-runtime": "./src/worker-runtime/index.ts",
+    "./worker-runtime/conformance": "./src/worker-runtime/conformance.ts"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test 'tests/**/*.test.ts'"
   }
 }
