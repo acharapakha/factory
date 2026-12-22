@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { validateDigest, validatePackManifest, validateWorkTypePackEntry } from "@acharapakha/factory-contracts";
 import {
   type CommandReceiptKey,
   canonicalInstant,
@@ -13,8 +14,10 @@ import {
   commandKey,
   digest,
   digestBytes,
+  effectiveWorkDefinitionDigest,
   InvalidReceiptKey,
   type JsonValue,
+  packContentDigest,
   sortSet,
 } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-kernel";
@@ -194,4 +197,48 @@ test("commandKey matches the command-key vectors and refuses a partial or foreig
     keys.add(vector.commandKey);
   }
   assert.equal(keys.size, 7, "v01 and v05 share a key; every other vector has its own");
+});
+
+// Why: filesystem enumeration order must not change the digest shared by pack authors.
+test("pack content hashes the manifest and parsed files in path order", () => {
+  const v = readJson(join(FIXTURES, "packs/v01-content.json"));
+  const input = field(v, "input");
+  const manifest = field(input, "manifest");
+  const files = field(input, "files");
+  assert.ok(validatePackManifest(manifest) && Array.isArray(files));
+  const entries = files.map((item: JsonValue) => {
+    const value = field(item, "value");
+    assert.ok(validateWorkTypePackEntry(value));
+    return { path: text(field(item, "path")), value };
+  });
+  assert.equal(packContentDigest(manifest, entries), field(field(v, "expect"), "digest"));
+  assert.throws(() => packContentDigest(manifest, [...entries, ...entries]));
+  assert.throws(() => packContentDigest(manifest, entries.slice(1)));
+});
+
+// Why: changing either archive or a resolved override must invalidate an admission record.
+test("the effective digest binds both archive pins and the entire effective entry", () => {
+  const v = readJson(join(FIXTURES, "packs/v01-effective.json"));
+  const input = field(v, "input");
+  const packArchiveDigest = field(input, "packArchiveDigest");
+  const corePackArchiveDigest = field(input, "corePackArchiveDigest");
+  const effectiveEntry: unknown = field(input, "effectiveEntry");
+  assert.ok(
+    validateDigest(packArchiveDigest) &&
+      validateDigest(corePackArchiveDigest) &&
+      validateWorkTypePackEntry(effectiveEntry),
+  );
+  const record = { packArchiveDigest, corePackArchiveDigest, effectiveEntry };
+  const expected = field(field(v, "expect"), "digest");
+  assert.equal(effectiveWorkDefinitionDigest(record), expected);
+  assert.notEqual(effectiveWorkDefinitionDigest({ ...record, packArchiveDigest: corePackArchiveDigest }), expected);
+  assert.notEqual(effectiveWorkDefinitionDigest({ ...record, corePackArchiveDigest: packArchiveDigest }), expected);
+  assert.notEqual(
+    effectiveWorkDefinitionDigest({ ...record, effectiveEntry: { ...effectiveEntry, mergePolicy: "human_only" } }),
+    expected,
+  );
+  assert.throws(() => effectiveWorkDefinitionDigest({ ...record, packArchiveDigest: "sha256:bad" }));
+  assert.throws(() =>
+    effectiveWorkDefinitionDigest({ ...record, effectiveEntry: { ...effectiveEntry, stageBindings: [] } }),
+  );
 });

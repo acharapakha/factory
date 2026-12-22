@@ -2,13 +2,17 @@
 // workflow and domain code, which may import ".", cannot reach node:crypto through it.
 
 import { createHash } from "node:crypto";
+import type { PackManifest, WorkTypePackEntry } from "../generated/index.ts";
 import type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
 import type { Digest } from "../generated/types/common/Digest.ts";
 import type { ApprovalStepScope } from "../generated/types/security/ApprovalStepScope.ts";
 import type { StepTarget } from "../generated/types/security/StepTarget.ts";
 import { validateCommandReceiptKey } from "../generated/validators/commands.js";
+import { validateDigest } from "../generated/validators/common.js";
+import { validatePackManifest, validateWorkTypePackEntry } from "../generated/validators/packs.js";
 import { validateApprovalStepScope } from "../generated/validators/security.js";
 import { canonicalJson, type JsonValue, plainJson } from "./canonical.ts";
+import { declaredFiles, type PackFile } from "./rules-pack.ts";
 
 export type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
 /** `sha256:` and 64 lowercase hex digits (the common Digest schema). */
@@ -164,4 +168,46 @@ export function commandKey(key: CommandReceiptKey): string {
     );
   }
   return uuidV5(COMMAND_KEY_NAMESPACE, canonicalJson(snapshot));
+}
+
+/** Parsed authoring content, independent of comments and file enumeration order. Archive pins use digestBytes. */
+export function packContentDigest(manifest: PackManifest, files: readonly PackFile[]): Digest {
+  const header = plainJson(manifest);
+  if (!validatePackManifest(header)) throw new TypeError("invalid PackManifest");
+  const declared = declaredFiles(header);
+  const remaining = new Map(declared.map(({ path, validate }) => [path, validate]));
+  const snapshot = plainJson(files);
+  if (!Array.isArray(snapshot) || remaining.size !== declared.length) throw new TypeError("invalid pack file list");
+  const sorted = snapshot.map((item: JsonValue) => {
+    if (
+      !isJsonObject(item) ||
+      typeof item.path !== "string" ||
+      Object.keys(item).length !== 2 ||
+      !remaining.get(item.path)?.(item.value)
+    )
+      throw new TypeError("invalid or unexpected pack file");
+    remaining.delete(item.path);
+    return { path: item.path, value: item.value };
+  });
+  if (remaining.size > 0) throw new TypeError("missing pack file");
+  sorted.sort((a, b) => (a.path < b.path ? -1 : 1));
+  return digest({ manifest: header, files: sorted });
+}
+
+/** Admission hashes the resolved entry together with the exact two archive identities. */
+export function effectiveWorkDefinitionDigest(input: {
+  readonly packArchiveDigest: Digest;
+  readonly corePackArchiveDigest: Digest;
+  readonly effectiveEntry: WorkTypePackEntry;
+}): Digest {
+  const snapshot = plainJson(input);
+  if (
+    !isJsonObject(snapshot) ||
+    Object.keys(snapshot).length !== 3 ||
+    !validateDigest(snapshot.packArchiveDigest) ||
+    !validateDigest(snapshot.corePackArchiveDigest) ||
+    !validateWorkTypePackEntry(snapshot.effectiveEntry)
+  )
+    throw new TypeError("invalid effective work definition or archive digest");
+  return digest(snapshot);
 }

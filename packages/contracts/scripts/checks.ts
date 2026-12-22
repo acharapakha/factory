@@ -8,6 +8,7 @@ import { EVENTS_DOCUMENTS, eventsCheck } from "./events.ts";
 import { fixtures } from "./fixtures.ts";
 import { frozen } from "./frozen.ts";
 import { freshness, settingsCheck } from "./generate.ts";
+import { packsCheck } from "./packs.ts";
 import { profile } from "./profile.ts";
 import { TOOLS_DOCUMENTS, toolsCheck } from "./tools.ts";
 
@@ -74,6 +75,7 @@ export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
   ["frozen", frozen],
   ["events", eventsCheck],
   ["tools", toolsCheck],
+  ["packs", packsCheck],
 ]);
 
 /** Runs the named check, or every check, in order. The caller rejects unknown names first. */
