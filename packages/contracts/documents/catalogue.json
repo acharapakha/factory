@@ -977,7 +977,7 @@
       "family": "pipeline",
       "name": "SuccessorRequestedSignal",
       "major": 1,
-      "digest": "sha256:487834ef90f26c371150599d60bb383691ab6abad818e25b9e3a3e6d82d70e78"
+      "digest": "sha256:7c7ed4f4d72f5ba453199adbc124734059249e6f5e0dcbbd03af34fe07fa6b24"
     },
     "urn:factory:pipeline:TransitionRecordReceipt:1": {
       "family": "pipeline",
@@ -1769,7 +1769,7 @@
       "family": "session",
       "name": "RunOutcome",
       "major": 1,
-      "digest": "sha256:f512cd187a19d05f16f8e92a519bfdec2928163f63d1e5109f742546615bc356"
+      "digest": "sha256:71d3dfcca533c52bab4f3c9af4132c7c1dcedf7a803f7023243369d2c35f8ec1"
     },
     "urn:factory:session:RunStart:1": {
       "family": "session",
@@ -1799,7 +1799,7 @@
       "family": "session",
       "name": "SuccessorStartedSignal",
       "major": 1,
-      "digest": "sha256:b1ea3da66cc86b40167e125f399a41e74dd1b3d3dae2675953be81958c7dd554"
+      "digest": "sha256:8c41a6dc3cc3191ffde56b7766aee089e3336421d69c225ed8cf37be903c17b8"
     },
     "urn:factory:session:TeardownRequest:1": {
       "family": "session",
@@ -3317,7 +3317,7 @@
       "callers": ["session.RunWorkflow"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:pipeline:SuccessorRequestedSignal:1",
-      "inputDigest": "sha256:487834ef90f26c371150599d60bb383691ab6abad818e25b9e3a3e6d82d70e78",
+      "inputDigest": "sha256:7c7ed4f4d72f5ba453199adbc124734059249e6f5e0dcbbd03af34fe07fa6b24",
       "output": [],
       "outputDigests": {},
       "identity": "commandKey",
@@ -4006,7 +4006,7 @@
       "inputDigest": "sha256:5a3db04d6c7537c4cc2b7146fde68f852e73214c8d45843fb7a6031e212586f5",
       "output": ["urn:factory:session:RunOutcome:1"],
       "outputDigests": {
-        "urn:factory:session:RunOutcome:1": "sha256:f512cd187a19d05f16f8e92a519bfdec2928163f63d1e5109f742546615bc356"
+        "urn:factory:session:RunOutcome:1": "sha256:71d3dfcca533c52bab4f3c9af4132c7c1dcedf7a803f7023243369d2c35f8ec1"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -4398,7 +4398,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": ["session.RunWorkflow"],
       "input": "urn:factory:session:SuccessorStartedSignal:1",
-      "inputDigest": "sha256:b1ea3da66cc86b40167e125f399a41e74dd1b3d3dae2675953be81958c7dd554",
+      "inputDigest": "sha256:8c41a6dc3cc3191ffde56b7766aee089e3336421d69c225ed8cf37be903c17b8",
       "output": [],
       "outputDigests": {},
       "identity": "none",

@@ -5,12 +5,16 @@ $comment: "lifecycle: draft."
 description: >-
   The stopped RunWorkflow requests a successor from its owning WorkItemWorkflow when an authorized
   resume finds its provider ineligible. Only WorkItemWorkflow starts runs. Sending the request leaves
-  the old run stopped while it waits for session.successorStarted.v1. The scoped commandKey names the
-  resume. A repeat for the same project, assignment, run and commandKey is the same request and cannot
-  start another run. A different commandKey names a different resume. Ignore late requests when the
-  run is no longer the assignment's current stopped run or the resume is no longer applicable.
-  Ignore foreign requests from a workflow other than the named run or for a project or assignment
-  the receiver does not own.
+  the old run stopped while it waits for session.successorStarted.v1. RunWorkflow keeps the commandKey
+  for the resume in its own state and includes it in the request.
+  Ignore requests from a workflow other than the named run or for a project or assignment the receiver
+  does not own. WorkItemWorkflow starts at most one successor for a run in its project and assignment,
+  even across different command keys. If a start is already in progress, further requests for that run
+  wait for its result. When a successor starts, record its ID and confirm it with
+  session.successorStarted.v1. Send session.successorStarted.v1 again for every repeat request,
+  using the recorded ID even after the assignment has moved on.
+  If there is no recorded successor or start in progress, start one only if the run is still the
+  assignment's current stopped run and the resume still applies.
 type: object
 additionalProperties: false
 required: [projectId, assignmentId, runId, commandKey]

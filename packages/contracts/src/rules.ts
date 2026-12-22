@@ -2843,6 +2843,22 @@ function successorRunBound(node: Readonly<Record<string, unknown>>, path: string
   ];
 }
 
+/** A superseded run outcome carries a successor ID only once the successor has started. */
+function runOutcomeSuccessorBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (node.variant !== "superseded" || typeof node.runId !== "string") return [];
+  if (node.cause === "successor_started") return successorRunBound(node, path);
+  if (node.cause === "failover_decided" && node.successorRunId !== undefined) {
+    return [
+      {
+        rule: "successor-run-bound",
+        path: `${path}/successorRunId`,
+        what: "omit successorRunId for failover_decided",
+      },
+    ];
+  }
+  return [];
+}
+
 /** A journal can supply a checkpoint only for its own sealed turn and original attempt. */
 function journalRules(node: Readonly<Record<string, unknown>>): RuleViolation[] {
   if (node.variant !== "found") return [];
@@ -2869,13 +2885,6 @@ function sessionRules(node: Readonly<Record<string, unknown>>, schemaId: string 
   switch (schemaId) {
     case "urn:factory:session:SuccessorStartedSignal:1":
       return successorRunBound(node, "");
-    case "urn:factory:session:RunOutcome:1":
-      if (node.variant === "superseded" && node.cause === "successor_started") return successorRunBound(node, "");
-      break;
-    case "urn:factory:context:RecordSummaryRequest:1":
-      if (isRecord(node.outcome) && node.outcome.variant === "superseded" && node.outcome.cause === "successor_started")
-        return successorRunBound(node.outcome, "/outcome");
-      break;
     case "urn:factory:session:RunTransitionRequest:1":
       if ([node.causation, node.commandKey, node.causeRef].filter((source) => source !== undefined).length !== 1)
         return [
@@ -3060,6 +3069,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...remediationDisposition(node, path),
       ...summaryRunBound(node, path),
       ...runTransitionBound(node, path),
+      ...runOutcomeSuccessorBound(node, path),
       ...workRules(node, path, context.meter),
     ]) {
       out.push(violation);

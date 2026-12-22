@@ -15054,7 +15054,7 @@ const schema193 = {
   $comment:
     "lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.",
   description:
-    "The result of session.RunWorkflow.v1: the run machine's final state. A stopped run is not final, so it is no outcome. Supersession with cause successor_started requires the distinct successorRunId confirmed by the owning WorkItemWorkflow. With cause failover_decided, the parent still owns starting the successor.",
+    "The result of session.RunWorkflow.v1: the run machine's final state. A stopped run is not final, so it is no outcome. Supersession with cause successor_started requires the distinct successorRunId confirmed by the owning WorkItemWorkflow. With cause failover_decided, omit successorRunId. The parent still owns starting the successor.",
   type: "object",
   discriminator: { propertyName: "variant" },
   oneOf: [
@@ -18986,7 +18986,7 @@ const schema238 = {
   title: "SuccessorStartedSignal",
   $comment: "lifecycle: draft.",
   description:
-    "The owning WorkItemWorkflow confirms it started successorRunId for this assignment. The receiving RunWorkflow is the old run named by runId, which must differ from successorRunId. In idle, stopping or stopped it applies successor_started, finishes any pending cleanup and returns the successorRunId in its superseded outcome. Confirmation of the same old and new run pair is a repeat with no further effect. A conflicting repeat cannot change the confirmed successor. Ignore a late confirmation after the old run has reached a final state. Ignore foreign confirmations from a workflow other than the owning WorkItemWorkflow or for another project, assignment or old run.",
+    "The owning WorkItemWorkflow confirms it started successorRunId for this assignment. The receiving RunWorkflow is the old run named by runId, which must differ from successorRunId. RunWorkflow records the successor ID in any non-final state. It keeps the ID in its own state and applies successor_started only when the run is idle or stopped and cleanup is complete. Until then it admits no new turn and releases no resources. It returns the recorded ID in its superseded outcome. Confirmation of the same old and new run pair is a repeat with no further effect. A conflicting repeat cannot change the confirmed successor. Ignore a late confirmation after the old run has reached a final state. Ignore foreign confirmations from a workflow other than the owning WorkItemWorkflow or for another project, assignment or old run.",
   type: "object",
   additionalProperties: false,
   required: ["projectId", "assignmentId", "runId", "successorRunId"],
