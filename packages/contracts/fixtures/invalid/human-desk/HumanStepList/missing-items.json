@@ -1,4 +1,6 @@
 {
-  "value": {},
+  "value": {
+    "projectId": "proj-1"
+  },
   "rejectedBy": "schema"
 }

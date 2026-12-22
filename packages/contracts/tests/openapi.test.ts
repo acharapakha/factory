@@ -12,7 +12,7 @@ import type { Operation } from "../scripts/http.ts";
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
 const FILE = "http/operations.yaml";
-const stop = "urn:factory:work:StopWork:1";
+const pendingWork = "urn:factory:work:ExtendWork:1";
 const project = "/v1/projects/{projectId}";
 const operations = readFileSync(join(PACKAGE, FILE), "utf8");
 const rows = operations.split("  - operationId: ").slice(1);
@@ -43,7 +43,7 @@ function check(from: string, to: string) {
 // Why: a placeholder must neither publish a missing contract nor keep a finished one hidden.
 test("pending lasts exactly until the last schema exists", () => {
   assert.deepEqual(check("    pending: true\n", ""), ["unknown-schema"]);
-  assert.deepEqual(check(stop, "urn:factory:common:Id:1"), ["pending-resolved"]);
+  assert.deepEqual(check(pendingWork, "urn:factory:common:Id:1"), ["pending-resolved"]);
 });
 
 // Why: even a pending operation must have its own literal route and unique client name.
@@ -68,18 +68,19 @@ test("a pending mutation must accept asynchronously with the correct receipt", (
 
 // Why: authority comes from the authenticated session, even through nested references.
 test("a resolved input cannot give the caller authority", () => {
-  assert.deepEqual(check(`inputSchemaId: ${stop}\n    pending: true`, "inputSchemaId: urn:factory:common:Ref:1"), [
-    "input-authority",
-  ]);
+  assert.deepEqual(
+    check(`inputSchemaId: ${pendingWork}\n    pending: true`, "inputSchemaId: urn:factory:common:Ref:1"),
+    ["input-authority"],
+  );
 });
 
 // Why: the pending list is actionable without blocking a clean check or leaking into client discovery.
 test("the gate reports each missing schema and only ready operations are published", () => {
   const r = spawnSync(process.execPath, [CLI, "check", "--only", "http"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(rows.length, 41);
+  assert.equal(rows.length, 54);
   const pending = rows.filter((row) => row.includes("pending: true"));
-  assert.equal(pending.length, 28);
+  assert.equal(pending.length, 19);
   for (const row of pending) {
     const id = row.split("\n")[0];
     const schema = row.match(/(?:input|output)SchemaId: (urn:factory:[^\s]+)/)?.[1];
@@ -93,7 +94,28 @@ test("the gate reports each missing schema and only ready operations are publish
       pub,
       [
         "/versions",
+        "/v1/capabilities",
         ...[
+          "capabilities",
+          "inbox",
+          "inbox/{entryId}",
+          "inbox/{entryId}/evidence/{id}",
+          "work/{id}/conversation",
+          "work/{id}/drafts/{draftId}/discard",
+          "work/{id}/commands/steer",
+          "work/{id}/commands/pause",
+          "work/{id}/commands/stop",
+          "work/{id}/commands/resume",
+          "work/{id}/commands/cancel",
+          "pipelines/{id}/answers",
+          "approvals/{id}",
+          "approvals/{id}/challenges",
+          "approvals/{id}/challenge",
+          "approvals/{id}/responses",
+          "approvals/{id}/withdraw",
+          "human-steps",
+          "human-steps/{id}",
+          "human-steps/{id}/reports",
           "work/{id}/context",
           "work/{id}/spend",
           "commands/{commandId}",
@@ -131,7 +153,7 @@ test("query parameters must resolve to a field of the declared result", () => {
 
 // Why: a template is present but cannot be sent directly or used to defer an operation forever.
 test("pending cannot name an existing template as a missing payload", () => {
-  assert.deepEqual(check(stop, "urn:factory:commands:Command:1"), ["template"]);
+  assert.deepEqual(check(pendingWork, "urn:factory:commands:Command:1"), ["template"]);
 });
 
 // Why: the checks also cover operations awaiting schemas, absent from both documents.
@@ -289,11 +311,11 @@ test("a newly served item read must match its path even without a query", () => 
 // Why: exercise a ready work row with a known payload so a command can
 // never bypass the closed envelope or turn acceptance into a synchronous result.
 test("a resolved write publishes the command and validates it before sending", () => {
-  const payload = "urn:factory:common:Id:1";
+  const payload = "urn:factory:work:StopWork:1";
   const doc = generated(
-    operations.replace(`${stop}\n    pending: true`, payload),
+    operations,
     `
-      const body={commandId:"cmd-1",schemaId:"${payload}",payload:"item-1"};
+      const body={commandId:"cmd-1",schemaId:"${payload}",payload:{runId:"run-1"}};
       const receipt={...fixture.value,originalSchemaId:body.schemaId};
       let calls=0;
       globalThis.fetch=async (url,init)=>{
@@ -310,7 +332,7 @@ test("a resolved write publishes the command and validates it before sending", (
     `,
   );
   assert.match(doc, /"202":/);
-  assert.match(doc, /"\$ref": "#\/components\/schemas\/CommandOfId_v1"/);
+  assert.match(doc, /"\$ref": "#\/components\/schemas\/CommandOfStopWork_v1"/);
 });
 
 test("lease reads publish and validate the shared path and query inputs", () => {

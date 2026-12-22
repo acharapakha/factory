@@ -22,7 +22,6 @@ operations:
       [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
     outputSchemaId: urn:factory:projects:Capabilities:1
-    pending: true
 
   - operationId: GetProjectCapabilities
     method: GET
@@ -34,7 +33,6 @@ operations:
       [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
     outputSchemaId: urn:factory:projects:ProjectCapabilities:1
-    pending: true
 
   - operationId: SubmitIntake
     method: POST
@@ -116,6 +114,133 @@ operations:
     status: 200
     outputSchemaId: urn:factory:usage:SpendRollup:1
 
+  - operationId: GetInbox
+    method: GET
+    path: /v1/projects/{projectId}/inbox
+    actors: [reader]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+        cursor_expired,
+      ]
+    status: 200
+    inputSchemaId: urn:factory:human-desk:InboxInput:1
+    outputSchemaId: urn:factory:human-desk:DeskPage:1
+
+  - operationId: GetInboxEntry
+    method: GET
+    path: /v1/projects/{projectId}/inbox/{entryId}
+    actors: [reader]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+      ]
+    status: 200
+    outputSchemaId: urn:factory:human-desk:DeskEntry:1
+
+  - operationId: GetEntryEvidence
+    method: GET
+    path: /v1/projects/{projectId}/inbox/{entryId}/evidence/{id}
+    actors: [reader]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+        quarantined,
+        redacted,
+      ]
+    status: 200
+    outputSchemaId: urn:factory:human-desk:DeskEvidence:1
+
+  - operationId: GetConversation
+    method: GET
+    path: /v1/projects/{projectId}/work/{id}/conversation
+    actors: [reader]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+        cursor_expired,
+      ]
+    status: 200
+    inputSchemaId: urn:factory:human-desk:ConversationInput:1
+    outputSchemaId: urn:factory:human-desk:ConversationPage:1
+
+  - operationId: AskDesk
+    method: POST
+    path: /v1/projects/{projectId}/work/{id}/conversation
+    actors: [owner]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:human-desk:AskDesk:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: DiscardDraft
+    method: POST
+    path: /v1/projects/{projectId}/work/{id}/drafts/{draftId}/discard
+    actors: [owner]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+      ]
+    status: 202
+    requiresRevision: true
+    inputSchemaId: urn:factory:human-desk:DiscardDraft:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
   - operationId: SubmitSteer
     method: POST
     path: /v1/projects/{projectId}/work/{id}/commands/steer
@@ -132,13 +257,14 @@ operations:
         IDEMPOTENCY_CONFLICT,
         stale_revision,
         POLICY_STORE_UNAVAILABLE,
+        project_required,
         attempt_superseded,
         MIGRATION_REQUIRED,
         runtime_revoked,
       ]
     status: 202
+    requiresRevision: true
     inputSchemaId: urn:factory:work:SubmitSteer:1
-    pending: true
     outputSchemaId: urn:factory:commands:CommandReceipt:1
 
   - operationId: PauseWork
@@ -157,13 +283,14 @@ operations:
         IDEMPOTENCY_CONFLICT,
         stale_revision,
         POLICY_STORE_UNAVAILABLE,
+        project_required,
         attempt_superseded,
         MIGRATION_REQUIRED,
         runtime_revoked,
       ]
     status: 202
+    requiresRevision: true
     inputSchemaId: urn:factory:work:PauseWork:1
-    pending: true
     outputSchemaId: urn:factory:commands:CommandReceipt:1
 
   - operationId: StopWork
@@ -182,13 +309,13 @@ operations:
         IDEMPOTENCY_CONFLICT,
         stale_revision,
         POLICY_STORE_UNAVAILABLE,
+        project_required,
         attempt_superseded,
         MIGRATION_REQUIRED,
         runtime_revoked,
       ]
     status: 202
     inputSchemaId: urn:factory:work:StopWork:1
-    pending: true
     outputSchemaId: urn:factory:commands:CommandReceipt:1
 
   - operationId: ResumeWork
@@ -207,13 +334,14 @@ operations:
         IDEMPOTENCY_CONFLICT,
         stale_revision,
         POLICY_STORE_UNAVAILABLE,
+        project_required,
         attempt_superseded,
         MIGRATION_REQUIRED,
         runtime_revoked,
       ]
     status: 202
+    requiresRevision: true
     inputSchemaId: urn:factory:work:ResumeWork:1
-    pending: true
     outputSchemaId: urn:factory:commands:CommandReceipt:1
 
   - operationId: CancelWork
@@ -232,13 +360,14 @@ operations:
         IDEMPOTENCY_CONFLICT,
         stale_revision,
         POLICY_STORE_UNAVAILABLE,
+        project_required,
         attempt_superseded,
         MIGRATION_REQUIRED,
         runtime_revoked,
       ]
     status: 202
+    requiresRevision: true
     inputSchemaId: urn:factory:work:CancelWork:1
-    pending: true
     outputSchemaId: urn:factory:commands:CommandReceipt:1
 
   - operationId: ExtendWork
@@ -291,6 +420,31 @@ operations:
     pending: true
     outputSchemaId: urn:factory:commands:CommandReceipt:1
 
+  - operationId: AnswerAsk
+    method: POST
+    path: /v1/projects/{projectId}/pipelines/{id}/answers
+    actors: [owner]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+        attempt_superseded,
+        unroutable,
+      ]
+    status: 202
+    requiresRevision: true
+    inputSchemaId: urn:factory:human-desk:AnswerAsk:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
   - operationId: SubmitMessage
     method: POST
     path: /v1/projects/{projectId}/pipelines/{id}/messages
@@ -315,6 +469,66 @@ operations:
     pending: true
     outputSchemaId: urn:factory:commands:CommandReceipt:1
 
+  - operationId: GetApproval
+    method: GET
+    path: /v1/projects/{projectId}/approvals/{id}
+    actors: [eligible_approver]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+      ]
+    status: 200
+    outputSchemaId: urn:factory:human-desk:ApprovalView:1
+
+  - operationId: IssueApprovalChallenge
+    method: POST
+    path: /v1/projects/{projectId}/approvals/{id}/challenges
+    actors: [eligible_approver]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:human-desk:IssueApprovalChallenge:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: GetApprovalChallenge
+    method: GET
+    path: /v1/projects/{projectId}/approvals/{id}/challenge
+    actors: [eligible_approver]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+      ]
+    status: 200
+    outputSchemaId: urn:factory:human-desk:ApprovalChallenge:1
+
   - operationId: SubmitApprovalDecision
     method: POST
     path: /v1/projects/{projectId}/approvals/{id}/responses
@@ -331,11 +545,73 @@ operations:
         IDEMPOTENCY_CONFLICT,
         stale_revision,
         POLICY_STORE_UNAVAILABLE,
+        project_required,
       ]
     status: 202
     inputSchemaId: urn:factory:security:SubmitApprovalDecision:1
-    pending: true
     outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: WithdrawApproval
+    method: POST
+    path: /v1/projects/{projectId}/approvals/{id}/withdraw
+    actors: [eligible_approver]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:human-desk:WithdrawApproval:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: ListHumanSteps
+    method: GET
+    path: /v1/projects/{projectId}/human-steps
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+        cursor_expired,
+      ]
+    status: 200
+    inputSchemaId: urn:factory:human-desk:HumanStepListInput:1
+    outputSchemaId: urn:factory:human-desk:HumanStepList:1
+
+  - operationId: GetHumanStep
+    method: GET
+    path: /v1/projects/{projectId}/human-steps/{id}
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+      ]
+    status: 200
+    outputSchemaId: urn:factory:human-desk:HumanStepView:1
 
   - operationId: HumanReport
     method: POST
@@ -353,10 +629,11 @@ operations:
         IDEMPOTENCY_CONFLICT,
         stale_revision,
         POLICY_STORE_UNAVAILABLE,
+        project_required,
       ]
     status: 202
-    inputSchemaId: urn:factory:human-desk:HumanReport:1
-    pending: true
+    requiresRevision: true
+    inputSchemaId: urn:factory:human-desk:HumanReportRequest:1
     outputSchemaId: urn:factory:commands:CommandReceipt:1
 
   - operationId: GetAttachInstructions

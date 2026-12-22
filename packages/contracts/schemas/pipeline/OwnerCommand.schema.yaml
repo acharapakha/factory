@@ -53,13 +53,14 @@ oneOf:
       approvalId: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
-    required: [variant, commandKey, itemId, messageId]
+    required: [variant, commandKey, itemId, messageId, reviewedThrough]
     properties:
       variant: { const: steer }
       commandKey: { type: string, format: uuid }
       itemId: { $ref: "urn:factory:common:ItemId:1" }
       expectedRevision: { $ref: "urn:factory:common:Id:1" }
       messageId: { $ref: "urn:factory:common:Id:1" }
+      reviewedThrough: { type: integer, minimum: 0, maximum: 9007199254740991 }
   - type: object
     additionalProperties: false
     required: [variant, commandKey, itemId, extensionKind, amount]

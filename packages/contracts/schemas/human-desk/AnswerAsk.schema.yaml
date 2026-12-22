@@ -1,0 +1,28 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:AnswerAsk:1
+title: AnswerAsk
+$comment: "lifecycle: draft."
+description: >-
+  Reply to one reviewed question using a pinned option or verbatim text.
+type: object
+additionalProperties: false
+required: [askId, replyTo, choice]
+properties:
+  askId: { $ref: "urn:factory:common:Id:1" }
+  replyTo: { $ref: "urn:factory:common:Id:1" }
+  choice:
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant, optionId]
+        properties:
+          variant: { const: option }
+          optionId: { type: string, pattern: "^o([1-9]|[1-5][0-9]|6[0-4])$" }
+      - type: object
+        additionalProperties: false
+        required: [variant, text]
+        properties:
+          variant: { const: text }
+          text: { type: string, minLength: 1, maxLength: 65536 }

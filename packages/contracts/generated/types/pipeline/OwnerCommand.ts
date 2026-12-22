@@ -44,6 +44,7 @@ export type OwnerCommand =
       itemId: ItemId;
       expectedRevision?: Id;
       messageId: Id;
+      reviewedThrough: number;
     }
   | {
       variant: "extend";

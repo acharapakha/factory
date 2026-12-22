@@ -1,0 +1,9 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:PauseWork:1
+title: PauseWork
+$comment: "lifecycle: draft."
+description: >-
+  Pause admission for the reviewed item.
+type: object
+additionalProperties: false
+properties: {}

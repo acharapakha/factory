@@ -6,6 +6,7 @@ import { type RegisteredSchemaId, SCHEMA_VALIDATORS } from "../documents/schema-
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
+import { DESK_RULES, deskRules } from "./rules-desk.ts";
 import { checkAcceptedRevisionLabels, checkGateVerdict, SHIP_RULES, shipRules } from "./rules-ship.ts";
 import { WORK_RULES, workRules } from "./rules-work.ts";
 
@@ -78,6 +79,7 @@ export const RULES = [
   "assignment-consistent",
   "human-step-size",
   "human-step-view",
+  ...DESK_RULES,
   "quarantine-targets",
   "remediation-disposition",
   "summary-run-bound",
@@ -239,7 +241,7 @@ function bundleLabels(node: Readonly<Record<string, unknown>>, path: string): Ru
       }
     });
   }
-  if (isLedgerEntryView(node)) {
+  if (isLedgerEntryView(node) || (typeof node.entryId === "string" && isRecord(node.bundle))) {
     const { labels: _own, ...carried } = node;
     const lost = droppedFrom(labels, carried);
     if (lost.length > 0) {
@@ -1224,8 +1226,10 @@ function at(node: unknown, dotted: string): unknown {
   return cur;
 }
 
+const PROJECT_CAPABILITIES_SCHEMA = "urn:factory:projects:ProjectCapabilities:1";
+
 /** The keyed lists of a node, recognised by its fields. */
-function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
+function keySpecs(node: Readonly<Record<string, unknown>>, path: string, schemaId: string | undefined): KeySpec[] {
   const specs: KeySpec[] = [];
   if (node.providerAccountRef !== undefined && Array.isArray(node.windows)) specs.push(["windows", ["kind"]]);
   if (Array.isArray(node.totalsByCurrency)) {
@@ -1234,6 +1238,13 @@ function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
   if (Array.isArray(node.quantitiesByUnit)) specs.push(["quantitiesByUnit", ["unit", "measurementQuality"]]);
   if (node.rootItemId !== undefined && Array.isArray(node.byItem)) {
     specs.push(["byItem", ["itemId"]]);
+  }
+  if (
+    path === "" &&
+    (schemaId === PROJECT_CAPABILITIES_SCHEMA ||
+      (schemaId === undefined && SCHEMA_VALIDATORS[PROJECT_CAPABILITIES_SCHEMA](node)))
+  ) {
+    specs.push(["channels", ["bindingId"]]);
   }
   if (isWorkContext(node)) {
     specs.push(
@@ -1263,9 +1274,13 @@ function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
  * total per (currency, quality), a quantity per (unit, quality), an entry per item, a transcript status per session, a reference per (project, kind, id, revision). A duplicate would
  * count twice or let two entries disagree.
  */
-function keysDistinct(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+function keysDistinct(
+  node: Readonly<Record<string, unknown>>,
+  path: string,
+  schemaId: string | undefined,
+): RuleViolation[] {
   const out: RuleViolation[] = [];
-  for (const [field, key] of keySpecs(node)) {
+  for (const [field, key] of keySpecs(node, path, schemaId)) {
     const list = node[field];
     if (!Array.isArray(list)) continue;
     const seen = new Set<string>();
@@ -2739,7 +2754,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...factData(node, path),
       ...interpretationCitation(node, path),
       ...evidenceBasis(node, path),
-      ...keysDistinct(node, path),
+      ...keysDistinct(node, path, context.schemaId),
       ...quotaWindows(node, path),
       ...spendMembers(node, path),
       ...spendCompleteness(node, path),
@@ -2754,6 +2769,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...assignmentConsistent(node, path),
       ...humanStepSize(node, path),
       ...humanStepView(node, path),
+      ...deskRules(node, path),
       ...leaseWaitCycleDenial(node, path),
       ...leaseGenerationAdvances(node, path),
       ...leaseReleaseInput(node, path),

@@ -1,0 +1,31 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "projectId": "proj-1",
+    "name": "demo-project",
+    "versions": {
+      "bootstrap": 1,
+      "families": [
+        {
+          "family": "public",
+          "majors": [1],
+          "current": 1,
+          "deprecated": []
+        }
+      ]
+    },
+    "operations": ["/v1/projects/proj-2/inbox"],
+    "channels": [
+      {
+        "bindingId": "binding-1",
+        "connectorId": "cli",
+        "buttons": false,
+        "threads": false,
+        "richContent": false,
+        "push": false,
+        "maxBytes": 1048576,
+        "delivery": "available"
+      }
+    ]
+  }
+}

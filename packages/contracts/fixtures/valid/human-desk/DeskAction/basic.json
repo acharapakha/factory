@@ -1,0 +1,8 @@
+{
+  "value": {
+    "operationId": "SubmitSteer",
+    "targetId": "item-1",
+    "expectedRevision": "rev-3",
+    "stepUpRequired": false
+  }
+}

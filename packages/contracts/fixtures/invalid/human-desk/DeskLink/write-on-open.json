@@ -1,0 +1,7 @@
+{
+  "value": {
+    "operationId": "StopWork",
+    "targetId": "hs-1"
+  },
+  "rejectedBy": "schema"
+}

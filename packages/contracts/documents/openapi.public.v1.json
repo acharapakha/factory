@@ -25,6 +25,189 @@
         "security": []
       }
     },
+    "/v1/capabilities": {
+      "get": {
+        "operationId": "GetCapabilities",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Capabilities_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["scoped_client"],
+        "x-factory-scope": "discovery",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/capabilities": {
+      "get": {
+        "operationId": "GetProjectCapabilities",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProjectCapabilities_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["scoped_client"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE"
+        ]
+      }
+    },
     "/v1/projects/{projectId}/work/{id}/context": {
       "get": {
         "operationId": "GetWorkContext",
@@ -243,6 +426,2581 @@
           "client_too_old",
           "POLICY_STORE_UNAVAILABLE"
         ]
+      }
+    },
+    "/v1/projects/{projectId}/inbox": {
+      "get": {
+        "operationId": "GetInbox",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/InboxInput_v1/properties/state" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/InboxInput_v1/properties/limit" }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/InboxInput_v1/properties/cursor" }
+          },
+          {
+            "name": "snapshotId",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/InboxInput_v1/properties/snapshotId" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeskPage_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old, cursor_expired",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["reader"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "cursor_expired"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/inbox/{entryId}": {
+      "get": {
+        "operationId": "GetInboxEntry",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "entryId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeskEntry_v1",
+                  "properties": {
+                    "body": { "properties": { "value": { "properties": { "variant": { "const": "inline" } } } } }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["reader"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/inbox/{entryId}/evidence/{id}": {
+      "get": {
+        "operationId": "GetEntryEvidence",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "entryId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeskEvidence_v1" } } },
+            "headers": { "Content-Disposition": { "required": true, "schema": { "const": "attachment" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "quarantined, redacted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["reader"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "quarantined",
+          "redacted"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/work/{id}/conversation": {
+      "get": {
+        "operationId": "GetConversation",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } },
+          {
+            "name": "runId",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/ConversationInput_v1/properties/runId" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/ConversationInput_v1/properties/limit" }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/ConversationInput_v1/properties/cursor" }
+          },
+          {
+            "name": "snapshotId",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/ConversationInput_v1/properties/snapshotId" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ConversationPage_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old, cursor_expired",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["reader"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "cursor_expired"
+        ]
+      },
+      "post": {
+        "operationId": "AskDesk",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfAskDesk_v1" } } }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/work/{id}/drafts/{draftId}/discard": {
+      "post": {
+        "operationId": "DiscardDraft",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } },
+          { "name": "draftId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CommandOfDiscardDraft_v1", "required": ["expectedRevision"] }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/work/{id}/commands/steer": {
+      "post": {
+        "operationId": "SubmitSteer",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision, attempt_superseded, MIGRATION_REQUIRED, runtime_revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner", "delegated_controller"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "attempt_superseded",
+          "MIGRATION_REQUIRED",
+          "runtime_revoked"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CommandOfSubmitSteer_v1", "required": ["expectedRevision"] }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/work/{id}/commands/pause": {
+      "post": {
+        "operationId": "PauseWork",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision, attempt_superseded, MIGRATION_REQUIRED, runtime_revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner", "delegated_controller"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "attempt_superseded",
+          "MIGRATION_REQUIRED",
+          "runtime_revoked"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CommandOfPauseWork_v1", "required": ["expectedRevision"] }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/work/{id}/commands/stop": {
+      "post": {
+        "operationId": "StopWork",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision, attempt_superseded, MIGRATION_REQUIRED, runtime_revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner", "delegated_controller"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "attempt_superseded",
+          "MIGRATION_REQUIRED",
+          "runtime_revoked"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfStopWork_v1" } } }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/work/{id}/commands/resume": {
+      "post": {
+        "operationId": "ResumeWork",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision, attempt_superseded, MIGRATION_REQUIRED, runtime_revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner", "delegated_controller"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "attempt_superseded",
+          "MIGRATION_REQUIRED",
+          "runtime_revoked"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CommandOfResumeWork_v1", "required": ["expectedRevision"] }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/work/{id}/commands/cancel": {
+      "post": {
+        "operationId": "CancelWork",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision, attempt_superseded, MIGRATION_REQUIRED, runtime_revoked",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner", "delegated_controller"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "attempt_superseded",
+          "MIGRATION_REQUIRED",
+          "runtime_revoked"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CommandOfCancelWork_v1", "required": ["expectedRevision"] }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/pipelines/{id}/answers": {
+      "post": {
+        "operationId": "AnswerAsk",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision, attempt_superseded",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required, unroutable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "attempt_superseded",
+          "unroutable"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CommandOfAnswerAsk_v1", "required": ["expectedRevision"] }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/approvals/{id}": {
+      "get": {
+        "operationId": "GetApproval",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApprovalView_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["eligible_approver"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/approvals/{id}/challenges": {
+      "post": {
+        "operationId": "IssueApprovalChallenge",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["eligible_approver"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfIssueApprovalChallenge_v1" } }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/approvals/{id}/challenge": {
+      "get": {
+        "operationId": "GetApprovalChallenge",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApprovalChallenge_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["eligible_approver"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/approvals/{id}/responses": {
+      "post": {
+        "operationId": "SubmitApprovalDecision",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["eligible_approver"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfSubmitApprovalDecision_v1" } }
+          }
+        },
+        "security": [{ "bearer": [] }, { "bearer": [], "challengeId": [], "stepUp": [] }]
+      }
+    },
+    "/v1/projects/{projectId}/approvals/{id}/withdraw": {
+      "post": {
+        "operationId": "WithdrawApproval",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["eligible_approver"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfWithdrawApproval_v1" } }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/human-steps": {
+      "get": {
+        "operationId": "ListHumanSteps",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/HumanStepListInput_v1/properties/state" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/HumanStepListInput_v1/properties/limit" }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/HumanStepListInput_v1/properties/cursor" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HumanStepList_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old, cursor_expired",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "cursor_expired"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/human-steps/{id}": {
+      "get": {
+        "operationId": "GetHumanStep",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HumanStepView_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/human-steps/{id}/reports": {
+      "post": {
+        "operationId": "HumanReport",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["assigned_human"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandOfHumanReportRequest_v1",
+                "required": ["expectedRevision"]
+              }
+            }
+          }
+        }
       }
     },
     "/v1/projects/{projectId}/resources": {
@@ -1319,7 +4077,11 @@
   },
   "security": [{ "bearer": [] }],
   "components": {
-    "securitySchemes": { "bearer": { "type": "http", "scheme": "bearer" } },
+    "securitySchemes": {
+      "bearer": { "type": "http", "scheme": "bearer" },
+      "challengeId": { "type": "apiKey", "in": "header", "name": "Factory-Challenge-Id" },
+      "stepUp": { "type": "apiKey", "in": "header", "name": "Factory-Step-Up" }
+    },
     "schemas": {
       "BootstrapProblem_v1": {
         "title": "BootstrapProblem",
@@ -1735,6 +4497,26 @@
         "description": "Human-readable text. A field that carries it as content instantiates Content with it as the argument.",
         "type": "string"
       },
+      "StreamCursor_v1": {
+        "title": "StreamCursor",
+        "description": "An opaque position in the committed event feed, sent as the SSE id and resumed with Last-Event-ID. The server binds it to project, filter, representation and permitted scope; a client never parses it. An expired cursor is answered with cursor_expired and a fresh snapshot.",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,512}$"
+      },
+      "StreamSnapshot_v1": {
+        "title": "StreamSnapshot",
+        "description": "The start of a fresh subscription or the recovery after a gap: one authorized read of the projection (by reference, so it keeps its labels) and the high-water cursor to resume from, in the negotiated event major.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "eventMajor", "cursor", "takenAt", "projection"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "eventMajor": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "cursor": { "$ref": "#/components/schemas/StreamCursor_v1" },
+          "takenAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "projection": { "$ref": "#/components/schemas/Ref_v1" }
+        }
+      },
       "EntryStanding_v1": {
         "title": "EntryStanding",
         "description": "The derived standing of a recorded non-fact ledger entry after folding its birth basis and later follow-ups.",
@@ -1969,6 +4751,1180 @@
           "labels": { "$ref": "#/components/schemas/Labels_v1" }
         }
       },
+      "AnswerAsk_v1": {
+        "title": "AnswerAsk",
+        "$comment": "lifecycle: draft.",
+        "description": "Reply to one reviewed question using a pinned option or verbatim text.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["askId", "replyTo", "choice"],
+        "properties": {
+          "askId": { "$ref": "#/components/schemas/Id_v1" },
+          "replyTo": { "$ref": "#/components/schemas/Id_v1" },
+          "choice": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "optionId"],
+                "properties": {
+                  "variant": { "const": "option" },
+                  "optionId": { "type": "string", "pattern": "^o([1-9]|[1-5][0-9]|6[0-4])$" }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "text"],
+                "properties": {
+                  "variant": { "const": "text" },
+                  "text": { "type": "string", "minLength": 1, "maxLength": 65536 }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "ApprovalChallenge_v1": {
+        "title": "ApprovalChallenge",
+        "$comment": "lifecycle: draft.",
+        "description": "Challenge metadata for this approval and session. No code or proof is returned.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "approvalId", "challengeId", "method", "expiresAt", "state"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "approvalId": { "$ref": "#/components/schemas/Id_v1" },
+          "challengeId": { "$ref": "#/components/schemas/Id_v1" },
+          "method": { "const": "totp" },
+          "expiresAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "state": { "type": "string", "enum": ["issued", "verified", "locked", "expired", "cancelled"] }
+        }
+      },
+      "ApprovalView_v1": {
+        "title": "ApprovalView",
+        "$comment": "lifecycle: draft.",
+        "description": "One frozen scope and evidence bundle, with visible links to earlier and later approvals. Every step names the bundle operation. The bundle carries no aggregate digest or mapping from evidenceRefs to members. The producer must verify the canonical bundle against scope.evidenceDigest and resolve evidence membership before offering approval. T3 approval requires step-up.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "projectId",
+          "entryId",
+          "revision",
+          "scope",
+          "state",
+          "bundle",
+          "title",
+          "consequences",
+          "stepUpRequired",
+          "actions",
+          "labels",
+          "provenanceRef",
+          "disclosureScopeRef"
+        ],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "entryId": { "$ref": "#/components/schemas/Id_v1" },
+          "revision": { "$ref": "#/components/schemas/Id_v1" },
+          "scope": { "$ref": "#/components/schemas/ApprovalScope_v1" },
+          "state": { "type": "string", "enum": ["pending", "approved", "denied", "expired", "voided", "consumed"] },
+          "bundle": { "$ref": "#/components/schemas/ApprovalEvidenceBundle_v1" },
+          "title": { "type": "string", "minLength": 1, "maxLength": 65536 },
+          "consequences": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["approve", "deny"],
+            "properties": {
+              "approve": { "type": "string", "minLength": 1, "maxLength": 65536 },
+              "deny": { "type": "string", "minLength": 1, "maxLength": 65536 },
+              "return": { "type": "string", "minLength": 1, "maxLength": 65536 }
+            }
+          },
+          "assessmentRef": { "$ref": "#/components/schemas/Id_v1" },
+          "stepUpRequired": { "type": "boolean" },
+          "actions": { "type": "array", "items": { "$ref": "#/components/schemas/DeskAction_v1" } },
+          "withdrawal": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["eligible", "startedSteps"],
+            "properties": {
+              "eligible": { "type": "boolean" },
+              "reason": { "const": "already_started" },
+              "startedSteps": { "type": "array", "items": { "$ref": "#/components/schemas/Id_v1" } }
+            }
+          },
+          "voidCause": {
+            "type": "string",
+            "enum": ["digest_changed", "policy_tightened", "revoked", "item_cancelled", "target_changed"]
+          },
+          "previousApprovalId": { "$ref": "#/components/schemas/Id_v1" },
+          "successorApprovalId": { "$ref": "#/components/schemas/Id_v1" },
+          "labels": { "$ref": "#/components/schemas/Labels_v1" },
+          "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+          "disclosureScopeRef": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "AskDesk_v1": {
+        "title": "AskDesk",
+        "$comment": "lifecycle: draft.",
+        "description": "Open a prompt in the selected conversation. Drafting does not confirm an instruction.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "intent"],
+        "properties": {
+          "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+          "runId": { "$ref": "#/components/schemas/RunId_v1" },
+          "replyTo": { "$ref": "#/components/schemas/Id_v1" },
+          "intent": { "type": "string", "enum": ["question", "status", "draft_steer"] }
+        }
+      },
+      "ConversationInput_v1": {
+        "title": "ConversationInput",
+        "$comment": "lifecycle: draft.",
+        "description": "Omit runId to include all runs for the item. Page size defaults to 25.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runId": { "$ref": "#/components/schemas/RunId_v1" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "cursor": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" },
+          "snapshotId": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "ConversationPage_v1": {
+        "title": "ConversationPage",
+        "$comment": "lifecycle: draft.",
+        "description": "One item or run thread in chronological order, including its target even on an empty page.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["itemId", "snapshot", "entries"],
+        "properties": {
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "runId": { "$ref": "#/components/schemas/RunId_v1" },
+          "snapshot": { "$ref": "#/components/schemas/StreamSnapshot_v1" },
+          "entries": { "type": "array", "maxItems": 100, "items": { "$ref": "#/components/schemas/DeskEntry_v1" } },
+          "next": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
+        }
+      },
+      "DeliveryView_v1": {
+        "title": "DeliveryView",
+        "$comment": "lifecycle: draft.",
+        "description": "Availability at a channel binding, independent of the command disposition.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["state"],
+        "properties": {
+          "bindingId": { "$ref": "#/components/schemas/Id_v1" },
+          "state": { "type": "string", "enum": ["pending", "available", "blocked", "uncertain"] },
+          "reasonCode": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "DeskAction_v1": {
+        "title": "DeskAction",
+        "$comment": "lifecycle: draft.",
+        "description": "A command the reader may offer after review. Availability grants no authority. Include the operation's required revision or digest. AnswerAsk targets the question's pipeline and uses the question entry revision. Withdrawal never requires step-up.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["operationId", "targetId", "stepUpRequired"],
+        "properties": {
+          "operationId": {
+            "type": "string",
+            "enum": [
+              "AskDesk",
+              "AnswerAsk",
+              "DiscardDraft",
+              "SubmitSteer",
+              "PauseWork",
+              "StopWork",
+              "ResumeWork",
+              "CancelWork",
+              "IssueApprovalChallenge",
+              "SubmitApprovalDecision",
+              "WithdrawApproval",
+              "HumanReport"
+            ]
+          },
+          "targetId": { "$ref": "#/components/schemas/Id_v1" },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+          "stepUpRequired": { "type": "boolean" }
+        }
+      },
+      "DeskBody_v1": {
+        "title": "DeskBody",
+        "$comment": "lifecycle: draft.",
+        "description": "The content of a desk entry. Delivery and compliance are independent.",
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "level", "title", "text", "causeRef"],
+            "properties": {
+              "variant": { "const": "notice" },
+              "level": { "type": "string", "enum": ["badge", "notify"] },
+              "title": { "type": "string", "minLength": 1, "maxLength": 65536 },
+              "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+              "causeRef": { "$ref": "#/components/schemas/Id_v1" },
+              "nextCheckAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "askId", "pipelineId", "messageId", "text", "options", "allowText", "searchedRefs"],
+            "properties": {
+              "variant": { "const": "question" },
+              "askId": { "$ref": "#/components/schemas/Id_v1" },
+              "pipelineId": { "$ref": "#/components/schemas/Id_v1" },
+              "messageId": { "$ref": "#/components/schemas/Id_v1" },
+              "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+              "options": { "type": "array", "maxItems": 64, "items": { "$ref": "#/components/schemas/DeskOption_v1" } },
+              "allowText": { "type": "boolean" },
+              "blocks": { "type": "boolean" },
+              "searchedRefs": { "type": "array", "items": { "$ref": "#/components/schemas/Id_v1" } },
+              "proposedDefault": { "type": "string", "minLength": 1, "maxLength": 4096 },
+              "rationale": { "type": "string", "minLength": 1, "maxLength": 65536 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "text", "citationRef"],
+            "properties": {
+              "variant": { "const": "prompt" },
+              "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "asOf", "asOfRevision", "claims", "pendingRunIds", "checkState"],
+            "properties": {
+              "variant": { "const": "response" },
+              "asOf": { "$ref": "#/components/schemas/Instant_v1" },
+              "asOfRevision": { "$ref": "#/components/schemas/Id_v1" },
+              "claims": { "type": "array", "items": { "$ref": "#/components/schemas/DeskClaim_v1" } },
+              "pendingRunIds": { "type": "array", "items": { "$ref": "#/components/schemas/RunId_v1" } },
+              "checkState": {
+                "type": "string",
+                "enum": ["stored_only", "waiting", "current", "partial", "unavailable"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "askId", "messageId", "text", "citationRef"],
+            "properties": {
+              "variant": { "const": "answer" },
+              "askId": { "$ref": "#/components/schemas/Id_v1" },
+              "messageId": { "$ref": "#/components/schemas/Id_v1" },
+              "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "variant",
+              "draftId",
+              "state",
+              "citationRef",
+              "interpretation",
+              "baseRevision",
+              "reviewedThrough",
+              "conflicts",
+              "target"
+            ],
+            "properties": {
+              "variant": { "const": "draft" },
+              "draftId": { "$ref": "#/components/schemas/Id_v1" },
+              "state": { "type": "string", "enum": ["drafted", "confirmed", "abandoned", "posted", "held_stale"] },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" },
+              "interpretation": { "type": "string", "minLength": 1, "maxLength": 65536 },
+              "baseRevision": { "$ref": "#/components/schemas/Id_v1" },
+              "reviewedThrough": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "conflicts": { "type": "array", "items": { "$ref": "#/components/schemas/Id_v1" } },
+              "target": { "$ref": "#/components/schemas/DeskTarget_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "variant",
+              "messageId",
+              "text",
+              "confirmedAt",
+              "sequence",
+              "deliveryStates",
+              "compliance",
+              "evidenceRefs"
+            ],
+            "properties": {
+              "variant": { "const": "steer" },
+              "messageId": { "$ref": "#/components/schemas/Id_v1" },
+              "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+              "confirmedAt": { "$ref": "#/components/schemas/Instant_v1" },
+              "sequence": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "deliveryStates": { "type": "array", "items": { "$ref": "#/components/schemas/DeliveryState_v1" } },
+              "compliance": { "type": "string", "enum": ["open", "satisfied", "disputed", "superseded"] },
+              "evidenceRefs": { "type": "array", "items": { "$ref": "#/components/schemas/Id_v1" } },
+              "supersedes": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "view"],
+            "properties": {
+              "variant": { "const": "approval" },
+              "view": { "$ref": "#/components/schemas/ApprovalView_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "stepId", "noticeSeq", "state", "instructions", "plain"],
+            "properties": {
+              "variant": { "const": "human_step" },
+              "stepId": { "$ref": "#/components/schemas/Id_v1" },
+              "noticeSeq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "state": {
+                "type": "string",
+                "enum": ["preparing", "with_human", "reported", "verifying", "done", "cancelled"]
+              },
+              "instructions": { "$ref": "#/components/schemas/Instructions_v1" },
+              "plain": { "type": "string", "minLength": 1, "maxLength": 65536 },
+              "diagnosis": { "$ref": "#/components/schemas/ObservationDiagnosis_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "stepId", "reportId", "outcome", "disposition", "reportRef"],
+            "properties": {
+              "variant": { "const": "report" },
+              "stepId": { "$ref": "#/components/schemas/Id_v1" },
+              "reportId": { "$ref": "#/components/schemas/Id_v1" },
+              "outcome": { "type": "string", "enum": ["done", "failed", "unsure"] },
+              "disposition": { "type": "string", "enum": ["accepted", "late_report", "report_while_checking"] },
+              "reportRef": { "$ref": "#/components/schemas/StepReportRef_v1" }
+            }
+          }
+        ]
+      },
+      "DeskClaim_v1": {
+        "title": "DeskClaim",
+        "$comment": "lifecycle: draft.",
+        "description": "A status claim with supporting references or a way to verify an unknown.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "status", "sourceRefs"],
+        "properties": {
+          "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+          "status": { "type": "string", "enum": ["verified", "user_confirmed", "reported", "unverified"] },
+          "sourceRefs": { "type": "array", "items": { "$ref": "#/components/schemas/Id_v1" } },
+          "verifyBy": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      },
+      "DeskEntry_v1": {
+        "title": "DeskEntry",
+        "$comment": "lifecycle: draft.",
+        "description": "One correlated entry. The authorized detail read always includes its body inline. An inline approval identifies this entry and revision.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "projectId",
+          "entryId",
+          "revision",
+          "createdAt",
+          "updatedAt",
+          "actor",
+          "correlationId",
+          "body",
+          "links",
+          "actions",
+          "delivery"
+        ],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "entryId": { "$ref": "#/components/schemas/Id_v1" },
+          "revision": { "$ref": "#/components/schemas/Id_v1" },
+          "createdAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "updatedAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "actor": { "$ref": "#/components/schemas/ActorRef_v1" },
+          "thread": { "$ref": "#/components/schemas/DeskThread_v1" },
+          "correlationId": { "$ref": "#/components/schemas/Id_v1" },
+          "replyTo": { "$ref": "#/components/schemas/Id_v1" },
+          "body": { "$ref": "#/components/schemas/ContentOfDeskBody_v1" },
+          "links": { "type": "array", "items": { "$ref": "#/components/schemas/DeskLink_v1" } },
+          "actions": { "type": "array", "items": { "$ref": "#/components/schemas/DeskAction_v1" } },
+          "delivery": { "type": "array", "items": { "$ref": "#/components/schemas/DeliveryView_v1" } }
+        }
+      },
+      "DeskEvidence_v1": {
+        "title": "DeskEvidence",
+        "$comment": "lifecycle: draft.",
+        "description": "An inert attachment for one evidence member. Bytes are base64 encoded for JSON. Verify the byte count and digest against the pinned member before display.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "projectId",
+          "entryId",
+          "memberId",
+          "mediaType",
+          "byteCount",
+          "digest",
+          "bytes",
+          "labels",
+          "provenanceRef",
+          "disclosureScopeRef"
+        ],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "entryId": { "$ref": "#/components/schemas/Id_v1" },
+          "memberId": { "$ref": "#/components/schemas/Id_v1" },
+          "mediaType": { "type": "string", "pattern": "^[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+$", "maxLength": 255 },
+          "byteCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "digest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "bytes" },
+          "bytes": { "type": "string", "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$" },
+          "labels": { "$ref": "#/components/schemas/Labels_v1" },
+          "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+          "disclosureScopeRef": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "DeskLink_v1": {
+        "title": "DeskLink",
+        "$comment": "lifecycle: draft.",
+        "description": "An authenticated project read. The client supplies its own origin.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["operationId", "targetId"],
+        "properties": {
+          "operationId": {
+            "type": "string",
+            "enum": [
+              "GetInbox",
+              "GetInboxEntry",
+              "GetEntryEvidence",
+              "GetConversation",
+              "GetApproval",
+              "GetApprovalChallenge",
+              "ListHumanSteps",
+              "GetHumanStep"
+            ]
+          },
+          "targetId": { "$ref": "#/components/schemas/Id_v1" },
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "runId": { "$ref": "#/components/schemas/RunId_v1" }
+        }
+      },
+      "DeskOption_v1": {
+        "title": "DeskOption",
+        "$comment": "lifecycle: draft.",
+        "description": "A stable positional choice in one question revision.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["optionId", "label", "recommended"],
+        "properties": {
+          "optionId": { "type": "string", "pattern": "^o([1-9]|[1-5][0-9]|6[0-4])$" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 4096 },
+          "effect": { "type": "string", "minLength": 1, "maxLength": 65536 },
+          "recommended": { "type": "boolean" }
+        }
+      },
+      "DeskPage_v1": {
+        "title": "DeskPage",
+        "$comment": "lifecycle: draft.",
+        "description": "A snapshot of the inbox, newest updates first.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["snapshot", "entries"],
+        "properties": {
+          "snapshot": { "$ref": "#/components/schemas/StreamSnapshot_v1" },
+          "entries": { "type": "array", "maxItems": 100, "items": { "$ref": "#/components/schemas/DeskEntry_v1" } },
+          "next": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
+        }
+      },
+      "DeskTarget_v1": {
+        "title": "DeskTarget",
+        "$comment": "lifecycle: draft.",
+        "description": "The reviewed destination of a control or instruction.",
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant"],
+            "properties": { "variant": { "const": "item" } }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "runId"],
+            "properties": { "variant": { "const": "run" }, "runId": { "$ref": "#/components/schemas/RunId_v1" } }
+          }
+        ]
+      },
+      "DeskThread_v1": {
+        "title": "DeskThread",
+        "$comment": "lifecycle: draft.",
+        "description": "The work item and, for a run conversation, its exact run.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["itemId"],
+        "properties": {
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "runId": { "$ref": "#/components/schemas/RunId_v1" }
+        }
+      },
+      "DiscardDraft_v1": {
+        "title": "DiscardDraft",
+        "$comment": "lifecycle: draft.",
+        "description": "Discard only the draft and revision identified by the route and command.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "ExternalObservation_v1": {
+        "title": "ExternalObservation",
+        "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+        "description": "The result of humanDesk.observeStep.v1, the only emitter of external.observed: met (with evidence), unmet (with diagnosis and a digest for deduplicating repeated findings), not_found (with evidence), or unavailable (when the external system could not be checked, which never counts as failure).",
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "stepId", "evidenceRef", "observedAt"],
+            "properties": {
+              "variant": { "const": "met" },
+              "stepId": { "$ref": "#/components/schemas/Id_v1" },
+              "evidenceRef": { "$ref": "#/components/schemas/Id_v1" },
+              "observedAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "stepId", "evidenceRef", "diagnosis", "digest", "observedAt"],
+            "properties": {
+              "variant": { "const": "unmet" },
+              "stepId": { "$ref": "#/components/schemas/Id_v1" },
+              "evidenceRef": { "$ref": "#/components/schemas/Id_v1" },
+              "diagnosis": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": { "$ref": "#/components/schemas/ObservationDiagnosis_v1" }
+              },
+              "digest": { "$ref": "#/components/schemas/Digest_v1" },
+              "observedAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "stepId", "evidenceRef", "observedAt"],
+            "properties": {
+              "variant": { "const": "not_found" },
+              "stepId": { "$ref": "#/components/schemas/Id_v1" },
+              "evidenceRef": { "$ref": "#/components/schemas/Id_v1" },
+              "observedAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "stepId", "cause", "observedAt"],
+            "properties": {
+              "variant": { "const": "unavailable" },
+              "stepId": { "$ref": "#/components/schemas/Id_v1" },
+              "cause": {
+                "type": "string",
+                "enum": [
+                  "timeout",
+                  "upstream_error",
+                  "malformed_response",
+                  "access_denied",
+                  "unsafe_response",
+                  "unknown"
+                ]
+              },
+              "observedAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          }
+        ]
+      },
+      "HumanReportRequest_v1": {
+        "title": "HumanReportRequest",
+        "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+        "description": "Request body for POST /v1/projects/{projectId}/human-steps/{id}/reports: the assignee's typed report with optional pasted output and a scoped commandId.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "outcome", "text"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "outcome": { "type": "string", "enum": ["done", "failed", "unsure"] },
+          "text": { "type": "string", "minLength": 1, "maxLength": 8192 },
+          "output": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      },
+      "HumanStepList_v1": {
+        "title": "HumanStepList",
+        "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+        "description": "Paged response of GET /v1/projects/{projectId}/human-steps: open or filtered human steps ordered with blocking steps first, then oldest, with an opaque cursor when more pages follow.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "items"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "items": {
+            "type": "array",
+            "maxItems": 200,
+            "items": { "$ref": "#/components/schemas/HumanStepSummary_v1" }
+          },
+          "nextCursor": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
+        }
+      },
+      "HumanStepListInput_v1": {
+        "title": "HumanStepListInput",
+        "$comment": "lifecycle: draft.",
+        "description": "Page through open steps for the current principal.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "state": { "type": "string", "enum": ["open"] },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "cursor": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
+        }
+      },
+      "HumanStepRecipe_v1": {
+        "title": "HumanStepRecipe",
+        "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+        "description": "Closed union of human-step recipes and their typed parameters. Reviewed connector code supplies every command, link and verification check for each recipe; callers supply only these parameters.",
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "bindingRef"],
+            "properties": {
+              "variant": { "const": "connector_setup" },
+              "bindingRef": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "bindingRef", "detectionId"],
+            "properties": {
+              "variant": { "const": "credential_rotate" },
+              "bindingRef": { "$ref": "#/components/schemas/Id_v1" },
+              "detectionId": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          }
+        ]
+      },
+      "HumanStepSummary_v1": {
+        "title": "HumanStepSummary",
+        "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+        "description": "One entry in the list returned by GET /v1/projects/{projectId}/human-steps.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["stepId", "projectId", "state", "recipe", "goal", "waitingCount", "createdAt"],
+        "properties": {
+          "stepId": { "$ref": "#/components/schemas/Id_v1" },
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "state": {
+            "type": "string",
+            "enum": ["preparing", "with_human", "reported", "verifying", "done", "cancelled"]
+          },
+          "recipe": { "$ref": "#/components/schemas/HumanStepRecipe_v1" },
+          "goal": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "waitingCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "createdAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "nextCheckAt": { "$ref": "#/components/schemas/Instant_v1" }
+        }
+      },
+      "HumanStepView_v1": {
+        "title": "HumanStepView",
+        "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+        "description": "Response of GET /v1/projects/{projectId}/human-steps/{id}: state, instructions, paged reports, last verification observation, next check time and paged waiting tasks. Requires a human assignee and instructions whenever the step waits for the person (rule human-step-view).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["stepId", "projectId", "state", "recipe", "assignee", "reports", "waiters", "createdAt"],
+        "properties": {
+          "stepId": { "$ref": "#/components/schemas/Id_v1" },
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "state": {
+            "type": "string",
+            "enum": ["preparing", "with_human", "reported", "verifying", "done", "cancelled"]
+          },
+          "recipe": { "$ref": "#/components/schemas/HumanStepRecipe_v1" },
+          "assignee": { "$ref": "#/components/schemas/ActorRef_v1" },
+          "instructions": { "$ref": "#/components/schemas/Instructions_v1" },
+          "reports": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["items"],
+            "properties": {
+              "items": {
+                "type": "array",
+                "maxItems": 100,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["reportId", "outcome", "text", "disposition", "receivedAt"],
+                  "properties": {
+                    "reportId": { "$ref": "#/components/schemas/Id_v1" },
+                    "outcome": { "type": "string", "enum": ["done", "failed", "unsure"] },
+                    "text": { "type": "string", "minLength": 1, "maxLength": 8192 },
+                    "outputCitationRef": { "$ref": "#/components/schemas/Id_v1" },
+                    "disposition": { "type": "string", "enum": ["accepted", "late_report", "report_while_checking"] },
+                    "receivedAt": { "$ref": "#/components/schemas/Instant_v1" }
+                  }
+                }
+              },
+              "nextCursor": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
+            }
+          },
+          "lastObservation": { "$ref": "#/components/schemas/ExternalObservation_v1" },
+          "nextCheckAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "waiters": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["items"],
+            "properties": {
+              "items": {
+                "type": "array",
+                "maxItems": 200,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["assignmentId", "itemId"],
+                  "properties": {
+                    "assignmentId": { "$ref": "#/components/schemas/AssignmentId_v1" },
+                    "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+                    "endedAs": { "type": "string", "enum": ["done", "cancelled"] }
+                  }
+                }
+              },
+              "nextCursor": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
+            }
+          },
+          "createdAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "closedReason": { "type": "string", "enum": ["item_cancelled", "owner_cancelled"] }
+        }
+      },
+      "InboxInput_v1": {
+        "title": "InboxInput",
+        "$comment": "lifecycle: draft.",
+        "description": "Read open entries or all history. Page size defaults to 25.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "state": { "type": "string", "enum": ["open", "all"] },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "cursor": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" },
+          "snapshotId": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "Instructions_v1": {
+        "title": "Instructions",
+        "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+        "description": "Rendered self-contained instructions for a human step: connector-authored RecipeText merged with the initial closed diagnosis and the agent's reason and notes, clearly separated from commands and links. Enforces single-line printable ASCII commands, https links, no control or bidirectional characters, and a serialized UTF-8 byte cap (rule human-step-size); connector-approved HTTPS host allowlists and secret scanning run at runtime (see CHARTER.md).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "goal",
+          "whyHuman",
+          "removal",
+          "environment",
+          "actions",
+          "success",
+          "failureModes",
+          "reportBack",
+          "missing",
+          "agentReason"
+        ],
+        "properties": {
+          "preamble": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$"
+          },
+          "goal": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$"
+          },
+          "whyHuman": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$"
+          },
+          "removal": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$"
+          },
+          "environment": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "properties": {
+              "kind": { "type": "string", "enum": ["host_terminal", "browser", "both"] },
+              "workingDirectory": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$"
+              }
+            }
+          },
+          "actions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "discriminator": { "propertyName": "variant" },
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "text"],
+                  "properties": {
+                    "variant": { "const": "command" },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2048,
+                      "pattern": "^[\\x21-\\x7E](?:[\\x20-\\x7E]{0,2046}[\\x21-\\x7E])?$"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "url", "what"],
+                  "properties": {
+                    "variant": { "const": "visit" },
+                    "url": {
+                      "type": "string",
+                      "format": "uri",
+                      "maxLength": 2048,
+                      "pattern": "^https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?(?:[/?#].*)?$"
+                    },
+                    "what": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 500,
+                      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "success": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500,
+              "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$"
+            }
+          },
+          "failureModes": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["symptom", "meaning", "next"],
+              "properties": {
+                "symptom": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500,
+                  "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$"
+                },
+                "meaning": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500,
+                  "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$"
+                },
+                "next": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500,
+                  "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$"
+                }
+              }
+            }
+          },
+          "reportBack": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$"
+          },
+          "missing": {
+            "type": "array",
+            "maxItems": 32,
+            "items": { "$ref": "#/components/schemas/ObservationDiagnosis_v1" }
+          },
+          "agentReason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$"
+          },
+          "agentNotes": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192,
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$"
+          }
+        }
+      },
+      "IssueApprovalChallenge_v1": {
+        "title": "IssueApprovalChallenge",
+        "$comment": "lifecycle: draft.",
+        "description": "Request a session challenge for the displayed scope.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expectedDigest"],
+        "properties": {
+          "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+        }
+      },
+      "ObservationDiagnosis_v1": {
+        "title": "ObservationDiagnosis",
+        "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+        "description": "One structured finding from checking an external system for a human step. Carries only a closed diagnosis code and an optional validated identifier; no raw text or upstream message travels in an observation. Trusted human-readable messages are rendered locally from code and target.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "missing_binding",
+              "binding_unverified",
+              "binding_failing",
+              "credential_not_updated",
+              "previous_value_still_valid",
+              "invalid_private_key",
+              "app_credentials_invalid",
+              "installation_not_found",
+              "installation_suspended",
+              "missing_permission",
+              "excessive_permission",
+              "repository_not_accessible",
+              "poc_protection_not_enforced",
+              "oauth_token_rejected",
+              "organization_mismatch",
+              "team_not_accessible",
+              "health_check_failed"
+            ]
+          },
+          "target": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$" }
+        }
+      },
+      "StepReportRef_v1": {
+        "title": "StepReportRef",
+        "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+        "description": "Reference to a stored report submitted by the assigned person for a human step. Structurally distinct from StepObservationRef; a person's report is input, never proof of completion.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "stepId", "reportId"],
+        "properties": {
+          "kind": { "const": "report" },
+          "stepId": { "$ref": "#/components/schemas/Id_v1" },
+          "reportId": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "WithdrawApproval_v1": {
+        "title": "WithdrawApproval",
+        "$comment": "lifecycle: draft.",
+        "description": "Withdraw unused authority for the displayed scope.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expectedDigest"],
+        "properties": {
+          "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+        }
+      },
+      "DeliveryState_v1": {
+        "title": "DeliveryState",
+        "description": "The state of one delivery, exactly the states of the delivery machine. acknowledged, redirected, bounced, refused and timed_out are final.",
+        "type": "string",
+        "enum": [
+          "posted",
+          "pending",
+          "presented",
+          "refused",
+          "acknowledged",
+          "redirected",
+          "held",
+          "bounced",
+          "timed_out"
+        ]
+      },
+      "Capabilities_v1": {
+        "title": "Capabilities",
+        "description": "Authenticated discovery before project selection. This response describes the caller's current choices and confers no authority. Project access is checked again when a choice is used.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["versions", "authorizedChoices", "operations"],
+        "properties": {
+          "versions": { "$ref": "#/components/schemas/VersionsResponse_v1" },
+          "authorizedChoices": {
+            "description": "Only projects the caller can currently see and select. An empty list exposes no other projects.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ProjectId_v1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          },
+          "operations": {
+            "description": "Published non-project HTTP operation IDs with a bound handler that are currently available to this caller.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/NonProjectOperationId_v1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          }
+        }
+      },
+      "NonProjectOperationId_v1": {
+        "title": "NonProjectOperationId",
+        "description": "A non-project HTTP operation ID. The known set follows the published catalogue and can grow.",
+        "type": "string",
+        "pattern": "^[A-Z][A-Za-z0-9]{0,63}$",
+        "x-factory-open": true,
+        "x-extensible-enum": ["GetCapabilities", "GetMachineCommand", "GetVersions"]
+      },
+      "ProjectCapabilities_v1": {
+        "title": "ProjectCapabilities",
+        "description": "Current capabilities for the authenticated caller in this project. The response confers no authority. Each use still requires live authorization and eligibility checks.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "name", "versions", "operations", "channels"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "name": { "$ref": "#/components/schemas/ProjectName_v1" },
+          "versions": { "$ref": "#/components/schemas/VersionsResponse_v1" },
+          "operations": {
+            "description": "Published project-scoped HTTP operation IDs with a bound handler that are currently available to this caller.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ProjectOperationId_v1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          },
+          "channels": {
+            "description": "One declaration per channel binding visible to this caller in this project.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bindingId",
+                "connectorId",
+                "buttons",
+                "threads",
+                "richContent",
+                "push",
+                "maxBytes",
+                "delivery"
+              ],
+              "properties": {
+                "bindingId": { "$ref": "#/components/schemas/Id_v1" },
+                "connectorId": { "$ref": "#/components/schemas/Id_v1" },
+                "buttons": { "type": "boolean" },
+                "threads": { "type": "boolean" },
+                "richContent": { "type": "boolean" },
+                "push": { "type": "boolean" },
+                "maxBytes": {
+                  "description": "The channel's declared maximum payload size in bytes.",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "delivery": {
+                  "description": "Current availability of this binding. An unknown or failed availability check is unavailable.",
+                  "type": "string",
+                  "enum": ["available", "unavailable"]
+                }
+              }
+            }
+          }
+        }
+      },
+      "ProjectName_v1": {
+        "title": "ProjectName",
+        "description": "The tenant-stored name of a project.",
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "ProjectOperationId_v1": {
+        "title": "ProjectOperationId",
+        "description": "A project-scoped HTTP operation ID. The known set follows the published catalogue and can grow.",
+        "type": "string",
+        "pattern": "^[A-Z][A-Za-z0-9]{0,63}$",
+        "x-factory-open": true,
+        "x-extensible-enum": [
+          "AcquireLease",
+          "AnswerAsk",
+          "AskDesk",
+          "CancelWork",
+          "DiscardDraft",
+          "ForceReleaseLease",
+          "GetApproval",
+          "GetApprovalChallenge",
+          "GetCommand",
+          "GetConversation",
+          "GetEntryEvidence",
+          "GetHumanStep",
+          "GetInbox",
+          "GetInboxEntry",
+          "GetLeaseQueuePosition",
+          "GetProjectCapabilities",
+          "GetSpend",
+          "GetWorkContext",
+          "HumanReport",
+          "IssueApprovalChallenge",
+          "ListHumanSteps",
+          "ListLeases",
+          "PauseWork",
+          "RegisterResource",
+          "ReleaseLease",
+          "RenewLease",
+          "ResumeWork",
+          "RetireResource",
+          "StopWork",
+          "SubmitApprovalDecision",
+          "SubmitSteer",
+          "WithdrawApproval"
+        ]
+      },
       "HookSpec_v1": {
         "title": "HookSpec",
         "description": "Reference to a provider-registered control-side resource lifecycle hook with declared reach, project-bound target reference and bounded non-secret string arguments. The registering side validates arguments against the provider's definition for hookId; arbitrary shell commands are not permitted.",
@@ -1998,6 +5954,158 @@
             }
           },
           "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        }
+      },
+      "ApprovalEvidenceBundle_v1": {
+        "title": "ApprovalEvidenceBundle",
+        "description": "What an approver was shown, by reference and byte digest, never content; evidenceDigest is its digest. The bundle's labels keep every label of every referenced artifact (rule evidence-labels-retained in src/rules.ts), so an approver never sees evidence as cleaner than it is.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["operationKey", "items", "labels"],
+        "properties": {
+          "operationKey": { "$ref": "#/components/schemas/Id_v1" },
+          "items": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["variant", "ref", "digest"],
+              "properties": {
+                "variant": {
+                  "type": "string",
+                  "enum": ["diff", "migration", "check_result", "provenance", "labels", "release_receipt", "other"]
+                },
+                "ref": { "$ref": "#/components/schemas/Ref_v1" },
+                "digest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "bytes" }
+              }
+            }
+          },
+          "labels": { "$ref": "#/components/schemas/Labels_v1" }
+        }
+      },
+      "ApprovalScope_v1": {
+        "title": "ApprovalScope",
+        "description": "One approval decision over an immutable, ordered, non-empty list of step scopes. scopeDigest covers the whole approval and is never an invocation key: every step of a gate shares it. evidenceDigest is the digest of the whole ApprovalEvidenceBundle shown to the approver. An action approval covers one step and expires; a gate has no actionKind, no expiry and riskTier T3; no two steps share an identity (rules approval-kind and steps-distinct in src/rules.ts).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "approvalId",
+          "kind",
+          "actorRef",
+          "approverEligibilityRef",
+          "policyRevision",
+          "riskTier",
+          "evidenceRefs",
+          "evidenceDigest",
+          "steps",
+          "scopeDigest"
+        ],
+        "properties": {
+          "approvalId": { "$ref": "#/components/schemas/Id_v1" },
+          "kind": { "type": "string", "enum": ["action", "gate"] },
+          "actionKind": { "type": "string", "enum": ["ordinary", "release"] },
+          "actorRef": { "$ref": "#/components/schemas/ActorRef_v1" },
+          "approverEligibilityRef": { "$ref": "#/components/schemas/Id_v1" },
+          "policyRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "expiresAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "riskTier": { "type": "string", "enum": ["T0", "T1", "T2", "T3"] },
+          "evidenceRefs": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Id_v1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          },
+          "evidenceDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+          "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/components/schemas/ApprovalStepScope_v1" } },
+          "scopeDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+        }
+      },
+      "ApprovalStepScope_v1": {
+        "title": "ApprovalStepScope",
+        "description": "One step of an approval: what that step, and no other, is authorized to do. stepScopeDigest is the digest of this entry without stepScopeDigest (absent optional fields omitted, never null), computed only by stepScopeDigest in the ./digest entry; it keys the step's invocation record with the approval ID.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "operationKey",
+          "stepId",
+          "action",
+          "targetRef",
+          "audience",
+          "finalRepresentationDigest",
+          "evidenceDigest",
+          "conditions",
+          "maximumInvocations",
+          "stepScopeDigest"
+        ],
+        "properties": {
+          "operationKey": { "$ref": "#/components/schemas/Id_v1" },
+          "stepId": { "$ref": "#/components/schemas/Id_v1" },
+          "action": { "$ref": "#/components/schemas/Id_v1" },
+          "targetRef": { "$ref": "#/components/schemas/StepTarget_v1" },
+          "audience": { "$ref": "#/components/schemas/Digest_v1" },
+          "finalRepresentationDigest": { "$ref": "#/components/schemas/Digest_v1" },
+          "artifactRevision": { "type": "string", "minLength": 1 },
+          "evidenceDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+          "conditions": {
+            "description": "Ordered; not a set, so reordering changes the digest.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/DeterministicCondition_v1" }
+          },
+          "maximumInvocations": {
+            "description": "Exactly one in this major; the invocation record keyed by (approvalId, stepScopeDigest) holds one use.",
+            "const": 1
+          },
+          "stepScopeDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+        }
+      },
+      "DeterministicCondition_v1": {
+        "title": "DeterministicCondition",
+        "description": "A condition trusted code evaluates from closed values in a step's final check, such as \"hosted CI green on this head\". An unmet condition denies the step without voiding the approval.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant"],
+        "properties": {
+          "variant": { "$ref": "#/components/schemas/Id_v1" },
+          "parameters": {
+            "type": "object",
+            "description": "Named string parameters; any name the condition defines, except an authority field, which trusted code derives and a condition cannot set.",
+            "x-factory-map": {
+              "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[\\s\\S]*$"
+            },
+            "additionalProperties": false,
+            "patternProperties": {
+              "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[\\s\\S]*$": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "StepTarget_v1": {
+        "title": "StepTarget",
+        "description": "What one approved step acts on, in the target system's own terms.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["system", "object"],
+        "properties": {
+          "system": { "$ref": "#/components/schemas/Id_v1" },
+          "object": { "type": "string", "minLength": 1 },
+          "revision": { "type": "string", "minLength": 1 }
+        }
+      },
+      "SubmitApprovalDecision_v1": {
+        "title": "SubmitApprovalDecision",
+        "$comment": "lifecycle: draft.",
+        "description": "Answer the reviewed scope. The server supplies authority and citation. T3 approval requires both Factory-Challenge-Id and Factory-Step-Up in headers only.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expectedDigest", "decision"],
+        "properties": {
+          "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+          "decision": { "type": "string", "enum": ["approve", "deny"] },
+          "note": { "type": "string", "minLength": 1, "maxLength": 65536 }
         }
       },
       "LeaseAcquireInput_v1": {
@@ -2415,6 +6523,77 @@
           "measurementQuality": { "$ref": "#/components/schemas/MeasurementQuality_v1" }
         }
       },
+      "CancelWork_v1": {
+        "title": "CancelWork",
+        "$comment": "lifecycle: draft.",
+        "description": "Cancel the reviewed item or run.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["target"],
+        "properties": {
+          "target": { "$ref": "#/components/schemas/DeskTarget_v1" },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      },
+      "PauseWork_v1": {
+        "title": "PauseWork",
+        "$comment": "lifecycle: draft.",
+        "description": "Pause admission for the reviewed item.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "ResumeWork_v1": {
+        "title": "ResumeWork",
+        "$comment": "lifecycle: draft.",
+        "description": "Resume the reviewed item or run.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["target"],
+        "properties": { "target": { "$ref": "#/components/schemas/DeskTarget_v1" } }
+      },
+      "StopWork_v1": {
+        "title": "StopWork",
+        "$comment": "lifecycle: draft.",
+        "description": "Stop one run without waiting for a revision refresh.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["runId"],
+        "properties": { "runId": { "$ref": "#/components/schemas/RunId_v1" } }
+      },
+      "SubmitSteer_v1": {
+        "title": "SubmitSteer",
+        "$comment": "lifecycle: draft.",
+        "description": "Confirm exact text or a pinned draft through the last pipeline sequence reviewed.",
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "target", "text", "reviewedThrough"],
+            "properties": {
+              "variant": { "const": "direct" },
+              "target": { "$ref": "#/components/schemas/DeskTarget_v1" },
+              "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+              "reviewedThrough": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "supersedes": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "draftId", "draftRevision", "reviewedThrough"],
+            "properties": {
+              "variant": { "const": "relay" },
+              "draftId": { "$ref": "#/components/schemas/Id_v1" },
+              "draftRevision": { "$ref": "#/components/schemas/Id_v1" },
+              "reviewedThrough": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "supersedes": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          }
+        ]
+      },
       "ContentOfText_v1": {
         "title": "ContentOfText",
         "description": "The envelope of every contract that carries content: the value inline or by reference, with its labels, provenance and disclosure scope. A template: a field uses it as x-factory-generic { of: Content, arg: <id> }.",
@@ -2467,6 +6646,267 @@
           "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
           "disclosureScopeRef": { "$ref": "#/components/schemas/Id_v1" },
           "released": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "ContentOfDeskBody_v1": {
+        "title": "ContentOfDeskBody",
+        "description": "The envelope of every contract that carries content: the value inline or by reference, with its labels, provenance and disclosure scope. A template: a field uses it as x-factory-generic { of: Content, arg: <id> }.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schemaId", "value", "labels", "provenanceRef", "disclosureScopeRef"],
+        "properties": {
+          "schemaId": {
+            "description": "The schema of the content, inline or referenced; each instance pins it to its argument.",
+            "const": "urn:factory:human-desk:DeskBody:1"
+          },
+          "value": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "data"],
+                "properties": {
+                  "variant": { "const": "inline" },
+                  "data": { "$ref": "#/components/schemas/DeskBody_v1" }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "ref"],
+                "properties": {
+                  "variant": { "const": "ref" },
+                  "ref": {
+                    "description": "A reference to a stored object. It carries its project (a reference never crosses projects: rule ref-in-project in src/rules.ts), its labels and its provenance. An opaque ID gives no access.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["projectId", "kind", "id", "schemaId", "labels", "provenanceRef"],
+                    "properties": {
+                      "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+                      "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+                      "id": { "$ref": "#/components/schemas/Id_v1" },
+                      "revision": { "$ref": "#/components/schemas/Id_v1" },
+                      "digest": { "$ref": "#/components/schemas/Digest_v1" },
+                      "schemaId": { "const": "urn:factory:human-desk:DeskBody:1" },
+                      "labels": { "$ref": "#/components/schemas/Labels_v1" },
+                      "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+                      "released": { "$ref": "#/components/schemas/Id_v1" }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "labels": { "$ref": "#/components/schemas/Labels_v1" },
+          "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+          "disclosureScopeRef": { "$ref": "#/components/schemas/Id_v1" },
+          "released": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "CommandOfAskDesk_v1": {
+        "title": "CommandOfAskDesk",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:human-desk:AskDesk:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/AskDesk_v1" }
+        }
+      },
+      "CommandOfDiscardDraft_v1": {
+        "title": "CommandOfDiscardDraft",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:human-desk:DiscardDraft:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/DiscardDraft_v1" }
+        }
+      },
+      "CommandOfSubmitSteer_v1": {
+        "title": "CommandOfSubmitSteer",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:work:SubmitSteer:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/SubmitSteer_v1" }
+        }
+      },
+      "CommandOfPauseWork_v1": {
+        "title": "CommandOfPauseWork",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:work:PauseWork:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/PauseWork_v1" }
+        }
+      },
+      "CommandOfStopWork_v1": {
+        "title": "CommandOfStopWork",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:work:StopWork:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/StopWork_v1" }
+        }
+      },
+      "CommandOfResumeWork_v1": {
+        "title": "CommandOfResumeWork",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:work:ResumeWork:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/ResumeWork_v1" }
+        }
+      },
+      "CommandOfCancelWork_v1": {
+        "title": "CommandOfCancelWork",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:work:CancelWork:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/CancelWork_v1" }
+        }
+      },
+      "CommandOfAnswerAsk_v1": {
+        "title": "CommandOfAnswerAsk",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:human-desk:AnswerAsk:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/AnswerAsk_v1" }
+        }
+      },
+      "CommandOfIssueApprovalChallenge_v1": {
+        "title": "CommandOfIssueApprovalChallenge",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:human-desk:IssueApprovalChallenge:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/IssueApprovalChallenge_v1" }
+        }
+      },
+      "CommandOfSubmitApprovalDecision_v1": {
+        "title": "CommandOfSubmitApprovalDecision",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:security:SubmitApprovalDecision:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/SubmitApprovalDecision_v1" }
+        }
+      },
+      "CommandOfWithdrawApproval_v1": {
+        "title": "CommandOfWithdrawApproval",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:human-desk:WithdrawApproval:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/WithdrawApproval_v1" }
+        }
+      },
+      "CommandOfHumanReportRequest_v1": {
+        "title": "CommandOfHumanReportRequest",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:human-desk:HumanReportRequest:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/HumanReportRequest_v1" }
         }
       },
       "CommandOfResourceRegisterInput_v1": {
