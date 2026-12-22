@@ -40,7 +40,7 @@ for svc in postgres temporal temporal-ui nats jaeger; do
   state="$("${compose[@]}" ps -a --format '{{.Health}}' "$svc" 2>/dev/null || true)"
   [[ "$state" == healthy ]] || fail "$svc is not healthy (got '${state:-not running}'); run pnpm stack:up"
 done
-for job in temporal-schema temporal-namespace; do
+for job in postgres-bootstrap temporal-schema temporal-namespace; do
   code="$("${compose[@]}" ps -a --format '{{.ExitCode}} {{.State}}' "$job" 2>/dev/null || true)"
   [[ "$code" == "0 exited" ]] || fail "$job did not finish cleanly (got '${code:-missing}'); see: docker compose -f $here/compose.yaml logs $job"
 done
@@ -55,6 +55,10 @@ dbs="$("${compose[@]}" exec -T -e SQL="$sql" postgres sh -c 'psql -U "$POSTGRES_
   fail "postgres: query failed: $dbs"
 [[ "$dbs" == 2 ]] || fail "postgres: expected Temporal's 2 databases, found $dbs"
 pass "postgres: query ok, Temporal databases present; client port $pg"
+roles="$("${compose[@]}" --progress quiet run --rm --no-deps -T --entrypoint /bin/sh \
+  -v "$here/postgres/check-roles.sh:/check-roles.sh:ro" postgres-bootstrap /check-roles.sh 2>&1)" ||
+  fail "postgres roles: $roles"
+pass "postgres: roles are least-privilege, own what they should, and are refused elsewhere"
 
 # 3. Temporal server through the UI's API proxy: proves UI -> server -> Postgres.
 # The namespace is the value compose resolved (shell env, then .env, then the default).
