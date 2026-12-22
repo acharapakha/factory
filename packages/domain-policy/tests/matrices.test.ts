@@ -10,6 +10,7 @@ import {
   type IntegrityCell,
   integrityCell,
   reachOf,
+  type Tier,
   tierHandling,
 } from "../src/index.ts";
 import { EFFECT_CLASSES, REACHES, SAFE } from "./effect-classes.ts";
@@ -74,11 +75,16 @@ test("every integrity cell matches the table", () => {
     assert.deepEqual(integrityCell(labels, shipping), expected, JSON.stringify([labels, shipping]));
 });
 
-test("each tier has its handling", () => {
+test("each tier has its handling, and an unknown runtime tier fails closed to owner_step_up", () => {
   assert.equal(tierHandling("T0"), "automatic_logged");
   assert.equal(tierHandling("T1"), "automatic_notified");
   assert.equal(tierHandling("T2"), "action_approval");
   assert.equal(tierHandling("T3"), "owner_step_up");
+  for (const bad of ["T4", "toString"] as const) {
+    const unknownTier = bad as unknown as Tier;
+    assert.equal(tierHandling(unknownTier), "owner_step_up", bad);
+    assert.equal(decide(unknownTier, ALLOW, { kind: "per_tier" }).approval, "owner_step_up", bad);
+  }
 });
 
 const LEVEL = ["none", "action", "owner", "owner_step_up"];

@@ -100,7 +100,7 @@ test("a path that is not a plain relative path is protected", () => {
 });
 
 test("a rule with glob syntax the matcher does not support protects every path", () => {
-  for (const rule of ["{a,b}/x", "[ab]/x", "!x"])
+  for (const rule of ["{a,b}/x", "[ab]/x", "!x", "policy/@(a|b)", "policy/+(a|b)", "policy/*(a|b)", "policy/?(a|b)"])
     assert.deepEqual(matchProtected(["README.md"], [rule]), [{ path: "README.md", rule }], rule);
 });
 
@@ -119,15 +119,35 @@ test("protection holds across equivalent spellings: Unicode normalization, compa
     ["**/evals/**", "a/eval\u017f/x"], // long s folds to s
     ["**/policy/**", "POLICY/x"],
     ["**/CHARTER.md", "pkg/CHARTER.\u216Fd"], // Roman numeral M folds to m
+    ["stra\u00dfe/**", "STRA\u1e9eE/x"], // sharp s and capital sharp S fold alike
+    ["STRA\u1e9eE/**", "stra\u00dfe/x"],
+    ["\u039f\u0394\u03a5\u03a3\u03a3\u0395\u03a5\u03a3*", "\u03bf\u03b4\u03c5\u03c3\u03c3\u03b5\u03c5\u03c3x"], // final sigma before wildcard
   ] as const) {
     assert.deepEqual(matchProtected([path], [rule]), [{ path, rule }], JSON.stringify([rule, path]));
   }
   assert.equal(matchProtected(["x/k.json"], ["x/\u212a.json"]).length, 1, "Kelvin sign folds to k");
 });
 
-test("a path whose compatibility form is not plain is protected", () => {
-  for (const path of ["a\uff0f..\uff0f.github/x", "\uff0e\uff0e/x"])
-    assert.deepEqual(matchProtected([path], ["nothing-matches"]), [{ path, unnormalized: true }], JSON.stringify(path));
+test("a path or rule whose normalization changes segment boundaries fails closed", () => {
+  for (const path of ["a\uff0fb.json", "v\u2100/x", "a\uff0f..\uff0f.github/x", "\uff0e\uff0e/x"])
+    assert.deepEqual(matchProtected([path], ["*.json"]), [{ path, unnormalized: true }], JSON.stringify(path));
+  for (const rule of ["a\uff0f*.json", "v\u2100/x"])
+    assert.deepEqual(matchProtected(["README.md"], [rule]), [{ path: "README.md", rule }], JSON.stringify(rule));
+});
+
+test("? matches one Unicode code point and keeps coverage across folding expansions", () => {
+  for (const [rule, path] of [
+    ["v?/x", "v\ud83d\ude00/x"], // astral code point (surrogate pair)
+    ["v?/x", "v\u00df/x"], // ß expands to ss
+    ["v?/x", "v\u1e9e/x"], // ẞ expands to ss
+    ["v?/x", "v\ufb01/x"], // ﬁ expands to fi
+    ["v?/x", "v\u0130/x"], // İ expands to i + combining dot
+    ["stra\u00df?/x", "STRA\u1e9e\u00df/x"],
+    ["caf\u00e9?/x", "cafe\u0301\u00df/x"],
+  ] as const) {
+    assert.deepEqual(matchProtected([path], [rule]), [{ path, rule }], JSON.stringify([rule, path]));
+  }
+  assert.deepEqual(matchProtected(["vss/x", "vfi/x"], ["v?/x"]), []);
 });
 
 test("duplicate rules from different sources in different spellings are all kept and all protect", () => {
@@ -169,6 +189,6 @@ test("compile gives the same protection for every ordering and every split of en
 });
 
 test("a control character in a path does not hide it from a ** rule", () => {
-  for (const path of ["a\nb/CHARTER.md", "x/a\rb/policy/y", ".github/a\u2028b"])
+  for (const path of ["a\nb/CHARTER.md", ".github/ci\n.yml", "x/a\rb/policy/y", ".github/a\u2028b", ".github/a\u2029b"])
     assert.equal(matchProtected([path], DEFAULT_RULES).length, 1, JSON.stringify(path));
 });

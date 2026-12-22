@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { EffectDeclaration } from "@acharapakha/factory-contracts";
-import { checkDeclaration, type LiveFacts, reachOf } from "../src/index.ts";
+import { checkDeclaration, type LiveFacts, type Reach, reachOf, widerReach } from "../src/index.ts";
 import { CONTAINED, EFFECT_CLASSES, rank, SAFE } from "./effect-classes.ts";
 
 function byName(name: string): EffectDeclaration {
@@ -70,6 +70,25 @@ test("an unknown executor trigger takes the declared on_unknown, never below pro
   const outside: EffectDeclaration = { ...push, triggers_executor: { probe: "p", on_unknown: "outside" } };
   assert.equal(reachOf(push, { ...SAFE, triggers_executor: "unknown" }), "project_active");
   assert.equal(reachOf(outside, { ...SAFE, triggers_executor: "unknown" }), "outside");
+  for (const weak of ["local", "project_inert"] as const) {
+    const weaker: EffectDeclaration = {
+      ...push,
+      triggers_executor: {
+        probe: "p",
+        on_unknown: weak as unknown as EffectDeclaration["triggers_executor"]["on_unknown"],
+      },
+    };
+    assert.equal(reachOf(weaker, { ...SAFE, triggers_executor: "unknown" }), "project_active", weak);
+  }
+});
+
+test("widerReach and reachOf fail closed to outside on unrecognized runtime reach values", () => {
+  const invalid = "invalid_reach" as unknown as Reach;
+  assert.equal(widerReach(invalid, "local"), "outside");
+  assert.equal(widerReach("local", invalid), "outside");
+  assert.equal(widerReach(invalid, invalid), "outside");
+  const badFloor: EffectDeclaration = { ...byName("git_push"), reach_floor: invalid };
+  assert.equal(reachOf(badFloor, SAFE), "outside");
 });
 
 test("checkDeclaration accepts a well-formed declaration and rejects a weaker on_unknown", () => {

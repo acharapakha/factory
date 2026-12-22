@@ -29,7 +29,7 @@ export function deterministicEligible(decl: EffectDeclaration, source: ValueSour
   const holds: Record<DeterministicConditionNumber, boolean> = {
     1: source.fromBinding,
     2: decl.caller_controlled.length === 0,
-    3: source.valueFrom !== "caller" && source.justifiedByState,
+    3: (source.valueFrom === "committed_state" || source.valueFrom === "trusted_store") && source.justifiedByState,
     4: source.closedSet,
     5: source.callerSupplied.length === 0,
     6: source.recorded,
@@ -51,10 +51,11 @@ export function outageSafe(tool: ToolCatalogueEntry): boolean {
     tool.outageSafe &&
     OUTAGE_LIST.has(tool.name) &&
     tool.audience === "run" &&
+    tool.reach.length > 0 &&
     tool.reach.every((r) => r === "local") &&
-    !tool.labels.includes("D") &&
-    !tool.labels.includes("F") &&
+    tool.labels.every((l) => l === "L") &&
     tool.effects.length === 0 &&
+    tool.idempotency.length > 0 &&
     tool.idempotency.every((i) => i === "R" || i === "H")
   );
 }

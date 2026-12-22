@@ -6,9 +6,15 @@ export type Reach = EffectDeclaration["reach_floor"];
 
 const ORDER: readonly Reach[] = ["local", "project_inert", "project_active", "outside"];
 
-/** The wider of two reaches. */
+function knownOrOutside(r: Reach): Reach {
+  return ORDER.includes(r) ? r : "outside";
+}
+
+/** The wider of two reaches. Unrecognized runtime values fail closed to `outside`. */
 export function widerReach(a: Reach, b: Reach): Reach {
-  return ORDER.indexOf(a) >= ORDER.indexOf(b) ? a : b;
+  const ra = knownOrOutside(a);
+  const rb = knownOrOutside(b);
+  return ORDER.indexOf(ra) >= ORDER.indexOf(rb) ? ra : rb;
 }
 
 /** A live fact as the broker read it: its value, or `unknown` when the read failed, timed out or was not made. */

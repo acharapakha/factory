@@ -54,15 +54,15 @@ export function integrityCell(changeSet: Labels, shipping: boolean): IntegrityCe
 
 export type TierHandling = "automatic_logged" | "automatic_notified" | "action_approval" | "owner_step_up";
 
-const TIERS: Readonly<Record<Tier, TierHandling>> = {
-  T0: "automatic_logged",
-  T1: "automatic_notified",
-  T2: "action_approval",
-  T3: "owner_step_up",
-};
+const TIERS: ReadonlyMap<Tier, TierHandling> = new Map([
+  ["T0", "automatic_logged"],
+  ["T1", "automatic_notified"],
+  ["T2", "action_approval"],
+  ["T3", "owner_step_up"],
+]);
 
 export function tierHandling(tier: Tier): TierHandling {
-  return TIERS[tier];
+  return TIERS.get(tier) ?? "owner_step_up";
 }
 
 /** The approval an effect needs, least first: an action approval expires to deny; step-up is the owner's. */
@@ -74,12 +74,12 @@ function stricter(a: ApprovalLevel, b: ApprovalLevel): ApprovalLevel {
   return LEVELS.indexOf(a) >= LEVELS.indexOf(b) ? a : b;
 }
 
-const TIER_APPROVAL: Readonly<Record<Tier, ApprovalLevel>> = {
-  T0: "none",
-  T1: "none",
-  T2: "action",
-  T3: "owner_step_up",
-};
+const TIER_APPROVAL: ReadonlyMap<Tier, ApprovalLevel> = new Map([
+  ["T0", "none"],
+  ["T1", "none"],
+  ["T2", "action"],
+  ["T3", "owner_step_up"],
+]);
 
 /** The composed decision for one effect instance. */
 export interface Decision {
@@ -95,7 +95,7 @@ export interface Decision {
 /** Tier, confidentiality and integrity compose by taking the stricter: a floor never lowers a tier. */
 export function decide(tier: Tier, c: ConfidentialityCell, i: IntegrityCell): Decision {
   const floor = c.kind === "confidentiality_floor" || i.kind === "integrity_floor";
-  let approval = TIER_APPROVAL[tier];
+  let approval = TIER_APPROVAL.get(tier) ?? "owner_step_up";
   if (floor || c.kind === "release_path") approval = stricter(approval, "action");
   // Shipping goes to the owner; a tainted change set is never handled more loosely than a clean one.
   if (i.kind !== "per_tier") approval = stricter(approval, "owner");

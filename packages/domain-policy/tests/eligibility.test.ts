@@ -38,6 +38,11 @@ test("each condition failing alone makes it ineligible and is named", () => {
     assert.deepEqual(deterministicEligible(decl, source), { eligible: false, failed: [condition] }, `${condition}`);
 });
 
+test("an unknown runtime valueFrom fails condition 3", () => {
+  const source: ValueSource = { ...TRUSTED, valueFrom: "untrusted_cache" as unknown as ValueSource["valueFrom"] };
+  assert.deepEqual(deterministicEligible(STATUS_DECL, source), { eligible: false, failed: [3] });
+});
+
 test("a status publisher given arbitrary caller text is rejected on condition 5 among others", () => {
   const r = deterministicEligible(STATUS_DECL, { ...TRUSTED, valueFrom: "caller", callerSupplied: ["text"] });
   assert.deepEqual(r, { eligible: false, failed: [3, 5] });
@@ -77,6 +82,14 @@ test("a tool that breaks any part of the outage rule is not outage-safe, even wh
     ["runs a command", { ...RECORD_EVIDENCE, idempotency: ["H", "C"] }],
     ["runs an operation", { ...RECORD_EVIDENCE, idempotency: ["O"] }],
     ["serves humans", { ...RECORD_EVIDENCE, audience: "human" }],
+    ["empty reach", { ...RECORD_EVIDENCE, reach: [] }],
+    ["empty idempotency", { ...RECORD_EVIDENCE, idempotency: [] }],
+    ["unknown label", { ...RECORD_EVIDENCE, labels: ["X" as unknown as ToolCatalogueEntry["labels"][number]] }],
+    ["unknown reach", { ...RECORD_EVIDENCE, reach: ["unknown" as unknown as ToolCatalogueEntry["reach"][number]] }],
+    [
+      "unknown idempotency",
+      { ...RECORD_EVIDENCE, idempotency: ["X" as unknown as ToolCatalogueEntry["idempotency"][number]] },
+    ],
   ];
   for (const [why, tool] of broken) assert.equal(outageSafe(tool), false, why);
 });
