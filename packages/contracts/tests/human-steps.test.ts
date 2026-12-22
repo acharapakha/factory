@@ -13,11 +13,15 @@ import { test } from "node:test";
 import { parse } from "yaml";
 import {
   checkRules,
+  checkSignal,
   HTTP_STATUS,
   HUMAN_STEP_RECIPES,
   type HumanStepCapability,
+  implementActivity,
   type SetupGuide,
+  SignalContractError,
   validateBindingFacts,
+  validateContract,
   validateHumanStepCancelledSignal,
   validateHumanStepList,
   validateHumanStepPreparation,
@@ -622,10 +626,16 @@ test("request_human_step refusals and HumanStepCancelledSignal carry closed code
     false,
   );
 
-  assert.equal(validateHumanStepCancelledSignal({ stepId: "hs-1", reason: "owner_cancelled" }), true);
-  assert.equal(validateHumanStepCancelledSignal({ stepId: "hs-1", reason: "item_cancelled" }), true);
   assert.equal(
-    validateHumanStepCancelledSignal({ stepId: "hs-1", reason: secretLike }),
+    validateHumanStepCancelledSignal({ projectId: "proj-1", stepId: "hs-1", reason: "owner_cancelled" }),
+    true,
+  );
+  assert.equal(
+    validateHumanStepCancelledSignal({ projectId: "proj-1", stepId: "hs-1", reason: "item_cancelled" }),
+    false,
+  );
+  assert.equal(
+    validateHumanStepCancelledSignal({ projectId: "proj-1", stepId: "hs-1", reason: secretLike }),
     false,
     "HumanStepCancelledSignal must reject free-text reason",
   );
@@ -972,4 +982,93 @@ test("HumanStepView enforces human assignee, state-dependent instructions and cu
     true,
     "HumanStepList must support nextCursor pagination",
   );
+});
+
+// A shared step can outlive its first assignment. Only the locked withdrawal result can
+// tell the workflow whether it should request cancellation.
+test("stepWithdrawn feeds withdrawWaiter without a caller deciding the ending", async () => {
+  const waiter = { projectId: "proj-1", stepId: "hs-1", assignmentId: "asgn-1" };
+  const signal = checkSignal("humanDesk.stepWithdrawn.v1", waiter, { projectId: waiter.projectId });
+  for (const variant of ["waiters_remain", "no_waiters"] as const) {
+    const result = { variant, endedAs: "cancelled" } as const;
+    const activity = implementActivity("humanDesk.withdrawWaiter.v1", async () => result);
+    assert.deepEqual(await activity.run(signal), result);
+  }
+  assert.throws(() => checkSignal("humanDesk.stepWithdrawn.v1", waiter, { projectId: "other" }), SignalContractError);
+  assert.throws(() => checkSignal("humanDesk.stepWithdrawn.v1", { ...waiter, lastWaiter: true }), SignalContractError);
+});
+
+// A report may start a check or arrive during one. Neither case proves completion.
+test("reportReceived carries the committed publication keys and identifies one report to judge", async () => {
+  const ref = { projectId: "proj-1", stepId: "hs-1", reportId: "rep-1" };
+  const publication = { commandKey: "018f0000-0000-7000-8000-0000000000a1", intentRef: "intent-1", messageId: "msg-1" };
+  for (const outcome of ["done", "failed", "unsure"]) {
+    const payload = { ...ref, outcome, ...publication };
+    assert.deepEqual(checkSignal("humanDesk.reportReceived.v1", payload), payload);
+  }
+  const { projectId } = checkSignal("humanDesk.reportReceived.v1", { ...ref, outcome: "done", ...publication });
+  for (const disposition of ["accepted", "report_while_checking"] as const) {
+    const activity = implementActivity("humanDesk.recordReport.v1", async (input) => ({
+      disposition: input.disposition,
+      reportSeq: 1,
+    }));
+    assert.deepEqual(await activity.run({ ...ref, projectId, disposition }), { disposition, reportSeq: 1 });
+  }
+  assert.equal(
+    validateContract("urn:factory:human-desk:RecordReportRequest:1", { ...ref, disposition: "late_report" }).ok,
+    false,
+  );
+});
+
+// Notifications must still describe the observation that caused them after later polls.
+test("the initial and final checks retain their diagnosis, absence or outage through notifyStep", () => {
+  const base = { stepId: "hs-1", scope: { projectId: "proj-1" }, noticeSeq: 1 };
+  const id = "urn:factory:human-desk:StepNotificationRequest:1";
+  for (const notice of ["reminder", "outcome"]) assert.ok(validateContract(id, { ...base, notice }).ok);
+  const notices: Readonly<Record<string, readonly string[]>> = {
+    met: [],
+    unmet: ["instructions", "diagnosis"],
+    "not-found": ["instructions", "diagnosis"],
+    unavailable: ["instructions", "verification_delayed"],
+  };
+  for (const [file, allowed] of Object.entries(notices)) {
+    const path = join(PACKAGE, "fixtures/valid/human-desk/ExternalObservation", `${file}.json`);
+    const { value: observation } = JSON.parse(readFileSync(path, "utf8")) as { value: unknown };
+    for (const notice of ["instructions", "diagnosis", "verification_delayed", "reminder", "outcome"]) {
+      const request = { ...base, notice, observation };
+      assert.equal(validateContract(id, request).ok, allowed.includes(notice), `${notice} with ${file}`);
+    }
+  }
+});
+
+test("changes to an activity retry are declared conflicts", () => {
+  for (const method of ["openStep", "observeStep", "notifyStep", "recordReport", "recordStep", "withdrawWaiter"]) {
+    const file = join(PACKAGE, "temporal", "activities", `humanDesk.${method}.v1.yaml`);
+    const declaration = parse(readFileSync(file, "utf8")) as { failures: string[] };
+    assert.ok(declaration.failures.includes("IDEMPOTENCY_CONFLICT"), method);
+  }
+});
+
+// A read can race the workflow judgment. Closing the step resolves every pending row.
+test("HumanStepView distinguishes pending reports from late evidence on either side of close", () => {
+  const view = {
+    projectId: "proj-1",
+    stepId: "hs-1",
+    recipe: { variant: "connector_setup", bindingRef: "bind-1" },
+    assignee: { kind: "human", actorId: "owner-1", instanceId: "inst-1" },
+    waiters: { items: [] },
+    createdAt: "2026-12-22T10:00:00.000Z",
+  };
+  const report = { reportId: "rep-1", outcome: "failed", text: "Setup failed", receivedAt: view.createdAt };
+  for (const state of ["verifying", "done", "cancelled"]) {
+    for (const disposition of ["pending", "accepted", "report_while_checking", "late_report"]) {
+      const reports = { items: [{ ...report, disposition }] };
+      const result = validateContract("urn:factory:human-desk:HumanStepView:1", { ...view, state, reports });
+      assert.equal(
+        result.ok,
+        state === "verifying" ? disposition !== "late_report" : disposition !== "pending",
+        `${state} / ${disposition}`,
+      );
+    }
+  }
 });

@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:RecordReportReceipt:1
+title: RecordReportReceipt
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The stored judgment and its one-based sequence among judged reports for the step. Allocate
+  consecutively in judgment order. A retry returns the original sequence and disposition so
+  reportHistory counts a report once even across workflow runs.
+type: object
+additionalProperties: false
+required: [disposition, reportSeq]
+properties:
+  disposition: { type: string, enum: [accepted, report_while_checking] }
+  reportSeq: { type: integer, minimum: 1, maximum: 9007199254740991 }

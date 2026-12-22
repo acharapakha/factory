@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:WithdrawWaiterResult:1
+title: WithdrawWaiterResult
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The withdrawn assignment ends as cancelled. With waiters remaining the step stays open.
+  With no waiters, reserve the step for item cancellation under the lock so a new request
+  opens another step. Only recordStep commits closure. Replay the original answer on retry.
+type: object
+additionalProperties: false
+required: [variant, endedAs]
+properties:
+  variant: { type: string, enum: [waiters_remain, no_waiters] }
+  endedAs: { const: cancelled }

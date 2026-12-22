@@ -3,7 +3,7 @@ import type { Scope } from "../common/Scope.ts";
 import type { VerifiedHumanOutcome } from "../human-desk/VerifiedHumanOutcome.ts";
 
 /**
- * Input to humanDesk.recordStep.v1: commit the final fact, update the step row and waiters, and enqueue one closing signal per waiter in one transaction. Identity is (workflowId, effectSeq). workflowId, stepId and outcome.stepId must identify the same step (rule record-step-bound). For a done outcome, recordStep must resolve verificationEvidenceRef against stored observations of the same project and step and refuse with UNVERIFIED_CLOSING_EVIDENCE when it is missing or refers to a report.
+ * Commit the final fact and enqueue one closing signal per remaining waiter in one transaction keyed by (workflowId, effectSeq). Bind workflowId, stepId and outcome.stepId to one step. Under the step row lock shared with joins, withdrawals and reports, mark every stored report without a workflow judgment as late_report. No late-report call is needed. Require a stored owner decline for owner_cancelled or a last withdrawal with no remaining waiters for item_cancelled. For done, resolve verificationEvidenceRef to a stored met observation for this project and step or refuse with UNVERIFIED_CLOSING_EVIDENCE.
  */
 export interface RecordStepRequest {
   workflowId: string;

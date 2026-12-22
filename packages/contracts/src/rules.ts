@@ -74,6 +74,7 @@ export const RULES = [
   "correction-chain",
   ...SHIP_RULES,
   "human-step-verified",
+  "step-notice-observation",
   "record-step-bound",
   "assignment-consistent",
   "human-step-size",
@@ -2333,6 +2334,32 @@ function utf8ByteLength(text: string): number {
   return bytes;
 }
 
+/** Reminders and outcomes read stored state. Other notices describe the exact check that triggered them. */
+function stepNoticeObservation(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.noticeSeq !== "number" || typeof node.stepId !== "string" || typeof node.notice !== "string") {
+    return [];
+  }
+  const violation = (what: string): RuleViolation[] => [
+    { rule: "step-notice-observation", path: `${path}/observation`, what },
+  ];
+  const observation = node.observation;
+  if (node.notice === "reminder" || node.notice === "outcome") {
+    return observation === undefined ? [] : violation(`${node.notice} carries no observation`);
+  }
+  if (!isRecord(observation)) return violation(`${node.notice} needs its triggering observation`);
+  if (observation.stepId !== node.stepId) return violation("observation belongs to another step");
+  if (node.notice === "instructions" && observation.variant === "met") {
+    return violation("a met check skips handover");
+  }
+  if (node.notice === "diagnosis" && observation.variant !== "unmet" && observation.variant !== "not_found") {
+    return violation("diagnosis requires an unmet or not_found check");
+  }
+  if (node.notice === "verification_delayed" && observation.variant !== "unavailable") {
+    return violation("verification_delayed requires an unavailable check");
+  }
+  return [];
+}
+
 /**
  * Shape-local invariants for a done VerifiedHumanOutcome: verificationEvidenceRef must be a "met"
  * observation reference belonging to the same step, and observationHistory / reportHistory sequence
@@ -2536,6 +2563,19 @@ function humanStepView(node: Readonly<Record<string, unknown>>, path: string): R
       path,
       what: `state ${node.state} requires instructions`,
     });
+  }
+  if (Array.isArray(node.reports.items)) {
+    const closed = node.state === "done" || node.state === "cancelled";
+    const forbidden = closed ? "pending" : "late_report";
+    for (const [index, report] of node.reports.items.entries()) {
+      if (isRecord(report) && report.disposition === forbidden) {
+        out.push({
+          rule: "human-step-view",
+          path: `${path}/reports/items/${index}/disposition`,
+          what: `a ${node.state} step cannot have a ${forbidden} report`,
+        });
+      }
+    }
   }
   return out;
 }
@@ -2750,6 +2790,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...toolPrivileged(node, path),
       ...shipRules(node, path, context.schemaId),
       ...humanStepVerified(node, path),
+      ...stepNoticeObservation(node, path),
       ...recordStepBound(node, path),
       ...assignmentConsistent(node, path),
       ...humanStepSize(node, path),

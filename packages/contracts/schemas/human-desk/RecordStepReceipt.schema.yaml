@@ -4,11 +4,12 @@ title: RecordStepReceipt
 $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  Result of humanDesk.recordStep.v1: the recorded fact reference, the count of waiters notified, and the
-  commit timestamp.
+  The committed fact, remaining waiters notified and number of previously unjudged reports
+  marked late_report at close. Later reports are marked late by the route under the same lock
+  and never change this receipt.
 type: object
 additionalProperties: false
-required: [stepId, factRef, notifiedWaiters, recordedAt]
+required: [stepId, factRef, notifiedWaiters, lateReports, recordedAt]
 properties:
   stepId: { $ref: "urn:factory:common:Id:1" }
   factRef: { $ref: "urn:factory:common:Id:1" }
@@ -16,4 +17,5 @@ properties:
     type: integer
     minimum: 0
     maximum: 9007199254740991
+  lateReports: { type: integer, minimum: 0, maximum: 9007199254740991 }
   recordedAt: { $ref: "urn:factory:common:Instant:1" }

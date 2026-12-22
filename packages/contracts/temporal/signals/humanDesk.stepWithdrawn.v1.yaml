@@ -6,7 +6,7 @@ callers:
 receivers:
   - humanDesk.HumanStepWorkflow
 input: urn:factory:human-desk:HumanStepWithdrawnSignal:1
-identity: stepKey
+identity: stepAssignmentId
 authority: workflowControl
 evidence:
   - HumanStepWithdrawn

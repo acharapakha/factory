@@ -6,7 +6,7 @@ callers:
 receivers:
   - humanDesk.HumanStepWorkflow
 input: urn:factory:human-desk:HumanReportRef:1
-identity: stepKey
+identity: reportId
 authority: authenticatedDispatcher
 evidence:
   - HumanReportReceived

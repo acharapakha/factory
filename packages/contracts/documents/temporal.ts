@@ -27,11 +27,14 @@ import type { HumanStepWithdrawnSignal } from "../generated/types/human-desk/Hum
 import type { OpenStepRequest } from "../generated/types/human-desk/OpenStepRequest.ts";
 import type { OpenStepResult } from "../generated/types/human-desk/OpenStepResult.ts";
 import type { PolicyApprovalRequest } from "../generated/types/human-desk/PolicyApprovalRequest.ts";
+import type { RecordReportReceipt } from "../generated/types/human-desk/RecordReportReceipt.ts";
+import type { RecordReportRequest } from "../generated/types/human-desk/RecordReportRequest.ts";
 import type { RecordStepReceipt } from "../generated/types/human-desk/RecordStepReceipt.ts";
 import type { RecordStepRequest } from "../generated/types/human-desk/RecordStepRequest.ts";
 import type { StepNotificationReceipt } from "../generated/types/human-desk/StepNotificationReceipt.ts";
 import type { StepNotificationRequest } from "../generated/types/human-desk/StepNotificationRequest.ts";
 import type { VerifiedHumanOutcome } from "../generated/types/human-desk/VerifiedHumanOutcome.ts";
+import type { WithdrawWaiterResult } from "../generated/types/human-desk/WithdrawWaiterResult.ts";
 import type { AdmissionAssessment } from "../generated/types/intake/AdmissionAssessment.ts";
 import type { AdmissionResult } from "../generated/types/intake/AdmissionResult.ts";
 import type { IntakeRef } from "../generated/types/intake/IntakeRef.ts";
@@ -171,8 +174,10 @@ export const activityNames = [
   "humanDesk.notifyStep.v1",
   "humanDesk.observeStep.v1",
   "humanDesk.openStep.v1",
+  "humanDesk.recordReport.v1",
   "humanDesk.recordStep.v1",
   "humanDesk.requestStep.v1",
+  "humanDesk.withdrawWaiter.v1",
   "intake.admitLinked.v1",
   "intake.prepareAdmission.v1",
   "knowledge.recordAdr.v1",
@@ -251,8 +256,14 @@ export const activities = {
   "humanDesk.notifyStep.v1": { kind: "activity", name: "humanDesk.notifyStep.v1", execution: "control" } as const,
   "humanDesk.observeStep.v1": { kind: "activity", name: "humanDesk.observeStep.v1", execution: "control" } as const,
   "humanDesk.openStep.v1": { kind: "activity", name: "humanDesk.openStep.v1", execution: "control" } as const,
+  "humanDesk.recordReport.v1": { kind: "activity", name: "humanDesk.recordReport.v1", execution: "control" } as const,
   "humanDesk.recordStep.v1": { kind: "activity", name: "humanDesk.recordStep.v1", execution: "control" } as const,
   "humanDesk.requestStep.v1": { kind: "activity", name: "humanDesk.requestStep.v1", execution: "control" } as const,
+  "humanDesk.withdrawWaiter.v1": {
+    kind: "activity",
+    name: "humanDesk.withdrawWaiter.v1",
+    execution: "control",
+  } as const,
   "intake.admitLinked.v1": { kind: "activity", name: "intake.admitLinked.v1", execution: "control" } as const,
   "intake.prepareAdmission.v1": { kind: "activity", name: "intake.prepareAdmission.v1", execution: "control" } as const,
   "knowledge.recordAdr.v1": { kind: "activity", name: "knowledge.recordAdr.v1", execution: "control" } as const,
@@ -380,8 +391,10 @@ export interface AllActivities {
   readonly "humanDesk.notifyStep.v1": (input: StepNotificationRequest) => Promise<StepNotificationReceipt>;
   readonly "humanDesk.observeStep.v1": (input: HumanStepObservationRequest) => Promise<ExternalObservation>;
   readonly "humanDesk.openStep.v1": (input: OpenStepRequest) => Promise<OpenStepResult>;
+  readonly "humanDesk.recordReport.v1": (input: RecordReportRequest) => Promise<RecordReportReceipt>;
   readonly "humanDesk.recordStep.v1": (input: RecordStepRequest) => Promise<RecordStepReceipt>;
   readonly "humanDesk.requestStep.v1": (input: HumanStepRequest) => Promise<HumanStepRef | HumanStepRefusal>;
+  readonly "humanDesk.withdrawWaiter.v1": (input: HumanStepWithdrawnSignal) => Promise<WithdrawWaiterResult>;
   readonly "intake.admitLinked.v1": (input: LinkedIntakeRequest) => Promise<AdmissionResult>;
   readonly "intake.prepareAdmission.v1": (input: IntakeRef) => Promise<AdmissionAssessment>;
   readonly "knowledge.recordAdr.v1": (input: OutcomeInputs) => Promise<ArchitectureOutcomeRef>;

@@ -73,6 +73,8 @@ export interface TemporalDeclaration {
     | "stepKey"
     | "stepNoticeSeq"
     | "stepObservationSeq"
+    | "stepAssignmentId"
+    | "reportId"
     | "workflowEffectSeq"
     | "requestIdentity"
     | "none";

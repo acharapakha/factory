@@ -2,7 +2,7 @@ import type { Id } from "../common/Id.ts";
 import type { Instant } from "../common/Instant.ts";
 
 /**
- * Result of humanDesk.notifyStep.v1: the notification ID and delivery timestamp.
+ * The notice ID and time sent to the desk for delivery. Only the broker can confirm delivery to the assignee.
  */
 export interface StepNotificationReceipt {
   notificationId: Id;

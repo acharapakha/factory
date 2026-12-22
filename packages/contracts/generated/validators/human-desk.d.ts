@@ -24,6 +24,8 @@ import type { OpenStepRequest } from "../types/human-desk/OpenStepRequest.ts";
 import type { OpenStepResult } from "../types/human-desk/OpenStepResult.ts";
 import type { PolicyApprovalRequest } from "../types/human-desk/PolicyApprovalRequest.ts";
 import type { RecipeText } from "../types/human-desk/RecipeText.ts";
+import type { RecordReportReceipt } from "../types/human-desk/RecordReportReceipt.ts";
+import type { RecordReportRequest } from "../types/human-desk/RecordReportRequest.ts";
 import type { RecordStepReceipt } from "../types/human-desk/RecordStepReceipt.ts";
 import type { RecordStepRequest } from "../types/human-desk/RecordStepRequest.ts";
 import type { RemindSchedule } from "../types/human-desk/RemindSchedule.ts";
@@ -33,6 +35,7 @@ import type { StepObservation } from "../types/human-desk/StepObservation.ts";
 import type { StepObservationRef } from "../types/human-desk/StepObservationRef.ts";
 import type { StepReportRef } from "../types/human-desk/StepReportRef.ts";
 import type { VerifiedHumanOutcome } from "../types/human-desk/VerifiedHumanOutcome.ts";
+import type { WithdrawWaiterResult } from "../types/human-desk/WithdrawWaiterResult.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
 interface Validator<T> {
@@ -65,6 +68,8 @@ export declare const validateOpenStepRequest: Validator<OpenStepRequest>;
 export declare const validateOpenStepResult: Validator<OpenStepResult>;
 export declare const validatePolicyApprovalRequest: Validator<PolicyApprovalRequest>;
 export declare const validateRecipeText: Validator<RecipeText>;
+export declare const validateRecordReportReceipt: Validator<RecordReportReceipt>;
+export declare const validateRecordReportRequest: Validator<RecordReportRequest>;
 export declare const validateRecordStepReceipt: Validator<RecordStepReceipt>;
 export declare const validateRecordStepRequest: Validator<RecordStepRequest>;
 export declare const validateRemindSchedule: Validator<RemindSchedule>;
@@ -74,3 +79,4 @@ export declare const validateStepObservation: Validator<StepObservation>;
 export declare const validateStepObservationRef: Validator<StepObservationRef>;
 export declare const validateStepReportRef: Validator<StepReportRef>;
 export declare const validateVerifiedHumanOutcome: Validator<VerifiedHumanOutcome>;
+export declare const validateWithdrawWaiterResult: Validator<WithdrawWaiterResult>;
