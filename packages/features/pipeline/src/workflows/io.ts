@@ -2,11 +2,13 @@
 // request and answer (`implementActivity`), so the one cast per call names a type that was checked there.
 
 import type { AllActivities } from "@acharapakha/factory-contracts/temporal";
-import { ActivityFailure, type ActivityOptions } from "@temporalio/workflow";
+import { ActivityFailure, type ActivityOptions, ApplicationFailure } from "@temporalio/workflow";
 import { type ActivityName, callActivity } from "./generated/calls.ts";
 
 type Activity<N extends ActivityName> = AllActivities[N];
 
+/** What a call answers about a revision that is gone; from the ship plan it means that there is no head to ship. */
+export const NOTHING_TO_SHIP = "stale_revision";
 /** Answers that another attempt cannot change. */
 const FINAL = [
   "invalid_request",
@@ -16,6 +18,7 @@ const FINAL = [
   "attempt_superseded",
   "project_required",
   "unroutable",
+  NOTHING_TO_SHIP,
   "runtime_revoked",
   "MIGRATION_REQUIRED",
   "AUTH_ISOLATION_UNSUPPORTED",
@@ -35,6 +38,17 @@ export async function orNull<T>(call: Promise<T>): Promise<T | null> {
   } catch (error) {
     if (error instanceof ActivityFailure) return null;
     throw error;
+  }
+}
+
+/** The call's answer, or the type of the failure that ended it for good. */
+export async function orFailure<T>(call: Promise<T>): Promise<{ readonly answer: T } | { readonly failure: string }> {
+  try {
+    return { answer: await call };
+  } catch (error) {
+    if (!(error instanceof ActivityFailure)) throw error;
+    const { cause } = error;
+    return { failure: (cause instanceof ApplicationFailure ? cause.type : null) ?? "unknown" };
   }
 }
 
@@ -67,6 +81,7 @@ export function declaredCalls(workflowId: string, count: () => number) {
     releaseLeases: counted(((i) => callActivity("lease.release.v1", CONTROL, i)) as Activity<"lease.release.v1">),
     requestHumanStep: counted(((i) =>
       callActivity("humanDesk.requestStep.v1", CONTROL, i)) as Activity<"humanDesk.requestStep.v1">),
+    planShip: counted(((i) => callActivity("gate.planShip.v1", CONTROL, i)) as Activity<"gate.planShip.v1">),
     proposeEffect: counted(((i) => callActivity("effect.propose.v1", CONTROL, i)) as Activity<"effect.propose.v1">),
     dispatchStep: counted(((i) => callActivity("effect.dispatch.v1", DISPATCH, i)) as Activity<"effect.dispatch.v1">),
     probeStep: counted(((i) => callActivity("effect.probe.v1", CONTROL, i)) as Activity<"effect.probe.v1">),

@@ -2,7 +2,7 @@
 // continue-as-new carries all of it and a new field cannot be forgotten.
 
 import type {
-  EffectProposal,
+  CheckInOccurrence,
   HumanStepRefusal,
   HumanStepRequest,
   HumanStepRequestedSignal,
@@ -42,19 +42,12 @@ export interface TaskPlan {
   readonly humanSetup?: HumanStepRequest["origin"];
 }
 
-/** The ship stage's effect operation: its proposal without the identities the workflow adds. */
-export interface ShipOperation extends Omit<EffectProposal, "commandId" | "scope"> {
-  /** The step whose completion makes the merged revision. */
-  readonly mergeStepId: Id;
-}
-
 export interface StagePlan {
+  /** A stage with `ship_gate` ships: its operation is planned once the work exists, at every pass. */
   readonly gates: StageBinding["gates"];
   readonly tasks: readonly TaskPlan[];
   /** The stage plans its tasks before running them. */
   readonly fanOut?: boolean;
-  /** Present exactly when `gates` holds `ship_gate`. */
-  readonly ship?: ShipOperation;
 }
 
 interface ItemConfig {
@@ -65,8 +58,11 @@ interface ItemConfig {
   readonly stagePlans: Readonly<Record<string, StagePlan>>;
   readonly lineageDepth: number;
   readonly riskRef: Id;
-  /** How sure triage is of the work type; below the threshold the item waits in `awaiting_type`. */
-  readonly typeConfidence: { readonly value: number; readonly threshold: number };
+  /**
+   * How sure triage is of the work type; below the threshold the item waits in `awaiting_type`. Absent when the
+   * type was given, so there is nothing to ask.
+   */
+  readonly typeConfidence?: { readonly value: number; readonly threshold: number };
   readonly observeWindowMs: number;
   readonly historySoftLimit: number;
 }
@@ -77,6 +73,19 @@ export interface WorkItemStart extends ItemConfig {
   /** The items waiting on this one. */
   readonly waiters: readonly ItemId[];
 }
+
+/** The states of the ship_stage machine. */
+export type ShipPhase =
+  | "planning"
+  | "assessing"
+  | "awaiting_approval"
+  | "dispatching"
+  | "awaiting_ci"
+  | "reassessing"
+  | "recording"
+  | "shipped"
+  | "finding"
+  | "escalated";
 
 /** The approval the ship gate waits for or acts under. */
 export interface Approval {
@@ -116,6 +125,8 @@ export interface WorkItemState extends ItemConfig {
   /** The waits already over for an assignment, closed or withdrawn: a late or repeated request starts none again. */
   endedSteps: (Pick<HumanStepRequestedSignal, "stepId" | "assignmentId"> & { readonly by: "closed" | "withdrawn" })[];
   approval: Approval | null;
+  /** Where the ship stage is; null before the item's first one. */
+  shipPhase: ShipPhase | null;
   /** The effect operation of the current ship stage. */
   operation: OperationPlan | null;
   /** Every approval ever asked for. None is asked for or accepted a second time, whatever became of it. */
@@ -130,6 +141,10 @@ export interface WorkItemState extends ItemConfig {
   lastRefusal: HumanStepRefusal | null;
   /** Why the last stage escalated or the item stopped. */
   lastEscalation: string | null;
+  /** Why no run can finish the stage any more, once that is known; the item then ends with this reason. */
+  unfinishable: string | null;
+  /** The check-ins runs reported as due. Nobody looked at any of them: each was released for the run to go on. */
+  releasedCheckIns: (Pick<CheckInOccurrence, "runId" | "trigger"> & { readonly triggerId: Id })[];
   continuedRuns: number;
 }
 

@@ -1,0 +1,169 @@
+{
+  "description": "Ship stage of a work item: each pass plans the operation for the current head, gets the owner's approval, sends its steps and waits for CI before the merge. A finding leaves the stage and routing decides where it leads",
+  "initial": "planning",
+  "states": [
+    "planning",
+    "assessing",
+    "awaiting_approval",
+    "dispatching",
+    "awaiting_ci",
+    "reassessing",
+    "recording",
+    "shipped",
+    "finding",
+    "escalated"
+  ],
+  "final": ["shipped", "finding", "escalated"],
+  "events": [
+    "ship_planned",
+    "nothing_to_ship",
+    "plan_refused",
+    "owner_required",
+    "gate_failed",
+    "gate_unusable",
+    "approved",
+    "rejected",
+    "approval_unusable",
+    "approval_lost",
+    "ci_pending",
+    "merge_denied",
+    "target_moved",
+    "operation_stopped",
+    "all_steps_verified",
+    "wait_ended",
+    "wait_exhausted",
+    "ci_failed",
+    "denial_stands",
+    "acceptance_stored",
+    "acceptance_missing"
+  ],
+  "transitions": [
+    {
+      "from": "planning",
+      "event": "ship_planned",
+      "to": "assessing"
+    },
+    {
+      "from": "planning",
+      "event": "nothing_to_ship",
+      "to": "finding"
+    },
+    {
+      "from": "planning",
+      "event": "plan_refused",
+      "to": "escalated"
+    },
+    {
+      "from": "assessing",
+      "event": "owner_required",
+      "to": "awaiting_approval"
+    },
+    {
+      "from": "assessing",
+      "event": "gate_failed",
+      "to": "finding"
+    },
+    {
+      "from": "assessing",
+      "event": "gate_unusable",
+      "to": "escalated"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "approved",
+      "to": "dispatching"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "rejected",
+      "to": "finding"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "approval_unusable",
+      "to": "escalated"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "approval_lost",
+      "to": "planning",
+      "guard": "may_ask_again"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "approval_lost",
+      "to": "escalated"
+    },
+    {
+      "from": "dispatching",
+      "event": "ci_pending",
+      "to": "awaiting_ci"
+    },
+    {
+      "from": "dispatching",
+      "event": "merge_denied",
+      "to": "reassessing"
+    },
+    {
+      "from": "dispatching",
+      "event": "approval_lost",
+      "to": "planning",
+      "guard": "may_ask_again"
+    },
+    {
+      "from": "dispatching",
+      "event": "approval_lost",
+      "to": "escalated"
+    },
+    {
+      "from": "dispatching",
+      "event": "target_moved",
+      "to": "finding"
+    },
+    {
+      "from": "dispatching",
+      "event": "operation_stopped",
+      "to": "escalated"
+    },
+    {
+      "from": "dispatching",
+      "event": "all_steps_verified",
+      "to": "recording"
+    },
+    {
+      "from": "awaiting_ci",
+      "event": "wait_ended",
+      "to": "dispatching"
+    },
+    {
+      "from": "awaiting_ci",
+      "event": "wait_exhausted",
+      "to": "escalated"
+    },
+    {
+      "from": "reassessing",
+      "event": "ci_failed",
+      "to": "finding"
+    },
+    {
+      "from": "reassessing",
+      "event": "target_moved",
+      "to": "finding"
+    },
+    {
+      "from": "reassessing",
+      "event": "denial_stands",
+      "to": "escalated"
+    },
+    {
+      "from": "recording",
+      "event": "acceptance_stored",
+      "to": "shipped"
+    },
+    {
+      "from": "recording",
+      "event": "acceptance_missing",
+      "to": "escalated"
+    }
+  ]
+}

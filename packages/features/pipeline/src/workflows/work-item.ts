@@ -3,12 +3,14 @@
 
 import type {
   BoundIntakeSignal,
+  CheckInOccurrence,
   HumanStepClosedSignal,
   HumanStepRequestedSignal,
   MigrationRequiredSignal,
   OwnerCommand,
   PipelineApprovalResolved,
   ReleaseRevoked,
+  SuccessorRequestedSignal,
   WorkDefinition,
 } from "@acharapakha/factory-contracts";
 import { type ValidWorkType, validateWorkType } from "@acharapakha/factory-domain/work";
@@ -64,6 +66,7 @@ function initialState(start: WorkItemStart, initialStage: string): WorkItemState
     setups: {},
     endedSteps: [],
     approval: null,
+    shipPhase: null,
     operation: null,
     usedApprovals: [],
     migrations: [],
@@ -72,6 +75,8 @@ function initialState(start: WorkItemStart, initialStage: string): WorkItemState
     runsStopped: false,
     lastRefusal: null,
     lastEscalation: null,
+    unfinishable: null,
+    releasedCheckIns: [],
     continuedRuns: 0,
   };
 }
@@ -109,6 +114,15 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   setHandler(receiveSignal("pipeline.humanStepClosed.v1"), (raw) => {
     const closed = raw as HumanStepClosedSignal;
     if (closed.projectId === state.projectId) run.post("step", () => run.closeHumanStep(closed));
+  });
+  setHandler(receiveSignal("pipeline.checkInDue.v1"), (raw) => {
+    const due = raw as CheckInOccurrence;
+    if (due.projectId === state.projectId && due.itemId === state.itemId)
+      run.post("step", () => run.releaseCheckIn(due));
+  });
+  setHandler(receiveSignal("pipeline.successorRequested.v1"), (raw) => {
+    const { projectId, assignmentId, runId } = raw as SuccessorRequestedSignal;
+    if (projectId === state.projectId) run.post("step", async () => run.refuseSuccessor(runId, assignmentId));
   });
   setHandler(receiveUpdate("pipeline.ownerCommand.v1"), (...[raw]: unknown[]) => run.submit(raw as OwnerCommand), {
     validator: (...[raw]: unknown[]) => {
@@ -215,7 +229,7 @@ async function admit(run: ItemRun, def: ValidWorkType): Promise<boolean> {
     });
     admitted = true;
   }
-  const { value: confidence, threshold: confidenceThreshold } = typeConfidence;
+  const { value: confidence, threshold: confidenceThreshold } = typeConfidence ?? { value: 1, threshold: 1 };
   const workType = { id: typeId, requiredOutputs: def.definition.requiredOutputs.map(({ outputId }) => outputId) };
   await run.item({ type: "triage_started" });
   await run.item({ type: "type_proposed", workType, confidence, confidenceThreshold });

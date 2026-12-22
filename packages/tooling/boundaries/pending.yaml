@@ -65,7 +65,6 @@ pipeline:
     - pipeline.assessStage.v1
     - pipeline.checkInAdviceAccepted.v1
     - pipeline.checkInAnswered.v1
-    - pipeline.checkInDue.v1
     - pipeline.checkInTurnClosed.v1
     - pipeline.leaseDenied.v1
     - pipeline.leaseGranted.v1
@@ -75,11 +74,9 @@ pipeline:
     - pipeline.runWait.v1
     - pipeline.snapshotActivated.v1
     - pipeline.spawnRequested.v1
-    - pipeline.successorRequested.v1
     - pipeline.validatorRequested.v1
   caller:
     - checkIn.prepare.v1
-    - gate.planShip.v1
     - humanDesk.checkInQuestion.v1
     - intake.admitLinked.v1
     - knowledge.recordAdr.v1
@@ -98,14 +95,12 @@ pipeline:
     - remediation.rebuildDerived.v1
     - remediation.tombstone.v1
     - remediation.verifyRotation.v1
-    - session.checkInGate.v1
     - session.spawnResolved.v1
     - session.successorStarted.v1
     - settings.recordItemExtension.v1
   receiver:
     - pipeline.checkInAdviceAccepted.v1
     - pipeline.checkInAnswered.v1
-    - pipeline.checkInDue.v1
     - pipeline.checkInTurnClosed.v1
     - pipeline.leaseDenied.v1
     - pipeline.leaseGranted.v1
@@ -113,7 +108,6 @@ pipeline:
     - pipeline.runWait.v1
     - pipeline.snapshotActivated.v1
     - pipeline.spawnRequested.v1
-    - pipeline.successorRequested.v1
     - pipeline.validatorRequested.v1
 projects:
   implementer:

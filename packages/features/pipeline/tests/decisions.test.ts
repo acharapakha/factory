@@ -1,8 +1,16 @@
 // The workflow's own choices, without Temporal: the cases that are too many or too rare to run as a workflow.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
-import type { GateVerdict, OwnerCommand, RunId, StageEvidence, WorkDefinition } from "@acharapakha/factory-contracts";
+import type {
+  GateVerdict,
+  OwnerCommand,
+  RunId,
+  ShipPlan,
+  StageEvidence,
+  WorkDefinition,
+} from "@acharapakha/factory-contracts";
 import type { AssignmentId, Instant, ItemId, ProjectId } from "@acharapakha/factory-contracts/kernel";
 import {
   type StageState,
@@ -10,8 +18,18 @@ import {
   type ValidWorkType,
   validateWorkType,
 } from "@acharapakha/factory-domain/work";
-import { type Approval, decisions, type StagePlan } from "../src/workflows/index.ts";
-import { approvalScope, DIGEST, OTHER_DIGEST, SHIP, SHIP_OPERATION, stage, task, workType } from "./harness.ts";
+import { type Approval, decisions, type ShipPhase, type StagePlan } from "../src/workflows/index.ts";
+import {
+  approvalScope,
+  DIGEST,
+  OTHER_DIGEST,
+  PROJECT,
+  shipPlan,
+  shippedType,
+  stage,
+  task,
+  workType,
+} from "./harness.ts";
 
 function valid(definition: WorkDefinition): ValidWorkType {
   const result = validateWorkType(definition);
@@ -26,19 +44,6 @@ describe("planProblem", () => {
     ["a stage without a plan", workType("build", "ship"), { build }, /has no plan/],
     ["a stage without work", workType("build"), { build: stage() }, /nothing to do/],
     ["a gate no call assesses", workType("build"), { build: { ...build, gates: ["quorum"] } }, /does not carry/],
-    ["a ship operation without a gate", workType("ship"), { ship: { ...SHIP, gates: [] } }, /exactly when/],
-    [
-      "an operation without its merge step",
-      workType("ship"),
-      { ship: { ...SHIP, ship: { ...SHIP_OPERATION, mergeStepId: "none" } } },
-      /no step none/,
-    ],
-    [
-      "an effect the type does not permit",
-      { ...workType("ship"), permittedEffectClasses: [] },
-      { ship: SHIP },
-      /does not permit/,
-    ],
     ["tasks in a circle", workType("build"), { build: stage(task("a", "x", ["b"]), task("b", "x", ["a"])) }, /depends/],
     ["a task planned twice", workType("build"), { build: stage(task("a"), task("a")) }, /twice/],
     [
@@ -53,6 +58,27 @@ describe("planProblem", () => {
       assert.match(decisions.planProblem(valid(definition), plans) ?? "", problem);
     });
   }
+});
+
+// Why: the shipped types are data. The small one must start and the full one must not, before a run is paid for.
+describe("the shipped ticket types", () => {
+  const shipped = (file: "ticket" | "ticket-first") => {
+    const { entry, stagePlans } = shippedType(file);
+    return { entry, problem: decisions.planProblem(valid(entry.definition), stagePlans) };
+  };
+
+  test("the type without a validator can be carried out, and says so", () => {
+    const { entry, problem } = shipped("ticket-first");
+    assert.equal(problem, null);
+    assert.equal(entry.definition.typeId, "ticket_without_validation");
+    assert.match(entry.description, /No second agent validates the work/);
+    assert.equal(entry.mergePolicy, "human_only");
+    assert.ok(!entry.stageBindings.some(({ primaryRole }) => primaryRole === "validator"));
+  });
+
+  test("the full type is refused with its reason", () => {
+    assert.match(shipped("ticket").problem ?? "", /requires outputs or checkpoints/);
+  });
 });
 
 // Why: a command no contract can carry out must be refused with its reason, so the owner never sees a false "applied".
@@ -127,7 +153,52 @@ describe("leaseRelease", () => {
   }
 });
 
+interface Machine {
+  readonly states: readonly ShipPhase[];
+  readonly transitions: readonly {
+    readonly from: ShipPhase;
+    readonly event: decisions.ShipEvent;
+    readonly to: ShipPhase;
+    readonly guard?: string;
+  }[];
+}
+
 describe("the ship gate", () => {
+  const plan = shipPlan({ projectId: PROJECT, itemId: "item-1" as ItemId, traversalId: "trv-1" });
+
+  // Why: the workflow cannot import the generated table, so this is what keeps its own copy the simulated machine.
+  test("moves exactly as its machine file says", () => {
+    const { states, transitions }: Machine = JSON.parse(
+      readFileSync(new URL("../machines/ship_stage.machine.json", import.meta.url), "utf8"),
+    );
+    for (const phase of states) {
+      for (const { event } of transitions) {
+        for (const mayAskAgain of [true, false]) {
+          const fires = transitions.find((t) => t.from === phase && t.event === event && (!t.guard || mayAskAgain));
+          const to = decisions.shipTransition(phase, event, mayAskAgain);
+          assert.equal(to, fires?.to ?? null, `${phase} ${event}`);
+        }
+      }
+    }
+  });
+
+  // Why: the plan comes from outside at every pass. One that cannot be carried out must not reach the owner.
+  test("a plan that cannot be carried out is refused", () => {
+    const { proposal } = plan;
+    const [push, merge] = proposal.steps;
+    assert.ok(push && merge);
+    const problem = (change: Partial<ShipPlan["proposal"]>, mergeStepId = "merge", permitted = ["git_push", "merge"]) =>
+      decisions.shipPlanProblem(valid({ ...workType("ship"), permittedEffectClasses: permitted }), {
+        proposal: { ...proposal, ...change },
+        mergeStepId,
+      });
+    assert.equal(problem({}), null);
+    assert.equal(problem({ steps: [push, { ...merge, dependsOn: ["none"] }] }), "ship_plan_unknown_dependency");
+    assert.equal(problem({}, "none"), "ship_plan_without_merge_step");
+    assert.equal(problem({}, "merge", ["merge"]), "ship_plan_effect_not_permitted");
+    assert.equal(problem({}, "merge", ["git_push"]), "ship_plan_effect_not_permitted");
+  });
+
   // Why: an approval of less than the whole operation would let a step run without authority.
   test("a scope that misses a step is not put to the owner", () => {
     const verdict = (...stepIds: string[]): GateVerdict => ({
@@ -136,8 +207,8 @@ describe("the ship gate", () => {
       reasons: ["one_way_door"],
       approvalScope: approvalScope("appr-1", stepIds),
     });
-    assert.equal(decisions.gateDecision(verdict("prepare", "merge"), SHIP_OPERATION).next, "ask");
-    assert.equal(decisions.gateDecision(verdict("merge"), SHIP_OPERATION).next, "leave");
+    assert.equal(decisions.gateDecision(verdict("prepare", "merge"), plan.proposal).next, "ask");
+    assert.equal(decisions.gateDecision(verdict("merge"), plan.proposal).next, "leave");
   });
 
   // Why: a late or foreign answer must never turn into an approval, and a denial must stay one.

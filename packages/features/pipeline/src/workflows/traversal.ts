@@ -5,7 +5,7 @@ import type { RunId } from "@acharapakha/factory-contracts/kernel";
 import { reconcileBackoffMs } from "@acharapakha/factory-domain/effects";
 import type { StageState, ValidWorkType } from "@acharapakha/factory-domain/work";
 import { ApplicationFailure, ParentClosePolicy, uuid4 } from "@temporalio/workflow";
-import { type GateExit, type NextStage, nextStage, startable, taskMove } from "./decisions.ts";
+import { type GateExit, type NextStage, nextStage, ships, startable, taskMove } from "./decisions.ts";
 import { startChild } from "./generated/calls.ts";
 import { type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
 import { ship } from "./ship-stage.ts";
@@ -44,7 +44,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
       for (const { tag, assignmentId } of run.taskStates()) {
         if (tag === "cancelled") state.tasks[assignmentId] = { tag: "pending", assignmentId };
       }
-      exit = await passThrough(run, plan, scope, trigger);
+      exit = await passThrough(run, def, plan, scope, trigger);
     } catch (error) {
       state.awaitedEvidence = null;
       if (!(error instanceof RuntimeRevoked)) throw error;
@@ -63,6 +63,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
 /** The stage from its runtime to its gates; a revocation throws `RuntimeRevoked` out of any wait in it. */
 async function passThrough(
   run: ItemRun,
+  def: ValidWorkType,
   plan: StagePlan,
   scope: Parameters<typeof selectRuntime>[1],
   trigger: ResolutionScope["trigger"],
@@ -72,7 +73,7 @@ async function passThrough(
     await run.stage({ type: "plan_accepted", taskIds: plan.tasks.map(({ taskId }) => taskId) });
   }
   if (!(await runTasks(run, plan, runtime))) return { result: "clean" };
-  const exit: GateExit = plan.ship === undefined ? { result: "clean" } : await ship(run, scope, plan.ship);
+  const exit: GateExit = ships(plan) ? await ship(run, def, scope) : { result: "clean" };
   return exit.result === "clean" || exit.result === "shipped" ? assess(run, scope, exit) : exit;
 }
 
@@ -180,6 +181,11 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime): P
   const { state } = run;
   for (;;) {
     await run.running();
+    if (state.unfinishable !== null) {
+      await run.cancelTasks("unfinishable");
+      await run.joinRuns();
+      await run.stop(state.unfinishable);
+    }
     switch (taskMove(plan.tasks, state.tasks)) {
       case "failed": {
         const failed = run.taskStates().find((task) => task.tag === "failed");
@@ -196,7 +202,10 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime): P
         for (const task of startable(plan.tasks, state.tasks)) await startTask(run, task, runtime);
         break;
       case "wait":
-        await run.waitUntil(() => taskMove(plan.tasks, state.tasks) !== "wait" || state.item.tag !== "running");
+        await run.waitUntil(
+          () =>
+            taskMove(plan.tasks, state.tasks) !== "wait" || state.item.tag !== "running" || state.unfinishable !== null,
+        );
     }
   }
 }

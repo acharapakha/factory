@@ -1,0 +1,188 @@
+// generated from machines/ship_stage.machine.json by `sim gen`; do not edit
+
+export const SHIP_STAGE_STATES = [
+  "planning",
+  "assessing",
+  "awaiting_approval",
+  "dispatching",
+  "awaiting_ci",
+  "reassessing",
+  "recording",
+  "shipped",
+  "finding",
+  "escalated",
+] as const;
+export const SHIP_STAGE_FINAL = [
+  "shipped",
+  "finding",
+  "escalated",
+] as const;
+export const SHIP_STAGE_EVENTS = [
+  "ship_planned",
+  "nothing_to_ship",
+  "plan_refused",
+  "owner_required",
+  "gate_failed",
+  "gate_unusable",
+  "approved",
+  "rejected",
+  "approval_unusable",
+  "approval_lost",
+  "ci_pending",
+  "merge_denied",
+  "target_moved",
+  "operation_stopped",
+  "all_steps_verified",
+  "wait_ended",
+  "wait_exhausted",
+  "ci_failed",
+  "denial_stands",
+  "acceptance_stored",
+  "acceptance_missing",
+] as const;
+export const SHIP_STAGE_GUARDS = [
+  "may_ask_again",
+] as const;
+
+export type ShipStageTag = (typeof SHIP_STAGE_STATES)[number];
+export type ShipStageEventType = (typeof SHIP_STAGE_EVENTS)[number];
+export type ShipStageGuard = (typeof SHIP_STAGE_GUARDS)[number];
+export type ShipStageTransitionId =
+  | "planning.ship_planned.assessing"
+  | "planning.nothing_to_ship.finding"
+  | "planning.plan_refused.escalated"
+  | "assessing.owner_required.awaiting_approval"
+  | "assessing.gate_failed.finding"
+  | "assessing.gate_unusable.escalated"
+  | "awaiting_approval.approved.dispatching"
+  | "awaiting_approval.rejected.finding"
+  | "awaiting_approval.approval_unusable.escalated"
+  | "awaiting_approval.approval_lost.planning"
+  | "awaiting_approval.approval_lost.escalated"
+  | "dispatching.ci_pending.awaiting_ci"
+  | "dispatching.merge_denied.reassessing"
+  | "dispatching.approval_lost.planning"
+  | "dispatching.approval_lost.escalated"
+  | "dispatching.target_moved.finding"
+  | "dispatching.operation_stopped.escalated"
+  | "dispatching.all_steps_verified.recording"
+  | "awaiting_ci.wait_ended.dispatching"
+  | "awaiting_ci.wait_exhausted.escalated"
+  | "reassessing.ci_failed.finding"
+  | "reassessing.target_moved.finding"
+  | "reassessing.denial_stands.escalated"
+  | "recording.acceptance_stored.shipped"
+  | "recording.acceptance_missing.escalated";
+
+export const SHIP_STAGE_INITIAL = "planning" satisfies ShipStageTag;
+
+/** The state a transition id leaves. */
+export type FromOf<Id> = Id extends `${infer F}.${string}.${string}` ? F : never;
+/** The event a transition id fires on. */
+export type EventOf<Id> = Id extends `${string}.${infer E}.${string}` ? E : never;
+/** The state a transition id enters. */
+export type ToOf<Id> = Id extends `${string}.${string}.${infer T}.when_${string}`
+  ? T
+  : Id extends `${string}.${string}.${infer T}`
+    ? T
+    : never;
+
+/**
+ * The transition that fires for `type` in state `tag`, or null when the state does not accept it.
+ * Transitions are tried in file order; the first whose guard is true fires; an unguarded one always fires.
+ */
+export function shipStageStep(
+  tag: ShipStageTag,
+  type: ShipStageEventType,
+  guard: (g: ShipStageGuard) => boolean,
+): { id: ShipStageTransitionId; to: ShipStageTag } | null {
+  switch (tag) {
+    case "planning":
+      if (type === "ship_planned") {
+        return { id: "planning.ship_planned.assessing", to: "assessing" };
+      }
+      if (type === "nothing_to_ship") {
+        return { id: "planning.nothing_to_ship.finding", to: "finding" };
+      }
+      if (type === "plan_refused") {
+        return { id: "planning.plan_refused.escalated", to: "escalated" };
+      }
+      return null;
+    case "assessing":
+      if (type === "owner_required") {
+        return { id: "assessing.owner_required.awaiting_approval", to: "awaiting_approval" };
+      }
+      if (type === "gate_failed") {
+        return { id: "assessing.gate_failed.finding", to: "finding" };
+      }
+      if (type === "gate_unusable") {
+        return { id: "assessing.gate_unusable.escalated", to: "escalated" };
+      }
+      return null;
+    case "awaiting_approval":
+      if (type === "approved") {
+        return { id: "awaiting_approval.approved.dispatching", to: "dispatching" };
+      }
+      if (type === "rejected") {
+        return { id: "awaiting_approval.rejected.finding", to: "finding" };
+      }
+      if (type === "approval_unusable") {
+        return { id: "awaiting_approval.approval_unusable.escalated", to: "escalated" };
+      }
+      if (type === "approval_lost") {
+        if (guard("may_ask_again")) return { id: "awaiting_approval.approval_lost.planning", to: "planning" };
+        return { id: "awaiting_approval.approval_lost.escalated", to: "escalated" };
+      }
+      return null;
+    case "dispatching":
+      if (type === "ci_pending") {
+        return { id: "dispatching.ci_pending.awaiting_ci", to: "awaiting_ci" };
+      }
+      if (type === "merge_denied") {
+        return { id: "dispatching.merge_denied.reassessing", to: "reassessing" };
+      }
+      if (type === "approval_lost") {
+        if (guard("may_ask_again")) return { id: "dispatching.approval_lost.planning", to: "planning" };
+        return { id: "dispatching.approval_lost.escalated", to: "escalated" };
+      }
+      if (type === "target_moved") {
+        return { id: "dispatching.target_moved.finding", to: "finding" };
+      }
+      if (type === "operation_stopped") {
+        return { id: "dispatching.operation_stopped.escalated", to: "escalated" };
+      }
+      if (type === "all_steps_verified") {
+        return { id: "dispatching.all_steps_verified.recording", to: "recording" };
+      }
+      return null;
+    case "awaiting_ci":
+      if (type === "wait_ended") {
+        return { id: "awaiting_ci.wait_ended.dispatching", to: "dispatching" };
+      }
+      if (type === "wait_exhausted") {
+        return { id: "awaiting_ci.wait_exhausted.escalated", to: "escalated" };
+      }
+      return null;
+    case "reassessing":
+      if (type === "ci_failed") {
+        return { id: "reassessing.ci_failed.finding", to: "finding" };
+      }
+      if (type === "target_moved") {
+        return { id: "reassessing.target_moved.finding", to: "finding" };
+      }
+      if (type === "denial_stands") {
+        return { id: "reassessing.denial_stands.escalated", to: "escalated" };
+      }
+      return null;
+    case "recording":
+      if (type === "acceptance_stored") {
+        return { id: "recording.acceptance_stored.shipped", to: "shipped" };
+      }
+      if (type === "acceptance_missing") {
+        return { id: "recording.acceptance_missing.escalated", to: "escalated" };
+      }
+      return null;
+    default:
+      return null;
+  }
+}

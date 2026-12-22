@@ -4,6 +4,7 @@ import type {
   AdmissionAssessment,
   ApprovalScope,
   Digest,
+  EffectProposal,
   GateVerdict,
   Id,
   LeaseReleaseActivityInput,
@@ -13,6 +14,7 @@ import type {
   ProblemCode,
   ReceiptState,
   RunOutcome,
+  ShipPlan,
   StageEvidence,
 } from "@acharapakha/factory-contracts";
 import type { AssignmentId, Instant, ItemId, ProjectId, RunId } from "@acharapakha/factory-contracts/kernel";
@@ -29,13 +31,13 @@ import {
   type TaskState,
   type ValidWorkType,
 } from "@acharapakha/factory-domain/work";
-import type { Approval, MigrationTarget, ShipOperation, StagePlan, TaskPlan } from "./types.ts";
+import type { Approval, MigrationTarget, ShipPhase, StagePlan, TaskPlan } from "./types.ts";
 
 // Before the item starts
 
 /** Why this workflow cannot carry the item to its end, or null. Checked first, so no run is spent on it. */
 export function planProblem(def: ValidWorkType, plans: Readonly<Record<string, StagePlan>>): string | null {
-  const { stages, requiredOutputs, humanCheckpoints, completionPredicates, permittedEffectClasses } = def.definition;
+  const { stages, requiredOutputs, humanCheckpoints, completionPredicates } = def.definition;
   // This workflow does not record a stage's outputs or a checkpoint, so completion could never be proved.
   if (requiredOutputs.length + humanCheckpoints.length + completionPredicates.length > 0) {
     return "the work type requires outputs or checkpoints, which this workflow does not record";
@@ -46,22 +48,14 @@ export function planProblem(def: ValidWorkType, plans: Readonly<Record<string, S
     const unsupported = plan.gates.filter((gate) => gate !== "ship_gate");
     if (unsupported.length > 0)
       return `stage ${stageId} needs gates this workflow does not carry: ${unsupported.join(", ")}`;
-    if (plan.gates.includes("ship_gate") !== (plan.ship !== undefined)) {
-      return `stage ${stageId} must have a ship operation exactly when it has a ship gate`;
-    }
-    if (plan.ship === undefined && plan.tasks.length === 0) return `stage ${stageId} has nothing to do`;
-    if (plan.ship !== undefined) {
-      const { effectClass, steps, mergeStepId } = plan.ship;
-      const planned = planOperation(effectIntent(plan.ship), null);
-      if (!planned.ok) return `the ship operation of stage ${stageId} is invalid: ${planned.error.problem}`;
-      if (!permittedEffectClasses.includes(effectClass)) return `the work type does not permit ${effectClass}`;
-      if (!steps.some((step) => step.stepId === mergeStepId)) return `stage ${stageId} has no step ${mergeStepId}`;
-    }
+    if (!ships(plan) && plan.tasks.length === 0) return `stage ${stageId} has nothing to do`;
     const problem = taskGraphProblem(plan.tasks);
     if (problem !== null) return `stage ${stageId}: ${problem}`;
   }
   return null;
 }
+
+export const ships = ({ gates }: StagePlan): boolean => gates.includes("ship_gate");
 
 function taskGraphProblem(tasks: readonly TaskPlan[]): string | null {
   const placed = new Set<AssignmentId>();
@@ -232,10 +226,62 @@ export function leaseRelease(
 export type GateExit =
   | { readonly result: "clean"; readonly evidence?: StageEvidence }
   | { readonly result: "shipped"; readonly revisionRef: Id; readonly evidence?: StageEvidence }
-  | { readonly result: "finding"; readonly findingId: Id; readonly kind: FindingDisposition }
+  | { readonly result: "finding"; readonly findingId: Id; readonly kind: FindingDisposition; readonly reason?: string }
   | { readonly result: "escalated"; readonly findingId: Id; readonly reason: string };
 
-export const effectIntent = ({ steps, ...operation }: ShipOperation) => ({
+/** How long a merge waits for CI under one approval, and how often it is asked for meanwhile. */
+export const CI_WAIT = { pollMs: 60_000, maxMs: 2 * 60 * 60_000 } as const;
+
+type ShipStep = ShipPhase | { readonly may_ask_again: ShipPhase; readonly otherwise: ShipPhase };
+/**
+ * The transitions of machines/ship_stage.machine.json. A workflow may not import the table generated from it, so a
+ * test compares the two for every state and event.
+ */
+const SHIP_STEPS = {
+  planning: { ship_planned: "assessing", nothing_to_ship: "finding", plan_refused: "escalated" },
+  assessing: { owner_required: "awaiting_approval", gate_failed: "finding", gate_unusable: "escalated" },
+  awaiting_approval: {
+    approved: "dispatching",
+    rejected: "finding",
+    approval_unusable: "escalated",
+    approval_lost: { may_ask_again: "planning", otherwise: "escalated" },
+  },
+  dispatching: {
+    ci_pending: "awaiting_ci",
+    merge_denied: "reassessing",
+    approval_lost: { may_ask_again: "planning", otherwise: "escalated" },
+    target_moved: "finding",
+    operation_stopped: "escalated",
+    all_steps_verified: "recording",
+  },
+  awaiting_ci: { wait_ended: "dispatching", wait_exhausted: "escalated" },
+  reassessing: { ci_failed: "finding", target_moved: "finding", denial_stands: "escalated" },
+  recording: { acceptance_stored: "shipped", acceptance_missing: "escalated" },
+} as const satisfies Partial<Record<ShipPhase, Readonly<Record<string, ShipStep>>>>;
+
+type KeysOf<T> = T extends unknown ? keyof T : never;
+export type ShipEvent = KeysOf<(typeof SHIP_STEPS)[keyof typeof SHIP_STEPS]>;
+
+/** The ship stage's next phase, or null when this phase does not accept the event. */
+export function shipTransition(phase: ShipPhase, event: ShipEvent, mayAskAgain: boolean): ShipPhase | null {
+  const steps: Partial<Record<ShipPhase, Partial<Record<ShipEvent, ShipStep>>>> = SHIP_STEPS;
+  const step = steps[phase]?.[event];
+  if (step === undefined || typeof step === "string") return step ?? null;
+  return mayAskAgain ? step.may_ask_again : step.otherwise;
+}
+
+/** Why a planned ship operation cannot be carried out, or null. Checked before the owner is asked for anything. */
+export function shipPlanProblem(def: ValidWorkType, { proposal, mergeStepId }: ShipPlan): string | null {
+  const planned = planOperation(effectIntent(proposal), null);
+  if (!planned.ok) return `ship_plan_${planned.error.problem}`;
+  const classes = [proposal.effectClass, ...proposal.steps.map(({ destination }) => destination.effectClass)];
+  if (!classes.every((effectClass) => def.definition.permittedEffectClasses.includes(effectClass))) {
+    return "ship_plan_effect_not_permitted";
+  }
+  return proposal.steps.some(({ stepId }) => stepId === mergeStepId) ? null : "ship_plan_without_merge_step";
+}
+
+export const effectIntent = ({ steps, ...operation }: EffectProposal) => ({
   operationKey: operation.operationKey,
   effectClass: operation.effectClass,
   inputDigest: operation.inputDigest,
@@ -259,7 +305,7 @@ const FAILED_GATE: Readonly<
 /** The owner's approval is the only authority to ship: a verdict leads to asking for it, or out of the stage. */
 export function gateDecision(
   verdict: GateVerdict,
-  operation: ShipOperation,
+  operation: EffectProposal,
 ): { readonly next: "ask"; readonly scope: ApprovalScope } | { readonly next: "leave"; readonly exit: GateExit } {
   const escalate = (reason: string) =>
     ({ next: "leave", exit: { result: "escalated", findingId: verdict.assessmentRef, reason } }) as const;
@@ -267,7 +313,10 @@ export function gateDecision(
     case "failed": {
       const kind = FAILED_GATE[verdict.reasonCode];
       if (kind === null) return escalate(verdict.reasonCode);
-      return { next: "leave", exit: { result: "finding", findingId: verdict.assessmentRef, kind } };
+      return {
+        next: "leave",
+        exit: { result: "finding", findingId: verdict.assessmentRef, kind, reason: verdict.reasonCode },
+      };
     }
     case "passed":
       return escalate("no_approval");
@@ -279,7 +328,7 @@ export function gateDecision(
 }
 
 /** The digest of the approved scope of one step, which its dispatch consumes. */
-export function stepScopeDigest(scope: ApprovalScope, operation: ShipOperation, stepId: Id): Digest | undefined {
+export function stepScopeDigest(scope: ApprovalScope, operation: EffectProposal, stepId: Id): Digest | undefined {
   return scope.steps.find((s) => s.operationKey === operation.operationKey && s.stepId === stepId)?.stepScopeDigest;
 }
 
@@ -335,7 +384,11 @@ export function nextStage(
     case "terminate": {
       const { outcomeId } = edge.to;
       const successful = def.definition.terminationOutcomes.some((o) => o.outcomeId === outcomeId && o.successful);
-      if (!successful) return { to: "stopped", reason: outcomeId, counters: counted };
+      if (!successful) {
+        // What was found says more than the name of the end it led to.
+        const found = exit.result === "finding" ? exit.reason : undefined;
+        return { to: "stopped", reason: found ?? outcomeId, counters: counted };
+      }
       // Only a stage that passed its assessment delivers, and a ship stage passes only as `shipped`.
       return outcome === "passed" && "evidence" in exit && exit.evidence !== undefined
         ? { to: "delivered", evidence: exit.evidence, counters: counted }
