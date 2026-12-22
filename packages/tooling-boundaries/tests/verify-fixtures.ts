@@ -42,6 +42,7 @@ for (const fixture of [
   "fx-api-imports-temporal",
   "fx-cowrite-type-elsewhere",
   "fx-domain-date-now",
+  "fx-kernel-date-now",
   "fx-domain-math-random",
   "fx-domain-math-computed",
   "fx-domain-math-alias",
