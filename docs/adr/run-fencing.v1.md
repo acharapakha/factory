@@ -48,6 +48,7 @@ The review found three fence storages, four names for one error, and a race unde
 | Mailbox batch                     | Unbound; deliveries return to `pending`, re-presented as possibly seen  |
 | Late `session.runTurn` completion | Dropped by the reducer: the result carries its fence; `late_completion` |
 
+- **Stop, cancel and `run.fenced` are one interrupt.** The turn sub-machine accepts it in every non-final substate (`binding_batch`, `presenting`, `executing`, `committing`, `limit_hit`, `recovering_handoff`) and ends in `stopping_handoff`, which abandons the reserved turn, returns bound deliveries to `pending` and releases the slot. It is **serialized against the checkpoint**: `RunWorkflow` never has `session.commitTurn.v1` and `session.abandonTurn.v1` in flight together, and applies the interrupt in `committing` only when no commit call is in flight. A commit that returned `committed` has ended the turn, which stays committed; the run takes the interrupt in its next state. A commit that aborted on `assertFence` because the interrupt's bump won takes the interrupt, not the `attempt_superseded` exit.
 - **Unfinished turns.** A turn interrupted by a bump keeps its `reserved` row until its continuation is known. After a recovery bump, the new attempt adopts it (native resume, or a `completed` journal it commits under its own fence). After a stop, a cancel or `run.fenced`, `session.abandonTurn.v1` moves it to `abandoned`, writing only `turns`; its staged rows can never be promoted, and the next turn reserves a new sequence.
 - **Successor runs** (failover, redirect, revocation, containment, binding removal) fence the predecessor with `reason = successor`. Its `reserved` turn moves to the successor only when recovery recorded a native-resume transfer; otherwise it is abandoned. A committed turn never moves.
 - **The fence is a condition on the write, never part of a key.**
@@ -75,6 +76,7 @@ Foundational. Every write path of a run, the checkpoint and recovery depend on i
   - attempt 2 starts while attempt 1 lives; attempt 1 then calls the gateway, checkpoints, renews a lease and stages a message: all get `attempt_superseded`, and no staged row exists;
   - a late completion from generation n after n+1 committed is recorded as `late_completion`; one turn fact exists;
   - **the race:** a checkpoint holds `assertFence` while `fenceAttempt` runs, in both orders, under READ COMMITTED. Either the bump blocks until the checkpoint ends, or the checkpoint aborts. Never both;
-  - `run.fenced{revoked}` during a turn: the turn cannot commit, its row is `abandoned`, and the run ends `superseded` when its successor starts.
+  - `run.fenced{revoked}` during a turn: the turn cannot commit, its row is `abandoned`, and the run ends `superseded` when its successor starts;
+  - the interrupt in each turn substate, and in `committing` both orders: commit first (the turn stays `committed`, the interrupt lands in the run's next state) and bump first (the commit aborts and the turn is `abandoned`).
 - Isolation suite: a fenced checkpoint racing recovery, on real Postgres and Temporal in the `isolation` CI job.
 - The fence-row, run and logical-turn machine files pass `validate` and the scenario simulations; implementation keeps them passing.

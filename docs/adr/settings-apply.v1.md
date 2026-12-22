@@ -36,7 +36,7 @@ Settings change while work runs: policy, capacity, bindings, time boxes. A tight
 | `validating_concurrency` | `concurrency_checked` [stale revision, or the last profile removed from a binding in use]                                            | `rejected` (`OPTIMISTIC_LOCK_CONFLICT` / `EMPTY_ACTIVE_BINDING`)        |
 | `validating_concurrency` | `concurrency_checked` (checks pass)                                                                                                  | `committed`                                                             |
 
-- **Commit is one Postgres transaction:** the new layer revision, a resolved immutable `SettingsSnapshot` (with `snapshotHash`, `policyHash`, `policyVersion`), the `SettingsDiff`, one apply obligation in `pending` per changed key, and an outbox event. An empty diff creates no obligation.
+- **Commit is one Postgres transaction:** the new layer revision, a resolved immutable `SettingsSnapshot` (with `revision`, `snapshotHash`, `policyHash`, `policyVersion`), keyed `(project_id, machine_id, revision)` with `revision` monotonic per project and machine, since machine-dependent operational keys resolve per host while policy is machine-independent, the `SettingsDiff`, one apply obligation in `pending` per changed key, and an outbox event. An empty diff creates no obligation.
 
 **Apply obligation machine** (`applied_live`, `activated` and `superseded` are final):
 
@@ -63,7 +63,7 @@ Settings change while work runs: policy, capacity, bindings, time boxes. A tight
 
 - **Routing step-up by key prefix** (`policy.*`). Replaced by the per-key `widen_gate` attribute, so every key states its own gate.
 - **Apply outcomes as states of the revision machine.** Replaced: one revision can tighten some keys and loosen others, so apply is tracked per changed key.
-- **A per-value gate on one key.** Not adopted: one gate per key keeps the step-up rule a lookup; a value too risky for the key's gate is not offered at all.
+- **A per-value gate on one key.** Not adopted: one gate per key keeps the step-up rule a lookup; a value too risky for the key's gate stays off until a new ADR version accepts it.
 - **Applying every change at the next session.** Rejected: a tightening must take effect on a running session (next call or connection), not when it happens to restart.
 - **Applying loosening live.** Rejected: a running session would gain authority it was not started with.
 - **Killing sessions to enforce a capacity cut.** Rejected: draining stops new starts and lets live work finish.

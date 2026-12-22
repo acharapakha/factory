@@ -46,7 +46,7 @@ In the connector manifest these are the fields `reach_floor`, `shipping` and `ca
 
 **Rendering.** Each effect port (not every port) implements `render(destination, body)`: remote resources and active markup removed, plain text as fallback; the approval digest covers the rendered output.
 
-**Declaration format.** `EffectDeclaration` (in `contracts`) carries `reach_floor`, `shipping`, `caller_controlled`, `live_facts`, a `triggers_executor` probe with a fixed `on_unknown: project_active`, the receipt probe and tier. It also carries `absenceAuthoritativeAfter` (a duration, or `never`): the settle time after which the receipt probe may report `absent{authoritative: true}`. Only an authoritative absence permits a retry; its use belongs to the planned ADR `effect-operations`.
+**Declaration format.** `EffectDeclaration` (in `contracts`) carries `reach_floor`, `shipping`, `caller_controlled`, `live_facts`, a `triggers_executor` probe with a fixed `on_unknown: project_active`, the receipt probe and tier. It also carries `absenceAuthoritativeAfter` (a duration, or `never`): the settle time after which the receipt probe may report `absent{authoritative: true}`. Only an authoritative absence permits a retry. An absence reached from an uncertain dispatch releases the reserved invocation; after an observed effect the invocation stays consumed, so the retry needs a fresh authorization. Its use belongs to the planned ADR `effect-operations`.
 
 ## Alternatives considered
 

@@ -39,11 +39,11 @@ An S-labelled ask that targets research follows a ladder, selected by `research.
 - `release` (default): the ladder above.
 - `deny`: step 1 and denial only, for projects that want no release prompts.
 - `trusted_origins`: recorded alternative, off until its spike passes (below).
-- `deterministic_release`: recorded alternative, **unavailable**. Settings validation rejects it at every layer until the deterministic-authorization rule of ADR-0013 is revised by a new ADR version.
+- `deterministic_release`: recorded alternative, **proposal only** and off by default. It does not meet ADR-0013's no-free-text condition, so it stays off unless the owner accepts it as a recorded exception, by a new version of this ADR.
 
 ## Alternatives considered
 
-- **Deterministic release** (`deterministic_release`), the preserved dissent. For an S but not U sender, release by secret scan, size cap and receipt, with no reviewer. Its best argument: private research-assisted tickets keep flowing without prompts. Not adopted: a free-text question fails the condition that the caller supplies no free text (ADR-0013), so it is not even selectable. Making it available needs that rule revised first, by an owner decision recorded as a new ADR version.
+- **Deterministic release** (`deterministic_release`), the preserved dissent. For an S but not U sender, release by secret scan, size cap and receipt, with no reviewer. Its best argument: private research-assisted tickets keep flowing without prompts. Not adopted: a free-text question fails the condition that the caller supplies no free text (ADR-0013). Turning it on needs an owner decision recording the exception, as a new ADR version.
 - **Trusted origins** (`trusted_origins`): an S researcher fetches only from listed origins, GET, no query string. Off until a spike shows it blocks the two-hop leak; a caller-chosen path is still an output channel to the listed origin.
 - **Presenting the S question to a web researcher as is.** Rejected: the toxic combination.
 
@@ -55,7 +55,7 @@ An S-labelled ask that targets research follows a ladder, selected by `research.
 
 ## Seam or foundational
 
-**Seam (split default).** Default `release`; alternatives selected per project through `research.sensitive_web`, a `restrict` key with one gate for the whole key: widening it needs T3 step-up. `deterministic_release` is not a selectable value, so no second gate is needed. The toxic-combination invariant and the release-receipt binding are foundational and not settings.
+**Seam (split default).** Default `release`; alternatives selected per project through `research.sensitive_web`, a `restrict` key with one gate for the whole key: `widen_gate: t3` for every value, `deterministic_release` included, so any widening needs T3 step-up and no value carries a stricter gate of its own. The toxic-combination invariant and the release-receipt binding are foundational and not settings.
 
 ## How it's enforced and tested
 
