@@ -260,7 +260,8 @@ function reachesSdk(specifier: string, unit: Unit): { readonly subpath: boolean 
   if (name === undefined) return undefined;
   let target = name;
   for (const fieldName of [...DEPENDENCY_FIELDS, "devDependencies"] as const) {
-    const spec = unit.manifest[fieldName]?.[name];
+    const dependencies = unit.manifest[fieldName];
+    const spec = dependencies && Object.hasOwn(dependencies, name) ? dependencies[name] : undefined;
     if (spec === undefined) continue;
     const source = dependencySource(name, spec);
     if (source.from === "registry" || source.from === "workspace") target = source.name;
