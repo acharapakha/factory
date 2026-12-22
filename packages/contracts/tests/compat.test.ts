@@ -11,7 +11,7 @@ import { test } from "node:test";
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
 const OASDIFF_BIN = process.env.OASDIFF_BIN;
-const SKIP_REAL_OASDIFF = OASDIFF_BIN ? false : "OASDIFF_BIN environment variable is not set";
+const SKIP_REAL_OASDIFF = OASDIFF_BIN || process.env.CI ? false : "OASDIFF_BIN environment variable is not set";
 
 interface CliFinding {
   readonly check: string;
@@ -53,15 +53,14 @@ function commitAll(dir: string, msg: string): void {
   git(dir, ["commit", "--no-verify", "-m", msg]);
 }
 
-function writeOasdiffStub(dir: string, logFile: string, exitCode = 0, stdout = ""): string {
+function writeOasdiffStub(dir: string, logFile: string, probeStatus = 0): string {
   const script = join(dir, "oasdiff-stub.mjs");
   writeFileSync(
     script,
     `#!/usr/bin/env node
 import { appendFileSync } from "node:fs";
-if (process.argv[2] === "--version") { process.stdout.write("oasdiff version 1.46.0\\n"); process.exit(0); }
+if (process.argv[2] === "--version") { process.stdout.write("oasdiff version 1.46.0\\n"); process.exit(${probeStatus}); }
 appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(process.argv.slice(2)) + "\\n");
-if (${exitCode} !== 0) { process.stdout.write(${JSON.stringify(stdout)}); process.exit(${exitCode}); }
 `,
   );
   chmodSync(script, 0o755);
@@ -80,12 +79,13 @@ function minimalOas(title: string, paths: Record<string, unknown> = {}, schemas:
 /** Builds a minimal git-tracked contracts tree with schemas, declarations, events and HTTP docs. */
 function withMiniRepo(
   body: (ctx: { readonly dir: string; readonly stub: string; readonly logFile: string }) => void,
-  options: { readonly commitBaseline?: boolean; readonly initialLifecycle?: string } = {},
+  options: { readonly commitBaseline?: boolean; readonly initialLifecycle?: string; readonly monorepo?: boolean } = {},
 ): void {
   const outer = mkdtempSync(join(tmpdir(), "contracts-compat-"));
-  const dir = join(outer, "pkg");
+  const repo = join(outer, "repo");
+  const dir = options.monorepo ? join(repo, "packages", "contracts") : repo;
   const logFile = join(outer, "oasdiff.log");
-  const stub = writeOasdiffStub(outer, logFile, 0);
+  const stub = writeOasdiffStub(outer, logFile);
   try {
     mkdirSync(join(dir, "schemas", "common"), { recursive: true });
     mkdirSync(join(dir, "schemas", "events"), { recursive: true });
@@ -298,7 +298,7 @@ version: 1.0.0
     );
     writeFileSync(join(dir, "documents", "openapi.instance.v1.json"), minimalOas("Instance"));
 
-    initGitRepo(dir);
+    initGitRepo(repo);
     if (options.commitBaseline !== false) {
       const baseRes = run(["baseline", "--root", dir]);
       assert.equal(baseRes.code, 0, `baseline failed: ${baseRes.out}\n${baseRes.err}`);
@@ -310,6 +310,53 @@ version: 1.0.0
     rmSync(outer, { recursive: true, force: true });
   }
 }
+
+test("monorepo compares all three documents and catches a demotion against HEAD^1", () => {
+  withMiniRepo(
+    ({ dir, stub, logFile }) => {
+      const p = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
+      writeFileSync(p, readFileSync(p, "utf8").replace("lifecycle: published", "lifecycle: draft"));
+      commitAll(dir, "demote");
+      const r = compatJson(["--root", dir, "--base", "HEAD^1", "--oasdiff", stub]);
+      assert.equal(r.code, 1, r.err);
+      assert.ok(r.findings.some((f) => f.rule === "invalid-lifecycle-transition"));
+      assert.equal(readFileSync(logFile, "utf8").trim().split("\n").length, 3);
+    },
+    { monorepo: true },
+  );
+});
+
+for (const [label, bin] of [
+  ["failed", "/usr/bin/false"],
+  ["nonzero exit with correct version", undefined],
+  ["empty", "/usr/bin/true"],
+  ["wrong version", process.execPath],
+] as const) {
+  test(`first baseline rejects oasdiff probe (${label})`, () => {
+    withMiniRepo(
+      ({ dir }) => {
+        const probe = bin ?? writeOasdiffStub(dir, join(dir, "log"), 1);
+        const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", probe]);
+        assert.equal(r.code, 1, r.err);
+        assert.ok(r.findings.some((f) => f.rule === "unavailable"));
+      },
+      { commitBaseline: false },
+    );
+  });
+}
+
+test("first baseline requires complete generated output", () => {
+  withMiniRepo(
+    ({ dir, stub }) => {
+      const check = () => compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
+      assert.equal(check().code, 1);
+      assert.equal(run(["baseline", "--root", dir]).code, 0);
+      writeFileSync(join(dir, "published", "compat", "v1", "openapi.compat.v1.json"), "{}");
+      assert.equal(check().code, 1);
+    },
+    { commitBaseline: false },
+  );
+});
 
 // Why: a missing oasdiff binary must fail closed as unavailable rather than silently passing.
 test("compat reports unavailable and exits 1 when oasdiff cannot run", () => {
@@ -360,6 +407,7 @@ test("compat reads baseline from git so regenerating published/ cannot hide a br
       join(dir, "fixtures", "valid", "demo", "Item", "base.json"),
       JSON.stringify({ value: { id: "item-1", status: "open" } }),
     );
+    rmSync(join(dir, "published"), { recursive: true });
     const regen = run(["baseline", "--root", dir]);
     assert.equal(regen.code, 0, regen.err);
 
@@ -458,8 +506,7 @@ properties:
   });
 });
 
-// Why: purely added schemas pass compat without touching existing baselines.
-test("a purely added schema and fixture passes compat without touching published baselines", () => {
+test("new published schema needs a generated append and is protected on the next PR", () => {
   withMiniRepo(({ dir, stub }) => {
     writeFileSync(
       join(dir, "schemas", "demo", "Added.schema.yaml"),
@@ -480,9 +527,74 @@ properties:
       JSON.stringify({ value: { code: "ok" } }),
     );
 
-    const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-    assert.equal(r.code, 0, JSON.stringify(r.findings));
+    const check = () => compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN ?? stub]);
+    const missing = check();
+    assert.equal(missing.code, 1, "unbaselined addition passed");
+    assert.ok(missing.findings.some((f) => f.rule === "baseline-modified"));
+    assert.equal(run(["baseline", "--root", dir]).code, 0);
+    const manifest = join(dir, "published", "baseline.json");
+    const good = readFileSync(manifest, "utf8");
+    writeFileSync(manifest, good.replace('"ok"', '"forged"'));
+    assert.equal(check().code, 1);
+    writeFileSync(manifest, good);
+    assert.deepEqual(check().findings, []);
+    commitAll(dir, "publish Added");
+    rmSync(join(dir, "schemas", "demo", "Added.schema.yaml"));
+    assert.ok(check().findings.some((f) => f.rule === "schema-removed" && f.file.includes("Added")));
   });
+});
+
+test("publication appends declarations, events and HTTP methods without replacing existing entries", () => {
+  withMiniRepo(({ dir, stub }) => {
+    const check = () => compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", OASDIFF_BIN ?? stub]);
+    const manifest = join(dir, "published", "baseline.json");
+    const activity = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
+    const original = readFileSync(activity, "utf8");
+    writeFileSync(activity, original.replace("lifecycle: published", "lifecycle: deprecated"));
+    writeFileSync(join(dir, "temporal", "activities", "demo.other.v1.yaml"), original.replace("getItem", "other"));
+    const events = join(dir, "events", "events.yaml");
+    const catalogue = readFileSync(events, "utf8");
+    writeFileSync(events, catalogue + catalogue.slice("events:\n".length).replace("item_updated", "item_created"));
+    const path = join(dir, "documents", "openapi.public.v1.json");
+    const http: { paths: { "/v1/items": { get?: unknown } } } = JSON.parse(readFileSync(path, "utf8"));
+    http.paths["/v1/items"].get = { operationId: "ListItems", responses: { "200": { description: "OK" } } };
+    writeFileSync(path, JSON.stringify(http));
+    const missing = check();
+    assert.ok(missing.findings.some((f) => f.file.endsWith("baseline.json")));
+    assert.ok(missing.findings.some((f) => f.file.endsWith("openapi.public.v1.json")));
+    assert.equal(run(["baseline", "--root", dir]).code, 0);
+    const doc: {
+      families: { "demo/v1": { declarations: { "demo.getItem.v1": { lifecycle: string }; "demo.other.v1": unknown } } };
+      events: Record<string, unknown>;
+    } = JSON.parse(readFileSync(manifest, "utf8"));
+    const declarations = doc.families["demo/v1"].declarations;
+    assert.equal(declarations["demo.getItem.v1"].lifecycle, "published");
+    assert.ok(declarations["demo.other.v1"]);
+    assert.ok(doc.events["factory.demo.item_created.v1"]);
+    assert.deepEqual(check().findings, []);
+    declarations["demo.getItem.v1"].lifecycle = "deprecated";
+    writeFileSync(manifest, JSON.stringify(doc));
+    assert.ok(check().findings.some((f) => f.rule === "baseline-modified"));
+  });
+});
+
+test("empty or incomplete committed inventory is never a first baseline", () => {
+  withMiniRepo(
+    ({ dir, stub }) => {
+      const manifest = join(dir, "published", "baseline.json");
+      const doc: { families: unknown } = JSON.parse(readFileSync(manifest, "utf8"));
+      doc.families = {};
+      writeFileSync(manifest, JSON.stringify(doc));
+      for (const msg of ["empty inventory", "missing manifest"]) {
+        if (msg === "missing manifest") rmSync(manifest);
+        commitAll(dir, msg);
+        const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
+        assert.ok(r.findings.some((f) => f.rule === "baseline-invalid"));
+        assert.doesNotMatch(r.err, /first baseline/);
+      }
+    },
+    { monorepo: true },
+  );
 });
 
 // Why: declaration identity, input/output bindings, single-step lifecycle transitions, retirement
@@ -541,7 +653,7 @@ for (const [name, expectedRule, mutate, opts] of [
   ],
   [
     "historical_only to retired without retirement record",
-    "missing-retirement-record",
+    "retirement-unavailable",
     (dir: string) => {
       const p = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
       writeFileSync(p, readFileSync(p, "utf8").replace("lifecycle: historical_only", "lifecycle: retired"));
@@ -595,20 +707,24 @@ test("compat rejects historical_only when an affected schema lacks retained fixt
   );
 });
 
-// Why: moving one legal step (published -> deprecated) and retiring from historical_only with a
-// valid RetirementReport must both succeed.
-test("compat accepts a legal single-step lifecycle transition and retirement with a valid record", () => {
+test("compat accepts a legal single-step lifecycle transition", () => {
   withMiniRepo(({ dir, stub }) => {
     const p = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
     writeFileSync(p, readFileSync(p, "utf8").replace("lifecycle: published", "lifecycle: deprecated"));
     const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
     assert.equal(r.code, 0, JSON.stringify(r.findings));
   });
+});
 
+test("fabricated retirement cannot excuse deletion or clearing the event manifest", () => {
   withMiniRepo(
     ({ dir, stub }) => {
       const p = join(dir, "temporal", "activities", "demo.getItem.v1.yaml");
-      writeFileSync(p, readFileSync(p, "utf8").replace("lifecycle: historical_only", "lifecycle: retired"));
+      rmSync(p);
+      const manifest = join(dir, "published", "baseline.json");
+      const doc: { events: unknown } = JSON.parse(readFileSync(manifest, "utf8"));
+      doc.events = {};
+      writeFileSync(manifest, JSON.stringify(doc));
       mkdirSync(join(dir, "retired", "demo"), { recursive: true });
       writeFileSync(
         join(dir, "retired", "demo", "v1.json"),
@@ -625,7 +741,10 @@ test("compat accepts a legal single-step lifecycle transition and retirement wit
         }),
       );
       const r = compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
-      assert.equal(r.code, 0, JSON.stringify(r.findings));
+      assert.equal(r.code, 1, JSON.stringify(r.findings));
+      assert.ok(r.findings.some((f) => f.rule === "declaration-removed"));
+      assert.ok(r.findings.some((f) => f.rule === "retirement-unavailable" && /trusted/.test(f.what)));
+      assert.ok(r.findings.some((f) => f.rule === "baseline-modified"));
     },
     { initialLifecycle: "historical_only" },
   );

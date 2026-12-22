@@ -13,7 +13,7 @@ import { checkStagedAdoption, validateApprovalStepScope, validateStagedRequest }
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
 const OASDIFF_BIN = process.env.OASDIFF_BIN;
-const SKIP_REAL_OASDIFF = OASDIFF_BIN ? false : "OASDIFF_BIN environment variable is not set";
+const SKIP_REAL_OASDIFF = OASDIFF_BIN || process.env.CI ? false : "OASDIFF_BIN environment variable is not set";
 
 interface CliFinding {
   readonly check: string;
@@ -33,7 +33,10 @@ function git(dir: string, args: readonly string[]): void {
 
 function makePassStub(dir: string): string {
   const script = join(dir, "oasdiff-ok.mjs");
-  writeFileSync(script, "#!/usr/bin/env node\nprocess.exit(0);\n");
+  writeFileSync(
+    script,
+    "#!/usr/bin/env node\nif (process.argv[2] === '--version') console.log('oasdiff version 1.46.0');\n",
+  );
   chmodSync(script, 0o755);
   return script;
 }

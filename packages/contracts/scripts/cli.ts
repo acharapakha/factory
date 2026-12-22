@@ -4,8 +4,9 @@
 
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { writeBaselines } from "./baseline.ts";
 import { CHECKS, DOCUMENT_SOURCES, type Finding, formatFinding, runChecks } from "./checks.ts";
-import { compatCheck, writeBaselines } from "./compat.ts";
+import { compatCheck } from "./compat.ts";
 import { writeDocuments } from "./documents.ts";
 import { writeGenerated } from "./generate.ts";
 
@@ -20,10 +21,10 @@ const USAGE = `Usage: contracts <command> [options]
             [--root <dir>]     package to check (default: this package)
   compat    Check compatibility against the base branch's published/ baseline (read via git)
             [--base <ref>]     git ref to compare against (default: merge base with origin/main)
-            [--oasdiff <bin>]  path to the oasdiff binary (default: oasdiff)
+            [--oasdiff <bin>]  path to the oasdiff binary (default: OASDIFF_BIN or oasdiff)
             [--json]           print {"findings":[{check,rule,file,what,fix}]} instead
             [--root <dir>]     package to check (default: this package)
-  baseline  Regenerate published/ baselines (leaves frozen published/bootstrap/ untouched)
+  baseline  Append newly published contracts (leaves frozen published/bootstrap/ untouched)
             [--root <dir>]     package to baseline (default: this package)
 `;
 
