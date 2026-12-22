@@ -33,7 +33,7 @@ export const unverified = [
   "Project provisioning",
   "Live run-token lookup and fencing, checkpoint races and activity crash recovery",
   "Temporal routing, history and delivery in both modes, source binding and ingress replay",
-  "Artifact paths, sandbox mounts, runner logins and session visibility",
+  "Sandbox mounts, runner logins and session visibility",
   "Scoped search and resource leasing, telemetry canaries and secret scanning",
   "Quarantine and rebuild visibility, remediation and restore before admission",
 ];
