@@ -233,3 +233,16 @@ test("a resume goes back to idle only when the provider is eligible, and otherwi
   assert.deepEqual(removed.state, at("stopped"));
   assert.deepEqual(removed.effects, [{ type: "request_successor", runId: RUN }]);
 });
+
+// Why: replacement can fail after quota reset with a retained reservation and a grant.
+test("failed replacement during admission releases the slot and retained turn", () => {
+  const state = { ...at("admitting"), attachActive: false, turn: T1 };
+  for (const type of ["failover_decided", "provision_failed", "auth_isolation_unsupported"] as const) {
+    const next = accept(runTransition, state, { type });
+    assert.deepEqual(next.state, type === "failover_decided" ? at("superseded") : { ...at("failed"), reason: type });
+    assert.deepEqual(next.effects, [
+      { type: "abandon_turn", turn: T1, reason: "failover_fresh_session" },
+      { type: "release_turn_slot", runId: RUN },
+    ]);
+  }
+});

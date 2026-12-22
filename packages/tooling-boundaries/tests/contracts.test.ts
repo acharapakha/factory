@@ -234,6 +234,15 @@ test("C6 follows every generated settings schema and checks published map values
   writeFileSync(join(root, OBLIGATIONS), JSON.stringify({ flow: { implementer: ids, caller: ids } }));
   const run = c6(root);
   assert.equal(run.status, 0, run.stdout);
+  // One branch that leaves the value open must keep the whole answer open.
+  const effective = join(generated, "EffectiveSettings.schema.json");
+  const closed = readFileSync(effective, "utf8");
+  const answer = JSON.parse(closed) as { oneOf: { properties: { value: unknown } }[] };
+  assert.ok(answer.oneOf[0]);
+  answer.oneOf[0].properties.value = {};
+  writeFileSync(effective, JSON.stringify(answer));
+  assert.match(c6(root).stdout, /^C6 open-input .*flow\.EffectiveSettings\.v1.*property value that accepts any value/m);
+  writeFileSync(effective, closed);
   const values = join(generated, "SettingsValues.schema.json");
   const data = JSON.parse(readFileSync(values, "utf8")) as {
     properties: Record<string, { patternProperties?: Record<string, unknown> }>;

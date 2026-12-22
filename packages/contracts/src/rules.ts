@@ -105,6 +105,8 @@ export const RULES = [
   "slot-grant",
   "turn-adoption",
   "turn-journal",
+  "turn-result",
+  "turn-wait",
   "signal-identity",
   "migration-plan-pair",
   ...PROBE_RULES,
@@ -3027,6 +3029,10 @@ function sessionRules(node: Readonly<Record<string, unknown>>, schemaId: string 
     case "urn:factory:session:CommittedTurn:1": {
       if (!Array.isArray(node.checkIns) || !isRecord(node.logicalTurn)) break;
       const out: RuleViolation[] = [];
+      if ((node.turnOutcome === "result") !== (node.resultRef !== undefined))
+        out.push({ rule: "turn-result", path: "/resultRef", what: "resultRef is required exactly for a result" });
+      if (node.turnOutcome === "waiting_for" && Array.isArray(node.askIds) && !node.askIds.length)
+        out.push({ rule: "turn-wait", path: "/askIds", what: "waiting_for requires at least one ask" });
       for (const [index, entry] of node.checkIns.entries()) {
         if (!isRecord(entry)) continue;
         const path = `/checkIns/${index}`;

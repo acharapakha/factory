@@ -2027,7 +2027,7 @@
       "family": "session",
       "name": "CommittedTurn",
       "major": 1,
-      "digest": "sha256:6c91d7ed0efc0327f226a5b7d664c8026403065786c1f98513ef725360e5f36b"
+      "digest": "sha256:af04f42409bc858d0fcebb7f45f1df040d4090ecbad97488313a6c568ce82591"
     },
     "urn:factory:session:CredentialIsolationEvidence:1": {
       "family": "session",
@@ -4877,7 +4877,7 @@
       "inputDigest": "sha256:e58e9425eda4459062d43c827ae8efc9275dc7c98686ee3ee1b3a5e20234cdd1",
       "output": ["urn:factory:session:CommittedTurn:1"],
       "outputDigests": {
-        "urn:factory:session:CommittedTurn:1": "sha256:6c91d7ed0efc0327f226a5b7d664c8026403065786c1f98513ef725360e5f36b"
+        "urn:factory:session:CommittedTurn:1": "sha256:af04f42409bc858d0fcebb7f45f1df040d4090ecbad97488313a6c568ce82591"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -7122,6 +7122,8 @@
     "transcript-expiry",
     "turn-adoption",
     "turn-journal",
+    "turn-result",
+    "turn-wait",
     "untrusted-sources",
     "usage-correction",
     "validator-advice",

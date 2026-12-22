@@ -175,3 +175,18 @@ test("rejects foreign failure references and malformed time or settings", () => 
     assert.equal(result.ok, false);
   }
 });
+
+// Why: several checks can fail together, but each signature counts at most once per commit.
+test("tracks concurrent failure streaks and emits one occurrence per threshold turn", () => {
+  let counters = runs.createCheckInCounters(scope);
+  for (const n of [1, 2, 3]) {
+    const observation = work(n, n);
+    assert.ok(observation.kind === "work_turn");
+    const result = due(counters, {
+      ...observation,
+      failures: [failure(n), failure(n), failure(n, "other")],
+    });
+    assert.equal(result.occurrences.length, n === 3 ? 1 : 0);
+    counters = result.counters;
+  }
+});
