@@ -9,6 +9,7 @@ entries:
   - ./secret-store
   - ./secret-store/conformance
   - ./container-runtime
+  - ./container-runtime/conformance
 ---
 
 # ports (module)
@@ -39,6 +40,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - `ContainerRuntime` covers image inspection, isolated network lifecycle (`createNetwork`, `inspectNetwork`, `connectNetwork`, `disconnectNetwork`, `removeNetwork`), separate `createSandbox` and `createResource` methods, `start`, streaming `exec` (with `OutputScanner` for exact secret blocking and confirmed `cancel`), `wait`, `stop`, `remove`, `inspect` and resource-only `logs`.
   - Every fallible call returns `ContainerRuntimeResult<T>` over the closed `ContainerRuntimeError` union; `ContainerExit` reports exit codes and sticky `oomKillSeen` without signal names.
   - `transitionNetwork(state, event)` and `transitionContainer(state, event)` are pure state-transition functions for `NetworkState` and `ContainerState`, failing closed with `invalid_state`, `invalid_spec`, `policy_violation` or `not_found`.
+- `./container-runtime/conformance`: `containerRuntimeConformance(label, open)` registers the black-box conformance suite every container-runtime connector must pass, given a factory for a fresh runtime fixture. It covers capabilities, live health and isolated-gateway readiness, isolated network lifecycle and in-use refusal (including stopped attachments), operation-ID reconciliation and duplicate-create refusal, sandbox and resource lifecycles with resource isolation and hardening read-back, fast stop right after start, immediate exit as `start_failed`, sandbox `logs` returning `unsupported`, exec out-of-memory attribution, harness config restoration across exec turns, confirmed exec cancellation, sliding-window output scanning (including split chunks and unavailable scan fail-closed), full ownership-scope refusal on every operation, authoritative orphan reaping, and diagnostic canary redaction.
 - Other ports join as entries when the parts that need them land.
 
 ## State

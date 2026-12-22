@@ -8,7 +8,8 @@
   "exports": {
     "./secret-store": "./src/secret-store/index.ts",
     "./secret-store/conformance": "./src/secret-store/conformance.ts",
-    "./container-runtime": "./src/container-runtime/index.ts"
+    "./container-runtime": "./src/container-runtime/index.ts",
+    "./container-runtime/conformance": "./src/container-runtime/conformance.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

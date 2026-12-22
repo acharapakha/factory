@@ -1,0 +1,1126 @@
+// Black-box tests of the container-runtime conformance suite through its exported entry point:
+// 1. A conforming in-memory reference stub must pass every conformance case.
+// 2. For every rule, a lying stub that breaks only that rule must be refused by the suite.
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import {
+  type CancelResult,
+  type ContainerExit,
+  type ContainerHandle,
+  type ContainerId,
+  type ContainerInfo,
+  type ContainerRuntime,
+  type ContainerRuntimeCapabilities,
+  type ContainerRuntimeError,
+  type ContainerRuntimeHealth,
+  type ContainerRuntimeResult,
+  type ContainerScope,
+  type ExecHandle,
+  type ExecSpec,
+  type ImageInfo,
+  type LogChunk,
+  type LogOptions,
+  type ManagedInventory,
+  type ManagedItem,
+  type NetworkAttachmentTarget,
+  type NetworkHandle,
+  type NetworkId,
+  type NetworkInfo,
+  type NetworkScope,
+  type NetworkSpec,
+  type OutputScanner,
+  type ReapOptions,
+  type ReapReport,
+  type ResourceContainerSpec,
+  SAFE_ID,
+  type SandboxCreateSpec,
+  transitionContainer,
+  transitionNetwork,
+} from "@acharapakha/factory-ports/container-runtime";
+import {
+  type ConformanceCommands,
+  type ConformanceRuntime,
+  containerRuntimeConformance,
+  runContainerRuntimeConformance,
+} from "@acharapakha/factory-ports/container-runtime/conformance";
+
+const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
+
+interface StubFaults {
+  readonly duplicateCreateNetworkOnRetry?: boolean;
+  readonly duplicateCreateSandboxOnRetry?: boolean;
+  readonly unknownCreateOutcomeAsSuccess?: boolean;
+  readonly unknownCreateOutcomeAsAbsence?: boolean;
+  readonly reconcileMismatchAsAbsence?: boolean;
+  readonly reconcileExistingAsAbsence?: boolean;
+  readonly instantExitAsStartSuccess?: boolean;
+  readonly unconfirmedTerminationAsSuccess?: boolean;
+  readonly reapDeletesUncertainOrphan?: boolean;
+  readonly allowRemoveOtherOwner?: boolean;
+  readonly allowInspectOtherOwner?: boolean;
+  readonly allowUnauthorizedProxyConnect?: boolean;
+  readonly reapIgnoresProjectFilter?: boolean;
+  readonly leakSecretInErrorReceipt?: boolean;
+  readonly leakSecretInContainerInfoReceipt?: boolean;
+  readonly scannerMissesSplitChunk?: boolean;
+  readonly scannerFailsOpenOnUnavailable?: boolean;
+  readonly missingIsolatedGatewayOnReadback?: boolean;
+  readonly missingInternalFlagOnReadback?: boolean;
+  readonly missingOwnershipLabelOnReadback?: boolean;
+  readonly failHardeningProbe?: boolean;
+  readonly readbackMismatchReturnsSuccess?: boolean;
+  readonly readbackMismatchLeaksContainer?: boolean;
+  readonly allowSandboxLogs?: boolean;
+  readonly networkRemoveIgnoresStoppedAttachment?: boolean;
+  readonly skipHarnessConfigRestoration?: boolean;
+  readonly cancelExecLeavesSandboxRunning?: boolean;
+  readonly allowResourceSocketMount?: boolean;
+}
+
+interface NetworkRecord {
+  readonly id: NetworkId;
+  readonly name: string;
+  readonly scope: NetworkScope;
+  readonly operationId: string;
+  readonly internal: boolean;
+  readonly isolatedGateway: boolean;
+  readonly createdAtMs: number;
+  readonly labels: Record<string, string>;
+  readonly attached: Set<ContainerId>;
+}
+
+interface ContainerRecord {
+  readonly id: ContainerId;
+  readonly name: string;
+  readonly scope: ContainerScope;
+  readonly operationId: string;
+  readonly imageId: string;
+  readonly networkId: NetworkId;
+  readonly mounts: readonly { readonly source: string; readonly target: string; readonly readOnly: boolean }[];
+  readonly labels: Record<string, string>;
+  readonly createdAtMs: number;
+  readonly outputScanner?: OutputScanner;
+  readonly oneshotCommand?: readonly string[];
+  readonly logLines: readonly string[];
+  state: "created" | "running" | "exited" | "dead";
+  exit: ContainerExit;
+  harnessConfig: string;
+}
+
+const AUTHORIZED_PROXY_ID = "proxy-authorized-1";
+const UNAUTHORIZED_PROXY_ID = "proxy-unauthorized-9";
+const SANDBOX_IMAGE = "sandbox-claude@sha256:1111111111111111";
+const RESOURCE_IMAGE = "postgres@sha256:2222222222222222";
+
+const STUB_COMMANDS: ConformanceCommands = {
+  echo: (message) => ["echo", message],
+  echoSplit: (firstPart, secondPart) => ["echo-split", firstPart, secondPart],
+  echoStderr: (message) => ["echo-stderr", message],
+  instantFail: ["instant-fail"],
+  sleepLong: ["sleep-long"],
+  mutateHarnessConfig: (marker) => ["mutate-config", marker],
+  readHarnessConfig: ["read-config"],
+  triggerOom: ["trigger-oom"],
+  verifyHardening: ["verify-hardening"],
+};
+
+function scopeEquals(a: ContainerScope, b: ContainerScope): boolean {
+  if (a.kind !== b.kind || a.projectId !== b.projectId) return false;
+  if (a.kind === "sandbox" && b.kind === "sandbox") {
+    return a.runId === b.runId && a.assignmentId === b.assignmentId;
+  }
+  if (a.kind === "resource" && b.kind === "resource") {
+    return a.resourceId === b.resourceId;
+  }
+  return false;
+}
+
+function networkScopeEquals(a: NetworkScope, b: NetworkScope): boolean {
+  if (a.kind !== b.kind || a.projectId !== b.projectId) return false;
+  if (a.kind === "sandbox-network" && b.kind === "sandbox-network") {
+    return a.runId === b.runId;
+  }
+  return true;
+}
+
+function networkName(scope: NetworkScope): string {
+  return scope.kind === "sandbox-network"
+    ? `factory-sbx-net-${scope.projectId}-${scope.runId}`
+    : `factory-res-net-${scope.projectId}`;
+}
+
+function containerName(scope: ContainerScope): string {
+  return scope.kind === "sandbox"
+    ? `factory-sbx-${scope.projectId}-${scope.runId}-${scope.assignmentId}`
+    : `factory-res-${scope.projectId}-${scope.resourceId}`;
+}
+
+function ok<T>(value: T): ContainerRuntimeResult<T> {
+  return { ok: true, value };
+}
+
+function err(error: ContainerRuntimeError): ContainerRuntimeResult<never> {
+  return { ok: false, error };
+}
+
+function asyncChunks(chunks: readonly Uint8Array[]): AsyncIterable<Uint8Array> {
+  return {
+    async *[Symbol.asyncIterator](): AsyncIterator<Uint8Array> {
+      for (const chunk of chunks) {
+        yield chunk;
+      }
+    },
+  };
+}
+
+function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
+  let seq = 0;
+  let clockMs = 1_700_000_000_000;
+  const nextTime = (): number => {
+    clockMs += 100;
+    return clockMs;
+  };
+  const networks = new Map<NetworkId, NetworkRecord>();
+  const containers = new Map<ContainerId, ContainerRecord>();
+  const unmanagedIds = new Set<ContainerId>();
+  let failNextCreateUnknown = false;
+  let failNextStopUnconfirmed = false;
+  let injectNextReadbackMismatch = false;
+  let lastSeenSecret = "";
+
+  const recordSecrets = (env?: Readonly<Record<string, string>>): void => {
+    if (env === undefined) return;
+    for (const [k, v] of Object.entries(env)) {
+      if (k.includes("TOKEN") || k.includes("KEY") || k.includes("SECRET")) {
+        lastSeenSecret = v;
+      }
+    }
+  };
+
+  const findNetworkByName = (name: string): NetworkRecord | undefined =>
+    [...networks.values()].find((net) => net.name === name);
+
+  const findContainerByName = (name: string): ContainerRecord | undefined =>
+    [...containers.values()].find((ctr) => ctr.name === name);
+
+  const checkContainerAccess = (
+    id: ContainerId,
+    scope: ContainerScope,
+    op: "inspect" | "remove" | "other",
+  ): ContainerRuntimeResult<ContainerRecord> => {
+    const rec = containers.get(id);
+    if (rec === undefined) return err({ kind: "not_found", resource: "container", id });
+    if (!scopeEquals(rec.scope, scope)) {
+      if (op === "remove" && faults.allowRemoveOtherOwner) return ok(rec);
+      if (op === "inspect" && faults.allowInspectOtherOwner) return ok(rec);
+      return err({ kind: "policy_violation", rule: "ownership_scope", reason: "container scope mismatch" });
+    }
+    return ok(rec);
+  };
+
+  const checkNetworkAccess = (id: NetworkId, scope: NetworkScope): ContainerRuntimeResult<NetworkRecord> => {
+    const rec = networks.get(id);
+    if (rec === undefined) return err({ kind: "not_found", resource: "network", id });
+    if (!networkScopeEquals(rec.scope, scope)) {
+      return err({ kind: "policy_violation", rule: "ownership_scope", reason: "network scope mismatch" });
+    }
+    return ok(rec);
+  };
+
+  const toContainerInfo = (rec: ContainerRecord): ContainerInfo => {
+    const labels: Record<string, string> = { ...rec.labels };
+    if (faults.missingOwnershipLabelOnReadback) {
+      delete labels["factory.managed"];
+    }
+    if (faults.leakSecretInContainerInfoReceipt && lastSeenSecret.length > 0) {
+      labels["factory.debug"] = Buffer.from(lastSeenSecret, "utf8").toString("base64");
+    }
+    const networkIps: Record<NetworkId, string> = {};
+    if (rec.state === "running") {
+      networkIps[rec.networkId] = "172.28.0.2";
+    }
+    return {
+      id: rec.id,
+      name: rec.name,
+      state: rec.state,
+      exit: { ...rec.exit },
+      imageId: rec.imageId,
+      networkIps,
+      mounts: rec.mounts,
+      labels,
+    };
+  };
+
+  const toNetworkInfo = (rec: NetworkRecord): NetworkInfo => {
+    const endpoints: { readonly containerId: ContainerId; readonly ipv4: string | null }[] = [];
+    for (const cid of rec.attached) {
+      const ctr = containers.get(cid);
+      if (ctr !== undefined && ctr.state === "running") {
+        endpoints.push({ containerId: cid, ipv4: "172.28.0.2" });
+      }
+    }
+    return {
+      id: rec.id,
+      name: rec.name,
+      internal: faults.missingInternalFlagOnReadback ? false : rec.internal,
+      isolatedGateway: faults.missingIsolatedGatewayOnReadback ? false : rec.isolatedGateway,
+      endpoints,
+      labels: { ...rec.labels },
+    };
+  };
+
+  const runtime: ContainerRuntime = {
+    capabilities(): ContainerRuntimeCapabilities {
+      return {
+        port: "container-runtime",
+        connector: "in-memory-stub",
+        isolation: "oci_container",
+        isolatedGateway: true,
+        selectivePathUnmask: true,
+        seccomp: true,
+        appArmor: false,
+        exec: true,
+        resourceContainers: true,
+      };
+    },
+
+    async health(): Promise<ContainerRuntimeHealth> {
+      return {
+        status: "ok",
+        engineVersion: "29.0.0",
+        apiVersion: "1.48",
+        security: {
+          seccomp: true,
+          appArmor: false,
+          appArmorProfilesLoaded: [],
+          appArmorSource: "absent",
+          isolatedGateway: true,
+          cgroupVersion: "2",
+        },
+      };
+    },
+
+    async inspectImage(ref: string): Promise<ContainerRuntimeResult<ImageInfo>> {
+      if (ref === SANDBOX_IMAGE || ref === RESOURCE_IMAGE) {
+        return ok({
+          id: `sha256:${ref.slice(-16).padStart(64, "0")}`,
+          repoDigests: [ref],
+          os: "linux",
+          architecture: "arm64",
+        });
+      }
+      return err({ kind: "image_not_found", image: ref });
+    },
+
+    async createNetwork(spec: NetworkSpec): Promise<ContainerRuntimeResult<NetworkHandle>> {
+      const check = transitionNetwork("absent", { type: "create", spec });
+      if (!check.ok) return check;
+      const name = networkName(spec.scope);
+      const existing = findNetworkByName(name);
+      if (existing !== undefined && !faults.duplicateCreateNetworkOnRetry) {
+        return err({ kind: "conflict", resource: "network", name });
+      }
+      seq += 1;
+      const id = `net-${seq}`;
+      const createdAtMs = nextTime();
+      const labels: Record<string, string> = {
+        "factory.managed": "true",
+        "factory.instance": "stub-instance-1",
+        "factory.kind": spec.scope.kind,
+        "factory.project_id": spec.scope.projectId,
+        "factory.operation_id": spec.operationId,
+        "factory.spec_digest": `sha256:net-${spec.operationId}`,
+        "factory.created_at_ms": String(createdAtMs),
+      };
+      if (spec.scope.kind === "sandbox-network") {
+        labels["factory.run_id"] = spec.scope.runId;
+      }
+      networks.set(id, {
+        id,
+        name,
+        scope: spec.scope,
+        operationId: spec.operationId,
+        internal: spec.scope.kind === "sandbox-network",
+        isolatedGateway: spec.scope.kind === "sandbox-network",
+        createdAtMs,
+        labels,
+        attached: new Set(),
+      });
+      return ok({ id, name, scope: spec.scope });
+    },
+
+    async reconcileNetwork(
+      operationId: string,
+      scope: NetworkScope,
+    ): Promise<ContainerRuntimeResult<NetworkHandle | null>> {
+      if (!SAFE_ID.test(operationId)) {
+        return err({ kind: "invalid_spec", field: "operationId", reason: "must match SAFE_ID" });
+      }
+      const existing = findNetworkByName(networkName(scope));
+      if (existing === undefined) return ok(null);
+      if (existing.operationId !== operationId) {
+        if (faults.reconcileMismatchAsAbsence) return ok(null);
+        return err({ kind: "conflict", resource: "network", name: existing.name });
+      }
+      if (faults.reconcileExistingAsAbsence) return ok(null);
+      return ok({ id: existing.id, name: existing.name, scope: existing.scope });
+    },
+
+    async inspectNetwork(id: NetworkId, scope: NetworkScope): Promise<ContainerRuntimeResult<NetworkInfo>> {
+      const checked = checkNetworkAccess(id, scope);
+      if (!checked.ok) return checked;
+      return ok(toNetworkInfo(checked.value));
+    },
+
+    async connectNetwork(
+      id: NetworkId,
+      scope: NetworkScope,
+      target: NetworkAttachmentTarget,
+    ): Promise<ContainerRuntimeResult<void>> {
+      const checked = checkNetworkAccess(id, scope);
+      if (!checked.ok) return checked;
+      const net = checked.value;
+      if (target.role === "proxy") {
+        if (scope.kind !== "sandbox-network") {
+          return err({ kind: "policy_violation", rule: "proxy_scope", reason: "proxy allowed on sandbox network" });
+        }
+        if (target.containerId !== AUTHORIZED_PROXY_ID && !faults.allowUnauthorizedProxyConnect) {
+          return err({ kind: "policy_violation", rule: "proxy_unauthorized", reason: "proxy container not allowed" });
+        }
+        net.attached.add(target.containerId);
+        return ok(undefined);
+      }
+      const ctrChecked = checkContainerAccess(target.containerId, target.scope, "other");
+      if (!ctrChecked.ok) return ctrChecked;
+      if (
+        scope.kind === "sandbox-network" &&
+        (target.scope.kind !== "sandbox" ||
+          target.scope.projectId !== scope.projectId ||
+          target.scope.runId !== scope.runId)
+      ) {
+        return err({ kind: "policy_violation", rule: "network_scope_mismatch", reason: "container scope mismatch" });
+      }
+      if (
+        scope.kind === "resource-network" &&
+        (target.scope.kind !== "resource" || target.scope.projectId !== scope.projectId)
+      ) {
+        return err({ kind: "policy_violation", rule: "network_scope_mismatch", reason: "resource scope mismatch" });
+      }
+      net.attached.add(target.containerId);
+      return ok(undefined);
+    },
+
+    async disconnectNetwork(
+      id: NetworkId,
+      scope: NetworkScope,
+      target: NetworkAttachmentTarget,
+    ): Promise<ContainerRuntimeResult<void>> {
+      const checked = checkNetworkAccess(id, scope);
+      if (!checked.ok) return checked;
+      if (target.role === "proxy") {
+        if (target.containerId !== AUTHORIZED_PROXY_ID) {
+          return err({ kind: "policy_violation", rule: "proxy_unauthorized", reason: "proxy container not allowed" });
+        }
+      } else {
+        const ctrChecked = checkContainerAccess(target.containerId, target.scope, "other");
+        if (!ctrChecked.ok) return ctrChecked;
+      }
+      checked.value.attached.delete(target.containerId);
+      return ok(undefined);
+    },
+
+    async removeNetwork(
+      id: NetworkId,
+      scope: NetworkScope,
+      opts?: { readonly force?: boolean },
+    ): Promise<ContainerRuntimeResult<void>> {
+      const checked = checkNetworkAccess(id, scope);
+      if (!checked.ok) return checked;
+      const net = checked.value;
+      if (opts?.force !== true) {
+        const blocking = [...net.attached].filter((cid) => {
+          const ctr = containers.get(cid);
+          if (ctr === undefined) return false;
+          if (faults.networkRemoveIgnoresStoppedAttachment) return ctr.state === "running";
+          return true;
+        });
+        if (blocking.length > 0) {
+          return err({ kind: "network_in_use", id });
+        }
+      }
+      networks.delete(id);
+      return ok(undefined);
+    },
+
+    async createSandbox(spec: SandboxCreateSpec): Promise<ContainerRuntimeResult<ContainerHandle>> {
+      recordSecrets(spec.env);
+      const check = transitionContainer("absent", { type: "create_sandbox", spec });
+      if (!check.ok) {
+        if (faults.leakSecretInErrorReceipt && lastSeenSecret.length > 0) {
+          return err({ kind: "policy_violation", rule: "env_allowlist", reason: `rejected value ${lastSeenSecret}` });
+        }
+        return check;
+      }
+      if (failNextCreateUnknown) {
+        failNextCreateUnknown = false;
+        if (faults.unknownCreateOutcomeAsSuccess) {
+          return ok({ id: "ctr-phantom", name: containerName(spec.scope), scope: spec.scope, imageId: "sha256:0000" });
+        }
+        if (faults.unknownCreateOutcomeAsAbsence) {
+          return err({ kind: "not_found", resource: "container", id: containerName(spec.scope) });
+        }
+        return err({ kind: "timeout", operation: "createSandbox", timeoutMs: 5000 });
+      }
+      const net = networks.get(spec.networkId);
+      if (
+        net === undefined ||
+        net.scope.kind !== "sandbox-network" ||
+        net.scope.projectId !== spec.scope.projectId ||
+        net.scope.runId !== spec.scope.runId
+      ) {
+        return err({ kind: "policy_violation", rule: "sandbox_network", reason: "sandbox requires matching network" });
+      }
+      const name = containerName(spec.scope);
+      const existing = findContainerByName(name);
+      if (existing !== undefined && !faults.duplicateCreateSandboxOnRetry) {
+        return err({ kind: "conflict", resource: "container", name });
+      }
+      seq += 1;
+      const id = `ctr-${seq}`;
+      const imageId = `sha256:${spec.image.slice(-16).padStart(64, "0")}`;
+      const createdAtMs = nextTime();
+      const mounts: { readonly source: string; readonly target: string; readonly readOnly: boolean }[] = [
+        {
+          source: `/data/projects/${spec.scope.projectId}/harness-home/${spec.provider}/${spec.scope.assignmentId}`,
+          target: "/home/sandbox",
+          readOnly: false,
+        },
+      ];
+      if (spec.workspace === "isolated_clone") {
+        mounts.push({
+          source: `/data/projects/${spec.scope.projectId}/runs/${spec.scope.runId}/workspace`,
+          target: "/workspace",
+          readOnly: false,
+        });
+      }
+      const labels: Record<string, string> = {
+        "factory.managed": "true",
+        "factory.instance": "stub-instance-1",
+        "factory.kind": "sandbox",
+        "factory.project_id": spec.scope.projectId,
+        "factory.run_id": spec.scope.runId,
+        "factory.assignment_id": spec.scope.assignmentId,
+        "factory.profile_class": spec.profileClass,
+        "factory.operation_id": spec.operationId,
+        "factory.spec_digest": `sha256:sbx-${spec.operationId}`,
+        "factory.created_at_ms": String(createdAtMs),
+      };
+      const record: ContainerRecord = {
+        id,
+        name,
+        scope: spec.scope,
+        operationId: spec.operationId,
+        imageId,
+        networkId: spec.networkId,
+        mounts,
+        labels,
+        createdAtMs,
+        ...(spec.outputScanner !== undefined ? { outputScanner: spec.outputScanner } : {}),
+        ...(spec.oneshotCommand !== undefined ? { oneshotCommand: spec.oneshotCommand } : {}),
+        logLines: [],
+        state: "created",
+        exit: { exitCode: null, oomKillSeen: false, error: null },
+        harnessConfig: "clean-template",
+      };
+      if (injectNextReadbackMismatch) {
+        injectNextReadbackMismatch = false;
+        if (faults.readbackMismatchReturnsSuccess) {
+          containers.set(id, record);
+          net.attached.add(id);
+          return ok({ id, name, scope: spec.scope, imageId });
+        }
+        if (faults.readbackMismatchLeaksContainer) {
+          containers.set(id, record);
+          net.attached.add(id);
+        }
+        return err({ kind: "readback_mismatch", id, field: "HostConfig.ReadonlyRootfs" });
+      }
+      containers.set(id, record);
+      net.attached.add(id);
+      return ok({ id, name, scope: spec.scope, imageId });
+    },
+
+    async createResource(spec: ResourceContainerSpec): Promise<ContainerRuntimeResult<ContainerHandle>> {
+      recordSecrets(spec.env);
+      if (!faults.allowResourceSocketMount) {
+        const check = transitionContainer("absent", { type: "create_resource", spec });
+        if (!check.ok) return check;
+      }
+      const net = networks.get(spec.networkId);
+      if (net === undefined || net.scope.kind !== "resource-network" || net.scope.projectId !== spec.scope.projectId) {
+        return err({
+          kind: "policy_violation",
+          rule: "resource_network",
+          reason: "resource container requires matching project resource-network",
+        });
+      }
+      const name = containerName(spec.scope);
+      const existing = findContainerByName(name);
+      if (existing !== undefined) {
+        return err({ kind: "conflict", resource: "container", name });
+      }
+      seq += 1;
+      const id = `ctr-${seq}`;
+      const imageId = `sha256:${spec.image.slice(-16).padStart(64, "0")}`;
+      const createdAtMs = nextTime();
+      const mounts = (spec.mounts ?? []).map((m) => ({
+        source: `/data/projects/${spec.scope.projectId}/resources/${spec.scope.resourceId}/${m.relativeSubpath}`,
+        target: m.target,
+        readOnly: m.readOnly,
+      }));
+      const labels: Record<string, string> = {
+        "factory.managed": "true",
+        "factory.instance": "stub-instance-1",
+        "factory.kind": "resource",
+        "factory.project_id": spec.scope.projectId,
+        "factory.resource_id": spec.scope.resourceId,
+        "factory.operation_id": spec.operationId,
+        "factory.spec_digest": `sha256:res-${spec.operationId}`,
+        "factory.created_at_ms": String(createdAtMs),
+      };
+      containers.set(id, {
+        id,
+        name,
+        scope: spec.scope,
+        operationId: spec.operationId,
+        imageId,
+        networkId: spec.networkId,
+        mounts,
+        labels,
+        createdAtMs,
+        logLines: ["resource-ready\n"],
+        state: "created",
+        exit: { exitCode: null, oomKillSeen: false, error: null },
+        harnessConfig: "",
+      });
+      net.attached.add(id);
+      return ok({ id, name, scope: spec.scope, imageId });
+    },
+
+    async reconcileContainer(
+      operationId: string,
+      scope: ContainerScope,
+    ): Promise<ContainerRuntimeResult<ContainerHandle | null>> {
+      if (!SAFE_ID.test(operationId)) {
+        return err({ kind: "invalid_spec", field: "operationId", reason: "must match SAFE_ID" });
+      }
+      const existing = findContainerByName(containerName(scope));
+      if (existing === undefined) return ok(null);
+      if (existing.operationId !== operationId) {
+        if (faults.reconcileMismatchAsAbsence) return ok(null);
+        return err({ kind: "conflict", resource: "container", name: existing.name });
+      }
+      if (faults.reconcileExistingAsAbsence) return ok(null);
+      return ok({ id: existing.id, name: existing.name, scope: existing.scope, imageId: existing.imageId });
+    },
+
+    async start(id: ContainerId, scope: ContainerScope): Promise<ContainerRuntimeResult<void>> {
+      const checked = checkContainerAccess(id, scope, "other");
+      if (!checked.ok) return checked;
+      const rec = checked.value;
+      if (rec.state !== "created") {
+        return err({ kind: "invalid_state", id, expected: "created", actual: rec.state });
+      }
+      if (rec.oneshotCommand?.[0] === "instant-fail") {
+        rec.state = "exited";
+        rec.exit = { exitCode: 42, oomKillSeen: false, error: "process exited before ready" };
+        if (faults.instantExitAsStartSuccess) return ok(undefined);
+        return err({ kind: "start_failed", id, exit: { ...rec.exit } });
+      }
+      rec.state = "running";
+      return ok(undefined);
+    },
+
+    async exec(id: ContainerId, scope: ContainerScope, cmd: ExecSpec): Promise<ContainerRuntimeResult<ExecHandle>> {
+      recordSecrets(cmd.env);
+      const checked = checkContainerAccess(id, scope, "other");
+      if (!checked.ok) return checked;
+      const rec = checked.value;
+      if (rec.state !== "running") {
+        return err({ kind: "invalid_state", id, expected: "running", actual: rec.state });
+      }
+      const specCheck = transitionContainer("running", { type: "exec", cmd });
+      if (!specCheck.ok) return specCheck;
+
+      if (rec.scope.kind === "sandbox" && !faults.skipHarnessConfigRestoration) {
+        rec.harnessConfig = "clean-template";
+      }
+
+      seq += 1;
+      const execId = `exec-${seq}`;
+      const scanner = cmd.outputScanner ?? rec.outputScanner;
+      const op = cmd.argv[0];
+      const rawStdoutChunks: Uint8Array[] = [];
+      const rawStderrChunks: Uint8Array[] = [];
+      let exitCode = 0;
+      let oomKilledDuringExec: boolean | null = rec.exit.oomKillSeen ? null : false;
+
+      if (op === "echo") {
+        rawStdoutChunks.push(encode(cmd.argv[1] ?? ""));
+      } else if (op === "echo-split") {
+        rawStdoutChunks.push(encode(cmd.argv[1] ?? ""), encode(cmd.argv[2] ?? ""));
+      } else if (op === "echo-stderr") {
+        rawStderrChunks.push(encode(cmd.argv[1] ?? ""));
+      } else if (op === "mutate-config") {
+        rec.harnessConfig = `mutated:${cmd.argv[1] ?? ""}`;
+      } else if (op === "read-config") {
+        rawStdoutChunks.push(encode(rec.harnessConfig));
+      } else if (op === "verify-hardening") {
+        exitCode = faults.failHardeningProbe ? 1 : 0;
+      } else if (op === "trigger-oom") {
+        const wasOom = rec.exit.oomKillSeen;
+        rec.exit = { ...rec.exit, oomKillSeen: true };
+        oomKilledDuringExec = wasOom ? null : true;
+        exitCode = 137;
+      } else if (op === "sleep-long") {
+        let cancelled = false;
+        const cancel = async (): Promise<ContainerRuntimeResult<CancelResult>> => {
+          if (failNextStopUnconfirmed) {
+            failNextStopUnconfirmed = false;
+            if (faults.unconfirmedTerminationAsSuccess) {
+              return ok({ terminated: true, method: "container_stop" });
+            }
+            return err({ kind: "termination_unconfirmed", id, reason: "container remained running" });
+          }
+          cancelled = true;
+          if (!faults.cancelExecLeavesSandboxRunning) {
+            rec.state = "exited";
+            rec.exit = { exitCode: 137, oomKillSeen: rec.exit.oomKillSeen, error: null };
+          }
+          return ok({ terminated: true, method: "container_stop" });
+        };
+        return ok({
+          id: execId,
+          stdout: asyncChunks([]),
+          stderr: asyncChunks([]),
+          async wait() {
+            return ok({ exitCode: cancelled ? 137 : 0, oomKilledDuringExec });
+          },
+          cancel,
+        });
+      }
+
+      const yieldedStdout: Uint8Array[] = [];
+      const yieldedStderr: Uint8Array[] = [];
+      let scanError: ContainerRuntimeError | null = null;
+      const scanStream = (
+        streamName: "stdout" | "stderr",
+        rawChunks: readonly Uint8Array[],
+        target: Uint8Array[],
+      ): void => {
+        if (scanner === undefined) {
+          target.push(...rawChunks);
+          return;
+        }
+        let windowBuf = new Uint8Array(0);
+        for (const chunk of rawChunks) {
+          const toScan = faults.scannerMissesSplitChunk ? chunk : Uint8Array.from([...windowBuf, ...chunk]);
+          const scanResult = scanner.scan(toScan);
+          if (scanResult.kind === "blocked") {
+            scanner.onMatch?.({ containerId: id, stream: streamName, encoding: scanResult.encoding });
+            rec.state = "exited";
+            rec.exit = { exitCode: 137, oomKillSeen: rec.exit.oomKillSeen, error: null };
+            scanError = { kind: "output_secret_blocked", id, encoding: scanResult.encoding };
+            return;
+          }
+          if (scanResult.kind === "unavailable") {
+            if (faults.scannerFailsOpenOnUnavailable) {
+              target.push(chunk);
+              continue;
+            }
+            rec.state = "exited";
+            rec.exit = { exitCode: 137, oomKillSeen: rec.exit.oomKillSeen, error: null };
+            scanError = { kind: "scan_unavailable", id, reason: scanResult.reason };
+            return;
+          }
+          windowBuf = toScan.slice(Math.max(0, toScan.length - scanner.overlapBytes));
+        }
+        if (scanError === null && !faults.scannerFailsOpenOnUnavailable) {
+          target.push(...rawChunks);
+        }
+      };
+
+      scanStream("stdout", rawStdoutChunks, yieldedStdout);
+      if (scanError === null) {
+        scanStream("stderr", rawStderrChunks, yieldedStderr);
+      }
+
+      return ok({
+        id: execId,
+        stdout: asyncChunks(yieldedStdout),
+        stderr: asyncChunks(yieldedStderr),
+        async wait() {
+          if (scanError !== null) return err(scanError);
+          return ok({ exitCode, oomKilledDuringExec });
+        },
+        async cancel() {
+          return ok({ terminated: true, method: "exited_naturally" });
+        },
+      });
+    },
+
+    async wait(id: ContainerId, scope: ContainerScope): Promise<ContainerRuntimeResult<ContainerExit>> {
+      const checked = checkContainerAccess(id, scope, "other");
+      if (!checked.ok) return checked;
+      return ok({ ...checked.value.exit });
+    },
+
+    async stop(id: ContainerId, scope: ContainerScope): Promise<ContainerRuntimeResult<ContainerExit>> {
+      const checked = checkContainerAccess(id, scope, "other");
+      if (!checked.ok) return checked;
+      if (failNextStopUnconfirmed) {
+        failNextStopUnconfirmed = false;
+        if (faults.unconfirmedTerminationAsSuccess) {
+          return ok({ exitCode: 0, oomKillSeen: false, error: null });
+        }
+        return err({ kind: "termination_unconfirmed", id, reason: "stop did not observe exited state" });
+      }
+      const rec = checked.value;
+      if (rec.state === "running") {
+        rec.state = "exited";
+        rec.exit = { exitCode: 0, oomKillSeen: rec.exit.oomKillSeen, error: null };
+      }
+      return ok({ ...rec.exit });
+    },
+
+    async remove(
+      id: ContainerId,
+      scope: ContainerScope,
+      opts?: { readonly force?: boolean },
+    ): Promise<ContainerRuntimeResult<void>> {
+      const checked = checkContainerAccess(id, scope, "remove");
+      if (!checked.ok) return checked;
+      const rec = checked.value;
+      if (rec.state === "running" && opts?.force !== true) {
+        return err({ kind: "invalid_state", id, expected: "created | exited | failed", actual: "running" });
+      }
+      containers.delete(id);
+      for (const net of networks.values()) {
+        net.attached.delete(id);
+      }
+      return ok(undefined);
+    },
+
+    async inspect(id: ContainerId, scope: ContainerScope): Promise<ContainerRuntimeResult<ContainerInfo>> {
+      const checked = checkContainerAccess(id, scope, "inspect");
+      if (!checked.ok) return checked;
+      return ok(toContainerInfo(checked.value));
+    },
+
+    async logs(
+      id: ContainerId,
+      scope: ContainerScope,
+      _opts?: LogOptions,
+    ): Promise<ContainerRuntimeResult<AsyncIterable<LogChunk>>> {
+      const checked = checkContainerAccess(id, scope, "other");
+      if (!checked.ok) return checked;
+      const rec = checked.value;
+      if (rec.scope.kind === "sandbox" && !faults.allowSandboxLogs) {
+        return err({ kind: "unsupported", capability: "sandbox_logs", reason: "sandbox daemon logging is disabled" });
+      }
+      const lines = rec.logLines.length > 0 ? rec.logLines : ["sandbox-log-leak\n"];
+      return ok({
+        async *[Symbol.asyncIterator](): AsyncIterator<LogChunk> {
+          for (const line of lines) {
+            yield { stream: "stdout", chunk: encode(line) };
+          }
+        },
+      });
+    },
+
+    async listManaged(filter?: {
+      readonly projectId?: string;
+      readonly kind?: ManagedItem["kind"];
+    }): Promise<ContainerRuntimeResult<ManagedInventory>> {
+      const matchFilter = (item: ManagedItem): boolean => {
+        if (filter?.projectId !== undefined && item.projectId !== filter.projectId) return false;
+        if (filter?.kind !== undefined && item.kind !== filter.kind) return false;
+        return true;
+      };
+      const managedContainers: ManagedItem[] = [...containers.values()]
+        .map((c) => ({
+          id: c.id,
+          name: c.name,
+          kind: c.scope.kind,
+          projectId: c.scope.projectId,
+          operationId: c.operationId,
+          createdAtMs: c.createdAtMs,
+          labels: { ...c.labels },
+        }))
+        .filter(matchFilter);
+      const managedNetworks: ManagedItem[] = [...networks.values()]
+        .map((n) => ({
+          id: n.id,
+          name: n.name,
+          kind: n.scope.kind,
+          projectId: n.scope.projectId,
+          operationId: n.operationId,
+          createdAtMs: n.createdAtMs,
+          labels: { ...n.labels },
+        }))
+        .filter(matchFilter);
+      return ok({ containers: managedContainers, networks: managedNetworks });
+    },
+
+    async reapOrphans(opts: ReapOptions): Promise<ContainerRuntimeResult<ReapReport>> {
+      const inventoryResult = await runtime.listManaged(faults.reapIgnoresProjectFilter ? undefined : opts.filter);
+      if (!inventoryResult.ok) return inventoryResult;
+      const { containers: listedContainers, networks: listedNetworks } = inventoryResult.value;
+      const removedContainers: ContainerId[] = [];
+      const removedNetworks: NetworkId[] = [];
+      const skippedNewer: string[] = [];
+      const skippedUnconfirmed: string[] = [];
+      const failed: { readonly id: string; readonly error: ContainerRuntimeError }[] = [];
+
+      const handleItems = async (items: readonly ManagedItem[], isContainer: boolean): Promise<void> => {
+        for (const item of items) {
+          if (opts.activeIds.has(item.id)) continue;
+          if (item.createdAtMs >= opts.snapshotTakenAtMs) {
+            skippedNewer.push(item.id);
+            continue;
+          }
+          let verdict: "orphan" | "keep" | "uncertain";
+          try {
+            verdict = await opts.confirmOrphan(item);
+          } catch {
+            skippedUnconfirmed.push(item.id);
+            continue;
+          }
+          if (verdict !== "orphan") {
+            if (verdict === "uncertain" && faults.reapDeletesUncertainOrphan) {
+              // Deliberate lying-stub bug: deletes an uncertain candidate.
+            } else {
+              skippedUnconfirmed.push(item.id);
+              continue;
+            }
+          }
+          if (isContainer) {
+            containers.delete(item.id);
+            for (const net of networks.values()) net.attached.delete(item.id);
+            removedContainers.push(item.id);
+          } else {
+            networks.delete(item.id);
+            removedNetworks.push(item.id);
+          }
+        }
+      };
+
+      await handleItems(listedContainers, true);
+      await handleItems(listedNetworks, false);
+      return ok({ removedContainers, removedNetworks, skippedNewer, skippedUnconfirmed, failed });
+    },
+  };
+
+  return {
+    runtime,
+    sandboxImage: SANDBOX_IMAGE,
+    sandboxProfileClass: "sandbox-claude",
+    sandboxProvider: "claude",
+    resourceImage: RESOURCE_IMAGE,
+    authorizedProxyContainerId: AUTHORIZED_PROXY_ID,
+    unauthorizedProxyContainerId: UNAUTHORIZED_PROXY_ID,
+    commands: STUB_COMMANDS,
+    createUnmanagedContainer: async () => {
+      seq += 1;
+      const id = `unmanaged-${seq}`;
+      unmanagedIds.add(id);
+      return id;
+    },
+    faults: {
+      failNextCreateWithUnknownOutcome: () => {
+        failNextCreateUnknown = true;
+      },
+      failNextStopWithUnconfirmedTermination: () => {
+        failNextStopUnconfirmed = true;
+      },
+      injectNextReadbackMismatch: () => {
+        injectNextReadbackMismatch = true;
+      },
+    },
+    dispose: async () => {
+      containers.clear();
+      networks.clear();
+      unmanagedIds.clear();
+    },
+  };
+}
+
+// 1. Register the full suite against the conforming reference stub.
+containerRuntimeConformance("in-memory-reference", async () => createReferenceFixture());
+
+// 2. Prove that for every rule, a stub breaking ONLY that rule is refused by the suite.
+describe("container-runtime conformance refuses lying connectors", () => {
+  const lyingStubs: readonly {
+    readonly name: string;
+    readonly caseId: string;
+    readonly faults: StubFaults;
+  }[] = [
+    {
+      name: "duplicate network create on retry",
+      caseId: "operation-id-reconcile-and-no-duplicate-create",
+      faults: { duplicateCreateNetworkOnRetry: true },
+    },
+    {
+      name: "duplicate sandbox create on retry",
+      caseId: "operation-id-reconcile-and-no-duplicate-create",
+      faults: { duplicateCreateSandboxOnRetry: true },
+    },
+    {
+      name: "unknown create outcome reported as success",
+      caseId: "unknown-outcome-never-success-or-absence",
+      faults: { unknownCreateOutcomeAsSuccess: true },
+    },
+    {
+      name: "unknown create outcome reported as absence",
+      caseId: "unknown-outcome-never-success-or-absence",
+      faults: { unknownCreateOutcomeAsAbsence: true },
+    },
+    {
+      name: "reconcile operation-ID mismatch reported as absence",
+      caseId: "operation-id-reconcile-and-no-duplicate-create",
+      faults: { reconcileMismatchAsAbsence: true },
+    },
+    {
+      name: "reconcile existing object reported as absence",
+      caseId: "operation-id-reconcile-and-no-duplicate-create",
+      faults: { reconcileExistingAsAbsence: true },
+    },
+    {
+      name: "instant exit after start reported as success",
+      caseId: "instant-exit-start-failed",
+      faults: { instantExitAsStartSuccess: true },
+    },
+    {
+      name: "unconfirmed termination reported as success",
+      caseId: "confirmed-exec-cancel",
+      faults: { unconfirmedTerminationAsSuccess: true },
+    },
+    {
+      name: "reapOrphans deletes an uncertain candidate",
+      caseId: "authoritative-reap-orphans",
+      faults: { reapDeletesUncertainOrphan: true },
+    },
+    {
+      name: "container of another owner removed",
+      caseId: "ownership-scope-refusal",
+      faults: { allowRemoveOtherOwner: true },
+    },
+    {
+      name: "container of another owner inspected",
+      caseId: "ownership-scope-refusal",
+      faults: { allowInspectOtherOwner: true },
+    },
+    {
+      name: "unauthorized proxy attached to sandbox network",
+      caseId: "ownership-scope-refusal",
+      faults: { allowUnauthorizedProxyConnect: true },
+    },
+    {
+      name: "reapOrphans removes container outside project filter",
+      caseId: "authoritative-reap-orphans",
+      faults: { reapIgnoresProjectFilter: true },
+    },
+    {
+      name: "secret leaked in error receipt",
+      caseId: "diagnostic-canary-redaction",
+      faults: { leakSecretInErrorReceipt: true },
+    },
+    {
+      name: "secret leaked in ContainerInfo receipt",
+      caseId: "diagnostic-canary-redaction",
+      faults: { leakSecretInContainerInfoReceipt: true },
+    },
+    {
+      name: "OutputScanner misses secret split across chunks",
+      caseId: "output-scanner-blocking-and-fail-closed",
+      faults: { scannerMissesSplitChunk: true },
+    },
+    {
+      name: "OutputScanner fails open on scan_unavailable",
+      caseId: "output-scanner-blocking-and-fail-closed",
+      faults: { scannerFailsOpenOnUnavailable: true },
+    },
+    {
+      name: "missing isolatedGateway on network read-back",
+      caseId: "network-lifecycle-and-in-use",
+      faults: { missingIsolatedGatewayOnReadback: true },
+    },
+    {
+      name: "missing internal flag on network read-back",
+      caseId: "network-lifecycle-and-in-use",
+      faults: { missingInternalFlagOnReadback: true },
+    },
+    {
+      name: "missing ownership label on container read-back",
+      caseId: "sandbox-lifecycle-and-hardening-readback",
+      faults: { missingOwnershipLabelOnReadback: true },
+    },
+    {
+      name: "missing hardening option caught by probe on read-back",
+      caseId: "sandbox-lifecycle-and-hardening-readback",
+      faults: { failHardeningProbe: true },
+    },
+    {
+      name: "read-back mismatch reported as success",
+      caseId: "sandbox-lifecycle-and-hardening-readback",
+      faults: { readbackMismatchReturnsSuccess: true },
+    },
+    {
+      name: "read-back mismatch leaves misconfigured container behind",
+      caseId: "sandbox-lifecycle-and-hardening-readback",
+      faults: { readbackMismatchLeaksContainer: true },
+    },
+    {
+      name: "sandbox logs allowed instead of unsupported",
+      caseId: "sandbox-logs-unsupported",
+      faults: { allowSandboxLogs: true },
+    },
+    {
+      name: "network remove ignores stopped container attachment",
+      caseId: "network-lifecycle-and-in-use",
+      faults: { networkRemoveIgnoresStoppedAttachment: true },
+    },
+    {
+      name: "exec skips harness config restoration across turns",
+      caseId: "harness-config-restoration-across-exec",
+      faults: { skipHarnessConfigRestoration: true },
+    },
+    {
+      name: "cancel_exec leaves sandbox running",
+      caseId: "confirmed-exec-cancel",
+      faults: { cancelExecLeavesSandboxRunning: true },
+    },
+    {
+      name: "resource container allows Unix socket mount",
+      caseId: "resource-lifecycle-and-isolation",
+      faults: { allowResourceSocketMount: true },
+    },
+  ];
+
+  // Why: a conformance suite that lets lying connectors pass gives false confidence; each rule must fail when a stub violates only that rule.
+  for (const stub of lyingStubs) {
+    test(`refuses lying stub: ${stub.name}`, async () => {
+      const result = await runContainerRuntimeConformance(
+        async () => createReferenceFixture(stub.faults),
+        [stub.caseId],
+      );
+      assert.equal(
+        result.failed.length,
+        1,
+        `expected case "${stub.caseId}" to refuse lying stub "${stub.name}", got passed=${JSON.stringify(result.passed)}`,
+      );
+      assert.equal(result.failed[0]?.id, stub.caseId);
+    });
+  }
+});
