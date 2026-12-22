@@ -10,6 +10,7 @@ import type {
   ResourceProviderError,
   ResourceProviderResult,
   RevokeAccessInput,
+  RevokedAccess,
 } from "./index.ts";
 
 export type ResourceReplyFault = "revoke" | "reset";
@@ -35,8 +36,18 @@ function value<T>(result: ResourceProviderResult<T>): T {
   return result.value;
 }
 
-function refuses(result: ResourceProviderResult<unknown>, kind: ResourceProviderError["kind"]): void {
-  assert.deepEqual(result, { ok: false, error: { kind } });
+function refuses(result: ResourceProviderResult<unknown>, ...kinds: ResourceProviderError["kind"][]): void {
+  assert.equal(result.ok, false);
+  assert.ok(kinds.includes(result.error.kind), `expected ${kinds.join(" or ")}, received ${result.error.kind}`);
+}
+
+const STALE_ACCESS = ["attempt_superseded", "revocation_failed", "not_found", "invalid_input"] as const;
+
+function checkRepeat(result: ResourceProviderResult<RevokedAccess>, input: RevokeAccessInput) {
+  if (!result.ok) return refuses(result, ...STALE_ACCESS);
+  assert.equal(result.value.revoked, true);
+  assert.ok(Number.isSafeInteger(result.value.enforcedMinGeneration));
+  assert.ok(result.value.enforcedMinGeneration >= input.minimumGeneration);
 }
 
 function access(resourceId: string): IssueAccessInput {
@@ -121,9 +132,11 @@ export function resourceProviderCases<H extends ResourceHook>(open: OpenResource
     refuses(
       await f.provider.issueAccess(ctx, { ...input, leaseId: "lease-2", leaseGeneration: 2 }),
       "attempt_superseded",
+      "invalid_input",
     );
     assert.equal(await f.use(ctx, issued.accessHandleRef), true);
     assert.equal((await f.provider.issueAccess(ctx, { ...input, resourceId: f.foreignResourceId })).ok, false);
+    assert.equal(await f.use(ctx, issued.accessHandleRef), true);
   });
 
   async function checkHooks(
@@ -226,12 +239,25 @@ export function resourceProviderCases<H extends ResourceHook>(open: OpenResource
     value(await f.provider.reset(ctx, reset(revoked, f.hookSpec)));
     const next = { ...input, leaseId: "lease-2", leaseGeneration: 2 };
     const replacement = value(await f.provider.issueAccess(ctx, next));
+    assert.equal(await f.use(ctx, replacement.accessHandleRef), true);
     assert.equal(await f.use(ctx, old.accessHandleRef), false);
+    // A repeat may confirm the existing fence, but it cannot fence out the current holder.
+    const replay = await f.provider.revokeAccess(ctx, revoked);
+    checkRepeat(replay, revoked);
+    if (replay.ok) assert.ok(replay.value.enforcedMinGeneration <= next.leaseGeneration);
+    assert.equal(await f.use(ctx, old.accessHandleRef), false);
+    assert.equal(await f.use(ctx, replacement.accessHandleRef), true);
     const second = { ...revoke(next), minimumGeneration: 4 };
-    refuses(await f.provider.revokeAccess(ctx, revoked), "attempt_superseded");
-    for (const revokedGeneration of [1, 3]) {
-      refuses(await f.provider.revokeAccess(ctx, { ...second, revokedGeneration }), "attempt_superseded");
+    for (const stale of [
+      { ...revoked, minimumGeneration: 3 },
+      { ...second, revokedGeneration: 1 },
+      { ...second, revokedGeneration: 3 },
+    ]) {
+      refuses(await f.provider.revokeAccess(ctx, stale), ...STALE_ACCESS);
+      assert.equal(await f.use(ctx, replacement.accessHandleRef), true);
     }
+    refuses(await f.provider.reset(ctx, reset(revoked, f.hookSpec)), ...STALE_ACCESS, "reset_failed");
+    assert.equal(f.resets(), 1);
     assert.equal(await f.use(ctx, replacement.accessHandleRef), true);
     const proof2 = value(await f.provider.revokeAccess(ctx, second));
     assert.equal(proof2.revoked, true);
@@ -240,10 +266,8 @@ export function resourceProviderCases<H extends ResourceHook>(open: OpenResource
     refuses(
       await f.provider.issueAccess(ctx, { ...next, leaseId: "lease-3", leaseGeneration: 3 }),
       "attempt_superseded",
+      "invalid_input",
     );
-    for (const revokedGeneration of [1, 3]) {
-      refuses(await f.provider.reset(ctx, reset({ ...second, revokedGeneration }, f.hookSpec)), "attempt_superseded");
-    }
     assert.equal(f.resets(), 1);
   });
 
@@ -279,7 +303,7 @@ export function resourceProviderCases<H extends ResourceHook>(open: OpenResource
     assert.equal(f.resets(), 0);
   });
 
-  // Why: a failed revocation reply is ambiguous. A second call must prove revocation in both states.
+  // Why: a lost reply is ambiguous. The probe distinguishes the outcomes and a retry cannot restore access.
   add("distinguishes lost revocation replies", async (f, ctx, input) => {
     const first = value(await f.provider.issueAccess(ctx, input));
     const revoked = revoke(input);
@@ -290,8 +314,7 @@ export function resourceProviderCases<H extends ResourceHook>(open: OpenResource
     f.loseReply("revoke", "after_effect");
     refuses(await f.provider.revokeAccess(ctx, revoked), "io");
     assert.equal(await f.use(ctx, first.accessHandleRef), false);
-    const proof = value(await f.provider.revokeAccess(ctx, revoked));
-    assert.ok(proof.enforcedMinGeneration >= revoked.minimumGeneration);
+    checkRepeat(await f.provider.revokeAccess(ctx, revoked), revoked);
     assert.equal(await f.use(ctx, first.accessHandleRef), false);
   });
 

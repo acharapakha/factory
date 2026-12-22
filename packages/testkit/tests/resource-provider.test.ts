@@ -59,8 +59,138 @@ function reportResetFailure({ provider }: Fixture) {
   };
 }
 
+// Why: the minimum fence can prove revocation without a history of prior lease IDs.
+function generationFence({ provider, use }: Fixture) {
+  const issue = provider.issueAccess.bind(provider);
+  const revoke = provider.revokeAccess.bind(provider);
+  let handle: string | undefined;
+  let minimum = 1;
+  provider.issueAccess = async (ctx, input) => {
+    const result = await issue(ctx, input);
+    if (result.ok) handle = result.value.accessHandleRef;
+    return result;
+  };
+  provider.revokeAccess = async (ctx, input) => {
+    const result = await revoke(ctx, input);
+    if (result.ok) minimum = result.value.enforcedMinGeneration;
+    return result;
+  };
+  return {
+    minimum: () => minimum,
+    live: async () => handle !== undefined && use({ projectId }, handle),
+  };
+}
+
+const variants: Record<string, (fixture: Fixture) => void> = {
+  "confirmation of an already enforced revocation": (f) => {
+    const fence = generationFence(f);
+    const revoke = f.provider.revokeAccess;
+    f.provider.revokeAccess = async (ctx, input) => {
+      const minimum = fence.minimum();
+      if (
+        ctx.projectId === projectId &&
+        input.resourceId === resourceId &&
+        input.slotIndex === 0 &&
+        input.revokedGeneration < input.minimumGeneration &&
+        input.minimumGeneration <= minimum
+      )
+        return { ok: true, value: { revoked: true, enforcedMinGeneration: minimum } };
+      return revoke(ctx, input);
+    };
+  },
+  "reset based on the live slot and minimum generation": (f) => {
+    const fence = generationFence(f);
+    const reset = f.provider.reset.bind(f.provider);
+    const resets = f.resets;
+    let extra = 0;
+    f.resets = () => resets() + extra;
+    f.provider.reset = async (ctx, input) => {
+      const result = await reset(ctx, input);
+      const minimum = fence.minimum();
+      if (
+        result.ok ||
+        result.error.kind !== "attempt_superseded" ||
+        minimum < input.minimumGeneration ||
+        (await fence.live())
+      )
+        return result;
+      extra++;
+      return {
+        ok: true,
+        value: {
+          verified: true,
+          accessRevoked: true,
+          enforcedMinGeneration: minimum,
+          summaryDigest: `sha256:${"f".repeat(64)}`,
+        },
+      };
+    };
+  },
+  "invalid input on conflicting access": ({ provider }) => {
+    const issue = provider.issueAccess.bind(provider);
+    provider.issueAccess = async (ctx, input) => {
+      const result = await issue(ctx, input);
+      return !result.ok && result.error.kind === "attempt_superseded"
+        ? { ok: false, error: { kind: "invalid_input" } }
+        : result;
+    };
+  },
+  "missing lease after revocation": (f) => {
+    const fence = generationFence(f);
+    const revoke = f.provider.revokeAccess;
+    f.provider.revokeAccess = async (ctx, input) =>
+      (await fence.live()) ? revoke(ctx, input) : { ok: false, error: { kind: "not_found" } };
+  },
+};
+for (const kind of ["not_found", "invalid_input", "revocation_failed", "reset_failed"] as const) {
+  variants[`${kind} on stale requests`] = ({ provider }) => {
+    const revoke = provider.revokeAccess.bind(provider);
+    const reset = provider.reset.bind(provider);
+    if (kind !== "reset_failed") {
+      provider.revokeAccess = async (ctx, input) => {
+        const result = await revoke(ctx, input);
+        return !result.ok && result.error.kind === "attempt_superseded" ? { ok: false, error: { kind } } : result;
+      };
+    }
+    provider.reset = async (ctx, input) => {
+      const result = await reset(ctx, input);
+      return !result.ok && result.error.kind === "attempt_superseded" ? { ok: false, error: { kind } } : result;
+    };
+  };
+}
+for (const [name, configure] of Object.entries(variants)) {
+  test(`the resource provider suite accepts ${name}`, async () => {
+    const cases = resourceProviderCases(async () => {
+      const fixture = await open();
+      configure(fixture);
+      return fixture;
+    });
+    for (const { run } of cases) await run();
+  });
+}
+
 describe("the resource provider suite catches broken connectors", () => {
   const guards: ReadonlyArray<readonly [string, (fixture: Fixture) => void, string?]> = [
+    [
+      "denies the old holder",
+      (f) => {
+        const latest = trackAccess(f);
+        const reset = f.provider.reset.bind(f.provider);
+        f.provider.reset = async (ctx, input) => {
+          const { leaseId, leaseGeneration } = latest();
+          if (input.leaseId === leaseId) return reset(ctx, input);
+          const current = {
+            ...input,
+            leaseId,
+            revokedGeneration: leaseGeneration,
+            minimumGeneration: leaseGeneration + 1,
+          };
+          await f.provider.revokeAccess(ctx, current);
+          return reset(ctx, current);
+        };
+      },
+      "a stale reset that wipes the replacement",
+    ],
     [
       "binds access",
       (f) => {
@@ -156,31 +286,19 @@ describe("the resource provider suite catches broken connectors", () => {
     ["distinguishes lost reset replies (before_effect)", reportResetFailure, "misreporting a lost reset reply"],
     ["distinguishes lost reset replies (after_effect)", reportResetFailure, "misreporting a lost reset reply"],
     ["refuses an aborted reset", reportResetFailure, "misreporting a timeout"],
-    ...(["older", "newer"] as const).flatMap((direction) => {
+    ...(["older", "newer"] as const).map((direction) => {
       const clamp = direction === "older" ? Math.max : Math.min;
       return [
-        [
-          "denies the old holder",
-          (f: Fixture) => {
-            const latest = trackAccess(f);
-            const revoke = f.provider.revokeAccess.bind(f.provider);
-            f.provider.revokeAccess = (ctx, input) =>
-              input.leaseId === latest().leaseId
-                ? revoke(ctx, { ...input, revokedGeneration: clamp(input.revokedGeneration, latest().leaseGeneration) })
-                : revoke(ctx, input);
-          },
-          `revoking with the ${direction} generation`,
-        ],
-        [
-          "denies the old holder",
-          (f: Fixture) => {
-            const latest = trackAccess(f);
-            const reset = f.provider.reset.bind(f.provider);
-            f.provider.reset = (ctx, input) =>
-              reset(ctx, { ...input, revokedGeneration: clamp(input.revokedGeneration, latest().leaseGeneration) });
-          },
-          `resetting with the ${direction} generation`,
-        ],
+        "denies the old holder",
+        (f: Fixture) => {
+          const latest = trackAccess(f);
+          const revoke = f.provider.revokeAccess.bind(f.provider);
+          f.provider.revokeAccess = (ctx, input) =>
+            input.leaseId === latest().leaseId
+              ? revoke(ctx, { ...input, revokedGeneration: clamp(input.revokedGeneration, latest().leaseGeneration) })
+              : revoke(ctx, input);
+        },
+        `revoking with the ${direction} generation`,
       ] as const;
     }),
     [

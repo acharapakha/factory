@@ -104,15 +104,25 @@ export type ResourceProbe = { readonly healthy: true } | { readonly healthy: fal
 /**
  * Hook calls are control-side and require a registered hook and a project-owned target.
  * The caller authorizes the hook before use. Errors and diagnostic reasons carry no input or credentials.
+ * A lost revocation or reset reply returns `io` even if the operation took effect.
  */
 export interface ResourceProvider<H extends ResourceHook = ResourceHook> {
   capabilities(): ResourceProviderCapabilities;
   health(): Promise<ResourceHealth>;
   setup?(ctx: ResourceContext, input: ResourceHookInput<H>): Promise<ResourceProviderResult<void>>;
+  /** Only one holder may use a slot. Issuance below its enforced minimum is refused. */
   issueAccess(ctx: ResourceContext, input: IssueAccessInput): Promise<ResourceProviderResult<IssuedAccess>>;
-  /** Success proves the old handle can no longer act and the enforced minimum meets the requested fence. */
+  /**
+   * Success proves the old handle can no longer act and the enforced minimum meets the requested fence.
+   * A repeat may confirm an existing fence. A stale call must leave the current holder untouched.
+   * A resource outside the project returns `not_found`.
+   */
   revokeAccess(ctx: ResourceContext, input: RevokeAccessInput): Promise<ResourceProviderResult<RevokedAccess>>;
-  /** Success proves revocation and clean state for this attempt. After an ambiguous reply the slot stays fenced. */
+  /**
+   * Never run a reset on a live slot. An already aborted signal returns `timeout` without running the hook.
+   * Success proves revocation and clean state for this attempt. The enforced minimum and absence of live
+   * access can prove revocation. After an ambiguous reply the slot stays fenced.
+   */
   reset(ctx: ResourceContext, input: ResetInput<H>): Promise<ResourceProviderResult<VerifiedReset>>;
   checkHealth?(ctx: ResourceContext, input: ResourceHookInput<H>): Promise<ResourceProviderResult<ResourceProbe>>;
   teardown?(ctx: ResourceContext, input: ResourceHookInput<H>): Promise<ResourceProviderResult<void>>;

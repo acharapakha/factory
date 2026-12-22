@@ -1,9 +1,25 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { leaseStoreCases, leaseStoreConformance } from "@acharapakha/factory-ports/lease-store/conformance";
-import { type Fault, openStandInLeaseStore } from "./fixtures/lease-store.ts";
+import { type Fault, openStandInLeaseStore, type StoreChoices } from "./fixtures/lease-store.ts";
 
 leaseStoreConformance("stand-in lease store", () => openStandInLeaseStore());
+
+// Why: connectors may report different refusals or aggregate the members of a bundle.
+const variants: Record<string, StoreChoices> = {
+  "conflict on repeated grants": { repeatGrant: "conflict" },
+  "invalid state on repeated grants": { repeatGrant: "invalid_state" },
+  "one status per lease": { grouped: true },
+  "not found on missing leases": { missingLease: "not_found" },
+  "invalid state on occupied slots": { occupied: "invalid_state" },
+  "conflict on resource status mismatch": { stateMismatch: "conflict" },
+  "invalid state on expired or released leases": { notRenewable: "invalid_state" },
+};
+for (const [name, choices] of Object.entries(variants)) {
+  test(`the lease store suite accepts ${name}`, async () => {
+    for (const { run } of leaseStoreCases(() => openStandInLeaseStore(undefined, choices))) await run();
+  });
+}
 
 describe("the lease store suite catches broken connectors", () => {
   const guards: readonly (readonly [Fault, string])[] = [
@@ -52,6 +68,8 @@ describe("the lease store suite catches broken connectors", () => {
     ["ignores_reset_attempt", "fences lease transitions"],
     ["ignores_expected_state", "fences lease transitions"],
     ["allows_quarantined_grant", "keeps quarantined slots occupied"],
+    ["skips_next_generation_on_bump", "keeps quarantined slots occupied"],
+    ["omits_pending_resets", "fences lease transitions"],
     ["does_not_bump_on_transition", "keeps quarantined slots occupied"],
     ["leaks_projects", "isolates two projects"],
     ["loses_renew_audit", "recovers a renewal with a lost reply"],

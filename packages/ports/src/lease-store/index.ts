@@ -210,10 +210,15 @@ export interface SweepCandidates<V extends LeaseStoreValues> {
   readonly dueHealthChecks: readonly StoredResource<V["hook"]>[];
 }
 
+/**
+ * All operations are project scoped. Missing resources and request dispositions return `not_found`.
+ * A missing lease on renewal or transition may return `not_found` or `attempt_superseded`.
+ * A lost write reply returns `io` whether or not the transaction committed.
+ */
 export interface LeaseStore<V extends LeaseStoreValues = LeaseStoreValues> {
   capabilities(): LeaseStoreCapabilities;
   health(): Promise<LeaseStoreHealth>;
-  /** Resource names are unique in the project until retirement. Generations are monotonic. */
+  /** A duplicate resource name returns `conflict` until retirement. Generations are monotonic. */
   registerResource(
     ctx: LeaseStoreContext,
     input: ResourceRegistration<V["hook"]>,
@@ -226,9 +231,12 @@ export interface LeaseStore<V extends LeaseStoreValues = LeaseStoreValues> {
   listResources(ctx: LeaseStoreContext): Promise<LeaseStoreResult<readonly StoredResource<V["hook"]>[]>>;
   /**
    * Locks the asserted run fence, then the optional project wait graph, then resources in ascending order.
-   * Rejects unsorted input before calling decide. The snapshot is project scoped and decide is synchronous and pure.
-   * The connector checks slot occupancy and the project-wide request digest, and commits the whole plan or none of it.
-   * A bundle grant shares max(nextGeneration) and advances every member's nextGeneration past it.
+   * Before calling decide, rejects unsorted input with `invalid_state` and a stale run fence with `attempt_superseded`.
+   * The synchronous, pure decision's error is returned unchanged. A plan commits in full or not at all.
+   * A changed project-wide request digest returns `idempotency_conflict`. A held or denied request cannot be granted again.
+   * A grant requires free slots and exactly one member per resource, all at max(nextGeneration).
+   * Out-of-range slots, incomplete bundles and incorrect grant generations return `invalid_state`.
+   * A successful grant sets every member's nextGeneration to the granted generation plus one.
    */
   withLockedResources(
     ctx: LeaseStoreContext,
@@ -237,13 +245,20 @@ export interface LeaseStore<V extends LeaseStoreValues = LeaseStoreValues> {
   ): Promise<LeaseStoreResult<void>>;
   /**
    * Replays a matching heartbeat receipt before checking the live run fence, generation, state and expiry.
-   * The expiry update, receipt, audit fact and outbox wake are atomic. At expiry, a fresh renewal is refused.
+   * A changed heartbeat digest returns `idempotency_conflict`. A stale run fence or mismatched generation
+   * on an existing lease returns `attempt_superseded`. Every member must still be held by the run and unexpired.
+   * The expiry update, receipt, audit fact and outbox wake are atomic.
    */
   renewLease(ctx: LeaseStoreContext, input: RenewLeaseInput<V>): Promise<LeaseStoreResult<V["leaseStatus"]>>;
-  /** Compares state, generation and, for resetting, the exact reset attempt before writing any effects. */
+  /**
+   * On an existing lease, a state, generation or reset attempt mismatch returns `attempt_superseded` without effects.
+   * A generation bump also advances each affected resource's nextGeneration past the new lease generation.
+   */
   transitionLease(ctx: LeaseStoreContext, input: TransitionLeaseInput<V>): Promise<LeaseStoreResult<void>>;
+  /** A status may cover the whole lease. Inspect locked slots for individual bundle members. */
   listLeases(ctx: LeaseStoreContext): Promise<LeaseStoreResult<readonly V["leaseStatus"][]>>;
   getRequestDisposition(ctx: LeaseStoreContext, requestId: string): Promise<LeaseStoreResult<V["disposition"]>>;
+  /** Includes all release_pending slots in pendingResets. */
   scanSweepCandidates(
     ctx: LeaseStoreContext,
     options: { readonly now: string; readonly renewMarginMs: number },

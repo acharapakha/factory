@@ -64,6 +64,8 @@ export type Fault =
   | "ignores_reset_attempt"
   | "ignores_expected_state"
   | "allows_quarantined_grant"
+  | "skips_next_generation_on_bump"
+  | "omits_pending_resets"
   | "does_not_bump_on_transition"
   | "leaks_projects"
   | "loses_renew_audit"
@@ -101,13 +103,25 @@ const emptyProject = (): Project => ({
 const ok = <T>(value: T): LeaseStoreResult<T> => ({ ok: true, value });
 const err = (kind: LeaseStoreError["kind"]): LeaseStoreResult<never> => ({ ok: false, error: { kind } });
 
-function status(slot: LeaseSlot): Values["leaseStatus"] {
+function status(slot: LeaseSlot, resourceIds = slot.claim.resourceIds) {
   const { leaseId, leaseGeneration, state, expiresAt } = slot;
-  return { leaseId, leaseGeneration, state, ...(expiresAt === undefined ? {} : { expiresAt }) };
+  return { leaseId, resourceIds, leaseGeneration, state, ...(expiresAt === undefined ? {} : { expiresAt }) };
 }
 
-/** A synchronous stand-in used only to prove the conformance cases refuse specific faults. */
-export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceLeaseStore<Values>> {
+export interface StoreChoices {
+  readonly repeatGrant?: "conflict" | "invalid_state";
+  readonly grouped?: boolean;
+  readonly missingLease?: "not_found";
+  readonly occupied?: "invalid_state";
+  readonly stateMismatch?: "conflict";
+  readonly notRenewable?: "invalid_state";
+}
+
+/** A synchronous stand-in for both valid connector choices and individual faults. */
+export async function openStandInLeaseStore(
+  fault?: Fault,
+  choices: StoreChoices = {},
+): Promise<ConformanceLeaseStore<Values>> {
   const projects = new Map<string, Project>();
   let now = "";
   let lost: { operation: LeaseStoreOperation; timing: LeaseStoreReplyTiming } | undefined;
@@ -173,7 +187,7 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
       const data = project(ctx).resources.has(input.resourceId) ? project(ctx) : scoped(ctx, "leaks_status");
       const found = data.resources.get(input.resourceId);
       if (found === undefined) return err("not_found");
-      if (found.status !== input.expectedStatus) return err("invalid_state");
+      if (found.status !== input.expectedStatus) return err(choices.stateMismatch ?? "invalid_state");
       const resource = { ...found, status: input.status, updatedAt: now };
       data.resources.set(input.resourceId, resource);
       return ok(resource);
@@ -227,14 +241,14 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
         const id = requestKey(requestId, first.claim.resourceIds);
         const prior = data.requests.get(id);
         const granted = data.slots.some(({ claim }) => requestKey(claim.requestId, claim.resourceIds) === id);
-        if (granted && fault !== "grants_twice") return err("idempotency_conflict");
+        if (granted && fault !== "grants_twice") return err(choices.repeatGrant ?? "idempotency_conflict");
         if (
           !granted &&
           prior &&
           !data.queue.some((entry) => entry.requestId === requestId) &&
           fault !== "grants_after_denial"
         )
-          return err("idempotency_conflict");
+          return err(choices.repeatGrant ?? "idempotency_conflict");
 
         // Exactly one grant per requested resource, all for the same lease.
         const ids = new Set(members.map((member) => member.resourceId));
@@ -271,7 +285,7 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
             slot.resourceId === grant.resourceId && slot.slotIndex === grant.slotIndex && slot.state !== "available",
         );
         if (occupied !== undefined && fault !== "overbooks" && fault !== `allows_${occupied.state}_grant`)
-          return err("conflict");
+          return err(choices.occupied ?? "conflict");
         changed.slots.push({ ...grant, state: "held_by_run" });
         changed.resources.set(resource.resourceId, {
           ...resource,
@@ -325,21 +339,24 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
       }
       const members = data.slots.filter((slot) => slot.leaseId === input.leaseId);
       const first = members[0];
-      if (
-        first === undefined ||
-        (fault !== "ignores_run_fence" && !fenceMatches(data, input.expectedRunFence)) ||
-        (fault === "checks_one_member" ? [first] : members).some(
-          (slot) =>
-            slot.state !== "held_by_run" ||
-            (fault !== "ignores_renew_generation" &&
-              (fault === "renews_older_generation"
-                ? input.leaseGeneration > slot.leaseGeneration
-                : slot.leaseGeneration !== input.leaseGeneration)) ||
-            slot.expiresAt === undefined ||
-            (fault === "renews_at_expiry" ? slot.expiresAt < now : slot.expiresAt <= now),
-        )
-      )
+      if (first === undefined) return err(choices.missingLease ?? "attempt_superseded");
+      if (fault !== "ignores_run_fence" && !fenceMatches(data, input.expectedRunFence))
         return err("attempt_superseded");
+      for (const slot of fault === "checks_one_member" ? [first] : members) {
+        if (
+          fault !== "ignores_renew_generation" &&
+          (fault === "renews_older_generation"
+            ? input.leaseGeneration > slot.leaseGeneration
+            : slot.leaseGeneration !== input.leaseGeneration)
+        )
+          return err("attempt_superseded");
+        if (
+          slot.state !== "held_by_run" ||
+          slot.expiresAt === undefined ||
+          (fault === "renews_at_expiry" ? slot.expiresAt < now : slot.expiresAt <= now)
+        )
+          return err(choices.notRenewable ?? "attempt_superseded");
+      }
       const expiresAt = input.newExpiresAt;
       const result = status({ ...first, expiresAt });
       data.slots = data.slots.map((slot) =>
@@ -361,8 +378,8 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
         (slot) =>
           slot.leaseId === input.leaseId && (input.resourceId === undefined || input.resourceId === slot.resourceId),
       );
+      if (slots.length === 0) return err(choices.missingLease ?? "attempt_superseded");
       if (
-        slots.length === 0 ||
         slots.some(
           (slot) =>
             (fault !== "ignores_expected_state" && slot.state !== input.expectedState) ||
@@ -391,7 +408,7 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
             }
           : slot,
       );
-      if (bump) {
+      if (bump && fault !== "skips_next_generation_on_bump") {
         for (const { resourceId } of slots) {
           const resource = data.resources.get(resourceId);
           if (resource !== undefined) data.resources.set(resourceId, { ...resource, nextGeneration: generation + 1 });
@@ -403,7 +420,13 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
       return drop("transition", "after_commit") ? err("io") : ok(undefined);
     },
     async listLeases(ctx) {
-      return ok(project(ctx).slots.map(status));
+      const slots = project(ctx).slots;
+      if (!choices.grouped) return ok(slots.map((slot) => status(slot, [slot.resourceId])));
+      const leases = new Map<string, LeaseSlot>();
+      for (const slot of slots) {
+        if (!leases.has(slot.leaseId) || slot.state === "release_pending") leases.set(slot.leaseId, slot);
+      }
+      return ok([...leases.values()].map((slot) => status(slot)));
     },
     async getRequestDisposition(ctx, id) {
       const found = [...project(ctx).requests.values()].find((entry) => entry.claim.requestId === id);
@@ -419,7 +442,8 @@ export async function openStandInLeaseStore(fault?: Fault): Promise<ConformanceL
         fencedRunLeases: data.slots.filter(
           (slot) => slot.state === "held_by_run" && !fenceMatches(data, slot.claim.runFence),
         ),
-        pendingResets: data.slots.filter((slot) => slot.state === "release_pending"),
+        pendingResets:
+          fault === "omits_pending_resets" ? [] : data.slots.filter((slot) => slot.state === "release_pending"),
         expiredResetClaims: data.slots.filter(
           (slot) =>
             slot.state === "resetting" &&
