@@ -1,5 +1,5 @@
-// The only statements a transaction can send. A repository adds its own here with `statement`, as a top-level
-// constant, so this file is the whole list to review. A statement holds one command and never controls the
+// The only statements a transaction can send. A repository adds its own here with `declare("callback", …)`, as a
+// top-level constant, so this file is the whole list to review. A statement holds one command and never controls the
 // transaction. One that writes the directory, a grant or the audit is declared private.
 import { grantKind, lifecycle, live, projectKind } from "./directory.ts";
 
@@ -27,8 +27,8 @@ function declare<P extends readonly unknown[], R>(
   return statement;
 }
 
-/** Declares a statement that callbacks may run. */
-export const statement = <P extends readonly unknown[], R>(text: string, decode: (row: Row) => R) =>
+/** For the live proof only: declares a statement of its own that callbacks may run. */
+export const declareForLiveProofOnly = <P extends readonly unknown[], R>(text: string, decode: (row: Row) => R) =>
   declare<P, R>("callback", text, decode);
 
 /** Ends declaration. The first pool calls it, so text built while serving can never become a statement. */
@@ -58,11 +58,11 @@ const authority = (held: string, kind: string, kinds: readonly unknown[]) =>
 const grants = "public.project_grants g on g.principal_id";
 
 /** Each reads the live authority of a principal on a project and locks it. A row that does not open is undefined. */
-export const authorities = {
+export const authorities = Object.freeze({
   binding: authority("public.connector_bindings g on g.connector_instance_id", "0", [0]),
   grant: authority(grants, "g.grant_kind", [grantKind.owner, grantKind.member]),
   operator: authority(grants, "g.grant_kind", [grantKind.operator]),
-};
+});
 
 export const recordAudit = declare<
   [correlation: string, principal: string, reason: number, outcome: number, projects: readonly string[]],

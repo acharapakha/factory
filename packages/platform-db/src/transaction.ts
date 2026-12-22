@@ -72,6 +72,9 @@ export type Options = Login & {
   readonly ready: { readonly open: boolean };
 };
 
+/** Whether the role could switch the project of its transaction. Readiness checks this only once. */
+const canSwitchProject = "has_function_privilege('pg_catalog.set_config(text,text,boolean)','execute')";
+
 /** Set inside a callback. Calling it fails the transaction that callback belongs to. */
 const nested = new AsyncLocalStorage<() => TransactionError>();
 
@@ -100,7 +103,7 @@ export function connect(options: Options) {
       // Privileges can change after readiness passed. With set_config a statement could switch the project.
       const [, , check] = await client.query(
         `begin isolation level read committed; set local lock_timeout='5s';
-         select has_function_privilege('pg_catalog.set_config(text,text,boolean)','execute')
+         select ${canSwitchProject}
            or coalesce(current_setting('app.project_id',true),'')<>'' as unsafe;
          set local app.project_id=${client.escapeLiteral(scope)}`,
       );
@@ -150,6 +153,10 @@ export function connect(options: Options) {
     try {
       held = await bind(run);
       if (held.readOnly) await client.query("set transaction read only");
+      // `bind` may have waited for a lock while the role gained the right. A session learns of that only when it
+      // opens a relation, so this reads one, in a statement of its own.
+      const { rows } = await client.query(`select ${canSwitchProject} as unsafe from pg_catalog.pg_proc limit 1`);
+      if (rows[0]?.unsafe !== false) throw new TransactionError("unavailable");
       admit();
     } catch (error) {
       const refusal = classify(error, "unavailable");

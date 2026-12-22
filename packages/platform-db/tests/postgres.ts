@@ -14,7 +14,7 @@ import { openAdmin } from "../src/admin.ts";
 import { openStore, TransactionError, type Tx } from "../src/bindings.ts";
 import { readiness } from "../src/index.ts";
 import { type Expansion, migrationPlan } from "../src/migrate.ts";
-import { recordAudit, statement } from "../src/statements.ts";
+import { authorities, declareForLiveProofOnly, recordAudit } from "../src/statements.ts";
 
 const [first, second] = aProjectPair();
 const p1 = first.turn.projectId;
@@ -85,7 +85,7 @@ const plan = migrationPlan([fixture]);
 
 // The statements callbacks run in these proofs. Several misuse a session in ways no repository may.
 const declare = <P extends readonly unknown[]>(text: string) =>
-  statement<P, Readonly<Record<string, unknown>>>(text, (row) => row);
+  declareForLiveProofOnly<P, Readonly<Record<string, unknown>>>(text, (row) => row);
 const sql = {
   one: declare<[]>("select 1"),
   scope: declare<[]>("select current_setting('app.project_id',true) as scope"),
@@ -253,6 +253,8 @@ test("directory access follows live grants, connector bindings and lifecycle", a
     return scope.ok ? db.withProjectTx(scope.value, turns) : scope.error;
   };
   const own = [{ project_id: p1 }];
+  // An operator's grant must never become the check behind an ordinary project transaction.
+  assert.throws(() => Object.assign(authorities, { grant: authorities.operator }), TypeError);
   assert.deepEqual(await open(human, p1), own);
   // A connector reaches the project it is bound to, not one it merely has a grant for.
   assert.deepEqual(await open(connector, p1), own);
@@ -375,16 +377,18 @@ async function relay(t: TestContext) {
   return { wire, at: { ...appConfig, port: address.port } };
 }
 
-// The gate can close while a caller waits for a connection or for a lock.
+// The gate can close, or the role can gain a right, while a caller waits for a connection or for a lock.
 test("a closing gate stops every transaction that has not entered its callback", async (t) => {
   const owner = await login("factory_migrator");
   const root = await login("factory");
   const { wire, at } = await relay(t);
   const ready = { open: true };
+  const setConfig = "execute on function pg_catalog.set_config(text,text,boolean)";
   const db = openStore({ ...at, max: 1, ready });
   t.after(async () => {
     await db.close();
     await owner.end();
+    await root.query(`revoke ${setConfig} from factory_app`);
     await root.end();
   });
   const who = actor("waiting");
@@ -408,15 +412,23 @@ test("a closing gate stops every transaction that has not entered its callback",
   assert.ok(wire.sent.includes("commit") && !wire.sent.includes("begin"));
   ready.open = true;
 
-  await owner.query("begin");
-  await owner.query("select from public.principals where id=decode($1,'hex') for update", [key(who)]);
-  const blocked = refused(db.withProjectTx(scope.value, enter));
   const waiting = "select from pg_stat_activity where usename='factory_app' and wait_event_type='Lock'";
-  while ((await root.query(waiting)).rows.length === 0) await setTimeout(5);
-  ready.open = false;
-  await owner.query("commit");
-  await blocked;
-  assert.equal(entered, 0);
+  for (const change of [
+    () => root.query(`grant ${setConfig} to factory_app`),
+    async () => {
+      ready.open = false;
+    },
+  ]) {
+    await owner.query("begin");
+    await owner.query("select from public.principals where id=decode($1,'hex') for update", [key(who)]);
+    const blocked = refused(db.withProjectTx(scope.value, enter));
+    while ((await root.query(waiting)).rows.length === 0) await setTimeout(5);
+    await change();
+    await owner.query("commit");
+    await blocked;
+    assert.equal(entered, 0);
+    await root.query(`revoke ${setConfig} from factory_app`);
+  }
 
   ready.open = JSON.parse('"yes"');
   await refused(db.withMachineTx(enter));
