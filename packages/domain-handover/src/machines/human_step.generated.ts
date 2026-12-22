@@ -62,7 +62,7 @@ export type ToOf<Id> = Id extends `${string}.${string}.${infer T}.when_${string}
 export function humanStepStep(
   tag: HumanStepTag,
   type: HumanStepEventType,
-  guard: (g: HumanStepGuard) => boolean,
+  _guard: (g: HumanStepGuard) => boolean,
 ): { id: HumanStepTransitionId; to: HumanStepTag } | null {
   switch (tag) {
     case "preparing":

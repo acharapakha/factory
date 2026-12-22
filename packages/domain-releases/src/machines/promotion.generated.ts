@@ -93,7 +93,7 @@ export type ToOf<Id> = Id extends `${string}.${string}.${infer T}.when_${string}
 export function promotionStep(
   tag: PromotionTag,
   type: PromotionEventType,
-  guard: (g: PromotionGuard) => boolean,
+  _guard: (g: PromotionGuard) => boolean,
 ): { id: PromotionTransitionId; to: PromotionTag } | null {
   switch (tag) {
     case "proposed":
