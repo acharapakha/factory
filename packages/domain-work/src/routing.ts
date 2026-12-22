@@ -70,10 +70,7 @@ export function route(input: RouteInput): Result<RouteDecision, NotACandidate> {
     picked = chosen;
   }
   const taken = take(input, picked, candidates.length > 1 ? "chooser" : "only_edge");
-  if (
-    taken.edge.to.variant === "stage" &&
-    stageTransitions(input.def, input.counters) >= input.def.limits.maxTransitions
-  ) {
+  if (pastTransitionLimit(input.def, input.counters, taken.edge)) {
     return ok({ decision: "escalate", reason: "max_transitions" });
   }
   return ok({ decision: "take", ...taken });
@@ -107,6 +104,9 @@ export interface SpawnTaken extends EdgeTaken {
   readonly counted: boolean;
 }
 
+/** A spawn taken, or an escalation when its cap redirects it onto a stage edge past the transition limit. */
+export type SpawnDecision = SpawnTaken | { readonly decision: "escalate"; readonly reason: "max_transitions" };
+
 /** The ask maps to no edge of the stage. */
 export interface NoEdgeForSpawn {
   readonly rejected: "no_edge_for_spawn";
@@ -118,7 +118,7 @@ export interface NoEdgeForSpawn {
  * the later step takes the edge step 1 took (its on-cap edge, if step 1 met the cap) without counting.
  * Counting each intent once on a replay is the caller's: spawn intents are unique by their key.
  */
-export function spawnOnAsk(input: SpawnInput): Result<SpawnTaken, NoEdgeForSpawn> {
+export function spawnOnAsk(input: SpawnInput): Result<SpawnDecision, NoEdgeForSpawn> {
   const bound = input.def.edges.find((e) => e.from === input.stageId && sameTarget(e.to, input.target));
   if (bound === undefined) return err({ rejected: "no_edge_for_spawn" });
   if (input.intent.ladderStep > 1) {
@@ -128,7 +128,11 @@ export function spawnOnAsk(input: SpawnInput): Result<SpawnTaken, NoEdgeForSpawn
     }
     return ok({ ...first, counters: input.counters, intent: input.intent, counted: false });
   }
-  return ok({ decision: "take", ...take(input, bound, "only_edge"), intent: input.intent, counted: true });
+  const taken = take(input, bound, "only_edge");
+  if (pastTransitionLimit(input.def, input.counters, taken.edge)) {
+    return ok({ decision: "escalate", reason: "max_transitions" });
+  }
+  return ok({ decision: "take", ...taken, intent: input.intent, counted: true });
 }
 
 function sameTarget(to: WorkEdge["to"], target: SpawnTarget): boolean {
@@ -173,15 +177,20 @@ function take(
   };
 }
 
+/** Own counts only: an edge named like an inherited property (`constructor`) starts at zero too. */
 function count(counters: EdgeCounters, edgeId: string): number {
-  return counters[edgeId] ?? 0;
+  return Object.hasOwn(counters, edgeId) ? (counters[edgeId] ?? 0) : 0;
 }
 
 function extra(extensions: readonly EdgeExtension[], edgeId: string): number {
   return extensions.filter((x) => x.edgeId === edgeId).reduce((sum, x) => sum + x.extraTraversals, 0);
 }
 
-/** The stage-to-stage transitions this item has taken: what `limits.maxTransitions` bounds. */
-function stageTransitions(def: WorkDefinition, counters: EdgeCounters): number {
-  return def.edges.filter((e) => e.to.variant === "stage").reduce((sum, e) => sum + count(counters, e.edgeId), 0);
+/** Taking `edge` would be a stage-to-stage transition past `limits.maxTransitions`. */
+function pastTransitionLimit(def: WorkDefinition, counters: EdgeCounters, edge: WorkEdge): boolean {
+  if (edge.to.variant !== "stage") return false;
+  const taken = def.edges
+    .filter((e) => e.to.variant === "stage")
+    .reduce((sum, e) => sum + count(counters, e.edgeId), 0);
+  return taken >= def.limits.maxTransitions;
 }

@@ -41,6 +41,7 @@ export {
   type RouteDecision,
   type RouteInput,
   route,
+  type SpawnDecision,
   type SpawnInput,
   type SpawnIntent,
   type SpawnTaken,

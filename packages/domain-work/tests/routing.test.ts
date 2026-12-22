@@ -159,20 +159,18 @@ test("an on-cap chain is followed past each capped edge", () => {
   assert.deepEqual(next.counters, { fix: 3, "review-escalate": 1, redesign: 1 });
 });
 
-// Why: step 4; an owner extension raises the cap for this item without resetting the count, so the
-// extra traversals run out too.
-test("an extension raises the cap and keeps the count", () => {
-  const extension = { edgeId: "fix", extraTraversals: 1, citationRef: "decision-7" };
-  const input = (fix: number): RouteInput => ({
-    ...at("review", "failed", { fix }),
-    chosenEdgeId: "fix",
-    extensions: [extension],
-  });
-  const extended = decided(input(3));
+// Why: step 4; a cap hit leaves the capped edge's count as it was, so an owner extension granted after
+// it buys exactly its extra traversals, and they run out too.
+test("an extension after a cap hit raises the cap and keeps the count", () => {
+  const capped = decided({ ...at("review", "failed", { fix: 3 }), chosenEdgeId: "fix" });
+  assert.ok(capped.decision === "take");
+  assert.deepEqual(capped.counters, { fix: 3, "review-escalate": 1 });
+  const extensions = [{ edgeId: "fix", extraTraversals: 1, citationRef: "decision-7" }];
+  const extended = decided({ ...at("review", "failed", capped.counters), chosenEdgeId: "fix", extensions });
   assert.ok(extended.decision === "take");
   assert.equal(extended.edge.edgeId, "fix");
-  assert.deepEqual(extended.counters, { fix: 4 });
-  const spent = decided(input(4));
+  assert.deepEqual(extended.counters, { fix: 4, "review-escalate": 1 });
+  const spent = decided({ ...at("review", "failed", extended.counters), chosenEdgeId: "fix", extensions });
   assert.ok(spent.decision === "take");
   assert.equal(spent.edge.edgeId, "review-escalate");
 });
@@ -227,11 +225,42 @@ test("a laddered ask counts its edge at step 1 only", () => {
 // the on-cap edge instead of spawning on the capped edge.
 test("a later ladder step follows step 1 onto the on-cap edge", () => {
   const first = spawnOnAsk(spawnAt(1, { "spawn-bug": 2 }));
-  assert.ok(first.ok);
+  assert.ok(first.ok && first.value.decision === "take");
   assert.equal(first.value.edge.edgeId, "build-escalate");
   const third = spawnOnAsk({ ...spawnAt(3, first.value.counters), firstStep: first.value });
-  assert.ok(third.ok);
+  assert.ok(third.ok && third.value.decision === "take");
   assert.equal(third.value.edge.edgeId, "build-escalate");
   assert.equal(third.value.counted, false);
   assert.deepEqual(third.value.counters, { "spawn-bug": 2, "build-escalate": 1 });
+});
+
+// Why: a spawn whose cap redirects it onto a stage edge is a stage transition; the transition limit holds
+// for it as for any route, so the item escalates instead of taking one transition too many.
+test("a capped spawn redirected onto a stage edge past max_transitions escalates", () => {
+  const redirected: WorkDefinition = {
+    ...def,
+    edges: def.edges.map((e) => (e.edgeId === "spawn-bug" ? { ...e, onCap: "build-done" } : e)),
+    limits: { maxTransitions: 1 },
+  };
+  assert.deepEqual(spawnOnAsk({ ...spawnAt(1, { "spawn-bug": 2, "design-done": 1 }), def: redirected }), {
+    ok: true,
+    value: { decision: "escalate", reason: "max_transitions" },
+  });
+});
+
+// Why: edge IDs are pack data; one named like an inherited object property starts at zero, is counted,
+// and uses up the transition limit like any other.
+test("an edge named constructor is counted from zero and bounded by the limit", () => {
+  const named: WorkDefinition = {
+    ...def,
+    edges: def.edges.map((e) => (e.edgeId === "design-done" ? { ...e, edgeId: "constructor" } : e)),
+    limits: { maxTransitions: 1 },
+  };
+  const first = decided({ ...at("design", "passed"), def: named });
+  assert.ok(first.decision === "take");
+  assert.deepEqual(first.counters, { constructor: 1 });
+  assert.deepEqual(decided({ ...at("build", "passed", first.counters), def: named }), {
+    decision: "escalate",
+    reason: "max_transitions",
+  });
 });
