@@ -1,9 +1,15 @@
 import {
   type Fence,
+  type HookSpec,
+  type LeaseStatus,
   type LogicalTurn,
+  type ResourceStatus,
   type TurnCommit,
   validateFence,
+  validateHookSpec,
+  validateLeaseStatus,
   validateLogicalTurn,
+  validateResourceStatus,
   validateTurnCommit,
 } from "@acharapakha/factory-contracts";
 import { build, type Overrides } from "./build.ts";
@@ -42,6 +48,61 @@ export function aTurnCommit(overrides: Overrides<TurnCommit> = {}): TurnCommit {
       journalRef: "journal-1",
       evidenceIds: [],
       outcomeRef: "outcome-1",
+    },
+    overrides,
+  );
+}
+
+export function aHookSpec(overrides: Overrides<HookSpec> = {}): HookSpec {
+  return build(
+    "HookSpec",
+    validateHookSpec,
+    {
+      hookId: "resource.reset",
+      executionSite: "control",
+      targetRef: "resource-1",
+      declaredReach: "project_active",
+      triggersExecutor: false,
+      shipping: false,
+    },
+    overrides,
+  );
+}
+
+export function aLeaseStatus(overrides: Overrides<LeaseStatus> = {}): LeaseStatus {
+  return build(
+    "LeaseStatus",
+    validateLeaseStatus,
+    {
+      leaseId: "lease-1",
+      resourceIds: ["resource-1"],
+      leaseGeneration: 1,
+      state: "held_by_run",
+      holderKind: "run",
+      holderRunId: "run-1",
+      itemId: "item-1",
+      assignmentId: "assignment-1",
+      accessHandleRef: "access-1",
+      expiresAt: "2026-01-01T00:01:00.000Z",
+      queueDepth: 0,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    },
+    overrides,
+  );
+}
+
+export function aResourceStatus(overrides: Overrides<ResourceStatus> = {}): ResourceStatus {
+  return build(
+    "ResourceStatus",
+    validateResourceStatus,
+    {
+      resourceId: "resource-1",
+      name: "test-resource",
+      kind: "test",
+      capacity: 1,
+      status: "active",
+      activeLeaseCount: 0,
+      updatedAt: "2026-01-01T00:00:00.000Z",
     },
     overrides,
   );
