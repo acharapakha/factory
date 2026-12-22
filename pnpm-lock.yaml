@@ -299,6 +299,9 @@ importers:
 
   packages/domain-handover:
     dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@acharapakha/factory-kernel':
         specifier: workspace:*
         version: link:../kernel
