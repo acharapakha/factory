@@ -809,7 +809,7 @@ function emit(
       $comment: "lifecycle: draft.",
       type: "object",
       additionalProperties: false,
-      required: ["key", "value", "provenance", "contributors", "revision", "policyVersion", "conflicts", "readiness"],
+      required: ["key", "value", "provenance", "contributors", "revision", "policyVersion", "readiness"],
       properties: {
         key: { $ref: urn("SettingsKey") },
         member: { type: "string" },
@@ -819,7 +819,6 @@ function emit(
         revision,
         policyVersion: revision,
         pendingApplyPoint: { $ref: urn("SettingsApplyPoint") },
-        conflicts: { type: "array", items: { const: "invalid_override" }, uniqueItems: true, "x-factory-set": true },
         readiness: {
           type: "object",
           additionalProperties: false,
@@ -862,7 +861,7 @@ function emit(
       'import type { TemplateSettingsKey } from "../../settings/keys.ts";\n' +
       `${doc(effectiveDescription)}export type EffectiveSettings = {\n` +
       `  provenance: SettingsKeyProvenance; contributors: SettingsKeyProvenance[]; revision: number; policyVersion: number;\n` +
-      `  pendingApplyPoint?: SettingsApplyPoint; conflicts: "invalid_override"[];\n` +
+      `  pendingApplyPoint?: SettingsApplyPoint;\n` +
       `  readiness: { status: "ready" | "blocked" | "degraded"; codes: (${readinessCodes.map(lit).join(" | ")})[] };\n` +
       `} & ({ [K in SettingsKey]: { key: K; member?: never; value: SettingsValues[K] } }[SettingsKey] |\n` +
       `  { [K in TemplateSettingsKey]: { key: K; member: string; value: SettingsValues[K][keyof SettingsValues[K]] } }[TemplateSettingsKey]);\n`,

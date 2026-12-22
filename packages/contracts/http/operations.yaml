@@ -1174,9 +1174,9 @@ operations:
         stale_revision,
       ]
     status: 202
-    inputSchemaId: urn:factory:settings:IssueSettingsChallenge:1
+    inputSchemaId: urn:factory:settings:IssueInstanceSettingsChallenge:1
     outputSchemaId: urn:factory:commands:MachineCommandReceipt:1
-    resultSchemaId: urn:factory:settings:SettingsChallenge:1
+    resultSchemaId: urn:factory:settings:InstanceSettingsChallenge:1
 
   - operationId: VerifyInstanceSettingsChallenge
     draft: true
@@ -1200,7 +1200,7 @@ operations:
     stepUp: required
     inputSchemaId: urn:factory:settings:VerifySettingsChallenge:1
     outputSchemaId: urn:factory:commands:MachineCommandReceipt:1
-    resultSchemaId: urn:factory:settings:SettingsChallenge:1
+    resultSchemaId: urn:factory:settings:InstanceSettingsChallenge:1
 
   - operationId: GetInstanceSettingsChallenge
     draft: true
@@ -1212,7 +1212,7 @@ operations:
     problems:
       [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
-    outputSchemaId: urn:factory:settings:SettingsChallenge:1
+    outputSchemaId: urn:factory:settings:InstanceSettingsChallenge:1
 
   - operationId: GetInstanceEffectiveSettings
     draft: true

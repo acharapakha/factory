@@ -3,18 +3,18 @@ import type { Digest } from "../common/Digest.ts";
 import type { Id } from "../common/Id.ts";
 
 /**
- * Request one proof for a settings command or for an atomic grant and write.
+ * Request one proof for a project settings or lifecycle command, or for an atomic grant and project settings write.
  */
 export type IssueSettingsChallenge =
   | {
       variant: "settings_write";
-      operation: "UpdateUserSettings" | "UpdateMachineSettings" | "UpdateProjectSettings" | "ControlProjectLifecycle";
+      operation: "UpdateProjectSettings" | "ControlProjectLifecycle";
       targetCommandId: CommandId;
       expectedDigest: Digest;
     }
   | {
       variant: "privileged_grant";
-      operation: "UpdateUserSettings" | "UpdateMachineSettings" | "UpdateProjectSettings" | "ControlProjectLifecycle";
+      operation: "UpdateProjectSettings";
       targetCommandId: CommandId;
       expectedDigest: Digest;
       citationRef: Id;

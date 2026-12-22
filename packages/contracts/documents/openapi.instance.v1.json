@@ -213,12 +213,12 @@
           "stale_revision"
         ],
         "x-factory-lifecycle": "draft",
-        "x-factory-result": { "$ref": "#/components/schemas/SettingsChallenge_v1" },
+        "x-factory-result": { "$ref": "#/components/schemas/InstanceSettingsChallenge_v1" },
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/MachineCommandOfIssueSettingsChallenge_v1" }
+              "schema": { "$ref": "#/components/schemas/MachineCommandOfIssueInstanceSettingsChallenge_v1" }
             }
           }
         }
@@ -326,7 +326,7 @@
           "stale_revision"
         ],
         "x-factory-lifecycle": "draft",
-        "x-factory-result": { "$ref": "#/components/schemas/SettingsChallenge_v1" },
+        "x-factory-result": { "$ref": "#/components/schemas/InstanceSettingsChallenge_v1" },
         "requestBody": {
           "required": true,
           "content": {
@@ -347,7 +347,9 @@
         "responses": {
           "200": {
             "description": "OK",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SettingsChallenge_v1" } } }
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/InstanceSettingsChallenge_v1" } }
+            }
           },
           "400": {
             "description": "invalid_request, unsupported_version",
@@ -1280,10 +1282,27 @@
           "initialSettingsRef": { "$ref": "#/components/schemas/Id_v1" }
         }
       },
-      "IssueSettingsChallenge_v1": {
-        "title": "IssueSettingsChallenge",
+      "InstanceSettingsChallenge_v1": {
+        "title": "InstanceSettingsChallenge",
         "$comment": "lifecycle: draft.",
-        "description": "Request one proof for a settings command or for an atomic grant and write.",
+        "description": "Instance challenge status and the references available while verified.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["subject", "challengeId", "method", "expiresAt", "state"],
+        "properties": {
+          "subject": { "$ref": "#/components/schemas/IssueInstanceSettingsChallenge_v1" },
+          "challengeId": { "$ref": "#/components/schemas/Id_v1" },
+          "method": { "const": "totp" },
+          "expiresAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "state": { "type": "string", "enum": ["issued", "verified", "locked", "expired", "cancelled", "consumed"] },
+          "stepUpProof": { "$ref": "#/components/schemas/Id_v1" },
+          "privilegedGrantRef": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "IssueInstanceSettingsChallenge_v1": {
+        "title": "IssueInstanceSettingsChallenge",
+        "$comment": "lifecycle: draft.",
+        "description": "Request one proof for a user or machine settings write, or for an atomic grant and write.",
         "type": "object",
         "discriminator": { "propertyName": "variant" },
         "oneOf": [
@@ -1293,15 +1312,7 @@
             "required": ["variant", "operation", "targetCommandId", "expectedDigest"],
             "properties": {
               "variant": { "const": "settings_write" },
-              "operation": {
-                "type": "string",
-                "enum": [
-                  "UpdateUserSettings",
-                  "UpdateMachineSettings",
-                  "UpdateProjectSettings",
-                  "ControlProjectLifecycle"
-                ]
-              },
+              "operation": { "type": "string", "enum": ["UpdateUserSettings", "UpdateMachineSettings"] },
               "targetCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
               "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
             }
@@ -1312,38 +1323,13 @@
             "required": ["variant", "operation", "targetCommandId", "expectedDigest", "citationRef"],
             "properties": {
               "variant": { "const": "privileged_grant" },
-              "operation": {
-                "type": "string",
-                "enum": [
-                  "UpdateUserSettings",
-                  "UpdateMachineSettings",
-                  "UpdateProjectSettings",
-                  "ControlProjectLifecycle"
-                ]
-              },
+              "operation": { "type": "string", "enum": ["UpdateUserSettings", "UpdateMachineSettings"] },
               "targetCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
               "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
               "citationRef": { "$ref": "#/components/schemas/Id_v1" }
             }
           }
         ]
-      },
-      "SettingsChallenge_v1": {
-        "title": "SettingsChallenge",
-        "$comment": "lifecycle: draft.",
-        "description": "Session challenge status and the references issued by successful verification.",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["subject", "challengeId", "method", "expiresAt", "state"],
-        "properties": {
-          "subject": { "$ref": "#/components/schemas/IssueSettingsChallenge_v1" },
-          "challengeId": { "$ref": "#/components/schemas/Id_v1" },
-          "method": { "const": "totp" },
-          "expiresAt": { "$ref": "#/components/schemas/Instant_v1" },
-          "state": { "type": "string", "enum": ["issued", "verified", "locked", "expired", "cancelled"] },
-          "stepUpProof": { "$ref": "#/components/schemas/Id_v1" },
-          "privilegedGrantRef": { "$ref": "#/components/schemas/Id_v1" }
-        }
       },
       "VerifySettingsChallenge_v1": {
         "title": "VerifySettingsChallenge",
@@ -2447,16 +2433,7 @@
         "$comment": "lifecycle: draft.",
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "key",
-          "value",
-          "provenance",
-          "contributors",
-          "revision",
-          "policyVersion",
-          "conflicts",
-          "readiness"
-        ],
+        "required": ["key", "value", "provenance", "contributors", "revision", "policyVersion", "readiness"],
         "properties": {
           "key": { "$ref": "#/components/schemas/SettingsKey_v1" },
           "member": { "type": "string" },
@@ -2466,12 +2443,6 @@
           "revision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
           "policyVersion": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
           "pendingApplyPoint": { "$ref": "#/components/schemas/SettingsApplyPoint_v1" },
-          "conflicts": {
-            "type": "array",
-            "items": { "const": "invalid_override" },
-            "uniqueItems": true,
-            "x-factory-set": true
-          },
           "readiness": {
             "type": "object",
             "additionalProperties": false,
@@ -4574,8 +4545,8 @@
           "payload": { "$ref": "#/components/schemas/CreateProjectRequest_v1" }
         }
       },
-      "MachineCommandOfIssueSettingsChallenge_v1": {
-        "title": "MachineCommandOfIssueSettingsChallenge",
+      "MachineCommandOfIssueInstanceSettingsChallenge_v1": {
+        "title": "MachineCommandOfIssueInstanceSettingsChallenge",
         "description": "A machine command (instance base /v{major}/instance): one logical intent in the global receipt namespace. A template: x-factory-generic { of: MachineCommand, arg: <payload schema> }. Content-free, payload included (lint content-free-machine): protected content is referenced from an authorized tenant. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
         "type": "object",
         "additionalProperties": false,
@@ -4584,11 +4555,11 @@
           "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
           "schemaId": {
             "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
-            "const": "urn:factory:settings:IssueSettingsChallenge:1"
+            "const": "urn:factory:settings:IssueInstanceSettingsChallenge:1"
           },
           "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
           "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
-          "payload": { "$ref": "#/components/schemas/IssueSettingsChallenge_v1" }
+          "payload": { "$ref": "#/components/schemas/IssueInstanceSettingsChallenge_v1" }
         }
       },
       "MachineCommandOfVerifySettingsChallenge_v1": {

@@ -1841,7 +1841,7 @@
       "family": "settings",
       "name": "EffectiveSettings",
       "major": 1,
-      "digest": "sha256:da13169c1d75f4c72c47c33c294bfe9f00ef89c5c29ed6af06fe4f35496ebfa0"
+      "digest": "sha256:b340711bb69b8b21628a5f71594c3c81ef88da1f7cfea572b6af695c3d0c41e5"
     },
     "urn:factory:settings:EnrollmentCheck:1": {
       "family": "settings",
@@ -1855,17 +1855,29 @@
       "major": 1,
       "digest": "sha256:ee656f8e3a39ac90114717676bd8b8ea5ce5f71a2a9fc7e47818c710b380b2c3"
     },
+    "urn:factory:settings:InstanceSettingsChallenge:1": {
+      "family": "settings",
+      "name": "InstanceSettingsChallenge",
+      "major": 1,
+      "digest": "sha256:452051050b0c5635a94512c0d35ed8e47a88dbb87b800b8083c506658e5fdf46"
+    },
     "urn:factory:settings:InstanceSettingsExplainRequest:1": {
       "family": "settings",
       "name": "InstanceSettingsExplainRequest",
       "major": 1,
       "digest": "sha256:d5276dcfd167b93e3353daadc6c92469d55693c4a88942c26ebc338b6a47c0c0"
     },
+    "urn:factory:settings:IssueInstanceSettingsChallenge:1": {
+      "family": "settings",
+      "name": "IssueInstanceSettingsChallenge",
+      "major": 1,
+      "digest": "sha256:1f7abb0566cedc9e8681bc0d41253f4f0c4c99d2daec4be84653e2fb75c34286"
+    },
     "urn:factory:settings:IssueSettingsChallenge:1": {
       "family": "settings",
       "name": "IssueSettingsChallenge",
       "major": 1,
-      "digest": "sha256:6231c3c39d7ea38331b307bbce7811282d3e60e8694b0b7bbab90d88430d0712"
+      "digest": "sha256:dced455e905e4926c74c3a7bac6cc0e44b211cc5102d04c18361766c11724bf0"
     },
     "urn:factory:settings:ItemExtensionReceipt:1": {
       "family": "settings",
@@ -1895,7 +1907,7 @@
       "family": "settings",
       "name": "SettingsChallenge",
       "major": 1,
-      "digest": "sha256:e34e4d017ec5b07e35970cdcd965fbd895184a07eb287049c4a0c9046e44466e"
+      "digest": "sha256:b2c5d057e69d0ddf0b5581122b6763bc07a949823d9268091d2a95c328d6014a"
     },
     "urn:factory:settings:SettingsExplainRequest:1": {
       "family": "settings",
@@ -4825,7 +4837,7 @@
       "inputSchemaId": "urn:factory:settings:SettingsExplainRequest:1",
       "outputSchemaId": "urn:factory:settings:EffectiveSettings:1",
       "inputDigest": "sha256:c0b0edf1abb371c31e89ebeb98c5277086f7b6c0b4c521d7213ed2859618b28c",
-      "outputDigest": "sha256:da13169c1d75f4c72c47c33c294bfe9f00ef89c5c29ed6af06fe4f35496ebfa0"
+      "outputDigest": "sha256:b340711bb69b8b21628a5f71594c3c81ef88da1f7cfea572b6af695c3d0c41e5"
     },
     {
       "operationId": "GetEntryEvidence",
@@ -4932,7 +4944,7 @@
       "inputSchemaId": "urn:factory:settings:InstanceSettingsExplainRequest:1",
       "outputSchemaId": "urn:factory:settings:EffectiveSettings:1",
       "inputDigest": "sha256:d5276dcfd167b93e3353daadc6c92469d55693c4a88942c26ebc338b6a47c0c0",
-      "outputDigest": "sha256:da13169c1d75f4c72c47c33c294bfe9f00ef89c5c29ed6af06fe4f35496ebfa0"
+      "outputDigest": "sha256:b340711bb69b8b21628a5f71594c3c81ef88da1f7cfea572b6af695c3d0c41e5"
     },
     {
       "operationId": "GetInstanceSettingsChallenge",
@@ -4951,8 +4963,8 @@
         "POLICY_STORE_UNAVAILABLE"
       ],
       "status": 200,
-      "outputSchemaId": "urn:factory:settings:SettingsChallenge:1",
-      "outputDigest": "sha256:e34e4d017ec5b07e35970cdcd965fbd895184a07eb287049c4a0c9046e44466e"
+      "outputSchemaId": "urn:factory:settings:InstanceSettingsChallenge:1",
+      "outputDigest": "sha256:452051050b0c5635a94512c0d35ed8e47a88dbb87b800b8083c506658e5fdf46"
     },
     {
       "operationId": "GetLeaseQueuePosition",
@@ -5013,7 +5025,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:settings:SettingsChallenge:1",
-      "outputDigest": "sha256:e34e4d017ec5b07e35970cdcd965fbd895184a07eb287049c4a0c9046e44466e"
+      "outputDigest": "sha256:b2c5d057e69d0ddf0b5581122b6763bc07a949823d9268091d2a95c328d6014a"
     },
     {
       "operationId": "GetSpend",
@@ -5136,12 +5148,12 @@
         "stale_revision"
       ],
       "status": 202,
-      "inputSchemaId": "urn:factory:settings:IssueSettingsChallenge:1",
+      "inputSchemaId": "urn:factory:settings:IssueInstanceSettingsChallenge:1",
       "outputSchemaId": "urn:factory:commands:MachineCommandReceipt:1",
-      "resultSchemaId": "urn:factory:settings:SettingsChallenge:1",
-      "inputDigest": "sha256:6231c3c39d7ea38331b307bbce7811282d3e60e8694b0b7bbab90d88430d0712",
+      "resultSchemaId": "urn:factory:settings:InstanceSettingsChallenge:1",
+      "inputDigest": "sha256:1f7abb0566cedc9e8681bc0d41253f4f0c4c99d2daec4be84653e2fb75c34286",
       "outputDigest": "sha256:5781709ffdecbd5ad7ac16ed9d91b7649ec6498f3909cec0ac9b65d3be628fa2",
-      "resultDigest": "sha256:e34e4d017ec5b07e35970cdcd965fbd895184a07eb287049c4a0c9046e44466e"
+      "resultDigest": "sha256:452051050b0c5635a94512c0d35ed8e47a88dbb87b800b8083c506658e5fdf46"
     },
     {
       "operationId": "IssueSettingsChallenge",
@@ -5165,9 +5177,9 @@
       "inputSchemaId": "urn:factory:settings:IssueSettingsChallenge:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "resultSchemaId": "urn:factory:settings:SettingsChallenge:1",
-      "inputDigest": "sha256:6231c3c39d7ea38331b307bbce7811282d3e60e8694b0b7bbab90d88430d0712",
+      "inputDigest": "sha256:dced455e905e4926c74c3a7bac6cc0e44b211cc5102d04c18361766c11724bf0",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
-      "resultDigest": "sha256:e34e4d017ec5b07e35970cdcd965fbd895184a07eb287049c4a0c9046e44466e"
+      "resultDigest": "sha256:b2c5d057e69d0ddf0b5581122b6763bc07a949823d9268091d2a95c328d6014a"
     },
     {
       "operationId": "ListHumanSteps",
@@ -5610,10 +5622,10 @@
       "stepUp": "required",
       "inputSchemaId": "urn:factory:settings:VerifySettingsChallenge:1",
       "outputSchemaId": "urn:factory:commands:MachineCommandReceipt:1",
-      "resultSchemaId": "urn:factory:settings:SettingsChallenge:1",
+      "resultSchemaId": "urn:factory:settings:InstanceSettingsChallenge:1",
       "inputDigest": "sha256:3cb0e9bdd477cf61e8334355071984045bf98315602351d1a64d694085a352e5",
       "outputDigest": "sha256:5781709ffdecbd5ad7ac16ed9d91b7649ec6498f3909cec0ac9b65d3be628fa2",
-      "resultDigest": "sha256:e34e4d017ec5b07e35970cdcd965fbd895184a07eb287049c4a0c9046e44466e"
+      "resultDigest": "sha256:452051050b0c5635a94512c0d35ed8e47a88dbb87b800b8083c506658e5fdf46"
     },
     {
       "operationId": "VerifySettingsChallenge",
@@ -5640,7 +5652,7 @@
       "resultSchemaId": "urn:factory:settings:SettingsChallenge:1",
       "inputDigest": "sha256:3cb0e9bdd477cf61e8334355071984045bf98315602351d1a64d694085a352e5",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
-      "resultDigest": "sha256:e34e4d017ec5b07e35970cdcd965fbd895184a07eb287049c4a0c9046e44466e"
+      "resultDigest": "sha256:b2c5d057e69d0ddf0b5581122b6763bc07a949823d9268091d2a95c328d6014a"
     },
     {
       "operationId": "WithdrawApproval",
@@ -5681,6 +5693,7 @@
     "compatibility-evidence",
     "component-kind",
     "components-distinct",
+    "configuration-repo-host",
     "connector-registration",
     "consumers-distinct",
     "content-labels-retained",
@@ -5757,6 +5770,7 @@
     "runtime-closure",
     "sensitive-sources",
     "settings-challenge-outcome",
+    "settings-grant-path",
     "spend-completeness",
     "spend-members",
     "staged-in-turn",

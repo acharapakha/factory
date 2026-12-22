@@ -1,5 +1,6 @@
 {
   "value": {
+    "projectId": "proj-1",
     "subject": {
       "variant": "privileged_grant",
       "operation": "UpdateProjectSettings",

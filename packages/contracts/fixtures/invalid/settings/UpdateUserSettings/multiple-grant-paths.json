@@ -1,0 +1,12 @@
+{
+  "value": {
+    "expectedRevision": 0,
+    "patch": {
+      "decide.hosted.enabled": true,
+      "auth.allow_token_in_sandbox.claude": null
+    },
+    "stepUpProof": "proof-1",
+    "privilegedGrantRef": "grant-1"
+  },
+  "rejectedBy": "settings-grant-path"
+}

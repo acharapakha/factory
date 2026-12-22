@@ -1,0 +1,18 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "subject": {
+      "variant": "privileged_grant",
+      "operation": "UpdateProjectSettings",
+      "targetCommandId": "cmd-1",
+      "expectedDigest": "sha256:abababababababababababababababababababababababababababababababab",
+      "citationRef": "cite-1"
+    },
+    "challengeId": "challenge-1",
+    "method": "totp",
+    "expiresAt": "2026-12-22T10:00:00.000Z",
+    "state": "issued"
+  },
+  "rejectedBy": "ref-in-project",
+  "projectId": "proj-2"
+}

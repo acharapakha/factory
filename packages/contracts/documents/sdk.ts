@@ -14,6 +14,7 @@ import type {
   InboxInput,
   InstanceSettingsExplainRequest,
   IssueApprovalChallenge,
+  IssueInstanceSettingsChallenge,
   IssueSettingsChallenge,
   LeaseAcquireInput,
   LeaseForceReleaseInput,
@@ -65,6 +66,8 @@ import { validateCreateProjectRequest, validateProjectLifecycleCommand } from ".
 import { validateSubmitApprovalDecision } from "../generated/validators/security.js";
 import {
   validateEnrollmentControl,
+  validateInstanceSettingsChallenge,
+  validateIssueInstanceSettingsChallenge,
   validateIssueSettingsChallenge,
   validateSettingsChallenge,
   validateVerifySettingsChallenge,
@@ -1133,7 +1136,7 @@ export function createClient(options: ClientOptions) {
       );
     },
     async issueInstanceSettingsChallenge(
-      body: MachineCommand<IssueSettingsChallenge, "urn:factory:settings:IssueSettingsChallenge:1">,
+      body: MachineCommand<IssueInstanceSettingsChallenge, "urn:factory:settings:IssueInstanceSettingsChallenge:1">,
       call?: CallOptions,
     ) {
       if (
@@ -1141,8 +1144,8 @@ export function createClient(options: ClientOptions) {
         Object.keys(body).some(
           (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
         ) ||
-        body.schemaId !== "urn:factory:settings:IssueSettingsChallenge:1" ||
-        !validateIssueSettingsChallenge(body.payload) ||
+        body.schemaId !== "urn:factory:settings:IssueInstanceSettingsChallenge:1" ||
+        !validateIssueInstanceSettingsChallenge(body.payload) ||
         !validateCommandId(body.commandId) ||
         (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
         (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
@@ -1201,7 +1204,7 @@ export function createClient(options: ClientOptions) {
         `/v1/instance/settings/challenges/${segment(challengeId)}`,
         "GET",
         200,
-        validateSettingsChallenge,
+        validateInstanceSettingsChallenge,
         call,
         (result) => result.challengeId === challengeId,
       );

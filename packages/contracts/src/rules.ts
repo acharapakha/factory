@@ -1265,6 +1265,7 @@ function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
       ["profileImports", ["profileId"]],
       ["enrollments", ["connectorInstanceId"]],
       ["connectors", ["port", "slot"]],
+      ["connectors", ["connectorInstanceId"]],
     );
   }
   for (const [field, list] of Object.entries(node)) {
@@ -2113,6 +2114,19 @@ export function checkStagedAdoption(stored: StagedRequest, adopted: StagedReques
 function commandIdBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   const { commandId, schemaId, payload } = node;
   if (typeof commandId !== "string" || typeof schemaId !== "string" || !isRecord(payload)) return [];
+  if (
+    (schemaId === "urn:factory:settings:IssueSettingsChallenge:1" ||
+      schemaId === "urn:factory:settings:IssueInstanceSettingsChallenge:1") &&
+    payload.targetCommandId === commandId
+  ) {
+    return [
+      {
+        rule: "command-id-bound",
+        path: `${path}/payload/targetCommandId`,
+        what: "A settings challenge must target a different command",
+      },
+    ];
+  }
   const fields =
     schemaId === "urn:factory:projects:CreateProjectRequest:1"
       ? (["commandId", "requestId"] as const)

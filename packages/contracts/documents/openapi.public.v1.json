@@ -7311,7 +7311,7 @@
       "IssueSettingsChallenge_v1": {
         "title": "IssueSettingsChallenge",
         "$comment": "lifecycle: draft.",
-        "description": "Request one proof for a settings command or for an atomic grant and write.",
+        "description": "Request one proof for a project settings or lifecycle command, or for an atomic grant and project settings write.",
         "type": "object",
         "discriminator": { "propertyName": "variant" },
         "oneOf": [
@@ -7321,15 +7321,7 @@
             "required": ["variant", "operation", "targetCommandId", "expectedDigest"],
             "properties": {
               "variant": { "const": "settings_write" },
-              "operation": {
-                "type": "string",
-                "enum": [
-                  "UpdateUserSettings",
-                  "UpdateMachineSettings",
-                  "UpdateProjectSettings",
-                  "ControlProjectLifecycle"
-                ]
-              },
+              "operation": { "type": "string", "enum": ["UpdateProjectSettings", "ControlProjectLifecycle"] },
               "targetCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
               "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
             }
@@ -7340,15 +7332,7 @@
             "required": ["variant", "operation", "targetCommandId", "expectedDigest", "citationRef"],
             "properties": {
               "variant": { "const": "privileged_grant" },
-              "operation": {
-                "type": "string",
-                "enum": [
-                  "UpdateUserSettings",
-                  "UpdateMachineSettings",
-                  "UpdateProjectSettings",
-                  "ControlProjectLifecycle"
-                ]
-              },
+              "operation": { "const": "UpdateProjectSettings" },
               "targetCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
               "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
               "citationRef": { "$ref": "#/components/schemas/Id_v1" }
@@ -7359,16 +7343,17 @@
       "SettingsChallenge_v1": {
         "title": "SettingsChallenge",
         "$comment": "lifecycle: draft.",
-        "description": "Session challenge status and the references issued by successful verification.",
+        "description": "Project challenge status and the references available while verified.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["subject", "challengeId", "method", "expiresAt", "state"],
+        "required": ["projectId", "subject", "challengeId", "method", "expiresAt", "state"],
         "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
           "subject": { "$ref": "#/components/schemas/IssueSettingsChallenge_v1" },
           "challengeId": { "$ref": "#/components/schemas/Id_v1" },
           "method": { "const": "totp" },
           "expiresAt": { "$ref": "#/components/schemas/Instant_v1" },
-          "state": { "type": "string", "enum": ["issued", "verified", "locked", "expired", "cancelled"] },
+          "state": { "type": "string", "enum": ["issued", "verified", "locked", "expired", "cancelled", "consumed"] },
           "stepUpProof": { "$ref": "#/components/schemas/Id_v1" },
           "privilegedGrantRef": { "$ref": "#/components/schemas/Id_v1" }
         }
@@ -8727,16 +8712,7 @@
         "$comment": "lifecycle: draft.",
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "key",
-          "value",
-          "provenance",
-          "contributors",
-          "revision",
-          "policyVersion",
-          "conflicts",
-          "readiness"
-        ],
+        "required": ["key", "value", "provenance", "contributors", "revision", "policyVersion", "readiness"],
         "properties": {
           "key": { "$ref": "#/components/schemas/SettingsKey_v1" },
           "member": { "type": "string" },
@@ -8746,12 +8722,6 @@
           "revision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
           "policyVersion": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
           "pendingApplyPoint": { "$ref": "#/components/schemas/SettingsApplyPoint_v1" },
-          "conflicts": {
-            "type": "array",
-            "items": { "const": "invalid_override" },
-            "uniqueItems": true,
-            "x-factory-set": true
-          },
           "readiness": {
             "type": "object",
             "additionalProperties": false,

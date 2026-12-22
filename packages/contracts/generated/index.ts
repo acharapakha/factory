@@ -307,7 +307,9 @@ export type { TurnReservationRequest } from "./types/session/TurnReservationRequ
 export type { EffectiveSettings } from "./types/settings/EffectiveSettings.ts";
 export type { EnrollmentCheck } from "./types/settings/EnrollmentCheck.ts";
 export type { EnrollmentControl } from "./types/settings/EnrollmentControl.ts";
+export type { InstanceSettingsChallenge } from "./types/settings/InstanceSettingsChallenge.ts";
 export type { InstanceSettingsExplainRequest } from "./types/settings/InstanceSettingsExplainRequest.ts";
+export type { IssueInstanceSettingsChallenge } from "./types/settings/IssueInstanceSettingsChallenge.ts";
 export type { IssueSettingsChallenge } from "./types/settings/IssueSettingsChallenge.ts";
 export type { ItemExtensionReceipt } from "./types/settings/ItemExtensionReceipt.ts";
 export type { ItemExtensionRequest } from "./types/settings/ItemExtensionRequest.ts";
@@ -745,6 +747,8 @@ export {
 export {
   validateEnrollmentCheck,
   validateEnrollmentControl,
+  validateInstanceSettingsChallenge,
+  validateIssueInstanceSettingsChallenge,
   validateIssueSettingsChallenge,
   validateItemExtensionReceipt,
   validateItemExtensionRequest,

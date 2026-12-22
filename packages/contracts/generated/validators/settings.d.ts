@@ -1,6 +1,8 @@
 import type { ErrorObject } from "ajv";
 import type { EnrollmentCheck } from "../types/settings/EnrollmentCheck.ts";
 import type { EnrollmentControl } from "../types/settings/EnrollmentControl.ts";
+import type { InstanceSettingsChallenge } from "../types/settings/InstanceSettingsChallenge.ts";
+import type { IssueInstanceSettingsChallenge } from "../types/settings/IssueInstanceSettingsChallenge.ts";
 import type { IssueSettingsChallenge } from "../types/settings/IssueSettingsChallenge.ts";
 import type { ItemExtensionReceipt } from "../types/settings/ItemExtensionReceipt.ts";
 import type { ItemExtensionRequest } from "../types/settings/ItemExtensionRequest.ts";
@@ -26,6 +28,8 @@ interface Validator<T> {
 
 export declare const validateEnrollmentCheck: Validator<EnrollmentCheck>;
 export declare const validateEnrollmentControl: Validator<EnrollmentControl>;
+export declare const validateInstanceSettingsChallenge: Validator<InstanceSettingsChallenge>;
+export declare const validateIssueInstanceSettingsChallenge: Validator<IssueInstanceSettingsChallenge>;
 export declare const validateIssueSettingsChallenge: Validator<IssueSettingsChallenge>;
 export declare const validateItemExtensionReceipt: Validator<ItemExtensionReceipt>;
 export declare const validateItemExtensionRequest: Validator<ItemExtensionRequest>;

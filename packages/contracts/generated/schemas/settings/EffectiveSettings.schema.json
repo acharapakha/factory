@@ -6,7 +6,7 @@
   "$comment": "lifecycle: draft.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["key", "value", "provenance", "contributors", "revision", "policyVersion", "conflicts", "readiness"],
+  "required": ["key", "value", "provenance", "contributors", "revision", "policyVersion", "readiness"],
   "properties": {
     "key": {
       "$ref": "urn:factory:settings:SettingsKey:1"
@@ -36,14 +36,6 @@
     },
     "pendingApplyPoint": {
       "$ref": "urn:factory:settings:SettingsApplyPoint:1"
-    },
-    "conflicts": {
-      "type": "array",
-      "items": {
-        "const": "invalid_override"
-      },
-      "uniqueItems": true,
-      "x-factory-set": true
     },
     "readiness": {
       "type": "object",

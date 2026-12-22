@@ -12,7 +12,6 @@ export type EffectiveSettings = {
   revision: number;
   policyVersion: number;
   pendingApplyPoint?: SettingsApplyPoint;
-  conflicts: "invalid_override"[];
   readiness: {
     status: "ready" | "blocked" | "degraded";
     codes: (

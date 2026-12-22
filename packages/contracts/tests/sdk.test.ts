@@ -434,7 +434,6 @@ test("settings explain sends scalar filters and binds the response", async (t) =
     contributors: [origin],
     revision: 2,
     policyVersion: 1,
-    conflicts: [],
     readiness: { status: "ready", codes: [] },
   };
   const requests = replies(t, Response.json(result), Response.json(result));

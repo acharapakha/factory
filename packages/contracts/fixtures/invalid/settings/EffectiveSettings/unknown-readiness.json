@@ -18,7 +18,6 @@
     ],
     "revision": 1,
     "policyVersion": 1,
-    "conflicts": [],
     "readiness": {
       "status": "blocked",
       "codes": ["unknown"]

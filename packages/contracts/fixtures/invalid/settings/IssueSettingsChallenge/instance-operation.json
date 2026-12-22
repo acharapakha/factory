@@ -1,0 +1,9 @@
+{
+  "value": {
+    "variant": "settings_write",
+    "operation": "UpdateMachineSettings",
+    "targetCommandId": "cmd-1",
+    "expectedDigest": "sha256:abababababababababababababababababababababababababababababababab"
+  },
+  "rejectedBy": "schema"
+}
