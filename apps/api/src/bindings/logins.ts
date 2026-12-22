@@ -1,8 +1,26 @@
-import { deviceLogins } from "@acharapakha/factory-connector-client-auth-file";
+import { deviceLogins, LoginError } from "@acharapakha/factory-connector-client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connector-secrets-file";
 
 const logins = deviceLogins(process.env.FACTORY_LOGIN_ROOT ?? "", fileSecretStore);
 export const clientAuth = logins.clientAuth;
+
+const messages: Record<LoginError["code"], string> = {
+  locked:
+    "Login store locked by another command. Remove the .writer folder in FACTORY_LOGIN_ROOT only if no login command is running.",
+  store: "Login store is damaged or missing.",
+  clock: "Cannot issue a login. Check the system clock.",
+  name: "Invalid login name.",
+  unknown: "Unknown device.",
+  via: "Cannot change --via on renewal.",
+};
+
+class InvalidCommand extends Error {}
+
+export function operatorError(error: unknown) {
+  if (error instanceof InvalidCommand) return "Invalid login command.";
+  if (error instanceof LoginError) return messages[error.code];
+  return "Login command failed.";
+}
 
 export async function operator(args: string[]) {
   const [command, verb, device, flag, via] = args;
@@ -11,15 +29,15 @@ export async function operator(args: string[]) {
       process.stdout.write(`${JSON.stringify(await logins.list())}\n`);
       return;
     }
-    if (verb === "create" && device && (args.length === 3 || (args.length === 5 && flag === "--via"))) {
+    if (verb === "create" && device !== undefined && (args.length === 3 || (args.length === 5 && flag === "--via"))) {
       const reveal = await logins.create(device, via);
       process.stdout.write(`${reveal()}\n`);
       return;
     }
-    if (verb === "revoke" && device && args.length === 3) {
+    if (verb === "revoke" && device !== undefined && args.length === 3) {
       await logins.revoke(device);
       return;
     }
   }
-  throw new Error("Invalid login command");
+  throw new InvalidCommand();
 }

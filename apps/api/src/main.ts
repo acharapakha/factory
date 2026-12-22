@@ -1,5 +1,5 @@
 import { startHttp } from "./bindings/http.ts";
-import { clientAuth, operator } from "./bindings/logins.ts";
+import { clientAuth, operator, operatorError } from "./bindings/logins.ts";
 
 async function listen() {
   const host = process.env.FACTORY_API_HOST ?? "127.0.0.1";
@@ -27,7 +27,7 @@ const args = process.argv.slice(2);
 try {
   if (args.length) await operator(args);
   else await listen();
-} catch {
-  process.stderr.write(args.length ? "Login command failed.\n" : "API stopped.\n");
+} catch (error) {
+  process.stderr.write(args.length ? `${operatorError(error)}\n` : "API stopped.\n");
   process.exitCode = 1;
 }

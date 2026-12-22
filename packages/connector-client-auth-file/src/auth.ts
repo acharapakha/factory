@@ -4,12 +4,14 @@ import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 
 interface Login {
   readonly digest: string;
+  readonly issuedAt?: number;
   readonly expiresAt: number;
   readonly revoked: boolean;
   readonly principal: unknown;
 }
 
 export const hash = (text: string) => createHash("sha256").update(text).digest();
+export const DIGEST = /^[0-9a-f]{64}$/;
 const unavailable = { ok: false, error: "unavailable" } as const;
 const refused = { ok: false, error: "unauthenticated" } as const;
 
@@ -28,13 +30,15 @@ export function bindClientAuth(read: () => Promise<readonly Login[]>, now = Date
           if (!records || deadline.aborted) return unavailable;
           let match: Login | undefined;
           for (const record of records) {
+            if (typeof record.digest !== "string" || !DIGEST.test(record.digest)) return unavailable;
             if (timingSafeEqual(presented, Buffer.from(record.digest, "hex"))) {
               if (match) return unavailable;
               match = record;
             }
           }
           const time = now();
-          if (!Number.isSafeInteger(time) || time < 0) return unavailable;
+          if (!Number.isSafeInteger(time) || time <= 0) return unavailable;
+          if (match?.issuedAt !== undefined && time < match.issuedAt) return unavailable;
           if (
             match?.revoked !== false ||
             !Number.isSafeInteger(match.expiresAt) ||

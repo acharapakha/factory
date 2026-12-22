@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { lstat, mkdir, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { type ClientPrincipal, validateClientPrincipal } from "@acharapakha/factory-contracts";
-import { bindClientAuth, hash } from "./auth.ts";
+import { bindClientAuth, DIGEST, hash } from "./auth.ts";
 
 export { bindClientAuth };
 
@@ -16,6 +16,7 @@ interface Files {
 interface Device {
   readonly device: string;
   readonly digest: string;
+  readonly issuedAt: number;
   readonly expiresAt: number;
   readonly revoked: boolean;
   readonly principal: ClientPrincipal;
@@ -26,25 +27,38 @@ const FILE = "logins";
 const MAX_BYTES = 1024 * 1024;
 const LIFETIME = 30 * 24 * 60 * 60 * 1000;
 
-function fail(): never {
-  throw new Error("Login operation failed");
+export class LoginError extends Error {
+  readonly code: "store" | "locked" | "clock" | "name" | "unknown" | "via";
+
+  constructor(code: LoginError["code"]) {
+    super(code);
+    this.code = code;
+  }
+}
+
+function fail(code: LoginError["code"] = "store"): never {
+  throw new LoginError(code);
 }
 
 function valid(value: unknown): value is Device {
   return (
     typeof value === "object" &&
     value !== null &&
-    Object.keys(value).length === 5 &&
+    Object.keys(value).length === 6 &&
     "device" in value &&
     typeof value.device === "string" &&
     NAME.test(value.device) &&
     "digest" in value &&
     typeof value.digest === "string" &&
-    /^[0-9a-f]{64}$/.test(value.digest) &&
+    DIGEST.test(value.digest) &&
+    "issuedAt" in value &&
+    typeof value.issuedAt === "number" &&
+    Number.isSafeInteger(value.issuedAt) &&
+    value.issuedAt > 0 &&
     "expiresAt" in value &&
     typeof value.expiresAt === "number" &&
     Number.isSafeInteger(value.expiresAt) &&
-    value.expiresAt > 0 &&
+    value.expiresAt === value.issuedAt + LIFETIME &&
     "revoked" in value &&
     typeof value.revoked === "boolean" &&
     "principal" in value &&
@@ -110,7 +124,9 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
     }
     const result = await store.get(FILE);
     if (!result.ok) return fail();
-    return decode(Buffer.from(result.value.reveal()).toString("utf8"));
+    const bytes = result.value.reveal();
+    if (bytes.byteLength > MAX_BYTES) return fail();
+    return decode(Buffer.from(bytes).toString("utf8"));
   }
 
   // One writer across processes. Readers see either complete snapshot without taking a lock.
@@ -118,7 +134,12 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
     const store = files({ root });
     if ((await store.health()).status !== "ok") return fail();
     const lock = join(root, ".writer");
-    await mkdir(lock, { mode: 0o700 });
+    try {
+      await mkdir(lock, { mode: 0o700 });
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "EEXIST") return fail("locked");
+      return fail();
+    }
     try {
       const devices = await read(store, initialize);
       const result = change(devices);
@@ -134,22 +155,29 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
   return {
     clientAuth: bindClientAuth(load, now),
     async create(device: string, via?: string) {
-      if (!NAME.test(device) || (via !== undefined && !NAME.test(via))) return fail();
+      if (!NAME.test(device) || (via !== undefined && !NAME.test(via))) return fail("name");
       return update(true, (devices) => {
         const index = devices.findIndex((d) => d.device === device);
         const prior = devices[index]?.principal;
-        if (prior && via !== undefined && prior.actor.via !== via) return fail();
+        if (prior && via !== undefined && prior.actor.via !== via) return fail("via");
+        const time = now();
+        if (
+          !Number.isSafeInteger(time) ||
+          time <= 0 ||
+          !Number.isSafeInteger(time + LIFETIME) ||
+          devices.some((d) => time < d.issuedAt)
+        )
+          return fail("clock");
         const principal = prior
           ? { ...prior, sessionId: randomUUID() }
           : issuePrincipal(devices[0]?.principal.actor.instanceId ?? randomUUID(), via);
-        const time = now();
-        if (!Number.isSafeInteger(time + LIFETIME) || time < 0) return fail();
         let credential = randomBytes(32).toString("base64url");
         const digest = hash(credential).toString("hex");
         devices[index < 0 ? devices.length : index] = {
           device,
           principal,
           digest,
+          issuedAt: time,
           expiresAt: time + LIFETIME,
           revoked: false,
         };
@@ -170,10 +198,11 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
       }));
     },
     async revoke(device: string) {
+      if (!NAME.test(device)) return fail("name");
       await update(false, (devices) => {
         const index = devices.findIndex((d) => d.device === device);
         const current = devices[index];
-        if (!current) return fail();
+        if (!current) return fail("unknown");
         devices[index] = { ...current, revoked: true };
       });
     },

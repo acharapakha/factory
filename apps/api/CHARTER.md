@@ -36,6 +36,8 @@ For a delegated client, use `login create bot --via bridge` with the intermediar
 
 The first creation initializes the store. A presented credential gets `login_unavailable` when the service cannot check the store within one second, including when the root or file is missing or unsafe. If the file goes missing after setup, restore it before issuing more logins.
 
+If a command crashes, first confirm that no login command is running. Then remove the empty lock folder with `rmdir "$FACTORY_LOGIN_ROOT/.writer"` and retry the command. If creation stopped before printing the credential, create the same device again to replace it.
+
 ## State
 
 The client-auth connector manages the login file. The API caches no login decisions.

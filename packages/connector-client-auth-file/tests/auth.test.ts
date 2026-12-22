@@ -58,3 +58,14 @@ test("aborting an outstanding store read reports unavailable", { timeout: 2000 }
   controller.abort();
   assert.deepEqual(await pending, { ok: false, error: "unavailable" });
 });
+
+// Hex decoding alone silently discards trailing junk after a matching digest.
+test("a malformed digest makes authentication unavailable", async () => {
+  const digest = createHash("sha256").update("synthetic").digest("hex");
+  const record = { digest: `${digest}!`, issuedAt: 1, expiresAt: 3, revoked: false, principal: human };
+  const auth = bindClientAuth(
+    async () => [record],
+    () => 2,
+  );
+  assert.deepEqual(await auth("synthetic").authenticate(), { ok: false, error: "unavailable" });
+});

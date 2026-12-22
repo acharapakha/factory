@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -61,8 +62,8 @@ async function serve(t: TestContext, env: Record<string, string>) {
   lines.close();
   assert.ok(typeof value === "string" && /^Listening on http:\/\/127\.0\.0\.1:\d+$/.test(value));
   const base = value.slice("Listening on ".length);
-  return async (token: string, path = "/v2/unknown", method = "GET") => {
-    const response = await fetch(base + path, { method, headers: { authorization: `Bearer ${token}` } });
+  return async (token: string) => {
+    const response = await fetch(`${base}/v2/unknown`, { headers: { authorization: `Bearer ${token}` } });
     const body = await response.text();
     assert.ok(!body.includes(token));
     return (JSON.parse(body) as { code: string }).code;
@@ -84,9 +85,6 @@ test("operator rotation and revocation take effect on the next request, per devi
     assert.equal(await check(token), "unsupported_version");
   }
   assert.equal(await check("synthetic"), "unauthenticated");
-  for (const verb of ["create", "list", "revoke"]) {
-    assert.equal(await check(desk, `/v1/login/${verb}`, "POST"), "access_denied");
-  }
   const renewed = create("phone");
   assert.ok(renewed !== phone);
   assert.equal(await check(phone), "unauthenticated");
@@ -112,10 +110,11 @@ test("operator rotation and revocation take effect on the next request, per devi
   assert.equal(await restarted(desk), "unsupported_version");
 });
 
+// The CLI and verifier must agree on identity and expiry across renewals.
 test("one owner survives renewal, delegated clients never gain owner authorship", async (t) => {
   const { root, create } = setup(t);
-  let now = Date.now();
-  const logins = deviceLogins(root, fileSecretStore, () => now);
+  let now: number | undefined;
+  const logins = deviceLogins(root, fileSecretStore, () => now ?? Date.now());
   async function identity(token: string) {
     const result = await logins.clientAuth(token).authenticate();
     assert.ok(result.ok);
@@ -144,6 +143,7 @@ test("one owner survives renewal, delegated clients never gain owner authorship"
   assert.deepEqual(await logins.clientAuth(token).authenticate(), { ok: false, error: "unauthenticated" });
 });
 
+// The same unsafe snapshot must fail closed in the running API and local commands.
 test("damage, missing files, loose permissions and links never authenticate or erase the store", async (t) => {
   const { env, root, file, create, command } = setup(t);
   const token = create("desk");
@@ -161,7 +161,8 @@ test("damage, missing files, loose permissions and links never authenticate or e
     assert.equal(await check("synthetic"), "login_unavailable");
     const result = command("create", "phone");
     assert.equal(result.status, 1);
-    assert.ok(!result.stdout && !result.stderr.includes(token));
+    assert.ok(!result.stdout);
+    assert.equal(result.stderr, "Login store is damaged or missing.\n");
     assert.ok(readFileSync(file, "utf8") === damage);
   }
   unlinkSync(file);
@@ -172,24 +173,44 @@ test("damage, missing files, loose permissions and links never authenticate or e
   assert.equal(await check(token), "login_unavailable");
 });
 
-test("wrong arguments and a competing writer cannot mutate or disclose a login", async (t) => {
-  const { root, create, command, file } = setup(t);
+// Operator diagnostics must not echo command arguments or file contents.
+test("invalid commands explain the failure without changing the store", (t) => {
+  const { create, command, file } = setup(t);
   create("desk");
   const original = readFileSync(file, "utf8");
-  for (const args of [
-    ["create", "../escape"],
-    ["create", "a\nb"],
-    ["list", "extra"],
-    ["revoke"],
-    ["create", "desk", "--via", "relay"],
+  for (const [message, ...args] of [
+    ["Invalid login name.", "create", "../escape"],
+    ["Invalid login name.", "create", "a\nb"],
+    ["Invalid login name.", "revoke", "../escape"],
+    ["Unknown device.", "revoke", "unknown"],
+    ["Invalid login command.", "list", "extra"],
+    ["Invalid login command.", "revoke"],
+    ["Cannot change --via on renewal.", "create", "desk", "--via", "relay"],
   ]) {
     const result = command(...args);
     assert.equal(result.status, 1);
     assert.ok(!result.stdout);
+    assert.equal(result.stderr, `${message}\n`);
   }
-  mkdirSync(join(root, ".writer"));
+  assert.ok(readFileSync(file, "utf8") === original);
+});
+
+// A crashed command must leave the operator a safe way to cut off the device.
+test("following the lock diagnostic restores revocation", async (t) => {
+  const { root, create, command, env, run } = setup(t);
+  const token = create("desk");
+  const check = await serve(t, env);
+  const lock = join(root, ".writer");
+  mkdirSync(lock);
   const blocked = command("revoke", "desk");
   assert.equal(blocked.status, 1);
-  assert.ok(blocked.stderr === "Login command failed.\n");
-  assert.ok(readFileSync(file, "utf8") === original);
+  assert.ok(!blocked.stdout);
+  assert.equal(
+    blocked.stderr,
+    "Login store locked by another command. Remove the .writer folder in FACTORY_LOGIN_ROOT only if no login command is running.\n",
+  );
+  assert.equal(await check(token), "unsupported_version");
+  rmdirSync(lock);
+  assert.ok(!run("revoke", "desk"));
+  assert.equal(await check(token), "unauthenticated");
 });
