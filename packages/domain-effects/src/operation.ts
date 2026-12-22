@@ -2,9 +2,8 @@
 // compose it with the step machines.
 
 import type { Digest, Id } from "@acharapakha/factory-contracts";
-import { err, ok, type Result } from "@acharapakha/factory-kernel";
+import { type Builders, err, machine, ok, type Result } from "@acharapakha/factory-kernel";
 import type { EffectsEffect, OperationKey, PartialState, StepKey } from "./effects.ts";
-import { type Builders, machine } from "./machine.ts";
 import { type EffectOperationTransitionId, effectOperationStep } from "./machines/effect_operation.generated.ts";
 import { type StepEvent, type StepState, stepTransition } from "./step.ts";
 

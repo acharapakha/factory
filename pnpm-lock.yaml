@@ -201,6 +201,15 @@ importers:
         specifier: ^7.1.2
         version: 7.1.2
 
+  apps/migrate:
+    dependencies:
+      '@acharapakha/factory-connector-secrets-file':
+        specifier: workspace:*
+        version: link:../../packages/connector-secrets-file
+      '@acharapakha/factory-platform-db':
+        specifier: workspace:*
+        version: link:../../packages/platform-db
+
   packages/connector-attach-tmux:
     dependencies:
       '@acharapakha/factory-ports':
@@ -299,6 +308,9 @@ importers:
 
   packages/domain-handover:
     dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@acharapakha/factory-kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -363,9 +375,23 @@ importers:
         specifier: workspace:*
         version: link:../kernel
 
+  packages/feature-session:
+    dependencies:
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@acharapakha/factory-platform-scan':
+        specifier: workspace:*
+        version: link:../platform-scan
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+
   packages/kernel: {}
 
   packages/pack-core: {}
+
+  packages/pack-ticket: {}
 
   packages/platform-agents-layout:
     dependencies:
@@ -373,7 +399,14 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
 
-  packages/platform-db: {}
+  packages/platform-db:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
 
   packages/platform-fault-hook: {}
 

@@ -19,7 +19,7 @@ import type { Finding, Rule } from "./checks.ts";
 import type { Unit } from "./workspace.ts";
 
 /**
- * C4: purity of domain and workflow zones. The forbidden globals and imports live here
+ * C4: purity of kernel, domain and workflow source. The forbidden globals and imports live here
  * once; `boundaries generate` writes them as a Biome config the root `biome.json`
  * extends, so the `lint` job applies them to every file, and C4 runs Biome over the
  * zones so the fixtures prove the rules still bite.
@@ -31,9 +31,9 @@ export const RANDOM_PLUGIN = "packages/tooling-boundaries/generated/no-math-rand
 
 type Zone = "domain" | "workflow";
 
-const ZONE_GLOBS: Record<Zone, string> = {
-  domain: "packages/domain-*/src/**",
-  workflow: "packages/feature-*/src/workflows/**",
+const ZONE_GLOBS: Record<Zone, readonly string[]> = {
+  domain: ["packages/domain-*/src/**", "packages/kernel/src/**"],
+  workflow: ["packages/feature-*/src/workflows/**"],
 };
 
 const IO = "No I/O here: do it in an activity, through a port";
@@ -127,7 +127,7 @@ interface Override {
 
 function override(zone: Zone): Override {
   return {
-    includes: [ZONE_GLOBS[zone]],
+    includes: ZONE_GLOBS[zone],
     ...(zone === "domain" ? { plugins: [`./${RANDOM_PLUGIN}`] } : {}),
     linter: {
       rules: {
@@ -196,7 +196,7 @@ function readDiagnostics(stdout: string): Diagnostic[] {
 }
 
 const zoneOf = (path: string): Zone | undefined =>
-  /^packages\/domain-[^/]+\/src\//.test(path)
+  /^packages\/(?:domain-[^/]+|kernel)\/src\//.test(path)
     ? "domain"
     : /^packages\/feature-[^/]+\/src\/workflows\//.test(path)
       ? "workflow"
@@ -246,8 +246,8 @@ function ruleOf(d: Diagnostic): Rule | undefined {
 
 /**
  * One forbidden use per line, each with the rule it must trip. Run with the root config, they
- * prove the purity rules are on for both zones: a missing `extends`, a later override that
- * turns a rule off, or an `includes` that skips a zone each leaves a line unflagged.
+ * prove the purity rules apply to each source tree: a missing `extends`, a later override that
+ * turns a rule off, or an `includes` that skips a tree each leaves a line unflagged.
  */
 const CANARIES: Readonly<Record<string, readonly (readonly [source: string, rule: Rule | undefined])[]>> = {
   "packages/domain-canary/src/canary.ts": [
@@ -257,6 +257,12 @@ const CANARIES: Readonly<Record<string, readonly (readonly [source: string, rule
     ['import "node:fs";', "domain-import"],
     ['import "pg";', "domain-import"],
     ['import "@temporalio/workflow";', "domain-import"],
+  ],
+  "packages/kernel/src/canary.ts": [
+    ["export const now = Date.now();", "domain-global"],
+    ["export const roll = Math.random();", "domain-random"],
+    ["console.log(now, roll);", "domain-global"],
+    ['import "node:fs";', "domain-import"],
   ],
   "packages/feature-canary/src/workflows/canary.ts": [
     ["// C4 canary: every line below must be flagged.", undefined],
@@ -718,8 +724,8 @@ function zoneFiles(root: string, dir: string): string[] {
 }
 
 /**
- * C4: proves the root `biome.json` applies the purity rules to both zones (canary files in a
- * copy of the config), then reads every file of every domain's `src` and every feature's
+ * C4: proves the root `biome.json` applies the purity rules (canary files in a copy of the
+ * config), then reads every file in kernel's and each domain's `src` and every feature's
  * `src/workflows` itself, so a folder Biome skips is still checked. It fails closed: a file
  * it cannot parse, a symlink, an unknown file type, a suppression comment, a computed use of
  * Math, a global object, `.constructor` or a non-literal dynamic import is a finding.
@@ -738,7 +744,11 @@ export function checkPurity(root: string, units: readonly Unit[]): Finding[] {
   for (const unit of units) {
     if (!unit.placement.ok) continue;
     const zone: Zone | undefined =
-      unit.placement.kind === "domain" ? "domain" : unit.placement.kind === "feature" ? "workflow" : undefined;
+      unit.placement.kind === "domain" || unit.placement.kind === "kernel"
+        ? "domain"
+        : unit.placement.kind === "feature"
+          ? "workflow"
+          : undefined;
     if (zone === undefined) continue;
     const dir = zone === "domain" ? `${unit.dir}/src` : `${unit.dir}/src/workflows`;
     if (!existsSync(join(root, dir))) continue;

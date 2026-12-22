@@ -21,9 +21,11 @@
     "agents-layout": "node packages/platform-agents-layout/src/cli.ts",
     "sim:check": "node packages/tooling-sim/src/cli.ts check",
     "sim:scenarios": "node packages/tooling-sim/src/cli.ts scenarios",
-    "stack:up": "docker compose -f deploy/local/compose.yaml up -d --wait --wait-timeout 300 postgres temporal temporal-ui nats jaeger trace-gate",
-    "stack:down": "docker compose -f deploy/local/compose.yaml down",
-    "stack:check": "deploy/local/check.sh"
+    "stack:up": "deploy/local/stack.sh up",
+    "stack:down": "deploy/local/stack.sh down",
+    "stack:reset": "deploy/local/stack.sh reset",
+    "stack:check": "deploy/local/stack.sh check",
+    "stack:logs": "deploy/local/stack.sh logs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
