@@ -670,6 +670,51 @@ test("a narrower layer keeps the providers and the distinction of the layers bel
   );
 });
 
+type Lead = { chain: string[]; distinct_provider_from?: string };
+/** Every place above the project that can bind a role, lowest first. */
+const ABOVE = ["work_type default", "work_type", "role", "stage", "session item", "session run", "session"] as const;
+function bindAbove(at: Partial<Record<(typeof ABOVE)[number], Lead>>, projectBindings: Record<string, Lead>) {
+  const say = (lead: Lead | undefined) => ({ revision: 3, values: lead ? { [BINDINGS]: { lead } } : {} });
+  const packed = at["work_type default"];
+  return withPack(packed ? { activeWorkType: { ...SAMPLE_WORK_TYPE, settingsDefaults: say(packed).values } } : {}, {
+    user: { revision: 1, values: PROFILES },
+    ...project({ [BINDINGS]: projectBindings }),
+    work_type: say(at.work_type),
+    role: say(at.role),
+    stage: say(at.stage),
+    session: at.session ? say(at.session) : { item: say(at["session item"]), run: say(at["session run"]) },
+  });
+}
+
+// Why: each layer above the project narrows the one below it; comparing only with the project would let a session undo what a stage or an item restricted.
+test("no layer above the project undoes a binding restriction of one below it", () => {
+  const validator = { chain: ["cr"] };
+  const open = { lead: { chain: ["c1", "x1"] }, validator };
+  const apart = { chain: ["c1", "x1"], distinct_provider_from: "validator" };
+  for (const [i, low] of ABOVE.entries())
+    for (const high of ABOVE.slice(i + 1)) {
+      if (high === "session" && low.startsWith("session ")) continue; // a session has one shape or the other
+      const what = `${low} then ${high}`;
+      const error = (a: Lead, b: Lead) => bindingError(what, bindAbove({ [low]: a, [high]: b }, open));
+      assert.equal(error({ chain: ["c1"] }, { chain: ["x1"] }), "REMOVED_PROVIDER_REINTRODUCED", what);
+      assert.equal(error(apart, { chain: ["c1"] }), "UNSATISFIABLE_DIVERSITY", what);
+      assert.equal(error(apart, { chain: ["x1"], distinct_provider_from: "architect" }), "DISTINCTION_REPLACED", what);
+      const kept = mustResolve(bindAbove({ [low]: apart, [high]: { chain: ["x1"] } }, open));
+      assert.deepEqual(kept.values[BINDINGS].lead, { ...apart, chain: ["x1"] }, what);
+    }
+});
+
+// Why: a role nobody bound has no provider the project agreed to; only the active work type's own defaults may bind it first, and later layers then narrow that.
+test("above the project only the active work type's defaults bind an unbound role", () => {
+  const unbound = { validator: { chain: ["cr"] } };
+  const seed = { chain: ["c1", "x1"] };
+  for (const layer of ABOVE.slice(1)) {
+    assert.equal(bindingError(layer, bindAbove({ [layer]: seed }, unbound)), "REMOVED_PROVIDER_REINTRODUCED", layer);
+    const narrowed = mustResolve(bindAbove({ "work_type default": seed, [layer]: { chain: ["x1"] } }, unbound));
+    assert.deepEqual(narrowed.values[BINDINGS].lead, { chain: ["x1"] }, layer);
+  }
+});
+
 // Why: the machine's own layer decides which providers run there; judging the shipped host values instead would bind a role to a disabled provider or start an image nobody promoted.
 test("provider checks read the resolved machine values", () => {
   const user = { revision: 1, values: PROFILES };

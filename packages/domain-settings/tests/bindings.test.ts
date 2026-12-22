@@ -232,7 +232,9 @@ test("validateBindingChange rejects broken chains, empty required roles, unsatis
       { lead: { chain: ["c1"] }, validator: { chain: ["cr"] } },
       [],
       "UNSATISFIABLE_DIVERSITY",
-      { projectBindings: { lead: { chain: ["c1"], distinct_provider_from: "validator" } } },
+      {
+        projectBindings: { lead: { chain: ["c1"], distinct_provider_from: "validator" }, validator: { chain: ["cr"] } },
+      },
     ],
     [
       "project distinction replaced",
@@ -240,6 +242,13 @@ test("validateBindingChange rejects broken chains, empty required roles, unsatis
       [],
       "DISTINCTION_REPLACED",
       { projectBindings: { lead: { chain: ["c1"], distinct_provider_from: "validator" } } },
+    ],
+    [
+      "role the project never bound",
+      { lead: { chain: ["c1"] }, validator: { chain: ["xr"] } },
+      [],
+      "REMOVED_PROVIDER_REINTRODUCED",
+      { projectBindings: { lead: { chain: ["c1"] } } },
     ],
     ["reintroduced", { lead: { chain: ["x1"] } }, [{ role: "lead" }], "REMOVED_PROVIDER_REINTRODUCED", reAdd],
   ];

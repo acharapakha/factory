@@ -90,6 +90,7 @@ export type BindingChange = {
   readonly after: Snap;
   readonly mode?: BindingRemovalMode;
   readonly roles?: readonly C.RoleDefinition[];
+  /** The bindings a narrower change is held to, the active work type's defaults included; none for a project change. */
   readonly projectBindings?: RoleBindingMap;
 };
 type ProfCode = "DUPLICATE_PROFILE" | "UNKNOWN_PROFILE" | "MODEL_CLASS_MISMATCH";
@@ -274,7 +275,7 @@ type ChainIn = {
   readonly profiles: ModelProfileMap;
   readonly requiredRoles: readonly string[];
   readonly roles?: readonly C.RoleDefinition[] | undefined;
-  /** What the layers up to the project bind: a narrower layer keeps its providers and its provider distinction. */
+  /** What the layers below bind: `bindings` keeps their providers and distinctions, and binds no role they leave out. */
   readonly projectBindings?: RoleBindingMap | undefined;
   readonly hostProviders?: HostProviderMap | undefined;
 };
@@ -313,7 +314,7 @@ export function validateBindingChains(inp: ChainIn): Result<void, BindingError> 
     }
     const seen = new Set<string>();
     const provs = new Set<ProviderId>();
-    const allowed = project && new Set(profilesOf(project.chain, profiles).map((p) => p.provider));
+    const allowed = projectBindings && new Set(profilesOf(project?.chain ?? [], profiles).map((p) => p.provider));
     for (const profileId of entry.chain) {
       if (seen.has(profileId)) return err({ code: "DUPLICATE_PROFILE", role, profileId });
       seen.add(profileId);

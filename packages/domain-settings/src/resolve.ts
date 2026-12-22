@@ -527,24 +527,28 @@ export function resolve(inputs: ResolutionInputs): Result<Resolved, readonly Set
   if (errors.length > 0) return err(errors);
 
   const key = "project.bindings.{role}";
-  const projectBindings: Record<string, RoleBindingMap[string]> = {};
-  for (const v of [layer1, ...layers.filter((l) => !aboveProj(l.layer)).map((l) => l.values)])
-    Object.assign(projectBindings, v[key]);
-  const bindings = Object.fromEntries(
-    Object.entries(values[key] as RoleBindingMap).map(([role, b]) => {
-      const from = b.distinct_provider_from ?? own(projectBindings, role)?.distinct_provider_from;
-      return [role, from === undefined ? b : { ...b, distinct_provider_from: from }];
-    }),
-  );
-  values[key] = bindings;
-  const bc = validateBindingChains({
-    bindings,
+  const chains = {
     profiles: values["user.model_profiles.{id}"] as C.SettingsValues["user.model_profiles.{id}"],
-    requiredRoles,
     roles: pack.roles,
-    projectBindings,
     hostProviders,
-  });
+  };
+  // Above the project each layer narrows what the layers below it left; only the pack's own defaults bind a new role.
+  let bindings = layer1[key] as RoleBindingMap;
+  for (const l of layers) {
+    const said = (l.values[key] ?? {}) as RoleBindingMap;
+    const below = bindings;
+    bindings = { ...below, ...said };
+    if (!aboveProj(l.layer)) continue;
+    for (const [role, b] of Object.entries(said)) {
+      const from = own(below, role)?.distinct_provider_from;
+      if (from !== undefined) bindings = { ...bindings, [role]: { distinct_provider_from: from, ...b } };
+    }
+    const projectBindings = l.origin === "pack_overlay" ? { ...said, ...below } : below;
+    const step = validateBindingChains({ ...chains, bindings, requiredRoles: [], projectBindings });
+    if (!step.ok) return err([{ code: "binding_invalid", error: step.error }]);
+  }
+  values[key] = bindings;
+  const bc = validateBindingChains({ ...chains, bindings, requiredRoles });
   if (!bc.ok) return err([{ code: "binding_invalid", error: bc.error }]);
   for (const c of C.settingsConstraints as readonly { readonly key: Key; readonly atLeast: Key }[])
     if (!["equal", "looser"].includes(C.compareDurations(values[c.atLeast], values[c.key]).relation))
