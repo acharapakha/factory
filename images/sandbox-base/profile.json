@@ -1,0 +1,104 @@
+{
+  "$comment": "Container profile for every sandbox image (P04 §7). The container runtime translates it; images/test/sandbox.test.ts checks each image against it. {placeholders} are filled per run. Nothing here is a credential.",
+  "version": 1,
+  "user": "10001:10001",
+  "readOnlyRootFilesystem": true,
+  "tmpfs": [
+    {
+      "target": "/tmp",
+      "options": "rw,nosuid,nodev,size=1g"
+    }
+  ],
+  "capDrop": ["ALL"],
+  "noNewPrivileges": true,
+  "seccomp": "default",
+  "limits": {
+    "pids": 1024,
+    "memory": "4g",
+    "cpus": 2
+  },
+  "network": {
+    "$comment": "One internal network per run; its only peer is the proxy, addressed by IP. No resolver: the proxy resolves names (SR-09).",
+    "mode": "per-run-internal",
+    "name": "sandbox-run-{runId}",
+    "dns": "none"
+  },
+  "hostname": "sandbox",
+  "entrypoint": "/usr/local/bin/sandbox-entry",
+  "configRewrite": {
+    "$comment": "sandbox-entry restores each file under templates at the same path in $HOME before every process start, a resume included (SR-05). Security-relevant settings are also passed as CLI flags by the adapter.",
+    "templates": "/etc/factory/harness",
+    "files": {
+      "sandbox-agy": [".gemini/config/mcp_config.json"],
+      "sandbox-claude": [".claude/settings.json"],
+      "sandbox-codex": [".codex/config.toml"],
+      "sandbox-base": []
+    }
+  },
+  "environment": {
+    "$comment": "Allowlist only; the parent environment is never inherited (SR-01). A container's environment is exactly: image (base plus its own; '*' = any value) + run + placeholders[mode][image] (proxy_injected: variables whose placeholder values the proxy swaps for the real credential, §10.2) + runtime (set by the container runtime itself).",
+    "image": {
+      "sandbox-agy": {
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "true"
+      },
+      "sandbox-claude": {
+        "DISABLE_AUTOUPDATER": "1"
+      },
+      "sandbox-codex": {},
+      "sandbox-base": {
+        "HOME": "/home/sandbox",
+        "LANG": "C.UTF-8",
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "NODE_VERSION": "*"
+      }
+    },
+    "run": {
+      "HTTPS_PROXY": "http://{runToken}@{proxyIp}:8080",
+      "HTTP_PROXY": "http://{runToken}@{proxyIp}:8080",
+      "NO_PROXY": "",
+      "NODE_EXTRA_CA_CERTS": "/etc/factory/ca/bundle.pem",
+      "SSL_CERT_FILE": "/etc/factory/ca/bundle.pem",
+      "CODEX_CA_CERTIFICATE": "/etc/factory/ca/bundle.pem",
+      "FACTORY_GATEWAY_URL": "{gatewayUrl}",
+      "FACTORY_RUN_TOKEN": "{runToken}"
+    },
+    "placeholders": {
+      "native_isolated": {
+        "sandbox-base": [],
+        "sandbox-agy": [],
+        "sandbox-claude": [],
+        "sandbox-codex": []
+      },
+      "proxy_injected": {
+        "sandbox-base": [],
+        "sandbox-agy": [],
+        "sandbox-claude": ["CLAUDE_CODE_OAUTH_TOKEN"],
+        "sandbox-codex": ["CODEX_API_KEY"]
+      }
+    },
+    "runtime": {
+      "HOSTNAME": "sandbox"
+    }
+  },
+  "mounts": [
+    {
+      "source": "{runsRoot}/runs/{runId}/workspace",
+      "target": "/workspace",
+      "readOnly": false
+    },
+    {
+      "source": "{harnessHomeRoot}/{provider}/{assignmentId}",
+      "target": "/home/sandbox",
+      "readOnly": false
+    },
+    {
+      "source": "{caBundle}",
+      "target": "/etc/factory/ca/bundle.pem",
+      "readOnly": true
+    }
+  ],
+  "runtimeMounts": {
+    "$comment": "Files the container runtime always bind-mounts itself; no other mount may appear.",
+    "targets": ["/etc/hostname", "/etc/hosts", "/etc/resolv.conf"]
+  }
+}
