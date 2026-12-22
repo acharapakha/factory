@@ -1,0 +1,53 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:PipelineSendInput:1
+title: PipelineSendInput
+description: >-
+  Stage a message for the current turn. The body tag matches the send kind (rule message-body-kind).
+  Only an answer may go to a human. Both answer and ack require replyTo.
+  The sender and the labels of its references come from the server.
+type: object
+additionalProperties: false
+required: [to, kind, body]
+properties:
+  to:
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant, role]
+        properties:
+          variant: { const: role }
+          role: { $ref: "urn:factory:common:Id:1" }
+      - type: object
+        additionalProperties: false
+        required: [variant, runId]
+        properties:
+          variant: { const: run }
+          runId: { $ref: "urn:factory:common:RunId:1" }
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: pipeline }
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: human }
+  kind: { type: string, enum: [answer, status_request, status, decision, handoff, blocker, finding, ack] }
+  body:
+    type: object
+    additionalProperties: false
+    required: [variant, text]
+    properties:
+      variant: { type: string, enum: [answer, status_request, status, decision, handoff, blocker, finding, ack] }
+      text: { type: string, minLength: 1, maxLength: 65536, pattern: "\\S" }
+  replyTo: { $ref: "urn:factory:common:Id:1" }
+  refs:
+    type: array
+    maxItems: 32
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:InputRef:1" }
+  requestHandle: { $ref: "urn:factory:common:Id:1" }

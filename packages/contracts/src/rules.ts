@@ -34,6 +34,7 @@ export const RULES = [
   "message-body-kind",
   "message-labels-retained",
   "ask-deadline",
+  "check-in-reference-limit",
   "delivery-state",
   "adoption-keeps-request",
   "adoption-from-staged",
@@ -1916,9 +1917,14 @@ function inlineData(content: unknown): Readonly<Record<string, unknown>> | undef
   return isRecord(data) ? data : undefined;
 }
 
-/** A message: `identity`, `kind`, `from` and `body` together. */
-function isMessage(node: Readonly<Record<string, unknown>>): boolean {
-  return isRecord(node.identity) && typeof node.kind === "string" && isRecord(node.from) && isRecord(node.body);
+/** The recipient's delivery carries the message body but omits the identity and deadline. */
+function isMessageOrDelivery(node: Readonly<Record<string, unknown>>): boolean {
+  return (
+    (isRecord(node.identity) || (typeof node.deliveryId === "string" && typeof node.messageId === "string")) &&
+    typeof node.kind === "string" &&
+    isRecord(node.from) &&
+    isRecord(node.body)
+  );
 }
 
 /**
@@ -1928,7 +1934,7 @@ function isMessage(node: Readonly<Record<string, unknown>>): boolean {
  * could forge a no_answer or an owner steer, or mint a second notice for one cause.
  */
 function messageIdentity(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
-  if (!isMessage(node) || !isRecord(node.identity) || !isRecord(node.from)) return [];
+  if (!isMessageOrDelivery(node) || !isRecord(node.identity) || !isRecord(node.from)) return [];
   const { identity, kind } = node;
   const violation = (what: string): RuleViolation[] => [{ rule: "message-identity", path, what }];
   if (identity.variant === "system" && identity.kind !== kind) {
@@ -1953,18 +1959,22 @@ function messageIdentity(node: Readonly<Record<string, unknown>>, path: string):
   return [];
 }
 
-/** An inline message body is tagged with the message's kind. */
+/** The kind determines the body tag and which sends must be replies. */
 function messageBodyKind(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
-  if (!isMessage(node) || !isRecord(node.body)) return [];
-  const data = inlineData(node.body);
-  if (data === undefined || data.variant === node.kind) return [];
-  return [
-    {
-      rule: "message-body-kind",
-      path,
-      what: `a ${String(node.kind)} message has a ${String(data.variant)} body`,
-    },
-  ];
+  const { kind, body, to } = node;
+  if (typeof kind !== "string" || !isRecord(body)) return [];
+  const violation = (what: string): RuleViolation[] => [{ rule: "message-body-kind", path, what }];
+  const send = isRecord(to) && typeof to.variant === "string" && typeof body.variant === "string";
+  if (send) {
+    if (to.variant === "human" && kind !== "answer") return violation("only an answer may be sent to a human");
+    if ((kind === "answer" || kind === "ack") && node.replyTo === undefined) {
+      return violation(`${kind} requires replyTo`);
+    }
+  } else if (!isMessageOrDelivery(node)) return [];
+  const data = send ? body : inlineData(body);
+  return data !== undefined && data.variant !== kind
+    ? violation(`a ${kind} message has a ${String(data.variant)} body`)
+    : [];
 }
 
 /**
@@ -1972,7 +1982,7 @@ function messageBodyKind(node: Readonly<Record<string, unknown>>, path: string):
  * sees the message as cleaner than what comes with it.
  */
 function messageLabels(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
-  if (!isMessage(node) || !isRecord(node.body) || !Array.isArray(node.artifactRefs)) return [];
+  if (!isMessageOrDelivery(node) || !isRecord(node.body) || !Array.isArray(node.artifactRefs)) return [];
   const labels = node.body.labels;
   if (!isRecord(labels)) return [];
   const out: RuleViolation[] = [];
@@ -1991,16 +2001,38 @@ function messageLabels(node: Readonly<Record<string, unknown>>, path: string): R
   return out;
 }
 
-/** A question to an agent has an absolute ask deadline (human waits use reminders); only a question has one. */
+/** Published agent questions have a deadline. An ask input can request a deadline only for an agent. */
 function askDeadline(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
-  if (!isMessage(node)) return [];
   const violation = (what: string): RuleViolation[] => [{ rule: "ask-deadline", path, what }];
+  if (
+    typeof node.question === "string" &&
+    isRecord(node.to) &&
+    node.to.variant === "human" &&
+    node.deadlineMs !== undefined
+  ) {
+    return violation("a question to a human has a deadlineMs");
+  }
+  if (!isMessageOrDelivery(node) || !isRecord(node.identity)) return [];
   const deadline = node.ask_deadline !== undefined;
   if (node.kind !== "question") {
     return deadline ? violation(`a ${String(node.kind)} message has an ask_deadline`) : [];
   }
   if (node.address !== "human" && !deadline) {
     return violation(`a question to a ${String(node.address)} has no ask_deadline`);
+  }
+  return [];
+}
+
+/** A check-in summary and its evidence share one reference limit. */
+function checkInReferenceLimit(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    node.schemaVersion === 1 &&
+    typeof node.triggerId === "string" &&
+    isInputRef(node.summaryRef) &&
+    Array.isArray(node.evidenceRefs) &&
+    node.evidenceRefs.length >= 32
+  ) {
+    return [{ rule: "check-in-reference-limit", path, what: "a check-in may carry at most 32 references in total" }];
   }
   return [];
 }
@@ -2772,6 +2804,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...messageBodyKind(node, path),
       ...messageLabels(node, path),
       ...askDeadline(node, path),
+      ...checkInReferenceLimit(node, path),
       ...deliveryState(node, path),
       ...supersedesOther(node, path),
       ...receiptDisposition(node, path),

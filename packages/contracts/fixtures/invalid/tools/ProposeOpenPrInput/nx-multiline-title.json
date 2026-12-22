@@ -1,0 +1,13 @@
+{
+  "value": {
+    "commandId": "cmd-1",
+    "headBranch": "topic/example",
+    "baseBranch": "main",
+    "title": "Fix\r\nexample",
+    "bodyRef": {
+      "kind": "artifact",
+      "id": "art-1"
+    }
+  },
+  "rejectedBy": "schema"
+}

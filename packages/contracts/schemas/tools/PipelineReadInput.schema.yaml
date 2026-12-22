@@ -1,0 +1,9 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:PipelineReadInput:1
+title: PipelineReadInput
+description: Peek at the caller's mailbox, optionally continuing from an opaque cursor. The default limit is 20.
+type: object
+additionalProperties: false
+properties:
+  cursor: { type: string, minLength: 1, maxLength: 512 }
+  limit: { type: integer, minimum: 1, maximum: 50 }

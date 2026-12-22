@@ -405,6 +405,12 @@ importers:
 
   packages/feature-session:
     dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-domain-policy':
+        specifier: workspace:*
+        version: link:../domain-policy
       '@acharapakha/factory-kernel':
         specifier: workspace:*
         version: link:../kernel

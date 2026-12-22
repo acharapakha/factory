@@ -1,0 +1,10 @@
+{
+  "value": {
+    "commandId": "cmd-1",
+    "releaseRef": {
+      "kind": "release",
+      "id": "release-1"
+    }
+  },
+  "rejectedBy": "schema"
+}
