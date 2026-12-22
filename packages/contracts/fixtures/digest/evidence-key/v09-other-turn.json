@@ -1,0 +1,31 @@
+{
+  "description": "Same words in logicalTurnSeq 2: distinct evidenceId and digest",
+  "input": {
+    "projectId": "proj-1",
+    "assignmentId": "assign-1",
+    "logicalTurnSeq": 2,
+    "input": {
+      "variant": "claim",
+      "statement": "Unit tests pass on the task branch.",
+      "basis": {
+        "variant": "reported"
+      },
+      "evidence": [
+        {
+          "variant": "command",
+          "command": "pnpm test",
+          "exitCode": 0,
+          "excerpt": "12 passed",
+          "output": {
+            "kind": "artifact",
+            "id": "art-1"
+          }
+        }
+      ]
+    }
+  },
+  "keyCanonical": "[\"proj-1\",\"assign-1\",2,\"record_evidence\",[\"content\",\"sha256:33f0f43da9910a918d69b333b29b168a5043602888db6cf867dbe9f3c1aa2c64\"]]",
+  "digestCanonical": "{\"body\":{\"basis\":{\"variant\":\"reported\"},\"evidence\":[{\"command\":\"pnpm test\",\"excerpt\":\"12 passed\",\"exitCode\":0,\"output\":{\"id\":\"art-1\",\"kind\":\"artifact\"},\"variant\":\"command\"}],\"statement\":\"Unit tests pass on the task branch.\",\"variant\":\"claim\"},\"evidenceId\":\"c40e9ffc-c61b-5528-b2a9-b70fe4561cb9\",\"schemaId\":\"urn:factory:tools:RecordEvidenceInput:1\"}",
+  "evidenceId": "c40e9ffc-c61b-5528-b2a9-b70fe4561cb9",
+  "digest": "sha256:80c201e1d231b38aee5fe0bd4ec7ac9f4541c63f0df014f7da26acf9ed4d7c49"
+}

@@ -1,0 +1,10 @@
+{
+  "value": {
+    "variant": "file",
+    "repo": "acharapakha/factory",
+    "commit": "1e79f25",
+    "path": "packages/contracts/src/rules.ts",
+    "startLine": 1,
+    "endLine": 25
+  }
+}

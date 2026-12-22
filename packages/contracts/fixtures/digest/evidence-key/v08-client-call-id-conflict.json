@@ -1,0 +1,32 @@
+{
+  "description": "Reused clientCallId with changed words: identical evidenceId to v07, different digest (conflict)",
+  "input": {
+    "projectId": "proj-1",
+    "assignmentId": "assign-1",
+    "logicalTurnSeq": 1,
+    "input": {
+      "variant": "claim",
+      "statement": "Different words under the same clientCallId.",
+      "basis": {
+        "variant": "reported"
+      },
+      "evidence": [
+        {
+          "variant": "command",
+          "command": "pnpm test",
+          "exitCode": 0,
+          "excerpt": "12 passed",
+          "output": {
+            "kind": "artifact",
+            "id": "art-1"
+          }
+        }
+      ],
+      "clientCallId": "call-1"
+    }
+  },
+  "keyCanonical": "[\"proj-1\",\"assign-1\",1,\"record_evidence\",[\"client\",\"call-1\"]]",
+  "digestCanonical": "{\"body\":{\"basis\":{\"variant\":\"reported\"},\"clientCallId\":\"call-1\",\"evidence\":[{\"command\":\"pnpm test\",\"excerpt\":\"12 passed\",\"exitCode\":0,\"output\":{\"id\":\"art-1\",\"kind\":\"artifact\"},\"variant\":\"command\"}],\"statement\":\"Different words under the same clientCallId.\",\"variant\":\"claim\"},\"evidenceId\":\"317725b4-da97-55a2-b90e-46a51c48d736\",\"schemaId\":\"urn:factory:tools:RecordEvidenceInput:1\"}",
+  "evidenceId": "317725b4-da97-55a2-b90e-46a51c48d736",
+  "digest": "sha256:05dc1bdbe7913dcb44e182826aa1d6490a6e76af98d4f2c51b4ca3859c556fd2"
+}

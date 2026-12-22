@@ -1,0 +1,19 @@
+{
+  "value": {
+    "variant": "decision",
+    "statement": "Derive entry standing from follow-up entries instead of storing a mutable column.",
+    "basis": {
+      "variant": "owner",
+      "citationId": "cite-1"
+    },
+    "rationale": "Preserves append-only history and keeps authority checks pure.",
+    "alternatives": ["Mutable status column", "Separate status-event table"],
+    "evidence": [
+      {
+        "variant": "citation",
+        "citationId": "cite-1",
+        "quote": "evidence based system"
+      }
+    ]
+  }
+}

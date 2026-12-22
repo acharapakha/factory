@@ -1,0 +1,12 @@
+{
+  "value": {
+    "variant": "claim",
+    "statement": "Unit suite passed.",
+    "basis": {
+      "variant": "verified",
+      "checkId": "chk-1"
+    },
+    "evidence": []
+  },
+  "rejectedBy": "schema"
+}
