@@ -1,0 +1,11 @@
+{
+  "value": {
+    "commandId": "cmd-1",
+    "layer": "project",
+    "scopeId": "p-1",
+    "expectedRevision": 3,
+    "patch": {
+      "spend.warn_thresholds": [0.5, 1, 2]
+    }
+  }
+}

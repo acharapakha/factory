@@ -1,0 +1,31 @@
+{
+  "value": {
+    "commandId": "cmd-1",
+    "layer": "project",
+    "scopeId": "p-1",
+    "expectedRevision": 3,
+    "patch": {
+      "policy.widen.{ruleId}": {
+        "docs-origin": {
+          "widen": true,
+          "targetKey": "research.sensitive_web",
+          "fromBaseline": "release",
+          "toValue": "trusted_origins",
+          "reason": "Docs research needs one vetted origin",
+          "citationRef": "cite-1",
+          "expiresAt": "2027-01-01T00:00:00.000Z"
+        }
+      },
+      "research.trusted_origins": ["https://docs.example.org"],
+      "spend.hard_cap": {
+        "variant": "money",
+        "limit": {
+          "amount": "25.00",
+          "currency": "USD"
+        }
+      }
+    },
+    "stepUpProof": "stepup-1",
+    "privilegedGrantRef": "grant-1"
+  }
+}

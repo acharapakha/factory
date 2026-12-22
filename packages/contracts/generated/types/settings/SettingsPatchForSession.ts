@@ -6,5 +6,5 @@ import type { SettingsValues } from "./SettingsValues.ts";
 export interface SettingsPatchForSession {
   "poc.time_box"?: SettingsValues["poc.time_box"] | null;
   "project.bindings.{role}"?: { [key: string]: SettingsValues["project.bindings.{role}"][string] | null };
-  "policy.hard_deny"?: SettingsValues["policy.hard_deny"] | null;
+  "policy.hard_deny"?: SettingsValues["policy.hard_deny"];
 }

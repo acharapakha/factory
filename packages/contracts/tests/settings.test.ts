@@ -14,8 +14,10 @@ import {
   type SettingsPatchForProject,
   type SettingsPatchForStage,
   type SettingsPatchForUser,
+  type SettingsWriteCommand,
   settingsApplyPoint,
   settingsKeyMeta,
+  validateCommandId,
   validatePolicyWidenDelta,
   validateSettingsPatchForMachine,
   validateSettingsPatchForStage,
@@ -170,4 +172,36 @@ test("each settings validator module stays under 1 MiB", () => {
     const size = statSync(join(PACKAGE, "generated", "validators", module)).size;
     assert.ok(size < 1024 * 1024, `${module} is ${size} bytes`);
   }
+});
+
+// Why: a write that touches a gated key must carry its step-up proof (t3) and owner grant
+// (t3_citation), the user layer is the reserved "_instance" scope, and a union_deny key is never unset;
+// a command that skips any of these must fail the type and the validator alike.
+test("a settings write carries the credentials and scope its keys and layer require", () => {
+  const commandId: unknown = "cmd-1";
+  assert.ok(validateCommandId(commandId));
+  const head = { commandId, layer: "project", scopeId: "p-1", expectedRevision: 3 } as const;
+  const ok: SettingsWriteCommand = { ...head, patch: { "spend.warn_thresholds": [0.5, 1, 2] } };
+  assert.equal(ok.layer, "project");
+
+  // @ts-expect-error research.sensitive_web has widen gate t3, so the write needs stepUpProof
+  const noStepUp: SettingsWriteCommand = { ...head, patch: { "research.sensitive_web": "deny" } };
+  assert.deepEqual(noStepUp, rejected("SettingsWriteCommand", "t3-without-step-up"));
+
+  const citation = rejected("SettingsWriteCommand", "citation-key-with-proof-only");
+  // @ts-expect-error project.ship_gate.policy has widen gate t3_citation, so the write also needs privilegedGrantRef
+  const proofOnly: SettingsWriteCommand = {
+    ...head,
+    patch: { "project.ship_gate.policy": "two_way_auto" },
+    stepUpProof: "stepup-1",
+  };
+  assert.deepEqual(proofOnly, citation);
+
+  // @ts-expect-error the user layer's scope is "_instance"
+  const userScope: SettingsWriteCommand = { ...head, layer: "user", patch: { "user.parallelism.global_max": 10 } };
+  assert.deepEqual(userScope, rejected("SettingsWriteCommand", "user-scope-not-instance"));
+
+  // @ts-expect-error policy.hard_deny merges by union_deny, so it cannot be unset
+  const unsetDeny: SettingsPatchForProject = { "policy.hard_deny": null };
+  assert.deepEqual(unsetDeny, rejected("SettingsPatchForProject", "unset-hard-deny"));
 });

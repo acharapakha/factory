@@ -65,8 +65,8 @@ export interface SettingsPatchForUser {
   "failover.on_exhausted"?: SettingsValues["failover.on_exhausted"] | null;
   "project.placement"?: SettingsValues["project.placement"] | null;
   "policy.preset"?: SettingsValues["policy.preset"] | null;
-  "policy.hard_deny"?: SettingsValues["policy.hard_deny"] | null;
-  "policy.protected_paths"?: SettingsValues["policy.protected_paths"] | null;
+  "policy.hard_deny"?: SettingsValues["policy.hard_deny"];
+  "policy.protected_paths"?: SettingsValues["policy.protected_paths"];
   "policy.approval.action_ttl"?: SettingsValues["policy.approval.action_ttl"] | null;
   "policy.cache_max_age"?: SettingsValues["policy.cache_max_age"] | null;
   "policy.approval.t2_quorum_allowed"?: SettingsValues["policy.approval.t2_quorum_allowed"] | null;

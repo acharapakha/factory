@@ -1,0 +1,12 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "commandId": "cmd-1",
+    "layer": "user",
+    "scopeId": "p-1",
+    "expectedRevision": 3,
+    "patch": {
+      "user.parallelism.global_max": 10
+    }
+  }
+}

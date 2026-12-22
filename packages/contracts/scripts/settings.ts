@@ -552,9 +552,13 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
       true,
     ),
   );
+  // A union_deny key cannot be unset: its entries are never removed (a replacement list that drops an
+  // entry needs the prior value to detect, so domain validation does that).
+  const unsettable = (k: Resolved): boolean => k.entry.merge !== "union_deny";
   const patchTs = (k: Resolved, im: Imports): string =>
-    `${im.local("SettingsValues")}[${lit(k.name)}]${k.mapKey === undefined ? "" : `[${tsMapKey(k.arity)}]`} | null`;
-  const patchValue = (k: Resolved): JsonObject => nullable(schemaOf(k.entry.type));
+    `${im.local("SettingsValues")}[${lit(k.name)}]${k.mapKey === undefined ? "" : `[${tsMapKey(k.arity)}]`}${unsettable(k) ? " | null" : ""}`;
+  const patchValue = (k: Resolved): JsonObject =>
+    unsettable(k) ? nullable(schemaOf(k.entry.type)) : schemaOf(k.entry.type);
   // Each key's patch check is written once, in SettingsPatch; a layer's patch refers to it and only
   // limits which keys may appear. Seven inline copies of every check would make the validator module
   // several times larger.
@@ -567,6 +571,7 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
     false,
   );
   out.push({ ...anyLayer, module: PATCH_MODULE });
+  const layerKeys = new Map<Layer, Resolved[]>();
   for (const layer of WRITABLE) {
     const members = keys.filter(
       (k) =>
@@ -574,6 +579,7 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
         rank(k.entry.min_layer ?? "machine") <= rank(layer) &&
         (layer !== "machine" || k.entry.machine_settable),
     );
+    layerKeys.set(layer, members);
     const r = record(
       patchName(layer),
       `A change to the ${layer} layer: only keys whose max_layer is ${layer} or above (and min_layer, if set, at or below)${layer === "machine" ? ", and no policy key" : ""}; null unsets a key.`,
@@ -661,35 +667,74 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
     ts: `${dim.render("PolicyWidenDelta")}\n${doc(deltaDescription)}export type PolicyWidenDelta =\n${deltaTs};\n`,
   });
 
-  // SettingsWriteCommand: tagged by layer, so a patch is checked against its own layer's keys.
+  // SettingsWriteCommand: tagged by layer, so a patch is checked against its own layer's keys. A patch
+  // that touches a key with widen gate t3 or t3_citation needs stepUpProof, and one that touches a
+  // t3_citation key also needs privilegedGrantRef; whether those prove anything is the write gate's job.
+  // The user layer is the reserved scope "_instance"; every other layer names an Id.
   const commandDescription =
-    "A write of one settings layer (settings.write.v1); the patch type follows the layer. Human and client identities only.";
+    "A write of one settings layer (settings.write.v1); the patch type follows the layer. Human and client identities only. stepUpProof is required when the patch touches a key with widen gate t3 or t3_citation, privilegedGrantRef when it touches a t3_citation key.";
   const cim = new Imports();
   for (const r of ["CommandId", "Id"]) cim.ref(`urn:factory:common:${r}:1`);
-  const commandTs = WRITABLE.map(
-    (layer) =>
-      `  | { commandId: CommandId; layer: ${lit(layer)}; scopeId: Id; expectedRevision: number; ` +
-      `patch: ${cim.local(patchName(layer))}; privilegedGrantRef?: Id; stepUpProof?: Id }\n`,
-  ).join("");
+  const inLayer = (layer: Layer): Resolved[] => layerKeys.get(layer) ?? [];
+  const gated = (layer: Layer, gates: readonly string[]): string[] =>
+    inLayer(layer)
+      .filter((k) => gates.includes(k.entry.widen_gate))
+      .map((k) => k.name);
+  const touches = (names: readonly string[]): JsonObject => ({
+    type: "object",
+    required: ["patch"],
+    properties: {
+      patch: {
+        type: "object",
+        anyOf: names.map((n) => ({ type: "object", properties: { [n]: true }, required: [n] })),
+      },
+    },
+  });
+  const commandTs = WRITABLE.map((layer) => {
+    const base = `commandId: CommandId; layer: ${lit(layer)}; scopeId: ${layer === "user" ? '"_instance"' : "Id"}; expectedRevision: number`;
+    const patch = cim.local(patchName(layer));
+    const t3 = gated(layer, ["t3", "t3_citation"]);
+    const cited = gated(layer, ["t3_citation"]);
+    const omit = (names: readonly string[]): string =>
+      names.length === 0 ? patch : `Omit<${patch}, ${names.map(lit).join(" | ")}>`;
+    const variants = [`{ ${base}; patch: ${omit(t3)}; privilegedGrantRef?: Id; stepUpProof?: Id }`];
+    if (t3.length > cited.length)
+      variants.push(`{ ${base}; patch: ${omit(cited)}; privilegedGrantRef?: Id; stepUpProof: Id }`);
+    if (cited.length > 0) variants.push(`{ ${base}; patch: ${patch}; privilegedGrantRef: Id; stepUpProof: Id }`);
+    return variants.map((v) => `  | ${v}\n`).join("");
+  }).join("");
   out.push({
     name: "SettingsWriteCommand",
     module: PATCH_MODULE,
     schema: root("SettingsWriteCommand", commandDescription, {
       type: "object",
-      oneOf: WRITABLE.map((layer) => ({
-        type: "object",
-        additionalProperties: false,
-        required: ["commandId", "layer", "scopeId", "expectedRevision", "patch"],
-        properties: {
-          commandId: { $ref: "urn:factory:common:CommandId:1" },
-          layer: { const: layer },
-          scopeId: { $ref: "urn:factory:common:Id:1" },
-          expectedRevision: { type: "integer", minimum: 0, maximum: MAX_SAFE },
-          patch: { $ref: urn(patchName(layer)) },
-          privilegedGrantRef: { $ref: "urn:factory:common:Id:1" },
-          stepUpProof: { $ref: "urn:factory:common:Id:1" },
-        },
-      })),
+      oneOf: WRITABLE.map((layer) => {
+        const t3 = gated(layer, ["t3", "t3_citation"]);
+        const cited = gated(layer, ["t3_citation"]);
+        // "touches these keys implies has this field", as anyOf [not touches, has field].
+        const implies = (names: readonly string[], field: string): JsonObject => ({
+          anyOf: [{ not: touches(names) }, { type: "object", properties: { [field]: true }, required: [field] }],
+        });
+        const rules = [
+          ...(t3.length > 0 ? [implies(t3, "stepUpProof")] : []),
+          ...(cited.length > 0 ? [implies(cited, "privilegedGrantRef")] : []),
+        ];
+        return {
+          type: "object",
+          additionalProperties: false,
+          required: ["commandId", "layer", "scopeId", "expectedRevision", "patch"],
+          properties: {
+            commandId: { $ref: "urn:factory:common:CommandId:1" },
+            layer: { const: layer },
+            scopeId: layer === "user" ? { const: "_instance" } : { $ref: "urn:factory:common:Id:1" },
+            expectedRevision: { type: "integer", minimum: 0, maximum: MAX_SAFE },
+            patch: { $ref: urn(patchName(layer)) },
+            privilegedGrantRef: { $ref: "urn:factory:common:Id:1" },
+            stepUpProof: { $ref: "urn:factory:common:Id:1" },
+          },
+          ...(rules.length > 0 ? { allOf: rules } : {}),
+        };
+      }),
       discriminator: { propertyName: "layer" },
     }),
     ts: `${cim.render("SettingsWriteCommand")}\n${doc(commandDescription)}export type SettingsWriteCommand =\n${commandTs};\n`,

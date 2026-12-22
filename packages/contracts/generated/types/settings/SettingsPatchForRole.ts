@@ -9,5 +9,5 @@ export interface SettingsPatchForRole {
   "channel.ask_deadline"?: SettingsValues["channel.ask_deadline"] | null;
   "check_in.triggers"?: SettingsValues["check_in.triggers"] | null;
   "project.bindings.{role}"?: { [key: string]: SettingsValues["project.bindings.{role}"][string] | null };
-  "policy.hard_deny"?: SettingsValues["policy.hard_deny"] | null;
+  "policy.hard_deny"?: SettingsValues["policy.hard_deny"];
 }
