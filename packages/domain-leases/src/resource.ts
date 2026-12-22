@@ -1,6 +1,5 @@
 import { type Id, validateId } from "@acharapakha/factory-contracts";
-import { err, ok, type Transition } from "@acharapakha/factory-kernel";
-import type { InvalidTransition } from "./machine.ts";
+import { err, type InvalidTransition, ok, type Transition } from "@acharapakha/factory-kernel";
 import { type ResourceLifecycleTag, resourceLifecycleStep } from "./machines/resource_lifecycle.generated.ts";
 
 export interface ResourceState {

@@ -362,7 +362,7 @@ export function nextProfile(input: ProfileSelectionInput): Result<ProfileSelecti
         continue;
       }
       const distinctProvider = own(input.roleProviders, binding.distinct_provider_from);
-      if (distinctProvider === profile.provider) {
+      if (!isText(distinctProvider) || distinctProvider.trim() === "" || distinctProvider === profile.provider) {
         skipped.push({ profileId, reason: "diversity_excluded" });
         continue;
       }
