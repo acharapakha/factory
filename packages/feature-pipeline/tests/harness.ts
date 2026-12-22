@@ -1,0 +1,468 @@
+// Runs WorkItemWorkflow on a time-skipping server with contract-checked fakes. `finish` checks and replays
+// every run of the item, so each test proves that beside its own point.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import type {
+  ApprovalScope,
+  BoundIntakeSignal,
+  Digest,
+  OwnerCommand,
+  OwnerCommandDisposition,
+  PipelineApprovalResolved,
+  SettingsSnapshotResult,
+  WorkDefinition,
+} from "@acharapakha/factory-contracts";
+import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
+import type { AssignmentId, ItemId, ProjectId } from "@acharapakha/factory-kernel";
+import { TestWorkflowEnvironment } from "@temporalio/testing";
+import { bundleWorkflowCode, Worker, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
+import {
+  type ShipOperation,
+  type StagePlan,
+  type TaskPlan,
+  WORK_ITEM_STATE_QUERY,
+  type WorkItemResult,
+  type WorkItemSnapshot,
+  type WorkItemStart,
+} from "../src/workflows/index.ts";
+import { checkHistories, contractChecked, type Fakes, type Sent, sentSignals } from "./contract-checks.ts";
+
+export const PROJECT = "proj-1" as ProjectId;
+export const DIGEST: Digest = `sha256:${"a".repeat(64)}`;
+export const OTHER_DIGEST: Digest = `sha256:${"b".repeat(64)}`;
+export const AT = "2026-12-22T12:00:00.000Z";
+const REVISION = "0123456789abcdef0123456789abcdef01234567";
+const LABELS = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+
+export const task = (taskId: string, profileId = "default", dependsOn: readonly string[] = []): TaskPlan => ({
+  taskId: taskId as AssignmentId,
+  provider: "codex",
+  profileId,
+  dependsOn: dependsOn as readonly AssignmentId[],
+});
+export const stage = (...tasks: TaskPlan[]): StagePlan => ({ gates: [], tasks });
+
+const mergeStep = (stepId: string, dependsOn: string[]): ShipOperation["steps"][number] => ({
+  stepId,
+  dependsOn,
+  targetRef: "tgt-1",
+  expectedTargetState: "merged",
+  inputDigest: DIGEST,
+  destination: {
+    effectClass: "merge",
+    connectorInstanceId: "ci-1",
+    targetRef: "tgt-1",
+    audience: "aud-1",
+    reach: "outside",
+    shipping: true,
+    triggersExecutor: "unknown",
+    factsRevision: "facts-1",
+    checkedAt: AT,
+  },
+  probeContract: "probe-1",
+  actionContract: "act-1",
+  completionContract: "done-1",
+});
+export const SHIP_OPERATION: ShipOperation = {
+  operationKey: "op-key-1",
+  effectClass: "merge",
+  inputDigest: DIGEST,
+  onPartial: "complete_forward",
+  steps: [mergeStep("prepare", []), mergeStep("merge", ["prepare"])],
+  mergeStepId: "merge",
+};
+export const SHIP: StagePlan = { gates: ["ship_gate"], tasks: [], ship: SHIP_OPERATION };
+
+export function approvalScope(approvalId: string, stepIds = ["prepare", "merge"]): ApprovalScope {
+  return {
+    approvalId,
+    kind: "gate",
+    actorRef: { instanceId: "inst-1", kind: "human", actorId: "owner-1" },
+    approverEligibilityRef: "elig-1",
+    policyRevision: "pol-1",
+    riskTier: "T3",
+    evidenceRefs: ["ev-1"],
+    evidenceDigest: DIGEST,
+    steps: stepIds.map((stepId) => ({
+      operationKey: SHIP_OPERATION.operationKey,
+      stepId,
+      action: "vcs.pull_request.merge",
+      targetRef: { system: "vcs", object: "example-org/example-repo#42", revision: "0".repeat(40) },
+      audience: DIGEST,
+      finalRepresentationDigest: DIGEST,
+      artifactRevision: REVISION,
+      evidenceDigest: DIGEST,
+      conditions: [
+        { variant: "base_precondition", parameters: { base: "0".repeat(40) } },
+        { variant: "ci_green", parameters: { head: REVISION } },
+      ],
+      maximumInvocations: 1,
+      stepScopeDigest: DIGEST,
+    })),
+    scopeDigest: DIGEST,
+  };
+}
+
+/** build → ship → delivered, with rework from ship to build; `stages` picks a prefix-free subset. */
+export function workType(...stageIds: string[]): WorkDefinition {
+  const last = stageIds.at(-1) ?? "build";
+  return {
+    schemaVersion: 1,
+    typeId: "feature",
+    version: "1.0.0",
+    initialStage: stageIds[0] ?? "build",
+    stages: stageIds.map((stageId) => ({ stageId })),
+    edges: [
+      ...stageIds.slice(1).map((stageId, i) => ({
+        edgeId: `to-${stageId}`,
+        from: stageIds[i] ?? "build",
+        onOutcome: "passed",
+        to: { variant: "stage" as const, stageId },
+      })),
+      { edgeId: "done", from: last, onOutcome: "passed", to: { variant: "terminate", outcomeId: "delivered" } },
+      ...(stageIds.length > 1
+        ? [
+            {
+              edgeId: "rework",
+              from: last,
+              onOutcome: "ship_condition_unmet",
+              to: { variant: "stage" as const, stageId: stageIds[0] ?? "build" },
+            },
+          ]
+        : []),
+    ],
+    requiredOutputs: [],
+    humanCheckpoints: [],
+    permittedEffectClasses: ["merge"],
+    completionPredicates: [],
+    terminationOutcomes: [{ outcomeId: "delivered", successful: true }],
+    linkedAdmissionRules: [],
+    limits: { maxTransitions: 10 },
+    lineageRules: { maximumDepth: 3 },
+  };
+}
+
+/** Every setting has a value in a snapshot, so the contract's own example stands in for one. */
+const SETTINGS: SettingsSnapshotResult = JSON.parse(
+  readFileSync(
+    new URL("../../contracts/fixtures/valid/settings/SettingsSnapshotResult/machine.json", import.meta.url),
+    "utf8",
+  ),
+).value;
+
+const COMPONENT = {
+  version: "1.0.0",
+  digest: DIGEST,
+  sourceRevision: "rev-1",
+  provenanceRef: "prov-1",
+  contractRefs: ["c-1"],
+};
+
+export const resolved = (runtimeManifestRef: string, selectionRevision = 0) =>
+  ({
+    variant: "resolved",
+    stageRuntimeRef: "srt-1",
+    runtimeManifestRef,
+    compatibilityEvidenceRef: `compat-${runtimeManifestRef}`,
+    selectionRevision,
+  }) as const;
+
+export const RELEASED = {
+  releasedLeaseIds: [],
+  alreadyReleasedLeaseIds: [],
+  heldForVerificationLeaseIds: [],
+  cancelledRequestIds: [],
+  quarantinedResourceIds: [],
+};
+
+/** A stored acceptance, without the approval it is of. */
+export const ACCEPTED = {
+  revisionRef: "rev-1",
+  target: { system: "vcs", object: "example-org/example-repo:main", revision: "2".repeat(40) },
+  revisionDigest: DIGEST,
+  approver: { instanceId: "inst-1", kind: "human" as const, actorId: "owner-1" },
+  policyRevision: "pol-1",
+  evidenceRefs: ["ev-1"],
+  changeSetLabels: LABELS,
+  parents: [],
+  snapshotLabels: { untrusted: true, sensitive: true, uSources: ["ev-1"], sSources: ["ev-1"] },
+};
+
+/** The answers of a healthy factory. The broker's receipts are `observed`: only a probe verifies. */
+function healthy(): Fakes {
+  let revision = 0;
+  return {
+    "intake.prepareAdmission.v1": async () => ({ variant: "admit" }),
+    "checkIn.assess.v1": async () => "continue",
+    "releases.resolveItemManifest.v1": async ({ projectId, itemId }) => ({
+      manifestId: "man-1",
+      projectId,
+      itemId,
+      admittedReleaseRef: "rel-1",
+      workflowBuild: { ...COMPONENT, kind: "workflow_build", family: "workflow" },
+      pack: { ...COMPONENT, kind: "work_type_pack", family: "pack" },
+      effectiveWorkDefinitionRef: "def-1",
+      contractMajors: { pipeline: 1 },
+      cohort: { variant: "stable" },
+      followPolicyRef: "pol-1",
+      admittedAt: AT,
+    }),
+    "settings.snapshot.v1": async () => SETTINGS,
+    "releases.resolveRuntime.v1": async () => resolved("rt-1"),
+    "releases.checkMigration.v1": async () => ({
+      variant: "unavailable",
+      reason: "decision_required",
+      evidenceRef: "ev-1",
+    }),
+    "pipeline.recordTransition.v1": async ({ itemId }) => ({ itemId, revision: ++revision, recordedAt: AT }),
+    "lease.release.v1": async () => RELEASED,
+    "humanDesk.requestStep.v1": async () => ({ refused: true, reason: "unsupported_step" }),
+    "effect.propose.v1": async () => ({
+      proposalId: "prop-1",
+      operationId: "opn-1",
+      disposition: "allowed",
+      permittedNextSteps: [],
+    }),
+    "gate.assess.v1": async ({ previousApprovalId }) => ({
+      variant: "owner_required",
+      assessmentRef: "assess-1",
+      reasons: ["one_way_door"],
+      approvalScope: approvalScope(previousApprovalId === undefined ? "appr-1" : `${previousApprovalId}-next`),
+    }),
+    "approval.request.v1": async (request) => {
+      assert.ok(request.variant === "open");
+      const { approvalId, scopeDigest } = request.approvalScope;
+      return { approvalId, scopeDigest, state: "pending" };
+    },
+    "effect.dispatch.v1": async ({ operationId, stepId }) => ({
+      operationId,
+      stepId,
+      receiptState: "observed",
+      observationRefs: [],
+    }),
+    "effect.probe.v1": async () => ({ variant: "present_matching", targetRef: "tgt-1", evidenceRef: "ev-probe" }),
+    "effect.reconcile.v1": async ({ operationId, stepId }) => ({
+      operationId,
+      stepId,
+      receiptState: "verified",
+      observationRefs: [],
+      completionEvidenceRef: "ev-probe",
+    }),
+    "gate.recordAccepted.v1": async ({ approvalId }) => ({ ...ACCEPTED, integrityDecisionRef: approvalId }),
+  };
+}
+
+export const intakeSignal = (intakeId = "intake-1"): BoundIntakeSignal => ({
+  projectId: PROJECT,
+  intakeId,
+  bindingRef: "bind-1",
+  sourceEvent: { connectorInstanceId: "ci-1", sourceEventId: "evt-1", observedAt: AT, provenanceRef: "prov-1" },
+});
+
+/** A call given up at its deadline, which gRPC reports as CANCELLED (1) or DEADLINE_EXCEEDED (4). */
+function timedOut(error: unknown): boolean {
+  return (
+    error instanceof Error && (("code" in error && (error.code === 1 || error.code === 4)) || timedOut(error.cause))
+  );
+}
+
+type Command = OwnerCommand extends infer C
+  ? C extends OwnerCommand
+    ? Omit<C, "commandKey" | "itemId">
+    : never
+  : never;
+
+let bundling: Promise<WorkflowBundleWithSourceMap> | undefined;
+function bundle(): Promise<WorkflowBundleWithSourceMap> {
+  bundling ??= bundleWorkflowCode({ workflowsPath: fileURLToPath(new URL("./test-workflows.ts", import.meta.url)) });
+  return bundling;
+}
+
+export class Lab {
+  readonly env: TestWorkflowEnvironment;
+  readonly #bundle: WorkflowBundleWithSourceMap;
+  #count = 0;
+
+  private constructor(env: TestWorkflowEnvironment, bundle: WorkflowBundleWithSourceMap) {
+    this.env = env;
+    this.#bundle = bundle;
+  }
+
+  static async open(): Promise<Lab> {
+    return new Lab(await TestWorkflowEnvironment.createTimeSkipping(), await bundle());
+  }
+
+  /** Runs one item through `script`, then checks its histories. The worker's own errors fail the test. */
+  async item(
+    given: Partial<WorkItemStart> & Pick<WorkItemStart, "stagePlans">,
+    fakes: Fakes,
+    script: (item: Item) => Promise<void>,
+  ): Promise<void> {
+    this.#count += 1;
+    const itemId = `item-${this.#count}` as ItemId;
+    const calls: Call[] = [];
+    const all = Object.entries({ ...healthy(), ...fakes }).map(([name, fake]) => [
+      name,
+      (input: never) => {
+        calls.push({ name: name as ActivityName, input });
+        return (fake as (input: never) => Promise<unknown>)(input);
+      },
+    ]);
+    const worker = await Worker.create({
+      connection: this.env.nativeConnection,
+      taskQueue: itemId,
+      workflowBundle: this.#bundle,
+      activities: contractChecked(Object.fromEntries(all) as Fakes),
+    });
+    const start: WorkItemStart = {
+      kind: "start",
+      projectId: PROJECT,
+      itemId,
+      correlationId: "corr-1",
+      workDefinition: workType(...Object.keys(given.stagePlans)),
+      intake: { projectId: PROJECT, sourceConnectorId: "ci-1", sourceObjectId: "obj-1" },
+      lineageDepth: 0,
+      riskRef: "risk-1",
+      typeConfidence: { value: 1, threshold: 0.5 },
+      waiters: [],
+      observeWindowMs: 1000,
+      historySoftLimit: 10_000,
+      ...given,
+    };
+    await worker.runUntil(async () => {
+      const handle = await this.env.client.workflow.signalWithStart("WorkItemWorkflow", {
+        workflowId: `wi/${itemId}`,
+        taskQueue: itemId,
+        args: [start],
+        signal: "pipeline.intakeReceived.v1",
+        signalArgs: [intakeSignal()],
+      });
+      const item = new Item(this.env, itemId, calls);
+      await script(item);
+      await checkHistories(this.env.client.workflow, this.#bundle, handle.workflowId, handle.signaledRunId);
+    });
+  }
+}
+
+interface Call {
+  readonly name: ActivityName;
+  readonly input: unknown;
+}
+
+export class Item {
+  readonly itemId: ItemId;
+  readonly calls: readonly Call[];
+  readonly #env: TestWorkflowEnvironment;
+  readonly #handle;
+
+  constructor(env: TestWorkflowEnvironment, itemId: ItemId, calls: readonly Call[]) {
+    this.#env = env;
+    this.itemId = itemId;
+    this.calls = calls;
+    this.#handle = env.client.workflow.getHandle(`wi/${itemId}`);
+  }
+
+  inputs(name: ActivityName): unknown[] {
+    return this.calls.filter((call) => call.name === name).map((call) => call.input);
+  }
+
+  state(): Promise<WorkItemSnapshot> {
+    return this.#handle.query<WorkItemSnapshot>(WORK_ITEM_STATE_QUERY);
+  }
+
+  query<T>(name: string): Promise<T> {
+    return this.#handle.query<T>(name);
+  }
+
+  /** Waits in real time, so no timer of the workflow fires, until its state is as `ready` says. */
+  async until(what: string, ready: (state: WorkItemSnapshot) => boolean): Promise<WorkItemSnapshot> {
+    for (let tries = 0; tries < 400; tries += 1) {
+      // The test server drops a query that arrives while a run continues as new, so a silent one is asked again.
+      const state = await this.#env.client
+        .withDeadline(Date.now() + 1000, () => this.state())
+        .catch((error: unknown) => {
+          if (timedOut(error)) return null;
+          throw error;
+        });
+      if (state !== null && ready(state)) return state;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.fail(`the item never got to: ${what}; ${JSON.stringify(await this.state())}`);
+  }
+
+  signal(name: string, payload: unknown): Promise<void> {
+    return this.#handle.signal(name, payload);
+  }
+
+  sleep(duration: "2 days" | "1 minute"): Promise<void> {
+    return this.#env.sleep(duration);
+  }
+
+  /** `updateId` differs from the key by default, as two clients' deliveries would. */
+  command(command: Command, commandKey: string = crypto.randomUUID()): Promise<OwnerCommandDisposition> {
+    return this.#handle.executeUpdate<OwnerCommandDisposition, [OwnerCommand]>("pipeline.ownerCommand.v1", {
+      args: [{ ...command, commandKey, itemId: this.itemId } as OwnerCommand],
+    });
+  }
+
+  resolveApproval(state: PipelineApprovalResolved["state"], change: Partial<PipelineApprovalResolved> = {}) {
+    const answer: PipelineApprovalResolved = { approvalId: "appr-1", scopeDigest: DIGEST, state, ...change };
+    return this.signal("pipeline.approvalResolved.v1", answer);
+  }
+
+  async finishRun(taskId: string): Promise<void> {
+    const { runs } = await this.state();
+    for (const [runId, owner] of Object.entries(runs)) {
+      if (owner === taskId) await this.#env.client.workflow.getHandle(`run/${runId}`).signal("test.finish");
+    }
+  }
+
+  /** Tells the item that the desk closed a step as done. */
+  closeStep(stepId: string, assignmentId: string): Promise<void> {
+    return this.signal("pipeline.humanStepClosed.v1", {
+      projectId: PROJECT,
+      assignmentId,
+      outcome: {
+        variant: "done",
+        stepId,
+        verificationEvidenceRef: { kind: "observation", stepId, evidenceRef: "ev-1", result: "met", observedAt: AT },
+        observationHistory: { lastSeq: 1, count: 1 },
+        reportHistory: { lastSeq: 0, count: 0 },
+      },
+    });
+  }
+
+  /** Ends the step's own workflow; while one is open the shared test server skips no time. */
+  endStep(stepId: string): Promise<void> {
+    return this.#env.client.workflow.getHandle(`hs/${stepId}`).signal("test.finish");
+  }
+
+  /** The signals the item sent so far, in order. */
+  async sent(): Promise<Sent[]> {
+    return sentSignals(await this.#handle.fetchHistory());
+  }
+
+  /** Waits until the item withdrew from the step and the step's workflow, having no other waiter, ended. */
+  async withdrawn(stepId: string): Promise<void> {
+    for (let tries = 0; tries < 100; tries += 1) {
+      const told = (await this.sent()).some(
+        ({ to, name }) => to === `hs/${stepId}` && name === "humanDesk.stepWithdrawn.v1",
+      );
+      if (told && (await this.child(`hs/${stepId}`)) === "COMPLETED") return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.fail(`the item never withdrew from ${stepId}`);
+  }
+
+  /** How the child ended, or "open". */
+  async child(workflowId: string): Promise<string> {
+    const { status } = await this.#env.client.workflow.getHandle(workflowId).describe();
+    return status.name;
+  }
+
+  result(): Promise<WorkItemResult> {
+    return this.#handle.result() as Promise<WorkItemResult>;
+  }
+}

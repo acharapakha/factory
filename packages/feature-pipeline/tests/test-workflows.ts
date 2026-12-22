@@ -1,0 +1,48 @@
+// The test worker's workflows: the real WorkItemWorkflow, and stand-ins for the two children other packages own.
+
+import type {
+  HumanStepStart,
+  HumanStepWithdrawnSignal,
+  RunCommandSignal,
+  RunOutcome,
+  RunStart,
+  VerifiedHumanOutcome,
+} from "@acharapakha/factory-contracts";
+import { ApplicationFailure, condition, defineSignal, setHandler } from "@temporalio/workflow";
+
+export { WorkItemWorkflow } from "../src/workflows/index.ts";
+
+/** Sent by a test to a `held` run or an open step to let it finish. */
+const finish = defineSignal("test.finish");
+
+/** `profileId` picks the behaviour: `held` runs until told, `gives_up` and `breaks` fail, any other completes. */
+async function run({ runId, profileId, assignmentId }: RunStart): Promise<RunOutcome> {
+  let told: "finish" | "cancel" | null = null;
+  setHandler(defineSignal<[RunCommandSignal]>("session.runCommand.v1"), ({ kind }) => {
+    if (kind === "cancel") told = "cancel";
+  });
+  setHandler(finish, () => {
+    told = "finish";
+  });
+  if (profileId === "breaks") throw ApplicationFailure.nonRetryable("the run broke");
+  if (profileId === "gives_up") return { variant: "failed", runId, cause: "recovery_exhausted" };
+  if (profileId === "held") await condition(() => told !== null);
+  if (told === "cancel") return { variant: "cancelled", runId };
+  return { variant: "completed", runId, resultRef: `res_${assignmentId}` };
+}
+
+/** Open until every waiter it was told of withdraws: `hs_shared` has two, any other step one. */
+async function humanStep({ stepId }: HumanStepStart): Promise<VerifiedHumanOutcome> {
+  const withdrawn = new Set<string>();
+  setHandler(defineSignal<[HumanStepWithdrawnSignal]>("humanDesk.stepWithdrawn.v1"), ({ assignmentId }) => {
+    withdrawn.add(assignmentId);
+  });
+  let finished = false;
+  setHandler(finish, () => {
+    finished = true;
+  });
+  await condition(() => finished || withdrawn.size === (stepId.startsWith("hs_shared") ? 2 : 1));
+  return { variant: "cancelled", stepId, reason: "item_cancelled" };
+}
+
+export { humanStep as "humanDesk.HumanStepWorkflow.v1", run as "session.RunWorkflow.v1" };

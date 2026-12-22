@@ -1,0 +1,778 @@
+// WorkItemWorkflow through a Temporal client. Every request, answer, child and signal is checked against its
+// contract, and every history replays (harness.ts, contract-checks.ts).
+
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+import type {
+  LeaseReleaseActivityInput,
+  MigrationDisposition,
+  MigrationRequest,
+  ReleaseRevoked,
+  ResolutionScope,
+  RunStart,
+} from "@acharapakha/factory-contracts";
+import { ApplicationFailure } from "@temporalio/workflow";
+import { WORK_ITEM_CURSOR_QUERY, type WorkflowCursor, type WorkItemSnapshot } from "../src/workflows/index.ts";
+import type { Fakes } from "./contract-checks.ts";
+import {
+  ACCEPTED,
+  AT,
+  approvalScope,
+  DIGEST,
+  type Item,
+  intakeSignal,
+  Lab,
+  OTHER_DIGEST,
+  PROJECT,
+  RELEASED,
+  resolved,
+  SHIP,
+  stage,
+  task,
+} from "./harness.ts";
+
+const SETUP = { variant: "agent_request", preparationRef: "0b8f6a52-6a0b-4c1c-9d3e-2f1a7c5b9e10" } as const;
+const releases = (item: Item) =>
+  (item.inputs("lease.release.v1") as LeaseReleaseActivityInput[]).map(({ reason }) => reason).sort();
+const running = (count: number) => (state: WorkItemSnapshot) => state.heldTurnSlots === count;
+const t1Done = ({ tasks }: WorkItemSnapshot) =>
+  Object.values(tasks).some((t) => t.assignmentId === "t1" && t.tag === "done");
+const approvalPending = (state: WorkItemSnapshot) => state.approval?.state === "pending";
+
+const revocation: ReleaseRevoked = {
+  revocationId: "revo-1",
+  componentDigest: DIGEST,
+  scope: { projectId: PROJECT },
+  effectiveAt: AT,
+  affectedManifestRefs: ["rt-1"],
+};
+
+describe("WorkItemWorkflow", () => {
+  let lab: Lab;
+  before(async () => {
+    lab = await Lab.open();
+  });
+  after(() => lab.env.teardown());
+
+  describe("intake", () => {
+    // Why: a held record must not start work, and its next signal must be able to admit it.
+    test("a held record waits for its next signal, then runs to the end", async () => {
+      const held = async ({ intakeId }: { intakeId: string }) =>
+        intakeId === "intake-1"
+          ? ({ variant: "held", reasonRef: "barrier" } as const)
+          : ({ variant: "admit" } as const);
+      await lab.item(
+        { stagePlans: { build: stage(task("t1")) } },
+        { "intake.prepareAdmission.v1": held },
+        async (item) => {
+          await item.until("held", ({ intake }) => intake.tag === "held");
+          assert.equal(item.inputs("releases.resolveItemManifest.v1").length, 0);
+          await item.signal("pipeline.intakeReceived.v1", intakeSignal("intake-2"));
+          const { item: end, intake } = await item.result();
+          assert.equal(intake.tag, "admitted");
+          assert.equal(end.tag, "closed");
+          const steps = (item.inputs("pipeline.recordTransition.v1") as { toState: string }[]).map((t) => t.toState);
+          assert.deepEqual(steps, ["triaging", "ready", "running", "delivered", "closed"]);
+        },
+      );
+    });
+
+    // Why: intake owns the depth decision; the workflow must report it and start nothing.
+    test("a refusal for depth is assessed and starts nothing", async () => {
+      const refused = async () => ({ variant: "refused_depth", reasonRef: "depth" }) as const;
+      await lab.item(
+        { stagePlans: { build: stage(task("t1")) } },
+        { "intake.prepareAdmission.v1": refused },
+        async (item) => {
+          const { intake, item: end } = await item.result();
+          assert.equal(intake.tag, "refused_depth");
+          assert.equal(end.tag, "received");
+          assert.equal(item.inputs("checkIn.assess.v1").length, 1);
+        },
+      );
+    });
+
+    // Why: a plan the workflow cannot finish must be refused before any run is paid for.
+    test("a ship gate without its operation is refused at the start", async () => {
+      await lab.item({ stagePlans: { ship: { gates: ["ship_gate"], tasks: [task("t1")] } } }, {}, async (item) => {
+        await assert.rejects(item.result());
+        assert.deepEqual(item.calls, []);
+      });
+    });
+  });
+
+  describe("tasks", () => {
+    // Why: a join must wait for its last dependency, and each run must give its leases back once.
+    test("six tasks fan out, and the join starts after the last of them", async () => {
+      const fan = ["a", "b", "c", "d", "e", "f"];
+      const plan = { ...stage(...fan.map((id) => task(id, "held")), task("join", "default", fan)), fanOut: true };
+      await lab.item({ stagePlans: { build: plan } }, {}, async (item) => {
+        await item.until("six running", running(6));
+        for (const id of fan.slice(1)) await item.finishRun(id);
+        const waiting = await item.until("one running", running(1));
+        assert.equal(waiting.tasks["join" as keyof typeof waiting.tasks]?.tag, "pending");
+        await item.finishRun("a");
+        assert.equal((await item.result()).item.tag, "closed");
+        assert.deepEqual(releases(item), Array(7).fill("run_ended"));
+      });
+    });
+
+    // Why: a run that fails, or a child that dies without an answer, must end its task and stop its siblings,
+    // never strand them or deliver. Both are one rule over the run's end, seen through the two ways it arrives.
+    for (const profile of ["gives_up", "breaks"]) {
+      test(`a run that ${profile} fails the item and closes its siblings`, async () => {
+        await lab.item({ stagePlans: { build: stage(task("t1", "held"), task("t2", profile)) } }, {}, async (item) => {
+          const { item: end, lastEscalation } = await item.result();
+          assert.equal(end.tag, "failed");
+          assert.equal(lastEscalation, "task_failed_after_retries");
+          assert.deepEqual(releases(item), ["run_ended", "task_cancelled"]);
+        });
+      });
+    }
+
+    // Why: a person may take days. The wait must hold no slot or lease, keep its run, and give each back once.
+    test("a two-day human step holds no slot and no lease", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+        const before = await item.until("running", running(1));
+        await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId: "hs-1", assignmentId: "t1" });
+        await item.until("waiting and released", (s) => running(0)(s) && releases(item).length > 0);
+        assert.deepEqual(releases(item), ["run_enters_wait"]);
+        await item.sleep("2 days");
+        assert.equal((await item.state()).heldTurnSlots, 0);
+        await item.closeStep("hs-1", "t1");
+        await item.endStep("hs-1");
+        const again = await item.until("running again", running(1));
+        assert.deepEqual(again.runs, before.runs);
+        // The desk's own request can still be on its way; the step is over, so it must not start another wait.
+        await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId: "hs-1", assignmentId: "t1" });
+        await item.finishRun("t1");
+        assert.equal((await item.result()).item.tag, "closed");
+        assert.deepEqual(releases(item), ["run_ended", "run_enters_wait"]);
+      });
+    });
+
+    // Why: signals have no order between senders. A closure that comes before its request must end the wait at once.
+    test("a step closed before it was requested does not leave its task waiting", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+        await item.until("running", running(1));
+        await item.closeStep("hs-early", "t1");
+        await item.signal("pipeline.humanStepRequested.v1", {
+          projectId: PROJECT,
+          stepId: "hs-early",
+          assignmentId: "t1",
+        });
+        await item.finishRun("t1");
+        assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
+    // Why: a run may end before the desk answers its setup request. Its task must still wait for the human.
+    test("a run that ends during its setup request does not skip the human step", async () => {
+      const desk = Promise.withResolvers<{ stepId: string; state: "with_human" }>();
+      const setup = { ...task("t1"), humanSetup: SETUP };
+      await lab.item(
+        { stagePlans: { build: stage(setup) } },
+        { "humanDesk.requestStep.v1": () => desk.promise },
+        async (item) => {
+          const { runs } = await item.until("asked", () => item.inputs("humanDesk.requestStep.v1").length === 1);
+          while ((await item.child(`run/${Object.keys(runs)[0]}`)) !== "COMPLETED");
+          desk.resolve({ stepId: "hs-setup", state: "with_human" });
+          await item.until("waiting", ({ tasks }) => JSON.stringify(tasks).includes("hs-setup"));
+          await item.closeStep("hs-setup", "t1");
+          await item.endStep("hs-setup");
+          assert.equal((await item.result()).item.tag, "closed");
+        },
+      );
+    });
+
+    // Why: when the workflow itself fails, one task's failed cleanup must not leave another's leases held or be hidden.
+    test("a failed cleanup of one task does not stop the others and is reported", async () => {
+      const refuse = (type: string) => ApplicationFailure.nonRetryable(`${type} happened`, type);
+      let released = 0;
+      const fakes: Fakes = {
+        "humanDesk.requestStep.v1": () => Promise.reject(refuse("access_denied")),
+        "lease.release.v1": async () => {
+          released += 1;
+          if (released === 1) throw refuse("attempt_superseded");
+          return RELEASED;
+        },
+      };
+      const plan = stage(task("t1", "held"), { ...task("t2", "held"), humanSetup: SETUP });
+      await lab.item({ stagePlans: { build: plan } }, fakes, async (item) => {
+        await assert.rejects(item.result(), (error: Error) => /t1.*attempt_superseded/.test(String(error.cause)));
+        assert.deepEqual(releases(item), ["task_cancelled", "task_cancelled"]);
+      });
+    });
+
+    // Why: the desk may refuse a setup step; that must be visible and must not become a wait nobody ends.
+    test("a refused setup step is kept and the task goes on", async () => {
+      const setup = {
+        ...task("t1"),
+        humanSetup: SETUP,
+      } as const;
+      await lab.item({ stagePlans: { build: stage(setup) } }, {}, async (item) => {
+        assert.equal((await item.result()).item.tag, "closed");
+        assert.equal((await item.state()).lastRefusal?.reason, "unsupported_step");
+      });
+    });
+  });
+
+  describe("owner commands", () => {
+    // Why: two clients can deliver one command at the same moment; it must still happen once.
+    test("concurrent Updates with one key pause once and share the answer", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+        await item.until("running", running(1));
+        const key = crypto.randomUUID();
+        const answers = await Promise.all([1, 2, 3].map(() => item.command({ variant: "pause" }, key)));
+        assert.deepEqual(answers, Array(3).fill({ variant: "applied", operationRef: key }));
+        const pauses = (item.inputs("pipeline.recordTransition.v1") as { toState: string }[]).filter(
+          ({ toState }) => toState === "paused",
+        );
+        assert.equal(pauses.length, 1);
+        await assert.rejects(item.command({ variant: "resume" }, key), "a key names one command");
+        await item.command({ variant: "resume" });
+        await item.finishRun("t1");
+        assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
+    // Why: cancel must reach everything the item owns: runs, leases, and each waiter of a shared human step.
+    test("cancel closes runs, releases once and withdraws every waiter", async () => {
+      const plan = stage(task("t1", "held"), task("t2", "held"), task("t3", "held"), task("t4", "default", ["t1"]));
+      await lab.item({ stagePlans: { build: plan } }, {}, async (item) => {
+        const { runs } = await item.until("running", running(3));
+        const stepId = `hs_shared-${item.itemId}`;
+        for (const assignmentId of ["t1", "t2"]) {
+          await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId, assignmentId });
+        }
+        await item.until("two waiting", running(1));
+        await item.command({ variant: "cancel" });
+        const end = await item.result();
+        assert.equal(end.item.tag, "cancelled");
+        for (const runId of Object.keys(runs)) assert.equal(await item.child(`run/${runId}`), "COMPLETED");
+        assert.equal(await item.child(`hs/${stepId}`), "COMPLETED");
+        assert.deepEqual(releases(item), ["run_enters_wait", "run_enters_wait", "task_cancelled"]);
+      });
+    });
+
+    // Why: a paused item's run goes on. If it asks for another step then, the item must still wait for that step.
+    test("a run that asks again while the item is paused gets its wait", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+        await item.until("running", running(1));
+        await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId: "hs-a", assignmentId: "t1" });
+        await item.until("waiting", running(0));
+        await item.command({ variant: "pause" });
+        await item.closeStep("hs-a", "t1");
+        await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId: "hs-b", assignmentId: "t1" });
+        await item.until("waiting for the second", ({ tasks }) => JSON.stringify(tasks).includes("hs-b"));
+        await item.command({ variant: "resume" });
+        await item.closeStep("hs-b", "t1");
+        await item.until("running again", running(1));
+        await item.endStep("hs-a");
+        await item.endStep("hs-b");
+        await item.finishRun("t1");
+        assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
+    // Why: a command for one run must not touch the item or the other runs.
+    test("a stop for one run leaves the item running, and an unknown run is refused", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+        const { runs } = await item.until("running", running(1));
+        const [runId] = Object.keys(runs) as RunStart["runId"][];
+        assert.ok(runId);
+        assert.equal((await item.command({ variant: "stop", runId })).variant, "applied");
+        assert.equal((await item.state()).item.tag, "running");
+        await assert.rejects(item.command({ variant: "stop", runId: "run-none" as typeof runId }));
+        await item.finishRun("t1");
+        assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
+    // Why: an outage behind a call must not hold up the owner's cancel.
+    test("cancel works while a call keeps failing", async () => {
+      const down = async () => Promise.reject(new Error("the store is down"));
+      await lab.item({ stagePlans: { build: stage(task("t1")) } }, { "settings.snapshot.v1": down }, async (item) => {
+        await item.until("selecting", ({ stage: at }) => at?.tag === "resolving_runtime");
+        await item.command({ variant: "cancel" });
+        assert.equal((await item.result()).item.tag, "cancelled");
+      });
+    });
+  });
+
+  // Why: what arrives in one run of the workflow must hold in the next: the count, the commands and a migration.
+  test("continue-as-new carries the state, the command keys and a pending migration", async () => {
+    const stagePlans = { build: stage(task("t1", "held")), check: stage(task("t2")) };
+    // Its own server: the shared one can stop skipping time after a run continued as new.
+    const own = await Lab.open();
+    await own.item({ stagePlans, historySoftLimit: 1 }, {}, async (item) => {
+      await item.until("running", running(1));
+      const key = crypto.randomUUID();
+      const migration = { variant: "request_migration", targetManifestRef: "man-2", planRef: "plan-1" } as const;
+      const answer = await item.command(migration, key);
+      await item.command({ ...migration, targetManifestRef: "man-3" });
+      const { effectSeq } = await item.query<WorkflowCursor>(WORK_ITEM_CURSOR_QUERY);
+      await item.finishRun("t1");
+      const parked = await item.until("parked", ({ item: now }) => now.tag === "parked_migration");
+      assert.equal(parked.continuedRuns, 1);
+      assert.ok(parked.effectSeq > effectSeq);
+      const checked = item.inputs("releases.checkMigration.v1") as MigrationRequest[];
+      assert.partialDeepStrictEqual(checked[0], {
+        workflowId: `wi/${item.itemId}`,
+        checkKey: { variant: "command", commandKey: key },
+      });
+      assert.deepEqual(
+        checked.map(({ target }) => target.variant === "planned" && target.targetManifestRef),
+        ["man-2", "man-3"],
+      );
+      assert.deepEqual(await item.command(migration, key), answer);
+      await item.command({ variant: "cancel" });
+      assert.equal((await item.result()).item.tag, "cancelled");
+    });
+    await own.env.teardown();
+  });
+
+  // Why: a migration without a plan cannot be checked, so it must park the item rather than be lost.
+  test("a migration signal without a target parks the item at the next stage", async () => {
+    await lab.item({ stagePlans: { build: stage(task("t1", "held")), check: stage(task("t2")) } }, {}, async (item) => {
+      await item.until("running", running(1));
+      await item.signal("pipeline.migrationRequired.v1", {
+        projectId: PROJECT,
+        itemId: item.itemId,
+        triggerRef: "rel-2",
+      });
+      await item.finishRun("t1");
+      await item.until("parked", ({ item: now }) => now.tag === "parked_migration");
+      assert.equal(item.inputs("releases.checkMigration.v1").length, 0);
+      await item.command({ variant: "cancel" });
+      await item.result();
+    });
+  });
+
+  // Why: work on a revoked runtime must stop, give back what it holds, and restart on another as its successor.
+  test("a revocation of the stage's runtime restarts its unfinished tasks on a new one", async () => {
+    let selections = 0;
+    const resolve = async () => {
+      selections += 1;
+      return resolved(`rt-${selections}`, selections);
+    };
+    const plan = stage(task("t1"), task("t2", "held"));
+    await lab.item({ stagePlans: { build: plan } }, { "releases.resolveRuntime.v1": resolve }, async (item) => {
+      const before = await item.until("only t2 running", (s) => s.traversalSeq === 1 && running(1)(s) && t1Done(s));
+      const other = { ...revocation, affectedManifestRefs: ["rt-9"] };
+      await item.signal("pipeline.runtimeRevoked.v1", other);
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      const [old] = Object.keys(before.runs);
+      const after = await item.until("restarted", (s) => running(1)(s) && !Object.hasOwn(s.runs, old ?? ""));
+      const toOld = (await item.sent()).filter(({ to }) => to === `run/${old}`);
+      assert.partialDeepStrictEqual(toOld, [
+        { name: "session.runFenced.v1", payload: { reason: "revoked", causeRef: "revo-1" } },
+        { name: "session.runCommand.v1", payload: { kind: "cancel", causeRef: "revo-1" } },
+      ]);
+      assert.equal(after.previousRuntime, "rt-2");
+      const scopes = item.inputs("releases.resolveRuntime.v1") as ResolutionScope[];
+      assert.deepEqual(
+        scopes.map(({ trigger }) => trigger),
+        [{ variant: "stage_entered" }, { variant: "runtime_revoked", revocationId: "revo-1", revokedDigest: DIGEST }],
+      );
+      assert.ok((scopes[0]?.effectSeq ?? 0) < (scopes[1]?.effectSeq ?? 0));
+      assert.equal(await item.child(`run/${old}`), "COMPLETED");
+      await item.finishRun("t2");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.deepEqual(releases(item), ["run_ended", "run_ended", "task_cancelled"]);
+    });
+  });
+
+  // Why: a pause must not let a revoked run's result count: it is fenced and ended at once, not after the resume.
+  test("a revocation while paused rejects the result of the revoked run", async () => {
+    await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+      await item.until("running", running(1));
+      await item.command({ variant: "pause" });
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      await item.finishRun("t1");
+      await item.until("the run closed", ({ runs }) => Object.keys(runs).length === 0);
+      await item.command({ variant: "resume" });
+      const { tasks } = await item.until("restarted or over", (s) => s.item.tag !== "running" || running(1)(s));
+      assert.equal(Object.values(tasks)[0]?.tag, "running");
+      await item.finishRun("t1");
+      assert.equal((await item.result()).item.tag, "closed");
+    });
+  });
+
+  // Why: a setup only a human can do is owed by the task. A replacement run must not finish the task without it.
+  test("a revocation keeps an open setup step owed by the replacement run", async () => {
+    let asked = 0;
+    const desk = async () => {
+      asked += 1;
+      return { stepId: `hs-setup-${asked}`, state: "with_human" } as const;
+    };
+    const plan = stage({ ...task("t1"), humanSetup: SETUP });
+    await lab.item({ stagePlans: { build: plan } }, { "humanDesk.requestStep.v1": desk }, async (item) => {
+      const waitsFor = (stepId: string) => (s: WorkItemSnapshot) => JSON.stringify(s.tasks).includes(stepId);
+      await item.until("waiting", waitsFor("hs-setup-1"));
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      await item.until("waiting again", (s) => s.item.tag === "closed" || waitsFor("hs-setup-2")(s));
+      assert.equal((await item.state()).item.tag, "running");
+      await item.closeStep("hs-setup-2", "t1");
+      await item.endStep("hs-setup-2");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.equal(asked, 2);
+    });
+  });
+
+  // Why: a person can finish the step just as a revocation withdraws it. They must not be asked to do it twice.
+  test("a setup step done while its waiter was withdrawn is not asked for again", async () => {
+    const desk = async () => ({ stepId: "hs-done", state: "with_human" }) as const;
+    const plan = stage({ ...task("t1"), humanSetup: SETUP });
+    await lab.item({ stagePlans: { build: plan } }, { "humanDesk.requestStep.v1": desk }, async (item) => {
+      await item.until("waiting", ({ tasks }) => JSON.stringify(tasks).includes("hs-done"));
+      await item.command({ variant: "pause" });
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      await item.withdrawn("hs-done");
+      await item.closeStep("hs-done", "t1");
+      await item.command({ variant: "resume" });
+      await item.until("closed", (s) => s.item.tag === "closed");
+      assert.equal(item.inputs("humanDesk.requestStep.v1").length, 1);
+    });
+  });
+
+  // Why: the desk owes a withdrawn waiter no closure, so a wait started by its late request would never end.
+  test("a late request for a step withdrawn by a revocation starts no wait", async () => {
+    await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+      const { runs } = await item.until("running", running(1));
+      const request = { projectId: PROJECT, stepId: "hs-withdrawn", assignmentId: "t1" };
+      await item.signal("pipeline.humanStepRequested.v1", request);
+      await item.until("waiting", running(0));
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      await item.until("restarted", (s) => running(1)(s) && !Object.hasOwn(s.runs, Object.keys(runs)[0] ?? ""));
+      await item.signal("pipeline.humanStepRequested.v1", request);
+      // An answered Update proves that the signal before it was handled.
+      await item.command({ variant: "pause" });
+      await item.command({ variant: "resume" });
+      assert.equal((await item.state()).heldTurnSlots, 1);
+      await item.finishRun("t1");
+      assert.equal((await item.result()).item.tag, "closed");
+    });
+  });
+
+  // Why: the desk can answer after the item let go of the task. Its step must be withdrawn, not left with a dead waiter.
+  for (const end of ["revocation", "cancel"] as const) {
+    test(`a setup step the desk opens after a ${end} is withdrawn`, async (t) => {
+      // Its own server: the shared one can stop skipping time after a step's workflow outlives a cancelled item.
+      const own = await Lab.open();
+      t.after(() => own.env.teardown());
+      const first = Promise.withResolvers<{ stepId: string; state: "with_human" }>();
+      let asked = 0;
+      const desk = () => {
+        asked += 1;
+        return asked === 1 ? first.promise : Promise.resolve({ refused: true, reason: "declined_by_owner" } as const);
+      };
+      const plan = stage({ ...task("t1", "held"), humanSetup: SETUP });
+      await own.item({ stagePlans: { build: plan } }, { "humanDesk.requestStep.v1": desk }, async (item) => {
+        await item.until("asked", () => asked === 1);
+        if (end === "cancel") await item.command({ variant: "cancel" });
+        else await item.signal("pipeline.runtimeRevoked.v1", revocation);
+        await item.until("let go", ({ tasks }) => JSON.stringify(tasks).includes("cancelled"));
+        const stepId = `hs-late-${end}`;
+        first.resolve({ stepId, state: "with_human" });
+        if (end === "revocation") {
+          await item.until("restarted", (s) => asked === 2 && s.lastRefusal !== null && running(1)(s));
+          await item.finishRun("t1");
+        }
+        assert.equal((await item.result()).item.tag, end === "cancel" ? "cancelled" : "closed");
+        await item.withdrawn(stepId);
+      });
+    });
+  }
+
+  // Why: a run can ask for a step of its own first. The setup then has to be asked for again, not dropped.
+  test("a setup step answered while the task waits for another is asked for again", async () => {
+    const first = Promise.withResolvers<{ stepId: string; state: "with_human" }>();
+    let asked = 0;
+    const desk = () => {
+      asked += 1;
+      return asked === 1 ? first.promise : Promise.resolve({ stepId: "hs-s", state: "with_human" } as const);
+    };
+    const plan = stage({ ...task("t1", "held"), humanSetup: SETUP });
+    await lab.item({ stagePlans: { build: plan } }, { "humanDesk.requestStep.v1": desk }, async (item) => {
+      await item.until("asked", () => asked === 1);
+      await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId: "hs-own", assignmentId: "t1" });
+      await item.until("waiting for its own", ({ tasks }) => JSON.stringify(tasks).includes("hs-own"));
+      first.resolve({ stepId: "hs-s", state: "with_human" });
+      await item.withdrawn("hs-s");
+      await item.closeStep("hs-own", "t1");
+      await item.endStep("hs-own");
+      await item.until("waiting for the setup", ({ tasks }) => JSON.stringify(tasks).includes("hs-s"));
+      await item.closeStep("hs-s", "t1");
+      await item.until("running again", running(1));
+      await item.finishRun("t1");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.equal(asked, 2);
+    });
+  });
+
+  // Why: with every runtime revoked the item must park without failing, and go on by itself once there is one.
+  test("an item without a usable runtime parks until there is one", async () => {
+    let tries = 0;
+    const resolve = async () => {
+      tries += 1;
+      return tries < 3
+        ? ({ variant: "parked", reason: "runtime_revoked", evidenceRef: "ev-1" } as const)
+        : resolved("rt-1");
+    };
+    await lab.item(
+      { stagePlans: { build: stage(task("t1")) } },
+      { "releases.resolveRuntime.v1": resolve },
+      async (item) => {
+        await item.until("parked", ({ item: now }) => now.tag === "parked_runtime");
+        assert.equal((await item.result()).item.tag, "closed");
+        assert.equal(tries, 3);
+      },
+    );
+  });
+
+  // Why: no eligible runtime is a wait like a revoked one, and a revocation that turns out not to matter is no runtime.
+  test("a missing runtime and a revocation that changes nothing both lead to another selection", async () => {
+    const answers = [resolved("rt-1"), { variant: "revocation_not_affecting", evidenceRef: "ev-1" } as const];
+    const missing = { variant: "unavailable", reason: "no_eligible_runtime", evidenceRef: "ev-1" } as const;
+    let promoted = false;
+    const resolve = async () => answers.shift() ?? (promoted ? resolved("rt-1", 1) : missing);
+    await lab.item(
+      { stagePlans: { build: stage(task("t1", "held")) } },
+      { "releases.resolveRuntime.v1": resolve },
+      async (item) => {
+        await item.until("running", running(1));
+        await item.signal("pipeline.runtimeRevoked.v1", revocation);
+        await item.until("parked", ({ item: now }) => now.tag === "parked_runtime");
+        promoted = true;
+        await item.sleep("1 minute");
+        await item.until("running again", running(1));
+        await item.finishRun("t1");
+        assert.equal((await item.result()).item.tag, "closed");
+        const triggers = (item.inputs("releases.resolveRuntime.v1") as ResolutionScope[]).map((s) => s.trigger.variant);
+        assert.deepEqual(triggers.slice(0, 3), ["stage_entered", "runtime_revoked", "stage_entered"]);
+      },
+    );
+  });
+
+  // Why: a check belongs to a closed traversal, so a migration asked for before the first stage waits for its end.
+  test("a migration asked for before the first stage is checked after it", async () => {
+    const stagePlans = { build: stage(task("t1", "held")), check: stage(task("t2")) };
+    const allowed: MigrationDisposition = {
+      variant: "authorized",
+      toBuild: "build-2",
+      compatibilityEvidenceRef: "ev-1",
+      authorization: { variant: "rule", ruleRef: "rule-1" },
+      evidenceObligationRefs: [],
+    };
+    const asked = Promise.withResolvers<void>();
+    const fakes: Fakes = {
+      "releases.checkMigration.v1": async () => allowed,
+      "intake.prepareAdmission.v1": async () => {
+        await asked.promise;
+        return { variant: "admit" };
+      },
+    };
+    await lab.item({ stagePlans }, fakes, async (item) => {
+      await item.signal("pipeline.migrationRequired.v1", {
+        projectId: PROJECT,
+        itemId: item.itemId,
+        triggerRef: "rel-2",
+        targetManifestRef: "man-2",
+        planRef: "plan-1",
+      });
+      asked.resolve();
+      await item.until("running", running(1));
+      assert.equal(item.inputs("releases.checkMigration.v1").length, 0);
+      await item.finishRun("t1");
+      const { item: ended } = await item.result();
+      assert.equal(ended.tag, "closed");
+      const checked = item.inputs("releases.checkMigration.v1") as MigrationRequest[];
+      assert.deepEqual(
+        checked.map(({ checkKey }) => checkKey),
+        [{ variant: "trigger", triggerRef: "rel-2" }],
+      );
+    });
+  });
+
+  describe("ship", () => {
+    const stagePlans = { build: stage(task("t1")), ship: SHIP };
+
+    // Why: the whole path to delivery: only the matching approval opens dispatch, each step is probed, and the
+    // acceptance is stored. The waits before it prove what does not count as an approval.
+    test("delivers after the matching approval, one probe a step and a stored acceptance", async () => {
+      await lab.item({ stagePlans }, {}, async (item) => {
+        await item.until("approval pending", approvalPending);
+        await item.resolveApproval("approved", { approvalId: "appr-other" });
+        await item.resolveApproval("approved", { scopeDigest: OTHER_DIGEST });
+        await assert.rejects(item.command({ variant: "approve", approvalId: "appr-1" }));
+        await item.sleep("2 days");
+        const waiting = await item.state();
+        assert.equal(waiting.approval?.state, "pending");
+        assert.equal(waiting.heldTurnSlots, 0);
+        assert.equal(item.inputs("effect.dispatch.v1").length, 0);
+        await item.resolveApproval("approved");
+        assert.equal((await item.result()).item.tag, "closed");
+        const effects = item.calls.map(({ name }) => name).filter((name) => /^(effect|gate|approval)\./.test(name));
+        assert.deepEqual(effects, [
+          "effect.propose.v1",
+          "gate.assess.v1",
+          "approval.request.v1",
+          "effect.dispatch.v1",
+          "effect.probe.v1",
+          "effect.dispatch.v1",
+          "effect.probe.v1",
+          "gate.recordAccepted.v1",
+        ]);
+        const approvals = (item.inputs("effect.dispatch.v1") as { approval: unknown }[]).map((d) => d.approval);
+        assert.deepEqual(approvals, Array(2).fill({ approvalId: "appr-1", stepScopeDigest: DIGEST }));
+      });
+    });
+
+    // Why: when the base moves the approval is void; the gate must be asked again and only the new one counts.
+    test("a void before dispatch goes back to the gate with the old approval named", async () => {
+      await lab.item({ stagePlans }, {}, async (item) => {
+        await item.until("approval pending", approvalPending);
+        await item.resolveApproval("voided", { voidCause: "target_changed" });
+        await item.until("next approval", ({ approval }) => approval?.approvalId === "appr-1-next");
+        await item.resolveApproval("approved");
+        assert.equal(item.inputs("effect.dispatch.v1").length, 0);
+        await item.resolveApproval("approved", { approvalId: "appr-1-next" });
+        assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
+    // Why: a gate assessed on a revoked runtime proves nothing. Its approval must not ship the item.
+    test("a revocation while the owner decides drops the approval and asks again", async () => {
+      const stages = { ship: SHIP };
+      await lab.item({ stagePlans: stages }, {}, async (item) => {
+        await item.until("approval pending", approvalPending);
+        await item.signal("pipeline.runtimeRevoked.v1", revocation);
+        await item.until("asked again", ({ approval }) => approval?.approvalId === "appr-1-next");
+        assert.equal(item.inputs("releases.resolveRuntime.v1").length, 2);
+        await item.resolveApproval("approved");
+        assert.equal((await item.state()).approval?.state, "pending");
+        await item.resolveApproval("approved", { approvalId: "appr-1-next" });
+        assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
+    // Why: the contract only bars the last approval. An older void one must not come back to life either.
+    test("an approval that was void once is never asked for again", async () => {
+      const ids = ["appr-1", "appr-2", "appr-1"];
+      const assess = async () =>
+        ({
+          variant: "owner_required",
+          assessmentRef: "assess-1",
+          reasons: ["one_way_door"],
+          approvalScope: approvalScope(ids.shift() ?? "appr-9"),
+        }) as const;
+      await lab.item({ stagePlans: { ship: SHIP } }, { "gate.assess.v1": assess as never }, async (item) => {
+        for (const approvalId of ["appr-1", "appr-2"]) {
+          await item.until("pending", ({ approval }) => approval?.approvalId === approvalId);
+          await item.resolveApproval("voided", { approvalId, voidCause: "target_changed" });
+        }
+        assert.equal((await item.result()).lastEscalation, "approval_reused");
+      });
+    });
+
+    // Why: a lost dispatch answer says nothing. The step must be reconciled from a probe and never sent again.
+    test("a dispatch without an answer is reconciled, not repeated", async () => {
+      let probes = 0;
+      const fakes = {
+        "effect.dispatch.v1": async () => Promise.reject(new Error("connection lost")),
+        "effect.probe.v1": async () => {
+          probes += 1;
+          return probes === 1
+            ? ({ code: "unavailable", retryable: true } as const)
+            : ({ variant: "present_matching", targetRef: "tgt-1", evidenceRef: "ev-probe" } as const);
+        },
+      };
+      await lab.item({ stagePlans }, fakes, async (item) => {
+        await item.until("approval pending", approvalPending);
+        await item.resolveApproval("approved");
+        assert.equal((await item.result()).item.tag, "closed");
+        assert.equal(item.inputs("effect.dispatch.v1").length, 2);
+        assert.equal(item.inputs("effect.reconcile.v1").length, 2);
+      });
+    });
+
+    // Why: each piece of proof is needed. Without any one of them the item must fail with its reason, not deliver.
+    const missing: readonly { name: string; fakes: Fakes; reason: string }[] = [
+      {
+        name: "the gate passes without an owner",
+        fakes: { "gate.assess.v1": async () => ({ variant: "passed", assessmentRef: "assess-1" }) as const },
+        reason: "no_approval",
+      },
+      {
+        name: "the broker denies the dispatch",
+        fakes: {
+          "effect.dispatch.v1": async ({ operationId, stepId }) => ({
+            operationId,
+            stepId,
+            receiptState: "denied",
+            observationRefs: [],
+          }),
+        },
+        reason: "operation_refused",
+      },
+      {
+        name: "the probe finds something else",
+        fakes: {
+          "effect.probe.v1": async () =>
+            ({ variant: "present_conflicting", targetRef: "tgt-1", differenceRef: "diff-1" }) as const,
+        },
+        reason: "operation_needs_owner",
+      },
+      {
+        name: "the probe proves another target",
+        fakes: {
+          "effect.probe.v1": async () => ({ variant: "present_matching", targetRef: "tgt-2", evidenceRef: "ev-1" }),
+        },
+        reason: "operation_needs_owner",
+      },
+      {
+        name: "the reconciliation is of another step",
+        fakes: {
+          "effect.dispatch.v1": async () => Promise.reject(new Error("connection lost")),
+          "effect.reconcile.v1": async ({ operationId }) => ({
+            operationId,
+            stepId: "other",
+            receiptState: "verified",
+            observationRefs: [],
+            completionEvidenceRef: "ev-probe",
+          }),
+        },
+        reason: "operation_needs_owner",
+      },
+      {
+        name: "the acceptance is not stored",
+        fakes: {
+          // An answer that breaks its contract is a failed call.
+          "gate.recordAccepted.v1": async () => ({}) as never,
+        },
+        reason: "acceptance_not_recorded",
+      },
+      {
+        name: "the stored acceptance is of another approval",
+        fakes: {
+          "gate.recordAccepted.v1": async () => ({ ...ACCEPTED, integrityDecisionRef: "appr-0" }),
+        },
+        reason: "acceptance_not_recorded",
+      },
+    ];
+    for (const { name, fakes, reason } of missing) {
+      test(`does not deliver when ${name}`, async () => {
+        await lab.item({ stagePlans }, fakes, async (item) => {
+          if (reason !== "no_approval") {
+            await item.until("approval pending", approvalPending);
+            await item.resolveApproval("approved");
+          }
+          const { item: end, lastEscalation } = await item.result();
+          assert.equal(end.tag, "failed");
+          assert.equal(lastEscalation, reason);
+        });
+      });
+    }
+  });
+});

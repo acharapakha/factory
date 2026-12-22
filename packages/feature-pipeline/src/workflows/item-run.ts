@@ -1,0 +1,531 @@
+// One item's state and the only code that changes it. Handlers put jobs in the inbox and the workflow runs
+// them one at a time at its waits, so nothing races: a command runs once and a child is released once.
+
+import type {
+  BoundIntakeSignal,
+  HumanStepClosedSignal,
+  HumanStepRefusal,
+  HumanStepRequest,
+  Id,
+  OwnerCommand,
+  OwnerCommandDisposition,
+  ReleaseRevoked,
+  ResolutionScope,
+  RunCommandSignal,
+  RunOutcome,
+} from "@acharapakha/factory-contracts";
+import {
+  type IntakeEvent,
+  type IntakeState,
+  type InvalidTransition,
+  type ItemEvent,
+  type ItemState,
+  intakeTransition,
+  itemTransition,
+  type StageEvent,
+  type StageState,
+  stageTransition,
+  type TaskEvent,
+  type TaskState,
+  taskTransition,
+  type WorkEffect,
+} from "@acharapakha/factory-domain-work";
+import type { AssignmentId, CommandId, Result, RunId } from "@acharapakha/factory-kernel";
+import { ApplicationFailure, condition, ParentClosePolicy, uuid4, WorkflowIdReusePolicy } from "@temporalio/workflow";
+import { commandRefusal, hasEnded, leaseRelease, runEnded } from "./decisions.ts";
+import { signalExternal, startChild } from "./generated/calls.ts";
+import { declaredCalls } from "./io.ts";
+import type { WorkItemState } from "./types.ts";
+
+/** Thrown at a wait once the item has ended, to leave whatever was going on. */
+export class ItemEnded extends Error {}
+
+/** Thrown at a wait once the stage's runtime was revoked, so nothing done under it goes on. */
+export class RuntimeRevoked extends Error {
+  readonly trigger: ResolutionScope["trigger"];
+  constructor(trigger: ResolutionScope["trigger"]) {
+    super();
+    this.trigger = trigger;
+  }
+}
+
+/**
+ * The order in which jobs that wait together run, whatever order they arrived in: what stops work, then what
+ * people did, then what runs report. So no result counts that a revocation or a cancel should have ended.
+ */
+const RANKS = ["first", "step", "result"] as const;
+type Rank = (typeof RANKS)[number];
+
+/** Why a run or an item is being stopped: the owner's command, or the workflow itself. */
+type Cause = { readonly commandKey: string; readonly reason?: Id } | { readonly causeRef: Id };
+
+export const newCommandId = (): CommandId => uuid4() as CommandId;
+
+/** A machine refused an event this workflow only sends when it holds: a defect, so the workflow fails. */
+function accepted<S>(
+  result: Result<
+    { state: S; effects: readonly WorkEffect[] },
+    { rejected: InvalidTransition; event: { type: string } }
+  >,
+): { state: S; effects: readonly WorkEffect[] } {
+  if (result.ok) return result.value;
+  throw ApplicationFailure.nonRetryable(`${result.error.event.type} was refused`, "invalid_transition");
+}
+
+export class ItemRun {
+  readonly state: WorkItemState;
+  readonly call: ReturnType<typeof declaredCalls>;
+  /** The last intake signal not yet assessed. */
+  intakeSignal: BoundIntakeSignal | null = null;
+  readonly #inbox: { readonly rank: Rank; readonly job: () => Promise<void> }[] = [];
+  /** A revocation took the stage back to selecting its runtime, and the traversal has not yet noticed. */
+  #revoked: ResolutionScope["trigger"] | null = null;
+  /** The setup requests the desk has not answered yet. */
+  #setupRequests = 0;
+
+  constructor(state: WorkItemState) {
+    this.state = state;
+    this.call = declaredCalls(`wi/${state.itemId}`, () => {
+      this.state.effectSeq += 1;
+      return this.state.effectSeq;
+    });
+  }
+
+  takeIntakeSignal(): Id {
+    const signal = this.intakeSignal;
+    this.intakeSignal = null;
+    if (signal === null) throw ApplicationFailure.nonRetryable("no intake signal", "invalid_request");
+    return signal.intakeId;
+  }
+
+  // Waiting
+
+  post(rank: Rank, job: () => Promise<void>): void {
+    this.#inbox.push({ rank, job });
+  }
+
+  #nextJob(): (() => Promise<void>) | undefined {
+    for (const rank of RANKS) {
+      const at = this.#inbox.findIndex((waiting) => waiting.rank === rank);
+      if (at >= 0) return this.#inbox.splice(at, 1)[0]?.job;
+    }
+    return undefined;
+  }
+
+  /** Runs jobs until `done` holds with none left, or `ms` passed. */
+  async settle(done: () => boolean, ms?: number): Promise<void> {
+    const until = ms === undefined ? null : Date.now() + ms;
+    for (;;) {
+      const job = this.#nextJob();
+      if (job !== undefined) {
+        await job();
+        continue;
+      }
+      if (done() || (until !== null && Date.now() >= until)) return;
+      const wake = () => this.#inbox.length > 0 || done();
+      await (until === null ? condition(wake) : condition(wake, until - Date.now()));
+    }
+  }
+
+  /** `settle` for work in progress: throws `ItemEnded` or `RuntimeRevoked` once it must not go on. */
+  async waitUntil(done: () => boolean, ms?: number): Promise<void> {
+    await this.settle(() => hasEnded(this.state.item) || this.#revoked !== null || done(), ms);
+    if (hasEnded(this.state.item)) throw new ItemEnded();
+    const revoked = this.#revoked;
+    if (revoked === null) return;
+    this.#revoked = null;
+    throw new RuntimeRevoked(revoked);
+  }
+
+  /** Awaits a call while jobs still run, so an outage behind it cannot hold up an owner's cancel. */
+  async during<T>(call: Promise<T>): Promise<T> {
+    let settled = false;
+    const mark = () => {
+      settled = true;
+    };
+    call.then(mark, mark);
+    await this.waitUntil(() => settled);
+    return call;
+  }
+
+  /** Passes when the item runs; called before anything new starts, so a pause or cancel takes hold there. */
+  running(): Promise<void> {
+    return this.waitUntil(() => this.state.item.tag === "running");
+  }
+
+  // Machines
+
+  async item(event: ItemEvent, cause?: Cause): Promise<void> {
+    const { state } = this;
+    const from = state.item.tag;
+    const { state: next, effects } = accepted<ItemState>(itemTransition(state.item, event));
+    state.item = next;
+    const { projectId, itemId, correlationId } = state;
+    const receipt = await this.call.recordTransition({
+      projectId,
+      itemId,
+      fromState: from,
+      toState: next.tag,
+      causation:
+        cause && "commandKey" in cause
+          ? { variant: "command", commandId: cause.commandKey as CommandId, correlationId }
+          : { variant: "root", correlationId },
+    });
+    state.revision = receipt.revision;
+    await this.#perform(effects, cause);
+  }
+
+  async stage(event: StageEvent): Promise<StageState> {
+    if (this.state.stage === null) throw ApplicationFailure.nonRetryable("no stage is open", "invalid_transition");
+    const { state, effects } = accepted<StageState>(stageTransition(this.state.stage, event));
+    this.state.stage = state;
+    await this.#perform(effects);
+    return state;
+  }
+
+  /** False when the task does not accept the event, which then changes nothing. */
+  async task(assignmentId: AssignmentId, event: TaskEvent, cause?: Cause): Promise<boolean> {
+    const { tasks } = this.state;
+    const before = tasks[assignmentId];
+    if (before === undefined) return false;
+    const moved = taskTransition(before, event);
+    if (!moved.ok) return false;
+    const after = moved.value.state;
+    tasks[assignmentId] = after;
+    // The run is told first, so an outage of the leases cannot keep it working.
+    try {
+      await this.#perform(moved.value.effects, cause);
+      if (before.tag === "waiting_human_step" && after.tag === "cancelled")
+        await this.#withdraw(before.stepId, assignmentId);
+    } finally {
+      const release = leaseRelease(before, after, this.#verificationHoldMs());
+      if (release !== null) await this.call.releaseLeases(release);
+    }
+    return true;
+  }
+
+  async #perform(effects: readonly WorkEffect[], cause?: Cause): Promise<void> {
+    for (const effect of effects) {
+      switch (effect.kind) {
+        case "cancel_task":
+          await this.task(effect.assignmentId, { type: "task_cancelled" }, cause);
+          break;
+        case "cancel_run":
+          await this.commandRun(effect.runId, "cancel", cause ?? { causeRef: this.state.itemId });
+          break;
+        case "item_event":
+          await this.item({ type: effect.event });
+          break;
+        case "assess_checkin": {
+          const { projectId, itemId } = this.state;
+          await this.call.assessCheckIn({ projectId, itemId, triggerId: uuid4(), trigger: effect.reason });
+          break;
+        }
+        // `task` does these from the change of state itself, which names the run and the waiter.
+        case "release_run_leases":
+        case "hold_leases_for_verification":
+        case "release_verification_leases":
+        case "cancel_human_step":
+        // The held slots are the running tasks; the session gives back its own.
+        case "release_turn_slot":
+        // The traversal does these in its own order.
+        case "select_admission":
+        case "select_stage_runtime":
+        case "fence_traversal_runs":
+        case "create_assignments":
+        case "request_gates":
+        case "start_observe_window":
+        // No declared call carries these.
+        case "record_fact":
+        case "void_approvals":
+        case "admit_linked":
+        case "signal_waiter":
+          break;
+      }
+    }
+  }
+
+  async intake(event: IntakeEvent): Promise<IntakeState["tag"]> {
+    const { state, effects } = accepted<IntakeState>(intakeTransition(this.state.intake, event));
+    this.state.intake = state;
+    await this.#perform(effects);
+    return state.tag;
+  }
+
+  /** The item stops for good, as failed. */
+  async stop(reason: string): Promise<never> {
+    await this.running();
+    this.state.lastEscalation = reason;
+    await this.item({ type: "pipeline_stopped", reasonRef: reason });
+    throw new ItemEnded();
+  }
+
+  // Runs
+
+  /** Ends every task that has not ended, and through it its run, leases and human step. Each is tried; then failures throw. */
+  async cancelTasks(causeRef: Id): Promise<void> {
+    const failed: string[] = [];
+    for (const { assignmentId } of this.taskStates()) {
+      try {
+        await this.task(assignmentId, { type: "task_cancelled" }, { causeRef });
+      } catch (error) {
+        failed.push(`${assignmentId} (${reasonOf(error)})`);
+      }
+    }
+    if (failed.length > 0)
+      throw ApplicationFailure.nonRetryable(`cleanup failed for ${failed.join(", ")}`, "cleanup_failed");
+  }
+
+  /** Every run child has closed and every setup request is answered. No stage or restart comes before. */
+  joinRuns(): Promise<void> {
+    return this.waitUntil(() => this.openRuns().length === 0 && !this.asksForSetup());
+  }
+
+  /**
+   * Applies a revocation as soon as it is known, also while paused: the runs are fenced, then cancelled with their
+   * tasks, so no result of theirs counts. Between stages, and once a ship step may have been sent, it changes
+   * nothing: the next selection sees it, and an effect that has begun must be brought to its end.
+   */
+  async revoke({ revocationId, componentDigest, affectedManifestRefs }: ReleaseRevoked): Promise<void> {
+    const { stage, operation } = this.state;
+    if (stage === null || stage.tag === "pending" || stage.tag === "exited" || hasEnded(this.state.item)) return;
+    if (operation !== null && operation.tag !== "planned") return;
+    if (stage.tag !== "blocked_runtime") {
+      const { tag } = await this.stage({ type: "runtime_revoked", digests: affectedManifestRefs });
+      if (tag !== "resolving_runtime") return;
+    }
+    this.#revoked = { variant: "runtime_revoked", revocationId, revokedDigest: componentDigest };
+    this.state.approval = null;
+    this.state.operation = null;
+    for (const [runId] of this.openRuns()) await this.fenceRun(runId, revocationId);
+    for (const task of this.taskStates()) {
+      if ("runId" in task && task.runId !== null)
+        this.state.revokedRuns = { ...this.state.revokedRuns, [task.assignmentId]: task.runId };
+    }
+    await this.cancelTasks(revocationId);
+  }
+
+  taskStates(): TaskState[] {
+    return Object.values(this.state.tasks);
+  }
+
+  openRuns(): [RunId, AssignmentId][] {
+    return Object.entries(this.state.runs) as [RunId, AssignmentId][];
+  }
+
+  /** Follows a started child to its end; whatever that is, the run is closed once. */
+  follow(runId: RunId, result: Promise<unknown>): void {
+    result.then(
+      (outcome) => this.post("result", () => this.#closeRun(runId, outcome as RunOutcome)),
+      () => this.post("result", () => this.#closeRun(runId, null)),
+    );
+  }
+
+  async #closeRun(runId: RunId, outcome: RunOutcome | null): Promise<void> {
+    const { runs, tasks } = this.state;
+    const assignmentId = runs[runId];
+    delete runs[runId];
+    const task = assignmentId && tasks[assignmentId];
+    // A run that ended while its task waits is succeeded when the wait ends.
+    if (task?.tag === "running" && task.runId === runId) await this.task(task.assignmentId, runEnded(outcome));
+  }
+
+  async commandRun(runId: RunId, kind: RunCommandSignal["kind"], cause: Cause): Promise<void> {
+    const { runs } = this.state;
+    if (runs[runId] === undefined) return;
+    const command: RunCommandSignal = { kind, ...cause };
+    await this.#signal(() => signalExternal("session.runCommand.v1", `run/${runId}`, command));
+  }
+
+  async fenceRun(runId: RunId, causeRef: Id): Promise<void> {
+    await this.#signal(() => signalExternal("session.runFenced.v1", `run/${runId}`, { reason: "revoked", causeRef }));
+  }
+
+  /** A signal to a child that already closed has nothing left to do. */
+  async #signal(send: () => Promise<void>): Promise<void> {
+    this.state.effectSeq += 1;
+    try {
+      await send();
+    } catch (error) {
+      if (!isNotFound(error)) throw error;
+    }
+  }
+
+  // Human steps. The waiters are the tasks in `waiting_human_step`; several may wait for one step.
+
+  #verificationHoldMs(): number | undefined {
+    const stageId = this.state.stage?.traversal.stageId;
+    return this.state.workDefinition.stages.find((s) => s.stageId === stageId)?.verificationHold?.maxWaitHoldMs;
+  }
+
+  asksForSetup(): boolean {
+    return this.#setupRequests > 0;
+  }
+
+  owesSetup(assignmentId: AssignmentId): boolean {
+    return Object.hasOwn(this.state.setups, assignmentId);
+  }
+
+  /** The answer is handled even when a revocation or cancel ends this wait first, so the step is then withdrawn. */
+  async requestSetup(request: HumanStepRequest): Promise<void> {
+    this.#setupRequests += 1;
+    const answered = this.call
+      .requestHumanStep(request)
+      .then((answer) => this.post("step", () => this.#setupAnswered(request.assignmentId, answer)))
+      .finally(() => {
+        this.#setupRequests -= 1;
+      });
+    await this.during(answered);
+  }
+
+  async #setupAnswered(assignmentId: AssignmentId, answer: { stepId: Id } | HumanStepRefusal): Promise<void> {
+    const { setups } = this.state;
+    if ("refused" in answer) {
+      this.state.lastRefusal = answer;
+      delete setups[assignmentId];
+      return;
+    }
+    const { stepId } = answer;
+    if (this.#ended(assignmentId, stepId)?.by === "closed") {
+      delete setups[assignmentId];
+      return;
+    }
+    setups[assignmentId] = { stepId };
+    // The desk's own answer, unlike a late signal, makes the task a waiter again.
+    this.#forget(assignmentId, stepId);
+    await this.openHumanStep(stepId, assignmentId);
+  }
+
+  /** A task waits for a step: the step's workflow runs (this item may be its second waiter) and the task waits. */
+  async openHumanStep(stepId: Id, assignmentId: AssignmentId): Promise<void> {
+    if (this.#waitsFor(assignmentId, stepId) || this.#ended(assignmentId, stepId)) return;
+    const { projectId, itemId, runs, tasks } = this.state;
+    this.state.effectSeq += 1;
+    try {
+      await startChild("humanDesk.HumanStepWorkflow.v1", {
+        workflowId: `hs/${stepId}`,
+        workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+        parentClosePolicy: ParentClosePolicy.ABANDON,
+        args: [{ stepId, scope: { projectId, itemId, assignmentId } }],
+      });
+    } catch (error) {
+      // Already there: this item is one more waiter for a shared step. The workflow SDK does not export the class.
+      if (!(error instanceof Error) || error.name !== "WorkflowExecutionAlreadyStartedError") throw error;
+    }
+    // While the item is paused a run may outlive its last wait and ask again before its task runs again.
+    const task = tasks[assignmentId];
+    if (task?.tag === "ready" && task.runId !== null && runs[task.runId] !== undefined) {
+      await this.task(assignmentId, { type: "run_started", runId: task.runId });
+    }
+    const verificationHold = this.#verificationHoldMs() !== undefined;
+    const waits = await this.task(assignmentId, { type: "human_step_opened", stepId, verificationHold });
+    if (!waits) await this.#withdraw(stepId, assignmentId);
+  }
+
+  async closeHumanStep(closed: HumanStepClosedSignal): Promise<void> {
+    const { assignmentId, outcome } = closed;
+    const { stepId } = outcome;
+    const { setups } = this.state;
+    const waits = this.#waitsFor(assignmentId, stepId);
+    // A step that was done as its waiter was withdrawn is still done; a cancelled one settles only an open wait.
+    if (setups[assignmentId]?.stepId === stepId && (waits || outcome.variant === "done")) delete setups[assignmentId];
+    if (outcome.variant === "done") this.#forget(assignmentId, stepId);
+    this.#end(assignmentId, stepId, "closed");
+    if (!waits) return;
+    await this.task(assignmentId, { type: outcome.variant === "done" ? "human_step_done" : "human_step_cancelled" });
+  }
+
+  #ended(assignmentId: AssignmentId, stepId: Id): WorkItemState["endedSteps"][number] | undefined {
+    return this.state.endedSteps.find((ended) => ended.assignmentId === assignmentId && ended.stepId === stepId);
+  }
+
+  #forget(assignmentId: AssignmentId, stepId: Id): void {
+    const { endedSteps } = this.state;
+    this.state.endedSteps = endedSteps.filter((s) => s.assignmentId !== assignmentId || s.stepId !== stepId);
+  }
+
+  #end(assignmentId: AssignmentId, stepId: Id, by: "closed" | "withdrawn"): void {
+    if (this.#ended(assignmentId, stepId) === undefined) this.state.endedSteps.push({ assignmentId, stepId, by });
+  }
+
+  #waitsFor(assignmentId: AssignmentId, stepId: Id): boolean {
+    const { tasks } = this.state;
+    const task = tasks[assignmentId];
+    return task?.tag === "waiting_human_step" && task.stepId === stepId;
+  }
+
+  #withdraw(stepId: Id, assignmentId: AssignmentId): Promise<void> {
+    this.#end(assignmentId, stepId, "withdrawn");
+    const { projectId } = this.state;
+    return this.#signal(() =>
+      signalExternal("humanDesk.stepWithdrawn.v1", `hs/${stepId}`, { projectId, stepId, assignmentId }),
+    );
+  }
+
+  // Owner commands
+
+  /** Reserves the key before anything is awaited, so Updates that share it share one execution and its answer. */
+  async submit(command: OwnerCommand): Promise<OwnerCommandDisposition> {
+    const { commands } = this.state;
+    const key = command.commandKey;
+    if (commands[key] === undefined) {
+      commands[key] = { command, answer: null };
+      this.post("first", async () => {
+        commands[key] = { command, answer: await this.#execute(command) };
+      });
+    }
+    await condition(() => commands[key]?.answer != null);
+    return commands[key]?.answer as OwnerCommandDisposition;
+  }
+
+  /** Checks again: the item may have moved since the Update was accepted. */
+  async #execute(command: OwnerCommand): Promise<OwnerCommandDisposition> {
+    const refusal = commandRefusal(command, this.state);
+    if (refusal !== null) {
+      return { variant: "declined", decline: { code: refusal.code, recovery: { variant: "none" } } };
+    }
+    await this.#carryOut(command);
+    return { variant: "applied", operationRef: command.commandKey };
+  }
+
+  async #carryOut(command: OwnerCommand): Promise<void> {
+    const { state } = this;
+    const reason = "reasonRef" in command ? command.reasonRef : undefined;
+    const cause: Cause = { commandKey: command.commandKey, ...(reason === undefined ? {} : { reason }) };
+    if ("runId" in command && command.runId !== undefined) {
+      return this.commandRun(command.runId, command.variant, cause);
+    }
+    switch (command.variant) {
+      case "pause":
+        return this.item({ type: "human_pause" }, cause);
+      case "stop":
+        state.runsStopped = true;
+        for (const [runId] of this.openRuns()) await this.commandRun(runId, "stop", cause);
+        return this.item({ type: "human_pause" }, cause);
+      case "resume":
+        if (state.runsStopped) for (const [runId] of this.openRuns()) await this.commandRun(runId, "resume", cause);
+        state.runsStopped = false;
+        return this.item({ type: "human_resume" }, cause);
+      case "cancel": {
+        const openTasks = this.taskStates().map((task) => task.assignmentId);
+        return this.item({ type: "human_cancel", openTasks }, cause);
+      }
+      case "request_migration":
+        state.migrations.push({
+          checkKey: { variant: "command", commandKey: command.commandKey },
+          target: { variant: "planned", targetManifestRef: command.targetManifestRef, planRef: command.planRef },
+        });
+        return;
+    }
+  }
+}
+
+/** The innermost message: the SDK wraps a failed call in one that only says so. */
+export function reasonOf(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  return error.cause instanceof Error ? reasonOf(error.cause) : error.message;
+}
+
+function isNotFound(error: unknown): boolean {
+  return error instanceof Error && /not ?found|already completed/i.test(error.message);
+}

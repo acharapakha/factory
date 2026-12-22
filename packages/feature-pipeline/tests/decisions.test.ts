@@ -1,0 +1,178 @@
+// The workflow's own choices, without Temporal: the cases that are too many or too rare to run as a workflow.
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import type { GateVerdict, OwnerCommand, RunId, WorkDefinition } from "@acharapakha/factory-contracts";
+import {
+  type StageState,
+  type TaskState,
+  type ValidWorkType,
+  validateWorkType,
+} from "@acharapakha/factory-domain-work";
+import type { AssignmentId, Instant, ItemId } from "@acharapakha/factory-kernel";
+import { type Approval, decisions, type StagePlan } from "../src/workflows/index.ts";
+import { approvalScope, DIGEST, OTHER_DIGEST, SHIP, SHIP_OPERATION, stage, task, workType } from "./harness.ts";
+
+function valid(definition: WorkDefinition): ValidWorkType {
+  const result = validateWorkType(definition);
+  assert.ok(result.ok);
+  return result.value;
+}
+
+// Why: anything the workflow cannot carry out must stop the item before it starts, never pass silently later.
+describe("planProblem", () => {
+  const build = stage(task("t1"));
+  const cases: readonly [string, WorkDefinition, Record<string, StagePlan>, RegExp][] = [
+    ["a stage without a plan", workType("build", "ship"), { build }, /has no plan/],
+    ["a stage without work", workType("build"), { build: stage() }, /nothing to do/],
+    ["a gate no call assesses", workType("build"), { build: { ...build, gates: ["quorum"] } }, /no declared call/],
+    ["a ship operation without a gate", workType("ship"), { ship: { ...SHIP, gates: [] } }, /exactly when/],
+    [
+      "an operation without its merge step",
+      workType("ship"),
+      { ship: { ...SHIP, ship: { ...SHIP_OPERATION, mergeStepId: "none" } } },
+      /no step none/,
+    ],
+    [
+      "an effect the type does not permit",
+      { ...workType("ship"), permittedEffectClasses: [] },
+      { ship: SHIP },
+      /does not permit/,
+    ],
+    ["tasks in a circle", workType("build"), { build: stage(task("a", "x", ["b"]), task("b", "x", ["a"])) }, /depends/],
+    ["a task planned twice", workType("build"), { build: stage(task("a"), task("a")) }, /twice/],
+    [
+      "an output nothing can commit",
+      { ...workType("build"), requiredOutputs: [{ outputId: "report", stageId: "build" }] },
+      { build },
+      /can commit/,
+    ],
+  ];
+  for (const [name, definition, plans, problem] of cases) {
+    test(name, () => {
+      assert.match(decisions.planProblem(valid(definition), plans) ?? "", problem);
+    });
+  }
+});
+
+// Why: a command no contract can carry out must be refused with its reason, so the owner never sees a false "applied".
+describe("commandRefusal", () => {
+  const itemId = "item-1" as ItemId;
+  const workTypeRef = { id: "feature", requiredOutputs: [] };
+  const running = {
+    itemId,
+    item: { tag: "running", itemId, waiters: [], workType: workTypeRef },
+    revision: 3,
+    runs: {},
+  } as const;
+  const base = { commandKey: "2f6b8f0e-54b5-4c39-9a53-0f6f3c1c7a11", itemId };
+  const cases: readonly [string, OwnerCommand, string | null][] = [
+    ["resume while running", { ...base, variant: "resume" }, "invalid_request"],
+    ["the current revision", { ...base, variant: "cancel", expectedRevision: "3" }, null],
+    ["an old revision", { ...base, variant: "cancel", expectedRevision: "2" }, "stale_revision"],
+    ["another item", { ...base, variant: "cancel", itemId: "item-2" as ItemId }, "invalid_request"],
+    ["steer", { ...base, variant: "steer", messageId: "msg-1" }, "invalid_request"],
+    ["extend", { ...base, variant: "extend", extensionKind: "rework", amount: 1 }, "invalid_request"],
+  ];
+  for (const [name, command, code] of cases) {
+    test(name, () => assert.equal(decisions.commandRefusal(command, running)?.code ?? null, code));
+  }
+});
+
+// Why: a lease freed twice or never blocks others. Each change of a task owes exactly the release that fits it.
+describe("leaseRelease", () => {
+  const at = { assignmentId: "t1" as AssignmentId, runId: "run-1" as RunId };
+  const running: TaskState = { tag: "running", ...at };
+  const step = (verificationHold: boolean): TaskState => ({
+    tag: "waiting_human_step",
+    ...at,
+    stepId: "hs-1",
+    verificationHold,
+  });
+  const ready: TaskState = { tag: "ready", ...at, linkedResume: null, leaseDenial: null };
+  const cancelled: TaskState = { tag: "cancelled", assignmentId: at.assignmentId };
+  const cases: readonly [string, TaskState, TaskState, object | null][] = [
+    [
+      "a wait gives the run's leases back",
+      running,
+      step(false),
+      { reason: "run_enters_wait", stageDeclaresHold: false },
+    ],
+    ["leaving that wait owes nothing", step(false), ready, null],
+    [
+      "a verification keeps them under a bound",
+      running,
+      step(true),
+      { reason: "run_enters_wait", stageDeclaresHold: true, holdMaxMs: 60, verificationRef: "hs-1" },
+    ],
+    ["its end gives them back", step(true), ready, { reason: "verification_done", verificationRef: "hs-1" }],
+    ["a cancel gives back both", step(true), cancelled, { reason: "task_cancelled", verificationRef: "hs-1" }],
+    ["a task that never ran holds none", { tag: "pending", assignmentId: at.assignmentId }, cancelled, null],
+  ];
+  for (const [name, before, after, release] of cases) {
+    test(name, () => {
+      const owed = decisions.leaseRelease(before, after, 60);
+      if (release === null) assert.equal(owed, null);
+      else assert.partialDeepStrictEqual(owed, release);
+    });
+  }
+});
+
+describe("the ship gate", () => {
+  // Why: an approval of less than the whole operation would let a step run without authority.
+  test("a scope that misses a step is not put to the owner", () => {
+    const verdict = (...stepIds: string[]): GateVerdict => ({
+      variant: "owner_required",
+      assessmentRef: "assess-1",
+      reasons: ["one_way_door"],
+      approvalScope: approvalScope("appr-1", stepIds),
+    });
+    assert.equal(decisions.gateDecision(verdict("prepare", "merge"), SHIP_OPERATION).next, "ask");
+    assert.equal(decisions.gateDecision(verdict("merge"), SHIP_OPERATION).next, "leave");
+  });
+
+  // Why: a late or foreign answer must never turn into an approval, and a denial must stay one.
+  test("an approval changes only by its own resolution, and after a decision only by a void", () => {
+    const pending: Approval = { approvalId: "appr-1", scopeDigest: DIGEST, state: "pending" };
+    const resolve = (from: Approval, state: "approved" | "denied" | "voided", scopeDigest = DIGEST) =>
+      decisions.resolveApproval(from, { approvalId: "appr-1", scopeDigest, state })?.state;
+    assert.equal(resolve(pending, "approved"), "approved");
+    assert.equal(resolve(pending, "approved", OTHER_DIGEST), "pending");
+    assert.equal(resolve({ ...pending, state: "denied" }, "approved"), "denied");
+    assert.equal(resolve({ ...pending, state: "approved" }, "voided"), "voided");
+  });
+
+  // Why: only a probe proves an effect, so not even a receipt that says so may skip it.
+  test("no receipt verifies a step", () => {
+    const last = (receipt: Parameters<typeof decisions.dispatchEvents>[0]) =>
+      decisions.dispatchEvents(receipt, 0 as Instant).at(-1)?.type;
+    assert.equal(last("verified"), "call_succeeded");
+    assert.equal(last("denied"), "final_check_denied");
+    assert.equal(last("proposed"), undefined);
+    assert.equal(last("needs_owner"), "reconcile_started");
+    assert.equal(last(null), "reconcile_started");
+  });
+});
+
+// Why: a route is the only way to `delivered`, so a finding or an escalation must not reach it by any edge.
+test("only a pass follows an edge to a successful end", () => {
+  const shipped = workType("build", "ship");
+  const definition = valid({
+    ...shipped,
+    edges: [
+      ...shipped.edges,
+      { edgeId: "loose", from: "ship", onOutcome: "escalated", to: { variant: "terminate", outcomeId: "delivered" } },
+    ],
+  });
+  const exited = (findings: string[]): Extract<StageState, { tag: "exited" }> => ({
+    tag: "exited",
+    traversal: { itemId: "item-1" as ItemId, stageId: "ship", traversalSeq: 1 },
+    outcome: { variant: "passed" },
+    findings,
+  });
+  const to = (findings: string[], exit: Parameters<typeof decisions.nextStage>[2]) =>
+    decisions.nextStage(definition, exited(findings), exit, {}).to;
+  assert.equal(to([], { result: "shipped" }), "delivered");
+  assert.equal(to(["f-1"], { result: "finding", findingId: "f-1", kind: "ship_condition_unmet" }), "stage");
+  assert.equal(to(["f-1"], { result: "escalated", findingId: "f-1", reason: "no_approval" }), "stopped");
+});
