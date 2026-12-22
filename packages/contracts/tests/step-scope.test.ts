@@ -94,7 +94,7 @@ test("all ten step-scope vectors give their expected digest or are rejected", ()
 
 // Why: the vectors only prove the rule if the listed digests relate as the spec says: an
 // invocation key must change with the revision, the evidence and the condition order, must not
-// change with key order or the A6 field names, and hashing the A6 view directly must not collide.
+// change with key order or the view's field names, and hashing the view directly must not collide.
 test("the vectors relate as the rule requires", () => {
   const d1 = expected("v01-base");
   assert.equal(expected("v05-key-order"), d1);
@@ -127,4 +127,18 @@ test("the entry type refuses a stepScopeDigest field", () => {
   const stale = expected("v01-base");
   // @ts-expect-error: stepScopeDigest is not part of the hashed entry.
   assert.throws(() => stepScopeDigest({ ...entry("v01-base"), stepScopeDigest: stale }), InvalidStepScope);
+});
+
+// Why: an input that names two step identities (a view field and the entry field it maps to), or
+// carries an undefined field, must fail with the one error callers catch, never hash quietly.
+test("ambiguous or undefined fields are refused with InvalidStepScope", () => {
+  const v07 = vectors.get("v07-a6-view");
+  if (v07?.function !== "toApprovalStepScope+stepScopeDigest") throw new Error("v07 is not a view vector");
+  const twoIds = { ...v07.input, stepId: "deploy" };
+  assert.throws(() => toApprovalStepScope(twoIds), /stepId/);
+  const withUndefined = { ...entry("v02-artifact-revision"), artifactRevision: undefined };
+  // @ts-expect-error: undefined is not an absent field; the runtime check matters for untyped callers.
+  assert.throws(() => stepScopeDigest(withUndefined), InvalidStepScope);
+  const withExtra = { ...entry("v01-base"), extra: "x" };
+  assert.throws(() => stepScopeDigest(withExtra), /must NOT have additional properties: extra/);
 });

@@ -134,10 +134,19 @@ const validateStored = ajv.compile({
   additionalProperties: false,
 });
 
-function check(validate: ValidateFunction, value: unknown): void {
+function check(validate: ValidateFunction, value: object): void {
+  // The validator skips a property whose value is undefined; refuse it here, under the same error.
+  const undefinedKeys = Object.entries(value).filter(([, v]) => v === undefined);
+  if (undefinedKeys.length > 0) {
+    throw new InvalidStepScope(undefinedKeys.map(([k]) => `/${k} is undefined; leave an absent field out`));
+  }
   if (validate(value)) return;
   throw new InvalidStepScope(
-    (validate.errors ?? []).map((e) => `${e.instancePath || "/"} ${e.message ?? "is invalid"}`),
+    (validate.errors ?? []).map((e) => {
+      const extra: unknown = e.params.additionalProperty;
+      const text = `${e.instancePath || "/"} ${e.message ?? "is invalid"}`;
+      return typeof extra === "string" ? `${text}: ${extra}` : text;
+    }),
   );
 }
 
@@ -154,12 +163,17 @@ export function verifyStepScopeDigest(entry: ApprovalStepScope): boolean {
   return stepScopeDigest(rest) === stored;
 }
 
-/** Maps a view's field names onto the entry's. Unknown fields are kept, so validation still sees them. */
+/**
+ * Maps a view's field names onto the entry's. Unknown fields are kept, so validation still sees
+ * them; a view that also carries an entry name it maps to (`stepId`, `action`, `targetRef`) is refused.
+ */
 export function toApprovalStepScope(view: StepScopeView & { readonly stepScopeDigest: Digest }): ApprovalStepScope;
 export function toApprovalStepScope(
   view: Omit<StepScopeView, "stepScopeDigest">,
 ): Omit<ApprovalStepScope, "stepScopeDigest">;
 export function toApprovalStepScope(view: StepScopeView): Omit<ApprovalStepScope, "stepScopeDigest"> {
   const { stepKey, effectClass, target, ...rest } = view;
+  const clashes = ["stepId", "action", "targetRef"].filter((name) => Object.hasOwn(rest, name));
+  if (clashes.length > 0) throw new InvalidStepScope(clashes.map((name) => `/${name} is also given by the view`));
   return { ...rest, stepId: stepKey, action: effectClass, targetRef: target };
 }

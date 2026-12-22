@@ -1,6 +1,6 @@
 {
   "vector": "v08-a6-view-hashed-directly",
-  "description": "The same A6 view hashed directly with digest(): must differ from v01, which is why only stepScopeDigest is called",
+  "description": "The same view hashed directly with digest(): must differ from v01, which is why only stepScopeDigest is called",
   "function": "digest",
   "input": {
     "operationKey": "op-0001",

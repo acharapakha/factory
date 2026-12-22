@@ -1,6 +1,6 @@
 {
   "vector": "v07-a6-view",
-  "description": "The A6 StepScope view of v01, mapped by toApprovalStepScope: same digest as v01",
+  "description": "The view of v01 under the alternate field names (stepKey, effectClass, target), mapped by toApprovalStepScope: same digest as v01",
   "function": "toApprovalStepScope+stepScopeDigest",
   "input": {
     "operationKey": "op-0001",
