@@ -178,6 +178,8 @@ const ANNOTATIONS = new Set([
   "deprecated",
 ]);
 const MAX_DEPTH = 16;
+/** The scalar types of JSON Schema. */
+const SCALARS: ReadonlySet<string> = new Set(["string", "number", "integer", "boolean", "null"]);
 /** Keys of a closed object. */
 const OBJECT_KEYS = new Set(["type", "additionalProperties", "properties", "required"]);
 /** Keys that change what a schema accepts in ways C6 does not follow. */
@@ -192,6 +194,10 @@ const UNREAD = [
   "dependencies",
   "dependentSchemas",
   "unevaluatedProperties",
+  "prefixItems",
+  "additionalItems",
+  "contains",
+  "unevaluatedItems",
   "x-factory-generic",
 ];
 /** Extension keys that only annotate; the map and generic markers change the shape. */
@@ -249,6 +255,7 @@ function openness(
   const map = get("x-factory-map");
   if (map !== undefined) {
     if (root) return "is a map, a generic envelope";
+    if (types === undefined || types.length !== 1 || types[0] !== "object") return "is a map without type: object";
     if (typeof map !== "object" || map === null || typeof Reflect.get(map, "key") !== "string")
       return "is a map without a declared key";
     const values = openness(get("additionalProperties"), schemas, depth + 1, false);
@@ -257,7 +264,7 @@ function openness(
   if (types?.includes("object") === true || "properties" in schema || "additionalProperties" in schema) {
     if (
       types === undefined ||
-      !types.every((t) => t === "object" || t === "null") ||
+      !types.every((t) => t === "object" || (t === "null" && !root)) ||
       get("additionalProperties") !== false
     )
       return "is not an object with additionalProperties: false";
@@ -279,7 +286,10 @@ function openness(
     const items = openness(get("items"), schemas, depth + 1, false);
     return items === undefined ? undefined : `has items that ${items}`;
   }
-  if (types !== undefined && types.length > 0) return undefined;
+  if (types !== undefined && types.length > 0) {
+    const unknown = types.filter((t) => !SCALARS.has(t));
+    return unknown.length === 0 ? undefined : `has the type ${unknown.join(", ")}, which JSON Schema does not define`;
+  }
   if (get("const") !== undefined || Array.isArray(get("enum"))) return undefined;
   return "accepts any value";
 }
@@ -363,6 +373,14 @@ export function checkContracts(root: string, units: readonly Unit[]): Finding[] 
       );
   }
   const byName = new Map(features.map((f) => [f.name, f] as const));
+  // Owners may be features or domains that exist, built or not yet implementing anything.
+  const owners = new Set(
+    units.flatMap((unit) =>
+      unit.placement.ok && (unit.placement.kind === "feature" || unit.placement.kind === "domain")
+        ? [unit.placement.name]
+        : [],
+    ),
+  );
 
   // Charter → declaration: every name declared, of the right kind, with this feature among its parties.
   const implementers = new Map<string, Set<string>>();
@@ -437,6 +455,12 @@ export function checkContracts(root: string, units: readonly Unit[]): Finding[] 
         "two-implementers",
         file,
         `${id} is implemented by ${claimed.join(" and ")}. Keep it in ${declaration.owner} only`,
+      );
+    else if (!owners.has(declaration.owner))
+      add(
+        "wrong-implementer",
+        file,
+        `${id} is declared for ${declaration.owner}, which is no feature or domain of the workspace. Fix the owner, or add the unit first`,
       );
     else if (claimed.length === 1 && claimed[0] !== declaration.owner)
       add(
