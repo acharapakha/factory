@@ -1,0 +1,55 @@
+{
+  "description": "Telemetry exporter of one signal: exports while the collector answers, drops records after repeated failures, and probes with one batch after a backoff",
+  "initial": "exporting",
+  "states": ["exporting", "degraded_drop", "probing", "closed"],
+  "final": ["closed"],
+  "events": ["export_succeeded", "export_failed", "probe_due", "shutdown"],
+  "transitions": [
+    {
+      "from": "exporting",
+      "event": "export_succeeded",
+      "to": "exporting"
+    },
+    {
+      "from": "exporting",
+      "event": "export_failed",
+      "to": "exporting",
+      "guard": "below_threshold"
+    },
+    {
+      "from": "exporting",
+      "event": "export_failed",
+      "to": "degraded_drop"
+    },
+    {
+      "from": "degraded_drop",
+      "event": "probe_due",
+      "to": "probing"
+    },
+    {
+      "from": "probing",
+      "event": "export_succeeded",
+      "to": "exporting"
+    },
+    {
+      "from": "probing",
+      "event": "export_failed",
+      "to": "degraded_drop"
+    },
+    {
+      "from": "exporting",
+      "event": "shutdown",
+      "to": "closed"
+    },
+    {
+      "from": "degraded_drop",
+      "event": "shutdown",
+      "to": "closed"
+    },
+    {
+      "from": "probing",
+      "event": "shutdown",
+      "to": "closed"
+    }
+  ]
+}

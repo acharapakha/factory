@@ -6,6 +6,10 @@ owner: core
 imports: []
 external: []
 entries:
+  - ./attach-view
+  - ./attach-view/conformance
+  - ./step-up
+  - ./step-up/conformance
   - ./secret-store
   - ./secret-store/conformance
   - ./worker-runtime
@@ -28,6 +32,13 @@ The typed contracts the factory uses for any product a user might swap: trackers
 
 ## Interface
 
+- `./attach-view` exposes `AttachView`. A host starts a private view, appends validated metadata and opens read-only terminals under a continuously verified grant. Handles are local. Close and stop are idempotent.
+- `./attach-view/conformance` registers `attachViewConformance(label, open)` with synthetic grants and real terminals. It checks isolation, bounded display, input rejection, renewal and teardown.
+- `./step-up` exposes the `StepUp` port for one authenticated owner. `capabilities()` identifies the connector and `health()` checks readiness without changing owner state.
+  - `challenge(approvalId, aggregateDigest)` returns a challenge ID on success. `verify(challengeId, code, expectedDigest)` returns a `StepUpRef` bound to that challenge, approval and digest. Both use `StepUpResult`. No answer or seed leaves the port.
+  - Wrong answers, replays and digest mismatches count across all challenges. `attemptsLeft` reports the owner's remaining attempts. The fifth consecutive failure closes all challenges and locks the owner for fifteen minutes. Only that call signals an owner notice. Success or lock expiry resets the count.
+  - Challenges expire after five minutes. Opening a challenge closes all expired challenges. A wall clock correction cannot extend a challenge or alter the lock duration. Issue and verification serialize across the owner. Only the winning answer spends a credential.
+- `./step-up/conformance` exposes `stepUpConformance(label, open, { validCode, otherCode, seed })`. Each case gets a fresh binding with a controlled clock and two distinct valid answers. The suite checks races, read-only health and disclosure of either answer or the fixture seed in results, errors and output.
 - `./secret-store`: the `SecretStore` port.
   - `capabilities()` declares the port, the connector and `atomicPut: true`; `health()` reports `ok` or `unavailable` with a reason that names no value.
   - `get(name)` returns the whole value as a `Secret`.
