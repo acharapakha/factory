@@ -10,29 +10,28 @@ external: []
 
 # connector-comms-cli (module)
 
-Implements the `comms` port for the pull-only CLI channel. It renders a fixed, content-free availability marker for an already committed desk entry revision so disconnected CLI clients retrieve the full presentation through authorized project reads.
+Implements the `comms` port for the command line. A notice is a fixed marker that names one desk entry revision; the person reads the entry itself through the project API, whenever a client next connects. It exists so an owner without any chat product still gets every notice.
 
 ## Boundary
 
-- **Owns:** CLI capability and `owner_notice` effect declaration, live binding and project-boundary fact reporting, deterministic canonical UTF-8 `{ entryId, revision }` marker rendering with monotonic label and provenance joining, 1 MiB UTF-8 plain-detail size enforcement, per-step tuple pinning, and fresh observation-backed probe classification.
-- **Does not own:** desk storage, command receipts, policy reach evaluation, dispatch retry scheduling, channel binding storage, or client HTTP/SSE polling. Holds no database write grant, file-system store, shell execution, or outbound push transport, and never sends on its own.
-- **May import:** `contracts`, its own port (`ports/comms`), and Node built-in modules.
+- **Owns:** the CLI's capabilities and effect declaration, the marker and its digest, the delivery reference, and the comparison of the binding, the notice and an observation with the pinned operation.
+- **Does not own:** desk entries, the durable operation and its retries, reach (policy computes it), the binding store, or the client that reads entries. It has no write grant, storage, shell or outbound transport.
+- **May import:** `contracts`, its own port and Node's built-in modules.
 
 ## Interface
 
-- `cliComms(options: CliCommsOptions): Comms<DeskBody>` constructs a pull-only CLI channel connector bound to one `projectId`, `bindingId`, `bindingRevision`, `targetRef`, and `ownerId`. Invalid identifiers throw a value-free `RangeError`.
-  - `readBindingState` optionally supplies uncached live binding enablement, revision, owner, and boundary facts; `onSend` is an optional test seam for simulating mid-send disablement or lost acknowledgements.
-- `capabilities()` declares `port: "comms"`, `connectorId: "connector-comms-cli"`, `buttons: false`, `threads: false`, `richContent: false`, `push: false`, `maxBytes: 1_048_576` (`CLI_MAX_PLAIN_BYTES`), and the `owner_notice` `EffectDeclaration` (`tier: "T1"`, `reach_floor: "project_inert"`, `shipping: false`, `caller_controlled: []`, `live_facts: ["audience", "triggers_executor"]`, `absenceAuthoritativeAfter: "never"`).
-- `health()` checks live binding readiness without mutating state and reports `ok` or content-free `unavailable`.
-- `liveFacts(target)` enforces enabled-binding, owner, and binding-revision preconditions outside `live_facts`, verifies the target against the project boundary, preserves observed facts when another probe times out (`"unknown"`), and never supplies `reach`.
-- `render(destination, notice, labels)` validates closed `Destination`, `Labels`, and `DeskBody` inputs, enforces inert owner-only destinations and the 1 MiB UTF-8 plain-text limit without truncation, joins all input and nested labels and provenance monotonically, and outputs only the canonical UTF-8 `{ entryId, revision }` JSON marker (`CLI_MARKER_CONTENT_TYPE`, `CLI_RENDERER_REVISION`) with its SHA-256 byte digest.
-- `send(input)` rechecks live enablement, owner recipient, target, labels, and exact canonical marker digest before returning deterministic `cliDeliveryRef(...)`; identical replays return the same reference while drift or tuple changes fail closed as `conflict`.
-- `probe(input)` compares the broker's fresh protected `observation` against the bound target, call keys, input digest, and canonical marker digest, never accepting a cached render as proof. Returns `present_matching`, `present_conflicting`, non-authoritative `absent`, or `ProbeFailure` when unreadable or disabled.
+- `cliComms({ target, observe }): Comms<CliBody>` serves the one binding revision `target` names; a malformed identifier throws a `RangeError` that does not repeat it. `observe` is required and is called afresh for every health check, live-facts read, send and probe; a rejection counts as unreadable.
+- `CliBody` is the contract's `Content` envelope around a `DeskBody`. The plain text travels beside it in the notice.
+- `CliBinding` is what `observe` returns: whether the binding is enabled, its current target and its live facts.
+- `capabilities()`: no buttons, threads, rich content or push; 1 MiB of UTF-8 plain text; tier T1 with a `project_inert` floor. `live_facts` names the audience, the recipient's egress and the triggered executors, so policy treats any of them as unknown when it is missing. An absence is never authoritative.
+- `render` validates the destination, both label sets and the inline body with the contract validators, then runs the contract rules once with the bound project. An approval must name the notice's own entry and revision. Its view's and evidence's provenance is carried along.
+- `send` rebuilds the marker from the operation and compares it with the notice given, then observes the binding. It dispatches nothing: the entry is already where the person reads it. So it never answers `uncertain`.
+- `probe` answers with contract-valid `ProbeResult` or `ProbeFailure` values. It fails while the binding is disabled, changed or not proven safe.
 
 ## Threat model
 
-Automatic notifications, terminal previews, and markers must never disclose untrusted or sensitive project text, inject terminal escape or bidirectional control sequences, trigger remote fetches, or require recursive approval to notify about an approval. Rendering only canonical server `{ entryId, revision }` identifiers keeps the channel representation inert while still checking complete plain-detail size and monotonic labels before dispatch. Because the connector holds no database grant, probing trusts only fresh broker-supplied observations and treats access loss or disabled bindings as `ProbeFailure` rather than absence.
+A marker is shown unasked, on a terminal that runs escape sequences and may open links. It is therefore built from validated identifiers alone and never from notice text. Notices about approvals need no approval of their own only while they reach one owner inside the project; every unproven or changed fact therefore refuses. Errors hold fixed codes, never content.
 
 ## State
 
-Per-instance in-memory map of dispatched step and notice tuples (`stepKey` and `noticeKey`) used to detect conflicting replays within a worker lifetime. Durability lives in the committed desk entry and broker step evidence; a restarted instance reconciles ambiguous calls through `probe` from fresh observations alone.
+None. Every answer follows from the arguments and a fresh observation.
