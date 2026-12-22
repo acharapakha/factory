@@ -183,6 +183,15 @@ function writer(feed: Socket) {
   };
 }
 
+function running(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
 // A foreground server gives us a child we can wait for even if its socket is replaced.
 function startServer(dir: string, path: string, failed: () => void) {
   const child = spawn("tmux", ["-D", "-f", "/dev/null", "-S", path], { cwd: dir, env, stdio: "ignore" });
@@ -266,6 +275,9 @@ function startServer(dir: string, path: string, failed: () => void) {
     await exited;
     clearTimeout(force);
     clearTimeout(deadline);
+    // The server can exit first. Only wait here: its pid may belong to another process by now, so never signal it.
+    const limit = Date.now() + timeout;
+    while (renderer && running(renderer) && Date.now() < limit) await delay(10);
   }
   return { startPane, stop };
 }

@@ -1,0 +1,12 @@
+{
+  "value": {
+    "runId": "run-1",
+    "assignmentId": "asgn-1",
+    "leaseId": "lease-1",
+    "leaseGeneration": 1,
+    "reason": "run_enters_wait",
+    "stageDeclaresHold": true,
+    "verificationRef": "step-1",
+    "holdMaxMs": 14400000
+  }
+}

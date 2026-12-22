@@ -1,0 +1,10 @@
+{
+  "value": {
+    "requestId": "req-1",
+    "resourceIds": ["res-1"],
+    "itemId": "item-1",
+    "assignmentId": "asgn-1",
+    "runId": "run-1",
+    "reasonCode": "wait_cycle"
+  }
+}

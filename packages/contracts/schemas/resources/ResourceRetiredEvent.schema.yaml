@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:resources:ResourceRetiredEvent:1
+title: ResourceRetiredEvent
+description: >-
+  Payload of factory.resource.retired.v1: a resource cleared its last lease and is retired.
+type: object
+additionalProperties: false
+required: [resourceId, drainedRequestCount]
+properties:
+  resourceId: { $ref: "urn:factory:common:Id:1" }
+  drainedRequestCount: { type: integer, minimum: 0, maximum: 9007199254740991 }

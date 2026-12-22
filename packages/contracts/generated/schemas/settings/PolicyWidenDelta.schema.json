@@ -1,0 +1,488 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:factory:settings:PolicyWidenDelta:1",
+  "title": "PolicyWidenDelta",
+  "description": "An explicit project widening of one policy key relative to the pack preset baseline; never above a stricter user value.",
+  "type": "object",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+      "properties": {
+        "widen": {
+          "const": true
+        },
+        "targetKey": {
+          "const": "policy.preset"
+        },
+        "fromBaseline": {
+          "type": "string",
+          "enum": ["observe", "restricted", "supervised", "standard"]
+        },
+        "toValue": {
+          "type": "string",
+          "enum": ["observe", "restricted", "supervised", "standard"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citationRef": {
+          "$ref": "urn:factory:common:Id:1"
+        },
+        "expiresAt": {
+          "$ref": "urn:factory:common:Instant:1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+      "properties": {
+        "widen": {
+          "const": true
+        },
+        "targetKey": {
+          "const": "policy.approval.t2_quorum_allowed"
+        },
+        "fromBaseline": {
+          "type": "boolean"
+        },
+        "toValue": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citationRef": {
+          "$ref": "urn:factory:common:Id:1"
+        },
+        "expiresAt": {
+          "$ref": "urn:factory:common:Instant:1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+      "properties": {
+        "widen": {
+          "const": true
+        },
+        "targetKey": {
+          "const": "approvals.approver"
+        },
+        "fromBaseline": {
+          "type": "string",
+          "enum": ["owner", "delegated_role"]
+        },
+        "toValue": {
+          "type": "string",
+          "enum": ["owner", "delegated_role"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citationRef": {
+          "$ref": "urn:factory:common:Id:1"
+        },
+        "expiresAt": {
+          "$ref": "urn:factory:common:Instant:1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+      "properties": {
+        "widen": {
+          "const": true
+        },
+        "targetKey": {
+          "const": "project.ship_gate.policy"
+        },
+        "fromBaseline": {
+          "type": "string",
+          "enum": ["always_ask", "two_way_auto"]
+        },
+        "toValue": {
+          "type": "string",
+          "enum": ["always_ask", "two_way_auto"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citationRef": {
+          "$ref": "urn:factory:common:Id:1"
+        },
+        "expiresAt": {
+          "$ref": "urn:factory:common:Instant:1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+      "properties": {
+        "widen": {
+          "const": true
+        },
+        "targetKey": {
+          "const": "project.boundary"
+        },
+        "fromBaseline": {
+          "type": "array",
+          "uniqueItems": true,
+          "x-factory-set": true,
+          "items": {
+            "$ref": "urn:factory:common:Id:1"
+          }
+        },
+        "toValue": {
+          "type": "array",
+          "uniqueItems": true,
+          "x-factory-set": true,
+          "items": {
+            "$ref": "urn:factory:common:Id:1"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citationRef": {
+          "$ref": "urn:factory:common:Id:1"
+        },
+        "expiresAt": {
+          "$ref": "urn:factory:common:Instant:1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+      "properties": {
+        "widen": {
+          "const": true
+        },
+        "targetKey": {
+          "const": "project.trust.sources"
+        },
+        "fromBaseline": {
+          "type": "array",
+          "uniqueItems": true,
+          "x-factory-set": true,
+          "items": {
+            "$ref": "urn:factory:common:Id:1"
+          }
+        },
+        "toValue": {
+          "type": "array",
+          "uniqueItems": true,
+          "x-factory-set": true,
+          "items": {
+            "$ref": "urn:factory:common:Id:1"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citationRef": {
+          "$ref": "urn:factory:common:Id:1"
+        },
+        "expiresAt": {
+          "$ref": "urn:factory:common:Instant:1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+      "properties": {
+        "widen": {
+          "const": true
+        },
+        "targetKey": {
+          "const": "taint.pinned_dependencies"
+        },
+        "fromBaseline": {
+          "type": "string",
+          "enum": ["untrusted", "trusted"]
+        },
+        "toValue": {
+          "type": "string",
+          "enum": ["untrusted", "trusted"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citationRef": {
+          "$ref": "urn:factory:common:Id:1"
+        },
+        "expiresAt": {
+          "$ref": "urn:factory:common:Instant:1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+      "properties": {
+        "widen": {
+          "const": true
+        },
+        "targetKey": {
+          "const": "ci.tainted_mode"
+        },
+        "fromBaseline": {
+          "type": "string",
+          "enum": ["deny", "after_approval", "restricted_runner"]
+        },
+        "toValue": {
+          "type": "string",
+          "enum": ["deny", "after_approval", "restricted_runner"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citationRef": {
+          "$ref": "urn:factory:common:Id:1"
+        },
+        "expiresAt": {
+          "$ref": "urn:factory:common:Instant:1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+      "properties": {
+        "widen": {
+          "const": true
+        },
+        "targetKey": {
+          "const": "project.ci.runners"
+        },
+        "fromBaseline": {
+          "type": "array",
+          "uniqueItems": true,
+          "x-factory-set": true,
+          "items": {
+            "$ref": "urn:factory:common:Id:1"
+          }
+        },
+        "toValue": {
+          "type": "array",
+          "uniqueItems": true,
+          "x-factory-set": true,
+          "items": {
+            "$ref": "urn:factory:common:Id:1"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citationRef": {
+          "$ref": "urn:factory:common:Id:1"
+        },
+        "expiresAt": {
+          "$ref": "urn:factory:common:Instant:1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+      "properties": {
+        "widen": {
+          "const": true
+        },
+        "targetKey": {
+          "const": "research.sensitive_web"
+        },
+        "fromBaseline": {
+          "type": "string",
+          "enum": ["deny", "release", "trusted_origins", "deterministic_release"]
+        },
+        "toValue": {
+          "type": "string",
+          "enum": ["deny", "release", "trusted_origins", "deterministic_release"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citationRef": {
+          "$ref": "urn:factory:common:Id:1"
+        },
+        "expiresAt": {
+          "$ref": "urn:factory:common:Instant:1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+      "properties": {
+        "widen": {
+          "const": true
+        },
+        "targetKey": {
+          "const": "research.release.max_bytes"
+        },
+        "fromBaseline": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "toValue": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citationRef": {
+          "$ref": "urn:factory:common:Id:1"
+        },
+        "expiresAt": {
+          "$ref": "urn:factory:common:Instant:1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+      "properties": {
+        "widen": {
+          "const": true
+        },
+        "targetKey": {
+          "const": "research.trusted_origins"
+        },
+        "fromBaseline": {
+          "type": "array",
+          "uniqueItems": true,
+          "x-factory-set": true,
+          "items": {
+            "type": "string",
+            "pattern": "^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$"
+          }
+        },
+        "toValue": {
+          "type": "array",
+          "uniqueItems": true,
+          "x-factory-set": true,
+          "items": {
+            "type": "string",
+            "pattern": "^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citationRef": {
+          "$ref": "urn:factory:common:Id:1"
+        },
+        "expiresAt": {
+          "$ref": "urn:factory:common:Instant:1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+      "properties": {
+        "widen": {
+          "const": true
+        },
+        "targetKey": {
+          "const": "policy.research.mode"
+        },
+        "fromBaseline": {
+          "type": "string",
+          "enum": ["code_only", "code_first", "web_only"]
+        },
+        "toValue": {
+          "type": "string",
+          "enum": ["code_only", "code_first", "web_only"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citationRef": {
+          "$ref": "urn:factory:common:Id:1"
+        },
+        "expiresAt": {
+          "$ref": "urn:factory:common:Instant:1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+      "properties": {
+        "widen": {
+          "const": true
+        },
+        "targetKey": {
+          "const": "project.knowledge.shared_scopes"
+        },
+        "fromBaseline": {
+          "type": "array",
+          "uniqueItems": true,
+          "x-factory-set": true,
+          "items": {
+            "$ref": "urn:factory:common:Id:1"
+          }
+        },
+        "toValue": {
+          "type": "array",
+          "uniqueItems": true,
+          "x-factory-set": true,
+          "items": {
+            "$ref": "urn:factory:common:Id:1"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "citationRef": {
+          "$ref": "urn:factory:common:Id:1"
+        },
+        "expiresAt": {
+          "$ref": "urn:factory:common:Instant:1"
+        }
+      }
+    }
+  ],
+  "discriminator": {
+    "propertyName": "targetKey"
+  }
+}

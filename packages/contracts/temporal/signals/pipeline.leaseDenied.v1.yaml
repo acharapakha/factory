@@ -1,0 +1,15 @@
+id: pipeline.leaseDenied.v1
+kind: signal
+owner: pipeline
+callers:
+  - resources.dispatcher
+receivers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:resources:LeaseDeniedSignal:1
+identity: requestIdentity
+authority: authenticatedDispatcher
+evidence:
+  - LeaseDenied
+failures: []
+lifecycle: published
+version: 1.0.0

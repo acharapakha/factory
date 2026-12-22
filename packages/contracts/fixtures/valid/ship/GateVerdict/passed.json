@@ -1,7 +1,7 @@
 {
   "value": {
     "variant": "passed",
-    "findingRefs": [],
-    "ballotSetRef": "b-1"
+    "assessmentRef": "assess-1",
+    "ballotSetRef": "ballots-1"
   }
 }

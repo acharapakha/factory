@@ -1,0 +1,24 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanStepSummary:1
+title: HumanStepSummary
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  One entry in the list returned by GET /v1/projects/{projectId}/human-steps.
+type: object
+additionalProperties: false
+required: [stepId, projectId, state, recipe, goal, waitingCount, createdAt]
+properties:
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  state:
+    type: string
+    enum: [preparing, with_human, reported, verifying, done, cancelled]
+  recipe: { $ref: "urn:factory:human-desk:HumanStepRecipe:1" }
+  goal: { type: string, minLength: 1, maxLength: 500 }
+  waitingCount:
+    type: integer
+    minimum: 0
+    maximum: 9007199254740991
+  createdAt: { $ref: "urn:factory:common:Instant:1" }
+  nextCheckAt: { $ref: "urn:factory:common:Instant:1" }

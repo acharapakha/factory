@@ -1,0 +1,34 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:ObservationDiagnosis:1
+title: ObservationDiagnosis
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  One structured finding from checking an external system for a human step. Carries only a closed
+  diagnosis code and an optional validated identifier; no raw text or upstream message travels in an
+  observation. Trusted human-readable messages are rendered locally from code and target.
+type: object
+additionalProperties: false
+required: [code]
+properties:
+  code:
+    type: string
+    enum:
+      - missing_binding
+      - binding_unverified
+      - binding_failing
+      - credential_not_updated
+      - previous_value_still_valid
+      - invalid_private_key
+      - app_credentials_invalid
+      - installation_not_found
+      - installation_suspended
+      - missing_permission
+      - excessive_permission
+      - repository_not_accessible
+      - poc_protection_not_enforced
+      - oauth_token_rejected
+      - organization_mismatch
+      - team_not_accessible
+      - health_check_failed
+  target: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$" }

@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:ScheduleDuration:1
+title: ScheduleDuration
+description: >-
+  A positive compact settings duration of at least 1 millisecond and within safe integer milliseconds,
+  used by schedule settings whose resolved millisecond values must stay within [1, MAX_SAFE_INTEGER].
+type: string
+pattern: ^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$

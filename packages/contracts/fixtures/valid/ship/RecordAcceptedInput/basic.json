@@ -1,0 +1,12 @@
+{
+  "value": {
+    "scope": {
+      "projectId": "proj-1",
+      "itemId": "item-1",
+      "traversalId": "trav-1"
+    },
+    "operationKey": "op-1",
+    "approvalId": "appr-1",
+    "mergeStepId": "merge"
+  }
+}

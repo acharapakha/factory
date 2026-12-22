@@ -1,0 +1,55 @@
+{
+  "value": {
+    "stepId": "hs-1",
+    "projectId": "proj-1",
+    "state": "with_human",
+    "recipe": {
+      "variant": "connector_setup",
+      "bindingRef": "bind-gh-1"
+    },
+    "assignee": {
+      "kind": "human",
+      "actorId": "owner-1",
+      "instanceId": "inst-1"
+    },
+    "instructions": {
+      "goal": "Install and bind the GitHub App for acme/app.",
+      "whyHuman": "Creating a GitHub App installation requires repository owner authorization.",
+      "removal": "Once bound, the factory reuses the installation.",
+      "environment": { "kind": "both" },
+      "actions": [
+        {
+          "variant": "command",
+          "text": "factory secrets set github.app_key --binding bind-gh-1"
+        }
+      ],
+      "success": ["The binding check passes."],
+      "failureModes": [],
+      "reportBack": "Run factory steps report <id> done.",
+      "missing": [{ "code": "missing_binding", "target": "bind-gh-1" }],
+      "agentReason": "Opening a pull request failed because no GitHub credential is bound."
+    },
+    "reports": {
+      "items": [
+        {
+          "reportId": "rep-1",
+          "outcome": "unsure",
+          "text": "Installed the app but saw a warning.",
+          "disposition": "accepted",
+          "receivedAt": "2026-12-22T10:05:00.000Z"
+        }
+      ],
+      "nextCursor": "rep_page_2"
+    },
+    "waiters": {
+      "items": [
+        {
+          "assignmentId": "asgn-1",
+          "itemId": "item-1"
+        }
+      ],
+      "nextCursor": "waiter_page_2"
+    },
+    "createdAt": "2026-12-22T10:00:00.000Z"
+  }
+}
