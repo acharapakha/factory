@@ -1,8 +1,8 @@
 // The gitleaks-backed scanner. At open, the binary is read once through a descriptor that
 // refuses links, and its SHA-256 checked against the pin. Each scan writes those verified bytes
 // into a fresh private (0700) folder and runs that copy, so what runs is what was hashed: no
-// later change to the original path can swap it. The input goes in on stdin; the report comes
-// back on stdout with every value redacted, and only rule ids and locations are kept from it.
+// later change to the original path can swap it. Scans read a redacted report. Only a separate
+// containment run can hand a single capture to the caller's in-memory consumer.
 
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
@@ -25,6 +25,8 @@ export interface Finding {
   readonly startColumn: number;
   readonly endLine: number;
   readonly endColumn: number;
+  /** Binds a saved finding to its input and rules. Required for extraction. */
+  readonly scanDigest?: string;
 }
 
 export type ScanError =
@@ -41,6 +43,8 @@ export type ScanError =
   | { readonly kind: "decode-depth-exceeded"; readonly limit: number }
   | { readonly kind: "decode-budget-exceeded"; readonly limit: number }
   | { readonly kind: "report-malformed" }
+  | { readonly kind: "extraction-refused" }
+  | { readonly kind: "consume-failed" }
   | { readonly kind: "workspace-failed"; readonly code: string };
 
 export interface ScanLimits {
@@ -88,11 +92,19 @@ export interface Scanner {
   scan(bytes: Uint8Array): Promise<Result<readonly Finding[], ScanError>>;
 }
 
+type WriteResult = { readonly ok: boolean };
+type Consume = (secret: Uint8Array) => void | WriteResult | Promise<void> | Promise<WriteResult>;
+
+export interface TrustedScanner extends Scanner {
+  /** For containment only. The bytes are cleared when the consumer settles. */
+  extractSecret(bytes: Uint8Array, finding: Finding, consume: Consume): Promise<Result<void, ScanError>>;
+}
+
 /**
  * Reads the binary (absolute, no link on its path, a regular file whose SHA-256 is the
  * pinned one for this platform) and returns a scanner that runs exactly those bytes.
  */
-export async function openScanner(options: ScannerOptions): Promise<Result<Scanner, ScanError>> {
+export async function openScanner(options: ScannerOptions): Promise<Result<TrustedScanner, ScanError>> {
   const limits = resolveLimits(options.limits);
   if (!limits.ok) return limits;
   const target = gitleaksTarget(process.platform, process.arch);
@@ -102,7 +114,27 @@ export async function openScanner(options: ScannerOptions): Promise<Result<Scann
   if (!isAbsolute(options.binaryPath)) return err({ kind: "binary-path-not-absolute" });
   const binary = await readVerified(options.binaryPath, GITLEAKS.targets[target].binarySha256);
   if (!binary.ok) return binary;
-  return ok({ scan: (bytes) => scan(binary.value, bytes, limits.value) });
+  return ok({
+    scan: (bytes) =>
+      withReport(binary.value, bytes, limits.value, "scan", (report, digest) =>
+        parseReport(report.toString("utf8"), digest),
+      ),
+    extractSecret: async (bytes, finding, consume) => {
+      if (finding?.kind !== "rule") return err({ kind: "extraction-refused" });
+      const { rule, startLine, startColumn, endLine, endColumn, scanDigest } = finding;
+      if (
+        typeof scanDigest !== "string" ||
+        !isRule(rule) ||
+        ![startLine, startColumn, endLine, endColumn].every(isPosition)
+      ) {
+        return err({ kind: "extraction-refused" });
+      }
+      const template = extractionTemplate({ rule, startLine, startColumn, endLine, endColumn });
+      return withReport(binary.value, bytes, limits.value, { scanDigest, template }, (report) =>
+        consumeMatch(report, consume),
+      );
+    },
+  });
 }
 
 function resolveLimits(given: Partial<ScanLimits> | undefined): Result<ScanLimits, ScanError> {
@@ -142,33 +174,81 @@ async function readVerified(path: string, expectedSha256: string): Promise<Resul
   }
 }
 
-async function scan(
+// Only the validated rule id and integer coordinates enter the template. Compare captures
+// inside gitleaks so only one distinct, nonempty capture leaves it, prefixed by its byte count.
+function extractionTemplate({ rule, startLine, startColumn, endLine, endColumn }: Omit<Finding, "kind">): string {
+  return `{{- $capture := "" -}}
+    {{- range . -}}
+      {{- if and (eq .RuleID "${rule}") (eq .StartLine ${startLine}) (eq .StartColumn ${startColumn})
+                 (eq .EndLine ${endLine}) (eq .EndColumn ${endColumn}) -}}
+        {{- if or (not .Secret) (and $capture (ne $capture .Secret)) -}}
+          {{- $capture = "" -}}
+          {{- break -}}
+        {{- end -}}
+        {{- $capture = .Secret -}}
+      {{- end -}}
+    {{- end -}}
+    {{- if $capture -}}{{len $capture}}\n{{$capture}}{{- end -}}`;
+}
+
+async function consumeMatch(report: Buffer, consume: Consume): Promise<Result<void, ScanError>> {
+  const start = report.indexOf(0x0a) + 1;
+  const length = report.length - start;
+  if (start === 0 || length === 0 || !report.subarray(0, start).equals(Buffer.from(`${length}\n`))) {
+    return err({ kind: "extraction-refused" });
+  }
+  // Give the consumer its own backing store, with no report or pooled bytes on either side.
+  const secret = new Uint8Array(report.subarray(start));
+  report.fill(0);
+  try {
+    const result = await consume(secret);
+    if (result !== undefined && result.ok !== true) return err({ kind: "consume-failed" });
+    return ok(undefined);
+  } catch {
+    return err({ kind: "consume-failed" });
+  } finally {
+    secret.fill(0);
+  }
+}
+
+async function withReport<T>(
   binary: Buffer,
   bytes: Uint8Array,
   limits: ScanLimits,
-): Promise<Result<readonly Finding[], ScanError>> {
+  request: "scan" | { readonly scanDigest: string; readonly template: string },
+  read: (report: Buffer, digest: string) => Result<T, ScanError> | Promise<Result<T, ScanError>>,
+): Promise<Result<T, ScanError>> {
+  if (!(bytes instanceof Uint8Array) || (request !== "scan" && bytes.byteLength === 0)) {
+    return err({ kind: "extraction-refused" });
+  }
   if (bytes.byteLength > limits.maxInputBytes) {
     return err({ kind: "input-too-large", size: bytes.byteLength, limit: limits.maxInputBytes });
   }
-  const depth = checkDecodeDepth(bytes, limits.maxDecodeDepth);
-  if (!depth.ok) return depth;
-  let root: string;
+  // The checked bytes must also be the bytes sent to stdin, even if the caller reuses its buffer.
+  const input = new Uint8Array(bytes);
+  let root: string | undefined;
   try {
+    const digest = createHash("sha256")
+      .update(JSON.stringify([GITLEAKS.version, RULES_TOML, limits.maxDecodeDepth]))
+      .update(input)
+      .digest("hex");
+    if (request === "scan") {
+      const depth = checkDecodeDepth(input, limits.maxDecodeDepth);
+      if (!depth.ok) return depth;
+    } else if (request.scanDigest !== digest) {
+      return err({ kind: "extraction-refused" });
+    }
     // mkdtemp creates the folder 0700: only this user (or the superuser) can touch what is in it.
     root = await mkdtemp(join(tmpdir(), "platform-scan-"));
-  } catch (error) {
-    return err({ kind: "workspace-failed", code: errorCode(error) });
-  }
-  try {
     const executable = join(root, "gitleaks");
     // An empty working folder: no .gitleaks.toml or .gitleaksignore can be picked up from it.
     const cwd = join(root, "work");
-    try {
-      await chmod(root, 0o700);
-      await writeFile(executable, binary, { flag: "wx", mode: 0o500 });
-      await mkdir(cwd, { mode: 0o700 });
-    } catch (error) {
-      return err({ kind: "workspace-failed", code: errorCode(error) });
+    await chmod(root, 0o700);
+    await writeFile(executable, binary, { flag: "wx", mode: 0o500 });
+    await mkdir(cwd, { mode: 0o700 });
+    const template = join(root, "capture.tmpl");
+    if (request !== "scan") {
+      await writeFile(template, request.template, { flag: "wx", mode: 0o400 });
     }
     const report = await runEngine({
       executable,
@@ -177,8 +257,9 @@ async function scan(
         "--no-banner",
         "--no-color",
         "--log-level=fatal",
-        "--redact=100",
-        "--report-format=json",
+        ...(request === "scan"
+          ? ["--redact=100", "--report-format=json"]
+          : ["--redact=0", "--report-format=template", `--report-template=${template}`]),
         "--report-path=-",
         "--exit-code=0",
         // Untrusted input must not be able to exempt itself with a `gitleaks:allow` comment.
@@ -190,14 +271,21 @@ async function scan(
       cwd,
       // Nothing from the caller's environment (no proxy, no home, no other config).
       env: { GITLEAKS_CONFIG_TOML: RULES_TOML },
-      input: bytes,
+      input,
       timeoutMs: limits.timeoutMs,
       maxOutputBytes: limits.maxReportBytes,
     });
     if (!report.ok) return report;
-    return parseReport(report.value.toString("utf8"));
+    try {
+      return await read(report.value, digest);
+    } finally {
+      report.value.fill(0);
+    }
+  } catch (error) {
+    return err({ kind: "workspace-failed", code: errorCode(error) });
   } finally {
-    await rm(root, { recursive: true, force: true });
+    input.fill(0);
+    if (root !== undefined) await rm(root, { recursive: true, force: true });
   }
 }
 
@@ -214,7 +302,7 @@ function checkDecodeDepth(bytes: Uint8Array, maxDepth: number): Result<null, Sca
 }
 
 /** Keeps only the rule id and location of each entry; the values gitleaks reports are dropped. */
-function parseReport(text: string): Result<readonly Finding[], ScanError> {
+function parseReport(text: string, scanDigest: string): Result<readonly Finding[], ScanError> {
   if (text.trim() === "") return ok([]);
   let parsed: unknown;
   try {
@@ -233,8 +321,7 @@ function parseReport(text: string): Result<readonly Finding[], ScanError> {
     const endLine = field(record, "EndLine");
     const endColumn = field(record, "EndColumn");
     if (
-      typeof rule !== "string" ||
-      !/^[A-Za-z0-9._-]{1,128}$/.test(rule) ||
+      !isRule(rule) ||
       !isPosition(startLine) ||
       !isPosition(startColumn) ||
       !isPosition(endLine) ||
@@ -242,13 +329,17 @@ function parseReport(text: string): Result<readonly Finding[], ScanError> {
     ) {
       return err({ kind: "report-malformed" });
     }
-    findings.push({ kind: "rule", rule, startLine, startColumn, endLine, endColumn });
+    findings.push({ kind: "rule", rule, startLine, startColumn, endLine, endColumn, scanDigest });
   }
   return ok(dedupe(findings.sort(compareFindings)));
 }
 
 function field(record: object, key: string): unknown {
   return Object.hasOwn(record, key) ? Reflect.get(record, key) : undefined;
+}
+
+function isRule(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(value);
 }
 
 function isPosition(value: unknown): value is number {

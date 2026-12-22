@@ -13,17 +13,19 @@ One deterministic answer to "does this contain a secret", used wherever content 
 
 ## Boundary
 
-- **Owns:** the factory rules (gitleaks' defaults plus provider token formats), the gitleaks pin (version and checksums), the scan and exact-match functions, the finding and error shapes, the limits.
+- **Owns:** the factory rules (gitleaks' defaults plus provider token formats), the gitleaks pin (version and checksums), scanning, exact matching and scoped extraction for containment, the finding and error shapes, the limits.
 - **Does not own:** what happens on a finding (the caller blocks, quarantines or reports); installing the binary where production runs it (the runner image); the values `scanExact` is given (the caller's secret store).
 - **May import:** `kernel`; Node's built-in modules. gitleaks is a pinned release binary run as a child process, not an npm dependency (a standard scanner, used directly).
 
 ## Interface
 
-- `openScanner({ binaryPath, limits? }): Promise<Result<Scanner, ScanError>>`
+- `openScanner({ binaryPath, limits? }): Promise<Result<TrustedScanner, ScanError>>`
   - `binaryPath` is absolute, with no link anywhere on it, and names a regular file whose SHA-256 is `GITLEAKS.targets[<platform>-<arch>].binarySha256`. Anything else is refused (`binary-is-link`, `binary-checksum-mismatch`, …). Only darwin and linux on arm64 and x64 are pinned.
   - The binary is read once, through a descriptor that refuses a link, and hashed in memory. Each scan writes those bytes into a fresh private folder (0700, from `mkdtemp`) and runs that copy, so what runs is what was hashed: changing or replacing the file at `binaryPath` later has no effect.
   - `Scanner.scan(bytes): Promise<Result<readonly Finding[], ScanError>>`. Same bytes, same findings, in the same order (line, column, rule).
-  - `Finding` is `{ kind: "rule", rule, startLine, startColumn, endLine, endColumn }`: the gitleaks rule id and its location as gitleaks reports it. The report is read redacted and only these fields are kept.
+  - `Finding` carries the rule id and location from the redacted report. The trusted scanner adds `scanDigest`, a SHA-256 digest of the engine version, rules, decode depth and complete input. Keep it with the audited finding. Scan-only callers can still use findings without it.
+  - `TrustedScanner` extends `Scanner` with `extractSecret(bytes, finding, consume): Promise<Result<void, ScanError>>` for containment only. It checks the digest and runs the same engine on the audited bytes. Only matches with the requested rule and all four coordinates count. Identical captures count once. A missing or mismatched digest, no matching capture, an empty capture or conflicting captures give `extraction-refused`.
+  - The trusted consumer receives only the captured bytes in a fresh `Uint8Array`. The scanner awaits the consumer and clears the array on every exit. A throw, rejection or unsuccessful store result gives `consume-failed`. Neither the consumer's result nor its error leaves the scanner. The caller owns the audited read and storage. For an exact finding the caller already holds the value.
 - `scanExact(bytes, values): Result<readonly ExactFinding[], ExactError>`, pure and synchronous.
   - The input is decoded to canonical views, and each value is searched raw in the input and in every view, rather than each value's encodings being listed. The views: base64 and base64url runs (at each of the four character alignments, wrapped lines joined across LF or CRLF and indentation), hex runs (any case, either digit alignment), and runs of URL characters holding a percent escape (escapes in any case, partly or wholly encoded, `+` kept and as a space). Printable views are decoded again, up to `EXACT_DECODE_DEPTH` (2) layers, so URL-encoded base64 is found too.
   - `ExactFinding` is `{ kind: "exact", value, encoding, offset }`: the value's index in `values`, `raw` or the outermost encoding, and the byte offset in the input where the match or its encoded form starts. A value found at one offset under several encodings is reported once, under the first in `ENCODINGS`. Errors name values by index.
@@ -48,7 +50,7 @@ codex's ChatGPT login tokens are JWTs and are found by gitleaks' default `jwt` r
 
 - `gitleaks stdin` with the rules passed as content (`GITLEAKS_CONFIG_TOML`), an empty environment otherwise, and an empty temporary working folder, so no config, ignore file or proxy setting from the caller or the input applies.
 - `--ignore-gitleaks-allow`: untrusted input cannot exempt itself with a `gitleaks:allow` comment.
-- `--redact=100`, report on stdout as JSON; stderr is discarded. No error carries engine output.
+- Scans use `--redact=100` and JSON on stdout. The extraction template filters by rule and coordinates and compares captures inside gitleaks. It writes only the byte count and the single unambiguous raw capture to a private pipe. The scanner verifies the length and clears the report. Both runs discard stderr. No error carries engine output.
 - gitleaks reads nothing but stdin and makes no network call; the tests prove the same findings come back inside an OS sandbox that denies network.
 
 ### Limits
