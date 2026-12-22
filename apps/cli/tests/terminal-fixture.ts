@@ -22,6 +22,9 @@ export async function terminalServer(t: TestContext, scenario = "pending") {
     import { terminalFixture } from "./tests/fixtures/terminal-service.ts";
     const { options, bindings, observed } = terminalFixture(process.env.SCENARIO);
     const server = await startHttp(options, bindings);
+    if (process.env.SCENARIO === "disconnect") server.prependListener("request", (request) => {
+      if (request.url.includes("item-1")) request.destroy();
+    });
     process.on("message", () => process.send(observed()));
     process.send("http://127.0.0.1:" + server.address().port);
   `,

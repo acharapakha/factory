@@ -147,6 +147,7 @@ export async function readInput(
   request: IncomingMessage,
   response: ServerResponse,
   timeout: number,
+  stepUp: StepUp | undefined,
 ): Promise<Input | undefined> {
   if (claimsCaller(request.headers)) return;
   const { expect, "transfer-encoding": encoding, "content-length": length } = request.headers;
@@ -180,6 +181,9 @@ export async function readInput(
     value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
     return;
+  }
+  if (stepUp && route.operationId === "SubmitApprovalDecision") {
+    if (!object(value) || !object(value.payload) || value.payload.decision !== "approve") return;
   }
   return decodeCommand(route.input, value, params);
 }

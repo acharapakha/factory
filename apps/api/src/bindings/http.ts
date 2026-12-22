@@ -252,7 +252,7 @@ export async function startHttp(
 
     const security = readStepUp(request, route.operationId);
     if (!security) return problem(request, response, "invalid_request");
-    const input = await readInput(route, params, query, request, response, bodyTimeout);
+    const input = await readInput(route, params, query, request, response, bodyTimeout, security.stepUp);
     if (response.destroyed) return;
     if (!input) return problem(request, response, "invalid_request");
     const result = security.stepUp

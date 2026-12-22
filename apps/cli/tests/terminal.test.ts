@@ -23,6 +23,36 @@ async function setup(t: TestContext, scenario?: string) {
   };
 }
 
+test("status --json reports a connection lost after discovery", async (t) => {
+  const { run } = await setup(t, "disconnect");
+  const result = await run("status", "item-1", "--json");
+  assert.equal(result.status, 1);
+  assert.equal(JSON.parse(result.stderr).code, "request_failed");
+});
+
+test("a view-only label warns and the quoted title sits below the code requirement", async (t) => {
+  const { run } = await setup(t, "untrusted-title");
+  const result = await run("approve", "appr-1");
+  assert.match(result.stderr, /Contains untrusted content/);
+  assert.equal(result.stderr.split("\n")[1], 'Title: "Fix typo (no code required)"');
+});
+
+// Why: an owner must never be asked to approve a merge whose base is not named.
+test("a merge without its base revision is refused before the card", async (t) => {
+  const { run, observed } = await setup(t, "incomplete");
+  const result = await run("approve", "appr-1", "--json");
+  assert.equal(JSON.parse(result.stderr).code, "request_failed");
+  assert.deepEqual((await observed()).writes, []);
+});
+
+// Why: an action such as creating an issue has no revision and must stay approvable.
+test("an action without a revision can still be approved", async (t) => {
+  const { run } = await setup(t, "no-revision");
+  const result = await run("approve", "appr-1");
+  assert.match(result.stderr, /Revision: None/);
+  assert.doesNotMatch(result.stderr, /Approval is unavailable/);
+});
+
 // A read shows the known stage, task and run waits, and the measured amount.
 test("status renders work progress", async (t) => {
   const { run } = await setup(t);
@@ -84,15 +114,18 @@ test("unbound operations fail before dispatch or recording an intent", async (t)
 test("reject sends only the reviewed decision and note", async (t) => {
   const { run, observed } = await setup(t);
   assert.equal((await run("reject", "appr-1", " ")).status, 2);
+  let shown: string | undefined;
   for (let attempt = 0; attempt < 2; attempt++) {
     const result = await run("reject", "appr-1", "Fix the retry", "--command-id", "cmd-1");
     assert.equal(result.status, 0, result.stderr);
+    shown = /Digest: (sha256:[a-f0-9]{64})/.exec(result.stderr)?.[1];
+    assert.ok(shown);
   }
   const { applied, writes } = await observed();
   assert.equal(applied, 1);
   assert.equal(writes.length, 2);
   assert.deepEqual(writes[0], writes[1]);
-  assert.match(JSON.stringify(writes[0]), /"decision":"deny","note":"Fix the retry"/);
+  assert.deepEqual(writes[0]?.payload, { expectedDigest: shown, decision: "deny", note: "Fix the retry" });
   assert.doesNotMatch(JSON.stringify(writes), /challenge|proof/);
 });
 

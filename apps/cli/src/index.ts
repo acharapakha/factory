@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { parseArgs } from "node:util";
+import { InputCancelled, NoTerminal } from "./input-errors.ts";
 import { refusalMessage } from "./refusal-message.ts";
 
 export { commandVerb, createCommands, environmentBinding } from "./commands.ts";
@@ -69,9 +70,6 @@ const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
 /** Option names that would put a credential on the command line, where other processes and shell history see it. */
 const CREDENTIAL =
   /token|bearer|secret|password|passwd|passphrase|pwd|credential|(api|access|private|auth)[-_]?key|^(key|code|otp)$/i;
-
-class NoTerminal extends Error {}
-class InputCancelled extends Error {}
 
 /** Shows every control and bidirectional code instead of sending it; a block of text keeps its newlines and tabs. */
 function escaped(text: string, block: boolean): string {
@@ -154,14 +152,15 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
 
     // No message about the command line repeats an argument: a mistyped one may be a secret.
     async run(argv, io) {
+      const { tokens } = parseArgs({ args: [...argv], options: GLOBALS, strict: false, tokens: true });
+      const json = tokens.some((token) => token.kind === "option" && token.name === "json");
       const fail = (status: "refused" | "usage", message: string): number => {
-        writeLine(io.err, `factory: ${message}`);
+        writeLine(io.err, json ? JSON.stringify({ status, message }) : `factory: ${message}`);
         return EXIT[status];
       };
       if (broken !== undefined) return fail("refused", `a command could not be added: ${broken}`);
 
       // The verb is the first argument that is neither a global option nor the value of one.
-      const { tokens } = parseArgs({ args: [...argv], options: GLOBALS, strict: false, tokens: true });
       const at = tokens.find((token) => token.kind === "positional")?.index;
       let verb: Verb | undefined;
       let parsed: ReturnType<typeof parseArgs>;
@@ -184,24 +183,25 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
       const project = typeof values.project === "string" ? values.project : undefined;
       if (project !== undefined && !PROJECT_ID.test(project)) return fail("usage", "--project is not a project ID");
       if (verb === undefined) {
-        writeBlock(values.help === true ? io.out : io.err, help());
+        writeBlock(values.help === true ? io.out : io.err, json ? JSON.stringify({ help: help() }) : help());
         return values.help === true ? EXIT.ok : EXIT.usage;
       }
       if (values.help === true) {
-        writeBlock(io.out, usage(verb));
+        writeBlock(io.out, json ? JSON.stringify({ help: usage(verb) }) : usage(verb));
         return EXIT.ok;
       }
 
-      const json = values.json === true;
+      const prompt = (question: string) => (json ? JSON.stringify({ question }) : question);
       try {
         const outcome = await verb.run({
           args: positionals,
           options: values,
           project,
-          ask: (question) => ask(io, question),
+          ask: (question) => ask(io, prompt(question)),
           requireHiddenInput: () => requireHiddenInput(io.input),
-          askHidden: (question) => askHidden(io, question),
+          askHidden: (question) => askHidden(io, prompt(question)),
           show: (lines) => {
+            if (json) return writeLine(io.err, JSON.stringify({ lines }));
             for (const line of lines) writeLine(io.err, line);
           },
         });

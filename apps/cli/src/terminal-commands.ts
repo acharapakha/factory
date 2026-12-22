@@ -74,10 +74,9 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
           throw error;
         }
         const expectedDigest = view.scope.scopeDigest;
-        const card = approvalCard(view);
-        show(card.lines);
+        show(approvalCard(view));
         if (view.state !== "pending") return { status: "refused", code: "approval_closed" };
-        if (!view.actions.some(({ operationId }) => operationId === operation) || (!reject && !card.reviewable))
+        if (!view.actions.some(({ operationId }) => operationId === operation))
           return { status: "refused", code: "approval_unavailable" };
 
         const payload = reject
@@ -88,7 +87,7 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
             return outcome;
           try {
             const updated = await scope.client.getApproval(id, call);
-            show(["Approval changed. Current state:", ...approvalCard(updated).lines]);
+            show(["Approval changed. Current state:", ...approvalCard(updated)]);
           } catch {
             show(["Approval changed. The current request is unavailable."]);
           }

@@ -1,6 +1,19 @@
 exports[`approval card reads approved 1`] = `
-Ship appr-1  Changes\\u001b[2J\\u000aReview
-Merge 0123456789abcdef0123456789abcdef01234567 into 0000000000000000000000000000000000000001 (example-org/example-repo#42)
+Ship appr-1
+Title: "Changes\\u001b[2J\\nReview"
+Step push: vcs.push
+  System: github
+  Object: example-org/example-repo#42
+  Revision: None
+  Artifact revision: 0123456789abcdef0123456789abcdef01234567
+  Conditions: []
+Step merge: vcs.pull_request.merge
+  System: github
+  Object: example-org/example-repo#42
+  Revision: 0000000000000000000000000000000000000001
+  Artifact revision: 0123456789abcdef0123456789abcdef01234567
+  Conditions: [{"variant":"base_precondition","parameters":{"base":"0000000000000000000000000000000000000001"}},{"variant":"ci_green","parameters":{"head":"0123456789abcdef0123456789abcdef01234567"}},{"variant":"approver_is_not_author"}]
+  Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
   Approval would: Apply changes
@@ -11,10 +24,8 @@ Evidence
   diff: diff-1 (sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4)
   check_result: ci-1 (sha256:4444444444444444444444444444444444444444444444444444444444444444)
   Contains untrusted content
-  The merge requires green CI.
-Pull request: https://github.com/example-org/example-repo/pull/42
 Approved. No step has started.
-Digest: sha256:4395335f6c95d8c2cc246b0cc069e365b24cae8eeb8821dfda1d5532b41c805f
+Digest: sha256:b4fd5d4611ff14e43eec6847ddf9bbbc0008bdaab65a6c93da7595bdce7b6c19
 factory: refused: approval_closed. This approval request is closed.
 
 `;
@@ -26,8 +37,21 @@ factory: refused: access_denied. The requested resource is unavailable to this l
 `;
 
 exports[`approval card reads pending 1`] = `
-Ship appr-1  Changes\\u001b[2J\\u000aReview  (code required)
-Merge 0123456789abcdef0123456789abcdef01234567 into 0000000000000000000000000000000000000001 (example-org/example-repo#42)
+Ship appr-1  (code required)
+Title: "Changes\\u001b[2J\\nReview"
+Step push: vcs.push
+  System: github
+  Object: example-org/example-repo#42
+  Revision: None
+  Artifact revision: 0123456789abcdef0123456789abcdef01234567
+  Conditions: []
+Step merge: vcs.pull_request.merge
+  System: github
+  Object: example-org/example-repo#42
+  Revision: 0000000000000000000000000000000000000001
+  Artifact revision: 0123456789abcdef0123456789abcdef01234567
+  Conditions: [{"variant":"base_precondition","parameters":{"base":"0000000000000000000000000000000000000001"}},{"variant":"ci_green","parameters":{"head":"0123456789abcdef0123456789abcdef01234567"}},{"variant":"approver_is_not_author"}]
+  Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
   Approval would: Apply changes
@@ -38,16 +62,27 @@ Evidence
   diff: diff-1 (sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4)
   check_result: ci-1 (sha256:4444444444444444444444444444444444444444444444444444444444444444)
   Contains untrusted content
-  The merge requires green CI.
-Pull request: https://github.com/example-org/example-repo/pull/42
-Digest: sha256:4395335f6c95d8c2cc246b0cc069e365b24cae8eeb8821dfda1d5532b41c805f
+Digest: sha256:b4fd5d4611ff14e43eec6847ddf9bbbc0008bdaab65a6c93da7595bdce7b6c19
 factory: this needs an answer typed at a terminal
 
 `;
 
 exports[`approval card reads revoked 1`] = `
-Ship appr-1  Review changes
-Merge 0123456789abcdef0123456789abcdef01234567 into 0000000000000000000000000000000000000001 (example-org/example-repo#42)
+Ship appr-1
+Title: "Review changes"
+Step push: vcs.push
+  System: github
+  Object: example-org/example-repo#42
+  Revision: None
+  Artifact revision: 0123456789abcdef0123456789abcdef01234567
+  Conditions: []
+Step merge: vcs.pull_request.merge
+  System: github
+  Object: example-org/example-repo#42
+  Revision: 0000000000000000000000000000000000000001
+  Artifact revision: 0123456789abcdef0123456789abcdef01234567
+  Conditions: [{"variant":"base_precondition","parameters":{"base":"0000000000000000000000000000000000000001"}},{"variant":"ci_green","parameters":{"head":"0123456789abcdef0123456789abcdef01234567"}},{"variant":"approver_is_not_author"}]
+  Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
   Approval would: Apply changes
@@ -58,18 +93,29 @@ Evidence
   diff: diff-1 (sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4)
   check_result: ci-1 (sha256:4444444444444444444444444444444444444444444444444444444444444444)
   Contains untrusted content
-  The merge requires green CI.
-Pull request: https://github.com/example-org/example-repo/pull/42
 Approval revoked. This request is closed.
 Replacement approval: appr-2
-Digest: sha256:4395335f6c95d8c2cc246b0cc069e365b24cae8eeb8821dfda1d5532b41c805f
+Digest: sha256:b4fd5d4611ff14e43eec6847ddf9bbbc0008bdaab65a6c93da7595bdce7b6c19
 factory: refused: approval_closed. This approval request is closed.
 
 `;
 
 exports[`approval card reads started 1`] = `
-Ship appr-1  Changes\\u001b[2J\\u000aReview
-Merge 0123456789abcdef0123456789abcdef01234567 into 0000000000000000000000000000000000000001 (example-org/example-repo#42)
+Ship appr-1
+Title: "Changes\\u001b[2J\\nReview"
+Step push: vcs.push
+  System: github
+  Object: example-org/example-repo#42
+  Revision: None
+  Artifact revision: 0123456789abcdef0123456789abcdef01234567
+  Conditions: []
+Step merge: vcs.pull_request.merge
+  System: github
+  Object: example-org/example-repo#42
+  Revision: 0000000000000000000000000000000000000001
+  Artifact revision: 0123456789abcdef0123456789abcdef01234567
+  Conditions: [{"variant":"base_precondition","parameters":{"base":"0000000000000000000000000000000000000001"}},{"variant":"ci_green","parameters":{"head":"0123456789abcdef0123456789abcdef01234567"}},{"variant":"approver_is_not_author"}]
+  Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
   Approval would: Apply changes
@@ -80,18 +126,29 @@ Evidence
   diff: diff-1 (sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4)
   check_result: ci-1 (sha256:4444444444444444444444444444444444444444444444444444444444444444)
   Contains untrusted content
-  The merge requires green CI.
-Pull request: https://github.com/example-org/example-repo/pull/42
 Approved.
 Already started: push
-Digest: sha256:4395335f6c95d8c2cc246b0cc069e365b24cae8eeb8821dfda1d5532b41c805f
+Digest: sha256:b4fd5d4611ff14e43eec6847ddf9bbbc0008bdaab65a6c93da7595bdce7b6c19
 factory: refused: approval_closed. This approval request is closed.
 
 `;
 
 exports[`approval card reads unreadable 1`] = `
-Ship appr-1  Changes\\u001b[2J\\u000aReview  (code required)
-Merge 0123456789abcdef0123456789abcdef01234567 into 0000000000000000000000000000000000000001 (example-org/example-repo#42)
+Ship appr-1  (code required)
+Title: "Changes\\u001b[2J\\nReview"
+Step push: vcs.push
+  System: github
+  Object: example-org/example-repo#42
+  Revision: None
+  Artifact revision: 0123456789abcdef0123456789abcdef01234567
+  Conditions: []
+Step merge: vcs.pull_request.merge
+  System: github
+  Object: example-org/example-repo#42
+  Revision: 0000000000000000000000000000000000000001
+  Artifact revision: 0123456789abcdef0123456789abcdef01234567
+  Conditions: [{"variant":"base_precondition","parameters":{"base":"0000000000000000000000000000000000000001"}},{"variant":"ci_green","parameters":{"head":"0123456789abcdef0123456789abcdef01234567"}},{"variant":"approver_is_not_author"}]
+  Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
   Approval would: Apply changes
@@ -102,17 +159,28 @@ Evidence
   diff: diff-1 (sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4)
   check_result: ci-1 (sha256:4444444444444444444444444444444444444444444444444444444444444444)
   Contains untrusted content
-  The merge requires green CI.
-Pull request: https://github.com/example-org/example-repo/pull/42
 Approval is unavailable. The evidence may be unreadable or access may have changed.
-Digest: sha256:4395335f6c95d8c2cc246b0cc069e365b24cae8eeb8821dfda1d5532b41c805f
+Digest: sha256:b4fd5d4611ff14e43eec6847ddf9bbbc0008bdaab65a6c93da7595bdce7b6c19
 factory: refused: approval_unavailable. The decision is unavailable. Review the current request and its evidence.
 
 `;
 
 exports[`approval card reads voided 1`] = `
-Ship appr-1  Review changes
-Merge 0123456789abcdef0123456789abcdef01234567 into 0000000000000000000000000000000000000001 (example-org/example-repo#42)
+Ship appr-1
+Title: "Review changes"
+Step push: vcs.push
+  System: github
+  Object: example-org/example-repo#42
+  Revision: None
+  Artifact revision: 0123456789abcdef0123456789abcdef01234567
+  Conditions: []
+Step merge: vcs.pull_request.merge
+  System: github
+  Object: example-org/example-repo#42
+  Revision: 0000000000000000000000000000000000000001
+  Artifact revision: 0123456789abcdef0123456789abcdef01234567
+  Conditions: [{"variant":"base_precondition","parameters":{"base":"0000000000000000000000000000000000000001"}},{"variant":"ci_green","parameters":{"head":"0123456789abcdef0123456789abcdef01234567"}},{"variant":"approver_is_not_author"}]
+  Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
   Approval would: Apply changes
@@ -123,11 +191,9 @@ Evidence
   diff: diff-1 (sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4)
   check_result: ci-1 (sha256:4444444444444444444444444444444444444444444444444444444444444444)
   Contains untrusted content
-  The merge requires green CI.
-Pull request: https://github.com/example-org/example-repo/pull/42
 The request was voided. Review the current request before deciding.
 Replacement approval: appr-2
-Digest: sha256:4395335f6c95d8c2cc246b0cc069e365b24cae8eeb8821dfda1d5532b41c805f
+Digest: sha256:b4fd5d4611ff14e43eec6847ddf9bbbc0008bdaab65a6c93da7595bdce7b6c19
 factory: refused: approval_closed. This approval request is closed.
 
 `;

@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { factoryEnvironment, terminalServer } from "./terminal-fixture.ts";
+
+const python = spawnSync("python3", ["--version"]);
+assert.equal(python.status, 0, "Approval pseudo-terminal tests require python3 on PATH");
 
 for (const [scenario, answer, status, message] of [
   ["pending", "937581\n", 0, /Applied:/],
@@ -20,9 +24,9 @@ for (const [scenario, answer, status, message] of [
     const child = spawn(
       "python3",
       [
-        "apps/cli/tests/approval-pty.py",
+        fileURLToPath(new URL("./approval-pty.py", import.meta.url)),
         process.execPath,
-        "apps/cli/src/main.ts",
+        fileURLToPath(new URL("../src/main.ts", import.meta.url)),
         "approve",
         "appr-1",
         "--command-id",

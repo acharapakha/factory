@@ -83,14 +83,14 @@ test("capabilities describe registration and hide inaccessible projects", async 
 test("only a single full proof on a step-up operation reaches its handler", async (t) => {
   const path = "/v1/projects/proj-1/approvals/appr-1";
   const { baseUrl, proofs } = await open(t, '["SubmitApprovalDecision", capture], ["GetApproval", capture]');
-  const body = JSON.stringify({
+  const approval = JSON.stringify({
     commandId: "cmd-1",
     schemaId: "urn:factory:security:SubmitApprovalDecision:1",
     payload: { expectedDigest: `sha256:${"a".repeat(64)}`, decision: "approve" },
   });
   const challenge = ["Factory-Challenge-Id", "challenge-1"];
   const proof = ["Factory-Step-Up", "proof-canary"];
-  async function send(headers: string[], post = true) {
+  async function send(headers: string[], post = true, body = approval) {
     const call = request(baseUrl + path + (post ? "/responses" : ""), {
       method: post ? "POST" : "GET",
       headers: [
@@ -109,6 +109,9 @@ test("only a single full proof on a step-up operation reaches its handler", asyn
     assert.doesNotMatch(output, /proof-canary|challenge-1/);
     return response.statusCode;
   }
+  const denial = approval.replace('"approve"', '"deny","note":"no"');
+  assert.equal(await send([...challenge, ...proof], true, denial), 400);
+  assert.equal(await send([], true, denial), 202);
   assert.equal(await send([]), 202);
   assert.equal(await send([...challenge, ...proof]), 202);
   for (const headers of [
@@ -120,7 +123,7 @@ test("only a single full proof on a step-up operation reaches its handler", asyn
     assert.equal(await send(headers), 400);
   }
   assert.equal(await send([...challenge, ...proof], false), 400);
-  assert.deepEqual(await proofs(), [null, { challengeId: "challenge-1", proof: "proof-canary" }]);
+  assert.deepEqual(await proofs(), [null, null, { challengeId: "challenge-1", proof: "proof-canary" }]);
 });
 
 test("step-up header policy matches the generated catalogue for every command", async (t) => {

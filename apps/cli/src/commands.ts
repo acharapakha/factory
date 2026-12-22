@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
 import type { Outcome, Verb } from "./index.ts";
+import { InputCancelled, NoTerminal } from "./input-errors.ts";
 import { digest, ID, type Intent, IntentConflict, OPERATION, receiptStore, StoreUnavailable } from "./receipt-store.ts";
 
 export type Client = ReturnType<typeof createClient>;
@@ -119,19 +120,12 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
       operations: readonly string[],
       run: (scope: Awaited<ReturnType<typeof discover>>, call: CallOptions) => Promise<Outcome>,
     ): Promise<Outcome> {
-      let scope: Awaited<ReturnType<typeof discover>>;
       try {
-        scope = await discover(context().client, project, operations);
-      } catch (error) {
-        return knownFailure(error) ?? { status: "refused", code: "request_failed" };
-      }
-      // The registry owns terminal input failures.
-      try {
+        const scope = await discover(context().client, project, operations);
         return await run(scope, request);
       } catch (error) {
-        const refusal = knownFailure(error);
-        if (refusal) return refusal;
-        throw error;
+        if (error instanceof NoTerminal || error instanceof InputCancelled) throw error;
+        return knownFailure(error) ?? { status: "refused", code: "request_failed" };
       }
     },
     async submit<Input extends Json>(command: {

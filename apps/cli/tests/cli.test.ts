@@ -126,7 +126,11 @@ test("a verb's outcome sets the exit code", () => {
   assert.equal(factory(["refuse"]).status, 1);
   assert.deepEqual(factory(["misuse"]), { status: 2, stdout: "", stderr: "factory: name an item\n" });
   assert.deepEqual(factory(["wait"]), { status: 3, stdout: "Pending: command-1\n", stderr: "" });
-  assert.deepEqual(factory(["crash"]), { status: 1, stdout: "", stderr: "factory: the command failed\n" });
+  assert.deepEqual(factory(["crash"]), {
+    status: 1,
+    stdout: "",
+    stderr: "factory: the command failed\n",
+  });
 });
 
 // Why: a reply passed on whole may hold fields nobody meant to print.
@@ -136,7 +140,11 @@ test("--json prints only the declared fields of an outcome", () => {
 
 // Why: an error thrown while printing carries private text as easily as one thrown while working.
 test("an outcome that cannot be serialised fails with one fixed line", () => {
-  assert.deepEqual(factory(["garble", "--json"]), { status: 1, stdout: "", stderr: "factory: the command failed\n" });
+  assert.deepEqual(factory(["garble", "--json"]), {
+    status: 1,
+    stdout: "",
+    stderr: '{"status":"refused","message":"the command failed"}\n',
+  });
 });
 
 // Why: a refusal quotes a server, which must not be able to add a line that looks like the command's own.

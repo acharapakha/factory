@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { ClientPrincipal } from "@acharapakha/factory-contracts";
+import { approvalScopeDigest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { createClient } from "@acharapakha/factory-contracts/sdk";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { principal } from "./client-sessions.ts";
@@ -15,6 +16,22 @@ export function terminalFixture(scenario: string) {
   const fixtures = readFixture("human-desk/ApprovalView/replacement") as { value: Approval };
   const approval = fixtures.value;
   const { scope } = approval;
+  if (scenario === "no-revision") {
+    Object.assign(scope, { kind: "action", actionKind: "ordinary", expiresAt: "2099-01-01T00:00:00.000Z" });
+    scope.steps = scope.steps.slice(0, 1);
+  }
+  scope.steps = scope.steps.map(({ stepScopeDigest: _, ...step }) => {
+    step.targetRef.system = "github";
+    if (scenario === "no-revision") {
+      step.action = "github.create_issue";
+      delete step.artifactRevision;
+    }
+    return { ...step, stepScopeDigest: stepScopeDigest(step) };
+  });
+  const { scopeDigest: _, ...fields } = scope;
+  scope.scopeDigest = approvalScopeDigest(fields);
+  // A service that sends an incomplete merge: the client refuses it.
+  if (scenario === "incomplete") for (const { targetRef } of scope.steps) delete targetRef.revision;
   const action = {
     operationId: "SubmitApprovalDecision",
     targetId: scope.approvalId,
@@ -38,6 +55,11 @@ export function terminalFixture(scenario: string) {
       (_principal, input, _params, stepUp) => {
         const { commandId, schemaId, payload } = input as { commandId: string; schemaId: string; payload: object };
         writes.push({ operationName, payload, stepUp });
+        if (
+          operationName === "SubmitApprovalDecision" &&
+          (!("expectedDigest" in payload) || payload.expectedDigest !== scope.scopeDigest)
+        )
+          throw new Error("Decision does not match the reviewed scope");
         const stored = receipts.get(commandId);
         if (stored) return stored;
         const code = decide(stepUp);
@@ -100,8 +122,15 @@ export function terminalFixture(scenario: string) {
       "GetApproval",
       () => {
         switch (scenario) {
+          case "untrusted-title": {
+            const labels = { ...pending.bundle.labels, untrusted: false, uSources: [] };
+            const items = pending.bundle.items.map((item) => ({ ...item, ref: { ...item.ref, labels } }));
+            return { ...pending, title: "Fix typo (no code required)", bundle: { ...pending.bundle, labels, items } };
+          }
           case "empty":
             return;
+          case "unreadable":
+            return { ...pending, actions: [] };
           case "voided":
             return approval;
           case "revoked":
@@ -115,8 +144,6 @@ export function terminalFixture(scenario: string) {
               actions: [],
               withdrawal: { eligible: false, reason: "already_started", startedSteps: ["push"] },
             };
-          case "unreadable":
-            return { ...pending, actions: [] };
           default:
             return changed ? approval : pending;
         }
