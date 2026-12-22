@@ -18,6 +18,12 @@
       "kind": "tooling",
       "name": "boundaries",
       "package": "@acharapakha/factory-tooling-boundaries"
+    },
+    {
+      "dir": "packages/tooling-sim",
+      "kind": "tooling",
+      "name": "sim",
+      "package": "@acharapakha/factory-tooling-sim"
     }
   ]
 }
