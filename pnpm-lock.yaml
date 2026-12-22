@@ -447,6 +447,28 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
 
+  packages/feature-human-desk:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-domain-handover':
+        specifier: workspace:*
+        version: link:../domain-handover
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@temporalio/workflow':
+        specifier: ^1.28.0
+        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
+    devDependencies:
+      '@temporalio/testing':
+        specifier: ^1.28.0
+        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
+      '@temporalio/worker':
+        specifier: ^1.28.0
+        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
+
   packages/feature-pipeline:
     dependencies:
       '@acharapakha/factory-contracts':
