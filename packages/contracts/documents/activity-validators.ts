@@ -99,7 +99,10 @@ import {
   validateTombstoneDisposition,
   validateTombstoneRequest,
 } from "../generated/validators/remediation.js";
-import { validateLeaseReleaseDisposition, validateLeaseReleaseRequest } from "../generated/validators/resources.js";
+import {
+  validateLeaseReleaseActivityInput,
+  validateLeaseReleaseDisposition,
+} from "../generated/validators/resources.js";
 import {
   validateAdmissionRequest,
   validateProfileChoice,
@@ -226,7 +229,7 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateOutput: (v) => checkOne(validateLeaseDisposition, v),
   },
   "lease.release.v1": {
-    validateInput: (v) => checkOne(validateLeaseReleaseRequest, v),
+    validateInput: (v) => checkOne(validateLeaseReleaseActivityInput, v),
     validateOutput: (v) => checkOne(validateLeaseReleaseDisposition, v),
   },
   "messaging.bindBatch.v1": {

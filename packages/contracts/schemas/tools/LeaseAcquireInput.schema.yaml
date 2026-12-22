@@ -1,0 +1,20 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:LeaseAcquireInput:1
+title: LeaseAcquireInput
+description: >-
+  Input to the lease_acquire MCP tool: request exclusive or pooled project resources under a project-unique
+  requestId. Run identity, project and attempt fence come from the gateway session.
+type: object
+additionalProperties: false
+required: [requestId, resourceIds, waitMode]
+properties:
+  requestId: { $ref: "urn:factory:common:Id:1" }
+  resourceIds:
+    type: array
+    minItems: 1
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  priority: { type: integer, minimum: 0, maximum: 1000 }
+  ttlMs: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  waitMode: { type: string, enum: [wait, no_wait] }

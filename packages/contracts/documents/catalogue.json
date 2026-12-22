@@ -1081,17 +1081,155 @@
       "major": 1,
       "digest": "sha256:4d9419bab9879134c9650c44ac444ddca598eefe6435c814599274bb94f97891"
     },
+    "urn:factory:resources:HookSpec:1": {
+      "family": "resources",
+      "name": "HookSpec",
+      "major": 1,
+      "digest": "sha256:28bb8226e1b89a0acd20fc5314f0468e4f8d85ac72a61dbd8e3bb9dcb8ad9b2f"
+    },
+    "urn:factory:resources:LeaseDeniedEvent:1": {
+      "family": "resources",
+      "name": "LeaseDeniedEvent",
+      "major": 1,
+      "digest": "sha256:e2303521ae7cf22240b0339c30bcd56671571ea7bb5f22de0b3a3344e7bf4528"
+    },
+    "urn:factory:resources:LeaseDeniedSignal:1": {
+      "family": "resources",
+      "name": "LeaseDeniedSignal",
+      "major": 1,
+      "digest": "sha256:2241b087547fd2754ba6f7edb573dabc9074a09c17fb0f96410c9ba2a30d0a2d"
+    },
+    "urn:factory:resources:LeaseExpiredEvent:1": {
+      "family": "resources",
+      "name": "LeaseExpiredEvent",
+      "major": 1,
+      "digest": "sha256:dc4fd012bcb85055ce6dbe9e3c3891f1177507492529eb108e09176b2ce41505"
+    },
+    "urn:factory:resources:LeaseForceReleasedEvent:1": {
+      "family": "resources",
+      "name": "LeaseForceReleasedEvent",
+      "major": 1,
+      "digest": "sha256:2efa907906528e744b327cc882a6b6d342eef0b634949dca6f35f8aed89e156a"
+    },
+    "urn:factory:resources:LeaseGrantedEvent:1": {
+      "family": "resources",
+      "name": "LeaseGrantedEvent",
+      "major": 1,
+      "digest": "sha256:54774445c8dc863647872e4bf7a3a62a52fc9b40fda6896fce45753987d6d299"
+    },
+    "urn:factory:resources:LeaseGrantedSignal:1": {
+      "family": "resources",
+      "name": "LeaseGrantedSignal",
+      "major": 1,
+      "digest": "sha256:3869394782b38191996dd75288c2571f53e8106405891526eabfe92175322a7b"
+    },
+    "urn:factory:resources:LeaseHolderFencedEvent:1": {
+      "family": "resources",
+      "name": "LeaseHolderFencedEvent",
+      "major": 1,
+      "digest": "sha256:0181ff6cbb15ca4b02e2f662e533ef5da30f2711c548de868d06b8a3999933bc"
+    },
+    "urn:factory:resources:LeaseQuarantinedEvent:1": {
+      "family": "resources",
+      "name": "LeaseQuarantinedEvent",
+      "major": 1,
+      "digest": "sha256:3f33728414aaf2f8e46a9cd5e1449afed662029441b36b1d0d08a450e95a8239"
+    },
+    "urn:factory:resources:LeaseQueueCancelledEvent:1": {
+      "family": "resources",
+      "name": "LeaseQueueCancelledEvent",
+      "major": 1,
+      "digest": "sha256:c49d207e2b87e59c88e6552742c9bfe824faf2c1d6f3e754e30eb0660fbd7967"
+    },
+    "urn:factory:resources:LeaseQueuedEvent:1": {
+      "family": "resources",
+      "name": "LeaseQueuedEvent",
+      "major": 1,
+      "digest": "sha256:60f632a11d5437b8c0b6f35124f63077938e210095d7a6cf8f4f335340fe6be2"
+    },
+    "urn:factory:resources:LeaseReleaseActivityInput:1": {
+      "family": "resources",
+      "name": "LeaseReleaseActivityInput",
+      "major": 1,
+      "digest": "sha256:e60829f6967926feb113cce92668fdf547084d26378b3f57119571723dab8a8f"
+    },
     "urn:factory:resources:LeaseReleaseDisposition:1": {
       "family": "resources",
       "name": "LeaseReleaseDisposition",
       "major": 1,
-      "digest": "sha256:5f22ef6cb8c6085ac2dbefb5bf4f4be10a6a340f8d9c93dc7661e5c7f7c4dd67"
+      "digest": "sha256:0f13f3dafbbd9312585cc25a0cb866ae340f88a25fa58fde5c5df2bb87be8bd5"
+    },
+    "urn:factory:resources:LeaseReleasePendingEvent:1": {
+      "family": "resources",
+      "name": "LeaseReleasePendingEvent",
+      "major": 1,
+      "digest": "sha256:86450a9ec455c6a801dd279366bbf32bbf93c4a47b8b17a9f3839f7669c434dc"
     },
     "urn:factory:resources:LeaseReleaseRequest:1": {
       "family": "resources",
       "name": "LeaseReleaseRequest",
       "major": 1,
       "digest": "sha256:89ae9840fb57a0b315901f958c1f17d9d21d08d501bd0b17055d10184afb5d5d"
+    },
+    "urn:factory:resources:LeaseRenewedEvent:1": {
+      "family": "resources",
+      "name": "LeaseRenewedEvent",
+      "major": 1,
+      "digest": "sha256:ce6aec074e6bfbf056240e6a3e8911d399cb045adb382431e2a2e45dfb8ded37"
+    },
+    "urn:factory:resources:LeaseResetVerifiedEvent:1": {
+      "family": "resources",
+      "name": "LeaseResetVerifiedEvent",
+      "major": 1,
+      "digest": "sha256:30aec785d0a1937f25944f23e9a1cf1c9386b4c8dffa6d00a753eb707fe011bd"
+    },
+    "urn:factory:resources:LeaseVerificationHoldExpiredEvent:1": {
+      "family": "resources",
+      "name": "LeaseVerificationHoldExpiredEvent",
+      "major": 1,
+      "digest": "sha256:7d81672a559efa4781ba8ccfd7b5ea8b29f0a690220c16c4f86e6681671ae8c0"
+    },
+    "urn:factory:resources:LeaseVerificationHoldExtendedEvent:1": {
+      "family": "resources",
+      "name": "LeaseVerificationHoldExtendedEvent",
+      "major": 1,
+      "digest": "sha256:5f2ba1ede41bd0e81540bf1bf0af5e4f9153a7025d099102256c43d5d43f01f8"
+    },
+    "urn:factory:resources:LeaseVerificationHoldStartedEvent:1": {
+      "family": "resources",
+      "name": "LeaseVerificationHoldStartedEvent",
+      "major": 1,
+      "digest": "sha256:f653a7f2d2946d1f79b4d4fb59353cca7d81fa6a1987896a665e05923c2947ad"
+    },
+    "urn:factory:resources:ResourceDrainingEvent:1": {
+      "family": "resources",
+      "name": "ResourceDrainingEvent",
+      "major": 1,
+      "digest": "sha256:3e676f61c6b8275809a18729944e08ed513f6b5bae81068e621b24821423abe7"
+    },
+    "urn:factory:resources:ResourceHealthChangedEvent:1": {
+      "family": "resources",
+      "name": "ResourceHealthChangedEvent",
+      "major": 1,
+      "digest": "sha256:b0ef0d3a30509002c17b90f17d58fcb2dceeb4da977eae477c9c4d791cfaafdd"
+    },
+    "urn:factory:resources:ResourceRegisteredEvent:1": {
+      "family": "resources",
+      "name": "ResourceRegisteredEvent",
+      "major": 1,
+      "digest": "sha256:74412123635d8426ff87ed20ab1f6b3c95dab81038e20354b84c7c8f351b9a2a"
+    },
+    "urn:factory:resources:ResourceRegistrationFailedEvent:1": {
+      "family": "resources",
+      "name": "ResourceRegistrationFailedEvent",
+      "major": 1,
+      "digest": "sha256:fb944cf3f570fb8e527f127f5d48b6ac85ac25e4478ed4f5da7d0ded59eceeab"
+    },
+    "urn:factory:resources:ResourceRetiredEvent:1": {
+      "family": "resources",
+      "name": "ResourceRetiredEvent",
+      "major": 1,
+      "digest": "sha256:7178fee6d04435df9f936dd9ea5462dae9167082d13fac24e1387c8a5d332f37"
     },
     "urn:factory:scheduling:AdmissionRequest:1": {
       "family": "scheduling",
@@ -1471,11 +1609,53 @@
       "major": 1,
       "digest": "sha256:8364a814b31f1fac8217a67dd4534e0b9dfe83ddee1f9b2860d907ce7d75234c"
     },
+    "urn:factory:tools:LeaseAcquireInput:1": {
+      "family": "tools",
+      "name": "LeaseAcquireInput",
+      "major": 1,
+      "digest": "sha256:17e04f34c2820db7d2199a15c33b022095fb1fead7535ffbe332a7fa121db051"
+    },
     "urn:factory:tools:LeaseDisposition:1": {
       "family": "tools",
       "name": "LeaseDisposition",
       "major": 1,
-      "digest": "sha256:23bbaa3673b64a74ec009aa9f251837df4b707bcd427a82ab875859a60a58961"
+      "digest": "sha256:c87f468cf08bfb8ab18c3ed748c7ada6b1dab0a7b8c4d7b9fbbc600c86bcff59"
+    },
+    "urn:factory:tools:LeaseForceReleaseInput:1": {
+      "family": "tools",
+      "name": "LeaseForceReleaseInput",
+      "major": 1,
+      "digest": "sha256:78d5b43601a98e7a639abe8c89a356da8e6847dded75549d3a76787daa3f8b68"
+    },
+    "urn:factory:tools:LeaseListInput:1": {
+      "family": "tools",
+      "name": "LeaseListInput",
+      "major": 1,
+      "digest": "sha256:b4ab8ac0504d902a4a1f6a9d86003a15b2d4b13ec9f959c80757328dbb972d70"
+    },
+    "urn:factory:tools:LeasePage:1": {
+      "family": "tools",
+      "name": "LeasePage",
+      "major": 1,
+      "digest": "sha256:b1dfe6b171d9c29cc524f327d924d6366a3f02552fc2e8a0f0fc1f260c2be24b"
+    },
+    "urn:factory:tools:LeaseQueuePositionInput:1": {
+      "family": "tools",
+      "name": "LeaseQueuePositionInput",
+      "major": 1,
+      "digest": "sha256:8df1c9d3a22fcaeff634638280e82e95c703973cffed17a69418d81ef8cd5f4e"
+    },
+    "urn:factory:tools:LeaseReleaseInput:1": {
+      "family": "tools",
+      "name": "LeaseReleaseInput",
+      "major": 1,
+      "digest": "sha256:6c4f6189680cefec4cbccc953ed1683b92e688b8a1a0586367a44b881da327f1"
+    },
+    "urn:factory:tools:LeaseRenewInput:1": {
+      "family": "tools",
+      "name": "LeaseRenewInput",
+      "major": 1,
+      "digest": "sha256:6401d0b24699bc9a33055c19f50efff2121f4495ac7ed22bab0806ec54d6b899"
     },
     "urn:factory:tools:LeaseRequest:1": {
       "family": "tools",
@@ -1483,11 +1663,47 @@
       "major": 1,
       "digest": "sha256:49073215c8bdf5370aa43ae442ca3e5c50c0d5d30a859f470179697c8203916d"
     },
+    "urn:factory:tools:LeaseStatus:1": {
+      "family": "tools",
+      "name": "LeaseStatus",
+      "major": 1,
+      "digest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d"
+    },
     "urn:factory:tools:ProposalReceipt:1": {
       "family": "tools",
       "name": "ProposalReceipt",
       "major": 1,
       "digest": "sha256:3704b9ff516c237ef916e6e3901643a158ceac6dff85677614e3444b31f3b06a"
+    },
+    "urn:factory:tools:QueuePosition:1": {
+      "family": "tools",
+      "name": "QueuePosition",
+      "major": 1,
+      "digest": "sha256:764cc07ce8b7accb9f25623640c68af7d6473aa4e9e969ecc3429c47835e68e7"
+    },
+    "urn:factory:tools:ResourceRef:1": {
+      "family": "tools",
+      "name": "ResourceRef",
+      "major": 1,
+      "digest": "sha256:86ec06d314b125025546fbb25b2674d96e4d78a7cf7173276337d93bd38f4a17"
+    },
+    "urn:factory:tools:ResourceRegisterInput:1": {
+      "family": "tools",
+      "name": "ResourceRegisterInput",
+      "major": 1,
+      "digest": "sha256:6258f47444b3444c175451edde65d6aec55d4d50cc21aa29b0ac650eb1db8aa2"
+    },
+    "urn:factory:tools:ResourceRetireInput:1": {
+      "family": "tools",
+      "name": "ResourceRetireInput",
+      "major": 1,
+      "digest": "sha256:ee30f5d7219d6fd16f94fbc47afdd6d1f3dded52de15bfa51c0b35d6e87c5612"
+    },
+    "urn:factory:tools:ResourceStatus:1": {
+      "family": "tools",
+      "name": "ResourceStatus",
+      "major": 1,
+      "digest": "sha256:83f4fdd295b3dd2288a765e11fa15f43acc06d273f7e793dfee6c2b1f1b33c57"
     },
     "urn:factory:tools:StagedReportReceipt:1": {
       "family": "tools",
@@ -1924,18 +2140,18 @@
       "kind": "activity",
       "execution": "control",
       "owner": "resources",
-      "callers": ["session.RunWorkflow", "humanDesk.HumanStepWorkflow"],
+      "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:tools:LeaseRequest:1",
       "inputDigest": "sha256:49073215c8bdf5370aa43ae442ca3e5c50c0d5d30a859f470179697c8203916d",
       "output": ["urn:factory:tools:LeaseDisposition:1"],
       "outputDigests": {
-        "urn:factory:tools:LeaseDisposition:1": "sha256:23bbaa3673b64a74ec009aa9f251837df4b707bcd427a82ab875859a60a58961"
+        "urn:factory:tools:LeaseDisposition:1": "sha256:c87f468cf08bfb8ab18c3ed748c7ada6b1dab0a7b8c4d7b9fbbc600c86bcff59"
       },
       "identity": "requestIdentity",
       "authority": "activeAttempt",
       "evidence": ["LeaseAcquired"],
-      "failures": ["invalid_request", "attempt_superseded", "IDEMPOTENCY_CONFLICT"],
+      "failures": ["access_denied", "attempt_superseded", "IDEMPOTENCY_CONFLICT", "invalid_request"],
       "lifecycle": "published",
       "version": "1.0.0"
     },
@@ -1944,19 +2160,19 @@
       "kind": "activity",
       "execution": "control",
       "owner": "resources",
-      "callers": ["session.RunWorkflow", "humanDesk.HumanStepWorkflow"],
+      "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
-      "input": "urn:factory:resources:LeaseReleaseRequest:1",
-      "inputDigest": "sha256:89ae9840fb57a0b315901f958c1f17d9d21d08d501bd0b17055d10184afb5d5d",
+      "input": "urn:factory:resources:LeaseReleaseActivityInput:1",
+      "inputDigest": "sha256:e60829f6967926feb113cce92668fdf547084d26378b3f57119571723dab8a8f",
       "output": ["urn:factory:resources:LeaseReleaseDisposition:1"],
       "outputDigests": {
-        "urn:factory:resources:LeaseReleaseDisposition:1": "sha256:5f22ef6cb8c6085ac2dbefb5bf4f4be10a6a340f8d9c93dc7661e5c7f7c4dd67"
+        "urn:factory:resources:LeaseReleaseDisposition:1": "sha256:0f13f3dafbbd9312585cc25a0cb866ae340f88a25fa58fde5c5df2bb87be8bd5"
       },
       "identity": "none",
-      "authority": "activeAttempt",
+      "authority": "workflowControl",
       "evidence": ["LeaseReleased"],
-      "failures": ["invalid_request", "attempt_superseded"],
-      "lifecycle": "draft",
+      "failures": ["access_denied", "attempt_superseded", "invalid_request"],
+      "lifecycle": "published",
       "version": "1.0.0"
     },
     {
@@ -2071,6 +2287,40 @@
       "evidence": ["IntakeReceived"],
       "failures": [],
       "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.leaseDenied.v1",
+      "kind": "signal",
+      "owner": "pipeline",
+      "callers": ["resources.dispatcher"],
+      "receivers": ["pipeline.WorkItemWorkflow"],
+      "input": "urn:factory:resources:LeaseDeniedSignal:1",
+      "inputDigest": "sha256:2241b087547fd2754ba6f7edb573dabc9074a09c17fb0f96410c9ba2a30d0a2d",
+      "output": [],
+      "outputDigests": {},
+      "identity": "requestIdentity",
+      "authority": "authenticatedDispatcher",
+      "evidence": ["LeaseDenied"],
+      "failures": [],
+      "lifecycle": "published",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.leaseGranted.v1",
+      "kind": "signal",
+      "owner": "pipeline",
+      "callers": ["resources.dispatcher"],
+      "receivers": ["pipeline.WorkItemWorkflow"],
+      "input": "urn:factory:resources:LeaseGrantedSignal:1",
+      "inputDigest": "sha256:3869394782b38191996dd75288c2571f53e8106405891526eabfe92175322a7b",
+      "output": [],
+      "outputDigests": {},
+      "identity": "requestIdentity",
+      "authority": "authenticatedDispatcher",
+      "evidence": ["LeaseGranted"],
+      "failures": [],
+      "lifecycle": "published",
       "version": "1.0.0"
     },
     {
@@ -3191,6 +3441,132 @@
   ],
   "events": [
     {
+      "type": "factory.lease.denied.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:LeaseDeniedEvent:1",
+      "dataDigest": "sha256:e2303521ae7cf22240b0339c30bcd56671571ea7bb5f22de0b3a3344e7bf4528",
+      "aggregate": "lease",
+      "producer": "resources",
+      "consumers": ["pipeline", "human-desk", "recovery"]
+    },
+    {
+      "type": "factory.lease.expired.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:LeaseExpiredEvent:1",
+      "dataDigest": "sha256:dc4fd012bcb85055ce6dbe9e3c3891f1177507492529eb108e09176b2ce41505",
+      "aggregate": "lease",
+      "producer": "resources",
+      "consumers": ["pipeline", "human-desk", "recovery"]
+    },
+    {
+      "type": "factory.lease.force_released.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:LeaseForceReleasedEvent:1",
+      "dataDigest": "sha256:2efa907906528e744b327cc882a6b6d342eef0b634949dca6f35f8aed89e156a",
+      "aggregate": "lease",
+      "producer": "resources",
+      "consumers": ["pipeline", "human-desk", "recovery"]
+    },
+    {
+      "type": "factory.lease.granted.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:LeaseGrantedEvent:1",
+      "dataDigest": "sha256:54774445c8dc863647872e4bf7a3a62a52fc9b40fda6896fce45753987d6d299",
+      "aggregate": "lease",
+      "producer": "resources",
+      "consumers": ["pipeline", "human-desk", "recovery"]
+    },
+    {
+      "type": "factory.lease.holder_fenced.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:LeaseHolderFencedEvent:1",
+      "dataDigest": "sha256:0181ff6cbb15ca4b02e2f662e533ef5da30f2711c548de868d06b8a3999933bc",
+      "aggregate": "lease",
+      "producer": "resources",
+      "consumers": ["pipeline", "recovery"]
+    },
+    {
+      "type": "factory.lease.quarantined.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:LeaseQuarantinedEvent:1",
+      "dataDigest": "sha256:3f33728414aaf2f8e46a9cd5e1449afed662029441b36b1d0d08a450e95a8239",
+      "aggregate": "lease",
+      "producer": "resources",
+      "consumers": ["pipeline", "human-desk", "recovery"]
+    },
+    {
+      "type": "factory.lease.queue_cancelled.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:LeaseQueueCancelledEvent:1",
+      "dataDigest": "sha256:c49d207e2b87e59c88e6552742c9bfe824faf2c1d6f3e754e30eb0660fbd7967",
+      "aggregate": "lease",
+      "producer": "resources",
+      "consumers": ["pipeline", "recovery"]
+    },
+    {
+      "type": "factory.lease.queued.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:LeaseQueuedEvent:1",
+      "dataDigest": "sha256:60f632a11d5437b8c0b6f35124f63077938e210095d7a6cf8f4f335340fe6be2",
+      "aggregate": "lease",
+      "producer": "resources",
+      "consumers": ["pipeline", "human-desk", "recovery"]
+    },
+    {
+      "type": "factory.lease.release_pending.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:LeaseReleasePendingEvent:1",
+      "dataDigest": "sha256:86450a9ec455c6a801dd279366bbf32bbf93c4a47b8b17a9f3839f7669c434dc",
+      "aggregate": "lease",
+      "producer": "resources",
+      "consumers": ["pipeline", "recovery"]
+    },
+    {
+      "type": "factory.lease.renewed.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:LeaseRenewedEvent:1",
+      "dataDigest": "sha256:ce6aec074e6bfbf056240e6a3e8911d399cb045adb382431e2a2e45dfb8ded37",
+      "aggregate": "lease",
+      "producer": "resources",
+      "consumers": ["recovery"]
+    },
+    {
+      "type": "factory.lease.reset_verified.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:LeaseResetVerifiedEvent:1",
+      "dataDigest": "sha256:30aec785d0a1937f25944f23e9a1cf1c9386b4c8dffa6d00a753eb707fe011bd",
+      "aggregate": "lease",
+      "producer": "resources",
+      "consumers": ["pipeline", "recovery"]
+    },
+    {
+      "type": "factory.lease.verification_hold_expired.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:LeaseVerificationHoldExpiredEvent:1",
+      "dataDigest": "sha256:7d81672a559efa4781ba8ccfd7b5ea8b29f0a690220c16c4f86e6681671ae8c0",
+      "aggregate": "lease",
+      "producer": "resources",
+      "consumers": ["pipeline", "human-desk", "recovery"]
+    },
+    {
+      "type": "factory.lease.verification_hold_extended.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:LeaseVerificationHoldExtendedEvent:1",
+      "dataDigest": "sha256:5f2ba1ede41bd0e81540bf1bf0af5e4f9153a7025d099102256c43d5d43f01f8",
+      "aggregate": "lease",
+      "producer": "resources",
+      "consumers": ["pipeline", "human-desk", "recovery"]
+    },
+    {
+      "type": "factory.lease.verification_hold_started.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:LeaseVerificationHoldStartedEvent:1",
+      "dataDigest": "sha256:f653a7f2d2946d1f79b4d4fb59353cca7d81fa6a1987896a665e05923c2947ad",
+      "aggregate": "lease",
+      "producer": "resources",
+      "consumers": ["pipeline", "human-desk", "recovery"]
+    },
+    {
       "type": "factory.remediation.secret_detected.v1",
       "version": "1.0.0",
       "data": "urn:factory:remediation:SecretDetectedEvent:1",
@@ -3198,6 +3574,51 @@
       "aggregate": "remediation",
       "producer": "remediation",
       "consumers": ["human-desk"]
+    },
+    {
+      "type": "factory.resource.draining.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:ResourceDrainingEvent:1",
+      "dataDigest": "sha256:3e676f61c6b8275809a18729944e08ed513f6b5bae81068e621b24821423abe7",
+      "aggregate": "resource",
+      "producer": "resources",
+      "consumers": ["pipeline", "human-desk", "recovery"]
+    },
+    {
+      "type": "factory.resource.health_changed.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:ResourceHealthChangedEvent:1",
+      "dataDigest": "sha256:b0ef0d3a30509002c17b90f17d58fcb2dceeb4da977eae477c9c4d791cfaafdd",
+      "aggregate": "resource",
+      "producer": "resources",
+      "consumers": ["pipeline", "human-desk", "recovery"]
+    },
+    {
+      "type": "factory.resource.registered.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:ResourceRegisteredEvent:1",
+      "dataDigest": "sha256:74412123635d8426ff87ed20ab1f6b3c95dab81038e20354b84c7c8f351b9a2a",
+      "aggregate": "resource",
+      "producer": "resources",
+      "consumers": ["pipeline", "human-desk", "recovery"]
+    },
+    {
+      "type": "factory.resource.registration_failed.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:ResourceRegistrationFailedEvent:1",
+      "dataDigest": "sha256:fb944cf3f570fb8e527f127f5d48b6ac85ac25e4478ed4f5da7d0ded59eceeab",
+      "aggregate": "resource",
+      "producer": "resources",
+      "consumers": ["human-desk", "recovery"]
+    },
+    {
+      "type": "factory.resource.retired.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:resources:ResourceRetiredEvent:1",
+      "dataDigest": "sha256:7178fee6d04435df9f936dd9ea5462dae9167082d13fac24e1387c8a5d332f37",
+      "aggregate": "resource",
+      "producer": "resources",
+      "consumers": ["pipeline", "human-desk", "recovery"]
     },
     {
       "type": "factory.settings.snapshot_activated.v1",
@@ -3209,7 +3630,88 @@
       "consumers": ["pipeline", "session", "gateway", "proxy", "scheduling"]
     }
   ],
-  "tools": [],
+  "tools": [
+    {
+      "name": "lease_acquire",
+      "version": "1.0.0",
+      "owner": "resources",
+      "inputSchemaId": "urn:factory:tools:LeaseAcquireInput:1",
+      "inputDigest": "sha256:17e04f34c2820db7d2199a15c33b022095fb1fead7535ffbe332a7fa121db051",
+      "outputSchemaId": "urn:factory:tools:LeaseDisposition:1",
+      "outputDigest": "sha256:c87f468cf08bfb8ab18c3ed748c7ada6b1dab0a7b8c4d7b9fbbc600c86bcff59",
+      "outageSafe": false
+    },
+    {
+      "name": "lease_force_release",
+      "version": "1.0.0",
+      "owner": "resources",
+      "inputSchemaId": "urn:factory:tools:LeaseForceReleaseInput:1",
+      "inputDigest": "sha256:78d5b43601a98e7a639abe8c89a356da8e6847dded75549d3a76787daa3f8b68",
+      "outputSchemaId": "urn:factory:tools:LeaseStatus:1",
+      "outputDigest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d",
+      "outageSafe": false
+    },
+    {
+      "name": "lease_list",
+      "version": "1.0.0",
+      "owner": "resources",
+      "inputSchemaId": "urn:factory:tools:LeaseListInput:1",
+      "inputDigest": "sha256:b4ab8ac0504d902a4a1f6a9d86003a15b2d4b13ec9f959c80757328dbb972d70",
+      "outputSchemaId": "urn:factory:tools:LeasePage:1",
+      "outputDigest": "sha256:b1dfe6b171d9c29cc524f327d924d6366a3f02552fc2e8a0f0fc1f260c2be24b",
+      "outageSafe": false
+    },
+    {
+      "name": "lease_queue_position",
+      "version": "1.0.0",
+      "owner": "resources",
+      "inputSchemaId": "urn:factory:tools:LeaseQueuePositionInput:1",
+      "inputDigest": "sha256:8df1c9d3a22fcaeff634638280e82e95c703973cffed17a69418d81ef8cd5f4e",
+      "outputSchemaId": "urn:factory:tools:QueuePosition:1",
+      "outputDigest": "sha256:764cc07ce8b7accb9f25623640c68af7d6473aa4e9e969ecc3429c47835e68e7",
+      "outageSafe": false
+    },
+    {
+      "name": "lease_release",
+      "version": "1.0.0",
+      "owner": "resources",
+      "inputSchemaId": "urn:factory:tools:LeaseReleaseInput:1",
+      "inputDigest": "sha256:6c4f6189680cefec4cbccc953ed1683b92e688b8a1a0586367a44b881da327f1",
+      "outputSchemaId": "urn:factory:tools:LeaseStatus:1",
+      "outputDigest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d",
+      "outageSafe": false
+    },
+    {
+      "name": "lease_renew",
+      "version": "1.0.0",
+      "owner": "resources",
+      "inputSchemaId": "urn:factory:tools:LeaseRenewInput:1",
+      "inputDigest": "sha256:6401d0b24699bc9a33055c19f50efff2121f4495ac7ed22bab0806ec54d6b899",
+      "outputSchemaId": "urn:factory:tools:LeaseStatus:1",
+      "outputDigest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d",
+      "outageSafe": false
+    },
+    {
+      "name": "resource_register",
+      "version": "1.0.0",
+      "owner": "resources",
+      "inputSchemaId": "urn:factory:tools:ResourceRegisterInput:1",
+      "inputDigest": "sha256:6258f47444b3444c175451edde65d6aec55d4d50cc21aa29b0ac650eb1db8aa2",
+      "outputSchemaId": "urn:factory:tools:ResourceRef:1",
+      "outputDigest": "sha256:86ec06d314b125025546fbb25b2674d96e4d78a7cf7173276337d93bd38f4a17",
+      "outageSafe": false
+    },
+    {
+      "name": "resource_retire",
+      "version": "1.0.0",
+      "owner": "resources",
+      "inputSchemaId": "urn:factory:tools:ResourceRetireInput:1",
+      "inputDigest": "sha256:ee30f5d7219d6fd16f94fbc47afdd6d1f3dded52de15bfa51c0b35d6e87c5612",
+      "outputSchemaId": "urn:factory:tools:ResourceStatus:1",
+      "outputDigest": "sha256:83f4fdd295b3dd2288a765e11fa15f43acc06d273f7e793dfee6c2b1f1b33c57",
+      "outageSafe": false
+    }
+  ],
   "operations": [
     {
       "operationId": "GetCommand",
@@ -3330,6 +3832,12 @@
     "intake-disposition",
     "intake-source-bound",
     "keys-distinct",
+    "lease-generation-advances",
+    "lease-queue-position",
+    "lease-release-input",
+    "lease-release-outcomes-disjoint",
+    "lease-status-state",
+    "lease-wait-cycle-denial",
     "lineage-grant-bound",
     "link-not-self",
     "linked-outcome",
@@ -3353,6 +3861,7 @@
     "ref-in-project",
     "release-receipt-bound",
     "remediation-disposition",
+    "resource-status-state",
     "retirement-consumers-bound",
     "retirement-decision",
     "retirement-representations-bound",
