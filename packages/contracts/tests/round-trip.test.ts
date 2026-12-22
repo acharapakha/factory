@@ -13,7 +13,11 @@ import { isPlainRecord, type RoundTripHarness, startRoundTripHarness, withMcpCli
 
 interface CasesFile {
   readonly valid: readonly { readonly name: string; readonly value: Record<string, JsonValue> }[];
-  readonly invalid: readonly { readonly name: string; readonly patch: Record<string, JsonValue> }[];
+  readonly invalid: readonly {
+    readonly name: string;
+    readonly patch?: Record<string, JsonValue>;
+    readonly omit?: readonly string[];
+  }[];
 }
 
 const CASES: CasesFile = JSON.parse(readFileSync(join(import.meta.dirname, "../fixtures/shared/cases.json"), "utf8"));
@@ -52,15 +56,15 @@ interface SharedFixturePaths {
 function receiveSseJson(url: string, trigger: () => void): Promise<Record<string, JsonValue>> {
   return new Promise((resolve, reject) => {
     const es = new EventSource(url);
-    const timer = setTimeout(() => {
-      es.close();
-      reject(new Error(`timed out waiting for SSE event from ${url}`));
-    }, 5_000);
     const finish = (fn: () => void): void => {
       clearTimeout(timer);
       es.close();
       fn();
     };
+    const timer = setTimeout(
+      () => finish(() => reject(new Error(`timed out waiting for SSE event from ${url}`))),
+      5_000,
+    );
     es.addEventListener("open", () => {
       try {
         trigger();
@@ -68,7 +72,7 @@ function receiveSseJson(url: string, trigger: () => void): Promise<Record<string
         finish(() => reject(error));
       }
     });
-    es.addEventListener("message", (event) => {
+    es.addEventListener("message", (event) =>
       finish(() => {
         try {
           const parsed: unknown = JSON.parse(String(event.data));
@@ -77,8 +81,8 @@ function receiveSseJson(url: string, trigger: () => void): Promise<Record<string
         } catch (error) {
           reject(error);
         }
-      });
-    });
+      }),
+    );
     es.addEventListener("error", (event) => finish(() => reject(new Error(`SSE error: ${JSON.stringify(event)}`))));
   });
 }
@@ -156,6 +160,7 @@ test("OpenAPI component, MCP listed inputSchema, AsyncAPI draft-07 payload and s
   }
   for (const bad of CASES.invalid) {
     const candidate: Record<string, JsonValue> = { ...BASE_VALID, ...bad.patch };
+    for (const key of bad.omit ?? []) delete candidate[key];
     for (const [label, validate] of surfaces) assert.equal(validate(candidate), false, `${bad.name}: ${label}`);
   }
 });
@@ -173,6 +178,12 @@ test("every surface rejects an extra field over the wire", async () => {
   });
   assert.equal(posted.response.status, HTTP_STATUS.invalid_request, "HTTP must reject an extra field");
   assert.equal(posted.data, undefined, "HTTP rejection must return no receipt data");
+  assert.equal(
+    harness.validatePublished.openApiProblem(posted.error),
+    true,
+    "HTTP rejection must match POST 400 schema",
+  );
+  assert.equal(posted.error?.status, posted.response.status, "problem status must equal HTTP status");
   assert.equal(posted.error?.code, "invalid_request", "HTTP rejection must return invalid_request code");
   assert.equal(posted.error?.type, problemType("invalid_request"), "HTTP rejection must return problem type URI");
 

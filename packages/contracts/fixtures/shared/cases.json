@@ -121,6 +121,10 @@
     {
       "name": "bad-uri",
       "patch": { "docUri": "not a uri" }
+    },
+    {
+      "name": "missing-nullable-tag",
+      "omit": ["nullableTag"]
     }
   ]
 }
