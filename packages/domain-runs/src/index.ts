@@ -2,6 +2,12 @@
 export { type LogicalTurnEvent, type LogicalTurnState, logicalTurnTransition } from "./logical-turn.ts";
 export type { Builder, Builders, InvalidTransition, Step } from "./machine.ts";
 export { isCurrent, type RunFenceEvent, type RunFenceState, runFenceTransition } from "./run-fence.ts";
+export {
+  type RecoveryCause,
+  type TurnExecutionEvent,
+  type TurnExecutionState,
+  turnExecutionTransition,
+} from "./turn-execution.ts";
 export type {
   AbandonReason,
   Fence,
