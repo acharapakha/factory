@@ -95,7 +95,6 @@ function unresolved(s: Open): WorkEffect[] {
     waiter,
     source: s.itemId,
     signal: "linked_ended_unresolved",
-    supersededBy: [],
   }));
 }
 
@@ -104,7 +103,14 @@ function delivered(s: Open, dispositions: LinkedOutcome["waitingItems"]): WorkEf
   return s.waiters.map((waiter): WorkEffect => {
     const named = dispositions.find((d) => d.itemId === waiter)?.disposition;
     if (named?.variant === "resume")
-      return { kind: "signal_waiter", waiter, source: s.itemId, signal: "linked_resumed", supersededBy: [] };
+      return {
+        kind: "signal_waiter",
+        waiter,
+        source: s.itemId,
+        signal: "linked_resumed",
+        criteriaRef: named.criteriaRef,
+        inputRefs: named.inputRefs,
+      };
     if (named?.variant === "superseded_by")
       return {
         kind: "signal_waiter",
@@ -113,7 +119,7 @@ function delivered(s: Open, dispositions: LinkedOutcome["waitingItems"]): WorkEf
         signal: "linked_superseded",
         supersededBy: named.itemIds,
       };
-    return { kind: "signal_waiter", waiter, source: s.itemId, signal: "linked_ended_unresolved", supersededBy: [] };
+    return { kind: "signal_waiter", waiter, source: s.itemId, signal: "linked_ended_unresolved" };
   });
 }
 

@@ -21,8 +21,20 @@ export interface TraversalRef {
 /** Why intake holds a record instead of admitting it. */
 export type HoldReason = "publication_barrier" | "blockers_open" | "project_suspended" | "invalid_override";
 
-/** The typed outcome a waiting item receives when the item it waits on ends; also its task's event type. */
-export type LinkedSignal = "linked_resumed" | "linked_superseded" | "linked_ended_unresolved";
+/** What a resumed waiter continues with: the updated criteria and the inputs the linked item produced. */
+export interface LinkedResume {
+  readonly criteriaRef: Id;
+  readonly inputRefs: readonly Id[];
+}
+
+/**
+ * The typed outcome a waiting item receives when the item it waits on ends, with what each kind carries.
+ * `signal` is also the waiting task's event type.
+ */
+export type LinkedOutcomeSignal =
+  | ({ readonly signal: "linked_resumed" } & LinkedResume)
+  | { readonly signal: "linked_superseded"; readonly supersededBy: readonly ItemId[] }
+  | { readonly signal: "linked_ended_unresolved" };
 
 /** A fact the interpreter records beside the transition itself. */
 export type WorkFact =
@@ -65,14 +77,7 @@ export type WorkEffect =
   | { readonly kind: "cancel_run"; readonly runId: RunId }
   | { readonly kind: "cancel_human_step"; readonly stepId: Id }
   | { readonly kind: "item_event"; readonly itemId: ItemId; readonly event: "runtime_unavailable" }
-  | {
-      readonly kind: "signal_waiter";
-      readonly waiter: ItemId;
-      readonly source: ItemId;
-      readonly signal: LinkedSignal;
-      /** The items that replace the waiter's work; only for `linked_superseded`. */
-      readonly supersededBy: readonly ItemId[];
-    }
+  | ({ readonly kind: "signal_waiter"; readonly waiter: ItemId; readonly source: ItemId } & LinkedOutcomeSignal)
   // Timers.
   | { readonly kind: "start_observe_window"; readonly itemId: ItemId }
   // Facts.

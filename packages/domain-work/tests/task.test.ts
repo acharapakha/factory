@@ -29,7 +29,7 @@ test("a task waits on an answer holding nothing, then runs to done", () => {
   const waiting = step(state, { type: "ask_sent", askRef: "ask-1" });
   assert.deepEqual(waiting.state, { tag: "waiting_answer", assignmentId: task, runId: run, askRef: "ask-1" });
   const back = step(waiting.state, { type: "answer" });
-  assert.deepEqual(back, { state: { tag: "ready", assignmentId: task, runId: run }, effects: [] });
+  assert.deepEqual(back, { state: { tag: "ready", assignmentId: task, runId: run, linkedResume: null }, effects: [] });
   state = step(back.state, { type: "run_started", runId: run }).state;
   const done = step(state, { type: "result_accepted", resultRef: "result-1" });
   assert.deepEqual(done.state, {
@@ -74,26 +74,69 @@ test("a human step declared as a verification hold keeps the leases and releases
   assert.deepEqual(next.effects, [{ kind: "release_turn_slot", assignmentId: task }]);
 });
 
-// Why: cancel reaches every child; a cancelled task must cancel its run and an open human step, whose
-// workflow would otherwise outlive the item.
-test("a cancelled task waiting on a human step cancels its run and the step", () => {
-  const waiting: TaskState = { tag: "waiting_human_step", assignmentId: task, runId: run, stepId: "step-1" };
-  const next = step(waiting, { type: "task_cancelled" });
-  assert.deepEqual(next.state, { tag: "cancelled", assignmentId: task });
-  assert.deepEqual(next.effects, [
-    { kind: "cancel_run", runId: run },
-    { kind: "cancel_human_step", stepId: "step-1" },
-  ]);
+// Why: cancel reaches every child; from every state that accepts it, a cancelled task cancels its run
+// when it has one and an open human step, whose workflow would otherwise outlive the item, and invents
+// no child when it has none.
+test("a cancel from every cancellable state cancels exactly the task's children", () => {
+  const withRun = { assignmentId: task, runId: run };
+  const cancelRun: WorkEffect = { kind: "cancel_run", runId: run };
+  const cases: readonly [TaskState, readonly WorkEffect[]][] = [
+    [{ tag: "pending", assignmentId: task }, []],
+    [{ tag: "ready", assignmentId: task, runId: null, linkedResume: null }, []],
+    [{ tag: "ready", ...withRun, linkedResume: null }, [cancelRun]],
+    [{ tag: "running", ...withRun }, [cancelRun]],
+    [{ tag: "waiting_capacity", ...withRun }, [cancelRun]],
+    [{ tag: "waiting_lease", ...withRun, resourceRef: "db-1" }, [cancelRun]],
+    [{ tag: "waiting_answer", ...withRun, askRef: "ask-1" }, [cancelRun]],
+    [{ tag: "waiting_approval", ...withRun, approvalRef: "approval-1" }, [cancelRun]],
+    [
+      { tag: "waiting_human_step", ...withRun, stepId: "step-1" },
+      [cancelRun, { kind: "cancel_human_step", stepId: "step-1" }],
+    ],
+    [{ tag: "waiting_linked_item", ...withRun, linkedItemId: itemId("item-2") }, [cancelRun]],
+    [{ tag: "waiting_quota", ...withRun }, [cancelRun]],
+    [{ tag: "waiting_credential", ...withRun }, [cancelRun]],
+  ];
+  for (const [state, effects] of cases) {
+    assert.deepEqual(
+      step(state, { type: "task_cancelled" }),
+      { state: { tag: "cancelled", assignmentId: task }, effects },
+      `cancel in ${state.tag}`,
+    );
+  }
 });
 
-// Why: a task that never started a run has no child to cancel; cancelling it must not invent one.
-test("a cancelled pending task cancels nothing else", () => {
-  const next = step({ tag: "pending", assignmentId: task }, { type: "task_cancelled" });
-  assert.deepEqual(next, { state: { tag: "cancelled", assignmentId: task }, effects: [] });
+// Why: Rule W's other half; every wake event leaves its wait for ready with the same run and nothing
+// held, so the task re-acquires its slot through the queue rather than keeping one across the wait.
+test("every wake event returns its wait to ready on the same run", () => {
+  const withRun = { assignmentId: task, runId: run };
+  const wakes: readonly [TaskState, TaskEvent][] = [
+    [{ tag: "waiting_capacity", ...withRun }, { type: "slots_granted" }],
+    [{ tag: "waiting_lease", ...withRun, resourceRef: "db-1" }, { type: "lease_granted" }],
+    [{ tag: "waiting_answer", ...withRun, askRef: "ask-1" }, { type: "answer" }],
+    [{ tag: "waiting_answer", ...withRun, askRef: "ask-1" }, { type: "no_answer" }],
+    [{ tag: "waiting_approval", ...withRun, approvalRef: "approval-1" }, { type: "approved" }],
+    [{ tag: "waiting_approval", ...withRun, approvalRef: "approval-1" }, { type: "denied" }],
+    [{ tag: "waiting_approval", ...withRun, approvalRef: "approval-1" }, { type: "expired" }],
+    [{ tag: "waiting_human_step", ...withRun, stepId: "step-1" }, { type: "human_step_done" }],
+    [{ tag: "waiting_human_step", ...withRun, stepId: "step-1" }, { type: "human_step_cancelled" }],
+    [{ tag: "waiting_quota", ...withRun }, { type: "quota_reset" }],
+    [{ tag: "waiting_quota", ...withRun }, { type: "failover_decided" }],
+    [{ tag: "waiting_credential", ...withRun }, { type: "credential_provided" }],
+    [{ tag: "waiting_credential", ...withRun }, { type: "human_step_done" }],
+  ];
+  for (const [state, event] of wakes) {
+    assert.deepEqual(
+      step(state, event),
+      { state: { tag: "ready", ...withRun, linkedResume: null }, effects: [] },
+      `${event.type} in ${state.tag}`,
+    );
+  }
 });
 
-// Why: typed linked outcomes; a waiter superseded by other items closes as done with their links, and
-// one whose linked item ended unresolved fails so the pack can escalate it, instead of waiting forever.
+// Why: typed linked outcomes; a resumed waiter keeps the updated criteria and inputs for its next run,
+// one superseded by other items closes as done with their links, and one whose linked item ended
+// unresolved fails so the pack can escalate it, instead of waiting forever.
 test("a linked item's outcome resumes, supersedes or fails the waiting task", () => {
   const waiting: TaskState = {
     tag: "waiting_linked_item",
@@ -101,7 +144,13 @@ test("a linked item's outcome resumes, supersedes or fails the waiting task", ()
     runId: run,
     linkedItemId: itemId("item-2"),
   };
-  assert.deepEqual(step(waiting, { type: "linked_resumed" }).state, { tag: "ready", assignmentId: task, runId: run });
+  const resumed = step(waiting, { type: "linked_resumed", criteriaRef: "c-2", inputRefs: ["input-1", "input-2"] });
+  assert.deepEqual(resumed.state, {
+    tag: "ready",
+    assignmentId: task,
+    runId: run,
+    linkedResume: { criteriaRef: "c-2", inputRefs: ["input-1", "input-2"] },
+  });
   assert.deepEqual(step(waiting, { type: "linked_superseded", by: [itemId("item-3")] }).state, {
     tag: "done",
     assignmentId: task,

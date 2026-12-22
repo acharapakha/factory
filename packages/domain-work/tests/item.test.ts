@@ -25,7 +25,8 @@ const proposed = (confidence: number): ItemEvent => ({
 });
 
 // Why: the main use case; an item runs its pipeline to delivered once every required output has
-// committed evidence, resumes its waiter, starts the observe window, and closes when it elapses.
+// committed evidence, resumes its waiter with the updated criteria and inputs the delivery names (the
+// waiter needs both to continue), starts the observe window, and closes when it elapses.
 test("a confidently typed item runs to delivered and closes after the observe window", () => {
   let state = step({ tag: "received", itemId: item, waiters: [waiter] }, { type: "triage_started" }).state;
   state = step(state, proposed(0.9)).state;
@@ -34,11 +35,20 @@ test("a confidently typed item runs to delivered and closes after the observe wi
   const delivered = step(state, {
     type: "pipeline_completed",
     committedOutputs: ["test-report", "patch"],
-    dispositions: [{ itemId: waiter, disposition: { variant: "resume", criteriaRef: "c-1", inputRefs: [] } }],
+    dispositions: [
+      { itemId: waiter, disposition: { variant: "resume", criteriaRef: "c-1", inputRefs: ["input-1", "input-2"] } },
+    ],
   });
   assert.deepEqual(delivered.state, { tag: "delivered", itemId: item, workType: bugFix });
   assert.deepEqual(delivered.effects, [
-    { kind: "signal_waiter", waiter, source: item, signal: "linked_resumed", supersededBy: [] },
+    {
+      kind: "signal_waiter",
+      waiter,
+      source: item,
+      signal: "linked_resumed",
+      criteriaRef: "c-1",
+      inputRefs: ["input-1", "input-2"],
+    },
     { kind: "start_observe_window", itemId: item },
   ]);
   const closed = step(delivered.state, { type: "observe_window_elapsed" });
@@ -81,7 +91,7 @@ test("delivery supersedes one waiter and leaves an unnamed one unresolved", () =
   });
   assert.deepEqual(delivered.effects.slice(0, 2), [
     { kind: "signal_waiter", waiter, source: item, signal: "linked_superseded", supersededBy: [itemId("item-5")] },
-    { kind: "signal_waiter", waiter: other, source: item, signal: "linked_ended_unresolved", supersededBy: [] },
+    { kind: "signal_waiter", waiter: other, source: item, signal: "linked_ended_unresolved" },
   ]);
 });
 
@@ -95,7 +105,7 @@ test("a cancelled running item cancels its open tasks, voids approvals and tells
     { kind: "cancel_task", assignmentId: tasks[0] },
     { kind: "cancel_task", assignmentId: tasks[1] },
     { kind: "void_approvals", itemId: item, reason: "item_cancelled" },
-    { kind: "signal_waiter", waiter, source: item, signal: "linked_ended_unresolved", supersededBy: [] },
+    { kind: "signal_waiter", waiter, source: item, signal: "linked_ended_unresolved" },
   ]);
 });
 
@@ -103,9 +113,7 @@ test("a cancelled running item cancels its open tasks, voids approvals and tells
 test("a stopped pipeline fails the item and leaves its waiter unresolved", () => {
   const next = step(running, { type: "pipeline_stopped", reasonRef: "stop-1" });
   assert.deepEqual(next.state, { tag: "failed", itemId: item, reasonRef: "stop-1" });
-  assert.deepEqual(next.effects, [
-    { kind: "signal_waiter", waiter, source: item, signal: "linked_ended_unresolved", supersededBy: [] },
-  ]);
+  assert.deepEqual(next.effects, [{ kind: "signal_waiter", waiter, source: item, signal: "linked_ended_unresolved" }]);
 });
 
 // Why: a pause records who paused, so status can tell an owner pause from a check-in stop.

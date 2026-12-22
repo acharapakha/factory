@@ -107,8 +107,8 @@ test("an unavailable runtime blocks the traversal and parks the item until one i
 });
 
 // Why: a refused plan fails the traversal with its reason recorded, instead of running an unbounded or
-// cyclic plan.
-test("a rejected plan gates the traversal as failed with the reason", () => {
+// cyclic plan, and the traversal exits with that reason once the gates resolve.
+test("a rejected plan gates the traversal as failed and exits with the reason", () => {
   const planning: StageState = {
     tag: "planning",
     traversal,
@@ -129,18 +129,56 @@ test("a rejected plan gates the traversal as failed with the reason", () => {
     { kind: "record_fact", fact: { fact: "plan_rejected", traversal, reason: "cyclic" } },
     { kind: "request_gates", traversal },
   ]);
+  assert.deepEqual(step(next.state, { type: "all_gates_resolved", findings: [] }).state, {
+    tag: "exited",
+    traversal,
+    outcome: { variant: "failed", reason: "cyclic" },
+    findings: [],
+  });
 });
 
 // Why: a task that failed after its retries fails the traversal, which still asks for its gates, since
-// gating leaves only on their resolution; without the request it would wait forever.
-test("a task failed after retries gates the traversal as failed and requests the gates", () => {
-  const next = step(running, { type: "task_failed_after_retries", assignmentId: assignmentId("a-1") });
-  assert.equal(next.state.tag, "gating");
-  assert.deepEqual(next.state.tag === "gating" && next.state.outcome, {
-    variant: "failed",
-    reason: "task_failed_after_retries",
+// gating leaves only on their resolution (without the request it would wait forever), and exits failed.
+test("a task failed after retries gates the traversal as failed and exits with the reason", () => {
+  const gating = step(running, { type: "task_failed_after_retries", assignmentId: assignmentId("a-1") });
+  assert.deepEqual(gating.effects, [{ kind: "request_gates", traversal }]);
+  assert.deepEqual(step(gating.state, { type: "all_gates_resolved", findings: ["finding-2"] }).state, {
+    tag: "exited",
+    traversal,
+    outcome: { variant: "failed", reason: "task_failed_after_retries" },
+    findings: ["finding-2"],
   });
-  assert.deepEqual(next.effects, [{ kind: "request_gates", traversal }]);
+});
+
+// Why: guard affects_this_set both ways while planning and while gating, not only while running; a
+// revocation there of the traversal's artifact must select again, and one of another set must not.
+test("a revocation while planning or gating selects again only when it touches the set", () => {
+  const selected = { traversal, fanOut: true, runtimeDigest: "set-1", componentDigests: ["agent-1"] };
+  const states: readonly StageState[] = [
+    { tag: "planning", ...selected },
+    { tag: "gating", ...selected, outcome: { variant: "passed" } },
+  ];
+  for (const state of states) {
+    assert.deepEqual(
+      step(state, { type: "runtime_revoked", digests: ["agent-1"] }),
+      {
+        state: { tag: "resolving_runtime", traversal, fanOut: true, previousRuntimeDigest: "set-1" },
+        effects: [
+          { kind: "fence_traversal_runs", traversal },
+          { kind: "select_stage_runtime", traversal },
+        ],
+      },
+      `affecting revocation in ${state.tag}`,
+    );
+    assert.deepEqual(
+      step(state, { type: "runtime_revoked", digests: ["other-9"] }),
+      {
+        state,
+        effects: [{ kind: "record_fact", fact: { fact: "revocation_not_affecting", traversal, digests: ["other-9"] } }],
+      },
+      `unaffecting revocation in ${state.tag}`,
+    );
+  }
 });
 
 // Why: an exited traversal is final; a late revocation must fail clearly instead of reopening it.

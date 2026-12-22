@@ -3,7 +3,7 @@
 
 import type { Id } from "@acharapakha/factory-contracts";
 import type { AssignmentId, ItemId, RunId, Transition } from "@acharapakha/factory-kernel";
-import type { WorkEffect } from "./effects.ts";
+import type { LinkedResume, WorkEffect } from "./effects.ts";
 import { type Builder, type InvalidTransition, machine, type Next } from "./machine.ts";
 import {
   type EventOf,
@@ -22,8 +22,16 @@ interface WithRun {
 
 export type TaskState =
   | { readonly tag: "pending"; readonly assignmentId: AssignmentId }
-  /** `runId` is the run a wait left, which the next start may reuse; null before the first run. */
-  | { readonly tag: "ready"; readonly assignmentId: AssignmentId; readonly runId: RunId | null }
+  /**
+   * `runId` is the run a wait left, which the next start may reuse; null before the first run.
+   * `linkedResume` is what a resumed linked item hands the next run; null on any other way in.
+   */
+  | {
+      readonly tag: "ready";
+      readonly assignmentId: AssignmentId;
+      readonly runId: RunId | null;
+      readonly linkedResume: LinkedResume | null;
+    }
   | ({ readonly tag: "running" } & WithRun)
   | ({ readonly tag: "waiting_capacity" } & WithRun)
   | ({ readonly tag: "waiting_lease"; readonly resourceRef: Id } & WithRun)
@@ -64,7 +72,7 @@ export type TaskEvent =
   | { readonly type: "expired" }
   | { readonly type: "human_step_done" }
   | { readonly type: "human_step_cancelled" }
-  | { readonly type: "linked_resumed" }
+  | ({ readonly type: "linked_resumed" } & LinkedResume)
   | { readonly type: "quota_reset" }
   | { readonly type: "failover_decided" }
   | { readonly type: "credential_provided" }
@@ -89,7 +97,7 @@ function wait<S extends Waiting>(state: S, keep: "verification_hold" | null = nu
 
 /** Leaving a wait: back to ready, keeping the run for the next start. */
 const resume = (s: WithRun): Next<Extract<TaskState, { tag: "ready" }>, WorkEffect> => ({
-  state: { tag: "ready", assignmentId: s.assignmentId, runId: s.runId },
+  state: { tag: "ready", assignmentId: s.assignmentId, runId: s.runId, linkedResume: null },
   effects: [],
 });
 
@@ -105,7 +113,7 @@ const at = (s: WithRun): WithRun => ({ assignmentId: s.assignmentId, runId: s.ru
 
 const build: { [K in TaskTransitionId]: Build<K> } = {
   "pending.deps_satisfied.ready": (s) => ({
-    state: { tag: "ready", assignmentId: s.assignmentId, runId: null },
+    state: { tag: "ready", assignmentId: s.assignmentId, runId: null, linkedResume: null },
     effects: [],
   }),
   "ready.run_started.running": (s, e) => ({
@@ -140,7 +148,15 @@ const build: { [K in TaskTransitionId]: Build<K> } = {
   "waiting_approval.expired.ready": resume,
   "waiting_human_step.human_step_done.ready": resume,
   "waiting_human_step.human_step_cancelled.ready": resume,
-  "waiting_linked_item.linked_resumed.ready": resume,
+  "waiting_linked_item.linked_resumed.ready": (s, e) => ({
+    state: {
+      tag: "ready",
+      assignmentId: s.assignmentId,
+      runId: s.runId,
+      linkedResume: { criteriaRef: e.criteriaRef, inputRefs: e.inputRefs },
+    },
+    effects: [],
+  }),
   "waiting_quota.quota_reset.ready": resume,
   "waiting_quota.failover_decided.ready": resume,
   "waiting_credential.credential_provided.ready": resume,
