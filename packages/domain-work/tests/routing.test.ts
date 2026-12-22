@@ -388,6 +388,13 @@ const outcomeCases: readonly {
     reason: "cleared_false_positive",
   },
   {
+    why: "a false-positive finding without owner remediation clearance escalates",
+    exitFindings: ["review"],
+    signals: { findings: [{ ...finding, kind: "cleared_false_positive" }] },
+    outcome: "escalated",
+    reason: "owner_clearance_required",
+  },
+  {
     why: "closed remediation conflicts with a false-positive finding",
     exitFindings: ["review"],
     signals: { remediation: "closed", findings: [{ ...finding, kind: "cleared_false_positive" }] },
