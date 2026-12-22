@@ -1,0 +1,6 @@
+id: session.RunWorkflow.v1
+kind: child
+execution: workflow
+owner: work
+callers: [pipeline.WorkItemWorkflow]
+input: urn:factory:session:RunStart:1

@@ -1,0 +1,6 @@
+id: releases.resolveItemManifest.v1
+kind: activity
+execution: control
+owner: releases
+callers: [pipeline.WorkItemWorkflow]
+input: urn:factory:releases:AdmissionScope:1

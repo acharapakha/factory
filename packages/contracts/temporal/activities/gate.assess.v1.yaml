@@ -1,0 +1,6 @@
+id: gate.assess.v1
+kind: activity
+execution: control
+owner: policy
+callers: [pipeline.WorkItemWorkflow]
+input: urn:factory:ship:GateAssessmentInput:1

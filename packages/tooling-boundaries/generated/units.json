@@ -44,6 +44,12 @@
       "package": "@acharapakha/factory-domain-work"
     },
     {
+      "dir": "packages/feature-pipeline",
+      "kind": "feature",
+      "name": "pipeline",
+      "package": "@acharapakha/factory-feature-pipeline"
+    },
+    {
       "dir": "packages/kernel",
       "kind": "kernel",
       "name": "kernel",

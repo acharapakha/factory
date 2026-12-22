@@ -1,0 +1,6 @@
+id: effect.probe.v1
+kind: activity
+execution: control
+owner: effects
+callers: [pipeline.WorkItemWorkflow]
+input: urn:factory:effects:StepProbeRequest:1

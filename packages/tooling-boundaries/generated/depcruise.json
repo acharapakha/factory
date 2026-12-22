@@ -75,6 +75,46 @@
       }
     },
     {
+      "name": "workflow-zone-pure:feature-pipeline:contracts-types",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-pipeline/src/workflows/"
+      },
+      "to": {
+        "path": [
+          "^packages/contracts/src/index\\.ts$"
+        ],
+        "dependencyTypesNot": [
+          "type-only"
+        ]
+      }
+    },
+    {
+      "name": "workflow-zone-pure:feature-pipeline",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-pipeline/src/workflows/"
+      },
+      "to": {
+        "pathNot": [
+          "^packages/kernel/",
+          "^packages/contracts/src/temporal\\.ts$",
+          "^packages/contracts/src/index\\.ts$",
+          "^packages/domain-work/",
+          "^packages/domain-effects/",
+          "^packages/feature-pipeline/src/workflows/",
+          "^node_modules/@temporalio/workflow(/|$)",
+          "^node_modules/\\.pnpm/[^/]+/node_modules/@temporalio/workflow(/|$)",
+          "^@temporalio/workflow(/|$)",
+          "^packages/feature-pipeline/src/activities/",
+          "^packages/feature-(?!pipeline/)[^/]+/",
+          "^packages/connector-[^/]+/",
+          "^(\\.|/)",
+          "^(@acharapakha/factory-connector-secrets-file|@acharapakha/factory-contracts|@acharapakha/factory-domain-effects|@acharapakha/factory-domain-handover|@acharapakha/factory-domain-policy|@acharapakha/factory-domain-releases|@acharapakha/factory-domain-work|@acharapakha/factory-feature-pipeline|@acharapakha/factory-kernel|@acharapakha/factory-platform-fault-hook|@acharapakha/factory-ports|@acharapakha/factory-testkit|@acharapakha/factory-tooling-boundaries|@acharapakha/factory-tooling-sim)(/|$)"
+        ]
+      }
+    },
+    {
       "name": "workflow-not-own-activities",
       "severity": "error",
       "from": {
@@ -143,7 +183,7 @@
           "^packages/kernel/",
           "^packages/ports/",
           "^(\\.|/)",
-          "^(@acharapakha/factory-connector-secrets-file|@acharapakha/factory-contracts|@acharapakha/factory-domain-effects|@acharapakha/factory-domain-handover|@acharapakha/factory-domain-policy|@acharapakha/factory-domain-releases|@acharapakha/factory-domain-work|@acharapakha/factory-kernel|@acharapakha/factory-platform-fault-hook|@acharapakha/factory-ports|@acharapakha/factory-testkit|@acharapakha/factory-tooling-boundaries|@acharapakha/factory-tooling-sim)(/|$)"
+          "^(@acharapakha/factory-connector-secrets-file|@acharapakha/factory-contracts|@acharapakha/factory-domain-effects|@acharapakha/factory-domain-handover|@acharapakha/factory-domain-policy|@acharapakha/factory-domain-releases|@acharapakha/factory-domain-work|@acharapakha/factory-feature-pipeline|@acharapakha/factory-kernel|@acharapakha/factory-platform-fault-hook|@acharapakha/factory-ports|@acharapakha/factory-testkit|@acharapakha/factory-tooling-boundaries|@acharapakha/factory-tooling-sim)(/|$)"
         ],
         "dependencyTypesNot": [
           "type-only"
@@ -335,6 +375,23 @@
         "path": "^packages/domain-work/src/",
         "pathNot": [
           "^packages/domain-work/src/index\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:feature-pipeline",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/feature-pipeline/(|.*/)(tests?|__tests__)/",
+          "^packages/feature-pipeline/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
+      },
+      "to": {
+        "path": "^packages/feature-pipeline/src/",
+        "pathNot": [
+          "^packages/feature-pipeline/src/workflows/index\\.ts$",
+          "^packages/feature-pipeline/src/api/index\\.ts$"
         ]
       }
     },

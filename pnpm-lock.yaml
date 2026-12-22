@@ -265,6 +265,24 @@ importers:
         specifier: workspace:*
         version: link:../kernel
 
+  packages/feature-pipeline:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-domain-effects':
+        specifier: workspace:*
+        version: link:../domain-effects
+      '@acharapakha/factory-domain-work':
+        specifier: workspace:*
+        version: link:../domain-work
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@temporalio/workflow':
+        specifier: ^1.28.0
+        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
+
   packages/kernel: {}
 
   packages/platform-fault-hook: {}

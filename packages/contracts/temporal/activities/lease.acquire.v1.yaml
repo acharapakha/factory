@@ -1,0 +1,6 @@
+id: lease.acquire.v1
+kind: activity
+execution: control
+owner: work
+callers: [pipeline.WorkItemWorkflow]
+input: urn:factory:tools:LeaseRequest:1

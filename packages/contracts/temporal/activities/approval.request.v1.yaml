@@ -1,0 +1,6 @@
+id: approval.request.v1
+kind: activity
+execution: control
+owner: policy
+callers: [pipeline.WorkItemWorkflow]
+input: urn:factory:human-desk:PolicyApprovalRequest:1

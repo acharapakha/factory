@@ -1,0 +1,6 @@
+id: intake.admitLinked.v1
+kind: activity
+execution: control
+owner: work
+callers: [pipeline.WorkItemWorkflow]
+input: urn:factory:intake:LinkedIntakeRequest:1

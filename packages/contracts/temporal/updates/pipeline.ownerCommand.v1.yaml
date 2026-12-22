@@ -1,0 +1,6 @@
+id: pipeline.ownerCommand.v1
+kind: update
+owner: pipeline
+callers: [pipeline.dispatcher]
+receivers: [pipeline.WorkItemWorkflow]
+input: urn:factory:pipeline:OwnerCommand:1
