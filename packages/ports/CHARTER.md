@@ -24,6 +24,8 @@ entries:
   - ./lease-store/conformance
   - ./resource-provider
   - ./resource-provider/conformance
+  - ./comms
+  - ./comms/conformance
 ---
 
 # ports (module)
@@ -95,6 +97,14 @@ The typed contracts the factory uses for any product a user might swap: trackers
 - `./lease-store/conformance` checks resource lifecycle, bundle atomicity and lock order, capacity, project isolation, request and heartbeat replay, deadline boundaries and atomic transition effects. Its connector fixture controls time and observes committed effects.
 - `./resource-provider` declares control-side resource hooks and issues non-secret references to generation-fenced access. Revocation must stop the live holder before reset can verify clean state.
 - `./resource-provider/conformance` checks fencing through live access, scoped registered hooks, and refused or ambiguous resets. Its connector fixture probes actual holder access and observes reset effects.
+- `./comms`: the `Comms` effect port for owner channel delivery.
+  - `capabilities()` declares `port: "comms"`, `connectorId`, native transport flags (`buttons`, `threads`, `richContent`, `push`), `maxBytes` for plain detail, and the `owner_notice` `EffectDeclaration`; `health()` reports `ok` or `unavailable` with a content-free code.
+  - `liveFacts(target)` verifies owner and binding-revision preconditions outside `live_facts`, checks the target against the project boundary, and returns uncached structural `CommsLiveFacts` (`destination`, `audience`, `triggers_executor`, optional `integrations` and `recipient_egress`) with timeouts as `"unknown"` and never a connector-supplied `reach`.
+  - `render(destination, body, labels)` checks target, owner audience, inert destination reach, complete UTF-8 plain byte size against `maxBytes`, and monotonic label and provenance joining, returning `RenderedNotice` (`bytes`, `contentType`, `rendererRevision`, `digest`, `labels`, `provenanceRefs`).
+  - `send({ recipient, noticeKey, stepKey, rendered, inputDigest })` rechecks live readiness, owner audience, target and exact render digest before returning `{ deliveryRef }`, replaying identical tuples and rejecting drift or conflicting replays.
+  - `probe({ recipient, noticeKey, stepKey, inputDigest, observation })` reconciles actual availability from fresh broker-supplied `observation` rather than any cached render, returning `present_matching`, `present_conflicting`, non-authoritative `absent`, or `ProbeFailure` on unreadable or disabled targets.
+  - Failures use the closed content-free `CommsError` union (`unsupported`, `unavailable`, `too_large`, `audience_changed`, `conflict`, `uncertain`); resolver codes export `no_binding` and `connector_disabled`.
+- `./comms/conformance`: `commsConformance(label, open)` and `commsCases(open)` exercise capabilities, declaration and untrusted-and-sensitive inert-reach guards, uncached live facts, monotonic label joining, two independent bindings and replacement-binding isolation, midnight and noon delivery without quiet hours, oversize handovers, duplicate reminders, disable before and during send, lost acknowledgement and crash-reopen reconciliation, delivery view transitions without blind resends, and canary non-leakage.
 - Other ports join as entries when the parts that need them land.
 
 ## State

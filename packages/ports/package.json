@@ -23,7 +23,9 @@
     "./lease-store": "./src/lease-store/index.ts",
     "./lease-store/conformance": "./src/lease-store/conformance.ts",
     "./resource-provider": "./src/resource-provider/index.ts",
-    "./resource-provider/conformance": "./src/resource-provider/conformance.ts"
+    "./resource-provider/conformance": "./src/resource-provider/conformance.ts",
+    "./comms": "./src/comms/index.ts",
+    "./comms/conformance": "./src/comms/conformance.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
