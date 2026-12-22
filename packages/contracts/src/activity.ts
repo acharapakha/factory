@@ -4,9 +4,12 @@
 
 import { ACTIVITY_VALIDATORS } from "../documents/activity-validators.ts";
 import type { ActivityName, ActivityRef, AllActivities } from "../documents/temporal.ts";
+import type { SessionProbeRequest } from "../generated/types/session/SessionProbeRequest.ts";
+import type { SessionProbeResult } from "../generated/types/session/SessionProbeResult.ts";
 import type { GateAssessmentInput } from "../generated/types/ship/GateAssessmentInput.ts";
 import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
 import { type JsonValue, plainJson } from "./canonical.ts";
+import { checkSessionProbeResult } from "./rules-probe.ts";
 import { checkGateVerdict } from "./rules-ship.ts";
 
 /** Cross-input/output checks that require both the validated input and the validated output. */
@@ -15,6 +18,10 @@ const ACTIVITY_PAIR_CHECKS: Partial<
 > = {
   "gate.assess.v1": (input, output) =>
     checkGateVerdict(input as unknown as GateAssessmentInput, output as unknown as GateVerdict).map(
+      (v) => `${v.rule}: ${v.what}`,
+    ),
+  "session.probe.v1": (input, output) =>
+    checkSessionProbeResult(input as unknown as SessionProbeRequest, output as unknown as SessionProbeResult).map(
       (v) => `${v.rule}: ${v.what}`,
     ),
 };

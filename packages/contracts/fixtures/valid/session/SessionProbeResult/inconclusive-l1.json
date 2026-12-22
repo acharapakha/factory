@@ -19,11 +19,11 @@
       "probeGeneration": 4,
       "at": "2026-12-22T12:10:00.000Z",
       "vectorResults": [
-        { "vector": 1, "outcome": "skipped" },
+        { "vector": 1, "outcome": "not_covered" },
         { "vector": 2, "outcome": "pass" },
         { "vector": 3, "outcome": "pass" },
-        { "vector": 4, "outcome": "skipped" },
-        { "vector": 5, "outcome": "skipped" },
+        { "vector": 4, "outcome": "not_covered" },
+        { "vector": 5, "outcome": "not_covered" },
         { "vector": 6, "outcome": "pass" },
         { "vector": 7, "outcome": "pass" }
       ],

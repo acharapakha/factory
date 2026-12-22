@@ -6,11 +6,11 @@ import { type RegisteredSchemaId, SCHEMA_VALIDATORS } from "../documents/schema-
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
-import { PROBE_RULES, probeRules } from "./rules-probe.ts";
+import { checkSessionProbeResult, PROBE_RULES, probeRules } from "./rules-probe.ts";
 import { checkAcceptedRevisionLabels, checkGateVerdict, SHIP_RULES, shipRules } from "./rules-ship.ts";
 import { WORK_RULES, workRules } from "./rules-work.ts";
 
-export { checkAcceptedRevisionLabels, checkGateVerdict };
+export { checkAcceptedRevisionLabels, checkGateVerdict, checkSessionProbeResult };
 
 /** The rules, by the names findings and the catalogue use. */
 export const RULES = [

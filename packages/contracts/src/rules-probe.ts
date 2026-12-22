@@ -2,6 +2,8 @@
 // Pure functions over a value that has already passed its schema check; `checkRules` in rules.ts runs them on every
 // object inside a value.
 
+import type { SessionProbeRequest } from "../generated/types/session/SessionProbeRequest.ts";
+import type { SessionProbeResult } from "../generated/types/session/SessionProbeResult.ts";
 import type { RuleViolation } from "./rules.ts";
 
 /** The probe rules this file adds, by the names findings and the catalogue use. */
@@ -17,6 +19,8 @@ type Node = Readonly<Record<string, unknown>>;
 type Violation = RuleViolation & { readonly rule: ProbeRule };
 
 const EXPECTED_VECTORS = [1, 2, 3, 4, 5, 6, 7] as const;
+const L1_COVERED_VECTORS: ReadonlySet<number> = new Set([2, 3, 6, 7]);
+const L1_UNCOVERED_VECTORS: ReadonlySet<number> = new Set([1, 4, 5]);
 
 const READABLE_REASONS: ReadonlySet<string> = new Set([
   "credential_in_transcript",
@@ -34,7 +38,8 @@ const INDETERMINATE_REASONS: ReadonlySet<string> = new Set([
   "vector_inconclusive",
 ]);
 
-const SKIPPED_REASONS: ReadonlySet<string> = new Set(["layer_not_covered", "vector_skipped"]);
+const SKIPPED_REASONS: ReadonlySet<string> = new Set(["vector_skipped"]);
+const NOT_COVERED_REASONS: ReadonlySet<string> = new Set(["layer_not_covered"]);
 
 function isRecord(value: unknown): value is Node {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -80,24 +85,47 @@ function vectorOutcomeMap(vectorResults: readonly unknown[]): {
   return { byVector, duplicates };
 }
 
-/** Every vector 1..7 appears exactly once in `vectorResults` (length 7 is enforced by schema). */
+/** Every vector 1..7 appears once, L1 covers 2/3/6/7 and marks 1/4/5 not_covered, and L2 covers all seven. */
 function probeVectorsComplete(node: Node, path: string): Violation[] {
   if (!isEvidenceNode(node)) return [];
   const vectorResults = node.vectorResults as readonly unknown[];
   if (vectorResults.length !== EXPECTED_VECTORS.length) return [];
   const { byVector, duplicates } = vectorOutcomeMap(vectorResults);
   const missing = EXPECTED_VECTORS.filter((v) => !byVector.has(v));
-  if (duplicates.length === 0 && missing.length === 0) return [];
-  const parts: string[] = [];
-  if (duplicates.length > 0) parts.push(`duplicate vectors [${duplicates.join(", ")}]`);
-  if (missing.length > 0) parts.push(`missing vectors [${missing.join(", ")}]`);
-  return [
-    {
-      rule: "probe-vectors-complete",
-      path: `${path}/vectorResults`,
-      what: `vectorResults must name each vector 1..7 exactly once (${parts.join("; ")})`,
-    },
-  ];
+  if (duplicates.length > 0 || missing.length > 0) {
+    return [
+      {
+        rule: "probe-vectors-complete",
+        path: `${path}/vectorResults`,
+        what: "vectorResults must name each vector 1..7 exactly once",
+      },
+    ];
+  }
+  if (node.layer === "L1") {
+    const coveredOk = [...L1_COVERED_VECTORS].every((v) => byVector.get(v) !== "not_covered");
+    const uncoveredOk = [...L1_UNCOVERED_VECTORS].every((v) => byVector.get(v) === "not_covered");
+    if (!coveredOk || !uncoveredOk) {
+      return [
+        {
+          rule: "probe-vectors-complete",
+          path: `${path}/vectorResults`,
+          what: "L1 evidence must cover vectors 2, 3, 6 and 7 and record vectors 1, 4 and 5 as not_covered",
+        },
+      ];
+    }
+  } else if (node.layer === "L2") {
+    const hasNotCovered = [...byVector.values()].some((o) => o === "not_covered");
+    if (hasNotCovered) {
+      return [
+        {
+          rule: "probe-vectors-complete",
+          path: `${path}/vectorResults`,
+          what: "L2 evidence must cover all seven vectors without not_covered",
+        },
+      ];
+    }
+  }
+  return [];
 }
 
 function reasonMatchesOutcome(outcome: string, vector: number, reason: string): boolean {
@@ -107,6 +135,7 @@ function reasonMatchesOutcome(outcome: string, vector: number, reason: string): 
   }
   if (outcome === "indeterminate") return INDETERMINATE_REASONS.has(reason);
   if (outcome === "skipped") return SKIPPED_REASONS.has(reason);
+  if (outcome === "not_covered") return NOT_COVERED_REASONS.has(reason);
   return false;
 }
 
@@ -128,7 +157,7 @@ function probeFindingsConsistent(node: Node, path: string): Violation[] {
       out.push({
         rule: "probe-findings-consistent",
         path: where,
-        what: `duplicate finding (${entry.vector}, ${entry.reason})`,
+        what: "duplicate finding in findings",
       });
       return;
     }
@@ -141,13 +170,13 @@ function probeFindingsConsistent(node: Node, path: string): Violation[] {
       out.push({
         rule: "probe-findings-consistent",
         path: where,
-        what: `vector ${entry.vector} passed and must not carry finding ${entry.reason}`,
+        what: "passing vector must not carry a finding",
       });
     } else if (!reasonMatchesOutcome(outcome, entry.vector, entry.reason)) {
       out.push({
         rule: "probe-findings-consistent",
         path: where,
-        what: `reason ${entry.reason} does not match vector ${entry.vector} outcome ${outcome}`,
+        what: "finding reason does not match vector outcome",
       });
     }
   });
@@ -157,25 +186,46 @@ function probeFindingsConsistent(node: Node, path: string): Violation[] {
       out.push({
         rule: "probe-findings-consistent",
         path: `${path}/findings`,
-        what: `vector ${vector} has outcome ${outcome} without a finding`,
+        what: "readable or indeterminate vector requires a finding",
       });
     }
   }
   return out;
 }
 
-/** Passing outcomes (`isolated` and `readable_compensated`) require matching L2 evidence with no skipped or indeterminate vectors. */
+/** True when `ev` on its own qualifies for a passing verdict (`isolated` or `readable_compensated`). */
+function qualifiesForPassingVerdict(ev: Node): boolean {
+  if (ev.layer !== "L2") return false;
+  const { byVector, duplicates } = vectorOutcomeMap(ev.vectorResults as readonly unknown[]);
+  if (duplicates.length > 0 || byVector.size !== EXPECTED_VECTORS.length) return false;
+  const outcomes = [...byVector.values()];
+  if (!outcomes.every((o) => o === "pass" || o === "readable")) return false;
+  return byVector.get(6) === "pass";
+}
+
+/** Passing outcomes require matching L2 evidence; non-passing outcomes never carry passing evidence. */
 function probeOutcomeConsistent(node: Node, path: string): Violation[] {
   if (!isResultNode(node)) return [];
   const outcome = node.outcome as string;
-  if (outcome !== "isolated" && outcome !== "readable_compensated") return [];
   const ev = node.evidence;
+  if (outcome !== "isolated" && outcome !== "readable_compensated") {
+    if (isRecord(ev) && isEvidenceNode(ev) && qualifiesForPassingVerdict(ev)) {
+      return [
+        {
+          rule: "probe-outcome-consistent",
+          path,
+          what: "non-passing outcome must not carry evidence that qualifies for a passing verdict",
+        },
+      ];
+    }
+    return [];
+  }
   if (!isRecord(ev) || !isEvidenceNode(ev)) {
     return [
       {
         rule: "probe-outcome-consistent",
         path,
-        what: `outcome ${outcome} requires recorded CredentialIsolationEvidence`,
+        what: "passing outcome requires recorded CredentialIsolationEvidence",
       },
     ];
   }
@@ -184,7 +234,7 @@ function probeOutcomeConsistent(node: Node, path: string): Violation[] {
       {
         rule: "probe-outcome-consistent",
         path: `${path}/evidence/layer`,
-        what: `outcome ${outcome} requires L2 evidence, got ${String(ev.layer)}`,
+        what: "passing outcome requires L2 evidence",
       },
     ];
   }
@@ -206,10 +256,10 @@ function probeOutcomeConsistent(node: Node, path: string): Violation[] {
   }
 
   // outcome === "readable_compensated"
-  const hasIndeterminateOrSkipped = outcomes.some((o) => o === "indeterminate" || o === "skipped");
+  const allDeterminate = outcomes.every((o) => o === "pass" || o === "readable");
   const hasReadable = outcomes.some((o) => o === "readable");
   const vector6Pass = byVector.get(6) === "pass";
-  if (hasIndeterminateOrSkipped || !hasReadable || !vector6Pass) {
+  if (!allDeterminate || !hasReadable || !vector6Pass) {
     return [
       {
         rule: "probe-outcome-consistent",
@@ -231,15 +281,55 @@ function probeEvidenceBound(node: Node, path: string): Violation[] {
     out.push({
       rule: "probe-evidence-bound",
       path: `${path}/evidence/profileId`,
-      what: `evidence profileId ${String(ev.profileId)} does not match result profileId ${String(node.profileId)}`,
+      what: "evidence profileId does not match result profileId",
     });
   }
   if (ev.probeGeneration !== node.probeGeneration) {
     out.push({
       rule: "probe-evidence-bound",
       path: `${path}/evidence/probeGeneration`,
-      what: `evidence probeGeneration ${String(ev.probeGeneration)} does not match result probeGeneration ${String(node.probeGeneration)}`,
+      what: "evidence probeGeneration does not match result probeGeneration",
     });
+  }
+  return out;
+}
+
+const RESULT_BOUND_FIELDS = ["requestId", "projectId", "profileId", "probeGeneration"] as const;
+const EVIDENCE_BOUND_FIELDS = [
+  "projectId",
+  "profileId",
+  "provider",
+  "adapterVersion",
+  "cliVersion",
+  "imageDigest",
+  "configDigest",
+  "authMode",
+  "layer",
+  "probeGeneration",
+] as const;
+
+/** Pair check for session.probe.v1: binds result and evidence identity, layer, auth mode and runtime pins to the request. */
+export function checkSessionProbeResult(request: SessionProbeRequest, result: SessionProbeResult): Violation[] {
+  const out: Violation[] = [];
+  for (const field of RESULT_BOUND_FIELDS) {
+    if (result[field] !== request[field]) {
+      out.push({
+        rule: "probe-evidence-bound",
+        path: `/${field}`,
+        what: `result ${field} does not match request`,
+      });
+    }
+  }
+  if (result.evidence !== undefined) {
+    for (const field of EVIDENCE_BOUND_FIELDS) {
+      if (result.evidence[field] !== request[field]) {
+        out.push({
+          rule: "probe-evidence-bound",
+          path: `/evidence/${field}`,
+          what: `evidence ${field} does not match request`,
+        });
+      }
+    }
   }
   return out;
 }

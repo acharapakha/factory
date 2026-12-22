@@ -17,5 +17,5 @@ export interface SessionProbeRequest {
   authMode: "native" | "proxy_injected";
   layer: "L1" | "L2";
   probeGeneration: number;
-  trigger: "initial" | "material_change" | "rerun";
+  trigger: "probe_started" | "material_change";
 }

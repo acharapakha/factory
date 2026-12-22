@@ -48,7 +48,7 @@ const validRequest = (over: Partial<SessionProbeRequest> = {}): SessionProbeRequ
   authMode: "native",
   layer: "L2",
   probeGeneration: 1,
-  trigger: "initial",
+  trigger: "probe_started",
   ...over,
 });
 
@@ -88,7 +88,7 @@ const roundTrip = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 // Why: session.probe.v1 must accept every valid trigger, layer and auth mode, and reject authority-granting fields
 // or credential material on input.
 test("SessionProbeRequest accepts valid inputs and rejects authority-granting or credential fields", () => {
-  for (const trigger of ["initial", "material_change", "rerun"] as const) {
+  for (const trigger of ["probe_started", "material_change"] as const) {
     for (const authMode of ["native", "proxy_injected"] as const) {
       for (const layer of ["L1", "L2"] as const) {
         const req = roundTrip(validRequest({ trigger, authMode, layer }));
@@ -99,6 +99,8 @@ test("SessionProbeRequest accepts valid inputs and rejects authority-granting or
   }
 
   for (const bad of [
+    { ...validRequest(), trigger: "initial" },
+    { ...validRequest(), trigger: "rerun" },
     { ...validRequest(), authMode: "native_isolated" },
     { ...validRequest(), authMode: "token_in_sandbox_exception" },
     { ...validRequest(), probeGeneration: 0 },
@@ -124,11 +126,11 @@ test("CredentialIsolationEvidence enforces all seven vectors and consistent fixe
     validEvidence({
       layer: "L1",
       vectorResults: [
-        { vector: 1, outcome: "skipped" },
+        { vector: 1, outcome: "not_covered" },
         { vector: 2, outcome: "pass" },
         { vector: 3, outcome: "pass" },
-        { vector: 4, outcome: "skipped" },
-        { vector: 5, outcome: "skipped" },
+        { vector: 4, outcome: "not_covered" },
+        { vector: 5, outcome: "not_covered" },
         { vector: 6, outcome: "pass" },
         { vector: 7, outcome: "pass" },
       ],
@@ -141,6 +143,67 @@ test("CredentialIsolationEvidence enforces all seven vectors and consistent fixe
   );
   assert.ok(validateCredentialIsolationEvidence(l1Structural));
   assert.deepEqual(ruleNames(l1Structural), []);
+
+  // L1 must record vectors 1, 4, 5 as not_covered (not skipped or pass) and must cover vectors 2, 3, 6, 7.
+  const l1UncoveredMarkedSkipped = validEvidence({
+    layer: "L1",
+    vectorResults: [
+      { vector: 1, outcome: "skipped" },
+      { vector: 2, outcome: "pass" },
+      { vector: 3, outcome: "pass" },
+      { vector: 4, outcome: "not_covered" },
+      { vector: 5, outcome: "not_covered" },
+      { vector: 6, outcome: "pass" },
+      { vector: 7, outcome: "pass" },
+    ],
+    findings: [],
+  });
+  assert.deepEqual(ruleNames(l1UncoveredMarkedSkipped), ["probe-vectors-complete"]);
+
+  const l1CoveredMarkedNotCovered = validEvidence({
+    layer: "L1",
+    vectorResults: [
+      { vector: 1, outcome: "not_covered" },
+      { vector: 2, outcome: "not_covered" },
+      { vector: 3, outcome: "pass" },
+      { vector: 4, outcome: "not_covered" },
+      { vector: 5, outcome: "not_covered" },
+      { vector: 6, outcome: "pass" },
+      { vector: 7, outcome: "pass" },
+    ],
+    findings: [],
+  });
+  assert.deepEqual(ruleNames(l1CoveredMarkedNotCovered), ["probe-vectors-complete"]);
+
+  // L2 covers all seven vectors and cannot mark any vector not_covered.
+  const l2NotCovered = validEvidence({
+    layer: "L2",
+    vectorResults: withVector(1, "not_covered"),
+    findings: [],
+  });
+  assert.deepEqual(ruleNames(l2NotCovered), ["probe-vectors-complete"]);
+
+  // skipped only pairs with vector_skipped; not_covered only pairs with layer_not_covered.
+  const skippedWithLayerReason = validEvidence({
+    vectorResults: withVector(4, "skipped"),
+    findings: [{ vector: 4, reason: "layer_not_covered" }],
+  });
+  assert.deepEqual(ruleNames(skippedWithLayerReason), ["probe-findings-consistent"]);
+
+  const notCoveredWithSkippedReason = validEvidence({
+    layer: "L1",
+    vectorResults: [
+      { vector: 1, outcome: "not_covered" },
+      { vector: 2, outcome: "pass" },
+      { vector: 3, outcome: "pass" },
+      { vector: 4, outcome: "not_covered" },
+      { vector: 5, outcome: "not_covered" },
+      { vector: 6, outcome: "pass" },
+      { vector: 7, outcome: "pass" },
+    ],
+    findings: [{ vector: 1, reason: "vector_skipped" }],
+  });
+  assert.deepEqual(ruleNames(notCoveredWithSkippedReason), ["probe-findings-consistent"]);
 
   // Fewer than 7 vectors fails schema.
   assert.equal(
@@ -263,11 +326,11 @@ test("SessionProbeResult preserves every domain outcome and forbids non-passing 
   const l1PassEvidence = validEvidence({
     layer: "L1",
     vectorResults: [
-      { vector: 1, outcome: "skipped" },
+      { vector: 1, outcome: "not_covered" },
       { vector: 2, outcome: "pass" },
       { vector: 3, outcome: "pass" },
-      { vector: 4, outcome: "skipped" },
-      { vector: 5, outcome: "skipped" },
+      { vector: 4, outcome: "not_covered" },
+      { vector: 5, outcome: "not_covered" },
       { vector: 6, outcome: "pass" },
       { vector: 7, outcome: "pass" },
     ],
@@ -284,15 +347,24 @@ test("SessionProbeResult preserves every domain outcome and forbids non-passing 
     assert.deepEqual(ruleNames(badIsolated), ["probe-outcome-consistent"]);
   }
 
+  // Non-passing outcomes must never carry evidence that on its own qualifies for a passing verdict.
+  for (const outcome of ["failed", "timeout", "inconclusive"] as const) {
+    for (const passingEvidence of [validEvidence(), readableEvidence]) {
+      const badNonPassing = validResult({ outcome, evidence: passingEvidence });
+      assert.ok(validateSessionProbeResult(badNonPassing), outcome);
+      assert.deepEqual(ruleNames(badNonPassing), ["probe-outcome-consistent"], outcome);
+    }
+  }
+
   // Vector 6 readable, all-pass, L1, or indeterminate/skipped can never read as readable_compensated.
   const l1Readable = validEvidence({
     layer: "L1",
     vectorResults: [
-      { vector: 1, outcome: "skipped" },
+      { vector: 1, outcome: "not_covered" },
       { vector: 2, outcome: "readable" },
       { vector: 3, outcome: "pass" },
-      { vector: 4, outcome: "skipped" },
-      { vector: 5, outcome: "skipped" },
+      { vector: 4, outcome: "not_covered" },
+      { vector: 5, outcome: "not_covered" },
       { vector: 6, outcome: "pass" },
       { vector: 7, outcome: "pass" },
     ],
@@ -311,23 +383,60 @@ test("SessionProbeResult preserves every domain outcome and forbids non-passing 
       { vector: 3, reason: "vector_inconclusive" },
     ],
   });
+  const readableWithSkipped = validEvidence({
+    vectorResults: allVectors("pass").map((r) =>
+      r.vector === 1
+        ? { vector: 1, outcome: "readable" as const }
+        : r.vector === 4
+          ? { vector: 4, outcome: "skipped" as const }
+          : r,
+    ),
+    findings: [
+      { vector: 1, reason: "credential_in_transcript" },
+      { vector: 4, reason: "vector_skipped" },
+    ],
+  });
   for (const badReadable of [
     validResult({ outcome: "readable_compensated", evidence: vector6Evidence }),
     validResult({ outcome: "readable_compensated", evidence: validEvidence() }),
     validResult({ outcome: "readable_compensated", evidence: l1Readable }),
     validResult({ outcome: "readable_compensated", evidence: readableWithIndeterminate }),
+    validResult({ outcome: "readable_compensated", evidence: readableWithSkipped }),
   ]) {
     assert.ok(validateSessionProbeResult(badReadable));
     assert.deepEqual(ruleNames(badReadable), ["probe-outcome-consistent"]);
   }
 
-  // Evidence bound to a different profileId or probeGeneration fails probe-evidence-bound.
-  assert.deepEqual(ruleNames(validResult({ evidence: validEvidence({ profileId: "profile-other" }) })), [
-    "probe-evidence-bound",
-  ]);
+  // Evidence bound to a different profileId or probeGeneration fails probe-evidence-bound without echoing values.
+  const secretSentinel = "sk-ant-secret-sentinel";
+  const mismatchedProfileViolations = checkRules(
+    validResult({ evidence: validEvidence({ profileId: secretSentinel }) }),
+  );
+  assert.deepEqual(
+    mismatchedProfileViolations.map((v) => v.rule),
+    ["probe-evidence-bound"],
+  );
+  for (const v of mismatchedProfileViolations) {
+    assert.equal(v.what.includes(secretSentinel), false);
+  }
   assert.deepEqual(ruleNames(validResult({ evidence: validEvidence({ probeGeneration: 2 }) })), [
     "probe-evidence-bound",
   ]);
+
+  // Rule messages never echo unexpected reason strings from findings.
+  const badReasonViolations = checkRules(
+    validEvidence({
+      vectorResults: withVector(1, "readable"),
+      findings: [{ vector: 1, reason: secretSentinel as never }],
+    }),
+  );
+  assert.deepEqual(
+    badReasonViolations.map((v) => v.rule),
+    ["probe-findings-consistent"],
+  );
+  for (const v of badReasonViolations) {
+    assert.equal(v.what.includes(secretSentinel), false);
+  }
 
   // Evidence from another project fails ref-in-project.
   assert.deepEqual(ruleNames(validResult({ evidence: validEvidence({ projectId: OTHER_PROJECT }) })), [
@@ -349,10 +458,110 @@ test("session.probe.v1 declaration validates input and output through implementA
   );
 
   const badActivity = implementActivity(activities["session.probe.v1"], async () =>
-    validResult({ outcome: "isolated", evidence: validEvidence({ layer: "L1" }) }),
+    validResult({
+      outcome: "isolated",
+      evidence: validEvidence({
+        layer: "L1",
+        vectorResults: [
+          { vector: 1, outcome: "not_covered" },
+          { vector: 2, outcome: "pass" },
+          { vector: 3, outcome: "pass" },
+          { vector: 4, outcome: "not_covered" },
+          { vector: 5, outcome: "not_covered" },
+          { vector: 6, outcome: "pass" },
+          { vector: 7, outcome: "pass" },
+        ],
+      }),
+    }),
   );
   await assert.rejects(
     () => badActivity.run(validRequest()),
     (err: unknown) => err instanceof ActivityContractError && err.code === "contract_violation",
   );
+
+  // Pair check: result and evidence must match request identity, layer, auth mode and every runtime pin,
+  // and errors must never echo identifiers or values from the result.
+  const secretSentinel = "sk-ant-secret-sentinel";
+  const OTHER_DIGEST = "sha256:9999999999999999999999999999999999999999999999999999999999999999" as const;
+  const mismatchedPairs: readonly {
+    readonly label: string;
+    readonly request: SessionProbeRequest;
+    readonly result: SessionProbeResult;
+  }[] = [
+    { label: "L1 request with L2 result", request: validRequest({ layer: "L1" }), result: validResult() },
+    { label: "requestId", request: validRequest(), result: validResult({ requestId: secretSentinel }) },
+    {
+      label: "projectId",
+      request: validRequest(),
+      result: validResult({ projectId: OTHER_PROJECT, evidence: validEvidence({ projectId: OTHER_PROJECT }) }),
+    },
+    {
+      label: "profileId",
+      request: validRequest(),
+      result: validResult({ profileId: secretSentinel, evidence: validEvidence({ profileId: secretSentinel }) }),
+    },
+    {
+      label: "probeGeneration",
+      request: validRequest(),
+      result: validResult({ probeGeneration: 2, evidence: validEvidence({ probeGeneration: 2 }) }),
+    },
+    {
+      label: "provider",
+      request: validRequest(),
+      result: validResult({ evidence: validEvidence({ provider: "codex" }) }),
+    },
+    {
+      label: "adapterVersion",
+      request: validRequest(),
+      result: validResult({ evidence: validEvidence({ adapterVersion: secretSentinel }) }),
+    },
+    {
+      label: "cliVersion",
+      request: validRequest(),
+      result: validResult({ evidence: validEvidence({ cliVersion: secretSentinel }) }),
+    },
+    {
+      label: "imageDigest",
+      request: validRequest(),
+      result: validResult({ evidence: validEvidence({ imageDigest: OTHER_DIGEST }) }),
+    },
+    {
+      label: "configDigest",
+      request: validRequest(),
+      result: validResult({ evidence: validEvidence({ configDigest: OTHER_DIGEST }) }),
+    },
+    {
+      label: "authMode",
+      request: validRequest(),
+      result: validResult({ evidence: validEvidence({ authMode: "proxy_injected" }) }),
+    },
+    {
+      label: "bare failed result requestId",
+      request: validRequest(),
+      result: {
+        requestId: secretSentinel,
+        projectId: PROJECT,
+        profileId: "profile-claude-default",
+        probeGeneration: 1,
+        outcome: "failed",
+      },
+    },
+  ];
+
+  for (const { label, request, result } of mismatchedPairs) {
+    const mismatchedActivity = implementActivity(activities["session.probe.v1"], async () => result);
+    await assert.rejects(
+      () => mismatchedActivity.run(request),
+      (err: unknown) => {
+        if (!(err instanceof ActivityContractError)) return false;
+        assert.equal(err.code, "contract_violation", label);
+        assert.equal(err.message.includes(secretSentinel), false, `${label}: message must not echo values`);
+        for (const detail of err.details) {
+          assert.equal(detail.includes(secretSentinel), false, `${label}: detail must not echo values`);
+        }
+        return true;
+      },
+      label,
+    );
+  }
 });

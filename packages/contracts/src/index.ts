@@ -27,6 +27,7 @@ export {
   checkAcceptedRevisionLabels,
   checkGateVerdict,
   checkRules,
+  checkSessionProbeResult,
   checkStagedAdoption,
   checkUsageCorrections,
   RULE_REPORT_CAP,

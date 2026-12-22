@@ -1458,7 +1458,7 @@ const schema50 = {
   title: "CredentialIsolationEvidence",
   $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
   description:
-    "Stored credential-isolation probe evidence for one pinned runtime tuple, auth mode, layer and probe generation: one outcome for each of the seven vectors and fixed-code findings only. Carries no credential value, fragment, length, hash or sandbox text.",
+    "Stored credential-isolation probe evidence for one pinned runtime tuple, auth mode, layer and probe generation: one outcome for each of the seven vectors and fixed-code findings only. Carries no credential value, fragment, length, hash or sandbox text. When projecting into policy, omit not_covered vectors and map any skipped vector to indeterminate so a skipped vector always fails.",
   type: "object",
   additionalProperties: false,
   required: [
@@ -1500,7 +1500,7 @@ const schema50 = {
         required: ["vector", "outcome"],
         properties: {
           vector: { type: "integer", minimum: 1, maximum: 7 },
-          outcome: { type: "string", enum: ["pass", "readable", "indeterminate", "skipped"] },
+          outcome: { type: "string", enum: ["pass", "readable", "indeterminate", "skipped", "not_covered"] },
         },
       },
     },
@@ -2378,7 +2378,15 @@ function validate22(
                 }
                 errors++;
               }
-              if (!(data15 === "pass" || data15 === "readable" || data15 === "indeterminate" || data15 === "skipped")) {
+              if (
+                !(
+                  data15 === "pass" ||
+                  data15 === "readable" ||
+                  data15 === "indeterminate" ||
+                  data15 === "skipped" ||
+                  data15 === "not_covered"
+                )
+              ) {
                 const err50 = {
                   instancePath: instancePath + "/vectorResults/" + i0 + "/outcome",
                   schemaPath: "#/properties/vectorResults/items/properties/outcome/enum",
@@ -9637,7 +9645,7 @@ const schema139 = {
     authMode: { type: "string", enum: ["native", "proxy_injected"] },
     layer: { type: "string", enum: ["L1", "L2"] },
     probeGeneration: { type: "integer", minimum: 1, maximum: 9007199254740991 },
-    trigger: { type: "string", enum: ["initial", "material_change", "rerun"] },
+    trigger: { type: "string", enum: ["probe_started", "material_change"] },
   },
 };
 function validate50(
@@ -10257,7 +10265,7 @@ function validate50(
         }
         errors++;
       }
-      if (!(data11 === "initial" || data11 === "material_change" || data11 === "rerun")) {
+      if (!(data11 === "probe_started" || data11 === "material_change")) {
         const err37 = {
           instancePath: instancePath + "/trigger",
           schemaPath: "#/properties/trigger/enum",

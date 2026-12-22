@@ -12,6 +12,6 @@
     "authMode": "native_isolated",
     "layer": "L2",
     "probeGeneration": 1,
-    "trigger": "initial"
+    "trigger": "probe_started"
   }
 }

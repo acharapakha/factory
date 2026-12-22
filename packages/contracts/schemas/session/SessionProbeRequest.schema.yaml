@@ -34,4 +34,4 @@ properties:
   authMode: { type: string, enum: [native, proxy_injected] }
   layer: { type: string, enum: [L1, L2] }
   probeGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
-  trigger: { type: string, enum: [initial, material_change, rerun] }
+  trigger: { type: string, enum: [probe_started, material_change] }

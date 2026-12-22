@@ -1565,7 +1565,7 @@
       "family": "session",
       "name": "CredentialIsolationEvidence",
       "major": 1,
-      "digest": "sha256:93d12a7dddc47ac9f834d4cf0aea13781b87688a76ac022573dc7ee707fd2376"
+      "digest": "sha256:e5969bc78b97b99dc3f0542340b21a9e268e31c4c12fec351ea9edd80b4a19fe"
     },
     "urn:factory:session:FenceReason:1": {
       "family": "session",
@@ -1637,7 +1637,7 @@
       "family": "session",
       "name": "SessionProbeRequest",
       "major": 1,
-      "digest": "sha256:315deb4d30bdb41f8160f7cb254ad6b961febdc3a07002886cb29004cf4cfb00"
+      "digest": "sha256:91de7f6efad5e31e6a092a0139c33c873be9c74d1d6baa893adcb270e457d64e"
     },
     "urn:factory:session:SessionProbeResult:1": {
       "family": "session",
@@ -3646,7 +3646,7 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:SessionProbeRequest:1",
-      "inputDigest": "sha256:315deb4d30bdb41f8160f7cb254ad6b961febdc3a07002886cb29004cf4cfb00",
+      "inputDigest": "sha256:91de7f6efad5e31e6a092a0139c33c873be9c74d1d6baa893adcb270e457d64e",
       "output": ["urn:factory:session:SessionProbeResult:1"],
       "outputDigests": {
         "urn:factory:session:SessionProbeResult:1": "sha256:4a51ff72e586fe7139b49f8d4248372bd206462e252d5fc957f0827636f0ad30"
