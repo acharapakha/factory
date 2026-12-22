@@ -1,5 +1,5 @@
 // Entry ".": pure rules for evidence entries, citations, verbatim quotes, producer authority,
-// derived standing, and the four ledger lifecycle machines.
+// derived standing, work-context briefings, and the four ledger lifecycle machines.
 
 export {
   type Authority,
@@ -9,6 +9,25 @@ export {
   isTrustedMachine,
   OWNER_CHANNELS,
 } from "./authority.ts";
+export {
+  assembleBriefing,
+  BRIEFING_BUDGET_BYTES,
+  type BriefApproval,
+  type BriefEntry,
+  type BriefingDepth,
+  type BriefingEntryInput,
+  type BriefingError,
+  type BriefingHumanStepInput,
+  type BriefingInput,
+  type BriefingOmissionSection,
+  type BriefingSummaryInput,
+  type BriefLatestSummary,
+  type BriefLinkedItem,
+  type BriefOmission,
+  type BriefTranscriptAvailability,
+  type SelectedBriefing,
+  selectBriefing,
+} from "./briefing.ts";
 export {
   type CiteInput,
   type CiteRefusal,
