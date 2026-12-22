@@ -32,17 +32,28 @@ export type StepState =
     } & Dispatched)
   | ({ readonly tag: "verified"; readonly how: "probe" } & Core)
   | ({ readonly tag: "verified"; readonly how: "owner_adopted"; readonly decisionRef: Id } & Core)
-  | ({ readonly tag: "needs_owner"; readonly cause: OwnerCause } & Core)
+  | ({ readonly tag: "needs_owner"; readonly cause: OwnerCause; readonly invocation: Invocation } & Core)
   | ({
       readonly tag: "denied";
       /** `condition_unmet` keeps the approval; the other two do not. */
       readonly cause: "final_check_denied" | "condition_unmet" | "authorization_denied";
     } & Core)
   /** `cause` is why the step went to the owner, so the partial state can still tell a never-applied step. */
-  | ({ readonly tag: "abandoned"; readonly decisionRef: Id; readonly cause: OwnerCause } & Core);
+  | ({
+      readonly tag: "abandoned";
+      readonly decisionRef: Id;
+      readonly cause: OwnerCause;
+      readonly invocation: Invocation;
+    } & Core);
 
-/** Why a step waits for the owner. Only `retry_budget_spent` proves nothing was applied. */
-export type OwnerCause = "retry_budget_spent" | "reconcile_budget_spent" | "present_conflicting";
+/**
+ * Why a step waits for the owner. `retry_budget_spent` (every call rejected before any mutation) and
+ * `absent_past_budget` (an authoritative absence with no budget left) prove nothing was applied.
+ */
+export type OwnerCause = "retry_budget_spent" | "absent_past_budget" | "reconcile_budget_spent" | "present_conflicting";
+
+/** What became of the last attempt's invocation of the step's approval scope. */
+export type Invocation = "released" | "reserved" | "consumed";
 
 export type StepEvent =
   | { readonly type: "final_check_allowed" }
@@ -74,6 +85,12 @@ const none: readonly EffectsEffect[] = [];
 
 const guards = {
   within_retry_budget: (state: StepState) => state.attempts < DEFAULT_BUDGET.dispatchAttempts,
+  // An authoritative absence allows another dispatch only while both budgets hold.
+  within_both_budgets: (state: StepState, event: StepEvent) =>
+    state.tag === "reconciling" &&
+    event.type === "probe_absent_authoritative" &&
+    state.attempts < DEFAULT_BUDGET.dispatchAttempts &&
+    event.at - state.lastDispatchAt < DEFAULT_BUDGET.reconcileWindowMs,
   within_reconcile_budget: (state: StepState, event: StepEvent) =>
     state.tag === "reconciling" &&
     event.type === "probe_absent_nonauth_or_unavailable" &&
@@ -121,7 +138,7 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
     effects: [{ type: "release_authority", stepKey: s.stepKey }],
   }),
   "dispatching.call_failed_definitely.needs_owner": (s) => ({
-    state: { tag: "needs_owner", cause: "retry_budget_spent", ...core(s) },
+    state: { tag: "needs_owner", cause: "retry_budget_spent", invocation: "released", ...core(s) },
     effects: [{ type: "release_authority", stepKey: s.stepKey }],
   }),
   // No retry: only reconciliation can tell what happened.
@@ -145,23 +162,33 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
     effects: [
       s.invocation === "reserved"
         ? { type: "release_authority", stepKey: s.stepKey }
-        : { type: "request_authorization", stepKey: s.stepKey },
+        : { type: "request_authorization", stepKey: s.stepKey, prior: "consumed" },
     ],
+  }),
+  // Provably not applied, but no budget is left: the owner decides. A reserved invocation was never used.
+  "reconciling.probe_absent_authoritative.needs_owner": (s) => ({
+    state: {
+      tag: "needs_owner",
+      cause: "absent_past_budget",
+      invocation: s.invocation === "reserved" ? "released" : "consumed",
+      ...core(s),
+    },
+    effects: s.invocation === "reserved" ? [{ type: "release_authority", stepKey: s.stepKey }] : none,
   }),
   "reconciling.probe_absent_nonauth_or_unavailable.reconciling": (s, e) => ({
     state: { ...s, missedProbes: s.missedProbes + 1 },
     effects: [{ type: "schedule_probe", stepKey: s.stepKey, at: later(e.at, reconcileBackoffMs(s.missedProbes)) }],
   }),
   "reconciling.probe_absent_nonauth_or_unavailable.needs_owner": (s) => ({
-    state: { tag: "needs_owner", cause: "reconcile_budget_spent", ...core(s) },
+    state: { tag: "needs_owner", cause: "reconcile_budget_spent", invocation: s.invocation, ...core(s) },
     effects: none,
   }),
   "reconciling.probe_present_conflicting.needs_owner": (s) => ({
-    state: { tag: "needs_owner", cause: "present_conflicting", ...core(s) },
+    state: { tag: "needs_owner", cause: "present_conflicting", invocation: s.invocation, ...core(s) },
     effects: none,
   }),
   "observed.probe_present_conflicting.needs_owner": (s) => ({
-    state: { tag: "needs_owner", cause: "present_conflicting", ...core(s) },
+    state: { tag: "needs_owner", cause: "present_conflicting", invocation: "consumed", ...core(s) },
     effects: none,
   }),
   // The call reported success but the probe does not see it yet: reconcile, never assume.
@@ -178,9 +205,14 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
     effects: [{ type: "record_completion", stepKey: s.stepKey, how: "owner_adopted" }],
   }),
   // A retry still passes the final check.
-  "needs_owner.owner_retry.proposed": (s) => ({ state: { tag: "proposed", ...core(s) }, effects: none }),
+  // Fails closed: no retry without a new authorization. A reservation of an unresolved attempt is not
+  // released, because that attempt may still have taken effect; the request says what the last one holds.
+  "needs_owner.owner_retry.proposed": (s) => ({
+    state: { tag: "proposed", ...core(s) },
+    effects: [{ type: "request_authorization", stepKey: s.stepKey, prior: s.invocation }],
+  }),
   "needs_owner.owner_abandon.abandoned": (s, e) => ({
-    state: { tag: "abandoned", decisionRef: e.decisionRef, cause: s.cause, ...core(s) },
+    state: { tag: "abandoned", decisionRef: e.decisionRef, cause: s.cause, invocation: s.invocation, ...core(s) },
     effects: none,
   }),
 };

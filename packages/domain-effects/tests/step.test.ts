@@ -24,7 +24,13 @@ test("a definite failure retries within three attempts and goes to the owner on 
   assert.deepEqual(second.effects.at(-1), { type: "release_authority", stepKey: "push" });
   assert.equal(DEFAULT_BUDGET.dispatchAttempts, 3);
   const third = step(second.state, failOnce);
-  assert.deepEqual(third.state, { tag: "needs_owner", stepKey: "push", attempts: 3, cause: "retry_budget_spent" });
+  assert.deepEqual(third.state, {
+    tag: "needs_owner",
+    stepKey: "push",
+    attempts: 3,
+    cause: "retry_budget_spent",
+    invocation: "released",
+  });
 });
 
 const reconciling = step(fresh, [
@@ -59,6 +65,7 @@ test("reconciliation stops at two hours after the last dispatch", () => {
     stepKey: "push",
     attempts: 1,
     cause: "reconcile_budget_spent",
+    invocation: "reserved",
   });
 });
 
@@ -87,4 +94,47 @@ test("an unaccepted event is rejected as invalid_transition with the state and e
     ok: false,
     error: { rejected: "invalid_transition", state: fresh, event },
   });
+});
+
+const reconcilingAt = (attempts: number): StepState => ({
+  tag: "reconciling",
+  stepKey: "push",
+  attempts,
+  lastDispatchAt: T0,
+  invocation: "reserved",
+  missedProbes: 0,
+});
+
+// Why: an authoritative absence returns the step to dispatch only within both budgets. With three attempts
+// made, or at the end of the reconcile window, it goes to the owner as provably not applied, releasing the
+// unused reservation, so no fourth connector call can follow.
+test("an authoritative absence past either budget goes to the owner, never to another dispatch", () => {
+  const absentAt = (ms: number) => ({ type: "probe_absent_authoritative", at: instant(T0 + ms) }) as const;
+  assert.equal(step(reconcilingAt(2), [absentAt(MINUTE)]).state.tag, "proposed");
+  assert.equal(step(reconcilingAt(1), [absentAt(2 * HOUR - 1)]).state.tag, "proposed");
+  for (const run of [step(reconcilingAt(3), [absentAt(MINUTE)]), step(reconcilingAt(1), [absentAt(2 * HOUR)])]) {
+    assert.ok(run.state.tag === "needs_owner");
+    assert.equal(run.state.cause, "absent_past_budget");
+    assert.deepEqual(run.effects, [{ type: "release_authority", stepKey: "push" }]);
+  }
+});
+
+// Why: an owner retry fails closed: it never reuses the old authority and never releases a reservation whose
+// attempt may still have taken effect; it asks for a new authorization and says what the last attempt holds.
+test("an owner retry asks for a new authorization, keeping what the last invocation holds", () => {
+  const unresolved = step(reconcilingAt(1), [
+    { type: "probe_absent_nonauth_or_unavailable", at: instant(T0 + 2 * HOUR) },
+    { type: "owner_retry", decisionRef: "d-1" },
+  ]);
+  assert.equal(unresolved.state.tag, "proposed");
+  assert.deepEqual(unresolved.effects, [{ type: "request_authorization", stepKey: "push", prior: "reserved" }]);
+
+  const consumed = step(fresh, [
+    { type: "final_check_allowed" },
+    { type: "dispatch_started", at: T0 },
+    { type: "call_succeeded" },
+    { type: "probe_present_conflicting" },
+    { type: "owner_retry", decisionRef: "d-2" },
+  ]);
+  assert.deepEqual(consumed.effects.at(-1), { type: "request_authorization", stepKey: "push", prior: "consumed" });
 });

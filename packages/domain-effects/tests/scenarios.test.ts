@@ -107,7 +107,7 @@ test("absence-after-observed: the retry needs a new authorization, then verifies
     ["publish", { type: "probe_absent_authoritative", at: instant(T0 + 2 * MINUTE) }],
   ]);
   assert.equal(receipt(run.plan, "publish"), "proposed");
-  assert.deepEqual(run.effects.at(-1), { type: "request_authorization", stepKey: "publish" });
+  assert.deepEqual(run.effects.at(-1), { type: "request_authorization", stepKey: "publish", prior: "consumed" });
   assert.equal(
     run.effects.some((e) => e.type === "release_authority"),
     false,

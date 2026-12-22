@@ -94,7 +94,13 @@
     {
       "from": "reconciling",
       "event": "probe_absent_authoritative",
-      "to": "proposed"
+      "to": "proposed",
+      "guard": "within_both_budgets"
+    },
+    {
+      "from": "reconciling",
+      "event": "probe_absent_authoritative",
+      "to": "needs_owner"
     },
     {
       "from": "reconciling",

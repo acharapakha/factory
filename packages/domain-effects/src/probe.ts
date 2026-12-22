@@ -2,6 +2,9 @@
 
 import type { EffectDeclaration, FinalCheck, ProbeFailure, ProbeResult } from "@acharapakha/factory-contracts";
 import type { Instant } from "@acharapakha/factory-kernel";
+import { DEFAULT_BUDGET } from "./budget.ts";
+import type { StepKey } from "./effects.ts";
+import type { OperationPlan } from "./operation.ts";
 
 /** The step event a probe result becomes. */
 export type ProbeOutcome =
@@ -19,7 +22,10 @@ export interface ProbeTiming {
 
 const UNIT_MS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
 
-/** The settle time in milliseconds, or null for `never`. A month has no fixed length, so `mo` is refused. */
+/**
+ * The settle time in milliseconds, or null for `never`. The contract admits only fixed-length units; anything
+ * else reaching here (a month, say) is refused by name rather than read as some number of milliseconds.
+ */
 function settleMs(after: string): number | null {
   if (after === "never") return null;
   const match = /^([0-9]+)(ms|s|m|h|d)$/.exec(after);
@@ -55,12 +61,25 @@ export function classifyProbe(
   }
 }
 
-/** Whether a probe result allows another dispatch of the step: only an authoritative absence does. */
+/**
+ * Whether a probe result allows another dispatch of a step: only an authoritative absence, and only while
+ * the operation is planned or in progress (never once cancelled, refused or waiting for the owner), the step
+ * is reconciling, fewer than the budgeted attempts were made, and the reconcile window since the last
+ * dispatch is still open. Whatever the probe says, anything else is false.
+ */
 export function mayRedispatch(
+  plan: OperationPlan,
+  stepKey: StepKey,
   result: ProbeResult | ProbeFailure,
   declaration: Pick<EffectDeclaration, "absenceAuthoritativeAfter">,
-  timing: ProbeTiming,
+  observedAt: Instant,
 ): boolean {
+  if (plan.tag !== "planned" && plan.tag !== "in_progress") return false;
+  const receipt = plan.steps.find((s) => s.stepKey === stepKey)?.receipt;
+  if (receipt?.tag !== "reconciling") return false;
+  if (receipt.attempts >= DEFAULT_BUDGET.dispatchAttempts) return false;
+  if (observedAt - receipt.lastDispatchAt >= DEFAULT_BUDGET.reconcileWindowMs) return false;
+  const timing = { lastDispatchAt: receipt.lastDispatchAt, observedAt };
   return classifyProbe(result, declaration, timing) === "probe_absent_authoritative";
 }
 

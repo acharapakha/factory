@@ -89,6 +89,9 @@
     {
       "i": "push2",
       "e": "probe_absent_authoritative",
+      "g": {
+        "within_both_budgets": true
+      },
       "expect": "proposed"
     },
     {

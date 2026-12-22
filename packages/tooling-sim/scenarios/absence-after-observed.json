@@ -113,6 +113,9 @@
     {
       "i": "step",
       "e": "probe_absent_authoritative",
+      "g": {
+        "within_both_budgets": true
+      },
       "expect": "proposed",
       "note": "authoritative: another dispatch is allowed, under new authority"
     },

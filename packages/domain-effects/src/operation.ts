@@ -71,7 +71,7 @@ function notApplied(receipt: StepState): boolean {
       return true;
     case "needs_owner":
     case "abandoned":
-      return receipt.cause === "retry_budget_spent";
+      return receipt.cause === "retry_budget_spent" || receipt.cause === "absent_past_budget";
     default:
       return false;
   }
@@ -118,7 +118,12 @@ const guards = {
     const { applied, unresolved } = partialState(s.steps);
     return applied.length === 0 && unresolved.length === 0;
   },
-  retry_or_adopt: (_s: OperationPlan, e: OperationEvent) => e.type === "owner_resolved" && e.decision !== "abandon",
+  // A cancelled operation never resumes: retry and adopt are refused; only abandon or compensation end the wait.
+  owner_resumes: (s: OperationPlan, e: OperationEvent) =>
+    e.type === "owner_resolved" &&
+    e.decision !== "abandon" &&
+    !(s.tag === "needs_owner" && s.waitingFor === "cancelled"),
+  owner_abandons: (_s: OperationPlan, e: OperationEvent) => e.type === "owner_resolved" && e.decision === "abandon",
 } as const;
 
 const build: Builders<OperationPlan, OperationEvent, EffectsEffect, EffectOperationTransitionId> = {
@@ -157,6 +162,19 @@ const build: Builders<OperationPlan, OperationEvent, EffectsEffect, EffectOperat
   "needs_owner.compensate_started.compensating": (s, e) => ({
     state: { tag: "compensating", compensationKey: e.compensationKey, ...stopped(s) },
     effects: none,
+  }),
+  // Cancelled while the owner decides: the wait becomes one that only abandon or compensation can end.
+  "needs_owner.item_cancelled.needs_owner": (s) => {
+    const owner = toOwner(s, "cancelled");
+    return {
+      state: owner.state,
+      effects: [{ type: "stop_dispatching", operationKey: s.operationKey }, ...owner.effects],
+    };
+  },
+  // The compensation runs on as its own operation; this one dispatches nothing more.
+  "compensating.item_cancelled.compensating": (s) => ({
+    state: s,
+    effects: [{ type: "stop_dispatching", operationKey: s.operationKey }],
   }),
   "compensating.compensation_verified.compensated": (s) => ({ state: { ...s, tag: "compensated" }, effects: none }),
 };

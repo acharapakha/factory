@@ -39,6 +39,7 @@ export const EFFECT_STEP_EVENTS = [
 ] as const;
 export const EFFECT_STEP_GUARDS = [
   "within_retry_budget",
+  "within_both_budgets",
   "within_reconcile_budget",
 ] as const;
 
@@ -58,6 +59,7 @@ export type EffectStepTransitionId =
   | "reconciling.probe_present_matching.verified"
   | "observed.probe_present_matching.verified"
   | "reconciling.probe_absent_authoritative.proposed"
+  | "reconciling.probe_absent_authoritative.needs_owner"
   | "reconciling.probe_absent_nonauth_or_unavailable.reconciling"
   | "reconciling.probe_absent_nonauth_or_unavailable.needs_owner"
   | "reconciling.probe_present_conflicting.needs_owner"
@@ -141,7 +143,8 @@ export function effectStepStep(
         return { id: "reconciling.probe_present_matching.verified", to: "verified" };
       }
       if (type === "probe_absent_authoritative") {
-        return { id: "reconciling.probe_absent_authoritative.proposed", to: "proposed" };
+        if (guard("within_both_budgets")) return { id: "reconciling.probe_absent_authoritative.proposed", to: "proposed" };
+        return { id: "reconciling.probe_absent_authoritative.needs_owner", to: "needs_owner" };
       }
       if (type === "probe_absent_nonauth_or_unavailable") {
         if (guard("within_reconcile_budget")) return { id: "reconciling.probe_absent_nonauth_or_unavailable.reconciling", to: "reconciling" };

@@ -31,7 +31,8 @@ export const EFFECT_OPERATION_EVENTS = [
 ] as const;
 export const EFFECT_OPERATION_GUARDS = [
   "nothing_applied",
-  "retry_or_adopt",
+  "owner_resumes",
+  "owner_abandons",
 ] as const;
 
 export type EffectOperationTag = (typeof EFFECT_OPERATION_STATES)[number];
@@ -52,7 +53,9 @@ export type EffectOperationTransitionId =
   | "in_progress.item_cancelled.needs_owner"
   | "in_progress.step_condition_unmet.superseded_by_route"
   | "needs_owner.owner_resolved.abandoned"
-  | "planned.step_condition_unmet.superseded_by_route";
+  | "planned.step_condition_unmet.superseded_by_route"
+  | "needs_owner.item_cancelled.needs_owner"
+  | "compensating.item_cancelled.compensating";
 
 export const EFFECT_OPERATION_INITIAL = "planned" satisfies EffectOperationTag;
 
@@ -112,16 +115,23 @@ export function effectOperationStep(
       return null;
     case "needs_owner":
       if (type === "owner_resolved") {
-        if (guard("retry_or_adopt")) return { id: "needs_owner.owner_resolved.in_progress", to: "in_progress" };
-        return { id: "needs_owner.owner_resolved.abandoned", to: "abandoned" };
+        if (guard("owner_resumes")) return { id: "needs_owner.owner_resolved.in_progress", to: "in_progress" };
+        if (guard("owner_abandons")) return { id: "needs_owner.owner_resolved.abandoned", to: "abandoned" };
+        return null;
       }
       if (type === "compensate_started") {
         return { id: "needs_owner.compensate_started.compensating", to: "compensating" };
+      }
+      if (type === "item_cancelled") {
+        return { id: "needs_owner.item_cancelled.needs_owner", to: "needs_owner" };
       }
       return null;
     case "compensating":
       if (type === "compensation_verified") {
         return { id: "compensating.compensation_verified.compensated", to: "compensated" };
+      }
+      if (type === "item_cancelled") {
+        return { id: "compensating.item_cancelled.compensating", to: "compensating" };
       }
       return null;
     default:

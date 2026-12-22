@@ -137,6 +137,9 @@
     {
       "i": "push",
       "e": "probe_absent_authoritative",
+      "g": {
+        "within_both_budgets": true
+      },
       "expect": "proposed",
       "note": "the observed push vanished authoritatively"
     },

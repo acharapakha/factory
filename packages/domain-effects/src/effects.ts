@@ -28,8 +28,16 @@ export type EffectsEffect =
   | { readonly type: "record_completion"; readonly stepKey: StepKey; readonly how: "probe" | "owner_adopted" }
   /** The attempt ended without consuming authority: the authorization returns to allowed, and any reservation is released. */
   | { readonly type: "release_authority"; readonly stepKey: StepKey }
-  /** The invocation was consumed: the step needs a new authorization request, and a fresh approval where its scope is spent. */
-  | { readonly type: "request_authorization"; readonly stepKey: StepKey }
+  /**
+   * The step may not be dispatched again under its old authority: open a new authorization request (and a fresh
+   * approval where the scope is spent). `prior` is what the last attempt's invocation holds: `consumed` and
+   * `reserved` stay counted against the old scope.
+   */
+  | {
+      readonly type: "request_authorization";
+      readonly stepKey: StepKey;
+      readonly prior: "released" | "reserved" | "consumed";
+    }
   /** Ask the owner to decide, with the exact partial state. */
   | { readonly type: "notify_owner"; readonly operationKey: OperationKey; readonly partial: PartialState }
   /** Dispatch no further step of the operation. */

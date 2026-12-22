@@ -1,20 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classifyProbe, finalCheckEvent, mayRedispatch } from "@acharapakha/factory-domain-effects";
-import { instant, MINUTE, T0 } from "./support.ts";
+import {
+  classifyProbe,
+  finalCheckEvent,
+  mayRedispatch,
+  type OperationPlan,
+  operationTransition,
+} from "@acharapakha/factory-domain-effects";
+import { drive, HOUR, instant, MINUTE, plan, T0 } from "./support.ts";
 
 const absent = (authoritative: boolean) =>
   ({ variant: "absent", authoritative, observedAt: "2026-12-22T10:00:00.000Z", evidenceRef: "obs-1" }) as const;
 const fiveMinutes = { absenceAuthoritativeAfter: "5m" };
 const settled = { lastDispatchAt: T0, observedAt: instant(T0 + 5 * MINUTE) };
 
-// Why: only an authoritative absence allows another dispatch. A non-authoritative absence, a probe failure,
-// a class that declares `never`, or a probe before the settle time has passed must not, or a slow or
-// eventually consistent read would publish twice.
-test("only an authoritative absence after the settle time allows a redispatch", () => {
+// Why: only an authoritative absence after the settle time counts as one. A non-authoritative absence, a
+// probe failure, a class that declares `never`, or a probe before the settle time has passed must not, or a
+// slow or eventually consistent read would publish twice.
+test("only an authoritative absence after the settle time is classified authoritative", () => {
   assert.equal(classifyProbe(absent(true), fiveMinutes, settled), "probe_absent_authoritative");
-  assert.equal(mayRedispatch(absent(true), fiveMinutes, settled), true);
-
   const early = { lastDispatchAt: T0, observedAt: instant(T0 + 5 * MINUTE - 1) };
   const failure = { code: "timeout", retryable: true };
   for (const [result, declaration, timing] of [
@@ -24,8 +28,47 @@ test("only an authoritative absence after the settle time allows a redispatch", 
     [failure, fiveMinutes, settled],
   ] as const) {
     assert.equal(classifyProbe(result, declaration, timing), "probe_absent_nonauth_or_unavailable");
-    assert.equal(mayRedispatch(result, declaration, timing), false);
   }
+});
+
+/** A one-step plan whose step is reconciling after `attempts` dispatches, the last at T0. */
+function reconcilingAfter(attempts: number): OperationPlan {
+  const failed = [
+    ["a", { type: "final_check_allowed" }],
+    ["a", { type: "dispatch_started", at: T0 }],
+    ["a", { type: "call_failed_definitely" }],
+  ] as const;
+  return drive(plan("op", [["a", []]]), [
+    ...Array.from({ length: attempts - 1 }, () => failed).flat(),
+    ["a", { type: "final_check_allowed" }],
+    ["a", { type: "dispatch_started", at: T0 }],
+    ["a", { type: "call_ambiguous" }],
+    ["a", { type: "reconcile_started" }],
+  ]).plan;
+}
+
+// Why: an authoritative absence allows another dispatch only within both budgets and while the operation may
+// still dispatch. Out of attempts, past the reconcile window, after a cancel, or for a step that is not
+// reconciling, the answer is no whatever the probe says, or a fourth connector call could go out.
+test("mayRedispatch holds the budgets, the cancel and the receipt, whatever the probe says", () => {
+  const yes = absent(true);
+  const settledAt = instant(T0 + 5 * MINUTE);
+  assert.equal(mayRedispatch(reconcilingAfter(2), "a", yes, fiveMinutes, settledAt), true);
+  assert.equal(mayRedispatch(reconcilingAfter(3), "a", yes, fiveMinutes, settledAt), false);
+  assert.equal(mayRedispatch(reconcilingAfter(1), "a", yes, fiveMinutes, instant(T0 + 2 * HOUR - 1)), true);
+  assert.equal(mayRedispatch(reconcilingAfter(1), "a", yes, fiveMinutes, instant(T0 + 2 * HOUR)), false);
+  assert.equal(mayRedispatch(reconcilingAfter(1), "a", absent(false), fiveMinutes, settledAt), false);
+
+  const cancelled = operationTransition(reconcilingAfter(1), { type: "item_cancelled" });
+  assert.ok(cancelled.ok);
+  assert.equal(mayRedispatch(cancelled.value.state, "a", yes, fiveMinutes, settledAt), false);
+
+  const observed = drive(plan("op", [["a", []]]), [
+    ["a", { type: "final_check_allowed" }],
+    ["a", { type: "dispatch_started", at: T0 }],
+    ["a", { type: "call_succeeded" }],
+  ]).plan;
+  assert.equal(mayRedispatch(observed, "a", yes, fiveMinutes, settledAt), false);
 });
 
 // Why: a settle time in months has no fixed length; reading it as any number of milliseconds could

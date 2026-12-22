@@ -208,3 +208,40 @@ test("a step that spent its retry budget is listed as not applied", () => {
   assert.ok(run.plan.tag === "needs_owner");
   assert.deepEqual(run.plan.partial, { applied: [], notApplied: ["a"], unresolved: [] });
 });
+
+// Why: a cancel is final. It is accepted while the owner decides, and afterwards a retry or adopt can never
+// reopen the operation for dispatch, in either order of cancel and owner decision; only abandon ends the wait.
+test("a cancel is accepted while the owner decides and no owner decision reopens a cancelled operation", () => {
+  const waiting = drive(inProgress(), [
+    ["a", { type: "call_succeeded" }],
+    ["a", { type: "probe_present_conflicting" }],
+  ]).plan;
+  assert.ok(waiting.tag === "needs_owner" && waiting.waitingFor === "step_owner");
+
+  // Cancel, then decide.
+  const cancelled = operationTransition(waiting, { type: "item_cancelled" });
+  assert.ok(cancelled.ok && cancelled.value.state.tag === "needs_owner");
+  assert.equal(cancelled.value.state.waitingFor, "cancelled");
+  assert.deepEqual(cancelled.value.effects[0], { type: "stop_dispatching", operationKey: "op" });
+  for (const decision of ["retry", "adopt"] as const) {
+    const reopened = operationTransition(cancelled.value.state, { type: "owner_resolved", decision, decisionRef: "d" });
+    assert.equal(reopened.ok ? reopened.value.state.tag : reopened.error.rejected, "invalid_transition");
+  }
+  const viaStep = drive(cancelled.value.state, [["a", { type: "owner_retry", decisionRef: "d-1" }]]).plan;
+  assert.equal(viaStep.tag, "needs_owner");
+  assert.equal(nextStep(viaStep), "blocked");
+  const ended = operationTransition(cancelled.value.state, {
+    type: "owner_resolved",
+    decision: "abandon",
+    decisionRef: "d-2",
+  });
+  assert.ok(ended.ok);
+  assert.equal(ended.value.state.tag, "abandoned");
+
+  // Decide, then cancel.
+  const resumed = drive(waiting, [["a", { type: "owner_retry", decisionRef: "d-3" }]]).plan;
+  assert.equal(resumed.tag, "in_progress");
+  const cancelledLate = operationTransition(resumed, { type: "item_cancelled" });
+  assert.ok(cancelledLate.ok && cancelledLate.value.state.tag === "refused");
+  assert.equal(nextStep(cancelledLate.value.state), "blocked");
+});

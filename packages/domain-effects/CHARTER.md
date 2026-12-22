@@ -46,13 +46,18 @@ finalCheckEvent(check: FinalCheckFields): FinalCheckEvent;
 
 // Probes and budgets
 classifyProbe(result: ProbeResult | ProbeFailure, declaration: Pick<EffectDeclaration, "absenceAuthoritativeAfter">, timing): ProbeOutcome;
-mayRedispatch(result, declaration, timing): boolean; // true only for an authoritative absence
+mayRedispatch(plan, stepKey, result, declaration, observedAt: Instant): boolean;
+//   true only for an authoritative absence on a reconciling step, while the operation is planned or in
+//   progress, with attempts and the reconcile window left. False after a cancel, whatever the probe says.
 DEFAULT_BUDGET; reconcileBackoffMs(missedProbes: number): number;
 ```
 
 - `within_retry_budget`: fewer than 3 dispatch attempts. An attempt counts at `dispatch_started`; an attempt that ended without effect spends nothing.
-- `within_reconcile_budget`: less than 2 h since the last dispatch. Unmatched probes back off from 30 s, doubling, to at most 10 min.
-- Authority: a definite failure or an attempt that ended without effect emits `release_authority`; an authoritative absence after `observed` emits `request_authorization` (the invocation was consumed).
+- `within_reconcile_budget`: less than 2 h since the last dispatch.
+- `within_both_budgets`: an authoritative absence returns the step to proposed only while both budgets hold; otherwise the step goes to the owner as provably not applied (`absent_past_budget`).
+- A cancel is final: `item_cancelled` is accepted in every non-final operation state, and a cancelled operation waiting for the owner leaves only by abandon or compensation (`owner_resumes` is false for it).
+- An owner retry fails closed: it emits `request_authorization` with what the last invocation holds (`released`, `reserved` or `consumed`) and releases nothing. Unmatched probes back off from 30 s, doubling, to at most 10 min.
+- Authority: a definite failure, an attempt that ended without effect, or an authoritative absence of a reserved invocation emits `release_authority`; an authoritative absence after `observed` and every owner retry emit `request_authorization`.
 - An absence is authoritative only when the probe says so, the class declares a settle time other than `never`, and that time has passed since the last dispatch. Anything else is `probe_absent_nonauth_or_unavailable` and never leads to another dispatch.
 
 ## State
