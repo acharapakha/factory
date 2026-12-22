@@ -5,8 +5,8 @@ description: >
   releases lists the publishable ones that have a build script.
   With "since" set (a pull request), packages holds only the affected ones: those with a
   changed file since that commit, plus every package that depends on them (pnpm's
-  "...[<since>]" filter), plus contracts when pack files change. A changed file outside every
-  package that could still change a package's result (lockfile, root config, CI) selects all of them.
+  "...[<since>]" filter). A changed file outside every package that could still change
+  a package's result (lockfile, root config, CI) selects all of them.
   Needs pnpm, jq and the "since" commit in the checkout.
 inputs:
   since:
@@ -86,11 +86,7 @@ runs:
               pnpm -r ls --depth -1 --json --filter "...[$SINCE]" \
                 | jq -c --arg root "$root" '[.[] | select(.path != $root) | .name]'
             )"
-            # The contracts test checks all packs together. Packs declare no dependency on it.
-            packages="$(echo "$packages" | jq -c --argjson affected "$affected" --arg changed "$changed" '
-              ($changed | test("(^|\\n)packages/pack-[^/]+/")) as $pack_changed
-              | [.[] | select((.name as $n | $affected | index($n)) != null
-                             or ($pack_changed and .dir == "packages/contracts"))]')"
+            packages="$(echo "$packages" | jq -c --argjson affected "$affected" '[.[] | select(.name as $n | $affected | index($n))]')"
           fi
         fi
         echo "packages=$packages" >> "$GITHUB_OUTPUT"

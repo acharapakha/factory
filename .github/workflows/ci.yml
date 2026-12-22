@@ -55,7 +55,7 @@ jobs:
       - id: changes
         # The local stack and images jobs run only when their files (or what drives them) changed.
         run: |
-          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed"
           if grep -qE '^(deploy/local/|apps/migrate/|packages/platform-db/|pnpm-lock\.yaml$|\.github/dependabot\.yml$|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
             echo "local-stack=true" >> "$GITHUB_OUTPUT"
           else
@@ -118,6 +118,8 @@ jobs:
           mode: restore
       - run: pnpm run boundaries
       - run: pnpm run boundaries:bundle
+      # All packs together: a pull request that changes only one pack does not select contracts.
+      - run: pnpm --filter @acharapakha/factory-contracts run check --only packs
       # The shared agent files live once in .agents; .claude only links to them.
       - run: pnpm run agents-layout
       # Check the actual CLI output here instead of rebuilding every fixture in the package tests.
