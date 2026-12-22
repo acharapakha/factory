@@ -28,7 +28,11 @@ Develop with Node 26 (`.nvmrc`) and pnpm: `pnpm install`, then `pnpm run lint`, 
 - `pnpm stack:check` proves each one works.
 - `pnpm stack:down` stops them; add `--volumes` to delete the local data too.
 
-The defaults need no setup. To change ports or the dev-only credentials, copy `deploy/local/.env.example` to `deploy/local/.env`. Once it is up: Temporal UI at <http://localhost:8080>, Jaeger at <http://localhost:16686>, OTLP at `localhost:4317` (gRPC) and `localhost:4318` (HTTP).
+The defaults need no setup. Once it is up: Temporal UI at <http://localhost:8080>, Jaeger at <http://localhost:16686>, OTLP at `localhost:4317` (gRPC) and `localhost:4318` (HTTP).
+
+- **Settings:** to change ports or the dev-only credentials, copy `deploy/local/.env.example` to `deploy/local/.env`. Shell variables override it.
+- **Several checkouts:** give each its own `COMPOSE_PROJECT_NAME` and ports. Otherwise they share one set of containers and volumes.
+- **Dev only:** Temporal connects as the Postgres superuser, which is acceptable only for a local stack.
 
 Skills and the tools they call live in [acharapakha/skills](https://github.com/acharapakha/skills).
 
