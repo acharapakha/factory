@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import type {
@@ -82,7 +82,10 @@ async function clone(
     const { stdout: entries } = await git("ls-files", "--stage");
     if (/^160000 /m.test(entries)) return fail({ kind: "unsupported", feature: "submodules" });
     const { stdout: large } = await git("ls-files", "--", ":(attr:filter=lfs)");
-    return large ? fail({ kind: "unsupported", feature: "large_file_storage" }) : { ok: true, value: undefined };
+    if (large) return fail({ kind: "unsupported", feature: "large_file_storage" });
+    // The agent would take a difference for its own change, and commit it.
+    const { stdout: changed } = await git("status", "--porcelain");
+    return changed ? fail({ kind: "unsupported", feature: "file_names_or_contents" }) : { ok: true, value: undefined };
   } catch {
     // Git's own text can quote the source, so only the kind is reported.
     return fail({ kind: "clone_failed" });
@@ -152,7 +155,16 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions): Workspace {
 
     async remove(scope) {
       const place = locate(scope);
-      return place ? removeAll(place.owned) : badScope();
+      if (!place) return badScope();
+      try {
+        const homes = await readdir(place.homes);
+        if (homes.some((home) => home !== scope.assignmentId))
+          return invalid("scope.assignmentId", "the run was prepared for another assignment");
+      } catch (error) {
+        const code = codeOf(error);
+        if (code !== "ENOENT") return fail({ kind: "io", code });
+      }
+      return removeAll(place.owned);
     },
   };
 }

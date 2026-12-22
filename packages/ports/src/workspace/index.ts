@@ -35,8 +35,14 @@ export type WorkspaceError =
   | { readonly kind: "already_prepared" }
   | { readonly kind: "source_unavailable" }
   | { readonly kind: "revision_missing" }
-  /** The repository needs something the copy would silently lack. */
-  | { readonly kind: "unsupported"; readonly feature: "submodules" | "large_file_storage" }
+  /**
+   * The repository needs something the copy would silently lack. `file_names_or_contents`: this host can't hold the
+   * files as committed, for example two names that differ only in case.
+   */
+  | {
+      readonly kind: "unsupported";
+      readonly feature: "submodules" | "large_file_storage" | "file_names_or_contents";
+    }
   | { readonly kind: "clone_failed" }
   /** The agent left folders the host can't open. Empty them as the sandbox user, then remove again. */
   | { readonly kind: "not_emptied" }
@@ -53,6 +59,9 @@ export interface Workspace {
    * with no remote, login or hook. A failure leaves none of the folders.
    */
   prepare(spec: WorkspaceSpec): Promise<WorkspaceResult<WorkspaceFolders>>;
-  /** Remove the run's folders and nothing else of the run. Folders that are not there are no error. */
+  /**
+   * Remove the run's folders and nothing else of the run. Folders that are not there are no error. A run has one
+   * workspace and one assignment, so the scope of another assignment is refused.
+   */
   remove(scope: WorkspaceScope): Promise<WorkspaceResult<void>>;
 }

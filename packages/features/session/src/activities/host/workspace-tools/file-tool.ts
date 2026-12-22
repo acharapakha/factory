@@ -117,9 +117,9 @@ export async function fileTool(): Promise<void> {
     if (found.error && codeOf(found.error) !== "ENOBUFS") return refuse("failed");
     const text = found.stdout.toString();
     // Half a line could hold half of a protected value, which the host's scan would not know.
-    return found.error
-      ? { ok: true, text: text.slice(0, text.lastIndexOf("\n") + 1), cut: true }
-      : { ok: true, text, cut: false };
+    if (found.signal !== null) return { ok: true, text: text.slice(0, text.lastIndexOf("\n") + 1), cut: true };
+    // 0 is a match and 1 is none. Anything else means that a file or folder could not be searched.
+    return { ok: true, text, cut: found.status !== 0 && found.status !== 1 };
   }
 
   function answer(): FileReply {

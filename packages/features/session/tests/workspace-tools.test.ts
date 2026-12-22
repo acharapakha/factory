@@ -10,6 +10,7 @@ import {
   WORKSPACE_TOOL_NAMES,
   type WorkspaceToolsOptions,
 } from "@acharapakha/factory-features/session/activities/host";
+import { scanExact } from "@acharapakha/factory-platform/scan";
 import type { ExecSpec } from "@acharapakha/factory-ports/container-runtime";
 
 const token = randomBytes(32).toString("base64url");
@@ -19,11 +20,21 @@ interface Script {
   /** What a command writes, once it is let go. */
   readonly output?: (command: string) => string | Promise<string>;
   readonly sweepExit?: number;
+  /** Sweeps that come before the engine has started the command, and so find nothing. */
+  readonly earlySweeps?: number;
+  /**
+   * The engine's connection breaks after the output. As in the Docker connector, the output then ends as if it were
+   * complete, and only `wait` tells. "throws" is for a connector that reports it in the output.
+   */
+  readonly breaks?: "quietly" | "throws";
+  readonly stopFails?: boolean;
 }
+const broken = { ok: false, error: { kind: "io", statusCode: null, message: "exec stream failed" } } as const;
 
 async function serve(t: TestContext, script: Script = {}, scan: WorkspaceToolsOptions["scan"] = async () => undefined) {
   const log: string[] = [];
   let end = () => {};
+  let sweeps = 0;
   const runtime: WorkspaceToolsOptions["runtime"] = {
     async exec(_id, _scope, { argv }: ExecSpec) {
       const sweep = argv.some((part) => part.includes("kill -KILL"));
@@ -32,10 +43,11 @@ async function serve(t: TestContext, script: Script = {}, scan: WorkspaceToolsOp
       const swept = new Promise<string>((resolve) => {
         if (!sweep) end = () => resolve("");
       });
-      if (sweep && !script.sweepExit) end();
+      if (sweep && !script.sweepExit && ++sweeps > (script.earlySweeps ?? 0)) end();
       const text = sweep ? "" : Promise.race([swept, script.output?.(command) ?? ""]);
       async function* stdout() {
         yield Buffer.from(await text);
+        if (!sweep && script.breaks === "throws") throw new Error("connection lost");
       }
       async function* stderr() {}
       return {
@@ -46,6 +58,7 @@ async function serve(t: TestContext, script: Script = {}, scan: WorkspaceToolsOp
           stderr: stderr(),
           async wait() {
             await text;
+            if (!sweep && script.breaks) return broken;
             const exitCode = sweep ? (script.sweepExit ?? 0) : 0;
             return { ok: true, value: { exitCode, oomKilledDuringExec: false } };
           },
@@ -55,6 +68,8 @@ async function serve(t: TestContext, script: Script = {}, scan: WorkspaceToolsOp
     },
     async stop() {
       log.push("stop");
+      if (script.stopFails)
+        return { ok: false, error: { kind: "termination_unconfirmed", id: "c", reason: "still running" } };
       end();
       return { ok: true, value: { exitCode: 137, oomKillSeen: false, error: null } };
     },
@@ -76,7 +91,7 @@ async function serve(t: TestContext, script: Script = {}, scan: WorkspaceToolsOp
     const { result, error } = JSON.parse(await reply.text());
     return error ? `${error.code} ${error.message}` : result.content[0].text;
   }
-  return { url, log, post, call };
+  return { url, log, post, call, close: server.value.close };
 }
 
 // Why: other programs and web pages on the same machine can reach a loopback address.
@@ -199,7 +214,9 @@ test("output is framed as untrusted, and can't end its own frame", async (t) => 
 // Why: two commands at once could change each other's files, and ending one would end the other.
 test("calls run one after the other", async (t) => {
   const gate = Promise.withResolvers<string>();
-  const { call, log } = await serve(t, { output: (command) => (command === "one" ? gate.promise : "") });
+  const { call, log } = await serve(t, {
+    output: (command) => (command === "one" ? gate.promise : '{"ok":true,"text":""}'),
+  });
   const one = call("run", { command: "one" });
   while (log.length === 0) await new Promise((done) => setTimeout(done, 5));
   const two = call("read_file", { path: "a" });
@@ -218,15 +235,67 @@ test("a command that can't be ended ends the container, and no tool works afterw
   assert.equal(log.length, 5);
 });
 
-// Why: the engine can lose the connection while the command goes on, beside the next one.
-test("a command that can't be followed any more is ended", async (t) => {
-  for (const [name, args, started] of [
-    ["run", { command: "one" }, "one"],
-    ["read_file", { path: "a" }, "file"],
+// Why: the engine can lose the connection while the command goes on, beside the next one. What came until then can
+// look like a full answer.
+test("a command that can't be followed any more ends the container", async (t) => {
+  for (const breaks of ["quietly", "throws"] as const)
+    for (const [name, args, output] of [
+      ["run", { command: "one" }, "half of the out"],
+      ["read_file", { path: "a" }, '{"ok":true,"text":"half of the fi'],
+    ] as const) {
+      const { call, log } = await serve(t, { output: () => output, breaks });
+      assert.match(await call(name, args), /container is stopped/);
+      assert.equal(log.at(-1), "stop");
+    }
+});
+
+// Why: a busy engine can start a command after the sweep that should have ended it. It would run on as long as it
+// likes, and every later call would wait for it.
+test("a command that starts after its own end was asked for is ended by a later sweep, or with the container", async (t) => {
+  const never = () => new Promise<string>(() => {});
+  const late = await serve(t, { output: never, earlySweeps: 1 });
+  assert.match(await late.call("run", { command: "one", timeout_seconds: 1 }), /time limit/);
+  assert.deepEqual(late.log, ["one", "sweep", "sweep"]);
+  const never2 = await serve(t, { output: never, earlySweeps: 99 });
+  assert.match(await never2.call("run", { command: "one", timeout_seconds: 1 }), /container is stopped/);
+  assert.deepEqual(never2.log, ["one", "sweep", "sweep", "sweep", "stop"]);
+});
+
+// Why: only the caller can still remove the container by force, so it must know.
+test("closing reports a container that could not be stopped", async (t) => {
+  const { call, close } = await serve(t, { output: () => new Promise(() => {}), sweepExit: 1, stopFails: true });
+  assert.match(await call("run", { command: "one", timeout_seconds: 1 }), /container is stopped or can't be reached/);
+  assert.deepEqual(await close(), { ok: false, error: { kind: "container_not_stopped" } });
+  assert.deepEqual(await (await serve(t)).close(), { ok: true, value: undefined });
+});
+
+// Why: a refused write must leave the workspace as it was.
+test("too much content is refused before the container is asked", async (t) => {
+  const { call, log } = await serve(t);
+  assert.match(await call("write_file", { path: "n/f", content: "x".repeat(1024 * 1024 + 1) }), /larger than/);
+  assert.deepEqual(log, []);
+});
+
+// Why: the host's scan undoes encodings that make a value much longer, so a cut can go through one far from its end.
+test("a long encoded value that lies across a cut is found by the host's own scan", async (t) => {
+  const long = "k~".repeat(2048);
+  const twice = [...Buffer.from(long)].map(
+    (byte) => `%25%3${byte >> 4}%${(byte & 15).toString(16).charCodeAt(0).toString(16)}`,
+  );
+  const short = "protected-0123456789-0123456789-0123456789";
+  const wrapped = [...Buffer.from(short).toString("base64")].join(`\n${" ".repeat(1000)}`);
+  for (const [secret, encoded] of [
+    [long, twice.join("")],
+    [short, wrapped],
   ] as const) {
-    const { call, log } = await serve(t, { output: () => Promise.reject(new Error("connection lost")) });
-    assert.match(await call(name, args), /container is stopped/);
-    assert.deepEqual(log, [started, "sweep"]);
+    assert.ok(encoded.length > 32 * 1024);
+    const scan = async (bytes: Uint8Array) => {
+      const found = scanExact(bytes, [secret]);
+      return found.ok && found.value.length === 0 ? undefined : "exact_match";
+    };
+    const output = `${"- ".repeat(4500)}${encoded}${" -".repeat(500_000)}`;
+    const { call } = await serve(t, { output: () => output }, scan);
+    assert.match(await call("run", { command: "id" }), /^Error: the output is withheld/);
   }
 });
 

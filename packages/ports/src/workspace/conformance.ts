@@ -179,6 +179,34 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
       assert.deepEqual(readdirSync(value(await workspace.prepare(spec)).home), []);
     });
 
+    // Why: the folders belong to the run, so a wrong assignment would delete the files of the right one.
+    test("the scope of another assignment removes nothing", async () => {
+      const { workspace } = await fresh();
+      const made = value(await workspace.prepare({ scope: scope("r") }));
+      assert.equal(failure(await workspace.remove({ ...scope("r"), assignmentId: "b" })), "invalid_spec");
+      assert.ok(existsSync(made.home) && existsSync(made.skills));
+      value(await workspace.remove(scope("r")));
+    });
+
+    // Why: where names that differ only in case are one file, the copy lacks one and looks changed from the start.
+    test("a copy holds every file as committed, or is refused", async () => {
+      const { workspace, scratch } = await fresh();
+      const { path } = repository(scratch);
+      const content = join(scratch, "content");
+      for (const name of ["Name.txt", "name.txt"]) {
+        writeFileSync(content, `${name}, with text of its own${name === "Name.txt" ? "" : " that is longer"}\n`);
+        const blob = git(path, "hash-object", "-w", content);
+        git(path, "-c", "core.ignoreCase=false", "update-index", "--add", "--cacheinfo", `100644,${blob},${name}`);
+      }
+      git(path, "commit", "--quiet", "-m", "names");
+      const repo = { path, baseRevision: git(path, "rev-parse", "HEAD") };
+      const made = await workspace.prepare({ scope: scope("r"), repository: repo });
+      const ignoresCase = existsSync(join(scratch, "CONTENT"));
+      if (ignoresCase)
+        assert.deepEqual(made, { ok: false, error: { kind: "unsupported", feature: "file_names_or_contents" } });
+      else assert.equal(files(value(made).workspace ?? "").filter((file) => /\/name\.txt$/i.test(file)).length, 2);
+    });
+
     test("an unsafe scope is refused before anything is created or removed", async () => {
       const { workspace } = await fresh();
       for (const runId of ["..", "a/b", "", ".hidden"]) {

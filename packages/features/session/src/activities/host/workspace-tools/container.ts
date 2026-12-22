@@ -13,6 +13,11 @@ export interface Command {
   readonly limitMs: number;
   /** Bytes kept from the start and from the end of the output. What is between them is counted and dropped. */
   readonly keep: { readonly head: number; readonly tail: number };
+  /**
+   * Only for the factory's own program, which leaves no process behind: whether this output is its complete answer.
+   * Without a complete answer, the program is treated as an agent's command is.
+   */
+  readonly isWhole?: (output: Uint8Array) => boolean;
 }
 
 export interface Output {
@@ -28,12 +33,24 @@ export type CommandEnd =
   /** The container is stopped or can't be reached. No later command can run. */
   | { readonly kind: "container_lost" };
 
-/** The factory's own program starts nothing that could stay. The agent's command can leave processes behind. */
-type Program = "own" | "agent";
-
 /** More than this ends the command. Nobody reads it, and passing it on would keep the host busy. */
 const maxOutputBytes = 64 * 1024 * 1024;
 const sweepLimitMs = 10_000;
+/** How long the output of an ended command may take to end, before each next sweep and at last the container's stop. */
+const outputEndLimitsMs = [1000, 2000, 4000];
+
+/** The promise's value, or nothing if it takes longer. */
+async function within<T>(promise: Promise<T>, limitMs: number): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), limitMs);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Ends every process in the container but the first one and this shell. The kernel signals them all in one step,
 // so a process can't escape by leaving its group or by starting others meanwhile. The user check keeps this from
@@ -81,40 +98,41 @@ function collector({ head, tail }: Command["keep"]) {
 export function commandRunner({ runtime, containerId, scope }: Sandbox) {
   let last: Promise<unknown> = Promise.resolve();
   let lost = false;
+  let stopped = true;
 
-  async function endAll(): Promise<boolean> {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const signal = AbortSignal.timeout(sweepLimitMs);
+  // A command that can't be ended or followed must not go on, so the container ends with it.
+  async function lose(): Promise<CommandEnd> {
+    lost = true;
+    const stop = await runtime.stop(containerId, scope, { timeoutMs: 0 });
+    stopped = stop.ok || stop.error.kind === "not_found";
+    return { kind: "container_lost" };
+  }
+
+  // The engine can be slow to start a command. A sweep before that finds nothing to end, so only the end of the
+  // command's own output shows that it is gone.
+  async function endAll(outputEnd: Promise<unknown>): Promise<boolean> {
+    for (const limitMs of outputEndLimitsMs) {
       const swept = await runtime.exec(containerId, scope, { argv: ["bash", "-c", sweep], workdir: "/" });
-      if (!swept.ok) continue;
-      const end = await Promise.race([
-        swept.value.wait(),
-        new Promise<undefined>((resolve) => signal.addEventListener("abort", () => resolve(undefined))),
-      ]);
-      if (end?.ok && end.value.exitCode === 0) return true;
+      const end = swept.ok ? await within(swept.value.wait(), sweepLimitMs) : undefined;
+      if (!end?.ok || end.value.exitCode !== 0) continue;
+      if ((await within(outputEnd, limitMs)) !== undefined) return true;
     }
-    // A command that can't be ended must not go on, so the container ends with it.
-    await runtime.stop(containerId, scope, { timeoutMs: 0 });
     return false;
   }
 
-  async function execute(command: Command, cancel: AbortSignal, program: Program): Promise<CommandEnd> {
+  async function execute(command: Command, cancel: AbortSignal): Promise<CommandEnd> {
     const kept = collector(command.keep);
     if (cancel.aborted) return { kind: "cancelled", output: kept.output() };
     if (lost) return { kind: "container_lost" };
-    const { argv, stdin, workdir, limitMs } = command;
+    const { argv, stdin, workdir, limitMs, isWhole } = command;
     const started = await runtime.exec(containerId, scope, { argv, workdir, ...(stdin && { stdin }) });
-    if (!started.ok) {
-      lost = true;
-      // Whatever the reason, the command may have started.
-      await endAll();
-      return { kind: "container_lost" };
-    }
+    // Whatever the reason, the command may have started.
+    if (!started.ok) return lose();
     const { stdout, stderr, wait } = started.value;
     type Early = "time_limit" | "output_limit" | "cancelled";
     let early: Early | undefined;
     let stop = (_: Early) => {};
-    const stopped = new Promise<void>((resolve) => {
+    const stopping = new Promise<void>((resolve) => {
       stop = (why) => {
         early ??= why;
         resolve();
@@ -127,42 +145,38 @@ export function commandRunner({ runtime, containerId, scope }: Sandbox) {
     const drain = async (stream: AsyncIterable<Uint8Array>) => {
       for await (const chunk of stream) if (!early && !kept.add(chunk)) stop("output_limit");
     };
-    // If the engine's stream breaks, nobody can tell how the command goes on.
+    // False if the output broke off. Then nobody can tell how the command goes on.
     const drained = Promise.all([drain(stdout), drain(stderr)]).then(
       () => true,
       () => false,
     );
-    const broken = (await Promise.race([drained, stopped])) === false;
+    await Promise.race([drained, stopping]);
     clearTimeout(timer);
     cancel.removeEventListener("abort", onCancel);
-    if ((broken || early || program === "agent") && !(await endAll())) lost = true;
-    if (lost || !(await drained)) {
-      lost = true;
-      return { kind: "container_lost" };
-    }
+    const whole = !early && isWhole?.(kept.output().head) === true;
+    if (!whole && !(await endAll(drained))) return lose();
+    if (!(await drained)) return lose();
     const output = kept.output();
     if (early) return { kind: early, output };
-    // The factory's own program says in its output how it went. Its exit code adds half a second and nothing else.
-    if (program === "own" && output.head.length > 0) return { kind: "exited", exitCode: 0, outOfMemory: false, output };
+    // Asking for the exit code takes half a second, and here it would add nothing.
+    if (whole) return { kind: "exited", exitCode: 0, outOfMemory: false, output };
+    // The output also ends without an error when the engine's connection breaks. Only this tells the two apart.
     const end = await wait();
-    // The connector stops the container when it can't follow a command to its end.
-    if (!end.ok) {
-      lost = true;
-      return { kind: "container_lost" };
-    }
+    if (!end.ok) return lose();
     const { exitCode, oomKilledDuringExec } = end.value;
     return { kind: "exited", exitCode, outOfMemory: oomKilledDuringExec === true, output };
   }
 
   return {
-    run(command: Command, cancel: AbortSignal, program: Program): Promise<CommandEnd> {
-      const next = last.then(() => execute(command, cancel, program));
+    run(command: Command, cancel: AbortSignal): Promise<CommandEnd> {
+      const next = last.then(() => execute(command, cancel));
       last = next.catch(() => undefined);
       return next;
     },
-    /** Resolves when no command is running. */
-    idle: async () => {
+    /** Resolves when no call is left. False if a command may still run, because the container could not be stopped. */
+    idle: async (): Promise<boolean> => {
       await last;
+      return stopped;
     },
   };
 }

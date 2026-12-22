@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { ScanReason } from "../scan.ts";
 import { type Command, type CommandEnd, commandRunner, type Output, type Sandbox } from "./container.ts";
 import { type FileInput, type FileProblem, type FileReply, type FileRequest, fileTool } from "./file-tool.ts";
@@ -11,8 +12,9 @@ const maxFileBytes = 1024 * 1024;
 const shownBytes = 40_000;
 const shownHead = 10_000;
 // A value cut in half would pass the scan. So this much more than is shown is kept and scanned on each side of
-// a cut: at least the longest value the scan accepts, in its longest encoding.
-const scanMargin = 32 * 1024;
+// a cut. The encodings the scan undoes make a value at most 16 times longer: twice base64 with a line break after
+// every character. Only the indentation of such lines has no limit, and the rest of the margin is for that.
+const scanMargin = 64 * EXACT_LIMITS.maxValueBytes;
 
 interface Property {
   readonly type: "string" | "integer";
@@ -138,6 +140,15 @@ const problems: Readonly<Record<FileProblem, string>> = {
   failed: "the file system refused it",
 };
 
+/** A reply that was cut off is no longer JSON. */
+function isWhole(bytes: Uint8Array): boolean {
+  try {
+    return typeof JSON.parse(Buffer.from(bytes).toString()) === "object";
+  } catch {
+    return false;
+  }
+}
+
 /** What the sandbox answered. It is untrusted, so its shape is checked. */
 function parseReply(bytes: Uint8Array): FileReply {
   const failed: FileReply = { ok: false, problem: "failed" };
@@ -211,8 +222,9 @@ export function workspaceTools({ scan, ...sandbox }: ToolOptions) {
       limitMs: fileTimeLimitMs,
       // JSON writes one byte as six at most.
       keep: { head: 6 * maxFileBytes + 1024, tail: 0 },
+      isWhole,
     };
-    const end = await runner.run(command, cancel, "own");
+    const end = await runner.run(command, cancel);
     return end.kind === "exited" ? parseReply(end.output.head) : refusal(early(end, fileTimeLimitMs));
   }
 
@@ -251,7 +263,9 @@ export function workspaceTools({ scan, ...sandbox }: ToolOptions) {
     const lines = found.split("\n").map((line) => (line.length > 500 ? `${line.slice(0, 500)} [line cut]` : line));
     const bytes = Buffer.from(lines.join("\n"));
     const more = cut || bytes.length > shownBytes;
-    const note = more ? "CUT: there are more matches than are shown. Narrow the search." : "All matches.";
+    const note = more
+      ? "CUT: this is not every match. There are too many, or a file or folder could not be searched. Narrow the search."
+      : "All matches.";
     return answer(note, [found], firstBytes(bytes, shownBytes), false);
   }
 
@@ -282,9 +296,9 @@ export function workspaceTools({ scan, ...sandbox }: ToolOptions) {
     if (command.includes("\0")) return refusal("command must not contain a zero byte");
     const limitMs = seconds * 1000;
     // One pipe for both streams keeps their order.
-    const argv = ["bash", "-c", 'exec 2>&1; exec bash -c "$1"', "bash", command];
+    const argv = ["bash", "-c", 'exec 2>&1; exec bash -c -- "$1"', "bash", command];
     const keep = { head: shownHead + scanMargin, tail: shownBytes - shownHead + scanMargin };
-    const end = await runner.run({ argv, workdir: "/workspace", limitMs, keep }, cancel, "agent");
+    const end = await runner.run({ argv, workdir: "/workspace", limitMs, keep }, cancel);
     if (end.kind === "container_lost") return refusal(early(end, limitMs));
     if (end.kind !== "exited") return showOutput(`Error: the command was ${early(end, limitMs)}`, end.output, true);
     const { exitCode, outOfMemory, output } = end;
@@ -304,11 +318,12 @@ export function workspaceTools({ scan, ...sandbox }: ToolOptions) {
           return file({ tool: name, path: where }, cancel, (reply) =>
             showFile(reply.text, Number(values.start_line ?? 1)),
           );
-        case "write_file":
-          return file({ tool: name, path: where, content: text(values, "content") }, cancel, () => ({
-            text: "Written.",
-            isError: false,
-          }));
+        case "write_file": {
+          const content = text(values, "content");
+          // Checked before the program makes any folder or file.
+          if (Buffer.byteLength(content) > maxFileBytes) return refusal(`content is larger than ${maxFileBytes} bytes`);
+          return file({ tool: name, path: where, content }, cancel, () => ({ text: "Written.", isError: false }));
+        }
         case "edit_file": {
           const [old_text, new_text] = [text(values, "old_text"), text(values, "new_text")];
           if (old_text === "") return refusal("old_text is empty");

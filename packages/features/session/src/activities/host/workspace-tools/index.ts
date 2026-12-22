@@ -16,8 +16,11 @@ export interface WorkspaceToolsOptions extends ToolOptions {
 export interface WorkspaceToolsServer {
   /** Loopback only. */
   readonly url: string;
-  /** Takes no more calls, ends the running command and resolves when none of its processes is left. */
-  close(): Promise<void>;
+  /**
+   * Takes no more calls and ends the running command. On success none of its processes is left. Otherwise the
+   * container could not be stopped and may still run them, so the caller must remove it by force.
+   */
+  close(): Promise<Result<void, { readonly kind: "container_not_stopped" }>>;
 }
 
 const maxBodyBytes = 8 * 1024 * 1024;
@@ -166,8 +169,9 @@ export async function serveWorkspaceTools(
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       for (const controller of running.values()) controller.abort();
       server.closeAllConnections();
-      await tools.idle();
+      const ended = await tools.idle();
       await closed;
+      return ended ? ok(undefined) : err({ kind: "container_not_stopped" });
     },
   });
 }

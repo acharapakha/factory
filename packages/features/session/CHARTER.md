@@ -105,12 +105,12 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 
 - **Address and token.** MCP over HTTP at `http://127.0.0.1:<port>/mcp`. Every request needs `Authorization: Bearer <token>` with this run's token. A request with an origin or another host name is refused. The worker process that created the container must serve it.
 - **Paths** are relative to `/workspace`. `read_file` and `search` also accept `/etc/factory/skills`. A program in the container opens the path first and then checks where the open file really is. The host never touches the files.
-- **One call at a time.** When a command ends, reaches its time limit or is cancelled, every process in the container but its first is killed. If that fails, the container is stopped, and each later call says so. A closed connection, a cancel notice and `close()` cancel.
+- **One call at a time.** When a command ends, reaches its time limit or is cancelled, every process in the container but its first is killed. If that fails, or the command can't be followed to its end, the container is stopped, and each later call says so. A closed connection, a cancel notice and `close()` cancel. If the container could not be stopped, `close()` returns `container_not_stopped`, and the caller must remove it by force.
 - **Limits:** 40,000 bytes shown of each output, 1 MiB for a file, 64 MiB written by a command, 30 seconds for a file tool, 120 seconds for a command unless it asks for up to an hour. An answer says when it is cut.
-- **Output** passes `scan` whole, with a margin around each cut, before it leaves the host. Anything but a clean scan withholds it. It is framed as untrusted under a random number. The caller's `scan` also starts containment.
+- **Output** passes `scan` whole, with a margin around each cut, before it leaves the host. Anything but a clean scan withholds it. It is framed as untrusted under a random number. The caller's `scan` also starts containment. The margin is 256 KiB, which covers every encoding the scan undoes, with one exception: a value in base64 lines with so much indentation that it is longer than the margin. Across a cut, a part of it can be shown.
 - Not offered: more than one call at a time, processes that outlive their command, images and other binary files.
 
-`emptyRunFolders(runtime, sandbox)` empties a run's workspace and home as the sandbox user, in a new container. Call it after the run's own container is removed and before its network and folders are.
+`emptyRunFolders(runtime, sandbox)` empties a run's home, and its workspace if the agent could write there, as the sandbox user in a new container. Call it after the run's own container is removed and before its network and folders are.
 
 ## State
 

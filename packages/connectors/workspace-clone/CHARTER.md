@@ -24,7 +24,7 @@ Gives every run its own copy of the repository, an empty home and an empty skill
 
 ## Threat model
 
-- The repository is untrusted. Git runs with no hooks, no login helper, no system or user configuration, and only the local transport. It checks every object it receives. No filter runs, so a repository that needs one for large files is refused.
+- The repository is untrusted. Git runs with no hooks, no login helper, no system or user configuration, and only the local transport. It checks every object it receives. No filter runs, so a repository that needs one for large files is refused. So is one whose files this host can't hold as committed.
 - The objects are packed anew, so the copy shares no file with its source or with another run. It keeps no remote and doesn't name its source.
 - After the container has started, the agent controls these folders. The host then only removes them. It never follows a link in them or runs Git there.
 - On Linux the agent's private folders are closed to the host. `remove` then answers `not_emptied`, until they are emptied as the sandbox user.

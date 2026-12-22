@@ -118,9 +118,9 @@ function engine(t: TestContext) {
   ) {
     const ids = { projectId: "p", runId, assignmentId: "a" };
     const scope = { kind: "sandbox", ...ids } as const;
-    const folders = value(
-      await workspace.prepare({ scope: ids, repository: { path: source, baseRevision: revision } }),
-    );
+    const access = options.access ?? "isolated_clone";
+    const repository = access === "none" ? {} : { repository: { path: source, baseRevision: revision } };
+    const folders = value(await workspace.prepare({ scope: ids, ...repository }));
     const skills = options.skills?.(folders.skills);
     const network = value(
       await runtime.createNetwork({ operationId: "net", scope: { kind: "sandbox-network", projectId: "p", runId } }),
@@ -132,13 +132,13 @@ function engine(t: TestContext) {
       profileClass: "sandbox-base",
       image: "sandbox-base:local",
       networkId: network.id,
+      workspace: access,
     } as const;
     const box = value(
       await runtime.createSandbox({
         ...sandbox,
         operationId: "box",
         authMode: "native_isolated",
-        workspace: options.access ?? "isolated_clone",
         env: {},
         limits: { memoryBytes: 512 * 1024 * 1024 },
         ...(skills && { skills }),
@@ -164,7 +164,7 @@ function engine(t: TestContext) {
     const alive = async () => value(await runtime.inspect(id, scope)).state === "running";
     return { ...client(server.url, token), server, token, folders, scope, id, sandbox, inside, processes, alive };
   }
-  return { runtime, workspace, start };
+  return { runtime, workspace, source, start };
 }
 
 test("an agent works on its files through the tools and gets clear errors", async (t) => {
@@ -191,12 +191,13 @@ test("an agent works on its files through the tools and gets clear errors", asyn
   assert.equal(await output("run", { command: "cat a.txt" }), "one\ntwo\nthree\n");
   const failed = await call("run", { command: "echo out; echo err >&2; exit 3" });
   assert.equal(failed.isError, true);
+  assert.equal((await call("run", { command: "-v" })).text.includes("option requires an argument"), false);
   assert.match(failed.text, /^Exit code 3\.[\s\S]*\nout\nerr\n/);
 });
 
 // Why: one token per run is all that separates two agents on the same machine.
 test("a run's token opens only its own workspace, and the container holds no secret", async (t) => {
-  const { start } = engine(t);
+  const { start, source } = engine(t);
   const [one, two] = [await start("one"), await start("two")];
   await one.call("write_file", { path: "mine", content: "of run one" });
   await two.refused("read_file", { path: "mine" }, /no such file/);
@@ -205,8 +206,11 @@ test("a run's token opens only its own workspace, and the container holds no sec
   assert.equal((await one.post(list)).status, 200);
 
   const seen = await one.inside("env; ls -A /home/sandbox; cat /proc/self/mountinfo; cat /workspace/.git/config");
-  for (const secret of [one.token, two.token, homedir(), "sock", "insteadOf"])
-    assert.ok(secret === homedir() || !seen.includes(secret), secret);
+  for (const secret of [one.token, two.token, "sock", "insteadOf"]) assert.ok(!seen.includes(secret), secret);
+  // The kernel's own mount list names host folders, and nothing hides it. Nothing else may.
+  const told = await one.inside("env; cat /etc/hosts; cd /workspace; find .git -type f -exec cat {} +");
+  assert.match(told, /refs\/heads\/work/);
+  for (const path of [homedir(), one.folders.home, source]) assert.ok(!told.includes(path), path);
   assert.equal(
     await one.inside("env | cut -d= -f1 | sort | tr '\\n' ' '"),
     "HOME HOSTNAME LANG NODE_VERSION PATH PWD SHLVL _",
@@ -344,6 +348,22 @@ test("what is too large is cut or refused, and the answer says so", async (t) =>
   assert.match((await call("search", { pattern: "1" })).text, /^CUT: /);
 });
 
+// Why: "no line matches" about a file that was never searched sends the agent the wrong way.
+test("a search that could not see everything says so", async (t) => {
+  const { call, output } = await engine(t).start("r");
+  await output("run", { command: "echo needle > z; echo needle > closed; chmod 000 closed; echo" });
+  assert.match((await call("search", { pattern: "needle" })).text, /^CUT: [\s\S]*z:1:needle/);
+  assert.match((await call("search", { pattern: "nowhere" })).text, /^CUT: /);
+  // The limit falls into the eleventh line. Half of it is not shown, since the scan would not know half a value.
+  await output("run", {
+    command: "for i in {1..30}; do head -c 99990 /dev/zero | tr '\\0' y; echo; done > long; echo",
+  });
+  const many = (await call("search", { pattern: "y", path: "." })).text;
+  assert.deepEqual([many.startsWith("CUT: "), many.match(/long:\d+:y/g)?.length], [true, 10]);
+  await output("run", { command: "rm -f closed z; mkdir d; head -c 700M /dev/zero | tr '\\0' x > d/a; echo" });
+  assert.match((await call("search", { pattern: "needle", path: "d" })).text, /^(CUT|Error): /);
+});
+
 test("a protected value is withheld from every tool's answer", async (t) => {
   const secret = `protected-${randomUUID()}`;
   const { call, refused } = await engine(t).start("r", {
@@ -394,4 +414,17 @@ test("after a run its folders are emptied as the sandbox user and removed", asyn
   value(await workspace.remove(run.scope));
   assert.ok(!existsSync(run.folders.home));
   assert.deepEqual(value(await runtime.listManaged({ projectId: "p", kind: "sandbox" })).containers, []);
+});
+
+// Why: without a repository there is no workspace folder to mount, and the home still has to go.
+test("a run without a workspace is emptied and removed too", async (t) => {
+  const { runtime, workspace, start } = engine(t);
+  const run = await start("r", { access: "none" });
+  await run.inside("mkdir -p ~/x/y && touch ~/x/y/z && chmod 000 ~/x");
+  value(await run.server.close());
+  value(await runtime.remove(run.id, run.scope, { force: true }));
+  assert.deepEqual(await workspace.remove(run.scope), { ok: false, error: { kind: "not_emptied" } });
+  value(await emptyRunFolders(runtime, run.sandbox));
+  value(await workspace.remove(run.scope));
+  assert.ok(!existsSync(run.folders.home));
 });
