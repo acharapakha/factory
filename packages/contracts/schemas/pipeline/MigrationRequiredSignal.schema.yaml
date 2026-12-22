@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:MigrationRequiredSignal:1
+title: MigrationRequiredSignal
+$comment: "lifecycle: draft."
+description: >-
+  Prompts the item to check migration at its next stage boundary. The signal grants no authority.
+type: object
+additionalProperties: false
+required: [commandId, projectId, itemId, targetManifestRef, planRef]
+properties:
+  commandId: { $ref: "urn:factory:common:CommandId:1" }
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  targetManifestRef: { $ref: "urn:factory:common:Id:1" }
+  planRef: { $ref: "urn:factory:common:Id:1" }

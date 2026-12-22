@@ -365,6 +365,12 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "pipeline.migrationRequired.v1",
+    kind: "signal",
+    callers: ["promotion.dispatcher"],
+    identity: "commandId",
+  },
+  {
     id: "pipeline.ownerCommand.v1",
     kind: "update",
     callers: ["pipeline.dispatcher"],
@@ -678,6 +684,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "session.recordTransition.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "workflowEffectSeq",
+  },
+  {
     id: "session.reserveTurn.v1",
     kind: "activity",
     execution: "control",
@@ -685,10 +698,10 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "logicalTurn",
   },
   {
-    id: "session.runCancelled.v1",
+    id: "session.runCommand.v1",
     kind: "signal",
     callers: ["pipeline.WorkItemWorkflow"],
-    identity: "none",
+    identity: "commandId",
   },
   {
     id: "session.runFenced.v1",
@@ -710,9 +723,10 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
-    id: "session.stopAuthorized.v1",
-    kind: "signal",
-    callers: ["pipeline.WorkItemWorkflow"],
+    id: "session.teardown.v1",
+    kind: "activity",
+    execution: "host",
+    callers: ["session.RunWorkflow"],
     identity: "none",
   },
   {
@@ -819,16 +833,37 @@ function checkWorkflowSafeAst(sourceText: string, allowedReExports: ReadonlySet<
   return violations;
 }
 
+// Why: the pending list is the remaining work, so it must exclude obsolete declarations.
 test("the catalogue lists pending Temporal names separately from declarations", () => {
   const catalogue = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
   assert.deepEqual(catalogue.pending, [
     "lease.granted",
-    "pipeline.projectStatus",
     "recovery.rebuildProjection",
     "releases.selfTest",
     "session.probe",
     "usage.recordSpend",
   ]);
+});
+
+// Why: run control shares one signal, with a command identity and no inline reason text or authority fields.
+test("checkSignal accepts only the closed run command payload", () => {
+  const command = signals["session.runCommand.v1"];
+  assert.ok(command);
+  const stop = { kind: "stop", commandId: "cmd-1", reason: "reason-1" };
+  const cancel = { kind: "cancel", commandId: "cmd-2" };
+  const resume = { kind: "resume", commandId: "cmd-3" };
+  for (const payload of [stop, cancel, resume]) {
+    assert.deepEqual(checkSignal(command, payload), payload);
+  }
+  for (const payload of [
+    { ...stop, kind: "pause" },
+    { kind: "stop" },
+    { ...stop, commandId: "invalid id" },
+    { ...stop, reason: "inline reason text" },
+    { ...stop, runId: "run-1" },
+  ]) {
+    assert.throws(() => checkSignal(command, payload), SignalContractError);
+  }
 });
 
 test("declaring a pending Temporal name fails until it is removed from the list", (t) => {

@@ -1,0 +1,12 @@
+{
+  "value": {
+    "commandId": "cmd-2",
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "targetManifestRef": "manifest-2",
+    "planRef": {
+      "steps": []
+    }
+  },
+  "rejectedBy": "schema"
+}
