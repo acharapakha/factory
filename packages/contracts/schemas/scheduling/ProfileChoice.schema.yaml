@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:scheduling:ProfileChoice:1
+title: ProfileChoice
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Result of scheduling.chooseProfile.v1: the selected profile and provider account for the run.
+type: object
+additionalProperties: false
+required: [profileId, provider, providerAccountRef]
+properties:
+  profileId: { $ref: "urn:factory:common:Id:1" }
+  provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  providerAccountRef: { $ref: "urn:factory:common:Id:1" }

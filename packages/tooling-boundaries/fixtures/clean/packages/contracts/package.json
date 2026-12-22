@@ -1,4 +1,5 @@
 {
   "name": "@fixture/contracts",
+  "sourceOnlyFixture": true,
   "private": true
 }

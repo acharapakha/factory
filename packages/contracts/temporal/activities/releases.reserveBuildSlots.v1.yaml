@@ -1,0 +1,16 @@
+id: releases.reserveBuildSlots.v1
+kind: activity
+execution: control
+owner: promotion
+callers:
+  - promotion.PromotionWorkflow
+input: urn:factory:releases:ReserveBuildSlotsRequest:1
+output: urn:factory:releases:SlotReservation:1
+identity: operationKey
+authority: workflowControl
+evidence:
+  - BuildSlotsReserved
+failures:
+  - invalid_request
+lifecycle: draft
+version: 1.0.0

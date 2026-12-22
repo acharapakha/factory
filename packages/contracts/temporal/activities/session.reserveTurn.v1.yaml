@@ -1,0 +1,18 @@
+id: session.reserveTurn.v1
+kind: activity
+execution: control
+owner: session
+callers:
+  - session.RunWorkflow
+input: urn:factory:session:TurnReservationRequest:1
+output: urn:factory:common:LogicalTurn:1
+identity: logicalTurn
+authority: activeAttempt
+evidence:
+  - TurnReserved
+failures:
+  - invalid_request
+  - attempt_superseded
+  - IDEMPOTENCY_CONFLICT
+lifecycle: draft
+version: 1.0.0

@@ -1,0 +1,15 @@
+id: session.pollQuota.v1
+kind: activity
+execution: host
+owner: session
+callers:
+  - session.RunWorkflow
+input: urn:factory:session:QuotaPollRequest:1
+output: urn:factory:usage:QuotaObservation:1
+identity: none
+authority: activeAttempt
+evidence: []
+failures:
+  - invalid_request
+lifecycle: draft
+version: 1.0.0

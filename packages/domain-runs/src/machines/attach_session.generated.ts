@@ -13,9 +13,11 @@ export const ATTACH_SESSION_EVENTS = [
   "owner_instruction",
   "detach",
   "run_ended",
+  "interrupted",
 ] as const;
 export const ATTACH_SESSION_GUARDS = [
   "interactive_tier_authorized",
+  "access_lost",
 ] as const;
 
 export type AttachSessionTag = (typeof ATTACH_SESSION_STATES)[number];
@@ -28,7 +30,11 @@ export type AttachSessionTransitionId =
   | "interactive.owner_instruction.interactive"
   | "interactive.detach.detached"
   | "read_only.run_ended.detached"
-  | "interactive.run_ended.detached";
+  | "interactive.run_ended.detached"
+  | "interactive.disconnect.detached"
+  | "interactive.interrupted.detached"
+  | "read_only.interrupted.detached"
+  | "detached.run_ended.detached";
 
 export const ATTACH_SESSION_INITIAL = "detached" satisfies AttachSessionTag;
 
@@ -57,6 +63,9 @@ export function attachSessionStep(
       if (type === "attach") {
         return { id: "detached.attach.read_only", to: "read_only" };
       }
+      if (type === "run_ended") {
+        return { id: "detached.run_ended.detached", to: "detached" };
+      }
       return null;
     case "read_only":
       if (type === "disconnect") {
@@ -69,6 +78,10 @@ export function attachSessionStep(
       if (type === "run_ended") {
         return { id: "read_only.run_ended.detached", to: "detached" };
       }
+      if (type === "interrupted") {
+        if (guard("access_lost")) return { id: "read_only.interrupted.detached", to: "detached" };
+        return null;
+      }
       return null;
     case "interactive":
       if (type === "owner_instruction") {
@@ -79,6 +92,12 @@ export function attachSessionStep(
       }
       if (type === "run_ended") {
         return { id: "interactive.run_ended.detached", to: "detached" };
+      }
+      if (type === "disconnect") {
+        return { id: "interactive.disconnect.detached", to: "detached" };
+      }
+      if (type === "interrupted") {
+        return { id: "interactive.interrupted.detached", to: "detached" };
       }
       return null;
     default:

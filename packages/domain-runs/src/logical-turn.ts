@@ -7,7 +7,7 @@ import {
   type LogicalTurnTransitionId,
   logicalTurnStep,
 } from "./machines/logical_turn.generated.ts";
-import { isCurrent, type RunFenceState } from "./run-fence.ts";
+import { isCurrent, isNewAttempt, type RunFenceState } from "./run-fence.ts";
 import type { AbandonReason, Fence, LogicalTurn, RunsEffect } from "./types.ts";
 
 export type LogicalTurnState =
@@ -35,6 +35,12 @@ const guards: { readonly [G in LogicalTurnGuard]: (s: LogicalTurnState, e: Logic
     isCurrent(e.current.fence, e.fence) &&
     // The committing fence must also be the one the reservation was made or adopted under, generation included.
     isCurrent(s.fence, e.fence),
+  new_attempt_of_run: (s, e) =>
+    s.tag === "reserved" &&
+    (e.type === "adopt_native_resume" || e.type === "adopt_completed_journal") &&
+    isNewAttempt(s.fence, e.fence),
+  different_run: (s, e) =>
+    s.tag === "reserved" && e.type === "transfer_to_successor_native" && s.fence.runId !== e.fence.runId,
 };
 
 const abandon =

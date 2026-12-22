@@ -1,0 +1,16 @@
+id: releases.assessImpact.v1
+kind: activity
+execution: control
+owner: promotion
+callers:
+  - promotion.PromotionWorkflow
+input: urn:factory:releases:AssessImpactRequest:1
+output: urn:factory:releases:ImpactAssessment:1
+identity: none
+authority: workflowControl
+evidence:
+  - ImpactAssessed
+failures:
+  - invalid_request
+lifecycle: draft
+version: 1.0.0
