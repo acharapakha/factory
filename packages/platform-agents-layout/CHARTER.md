@@ -23,10 +23,10 @@ One deterministic answer to "does this repo keep its shared agent files in one p
   - `Report` is `{ findings, skills, sharedFiles, agentsPresent, claudePresent }`: the findings ordered by path then rule, the skill folders and the shared real files found under `.agents`, and which of the two folders exist.
   - `Finding` is `{ rule, path, what, fix }`, with `path` relative to the root.
   - Rules (`RULES`):
-    - `duplicate-real-copy`: a real file or folder directly under `.claude/skills` (but `synced` for the user scope), or a real file elsewhere in `.claude` whose path also exists under `.agents`. Claude's own files are exempt: `settings.json`, `settings.local.json`, `hooks/`, `CLAUDE.md`, and for the user scope `synced`, `projects`, `statsig`, `cache`.
+    - `duplicate-real-copy`: a real file or folder directly under `.claude/skills` (but `synced` for the user scope), a real file elsewhere in `.claude` whose path also exists under `.agents`, or a real folder in `.claude` where `.agents` holds a non-folder. Claude's own files are exempt: `settings.json`, `settings.local.json`, `hooks/`, `CLAUDE.md`, and for the user scope `synced`, `projects`, `statsig`, `cache`.
     - `absolute-symlink`: a link under `.claude` with an absolute target inside `.agents`.
-    - `symlink-escape`: a link under `.agents` or `.claude` whose target, or the target it finally resolves to, is outside the root.
-    - `broken-symlink`: a link whose target is missing or loops, or a link directly under `.claude/skills` that does not resolve to a folder.
+    - `symlink-escape`: a link under `.agents` or `.claude` whose target, or any hop along its link chain, leaves the root.
+    - `broken-symlink`: a link whose target is missing or loops; a link at `.agents`, `.agents/skills`, `.claude`, or `.claude/skills` (which must be real folders); a link directly under `.claude/skills` that does not resolve to `.agents/skills/<name>` as a folder; or a link elsewhere in `.claude` with a counterpart in `.agents` that does not resolve to that entry of the same kind.
     - `missing-symlink`: a skill folder in `.agents/skills` with no entry of that name in `.claude/skills`, when `requireClaudeLinks` is true.
     - `missing-skill-md`: a skill folder without a regular `SKILL.md`.
     - `invalid-frontmatter`: a `SKILL.md` without YAML frontmatter, without `name` or `description`, or whose `name` is not its folder's name.

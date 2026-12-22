@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type Options, type Rule, verifyAgentsLayout } from "../src/index.ts";
@@ -206,4 +207,74 @@ test("a symlink loop is a broken link", () => {
   tree.link(".claude/skills/loop-a", "loop-b");
   tree.link(".claude/skills/loop-b", "loop-a");
   assert.deepEqual(summary(tree), ["broken-symlink .claude/skills/loop-a", "broken-symlink .claude/skills/loop-b"]);
+});
+
+// Why: a link chain that leaves the root and bounces back inside must still be caught as an escape.
+test("a symlink chain that leaves the root and returns is an escape", () => {
+  const tree = emptyTree();
+  tree.file(".agents/skills/a/SKILL.md", skillMd("a"));
+  tree.link(".claude/skills/a", "../../../outside/a");
+  symlinkSync(join(tree.root, ".agents/skills/a"), join(tree.outside, "a"));
+  assert.deepEqual(summary(tree), ["symlink-escape .claude/skills/a"]);
+});
+
+// Why: a link that traverses through an escaping parent link must be caught without following outside the root.
+test("a symlink through an escaping parent link is an escape", () => {
+  const tree = emptyTree();
+  tree.file(".agents/skills/a/SKILL.md", skillMd("a"));
+  tree.link(".claude/hop", "../../outside");
+  symlinkSync(join(tree.root, ".agents/skills/a"), join(tree.outside, "a"));
+  tree.link(".claude/skills/a", "../hop/a");
+  assert.deepEqual(summary(tree), ["symlink-escape .claude/hop", "symlink-escape .claude/skills/a"]);
+});
+
+// Why: the filesystem root "/" must be accepted as a valid root without containment prefix bugs.
+test("the filesystem root is accepted as a root", () => {
+  const report = verifyAgentsLayout("/", REPO);
+  assert.equal(Array.isArray(report.findings), true);
+});
+
+// Why: .agents, .agents/skills, .claude and .claude/skills must be real folders; a link hides everything below it.
+test("linked canonical folders are reported as findings", () => {
+  const cases: ReadonlyArray<{ path: string; target: string }> = [
+    { path: ".agents", target: "store" },
+    { path: ".agents/skills", target: "../store" },
+    { path: ".claude", target: "store" },
+    { path: ".claude/skills", target: "../store" },
+  ];
+  for (const { path, target } of cases) {
+    const tree = emptyTree();
+    tree.file("store/a/SKILL.md", "# invalid frontmatter\n");
+    tree.link(path, target);
+    assert.deepEqual(summary(tree), [`broken-symlink ${path}`], path);
+  }
+});
+
+// Why: a link in .claude with a counterpart in .agents (or any skill link) must resolve to that exact path and kind.
+test("a link in .claude pointing to the wrong target or kind is rejected", () => {
+  const tree = emptyTree();
+  tree.file(".agents/skills/a/SKILL.md", skillMd("a"));
+  tree.file(".agents/rules/r.md");
+  tree.dir("other");
+  tree.link(".claude/skills/a", "../../other");
+  tree.link(".claude/rules/r.md", "../../other");
+  assert.deepEqual(summary(tree), ["broken-symlink .claude/rules/r.md", "broken-symlink .claude/skills/a"]);
+});
+
+// Why: a link in .claude with no counterpart in .agents that stays inside the root is allowed.
+test("a Claude-only link inside the root passes", () => {
+  const tree = validTree();
+  tree.file("docs/local.md");
+  tree.link(".claude/notes/local.md", "../../docs/local.md");
+  assert.deepEqual(summary(tree), []);
+});
+
+// Why: a folder in .claude colliding with a file in .agents (or the reverse) must be reported without crashing.
+test("file and folder collisions between .claude and .agents are reported without crashing", () => {
+  const tree = emptyTree();
+  tree.file(".agents/rules/r.md");
+  tree.file(".claude/rules/r.md/x");
+  tree.file(".agents/rules/dir/a.md");
+  tree.file(".claude/rules/dir");
+  assert.deepEqual(summary(tree), ["duplicate-real-copy .claude/rules/dir", "duplicate-real-copy .claude/rules/r.md"]);
 });
