@@ -14,6 +14,12 @@
       "package": "@acharapakha/factory-contracts"
     },
     {
+      "dir": "packages/domain-effects",
+      "kind": "domain",
+      "name": "effects",
+      "package": "@acharapakha/factory-domain-effects"
+    },
+    {
       "dir": "packages/domain-handover",
       "kind": "domain",
       "name": "handover",
@@ -30,6 +36,12 @@
       "kind": "domain",
       "name": "releases",
       "package": "@acharapakha/factory-domain-releases"
+    },
+    {
+      "dir": "packages/domain-runs",
+      "kind": "domain",
+      "name": "runs",
+      "package": "@acharapakha/factory-domain-runs"
     },
     {
       "dir": "packages/domain-work",

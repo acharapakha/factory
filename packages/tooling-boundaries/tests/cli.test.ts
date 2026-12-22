@@ -47,227 +47,56 @@ function withCopy(source: string, body: (dir: string) => void): void {
   }
 }
 
-// Why: the ticket's proof. The clean tree passes, and each fixture fails its own check
-// alone with only its rule and fails the whole gate, so no rule is dead or over-broad.
-test("every fixture fails its own check alone and the whole gate; the clean tree passes", () => {
-  const run = boundaries("fixtures");
-  assert.equal(run.stderr, "");
-  assert.equal(run.status, 0, run.stdout);
-  for (const fixture of [
-    "fx-no-charter",
-    "fx-kind-mismatch",
-    "fx-runtime-dep-on-testkit",
-    "fx-generated-stale",
-    "fx-undeclared-dep",
-    "fx-extra-export",
-    "fx-second-cowrite",
-    "fx-cowrite-table-drift",
-    "fx-cowrite-undeclared",
-    "fx-npm-alias-dep",
-    // The import forms and zones C3 must catch, each alone with its rule.
-    "fx-domain-to-domain",
-    "fx-type-only-feature",
-    "fx-dynamic-import",
-    "fx-reexport-pg",
-    "fx-deep-import",
-    "fx-app-to-domain",
-    "fx-client-to-core",
-    "fx-host-activity-db",
-    "fx-workflow-imports-own-activities",
-    "fx-api-imports-temporal",
-    "fx-cowrite-type-elsewhere",
-    "fx-domain-date-now",
-    "fx-domain-math-random",
-    "fx-domain-math-computed",
-    "fx-domain-math-alias",
-    "fx-domain-math-destructure",
-    "fx-domain-math-optional",
-    "fx-domain-math-paren",
-    "fx-domain-global-object",
-    "fx-domain-constructor",
-    "fx-domain-shadow-global",
-    "fx-domain-node-import",
-    "fx-domain-type-import",
-    "fx-domain-dynamic-import",
-    "fx-domain-alias-import",
-    "fx-domain-generated-dir",
-    "fx-domain-suppressed",
-    "fx-domain-unanalysable",
-    "fx-domain-math-valueof",
-    "fx-domain-computed-key",
-    "fx-domain-data-import",
-    "fx-domain-import-type",
-    "fx-domain-module-require",
-    "fx-domain-intl",
-    "fx-domain-to-locale",
-    "fx-workflow-process",
-    "fx-workflow-fetch",
-    "fx-workflow-global-object",
-    "fx-workflow-client-import",
-    "fx-workflow-dynamic-import",
-    "fx-purity-not-wired",
-    "fx-bundle-direct-pg",
-    "fx-bundle-reexported-pg",
-    "fx-bundle-barrel-activity",
-    "fx-bundle-dynamic-name",
-    "fx-bundle-ignore-modules",
-    "fx-bundle-fetch-client",
-    "fx-bundle-no-entry",
-    "fx-bundle-ignore-escaped",
-    "fx-bundle-ignore-computed",
-    "fx-bundle-ignore-class-field",
-    "fx-bundle-ignore-alias",
-    "fx-bundle-ignore-reflect",
-    "fx-bundle-ignore-function",
-    "fx-bundle-ignore-dist",
-    "fx-bundle-ignore-extensionless",
-    "fx-bundle-import-platform",
-    "fx-bundle-import-self",
-    "fx-bundle-unit-name",
-    "fx-bundle-export-target",
-    "fx-bundle-exempt-prefix",
-    "fx-bundle-ignore-shadowed",
-    "fx-bundle-unknown-key",
-    "fx-bundle-unparsable",
-    "fx-bundle-dynamic-function",
-    "fx-bundle-param-key",
-    "fx-bundle-param-function",
-    "fx-bundle-fold-budget",
-    "fx-bundle-global-eval",
-    "fx-bundle-global-function",
-    "fx-bundle-indirect-eval",
-    "fx-provisional-name",
-    "fx-provisional-undeclared",
-    "fx-contracts-missing",
-    "fx-two-implementers",
-    "fx-wrong-implementer",
-    "fx-owner-not-implementing",
-    "fx-contract-kind-mismatch",
-    "fx-host-in-control",
-    "fx-caller-not-authorized",
-    "fx-dispatcher-not-authorized",
-    "fx-update-undeclared-caller",
-    "fx-caller-undeclared-call",
-    "fx-receiver-mismatch",
-    "fx-dispatch-envelope",
-    "fx-open-activity-input",
-    "fx-open-nested-input",
-    "fx-input-schema-missing",
-    "fx-contracts-unparsable",
-    "fx-contract-file-name",
-    "fx-contract-stray-file",
-    "fx-contracts-empty",
-    "fx-open-array-items",
-    "fx-open-dangling-ref",
-    "fx-open-nullable-object",
-    "fx-open-property-union",
-    "fx-open-not",
-    "fx-open-nested-map",
-    "fx-schema-stray-file",
-    "fx-zone-on-domain",
-    "fx-provisional-unversioned",
-    "fx-owner-unknown",
-    "fx-open-map-untyped",
-    "fx-open-prefix-items",
-    "fx-open-nullable-root",
-    "fx-open-unknown-scalar",
-    "fx-open-map-properties",
-    "fx-app-extra-module",
-    "fx-app-nested-binding",
-    "fx-app-outside-src",
-    "fx-app-js-binding",
-    "fx-app-import-outside-src",
-    "fx-app-main-export",
-    "fx-app-main-reexport",
-    "fx-app-manifest-exports",
-    "fx-app-manifest-bin",
-    "fx-app-no-main",
-    "fx-app-unparsable",
-    "fx-app-manifest-imports",
-    "fx-app-subpath-import",
-    "fx-app-computed-import",
-    "fx-app-preload-script",
-    "fx-app-charter-bin-only",
-    "fx-app-commonjs-export",
-    "fx-app-manifest-main",
-    "fx-app-script-runs-tests",
-    "fx-app-node-options",
-    "fx-app-file-url",
-    "fx-app-absolute-import",
-    "fx-app-create-require",
-    "fx-app-object-assign-exports",
-    "fx-app-bin-invalid-target",
-    "fx-app-script-shell",
-    "fx-app-script-test-flag",
-    "fx-app-fork",
-    "fx-app-worker",
-    "fx-app-spawn",
-    "fx-app-create-require-alias",
-    "fx-app-fork-exec-argv",
-    "fx-app-worker-options",
-    "fx-app-node-test",
-    "fx-undeclared-call-string",
-    "fx-dynamic-call-name",
-    "fx-call-proxy-activities",
-    "fx-call-schedule-activity",
-    "fx-call-define-signal",
-    "fx-call-sdk-namespace",
-    "fx-call-sdk-subpath",
-    "fx-call-sdk-alias",
-    "fx-call-kernel-helper",
-    "fx-call-require-sdk",
-    "fx-call-alias-generated",
-    "fx-call-reexport-generated",
-    "fx-call-namespace-computed",
-    "fx-call-activity-as-child",
-    "fx-call-edited-calls",
-    "fx-call-unparsable",
-    "fx-call-unknown-type",
-    "fx-calls-stale",
-    "fx-calls-stray-file",
-    "fx-call-dynamic-import",
-    "fx-call-sdk-relative",
-    "fx-call-import-equals",
-    "fx-call-computed-sdk",
-    "fx-call-computed-prefix",
-    "fx-call-kernel-generated",
-    "fx-call-renamed-signal",
-    "fx-call-require-generated",
-    "fx-call-sethandler-barrel",
-    "fx-call-mutated-definition",
-    "fx-call-sethandler-alias",
-    "fx-call-conditional-sdk",
-    "fx-call-zone-computed-import",
-    "fx-call-local-receive",
-    "fx-call-module-require",
-  ]) {
-    assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
-    assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));
+function withFixtures(names: readonly string[], body: (dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "boundaries-test-"));
+  try {
+    for (const name of ["clean", ...names]) cpSync(join(FIXTURES, name), join(dir, name), { recursive: true });
+    body(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-  // The type-only import of pg is erased by the bundler, so it passes C7 (C3 and C4 reject it).
-  assert.match(run.stdout, /^ok {3}ok-bundle-type-only-pg \[isolated\] C7 alone: passed$/m);
-  // Every kind of contract, each implemented, called and received as declared, passes C6.
-  assert.match(run.stdout, /^ok {3}ok-contracts-every-kind \[isolated\] C6 alone: passed$/m);
-  // Arrays, declared maps, nullable objects, scalar unions and a discriminator are closed shapes.
-  assert.match(run.stdout, /^ok {3}ok-input-shapes \[isolated\] C6 alone: passed$/m);
-  // A client app (its charter lists bin) is not held to the server-app shape.
-  assert.match(run.stdout, /^ok {3}ok-client-app \[isolated\] C8 alone: passed$/m);
-  // A server app may start a binding by a literal path, and has the three allowed scripts.
-  assert.match(run.stdout, /^ok {3}ok-app-allowed-forms \[isolated\] C8 alone: passed$/m);
-  // Every generated function, called with declared names, passes C5.
-  assert.match(run.stdout, /^ok {3}ok-calls-every-kind \[isolated\] C5 alone: passed$/m);
+}
+
+// Why: the default command must report both proofs for a violation, and only the
+// isolated proof for a passing example. The boundaries job checks the complete output.
+test("fixtures reports independent checks and whole-gate failures in declaration order", () => {
+  withFixtures(["fx-runtime-dep-on-testkit", "ok-client-app"], (dir) => {
+    const run = boundaries("fixtures", "--dir", dir);
+    assert.equal(run.stderr, "");
+    assert.equal(run.status, 1); // The subset cannot cover every rule.
+    assert.deepEqual(
+      run.stdout.split("\n").filter((line) => !line.includes("coverage") && line.startsWith("ok")),
+      [
+        "ok   clean [clean] passes every check",
+        "ok   fx-runtime-dep-on-testkit [isolated] C9 alone: failed with dev-only-in-runtime-deps",
+        "ok   fx-runtime-dep-on-testkit [combined] whole gate: failed with undeclared-dep, dev-only-in-runtime-deps",
+        "ok   ok-client-app [isolated] C8 alone: passed",
+      ],
+    );
+  });
+});
+
+// Why: even a zero exit must fail closed if a worker never supplies the assigned proof.
+test("fixtures rejects a worker that exits successfully before replying", () => {
+  withFixtures(["fx-no-charter"], (dir) => {
+    const preload = join(dir, "exit.mjs");
+    writeFileSync(preload, 'import {workerData} from "node:worker_threads"; if (workerData?.dir) process.exit(0);');
+    const run = boundariesIn({ NODE_OPTIONS: `--import="${preload}"` }, "fixtures", "--dir", dir);
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /fixture worker for fx-no-charter exited with code 0 before replying/);
+  });
 });
 
 // Why: the runner is what keeps the gate honest; it must fail when a fixture stops
 // tripping its rule and when a rule has no fixture at all.
 test("the fixture runner fails on a rule that stopped biting and on a rule with no fixture", () => {
-  withCopy(FIXTURES, (dir) => {
+  withFixtures(["fx-runtime-dep-on-testkit"], (dir) => {
     cpSync(join(dir, "clean/apps/api/package.json"), join(dir, "fx-runtime-dep-on-testkit/tree/apps/api/package.json"));
-    rmSync(join(dir, "fx-folder-not-unique"), { recursive: true });
 
     const run = boundaries("fixtures", "--dir", dir);
 
     assert.equal(run.status, 1);
+    assert.match(run.stdout, /^ok {3}clean \[clean\] passes every check$/m);
     assert.match(run.stdout, /^FAIL fx-runtime-dep-on-testkit \[isolated\] C9 alone: passed$/m);
     assert.match(run.stdout, /^FAIL fx-runtime-dep-on-testkit \[combined\] whole gate: passed$/m);
     assert.match(run.stdout, /^FAIL coverage \[coverage\] C1 folder-not-unique has no fixture$/m);
@@ -334,7 +163,7 @@ test("the fixture runner refuses symlinks in fixture trees and deletes nothing o
   const outside = mkdtempSync(join(tmpdir(), "boundaries-outside-"));
   try {
     writeFileSync(join(outside, "sentinel"), "keep");
-    withCopy(FIXTURES, (dir) => {
+    withFixtures(["fx-no-charter"], (dir) => {
       symlinkSync(outside, join(dir, "clean/packages/escape"), "dir");
       writeFileSync(
         join(dir, "fx-no-charter/fixture.json"),
@@ -356,14 +185,19 @@ test("the fixture runner refuses symlinks in fixture trees and deletes nothing o
 test("the fixture runner removes its temporary tree when a fixture cannot be built", () => {
   const temp = mkdtempSync(join(tmpdir(), "boundaries-tmp-"));
   try {
-    withCopy(FIXTURES, (dir) => {
+    withFixtures(["fx-no-charter", "fx-kind-mismatch", "fx-section-empty", "fx-runtime-dep-on-testkit"], (dir) => {
       writeFileSync(
         join(dir, "fx-no-charter/fixture.json"),
         JSON.stringify({ check: "C1", rule: "charter-missing", remove: ["packages/missing"] }),
       );
-      const run = boundariesIn({ TMPDIR: temp }, "fixtures", "--dir", dir);
+      // Loading SWC alone can install its native binding in TMPDIR on macOS.
+      const env = { TMPDIR: temp };
+      boundariesIn(env, "check", "--root", dir, "--only", "C9");
+      const before = readdirSync(temp);
+      const run = boundariesIn(env, "fixtures", "--dir", dir);
+      assert.match(run.stderr, /packages[/\\]missing/);
       assert.equal(run.status, 1);
-      assert.deepEqual(readdirSync(temp), []);
+      assert.deepEqual(readdirSync(temp), before);
     });
   } finally {
     rmSync(temp, { recursive: true, force: true });
