@@ -8,7 +8,6 @@ here="$(cd "$(dirname "$0")" && pwd)"
 if (( $# == 0 )); then
   exec "$here/stack.sh" check
 fi
-compose=("$@")
 
 pass() { printf 'ok    %s\n' "$1"; }
 fail() {
@@ -33,7 +32,7 @@ has() {
 # Host address of a published container port, e.g. 127.0.0.1:8080 (follows overrides).
 addr() {
   local a line
-  if ! a="$("${compose[@]}" port "$1" "$2" 2>/dev/null)" || [[ -z "$a" ]]; then
+  if ! a="$(docker compose port "$1" "$2" 2>/dev/null)" || [[ -z "$a" ]]; then
     fail "port_bindings: $1 port $2 is not published"
   fi
   while IFS= read -r line; do
@@ -47,42 +46,21 @@ addr() {
 # True when a TCP connection to host:port opens (the ports clients will use).
 tcp() { (exec 3<>"/dev/tcp/${1%:*}/${1##*:}") 2>/dev/null; }
 
-is_oneshot() {
-  case "$1" in
-    postgres-bootstrap | temporal-schema | temporal-namespace | nats-bootstrap | migrate)
-      return 0
+# 1. stack.sh passes every active service from the rendered project.
+for required in postgres temporal temporal-ui nats jaeger trace-gate postgres-bootstrap temporal-schema temporal-namespace nats-bootstrap; do
+  [[ " $* " == *" $required "* ]] || fail "containers: missing required service '$required'"
+done
+for svc in "$@"; do
+  case "$svc" in
+    postgres-bootstrap|temporal-schema|temporal-namespace|nats-bootstrap|migrate)
+      code=$(docker compose ps -a --format '{{.ExitCode}} {{.State}}' "$svc")
+      [[ "$code" == "0 exited" ]] || fail "containers: $svc did not finish cleanly (got '${code:-missing}'). See pnpm stack:logs $svc"
       ;;
     *)
-      return 1
+      state=$(docker compose ps -a --format '{{.Health}}' "$svc")
+      [[ "$state" == healthy ]] || fail "containers: $svc is not healthy (got '${state:-not running}'). Run pnpm stack:up"
       ;;
   esac
-}
-
-# 1. Containers: every active long-running service healthy, every active one-shot exited 0.
-all_services="$("${compose[@]}" config --services 2>/dev/null)" ||
-  fail "containers: could not read active services from compose config"
-for required in postgres temporal temporal-ui nats jaeger trace-gate postgres-bootstrap temporal-schema temporal-namespace nats-bootstrap; do
-  grep -Fxq "$required" <<<"$all_services" || fail "containers: missing required service '$required'"
-done
-
-long_running=()
-oneshots=()
-while IFS= read -r svc; do
-  [[ -n "$svc" ]] || continue
-  if is_oneshot "$svc"; then
-    oneshots+=("$svc")
-  else
-    long_running+=("$svc")
-  fi
-done <<<"$all_services"
-
-for svc in "${long_running[@]}"; do
-  state="$("${compose[@]}" ps -a --format '{{.Health}}' "$svc" 2>/dev/null || true)"
-  [[ "$state" == healthy ]] || fail "containers: $svc is not healthy (got '${state:-not running}'); run pnpm stack:up"
-done
-for job in "${oneshots[@]}"; do
-  code="$("${compose[@]}" ps -a --format '{{.ExitCode}} {{.State}}' "$job" 2>/dev/null || true)"
-  [[ "$code" == "0 exited" ]] || fail "containers: $job did not finish cleanly (got '${code:-missing}'); see: pnpm stack:logs $job"
 done
 pass "containers healthy, setup jobs exited 0"
 
@@ -95,48 +73,34 @@ otlp_grpc="$(addr jaeger 4317)"
 otlp="$(addr jaeger 4318)"
 jaeger="$(addr jaeger 16686)"
 
-running_ids="$("${compose[@]}" ps -q 2>/dev/null || true)"
-if [[ -n "$running_ids" ]]; then
-  while IFS= read -r cid; do
-    [[ -n "$cid" ]] || continue
-    ports_json="$(docker inspect -f '{{json .NetworkSettings.Ports}}' "$cid" 2>/dev/null || printf '{}')"
-    bad_binding="$(
-      node -e '
-        const ports = JSON.parse(process.argv[1] || "{}");
-        for (const [port, bindings] of Object.entries(ports || {})) {
-          if (!Array.isArray(bindings)) continue;
-          for (const b of bindings) {
-            if (!b || b.HostIp !== "127.0.0.1" || !/^\d+$/.test(String(b.HostPort || ""))) {
-              const ip = b ? b.HostIp : "?";
-              const hp = b ? b.HostPort : "?";
-              process.stdout.write(port + " -> " + ip + ":" + hp);
-              process.exit(0);
-            }
-          }
-        }
-      ' "$ports_json"
-    )"
-    [[ -z "$bad_binding" ]] || fail "port_bindings: non-loopback host binding detected ($bad_binding)"
-  done <<<"$running_ids"
-fi
+running_ids=$(docker compose ps -q)
+[[ -n "$running_ids" ]] || fail "port_bindings: no running containers"
+while IFS= read -r cid; do
+  bindings=$(docker inspect -f '{{range .NetworkSettings.Ports}}{{range .}}{{println .HostIp .HostPort}}{{end}}{{end}}' "$cid") ||
+    fail "port_bindings: could not inspect $cid"
+  while read -r ip port; do
+    [[ -n "$ip" ]] || continue
+    [[ "$ip" == 127.0.0.1 && "$port" =~ ^[0-9]+$ ]] || fail "port_bindings: $cid published $ip:$port"
+  done <<<"$bindings"
+done <<<"$running_ids"
 pass "port_bindings: all published ports bind 127.0.0.1 only"
 
 # 3. Postgres answers a query, and Temporal's databases live in it.
 tcp "$pg" || fail "postgres: no TCP connection on $pg"
 sql="select count(*) from pg_database where datname in ('temporal', 'temporal_visibility')"
 # shellcheck disable=SC2016 # the variables expand inside the container, on purpose
-dbs="$("${compose[@]}" exec -T -e SQL="$sql" postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$SQL"' 2>&1)" ||
+dbs="$(docker compose exec -T -e SQL="$sql" postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$SQL"' 2>&1)" ||
   fail "postgres: query failed: $dbs"
 [[ "$dbs" == 2 ]] || fail "postgres: expected Temporal's 2 databases, found $dbs"
 pass "postgres: query ok, Temporal databases present; client port $pg"
-roles="$("${compose[@]}" --progress quiet run --rm --no-deps -T --entrypoint /bin/sh \
+roles="$(docker compose --progress quiet run --rm --no-deps -T --entrypoint /bin/sh \
   -v "$here/postgres/check-roles.sh:/check-roles.sh:ro" postgres-bootstrap /check-roles.sh 2>&1)" ||
   fail "postgres roles: $roles"
 pass "postgres: roles are least-privilege, own what they should, and are refused elsewhere"
 
 # 4. Temporal server through the UI's API proxy: proves UI -> server -> Postgres.
 # The namespace is the value compose resolved (shell env, then .env, then the default).
-ns="$("${compose[@]}" config temporal-namespace 2>/dev/null | sed -n 's/^ *TEMPORAL_NAMESPACE: //p')"
+ns="$(docker compose config temporal-namespace 2>/dev/null | sed -n 's/^ *TEMPORAL_NAMESPACE: //p')"
 [[ -n "$ns" ]] || fail "temporal: could not resolve TEMPORAL_NAMESPACE from docker compose config"
 tcp "$grpc" || fail "temporal: no TCP connection on $grpc"
 http "http://$ui/healthz" >/dev/null || fail "temporal-ui: /healthz did not answer on $ui"
@@ -149,7 +113,7 @@ factory="$(http "http://$ui/api/v1/namespaces/factory")" ||
 [[ "$factory" =~ \"workflowExecutionRetentionTtl\"[[:space:]]*:[[:space:]]*\"604800s\" ]] ||
   fail "temporal: namespace 'factory' retention is not 7 days"
 # Workflow queries on the shared namespace require ProjectId with the exact Keyword type.
-attributes="$("${compose[@]}" --progress quiet run --rm --no-deps -T --entrypoint temporal temporal-namespace \
+attributes="$(docker compose --progress quiet run --rm --no-deps -T --entrypoint temporal temporal-namespace \
   operator search-attribute list -n factory --color never --output text --command-timeout 5s 2>&1)" ||
   fail "temporal: could not list search attributes: $attributes"
 awk '$1 == "ProjectId" && $2 == "Keyword" && NF == 2 { found = 1 } END { exit !found }' <<<"$attributes" ||
@@ -158,11 +122,11 @@ pass "temporal: namespaces '$ns' and 'factory' registered, ProjectId is Keyword;
 
 # 5. NATS checks monitoring inside the broker and account isolation from a peer.
 tcp "$client" || fail "nats: no TCP connection on $client"
-"$here/nats/check.sh" push "${compose[@]}" || fail "nats: account checks failed"
+"$here/nats/check.sh" push docker compose || fail "nats: account checks failed"
 pass "nats: JetStream enabled, accounts isolated; client port $client"
 
 # 6. Tracing: check trace-gate status, OTLP/gRPC, and send one span over OTLP/HTTP.
-gate_health="$("${compose[@]}" exec -T trace-gate wget -q -O - http://127.0.0.1:14319/healthz 2>/dev/null || true)"
+gate_health="$(docker compose exec -T trace-gate wget -q -O - http://127.0.0.1:14319/healthz 2>/dev/null || true)"
 [[ -n "$gate_health" ]] || fail "jaeger: trace-gate /healthz did not answer"
 tcp "$otlp_grpc" || fail "jaeger: no TCP connection on OTLP/gRPC $otlp_grpc"
 trace_id="$(openssl rand -hex 16)" || fail "openssl is needed to make a trace id"

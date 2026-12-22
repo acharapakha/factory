@@ -10,12 +10,12 @@
 # Settings come from .env next to this file (copy .env.example; .env is gitignored).
 # Every value has a dev-only default below. Ports bind to 127.0.0.1 only.
 #
-# `deploy/local/stack.sh` resolves project name, .env, and optional overlay files
+# Compose resolves the project name, .env, and optional overlay files
 # uniformly across every `pnpm stack:*` command. Images are pinned by tag and digest;
 # Dependabot proposes updates.
 # Project name: COMPOSE_PROJECT_NAME (shell or .env) overrides this default, so two
 # checkouts can run side by side with their own containers and volumes.
-name: factory-local
+name: ${COMPOSE_PROJECT_NAME-factory-local}
 
 # Hardening shared by every service: no privilege escalation inside the containers.
 x-hardened: &hardened

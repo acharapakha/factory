@@ -7,7 +7,8 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
-compose=("$here/stack.sh" compose)
+cd "$here"
+compose=(docker compose)
 
 fail() {
   printf 'FAIL  jaeger-purge: %s\n' "$1" >&2
