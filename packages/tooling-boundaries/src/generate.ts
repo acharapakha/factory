@@ -39,12 +39,13 @@ export function render(root: string, units: readonly Unit[]): ReadonlyMap<string
 }
 
 /** Throws unless the nearest existing folder at or above `path` is inside the workspace, symlinks resolved. */
-function insideWorkspace(root: string, path: string): void {
+export function insideWorkspace(root: string, path: string): void {
   let existing = path;
   while (!existsSync(existing) && dirname(existing) !== existing) existing = dirname(existing);
   const real = realpathSync(existing);
   const top = realpathSync(root);
-  if (real !== top && !real.startsWith(`${top}${sep}`)) throw new Error(`${GENERATED_DIR} leaves the workspace`);
+  if (real !== top && !real.startsWith(`${top}${sep}`))
+    throw new Error(`${relative(root, path).split(sep).join("/")} leaves the workspace`);
 }
 
 /** Files under the generated folder, by path from the workspace root. Symlinks are refused. */

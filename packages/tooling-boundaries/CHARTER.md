@@ -27,6 +27,7 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
 - `boundaries generate [--root <dir>]` writes the generated files under `packages/tooling-boundaries/generated/` from the charters and removes any other file there. Generated files are committed and never edited by hand. It fails, and C2 is `unavailable`, while any unit lacks a valid charter. So far it writes `units.json`: each unit's path, kind, name and package name.
 - `boundaries fixtures [--isolated | --combined] [--dir <fixtures>]` proves the checks bite: the clean tree passes; each `fx-*` fixture fails its own check alone with only its rule, and fails the whole gate; every rule has a fixture.
 - `boundaries protected --base <rev> [--root <dir>]` prints, as Markdown, every protected path changed from `<rev>` to HEAD and the diff of the generated files; the `boundaries` CI job writes it to its summary.
+- `boundaries new <kind> <name> --purpose <text> [--entry <entry>]... [--root <dir>]` creates `packages/<kind>-<name>` (`packages/<kind>` for kernel, contracts, ports and testkit; `apps/<name>` for an app) with `package.json` (named `@acharapakha/factory-<folder>`, `exports` and scripts by kind), `tsconfig.json`, an empty source file per entry, and a `CHARTER.md` whose front matter is valid and whose sections are empty headings, then regenerates. The new unit passes C2 and C9, and C1 names each section left to write. `--entry` picks a feature's zones (default all four) or names each port of the ports unit (each with its `conformance` entry). It refuses an unknown kind, a malformed name or purpose, a folder name already in use, and an area outside the workspace; it never overwrites.
 - A check that cannot run reports `unavailable` and fails the run; it is never a pass.
 - Implemented so far:
   - C1: charter present, front matter valid, kind and name match the folder, no empty section.
@@ -34,7 +35,7 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
   - C9: no dev-only unit in runtime dependencies.
   - C10: every protected glob has its own owned line in `.github/CODEOWNERS`, with no owner-less line after it.
 - The registry fields C2 reads: `tables.<table>.owner` (a feature name, or `platform` for platform-appended tables) and `co_writes: { activity, tables, owner }`.
-- The other checks, `bundle` and `new` arrive with their own changes.
+- The other checks and `bundle` arrive with their own changes.
 
 ## State
 

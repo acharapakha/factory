@@ -103,23 +103,33 @@ function readManifest(data: unknown): Result<PackageManifest, string> {
   return ok(manifest);
 }
 
-/**
- * Lists the workspace packages the way pnpm does for `<dir>/*` patterns. Any other
- * pattern form is refused rather than guessed, so the checks never silently skip a package.
- */
-export function discover(root: string): Result<readonly Unit[], string> {
+/** The `<dir>` of each `<dir>/*` pattern in pnpm-workspace.yaml. Any other pattern form is refused. */
+export function workspaceAreas(root: string): Result<readonly string[], string> {
   const file = join(root, "pnpm-workspace.yaml");
   if (!existsSync(file)) return err(`no pnpm-workspace.yaml in ${root}`);
   const config: unknown = parse(readFileSync(file, "utf8"));
   const patterns: unknown = typeof config === "object" && config !== null ? Reflect.get(config, "packages") : undefined;
   if (!Array.isArray(patterns)) return err("pnpm-workspace.yaml has no packages list");
-
-  const units: Unit[] = [];
+  const areas: string[] = [];
   for (const pattern of patterns) {
-    const match = typeof pattern === "string" ? /^([a-z0-9][a-z0-9_-]*)\/\*$/.exec(pattern) : null;
-    const area = match?.[1];
+    const area = typeof pattern === "string" ? /^([a-z0-9][a-z0-9_-]*)\/\*$/.exec(pattern)?.[1] : undefined;
     if (area === undefined)
       return err(`unsupported workspace pattern ${JSON.stringify(pattern)}: only <dir>/* is read`);
+    areas.push(area);
+  }
+  return ok(areas);
+}
+
+/**
+ * Lists the workspace packages the way pnpm does for `<dir>/*` patterns. Any other
+ * pattern form is refused rather than guessed, so the checks never silently skip a package.
+ */
+export function discover(root: string): Result<readonly Unit[], string> {
+  const areas = workspaceAreas(root);
+  if (!areas.ok) return areas;
+
+  const units: Unit[] = [];
+  for (const area of areas.value) {
     const areaPath = join(root, area);
     if (!existsSync(areaPath)) continue;
     for (const entry of readdirSync(areaPath, { withFileTypes: true })) {
