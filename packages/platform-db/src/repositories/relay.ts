@@ -1,5 +1,7 @@
+import { setTimeout as delay } from "node:timers/promises";
 import {
   type OwnerCommandDisposition,
+  type ProblemCode,
   validateContract,
   validateId,
   validateOwnerCommand,
@@ -22,22 +24,25 @@ export type RelayAnswer =
   | "invalid_dispatch_contract"
   | "route_mismatch"
   | OwnerCommandDisposition;
+interface DeliveryLimit {
+  readonly signal: AbortSignal;
+  readonly deadline: number;
+}
 export interface RelayTargets {
-  publishWake(topic: string, eventId: string): Promise<void>;
-  check(intent: sql.Dispatch): Promise<RelayAnswer | "absent">;
-  dispatch(intent: sql.Dispatch): Promise<RelayAnswer>;
+  publishWake(topic: string, eventId: string, signal: AbortSignal): Promise<void>;
+  check(intent: sql.Dispatch, limit: DeliveryLimit): Promise<RelayAnswer | "absent">;
+  dispatch(intent: sql.Dispatch, limit: DeliveryLimit): Promise<RelayAnswer>;
 }
 
+// Leave ample margin before Temporal drops history after seven days.
+const maxAgeSeconds = 24 * 60 * 60;
+type Result = RelayAnswer | "publication_rejected" | "retry_exhausted";
 const invalid = "invalid_dispatch_contract";
-async function deliver(
-  ctx: ProjectContext,
-  row: Claim,
-  targets: RelayTargets,
-  signal: AbortSignal,
-): Promise<RelayAnswer> {
+async function deliver(ctx: ProjectContext, row: Claim, targets: RelayTargets, limit: DeliveryLimit): Promise<Result> {
   const { intent, attempt, receiptKey } = row;
   if (intent.kind === "wake") {
-    await targets.publishWake(intent.topic, intent.eventId);
+    if (row.age >= maxAgeSeconds) return "retry_exhausted";
+    await targets.publishWake(intent.topic, intent.eventId, limit.signal);
     return "delivered";
   }
   const { contract, payload, dedupeKey, target } = intent;
@@ -51,53 +56,50 @@ async function deliver(
   if (receiptKey !== null && receiptKey !== dedupeKey) return invalid;
   if (update && (!validateOwnerCommand(payload) || payload.commandKey !== dedupeKey)) return invalid;
   // A process can die before recording even an uncertain answer.
-  const prior = attempt > 1 ? await targets.check(structuredClone(intent)) : "absent";
-  if (signal.aborted) return "uncertain";
-  const result = prior === "absent" ? await targets.dispatch(intent) : prior;
+  const prior = attempt > 1 || row.ended ? await targets.check(structuredClone(intent), limit) : "absent";
+  if (limit.signal.aborted) return "uncertain";
+  // A completed item can still have an open workflow settling its last handlers.
+  if (row.ended) return prior === "duplicate" ? prior : "target_rejected";
+  if (prior === "absent" && row.age >= maxAgeSeconds) return "retry_exhausted";
+  const result = prior === "absent" ? await targets.dispatch(intent, limit) : prior;
   if (typeof result === "object")
     return update &&
       validateOwnerCommandDisposition(result) &&
       validateContract("urn:factory:pipeline:OwnerCommandDisposition:1", result).ok
       ? result
       : invalid;
-  if (update && result === "delivered") return "uncertain";
+  if ((update || receiptKey) && (result === "delivered" || result === "duplicate")) return "uncertain";
   return result;
 }
 
 async function settle(tx: Tx, key: string, answer: OwnerCommandDisposition, projectId: string, deliveryId: string) {
-  const [receipt] = await tx.query(sql.lockReceipt, key);
-  if (!receipt || receipt.projectId !== projectId) throw new Error("Receipt unavailable");
   const next = commandReceiptStep(
-    receipt.disposition,
+    "accepted",
     answer.variant === "applied" ? "consumer_accepted" : "consumer_declined",
     () => true,
   );
   if (next?.to !== answer.variant) throw new Error("Invalid receipt transition");
-  // This reference names only the content-free Update result. Its source is this delivery.
-  const saved = {
-    ...receipt,
-    disposition: next.to,
-    ...(answer.variant === "declined"
-      ? { decline: answer.decline }
+  const detail =
+    answer.variant === "declined"
+      ? answer.decline
       : {
-          resultingRef: {
-            projectId,
-            kind: "owner_command",
-            id: answer.operationRef,
-            schemaId: "urn:factory:pipeline:OwnerCommandDisposition:1",
-            provenanceRef: deliveryId,
-            labels: { sensitive: false, untrusted: false, sSources: [], uSources: [] },
-          },
-        }),
-  };
+          projectId,
+          kind: "owner_command",
+          id: answer.operationRef,
+          schemaId: "urn:factory:pipeline:OwnerCommandDisposition:1",
+          provenanceRef: deliveryId,
+          labels: { sensitive: false, untrusted: false, sSources: [], uSources: [] },
+        };
+  const [saved] = await tx.query(sql.settleReceipt, key, next.to, JSON.stringify(detail));
   if (
-    !validateContract("urn:factory:commands:CommandReceipt:1", saved, { projectId }).ok ||
-    !(await tx.query(sql.saveReceipt, key, JSON.stringify(saved)))[0]
+    saved?.disposition !== next.to ||
+    saved.projectId !== projectId ||
+    !validateContract("urn:factory:commands:CommandReceipt:1", saved, { projectId }).ok
   )
     throw new Error("Invalid consumer receipt");
 }
 
-function dispatchEvent(result: RelayAnswer): OutboxDispatchEventType {
+function dispatchEvent(result: Result): OutboxDispatchEventType {
   switch (result) {
     case "uncertain":
       return "stale";
@@ -107,49 +109,81 @@ function dispatchEvent(result: RelayAnswer): OutboxDispatchEventType {
     case "duplicate":
       return "duplicate_rejected";
     case "target_rejected":
-      return "target_rejected";
+    case "retry_exhausted":
+      return result;
     case "delivered":
       return "relay_delivered";
+    case "publication_rejected":
+      throw new Error("Invalid dispatch result");
     default:
-      return result.variant === "applied" ? "relay_delivered" : "target_rejected";
+      return result.variant === "applied" ? "relay_delivered" : "consumer_declined";
   }
 }
 
-function transition(kind: Claim["intent"]["kind"], result: RelayAnswer) {
-  if (kind === "wake")
-    return outboxWakeStep("pending", result === "delivered" ? "relay_published" : "stale", () => true);
+function transition(kind: Claim["intent"]["kind"], result: Result) {
+  if (kind === "wake") {
+    switch (result) {
+      case "delivered":
+        return outboxWakeStep("pending", "relay_published", () => true);
+      case "uncertain":
+        return outboxWakeStep("pending", "stale", () => true);
+      case "publication_rejected":
+      case "retry_exhausted":
+        return outboxWakeStep("pending", result, () => true);
+      default:
+        throw new Error("Invalid wake result");
+    }
+  }
   return outboxDispatchStep("pending", dispatchEvent(result), () => true);
+}
+
+// Receipts have a closed problem vocabulary. Keep the specific reason in delivery_outcome.
+function declineCode(result: Result): ProblemCode {
+  return result === "retry_exhausted" ? "unroutable" : "invalid_request";
 }
 
 const states = { pending: 1, delivered: 2, published: 2, dead: 3 };
 
 /** One short claim transaction and one fenced completion. The target runs between them. */
-export async function relayOnce(ctx: ProjectContext, targets: RelayTargets, leaseMs = 60_000) {
+export async function relayOnce(
+  ctx: ProjectContext,
+  targets: RelayTargets,
+  leaseMs = 60_000,
+  kind?: "dispatch" | "wake",
+) {
   if (!Number.isSafeInteger(leaseMs) || leaseMs < 1 || leaseMs > 300_000) throw new Error("Invalid relay lease");
   const { run } = repository(ctx);
-  const [row] = await run((tx) => tx.query(sql.claim, ctx.projectId, leaseMs));
+  const [row] = await run((tx) =>
+    tx.query(sql.claim, ctx.projectId, leaseMs, kind === "dispatch" ? 1 : kind === "wake" ? 2 : null),
+  );
   if (!row) return null;
   const { id, attempt, nonce, receiptKey, intent, age } = row;
-  const deadline = new AbortController();
+  const controller = new AbortController();
+  const duration = Math.ceil(leaseMs * 0.8);
+  const limit = { signal: controller.signal, deadline: Date.now() + duration };
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<"uncertain">((resolve) => {
-    timer = setTimeout(
-      () => {
-        deadline.abort();
-        resolve("uncertain");
-      },
-      Math.ceil(leaseMs * 0.8),
-    );
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve("uncertain");
+    }, duration);
   });
-  const result = await Promise.race([deliver(ctx, row, targets, deadline.signal), timeout])
-    .catch(() => "uncertain" as const)
+  const answer = await Promise.race([deliver(ctx, row, targets, limit), timeout])
+    .catch((error: unknown) => {
+      if (error instanceof Error && "nonRetryable" in error && error.nonRetryable === true)
+        return intent.kind === "wake" ? ("publication_rejected" as const) : ("target_rejected" as const);
+      return "uncertain" as const;
+    })
     .finally(() => clearTimeout(timer));
+  const result = answer === "uncertain" && age >= maxAgeSeconds ? "retry_exhausted" : answer;
   const next = transition(intent.kind, result);
   if (!next) throw new Error("Invalid relay transition");
   const state = next.to;
   const delay = state === "pending" ? Math.min(60, 2 ** (attempt - 1)) : 0;
-  const code = result === invalid || result === "route_mismatch" || result === "uncertain" ? result : null;
-  const outcome = typeof result === "object" ? result.variant : state === "delivered" ? result : null;
+  const failure = receiptKey && state === "dead" ? declineCode(result) : null;
+  const code = failure ?? (typeof result === "string" && (state === "dead" || state === "pending") ? result : null);
+  const outcome =
+    typeof result === "object" ? result.variant : state === "pending" || state === "published" ? null : result;
   const won = await run(async (tx) => {
     const [saved] = await tx.query(
       sql.finish,
@@ -164,7 +198,18 @@ export async function relayOnce(ctx: ProjectContext, targets: RelayTargets, leas
       state === "delivered",
     );
     if (!saved) return false;
-    if (receiptKey && typeof result === "object") await settle(tx, receiptKey, result, ctx.projectId, id);
+    if (receiptKey && state !== "pending") {
+      if (typeof result === "object") await settle(tx, receiptKey, result, ctx.projectId, id);
+      else if (failure)
+        await settle(
+          tx,
+          receiptKey,
+          { variant: "declined", decline: { code: failure, recovery: { variant: "none" } } },
+          ctx.projectId,
+          id,
+        );
+      else throw new Error("Missing command disposition");
+    }
     return true;
   });
   return {
@@ -173,11 +218,58 @@ export async function relayOnce(ctx: ProjectContext, targets: RelayTargets, leas
     attempt,
     state: won ? state : ("lost_claim" as const),
     code: won ? code : null,
+    outcome: won ? outcome : null,
     stale: age >= 60,
   };
 }
 
-export function listDeadDispatches(ctx: ProjectContext, limit = 100) {
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("Invalid dispatch limit");
-  return repository(ctx).run((tx) => tx.query(sql.dead, limit));
+export function listRelayProblems(ctx: ProjectContext, limit = 100) {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("Invalid relay limit");
+  return repository(ctx).run((tx) => tx.query(sql.problems, limit));
+}
+
+/** Reserve two pollers per target. Shutdown drains active calls under their existing deadlines. */
+export async function pollRelay(
+  context: ProjectContext,
+  {
+    busFor,
+    check,
+    dispatch,
+  }: Pick<RelayTargets, "check" | "dispatch"> & {
+    busFor(projectId: ProjectContext["projectId"]): {
+      readonly projectId: string;
+      publishWake: RelayTargets["publishWake"];
+    };
+  },
+  signal: AbortSignal,
+  report: (report: NonNullable<Awaited<ReturnType<typeof relayOnce>>>) => void,
+) {
+  const targets = {
+    check,
+    dispatch,
+    async publishWake(topic: string, eventId: string, signal: AbortSignal) {
+      const bus = busFor(context.projectId);
+      if (bus.projectId !== context.projectId)
+        throw Object.assign(new Error("Relay project mismatch"), { nonRetryable: true });
+      await bus.publishWake(topic, eventId, signal);
+    },
+  };
+  const stop = new AbortController();
+  const shutdown = AbortSignal.any([signal, stop.signal]);
+  async function poll(kind: "dispatch" | "wake") {
+    try {
+      while (!shutdown.aborted) {
+        const result = await relayOnce(context, targets, undefined, kind);
+        if (result) report(result);
+        else
+          await delay(1000, undefined, { signal: shutdown }).catch((error) => {
+            if (!shutdown.aborted) throw error;
+          });
+      }
+    } finally {
+      stop.abort();
+    }
+  }
+  const results = await Promise.allSettled([poll("wake"), poll("wake"), poll("dispatch"), poll("dispatch")]);
+  for (const result of results) if (result.status === "rejected") throw result.reason;
 }

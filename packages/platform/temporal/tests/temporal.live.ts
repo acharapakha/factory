@@ -215,7 +215,8 @@ test("a lost intake acknowledgement survives a client restart and neither start 
   const row = intake(projectId);
   const route = buildRoute({ kind: "work_item", projectId, itemId: row.target });
   const client = clientFor(connection, projectId);
-  await within("intake", outboxSink(client).dispatch(row));
+  assert.equal(await within("missing workflow", outboxSink(client).check(row)), "absent");
+  assert.equal(await within("intake", outboxSink(client).dispatch(row)), "delivered");
   const { start } = row.preconditions;
   const recovered = outboxSink(clientFor(connection, projectId));
   assert.equal(await within("reconcile", recovered.check(row)), "duplicate");
@@ -241,10 +242,9 @@ test("a lost intake acknowledgement survives a client restart and neither start 
   });
   assert.equal(await within("recover closed intake", afterClose.check(row)), "duplicate");
   await assert.rejects(client.start(route, "WorkItemWorkflow", start), WorkflowExecutionAlreadyStartedError);
-  await assert.rejects(
-    client.signalWithStart(route, "WorkItemWorkflow", start, "pipeline.intakeReceived.v1", row.payload),
-    WorkflowExecutionAlreadyStartedError,
-  );
+  const late = { ...row, id: randomUUID(), dedupeKey: "late", payload: { ...row.payload, intakeId: "late" } };
+  assert.equal(await within("late intake", afterClose.dispatch(late)), "target_rejected");
+  assert.equal(await within("check late intake", afterClose.check(late)), "target_rejected");
   const { history } = await connection.workflowService.getWorkflowExecutionHistory({
     namespace: client.namespace,
     execution: { workflowId: route.workflowId },

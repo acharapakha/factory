@@ -3,13 +3,17 @@
 export const OUTBOX_WAKE_STATES = [
   "pending",
   "published",
+  "dead",
 ] as const;
 export const OUTBOX_WAKE_FINAL = [
   "published",
+  "dead",
 ] as const;
 export const OUTBOX_WAKE_EVENTS = [
   "relay_published",
   "stale",
+  "publication_rejected",
+  "retry_exhausted",
 ] as const;
 export const OUTBOX_WAKE_GUARDS = [] as const;
 
@@ -18,7 +22,9 @@ export type OutboxWakeEventType = (typeof OUTBOX_WAKE_EVENTS)[number];
 export type OutboxWakeGuard = (typeof OUTBOX_WAKE_GUARDS)[number];
 export type OutboxWakeTransitionId =
   | "pending.relay_published.published"
-  | "pending.stale.pending";
+  | "pending.stale.pending"
+  | "pending.publication_rejected.dead"
+  | "pending.retry_exhausted.dead";
 
 export const OUTBOX_WAKE_INITIAL = "pending" satisfies OutboxWakeTag;
 
@@ -49,6 +55,12 @@ export function outboxWakeStep(
       }
       if (type === "stale") {
         return { id: "pending.stale.pending", to: "pending" };
+      }
+      if (type === "publication_rejected") {
+        return { id: "pending.publication_rejected.dead", to: "dead" };
+      }
+      if (type === "retry_exhausted") {
+        return { id: "pending.retry_exhausted.dead", to: "dead" };
       }
       return null;
     default:

@@ -11,9 +11,10 @@ test("no package entry opens a transaction", () => {
   assert.deepEqual(Object.keys(root), [
     "acceptCommand",
     "listCitations",
-    "listDeadDispatches",
     "listPositions",
+    "listRelayProblems",
     "openRepositories",
+    "pollRelay",
     "readItem",
     "readLedger",
     "readSettingsLayer",

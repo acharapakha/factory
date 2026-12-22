@@ -13,7 +13,13 @@ import {
   type UpdateName,
   updateNames,
 } from "@acharapakha/factory-contracts/temporal";
-import { type ProjectTemporalClient, type StartedWorkflow, snapshot, type UpdateOutcome } from "./client.ts";
+import {
+  type DeliveryLimit,
+  type ProjectTemporalClient,
+  type StartedWorkflow,
+  snapshot,
+  type UpdateOutcome,
+} from "./client.ts";
 import { validItemStart } from "./item-start.ts";
 import { verifyRoute, type WorkflowRoute } from "./routes.ts";
 
@@ -78,7 +84,7 @@ export type DispatchResult =
   | { readonly kind: "start"; readonly started: StartedWorkflow };
 
 export interface DispatchSink {
-  dispatch(intent: DispatchIntent, deliveryId?: string): Promise<DispatchResult>;
+  dispatch(intent: DispatchIntent, deliveryId?: string, limit?: DeliveryLimit): Promise<DispatchResult>;
 }
 
 /**
@@ -88,7 +94,7 @@ export interface DispatchSink {
  */
 export function dispatchSink(resolveClient: (projectId: ProjectId) => ProjectTemporalClient): DispatchSink {
   return {
-    async dispatch(stored: DispatchIntent, deliveryId?: string): Promise<DispatchResult> {
+    async dispatch(stored: DispatchIntent, deliveryId?: string, limit?: DeliveryLimit): Promise<DispatchResult> {
       // One copy is validated, checked and sent. Its fields are data until the checks below have passed.
       const intent = snapshot(stored) as DispatchIntent;
       verifyRoute(intent?.route);
@@ -104,6 +110,7 @@ export function dispatchSink(resolveClient: (projectId: ProjectId) => ProjectTem
             intent.signal,
             payload,
             deliveryId,
+            limit,
           );
           return { kind: "start", started };
         }
@@ -121,7 +128,7 @@ export function dispatchSink(resolveClient: (projectId: ProjectId) => ProjectTem
                 : [error instanceof Error ? error.message : String(error)];
             throw new DispatchContractError(intent.signal, details);
           }
-          await client.signal(intent.route, intent.signal, normalized, deliveryId);
+          await client.signal(intent.route, intent.signal, normalized, deliveryId, limit);
           return { kind: "signal" };
         }
 
@@ -138,7 +145,7 @@ export function dispatchSink(resolveClient: (projectId: ProjectId) => ProjectTem
             const details = [...checked.schemaErrors, ...checked.violations.map((v) => `${v.rule}: ${v.what}`)];
             throw new DispatchContractError(intent.update, details);
           }
-          const outcome = await client.update(intent.route, intent.update, intent.payload);
+          const outcome = await client.update(intent.route, intent.update, intent.payload, limit);
           return { kind: "update", outcome };
         }
 
@@ -154,7 +161,7 @@ export function dispatchSink(resolveClient: (projectId: ProjectId) => ProjectTem
             const details = [...checked.schemaErrors, ...checked.violations.map((v) => `${v.rule}: ${v.what}`)];
             throw new DispatchContractError(intent.workflow, details);
           }
-          const started = await client.start(intent.route, intent.workflow, intent.input);
+          const started = await client.start(intent.route, intent.workflow, intent.input, limit);
           return { kind: "start", started };
         }
 

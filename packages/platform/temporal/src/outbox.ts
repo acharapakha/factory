@@ -8,10 +8,13 @@ import {
 import type { SignalName } from "@acharapakha/factory-contracts/temporal";
 import {
   ApplicationFailure,
+  NamespaceNotFoundError,
+  ServiceError,
   WorkflowExecutionAlreadyStartedError,
+  WorkflowNotFoundError,
   WorkflowUpdateFailedError,
 } from "@temporalio/client";
-import type { ProjectTemporalClient, UpdateOutcome } from "./client.ts";
+import type { DeliveryLimit, ProjectTemporalClient, UpdateOutcome } from "./client.ts";
 import { checkIntake, DispatchContractError, type DispatchIntent, dispatchSink } from "./dispatch.ts";
 import { contractPlaces, verifyContract } from "./places.ts";
 import { buildRoute, RouteMismatchError } from "./routes.ts";
@@ -111,14 +114,13 @@ function disposition(answer: UpdateOutcome) {
   if (answer.state === "uncertain") return answer.state;
   return validateOwnerCommandDisposition(answer.result) ? answer.result : invalid;
 }
+function grpcCode(error: unknown) {
+  const cause = error instanceof ServiceError ? error.cause : error;
+  return cause instanceof Error && "code" in cause ? cause.code : undefined;
+}
+
 function refused(error: unknown) {
   if (error instanceof DispatchContractError || error instanceof RouteMismatchError) return error.code;
-  // Signal-with-start with a stable request ID uses the raw service, which returns ALREADY_EXISTS.
-  if (
-    error instanceof WorkflowExecutionAlreadyStartedError ||
-    (error instanceof Error && "code" in error && error.code === 6)
-  )
-    return "duplicate" as const;
   if (
     error instanceof WorkflowUpdateFailedError &&
     error.cause instanceof ApplicationFailure &&
@@ -129,6 +131,21 @@ function refused(error: unknown) {
       decline: { code: error.cause.type, recovery: { variant: "none" } },
     } satisfies OwnerCommandDisposition;
   }
+  if (
+    error instanceof WorkflowNotFoundError ||
+    error instanceof NamespaceNotFoundError ||
+    error instanceof WorkflowUpdateFailedError
+  )
+    return "target_rejected" as const;
+  switch (grpcCode(error)) {
+    case 3: // INVALID_ARGUMENT
+    case 5: // NOT_FOUND
+    case 7: // PERMISSION_DENIED
+    case 9: // FAILED_PRECONDITION
+    case 12: // UNIMPLEMENTED
+    case 16: // UNAUTHENTICATED
+      return "target_rejected" as const;
+  }
   throw error;
 }
 
@@ -136,7 +153,7 @@ function refused(error: unknown) {
 export function outboxSink(client: ProjectTemporalClient) {
   const sink = dispatchSink(() => client);
   return {
-    async check(row: StoredDispatch) {
+    async check(row: StoredDispatch, limit?: DeliveryLimit) {
       try {
         const intent = decode(client, row);
         const { route } = intent;
@@ -150,7 +167,7 @@ export function outboxSink(client: ProjectTemporalClient) {
           if (intent.kind !== "start")
             verifyContract("signal", intent.signal, client.projectId, route.workflowId, intent.payload);
         }
-        const prior = await client.lookup(route, row.id, kind, row.dedupeKey);
+        const prior = await client.lookup(route, row.id, kind, row.dedupeKey, limit);
         if (typeof prior === "object") return disposition(prior);
         if (prior !== "closed") return prior;
         if (kind === "update")
@@ -160,15 +177,26 @@ export function outboxSink(client: ProjectTemporalClient) {
           } satisfies OwnerCommandDisposition;
         return "target_rejected" as const;
       } catch (error) {
+        // An unavailable predecessor cannot prove delivery or refusal.
+        if (grpcCode(error) === 5) throw error;
         return refused(error);
       }
     },
-    async dispatch(row: StoredDispatch) {
+    async dispatch(row: StoredDispatch, limit?: DeliveryLimit) {
+      let intent: DispatchIntent | undefined;
       try {
-        const intent = decode(client, row);
-        const sent = await sink.dispatch(intent, row.id);
+        intent = decode(client, row);
+        const sent = await sink.dispatch(intent, row.id, limit);
         return sent.kind === "update" ? disposition(sent.outcome) : ("delivered" as const);
       } catch (error) {
+        if (error instanceof WorkflowExecutionAlreadyStartedError || grpcCode(error) === 6) {
+          if (intent?.kind === "start") return "duplicate" as const;
+          if (intent?.kind === "signalWithStart") {
+            // ALREADY_EXISTS only proves a prior start. Require the exact signal identity.
+            const prior = await client.lookup(intent.route, row.id, "signal", undefined, limit);
+            return prior === "duplicate" ? prior : ("target_rejected" as const);
+          }
+        }
         return refused(error);
       }
     },

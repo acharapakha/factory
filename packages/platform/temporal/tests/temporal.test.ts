@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { type ActivityHandler, implementActivity, type ProjectId } from "@acharapakha/factory-contracts";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
-import type { Connection } from "@temporalio/client";
+import { ApplicationFailure, type Connection, WorkflowUpdateFailedError } from "@temporalio/client";
 import { parse } from "yaml";
 import {
   type ActivityContext,
@@ -204,6 +204,8 @@ test("the places table names every identity that the contract schemas declare", 
 });
 
 interface Call {
+  readonly deadline: number;
+  readonly abort: AbortSignal | undefined;
   readonly method: string;
   readonly request: Record<string, unknown>;
 }
@@ -214,12 +216,13 @@ function recordingConnection(answer: (call: Call) => unknown = () => ({ runId: "
   calls: Call[];
 } {
   const calls: Call[] = [];
+  let abort: AbortSignal | undefined;
   let deadline = Number.POSITIVE_INFINITY;
   const workflowService = new Proxy(
     {},
     {
       get: (_target, method) => async (request: Record<string, unknown>) => {
-        const call = { method: String(method), request };
+        const call = { method: String(method), request, deadline, abort };
         calls.push(call);
         const reply = answer(call);
         if (reply !== undefined) return reply;
@@ -232,9 +235,17 @@ function recordingConnection(answer: (call: Call) => unknown = () => ({ runId: "
   const connection = {
     workflowService,
     ensureConnected: async () => {},
+    withAbortSignal: async (signal: AbortSignal, fn: () => Promise<unknown>) => {
+      abort = signal;
+      return fn().finally(() => {
+        abort = undefined;
+      });
+    },
     withDeadline: async (at: number, fn: () => Promise<unknown>) => {
       deadline = at;
-      return fn();
+      return fn().finally(() => {
+        deadline = Number.POSITIVE_INFINITY;
+      });
     },
   };
   return { connection: connection as unknown as Connection, calls };
@@ -636,11 +647,9 @@ test("item dispatch checks both inputs before sending a single signal with start
       { projectId: P2 },
       { intake: { ...start.intake, projectId: P2 } },
       { intake: { ...start.intake, sourceConnectorId: "elsewhere" } },
-      { stagePlans: {} },
-      { stagePlans: { build: { gates: [], tasks: [{}] } } },
-      { workDefinition: {} },
-      { historySoftLimit: 0 },
-      { extra: true },
+      { state: {} },
+      { itemId: "" },
+      { intake: { ...start.intake, sourceObjectId: "" } },
     ].map((fields) => ({ preconditions: { start: { ...start, ...fields } } })),
   ])
     assert.equal(await sink.dispatch({ ...row, ...change }), "invalid_dispatch_contract");
@@ -786,4 +795,129 @@ test("a gap leaves delivery uncertain while a confirmed closed target declines a
   });
   assert.equal(await relay.check({ ...row, target: "wrong" }), "route_mismatch");
   assert.equal(complete.calls.length, 1);
+});
+
+// Stage gates and optional confidence belong to the workflow.
+test("item delivery accepts a ship gate without a ship plan or type confidence", async () => {
+  const row = intake(P1);
+  const { typeConfidence: _, ...start } = row.preconditions.start;
+  const sink = outboxSink(clientFor(recordingConnection().connection, P1));
+  assert.equal(
+    await sink.dispatch({
+      ...row,
+      preconditions: { start: { ...start, stagePlans: { build: { gates: ["ship_gate"], tasks: [] } } } },
+    }),
+    "delivered",
+  );
+});
+
+// ALREADY_EXISTS identifies the workflow, not the signal.
+test("closed intake is rejected unless this delivery is in history", async () => {
+  const row = intake(P1);
+  const { connection } = recordingConnection(({ method }) => {
+    if (method === "signalWithStartWorkflowExecution") throw Object.assign(new Error("closed"), { code: 6 });
+    return {
+      history: {
+        events: [
+          { workflowExecutionStartedEventAttributes: {} },
+          { workflowExecutionSignaledEventAttributes: { identity: `outbox/${row.id}` } },
+          { workflowExecutionCompletedEventAttributes: {} },
+        ],
+      },
+    };
+  });
+  const sink = outboxSink(clientFor(connection, P1));
+  const late = { ...row, id: "another" };
+  assert.equal(await sink.dispatch(late), "target_rejected");
+  assert.equal(await sink.check(late), "target_rejected");
+  assert.equal(await sink.dispatch(row), "duplicate");
+});
+
+// A missing workflow can be started, but a signal alone cannot reach it.
+test("a missing receiver rejects a signal, infrastructure errors stay uncertain", async () => {
+  const row = {
+    ...intake(P1),
+    target: "s1",
+    contract: "urn:factory:human-desk:HumanStepCancelledSignal:1",
+    payload: cancelled(P1, "s1"),
+  };
+  for (const code of [5, 7, 14]) {
+    const { connection } = recordingConnection(() => {
+      throw Object.assign(new Error("failure"), { code });
+    });
+    const sink = outboxSink(clientFor(connection, P1));
+    if (code === 14) await assert.rejects(sink.dispatch(row), /failure/);
+    else assert.equal(await sink.dispatch(row), "target_rejected");
+    if (code === 5) assert.equal(await sink.check(row), "absent");
+  }
+});
+
+// All RPCs for one attempt share its remaining time, including reconciliation.
+test("relay deadline and cancellation reach each Temporal RPC", async () => {
+  const row = intake(P1);
+  const limit = { signal: new AbortController().signal, deadline: Date.now() + 1000 };
+  const { connection, calls } = recordingConnection(({ method }) => {
+    if (method === "getWorkflowExecutionHistory")
+      return { history: { events: [{ workflowExecutionStartedEventAttributes: {} }] } };
+    if (method === "updateWorkflowExecution") throw new Error("offline");
+    return { runId: "started" };
+  });
+  const sink = outboxSink(clientFor(connection, P1));
+  await sink.check(row, limit);
+  await sink.dispatch(row, limit);
+  await sink.dispatch(
+    {
+      ...row,
+      target: "s1",
+      contract: "urn:factory:human-desk:HumanStepStart:1",
+      payload: { stepId: "s1", scope: { projectId: P1 } },
+    },
+    limit,
+  );
+  await sink.dispatch(
+    {
+      ...row,
+      target: "s1",
+      contract: "urn:factory:human-desk:HumanStepCancelledSignal:1",
+      payload: cancelled(P1, "s1"),
+    },
+    limit,
+  );
+  await assert.rejects(
+    sink.dispatch(
+      { ...row, contract: "urn:factory:pipeline:OwnerCommand:1", payload: COMMAND, dedupeKey: COMMAND.commandKey },
+      limit,
+    ),
+  );
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    [
+      "getWorkflowExecutionHistory",
+      "signalWithStartWorkflowExecution",
+      "startWorkflowExecution",
+      "signalWorkflowExecution",
+      "updateWorkflowExecution",
+    ],
+  );
+  for (const call of calls) {
+    assert.equal(call.abort, limit.signal, call.method);
+    assert.equal(call.deadline, limit.deadline, call.method);
+  }
+});
+
+// An unrecognized consumer failure cannot become a public decline code.
+test("an untyped failed Update is refused without disclosing its type", async () => {
+  const client = clientFor(recordingConnection().connection, P1);
+  client.update = async () => {
+    throw new WorkflowUpdateFailedError("failed", ApplicationFailure.nonRetryable("failed", "private"));
+  };
+  assert.equal(
+    await outboxSink(client).dispatch({
+      ...intake(P1),
+      contract: "urn:factory:pipeline:OwnerCommand:1",
+      payload: COMMAND,
+      dedupeKey: COMMAND.commandKey,
+    }),
+    "target_rejected",
+  );
 });
