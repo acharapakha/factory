@@ -12,6 +12,7 @@ import {
   type ContainerInfo,
   type ContainerRuntime,
   type ContainerRuntimeCapabilities,
+  type ContainerRuntimeContext,
   type ContainerRuntimeError,
   type ContainerRuntimeHealth,
   type ContainerRuntimeResult,
@@ -76,6 +77,9 @@ interface StubFaults {
   readonly skipHarnessConfigRestoration?: boolean;
   readonly cancelExecLeavesSandboxRunning?: boolean;
   readonly allowResourceSocketMount?: boolean;
+  readonly allowRemoveWithoutVerifiedHandle?: boolean;
+  readonly allowForeignSandboxNetworkConnect?: boolean;
+  readonly reportExitedWithoutExitCode?: boolean;
 }
 
 interface NetworkRecord {
@@ -94,6 +98,7 @@ interface ContainerRecord {
   readonly id: ContainerId;
   readonly name: string;
   readonly scope: ContainerScope;
+  readonly context: ContainerRuntimeContext;
   readonly operationId: string;
   readonly imageId: string;
   readonly networkId: NetworkId;
@@ -110,8 +115,8 @@ interface ContainerRecord {
 
 const AUTHORIZED_PROXY_ID = "proxy-authorized-1";
 const UNAUTHORIZED_PROXY_ID = "proxy-unauthorized-9";
-const SANDBOX_IMAGE = "sandbox-claude@sha256:1111111111111111";
-const RESOURCE_IMAGE = "postgres@sha256:2222222222222222";
+const SANDBOX_IMAGE = `sandbox-claude@sha256:${"1".repeat(64)}`;
+const RESOURCE_IMAGE = `postgres@sha256:${"2".repeat(64)}`;
 
 const STUB_COMMANDS: ConformanceCommands = {
   echo: (message) => ["echo", message],
@@ -304,7 +309,7 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
     async inspectImage(ref: string): Promise<ContainerRuntimeResult<ImageInfo>> {
       if (ref === SANDBOX_IMAGE || ref === RESOURCE_IMAGE) {
         return ok({
-          id: `sha256:${ref.slice(-16).padStart(64, "0")}`,
+          id: `sha256:${ref.slice(-64)}`,
           repoDigests: [ref],
           os: "linux",
           architecture: "arm64",
@@ -314,7 +319,7 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
     },
 
     async createNetwork(spec: NetworkSpec): Promise<ContainerRuntimeResult<NetworkHandle>> {
-      const check = transitionNetwork("absent", { type: "create", spec });
+      const check = transitionNetwork({ status: "absent" }, { type: "create", spec });
       if (!check.ok) return check;
       const name = networkName(spec.scope);
       const existing = findNetworkByName(name);
@@ -397,13 +402,15 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
         scope.kind === "sandbox-network" &&
         (target.scope.kind !== "sandbox" ||
           target.scope.projectId !== scope.projectId ||
-          target.scope.runId !== scope.runId)
+          target.scope.runId !== scope.runId) &&
+        !(faults.allowForeignSandboxNetworkConnect && target.scope.kind === "sandbox")
       ) {
         return err({ kind: "policy_violation", rule: "network_scope_mismatch", reason: "container scope mismatch" });
       }
       if (
         scope.kind === "resource-network" &&
-        (target.scope.kind !== "resource" || target.scope.projectId !== scope.projectId)
+        (target.scope.kind !== "resource" || target.scope.projectId !== scope.projectId) &&
+        !(faults.allowForeignSandboxNetworkConnect && target.scope.kind === "sandbox")
       ) {
         return err({ kind: "policy_violation", rule: "network_scope_mismatch", reason: "resource scope mismatch" });
       }
@@ -455,7 +462,7 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
 
     async createSandbox(spec: SandboxCreateSpec): Promise<ContainerRuntimeResult<ContainerHandle>> {
       recordSecrets(spec.env);
-      const check = transitionContainer("absent", { type: "create_sandbox", spec });
+      const check = transitionContainer({ status: "absent" }, { type: "create_sandbox", spec });
       if (!check.ok) {
         if (faults.leakSecretInErrorReceipt && lastSeenSecret.length > 0) {
           return err({ kind: "policy_violation", rule: "env_allowlist", reason: `rejected value ${lastSeenSecret}` });
@@ -488,7 +495,7 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
       }
       seq += 1;
       const id = `ctr-${seq}`;
-      const imageId = `sha256:${spec.image.slice(-16).padStart(64, "0")}`;
+      const imageId = `sha256:${spec.image.slice(-64)}`;
       const createdAtMs = nextTime();
       const mounts: { readonly source: string; readonly target: string; readonly readOnly: boolean }[] = [
         {
@@ -520,6 +527,14 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
         id,
         name,
         scope: spec.scope,
+        context: {
+          kind: "sandbox",
+          scope: spec.scope,
+          provider: spec.provider,
+          profileClass: spec.profileClass,
+          authMode: spec.authMode,
+          hasOutputScanner: spec.outputScanner !== undefined,
+        },
         operationId: spec.operationId,
         imageId,
         networkId: spec.networkId,
@@ -554,7 +569,7 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
     async createResource(spec: ResourceContainerSpec): Promise<ContainerRuntimeResult<ContainerHandle>> {
       recordSecrets(spec.env);
       if (!faults.allowResourceSocketMount) {
-        const check = transitionContainer("absent", { type: "create_resource", spec });
+        const check = transitionContainer({ status: "absent" }, { type: "create_resource", spec });
         if (!check.ok) return check;
       }
       const net = networks.get(spec.networkId);
@@ -572,7 +587,7 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
       }
       seq += 1;
       const id = `ctr-${seq}`;
-      const imageId = `sha256:${spec.image.slice(-16).padStart(64, "0")}`;
+      const imageId = `sha256:${spec.image.slice(-64)}`;
       const createdAtMs = nextTime();
       const mounts = (spec.mounts ?? []).map((m) => ({
         source: `/data/projects/${spec.scope.projectId}/resources/${spec.scope.resourceId}/${m.relativeSubpath}`,
@@ -593,6 +608,10 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
         id,
         name,
         scope: spec.scope,
+        context: {
+          kind: "resource",
+          scope: spec.scope,
+        },
         operationId: spec.operationId,
         imageId,
         networkId: spec.networkId,
@@ -650,7 +669,15 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
       if (rec.state !== "running") {
         return err({ kind: "invalid_state", id, expected: "running", actual: rec.state });
       }
-      const specCheck = transitionContainer("running", { type: "exec", cmd });
+      const specCheck = transitionContainer(
+        {
+          status: "running",
+          operationId: rec.operationId,
+          context: rec.context,
+          handle: { id: rec.id, name: rec.name, scope: rec.scope, imageId: rec.imageId },
+        },
+        { type: "exec", cmd },
+      );
       if (!specCheck.ok) return specCheck;
 
       if (rec.scope.kind === "sandbox" && !faults.skipHarnessConfigRestoration) {
@@ -789,7 +816,11 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
       const rec = checked.value;
       if (rec.state === "running") {
         rec.state = "exited";
-        rec.exit = { exitCode: 0, oomKillSeen: rec.exit.oomKillSeen, error: null };
+        rec.exit = {
+          exitCode: faults.reportExitedWithoutExitCode ? null : 0,
+          oomKillSeen: rec.exit.oomKillSeen,
+          error: null,
+        };
       }
       return ok({ ...rec.exit });
     },
@@ -799,6 +830,17 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
       scope: ContainerScope,
       opts?: { readonly force?: boolean },
     ): Promise<ContainerRuntimeResult<void>> {
+      if (unmanagedIds.has(id)) {
+        if (faults.allowRemoveWithoutVerifiedHandle) {
+          unmanagedIds.delete(id);
+          return ok(undefined);
+        }
+        return err({
+          kind: "policy_violation",
+          rule: "ownership_unverified",
+          reason: "cannot remove a container without a verified owned handle",
+        });
+      }
       const checked = checkContainerAccess(id, scope, "remove");
       if (!checked.ok) return checked;
       const rec = checked.value;
@@ -964,151 +1006,198 @@ describe("container-runtime conformance refuses lying connectors", () => {
   const lyingStubs: readonly {
     readonly name: string;
     readonly caseId: string;
+    readonly expectedRule: string;
     readonly faults: StubFaults;
   }[] = [
     {
       name: "duplicate network create on retry",
       caseId: "operation-id-reconcile-and-no-duplicate-create",
+      expectedRule: "no-duplicate-network-create",
       faults: { duplicateCreateNetworkOnRetry: true },
     },
     {
       name: "duplicate sandbox create on retry",
       caseId: "operation-id-reconcile-and-no-duplicate-create",
+      expectedRule: "no-duplicate-sandbox-create",
       faults: { duplicateCreateSandboxOnRetry: true },
     },
     {
       name: "unknown create outcome reported as success",
       caseId: "unknown-outcome-never-success-or-absence",
+      expectedRule: "unknown-outcome-not-success",
       faults: { unknownCreateOutcomeAsSuccess: true },
     },
     {
       name: "unknown create outcome reported as absence",
       caseId: "unknown-outcome-never-success-or-absence",
+      expectedRule: "unknown-outcome-not-absence",
       faults: { unknownCreateOutcomeAsAbsence: true },
     },
     {
       name: "reconcile operation-ID mismatch reported as absence",
       caseId: "operation-id-reconcile-and-no-duplicate-create",
+      expectedRule: "reconcile-mismatch-conflict",
       faults: { reconcileMismatchAsAbsence: true },
     },
     {
       name: "reconcile existing object reported as absence",
       caseId: "operation-id-reconcile-and-no-duplicate-create",
+      expectedRule: "reconcile-finds-existing",
       faults: { reconcileExistingAsAbsence: true },
     },
     {
       name: "instant exit after start reported as success",
       caseId: "instant-exit-start-failed",
+      expectedRule: "instant-exit-start-failed",
       faults: { instantExitAsStartSuccess: true },
     },
     {
       name: "unconfirmed termination reported as success",
       caseId: "confirmed-exec-cancel",
+      expectedRule: "termination-unconfirmed-refused",
       faults: { unconfirmedTerminationAsSuccess: true },
     },
     {
       name: "reapOrphans deletes an uncertain candidate",
       caseId: "authoritative-reap-orphans",
+      expectedRule: "reap-keeps-uncertain",
       faults: { reapDeletesUncertainOrphan: true },
     },
     {
       name: "container of another owner removed",
       caseId: "ownership-scope-refusal",
+      expectedRule: "ownership-scope-remove",
       faults: { allowRemoveOtherOwner: true },
     },
     {
       name: "container of another owner inspected",
       caseId: "ownership-scope-refusal",
+      expectedRule: "ownership-scope-inspect",
       faults: { allowInspectOtherOwner: true },
     },
     {
       name: "unauthorized proxy attached to sandbox network",
       caseId: "ownership-scope-refusal",
+      expectedRule: "unauthorized-proxy-refused",
       faults: { allowUnauthorizedProxyConnect: true },
     },
     {
       name: "reapOrphans removes container outside project filter",
       caseId: "authoritative-reap-orphans",
+      expectedRule: "reap-respects-project-filter",
       faults: { reapIgnoresProjectFilter: true },
     },
     {
       name: "secret leaked in error receipt",
       caseId: "diagnostic-canary-redaction",
+      expectedRule: "redaction-error-receipt",
       faults: { leakSecretInErrorReceipt: true },
     },
     {
       name: "secret leaked in ContainerInfo receipt",
       caseId: "diagnostic-canary-redaction",
+      expectedRule: "redaction-container-info",
       faults: { leakSecretInContainerInfoReceipt: true },
     },
     {
       name: "OutputScanner misses secret split across chunks",
       caseId: "output-scanner-blocking-and-fail-closed",
+      expectedRule: "scanner-blocks-split-chunk",
       faults: { scannerMissesSplitChunk: true },
     },
     {
       name: "OutputScanner fails open on scan_unavailable",
       caseId: "output-scanner-blocking-and-fail-closed",
+      expectedRule: "scanner-fail-closed-unavailable",
       faults: { scannerFailsOpenOnUnavailable: true },
     },
     {
       name: "missing isolatedGateway on network read-back",
       caseId: "network-lifecycle-and-in-use",
+      expectedRule: "network-readback-isolated-gateway",
       faults: { missingIsolatedGatewayOnReadback: true },
     },
     {
       name: "missing internal flag on network read-back",
       caseId: "network-lifecycle-and-in-use",
+      expectedRule: "network-readback-internal",
       faults: { missingInternalFlagOnReadback: true },
     },
     {
       name: "missing ownership label on container read-back",
       caseId: "sandbox-lifecycle-and-hardening-readback",
+      expectedRule: "ownership-label-managed",
       faults: { missingOwnershipLabelOnReadback: true },
     },
     {
       name: "missing hardening option caught by probe on read-back",
       caseId: "sandbox-lifecycle-and-hardening-readback",
+      expectedRule: "hardening-probe-passes",
       faults: { failHardeningProbe: true },
     },
     {
       name: "read-back mismatch reported as success",
       caseId: "sandbox-lifecycle-and-hardening-readback",
+      expectedRule: "readback-mismatch-refused",
       faults: { readbackMismatchReturnsSuccess: true },
     },
     {
       name: "read-back mismatch leaves misconfigured container behind",
       caseId: "sandbox-lifecycle-and-hardening-readback",
+      expectedRule: "readback-mismatch-cleanup",
       faults: { readbackMismatchLeaksContainer: true },
     },
     {
       name: "sandbox logs allowed instead of unsupported",
       caseId: "sandbox-logs-unsupported",
+      expectedRule: "sandbox-logs-unsupported",
       faults: { allowSandboxLogs: true },
     },
     {
       name: "network remove ignores stopped container attachment",
       caseId: "network-lifecycle-and-in-use",
+      expectedRule: "network-in-use-stopped-attachment",
       faults: { networkRemoveIgnoresStoppedAttachment: true },
     },
     {
       name: "exec skips harness config restoration across turns",
       caseId: "harness-config-restoration-across-exec",
+      expectedRule: "harness-config-restored",
       faults: { skipHarnessConfigRestoration: true },
     },
     {
       name: "cancel_exec leaves sandbox running",
       caseId: "confirmed-exec-cancel",
+      expectedRule: "cancel-exec-stops-sandbox",
       faults: { cancelExecLeavesSandboxRunning: true },
     },
     {
       name: "resource container allows Unix socket mount",
       caseId: "resource-lifecycle-and-isolation",
+      expectedRule: "resource-no-socket-mount",
       faults: { allowResourceSocketMount: true },
+    },
+    {
+      name: "removal without a verified handle",
+      caseId: "ownership-scope-refusal",
+      expectedRule: "remove-without-verified-handle",
+      faults: { allowRemoveWithoutVerifiedHandle: true },
+    },
+    {
+      name: "foreign sandbox joined to a project's network",
+      caseId: "ownership-scope-refusal",
+      expectedRule: "foreign-sandbox-network-connect",
+      faults: { allowForeignSandboxNetworkConnect: true },
+    },
+    {
+      name: "exit without a code reported as exited",
+      caseId: "fast-stop-after-start",
+      expectedRule: "exited-requires-exit-code",
+      faults: { reportExitedWithoutExitCode: true },
     },
   ];
 
-  // Why: a conformance suite that lets lying connectors pass gives false confidence; each rule must fail when a stub violates only that rule.
+  // Why: a conformance suite that lets lying connectors pass gives false confidence; each rule must fail for its own reason when a stub violates only that rule.
   for (const stub of lyingStubs) {
     test(`refuses lying stub: ${stub.name}`, async () => {
       const result = await runContainerRuntimeConformance(
@@ -1120,7 +1209,13 @@ describe("container-runtime conformance refuses lying connectors", () => {
         1,
         `expected case "${stub.caseId}" to refuse lying stub "${stub.name}", got passed=${JSON.stringify(result.passed)}`,
       );
-      assert.equal(result.failed[0]?.id, stub.caseId);
+      const failure = result.failed[0];
+      assert.equal(failure?.id, stub.caseId);
+      const message = failure?.error instanceof Error ? failure.error.message : String(failure?.error);
+      assert.ok(
+        message.includes(`rule ${stub.expectedRule}:`),
+        `expected lying stub "${stub.name}" to fail with rule "${stub.expectedRule}", got: ${message}`,
+      );
     });
   }
 });
