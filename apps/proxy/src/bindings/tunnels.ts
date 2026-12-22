@@ -4,7 +4,7 @@ import { createServer, STATUS_CODES } from "node:http";
 import { connect, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { isPublic } from "./addresses.ts";
-import { readGreeting } from "./greeting.ts";
+import { greetingReader } from "./greeting.ts";
 import { findRun, isHostName, type Run, readSettings, tokenDigest } from "./settings.ts";
 
 /** What became of one connection. The first group answers in HTTP; the second can only close. */
@@ -139,10 +139,9 @@ export async function startProxy(options: ProxyOptions) {
     phase = "greeting";
     client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
 
-    let greeting = head;
+    const readGreeting = greetingReader();
     const listen = (chunk: Buffer) => {
-      greeting = Buffer.concat([greeting, chunk]);
-      const seen = readGreeting(greeting);
+      const seen = readGreeting(chunk);
       if (seen.status === "incomplete") return;
       client.off("data", listen);
       client.pause();
@@ -156,22 +155,42 @@ export async function startProxy(options: ProxyOptions) {
         phase = "open";
         clearTimeout(deadline);
         for (const socket of [client, target]) socket.setTimeout(idleMs, () => void end("timed_out"));
-        target.write(greeting);
+        target.write(seen.bytes);
+        if (seen.rest.length) target.write(seen.rest);
         client.pipe(target);
         target.pipe(client);
       });
     };
     client.on("data", listen);
-    if (head.length > 0) listen(Buffer.alloc(0));
+    if (head.length > 0) listen(head);
   }
 
-  const server = createServer({ connectionsCheckingInterval: 5_000, headersTimeout: openingMs }, (request) =>
-    refuse(request.socket, null, "not_connect"),
+  const server = createServer(
+    { connectionsCheckingInterval: 1_000, headersTimeout: 5_000, maxHeaderSize: 4096 },
+    (request) => refuse(request.socket, null, "not_connect"),
   );
   server.maxConnections = maxConnections;
+  server.setTimeout(5_000); // Also close sockets that never send a first byte.
+  const connections = new Map<string, number>();
+  server.on("connection", (socket) => {
+    const address = socket.localAddress;
+    if (!address) return socket.destroy();
+    const count = connections.get(address) ?? 0;
+    if (count >= maxPerRun) {
+      socket.pause();
+      return refuse(socket, null, "too_many");
+    }
+    connections.set(address, count + 1);
+    socket.once("close", () => {
+      const remaining = (connections.get(address) ?? 1) - 1;
+      if (remaining === 0) connections.delete(address);
+      else connections.set(address, remaining);
+    });
+  });
   server.on("clientError", (_error, socket) => socket.destroy());
   server.on("connect", (request, _duplex, head) => {
     const client = request.socket;
+    client.setTimeout(0);
     const { localAddress } = client;
     refresh();
     const [, name = "", port] = /^([^:]+):(\d+)$/.exec(request.url?.toLowerCase() ?? "") ?? [];
@@ -181,8 +200,6 @@ export async function startProxy(options: ProxyOptions) {
     const run = findRun(runs, digest, localAddress);
     if (!run) return refuse(client, host, "no_run");
     if (host === null || port !== "443" || !run.hosts.has(host)) return refuse(client, host, "host_not_listed");
-    if ([...tunnels].filter((tunnel) => tunnel.digest.equals(digest)).length >= maxPerRun)
-      return refuse(client, host, "too_many");
     void open(client, head, { digest, localAddress, host });
   });
 

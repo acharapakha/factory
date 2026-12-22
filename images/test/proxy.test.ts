@@ -109,7 +109,7 @@ const request = require("http").request({ host: address, port: 8080, method: "CO
   headers: token ? { "proxy-authorization": "Basic " + Buffer.from(token + ":").toString("base64") } : {} });
 request.on("connect", (reply, socket) => {
   if (reply.statusCode !== 200) { console.log(reply.statusCode); process.exit(); }
-  const tls = require("tls").connect({ socket, servername: name });
+  const tls = require("tls").connect({ socket, servername: name, rejectUnauthorized: name === host });
   tls.on("secureConnect", () => { console.log("open", tls.authorized); if (process.argv[5] === undefined) process.exit(); });
   tls.on("error", () => {}); tls.on("close", () => { console.log("closed"); process.exit(); });
 });
@@ -191,7 +191,11 @@ test("no other host, no direct connection and no outside name", async () => {
   // Real certificates hold without any setting: the proxy doesn't open the connection.
   assert.equal(await asked(one, at, one.token, registry), "open true");
   assert.equal(await asked(one, at, one.token, "example.com"), "403");
+  // An upstream TLS error can also close the socket. Require a fresh refusal from the proxy itself.
+  const before = docker("logs", proxyId);
   assert.equal(await asked(one, at, one.token, registry, "example.com"), "closed");
+  const refusal = JSON.stringify({ host: registry, sent: 0, received: 0, answer: "wrong_greeting" });
+  assert.ok(docker("logs", proxyId).slice(before.length).split("\n").includes(refusal));
   const direct = `const dns = require("dns").promises; const net = require("net");
     const reach = (host) => new Promise((done) => net.connect({ host, port: 443, timeout: 3000 })
       .on("connect", () => done("connected")).on("error", () => done("no")).on("timeout", () => done("no")));

@@ -358,3 +358,48 @@ test("the process says why it doesn't start", () => {
   assert.equal(stderr, "Proxy stopped: FACTORY_PROXY_SETTINGS must be an absolute path\n");
   assert.equal(status, 1);
 });
+
+// A run can fill its share without ever sending a request.
+test("idle connections count against the run before CONNECT", async (t) => {
+  const { port, ask } = await setup(t);
+  const idle: Socket[] = [];
+  t.after(() => {
+    for (const socket of idle) socket.destroy();
+  });
+  for (let i = 0; i < 256; i++) {
+    const socket = connect(port, "127.0.0.1");
+    idle.push(socket);
+    await once(socket, "connect");
+  }
+  const extra = connect(port, "127.0.0.1");
+  t.after(() => extra.destroy());
+  const [reply] = await once(extra, "data", { signal: AbortSignal.timeout(2000) });
+  assert.match(String(reply), /X-Proxy-Answer: too_many/);
+  await once(extra, "close");
+  for (const socket of idle) socket.destroy();
+  assert.equal((await ask()).status, 200);
+});
+
+// Even a valid greeting can be split into thousands of tiny records.
+test("a greeting may span at most 16 TLS records", async (t) => {
+  const { ask, answers, dialled } = await setup(t);
+  const hello = await greeting(host);
+  const split = (count: number) => {
+    const records: Buffer[] = [];
+    for (let i = 0; i < count; i++) {
+      const part = hello.subarray(5 + i, i === count - 1 ? undefined : 6 + i);
+      const header = Buffer.from(hello.subarray(0, 5));
+      header.writeUInt16BE(part.length, 3);
+      records.push(header, part);
+    }
+    return Buffer.concat(records);
+  };
+  const { socket } = await ask();
+  socket.write(split(17));
+  for await (const _chunk of socket) assert.fail("greeting reached the upstream");
+  assert.deepEqual(await answers(1), ["wrong_greeting"]);
+  assert.deepEqual(dialled(), []);
+  const allowed = await ask();
+  allowed.socket.write(split(16));
+  await once(allowed.socket, "data");
+});
