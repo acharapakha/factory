@@ -98,6 +98,18 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-bundle-ignore-modules",
     "fx-bundle-fetch-client",
     "fx-bundle-no-entry",
+    "fx-bundle-ignore-escaped",
+    "fx-bundle-ignore-computed",
+    "fx-bundle-ignore-class-field",
+    "fx-bundle-ignore-alias",
+    "fx-bundle-ignore-reflect",
+    "fx-bundle-ignore-function",
+    "fx-bundle-ignore-dist",
+    "fx-bundle-ignore-extensionless",
+    "fx-bundle-import-platform",
+    "fx-bundle-import-self",
+    "fx-bundle-unit-name",
+    "fx-bundle-export-target",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));
@@ -375,5 +387,22 @@ test("bundle runs C7 alone and check leaves it out", () => {
     );
     assert.match(bundle.stdout, /^boundaries failed: C7 failed$/m);
     assert.doesNotMatch(boundaries("check", "--root", dir).stdout, /C7/);
+  });
+});
+
+// Why: fixture trees refuse symlinks, so this is the one place a linked input is proved:
+// a file reached through a symlink, whatever its target is named, is scanned like any other.
+test("C7 scans a file reached through a symlink for ignoreModules", () => {
+  withCopy(join(FIXTURES, "clean"), (dir) => {
+    const outside = mkdtempSync(join(tmpdir(), "boundaries-c7-link-"));
+    try {
+      writeFileSync(join(outside, "options.txt"), 'export const bundlerOptions = { ignoreModules: ["net"] };\n');
+      symlinkSync(join(outside, "options.txt"), join(dir, "worker.ts"));
+      const run = boundaries("bundle", "--root", dir);
+      assert.equal(run.status, 1, run.stdout);
+      assert.match(run.stdout, /^C7 ignore-modules worker\.ts: names the bundler's ignoreModules/m);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });

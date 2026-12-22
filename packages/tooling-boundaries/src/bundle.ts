@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -6,14 +7,16 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, relative, sep } from "node:path";
+import { dirname, extname, join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseSync } from "@swc/core";
+import { field, identifierName, PARSED, parse, stringValue, typeOf, unwrap } from "./ast.ts";
 import type { BundleRequest, BundleResult } from "./bundle-worker.ts";
 import { type CharterFrontMatter, validCharters } from "./charter.ts";
 import type { Finding } from "./checks.ts";
@@ -25,7 +28,7 @@ import type { Unit } from "./workspace.ts";
  * its own workflow files, the units its charter's `workflow.imports` names, and the
  * `@temporalio/workflow` closure. The bundler's own guard only names the Node built-ins a
  * package pulls in, misses a pure-JavaScript client, and `ignoreModules` turns it off; so C7
- * also fails on any source that sets `ignoreModules`.
+ * also fails on any file that names `ignoreModules`.
  */
 
 /** The packages a workflow bundle may hold besides workspace units: `@temporalio/workflow` and its dependencies. */
@@ -43,19 +46,35 @@ export interface Allowlist {
 
 const zoneDir = (unit: Unit): string => `${unit.dir}/src/workflows/`;
 
-/** The allowlist of a feature, from its charter's `workflow.imports` (`unit` or `unit/entry`, by folder). */
+/** The kinds a workflow zone may import: pure code only. */
+const WORKFLOW_IMPORTABLE: ReadonlySet<string> = new Set(["kernel", "contracts", "domain"]);
+
+/** The units a feature's charter names in `workflow.imports` (`unit` or `unit/entry`, by folder), each with whether it may be. */
+function declaredImports(
+  feature: Unit,
+  charter: CharterFrontMatter | undefined,
+  units: readonly Unit[],
+): { readonly name: string; readonly unit: Unit | undefined; readonly allowed: boolean }[] {
+  const zone = charter?.workflow;
+  const imports = zone === undefined || zone === "none" ? [] : (zone.imports ?? []);
+  return imports.map((name) => {
+    const folder = name.split("/")[0];
+    const unit = units.find((u) => u.folder === folder);
+    const allowed =
+      unit !== undefined && unit !== feature && unit.placement.ok && WORKFLOW_IMPORTABLE.has(unit.placement.kind);
+    return { name, unit, allowed };
+  });
+}
+
+/** The allowlist of a feature: its zone, the kernel, contracts and domains its charter's `workflow.imports` names, and the SDK closure. */
 export function allowlistFor(
   feature: Unit,
   charter: CharterFrontMatter | undefined,
   units: readonly Unit[],
 ): Allowlist {
-  const zone = charter?.workflow;
-  const imports = zone === undefined || zone === "none" ? [] : (zone.imports ?? []);
-  const dirs = imports.flatMap((name) => {
-    const folder = name.split("/")[0];
-    const unit = units.find((u) => u.folder === folder);
-    return unit === undefined ? [] : [`${unit.dir}/`];
-  });
+  const dirs = declaredImports(feature, charter, units).flatMap(({ unit, allowed }) =>
+    allowed && unit !== undefined ? [`${unit.dir}/`] : [],
+  );
   return { workspace: [zoneDir(feature), ...new Set(dirs)].sort(), packages: [...SDK_CLOSURE].sort() };
 }
 
@@ -82,112 +101,199 @@ export function renderAllowlists(
   return files;
 }
 
-const SOURCE = new Set([".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".json"]);
-/** The fixtures set `ignoreModules` on purpose; the scan of a fixture tree runs on its own root. */
-const NOT_SCANNED = "packages/tooling-boundaries/fixtures/";
+/** The name the scan looks for. */
+const OPTION = "ignoreModules";
+/**
+ * Skipped by the scan: the fixtures set the option on purpose (a fixture tree's scan runs on
+ * its own root), and this checker and its tests name it. Nothing here is bundler configuration.
+ */
+const NOT_SCANNED = [
+  "packages/tooling-boundaries/fixtures/",
+  "packages/tooling-boundaries/tests/",
+  "packages/tooling-boundaries/src/bundle.ts",
+];
 
-/** Source and JSON files of the whole tree, by path from the root; no node_modules, dist, .git or symlinks. */
-function sources(root: string): string[] {
-  const files: string[] = [];
-  const walk = (path: string): void => {
-    const rel = relative(root, path).split(sep).join("/");
-    if (`${rel}/`.startsWith(NOT_SCANNED)) return;
-    const stat = lstatSync(path);
-    if (stat.isSymbolicLink()) return;
-    if (stat.isDirectory()) {
-      for (const entry of readdirSync(path))
-        if (entry !== "node_modules" && entry !== "dist" && entry !== ".git") walk(join(path, entry));
-    } else if (SOURCE.has(extname(path))) files.push(rel);
-  };
-  walk(root);
-  return files.sort();
-}
-
-const field = (value: unknown, key: string): unknown =>
-  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
-
-/** The name a property key or member property spells, when it is a plain name or a string. */
-function keyName(key: unknown): string | undefined {
-  const type = field(key, "type");
-  if (type === "Identifier" || type === "StringLiteral") {
-    const value = field(key, "value");
-    return typeof value === "string" ? value : undefined;
-  }
-  if (type === "Computed") return keyName(field(key, "expression"));
-  // A template literal with no expressions spells a plain name.
-  if (type === "TemplateLiteral") {
-    const expressions = field(key, "expressions");
-    const quasis = field(key, "quasis");
-    if (Array.isArray(expressions) && expressions.length === 0 && Array.isArray(quasis) && quasis.length === 1) {
-      const cooked = field(quasis[0], "cooked");
-      return typeof cooked === "string" ? cooked : undefined;
+/** Every file of the tree but third-party installs and git's own, by path from the root; symlinks are followed once. */
+function treeFiles(root: string): { readonly rel: string; readonly path: string }[] {
+  const files: { rel: string; path: string }[] = [];
+  const seen = new Set<string>();
+  const walk = (path: string, rel: string): void => {
+    if (NOT_SCANNED.some((prefix) => `${rel}/`.startsWith(prefix) || rel === prefix)) return;
+    let real: string;
+    try {
+      real = realpathSync(path);
+    } catch {
+      return; // A dangling link holds no code.
     }
-  }
-  return undefined;
+    if (seen.has(real)) return;
+    seen.add(real);
+    if (statSync(real).isDirectory()) {
+      for (const entry of readdirSync(real).sort())
+        if (entry !== "node_modules" && entry !== ".git")
+          walk(join(path, entry), rel === "" ? entry : `${rel}/${entry}`);
+    } else files.push({ rel, path: real });
+  };
+  walk(root, "");
+  return files;
 }
 
-/** True when the AST sets or reads `ignoreModules`: an object key, a shorthand property or a member access. */
-function touchesIgnoreModules(node: unknown): boolean {
-  if (Array.isArray(node)) return node.some(touchesIgnoreModules);
-  if (typeof node !== "object" || node === null) return false;
-  const type = field(node, "type");
-  if (type === "ObjectExpression") {
-    const properties = field(node, "properties");
-    if (
-      Array.isArray(properties) &&
-      properties.some((p) =>
-        field(p, "type") === "Identifier"
-          ? field(p, "value") === "ignoreModules"
-          : keyName(field(p, "key")) === "ignoreModules",
-      )
-    )
-      return true;
+/** A plain description of a node for the fold below. */
+type Consts = ReadonlyMap<string, unknown>;
+
+/** The string an expression always evaluates to, from literals, templates, `+`, `concat`, `join` and constants; undefined otherwise. */
+function fold(node: unknown, consts: Consts, depth = 0): string | undefined {
+  if (depth > 32) return undefined;
+  const expression = unwrap(node);
+  const literal = stringValue(expression);
+  if (literal !== undefined) return literal;
+  const next = (n: unknown): string | undefined => fold(n, consts, depth + 1);
+  switch (typeOf(expression)) {
+    case "Identifier": {
+      const name = identifierName(expression);
+      return name !== undefined && consts.has(name) ? next(consts.get(name)) : undefined;
+    }
+    case "TemplateLiteral": {
+      const quasis = field(expression, "quasis");
+      const parts = field(expression, "expressions");
+      if (!Array.isArray(quasis) || !Array.isArray(parts)) return undefined;
+      let out = "";
+      for (const [index, quasi] of quasis.entries()) {
+        const cooked = field(quasi, "cooked");
+        if (typeof cooked !== "string") return undefined;
+        out += cooked;
+        if (index < parts.length) {
+          const part = next(parts[index]);
+          if (part === undefined) return undefined;
+          out += part;
+        }
+      }
+      return out;
+    }
+    case "BinaryExpression": {
+      if (field(expression, "operator") !== "+") return undefined;
+      const left = next(field(expression, "left"));
+      const right = left === undefined ? undefined : next(field(expression, "right"));
+      return left !== undefined && right !== undefined ? left + right : undefined;
+    }
+    case "CallExpression": {
+      const callee = unwrap(field(expression, "callee"));
+      const method = typeOf(callee) === "MemberExpression" ? identifierName(field(callee, "property")) : undefined;
+      const args = field(expression, "arguments");
+      const values = Array.isArray(args) ? args.map((a) => next(field(a, "expression"))) : [];
+      if (values.some((v) => v === undefined)) return undefined;
+      const strings = values.filter((v): v is string => v !== undefined);
+      if (method === "concat") {
+        const base = next(field(callee, "object"));
+        return base === undefined ? undefined : base + strings.join("");
+      }
+      if (method === "join") {
+        const array = unwrap(field(callee, "object"));
+        const elements = typeOf(array) === "ArrayExpression" ? field(array, "elements") : undefined;
+        if (!Array.isArray(elements)) return undefined;
+        const items = elements.map((e) => next(field(e, "expression")));
+        if (items.some((v) => v === undefined)) return undefined;
+        return items.join(strings[0] ?? ",");
+      }
+      return undefined;
+    }
+    default:
+      return undefined;
   }
-  if (type === "MemberExpression" && keyName(field(node, "property")) === "ignoreModules") return true;
-  return Object.values(node).some(touchesIgnoreModules);
 }
 
-/** True when a JSON value has an `ignoreModules` key at any depth. */
-function jsonHasIgnoreModules(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(jsonHasIgnoreModules);
-  if (typeof value !== "object" || value === null) return false;
-  return Object.hasOwn(value, "ignoreModules") || Object.values(value).some(jsonHasIgnoreModules);
+/** Every `const`/`let`/`var` name bound to an initializer, for the fold. A name bound twice keeps its last value. */
+function constants(body: readonly unknown[]): Consts {
+  const consts = new Map<string, unknown>();
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if (typeof node !== "object" || node === null) return;
+    if (typeOf(node) === "VariableDeclarator") {
+      const name = identifierName(field(node, "id"));
+      const init = field(node, "init");
+      if (name !== undefined && init !== undefined && init !== null) consts.set(name, init);
+    }
+    for (const value of Object.values(node)) visit(value);
+  };
+  visit(body);
+  return consts;
 }
 
 /**
- * Every file outside the fixtures that uses `ignoreModules`, which would switch the bundler's
- * own guard off. A name built at run time (string concatenation) is out of reach here; the
- * worker factory in `platform-temporal` never sets the option.
+ * True when the AST names the option anywhere: as an identifier (a key, member, shorthand,
+ * class field or binding, escapes decoded), or in any string an expression always evaluates
+ * to (a literal, template, concatenation or constant: a computed key, `Reflect.set`,
+ * `Object.defineProperty`, or code passed to `eval` or `Function`).
+ */
+function namesOption(body: readonly unknown[]): boolean {
+  const consts = constants(body);
+  const visit = (node: unknown): boolean => {
+    if (Array.isArray(node)) return node.some(visit);
+    if (typeof node !== "object" || node === null) return false;
+    if (identifierName(node) === OPTION) return true;
+    const type = typeOf(node);
+    if (
+      (type === "StringLiteral" ||
+        type === "TemplateLiteral" ||
+        type === "BinaryExpression" ||
+        type === "CallExpression" ||
+        type === "Identifier") &&
+      fold(node, consts)?.includes(OPTION) === true
+    )
+      return true;
+    return Object.values(node).some(visit);
+  };
+  return visit(body);
+}
+
+/** True when a JSON value names the option, as a key or in a string, at any depth. */
+function jsonNamesOption(value: unknown): boolean {
+  if (typeof value === "string") return value.includes(OPTION);
+  if (Array.isArray(value)) return value.some(jsonNamesOption);
+  if (typeof value !== "object" || value === null) return false;
+  return Object.entries(value).some(([key, item]) => key.includes(OPTION) || jsonNamesOption(item));
+}
+
+/**
+ * True when a file names the option. JavaScript and TypeScript (and an extensionless file,
+ * such as a script with a shebang) are parsed; JSON is read as data; a file that does not
+ * parse falls back to its raw text. Other file types are not code a bundler loads.
+ */
+function fileNamesOption(rel: string, text: string): boolean | undefined {
+  const extension = extname(rel);
+  if (extension === ".json") {
+    try {
+      return jsonNamesOption(JSON.parse(text));
+    } catch {
+      return text.includes(OPTION);
+    }
+  }
+  const parsed = PARSED.some((e) => e === extension);
+  if (!parsed && extension !== "") return undefined;
+  try {
+    return namesOption(parse(parsed ? rel : `${rel}.js`, text));
+  } catch {
+    return text.includes(OPTION);
+  }
+}
+
+/**
+ * Every file outside the fixtures that names the bundler's `ignoreModules`, which would switch
+ * its own guard off. No text prefilter: an escaped name is only found once parsed. A name built
+ * at run time from anything but constants is out of reach here.
  */
 function ignoreModulesFindings(root: string): Finding[] {
-  return sources(root).flatMap((file): Finding[] => {
-    const text = readFileSync(join(root, file), "utf8");
-    if (!text.includes("ignoreModules")) return [];
-    let uses: boolean;
-    if (file.endsWith(".json")) {
-      try {
-        uses = jsonHasIgnoreModules(JSON.parse(text));
-      } catch {
-        uses = false; // Not plain JSON (a tsconfig with comments); no bundler reads it.
-      }
-    } else {
-      const typescript = /\.[mc]?tsx?$/.test(file);
-      const ast = parseSync(
-        text,
-        typescript
-          ? { syntax: "typescript", tsx: file.endsWith("x") }
-          : { syntax: "ecmascript", jsx: file.endsWith("x") },
-      );
-      uses = touchesIgnoreModules(ast.body);
-    }
-    if (!uses) return [];
+  return treeFiles(root).flatMap(({ rel, path }): Finding[] => {
+    if (fileNamesOption(rel, readFileSync(path, "utf8")) !== true) return [];
     return [
       {
         check: "C7",
         rule: "ignore-modules",
-        file,
+        file: rel,
         detail:
-          "uses the bundler's ignoreModules, which lets disallowed modules into a workflow bundle. Remove it; move the code that needs the module into an activity",
+          "names the bundler's ignoreModules, which lets disallowed modules into a workflow bundle. Remove it; move the code that needs the module into an activity",
       },
     ];
   });
@@ -208,18 +314,34 @@ const OWN_MODULES = fileURLToPath(new URL("../node_modules", import.meta.url));
 function readResults(stdout: string): BundleResult[] {
   const data: unknown = JSON.parse(stdout);
   if (!Array.isArray(data)) throw new Error("the bundle worker printed no result list");
+  const strings = (value: unknown): value is string[] =>
+    Array.isArray(value) && value.every((m) => typeof m === "string");
   return data.map((entry: unknown): BundleResult => {
     const zone = field(entry, "zone");
+    const file = field(entry, "entry");
     const modules = field(entry, "modules");
+    const others = field(entry, "others");
     const error = field(entry, "error");
-    if (typeof zone !== "string" || !Array.isArray(modules) || !modules.every((m) => typeof m === "string"))
+    if (typeof zone !== "string" || typeof file !== "string" || !strings(modules) || !strings(others))
       throw new Error("the bundle worker printed a malformed result");
-    return typeof error === "string" ? { zone, modules, error } : { zone, modules };
+    return typeof error === "string"
+      ? { zone, entry: file, modules, others, error }
+      : { zone, entry: file, modules, others };
   });
 }
 
-/** Bundles each zone in a child process. Workspace units resolve by package name through a temporary folder of links. */
-function bundleZones(root: string, units: readonly Unit[], zones: readonly Unit[]): BundleResult[] {
+/** An npm package name: `name` or `@scope/name`, lower case, no traversal. */
+const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
+
+/** One zone entry to bundle: the feature and the file its `./workflows` export points to. */
+interface Entry {
+  readonly feature: Unit;
+  /** From the workspace root. */
+  readonly file: string;
+}
+
+/** Bundles each entry in a child process. Workspace units resolve by package name through a temporary folder of links. */
+function bundleEntries(root: string, units: readonly Unit[], entries: readonly Entry[]): BundleResult[] {
   // Real paths throughout: the bundler writes its entry point to an in-memory file system at
   // the path it is given, and webpack looks for it at the resolved one (macOS's /var is a link).
   const top = realpathSync(root);
@@ -227,13 +349,19 @@ function bundleZones(root: string, units: readonly Unit[], zones: readonly Unit[
   try {
     const modules = join(links, "node_modules");
     for (const unit of units) {
-      if (unit.manifest.name === undefined) continue;
-      const link = join(modules, unit.manifest.name);
-      mkdirSync(dirname(link), { recursive: true });
+      const name = unit.manifest.name;
+      // Names were validated before; a link never leaves the folder or goes through another link.
+      if (name === undefined || !PACKAGE_NAME.test(name)) continue;
+      const link = join(modules, name);
+      const parent = dirname(link);
+      mkdirSync(parent, { recursive: true });
+      if (parent !== modules && lstatSync(parent).isSymbolicLink())
+        throw new Error(`the link for ${name} would go through another link`);
+      if (existsSync(link)) throw new Error(`two units are named ${name}`);
       symlinkSync(join(top, unit.dir), link, "dir");
     }
     const request: BundleRequest = {
-      zones: zones.map((unit) => ({ zone: unit.dir, entry: join(top, unit.dir, "src/workflows/index.ts") })),
+      zones: entries.map(({ feature, file }) => ({ zone: feature.dir, entry: join(top, file) })),
       modules: [modules, OWN_MODULES],
     };
     const run = spawnSync(process.execPath, [WORKER, JSON.stringify(request)], {
@@ -243,41 +371,137 @@ function bundleZones(root: string, units: readonly Unit[], zones: readonly Unit[
     });
     if (run.error !== undefined) throw run.error;
     if (run.status !== 0) throw new Error(`the bundle worker exited with ${String(run.status)}: ${run.stderr.trim()}`);
-    return readResults(run.stdout);
+    const results = readResults(run.stdout);
+    // Exactly one result per requested entry, in order, or the run proves nothing.
+    if (
+      results.length !== request.zones.length ||
+      results.some((r, i) => r.zone !== request.zones[i]?.zone || r.entry !== request.zones[i]?.entry)
+    )
+      throw new Error("the bundle worker did not report exactly one result per zone entry");
+    return results;
   } finally {
     rmSync(links, { recursive: true, force: true });
   }
 }
 
-/** C7: no source sets `ignoreModules`, and every workflow bundle holds only allowlisted modules. */
+/** Every string target of an `exports` value, but `types` conditions (no code). */
+function targetsOf(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(targetsOf);
+  if (typeof value !== "object" || value === null) return [];
+  return Object.entries(value).flatMap(([condition, target]) => (condition === "types" ? [] : targetsOf(target)));
+}
+
+/** The files a feature's `./workflows` export points to, from the root; or why there are none. */
+function workflowEntries(root: string, unit: Unit): { files: string[] } | { problem: string } {
+  const manifest: unknown = JSON.parse(readFileSync(join(root, unit.dir, "package.json"), "utf8"));
+  const exports = field(manifest, "exports");
+  const value = typeof exports === "object" && exports !== null ? field(exports, "./workflows") : undefined;
+  const targets = [...new Set(targetsOf(value))];
+  if (targets.length === 0) return { problem: "package.json exports no ./workflows target" };
+  const files: string[] = [];
+  for (const target of targets) {
+    const file = posix.normalize(posix.join(unit.dir, target));
+    if (!target.startsWith("./") || !file.startsWith(`${unit.dir}/`))
+      return { problem: `the ./workflows export target ${target} is outside the package` };
+    if (!existsSync(join(root, file)) || !statSync(join(root, file)).isFile())
+      return { problem: `the ./workflows export target ${target} does not exist` };
+    files.push(file);
+  }
+  return { files };
+}
+
+/** Modules with no file the workflow SDK itself leaves out of every bundle. */
+const SDK_IGNORED = ["__temporal_custom_failure_converter", "__temporal_custom_payload_converter"];
+
+/** C7 outcomes by the content of the tree they read: the fixture runs check one tree more than once. */
+const outcomes = new Map<string, Finding[]>();
+
+/** A digest of every file under the root but installs and git's own, links by their target. */
+function treeDigest(root: string): string {
+  const hash = createHash("sha256");
+  const walk = (path: string, rel: string): void => {
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink()) hash.update(`L ${rel} ${readlinkSync(path)}\0`);
+    else if (stat.isDirectory()) {
+      for (const entry of readdirSync(path).sort())
+        if (entry !== "node_modules" && entry !== ".git") walk(join(path, entry), `${rel}/${entry}`);
+    } else {
+      hash.update(`F ${rel}\0`);
+      hash.update(readFileSync(path));
+      hash.update("\0");
+    }
+  };
+  walk(root, "");
+  return hash.digest("hex");
+}
+
+/** C7: no source names `ignoreModules`, and every workflow bundle holds only allowlisted modules. */
 export function checkBundles(root: string, units: readonly Unit[]): Finding[] {
+  const digest = treeDigest(root);
+  const cached = outcomes.get(digest);
+  if (cached !== undefined) return cached;
+  const findings = bundleFindings(root, units);
+  outcomes.set(digest, findings);
+  return findings;
+}
+
+function bundleFindings(root: string, units: readonly Unit[]): Finding[] {
   const findings = ignoreModulesFindings(root);
   const charters = validCharters(root, units);
-  // A zone is a feature whose charter declares one, or that has a workflows folder. Its entry
-  // is `src/workflows/index.ts` (the `./workflows` export); a zone without one is never skipped.
+  for (const unit of units) {
+    const name = unit.manifest.name;
+    if (name !== undefined && !PACKAGE_NAME.test(name))
+      findings.push({
+        check: "C7",
+        rule: "unit-name-invalid",
+        file: `${unit.dir}/package.json`,
+        detail: `the package name ${JSON.stringify(name)} is not an npm package name, so C7 cannot resolve the unit by it. Use a lower-case name or @scope/name`,
+      });
+  }
+  // A zone is a feature whose charter declares one, that has a workflows folder, or that exports one.
   const declared = units.filter((unit) => {
     if (!isFeature(unit)) return false;
     const zone = charters.get(unit.dir)?.workflow;
-    return (zone !== undefined && zone !== "none") || existsSync(join(root, unit.dir, "src/workflows"));
+    return (
+      (zone !== undefined && zone !== "none") ||
+      existsSync(join(root, unit.dir, "src/workflows")) ||
+      (unit.manifest.exports ?? []).includes("./workflows")
+    );
   });
-  const zones = declared.filter((unit) => existsSync(join(root, unit.dir, "src/workflows/index.ts")));
-  for (const unit of declared.filter((u) => !zones.includes(u))) {
-    findings.push({
-      check: "C7",
-      rule: "zone-without-entry",
-      file: `${unit.dir}/src/workflows`,
-      detail:
-        "the workflow zone has no index.ts, so its real bundle cannot be checked. Put the workflows behind src/workflows/index.ts, the ./workflows export",
-    });
+  const entries: Entry[] = [];
+  for (const unit of declared) {
+    const charter = charters.get(unit.dir);
+    for (const { name, allowed } of declaredImports(unit, charter, units)) {
+      if (allowed) continue;
+      findings.push({
+        check: "C7",
+        rule: "workflow-import-not-allowed",
+        file: `${unit.dir}/CHARTER.md`,
+        detail: `workflow.imports names ${name}, which is not the kernel, contracts or a domain, so its code may do I/O. Reach it through an activity and remove it from workflow.imports`,
+      });
+    }
+    const found = workflowEntries(root, unit);
+    if ("problem" in found) {
+      findings.push({
+        check: "C7",
+        rule: "zone-without-entry",
+        file: `${unit.dir}/package.json`,
+        detail: `${found.problem}, so the zone's real bundle cannot be checked. Export the workflows as ./workflows, pointing into src/workflows/`,
+      });
+      continue;
+    }
+    for (const file of found.files) entries.push({ feature: unit, file });
   }
-  if (zones.length === 0) return findings;
+  if (entries.length === 0) return findings;
 
   const top = realpathSync(root);
-  for (const result of bundleZones(root, units, zones)) {
-    const feature = zones.find((unit) => unit.dir === result.zone);
-    if (feature === undefined) throw new Error(`the bundle worker reported an unknown zone ${result.zone}`);
+  const results = bundleEntries(root, units, entries);
+  for (const [index, result] of results.entries()) {
+    const entry = entries[index];
+    if (entry === undefined) throw new Error("the bundle worker reported more results than entries");
+    const { feature, file } = entry;
     const allow = allowlistFor(feature, charters.get(feature.dir), units);
-    const file = `${feature.dir}/src/workflows/index.ts`;
     const outside = new Set<string>();
     for (const module of result.modules) {
       const rel = relative(top, module).split(sep).join("/");
@@ -290,13 +514,35 @@ export function checkBundles(root: string, units: readonly Unit[]): Finding[] {
         continue;
       }
       // The bundler writes its entry point next to the workflows file.
-      if (rel.startsWith(zoneDir(feature)) && rel.endsWith("-autogenerated-entrypoint.cjs")) continue;
+      if (rel.startsWith(`${posix.dirname(file)}/`) && rel.endsWith("-autogenerated-entrypoint.cjs")) continue;
       if (
         rel.startsWith("../") ||
         rel.includes("/node_modules/") ||
         !allow.workspace.some((prefix) => rel.startsWith(prefix))
       )
         outside.add(rel);
+    }
+    // A module with no file is allowed only when the SDK itself leaves it out, or when it is a
+    // dynamic-import context inside the allowlist (the files it may load are judged above).
+    for (const other of result.others) {
+      const [kind = "", ...rest] = other.split(" ");
+      const identifier = rest.join(" ");
+      if (kind === "RawModule" && identifier.startsWith("ignored|")) {
+        const [, context = "", request = ""] = identifier.split("|");
+        const sdk = packageOf(context.split(sep).join("/"));
+        if (sdk !== undefined && allow.packages.includes(sdk) && SDK_IGNORED.includes(request)) continue;
+        outside.add(`the ignored module ${request}`);
+        continue;
+      }
+      if (kind === "ContextModule") {
+        const context = relative(top, identifier.split("|")[0] ?? "")
+          .split(sep)
+          .join("/");
+        if (allow.workspace.some((prefix) => `${context}/`.startsWith(prefix))) continue;
+        outside.add(`a dynamic import context ${context}`);
+        continue;
+      }
+      outside.add(`a ${kind} module ${identifier}`);
     }
     for (const module of [...outside].sort()) {
       findings.push({
@@ -309,6 +555,9 @@ export function checkBundles(root: string, units: readonly Unit[]): Finding[] {
     // A failed bundle with nothing outside the allowlist cannot be checked: never a pass.
     if (result.error !== undefined && outside.size === 0)
       throw new Error(`${file} does not bundle: ${result.error.split("\n")[0]}`);
+    // A bundle that does not hold its own entry did not bundle what production loads.
+    if (result.error === undefined && !result.modules.includes(join(top, file)))
+      throw new Error(`the bundle of ${file} does not hold its entry`);
   }
   return findings;
 }

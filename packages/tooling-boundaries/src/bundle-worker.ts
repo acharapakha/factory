@@ -3,8 +3,8 @@
 // so the gate stays synchronous and webpack's state never leaks between runs.
 //
 // argv[2]: JSON `{ zones: [{ zone, entry }], modules: [dir] }`, where `entry` is the absolute
-// path of the zone's `index.ts` and `modules` are extra folders to resolve packages from.
-// stdout: JSON `[{ zone, modules: [absolute path], error? }]`.
+// path of the zone's `./workflows` export target and `modules` are extra folders to resolve packages from.
+// stdout: JSON `[{ zone, entry, modules: [absolute path], others: [module], error? }]`.
 
 import { bundleWorkflowCode, DefaultLogger } from "@temporalio/worker";
 
@@ -33,18 +33,34 @@ export interface BundleRequest {
 
 export interface BundleResult {
   readonly zone: string;
+  /** The entry this result bundled, as the request named it. */
+  readonly entry: string;
+  /** The files webpack resolved into the bundle. */
   readonly modules: readonly string[];
+  /** Modules with no file (context, external, raw), as `<class> <identifier>`. */
+  readonly others: readonly string[];
   readonly error?: string;
 }
 
-/** Records the resource of every module webpack built, as the bundle's module list. */
-function moduleList(into: Set<string>): Plugin {
+/** What webpack calls a module without a file: its identifier, or its class name. */
+function describe(module: object): string {
+  const identifier: unknown = Reflect.get(module, "identifier");
+  if (typeof identifier === "function") {
+    const value: unknown = Reflect.apply(identifier, module, []);
+    if (typeof value === "string") return value;
+  }
+  return `<${module.constructor.name}>`;
+}
+
+/** Records the resource of every module webpack built, and names each module without one. */
+function moduleList(into: Set<string>, others: Set<string>): Plugin {
   return {
     apply(compiler: Compiler): void {
       compiler.hooks.compilation.tap("boundaries-c7", (compilation) => {
         compilation.hooks.finishModules.tap("boundaries-c7", (modules) => {
           for (const module of modules) {
             if ("resource" in module && typeof module.resource === "string") into.add(module.resource);
+            else others.add(`${module.constructor.name} ${describe(module)}`);
           }
         });
       });
@@ -56,13 +72,14 @@ async function bundle(request: BundleRequest): Promise<BundleResult[]> {
   const results: BundleResult[] = [];
   for (const { zone, entry } of request.zones) {
     const modules = new Set<string>();
+    const others = new Set<string>();
     const log: string[] = [];
     // The hook only observes, and adds folders to resolve from after the bundler's own: it
     // changes nothing the bundler forbids, and sets no ignoreModules.
     const webpackConfigHook = (config: Config): Config => ({
       ...config,
       resolve: { ...config.resolve, modules: [...(config.resolve?.modules ?? []), ...request.modules] },
-      plugins: [...(config.plugins ?? []), moduleList(modules)],
+      plugins: [...(config.plugins ?? []), moduleList(modules, others)],
     });
     try {
       await bundleWorkflowCode({
@@ -70,10 +87,16 @@ async function bundle(request: BundleRequest): Promise<BundleResult[]> {
         logger: new DefaultLogger("ERROR", (entry) => log.push(entry.message)),
         webpackConfigHook,
       });
-      results.push({ zone, modules: [...modules].sort() });
+      results.push({ zone, entry, modules: [...modules].sort(), others: [...others].sort() });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      results.push({ zone, modules: [...modules].sort(), error: [message, ...log].join("\n") });
+      results.push({
+        zone,
+        entry,
+        modules: [...modules].sort(),
+        others: [...others].sort(),
+        error: [message, ...log].join("\n"),
+      });
     }
   }
   return results;
