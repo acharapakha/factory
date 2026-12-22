@@ -209,6 +209,9 @@ importers:
       '@acharapakha/factory-contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../../packages/ports
 
   apps/cli: {}
 

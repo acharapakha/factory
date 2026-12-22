@@ -53,7 +53,7 @@
       "family": "bootstrap",
       "name": "BootstrapProblem",
       "major": 1,
-      "digest": "sha256:7b99a6f939b464b18c9e522adb03aee34c3265a5b5becc77289435be9753fe19"
+      "digest": "sha256:db4f14e42439c53407f33c369dd4e918bf11b02df75f2b800322093a3956c3eb"
     },
     "urn:factory:bootstrap:VersionsResponse:1": {
       "family": "bootstrap",
@@ -5220,7 +5220,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:LeaseAcquireInput:1",
@@ -5248,7 +5249,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "attempt_superseded",
-        "unroutable"
+        "unroutable",
+        "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
@@ -5273,7 +5275,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "IDEMPOTENCY_CONFLICT",
-        "stale_revision"
+        "stale_revision",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:human-desk:AskDesk:1",
@@ -5300,7 +5303,8 @@
         "project_required",
         "attempt_superseded",
         "MIGRATION_REQUIRED",
-        "runtime_revoked"
+        "runtime_revoked",
+        "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
@@ -5324,7 +5328,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:attach:AttachClosePayload:1",
@@ -5348,7 +5353,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "IDEMPOTENCY_CONFLICT",
-        "stale_revision"
+        "stale_revision",
+        "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
@@ -5372,7 +5378,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:LeaseForceReleaseInput:1",
@@ -5396,7 +5403,8 @@
         "unsupported_version",
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
-        "project_required"
+        "project_required",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:ApprovalView:1",
@@ -5416,7 +5424,8 @@
         "unsupported_version",
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
-        "project_required"
+        "project_required",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:ApprovalChallenge:1",
@@ -5438,7 +5447,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "quarantined",
         "redacted",
-        "transcript_expired"
+        "transcript_expired",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:attach:AttachViewResponse:1",
@@ -5458,7 +5468,8 @@
         "access_denied",
         "unsupported_version",
         "client_too_old",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
@@ -5479,7 +5490,8 @@
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
-        "cursor_expired"
+        "cursor_expired",
+        "login_unavailable"
       ],
       "status": 200,
       "inputSchemaId": "urn:factory:human-desk:ConversationInput:1",
@@ -5503,7 +5515,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "quarantined",
-        "redacted"
+        "redacted",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:DeskEvidence:1",
@@ -5523,7 +5536,8 @@
         "unsupported_version",
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
-        "project_required"
+        "project_required",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:HumanStepView:1",
@@ -5544,7 +5558,8 @@
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
-        "cursor_expired"
+        "cursor_expired",
+        "login_unavailable"
       ],
       "status": 200,
       "inputSchemaId": "urn:factory:human-desk:InboxInput:1",
@@ -5566,7 +5581,8 @@
         "unsupported_version",
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
-        "project_required"
+        "project_required",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:DeskEntry:1",
@@ -5586,7 +5602,8 @@
         "unsupported_version",
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 200,
       "inputSchemaId": "urn:factory:tools:LeaseQueuePositionInput:1",
@@ -5607,7 +5624,8 @@
         "access_denied",
         "unsupported_version",
         "client_too_old",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:commands:MachineCommandReceipt:1",
@@ -5626,7 +5644,8 @@
         "access_denied",
         "unsupported_version",
         "client_too_old",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:usage:SpendRollup:1",
@@ -5660,7 +5679,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "quarantined",
         "redacted",
-        "transcript_expired"
+        "transcript_expired",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:evidence:WorkContext:1",
@@ -5682,7 +5702,8 @@
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
         "POLICY_STORE_UNAVAILABLE",
-        "project_required"
+        "project_required",
+        "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
@@ -5707,7 +5728,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "IDEMPOTENCY_CONFLICT",
-        "stale_revision"
+        "stale_revision",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:human-desk:IssueApprovalChallenge:1",
@@ -5730,7 +5752,8 @@
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
-        "cursor_expired"
+        "cursor_expired",
+        "login_unavailable"
       ],
       "status": 200,
       "inputSchemaId": "urn:factory:human-desk:HumanStepListInput:1",
@@ -5752,7 +5775,8 @@
         "unsupported_version",
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 200,
       "inputSchemaId": "urn:factory:tools:LeaseListInput:1",
@@ -5779,7 +5803,8 @@
         "project_required",
         "attempt_superseded",
         "MIGRATION_REQUIRED",
-        "runtime_revoked"
+        "runtime_revoked",
+        "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
@@ -5803,7 +5828,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
-        "quarantined"
+        "quarantined",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:ResourceRegisterInput:1",
@@ -5828,7 +5854,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:LeaseReleaseInput:1",
@@ -5853,7 +5880,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:LeaseRenewInput:1",
@@ -5878,7 +5906,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:attach:AttachInteractivePayload:1",
@@ -5905,7 +5934,8 @@
         "project_required",
         "attempt_superseded",
         "MIGRATION_REQUIRED",
-        "runtime_revoked"
+        "runtime_revoked",
+        "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
@@ -5928,7 +5958,8 @@
         "unsupported_version",
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:ResourceRetireInput:1",
@@ -5957,7 +5988,8 @@
         "project_required",
         "attempt_superseded",
         "MIGRATION_REQUIRED",
-        "runtime_revoked"
+        "runtime_revoked",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:work:StopWork:1",
@@ -5981,7 +6013,8 @@
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
         "POLICY_STORE_UNAVAILABLE",
-        "project_required"
+        "project_required",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:security:SubmitApprovalDecision:1",
@@ -6004,7 +6037,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:attach:AttachInstructionPayload:1",
@@ -6033,7 +6067,8 @@
         "project_required",
         "attempt_superseded",
         "MIGRATION_REQUIRED",
-        "runtime_revoked"
+        "runtime_revoked",
+        "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
@@ -6058,7 +6093,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "IDEMPOTENCY_CONFLICT",
-        "stale_revision"
+        "stale_revision",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:human-desk:WithdrawApproval:1",

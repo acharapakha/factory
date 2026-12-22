@@ -36,12 +36,14 @@ const schema31 = {
       maximum: 599,
     },
     code: {
-      description: "rate_limited is reserved; nothing produces it in major 1.",
+      description:
+        "rate_limited is reserved; nothing produces it in major 1. For login_unavailable, the caller's login could not be checked, it may still be valid.",
       type: "string",
       pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$",
       "x-factory-open": true,
       "x-extensible-enum": [
         "unauthenticated",
+        "login_unavailable",
         "client_too_old",
         "unsupported_version",
         "invalid_request",

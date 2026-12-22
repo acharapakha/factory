@@ -76,7 +76,11 @@ function load(root: string): Operation[] | Finding {
       "Fix the file to match scripts/operations.schema.json",
     );
   }
-  return parsed.operations;
+  return parsed.operations.map((operation) =>
+    operation.scope === "bootstrap" || operation.problems.includes("login_unavailable")
+      ? operation
+      : { ...operation, problems: [...operation.problems, "login_unavailable"] },
+  );
 }
 
 export function catalogueOperations(root: string, schemas: ReadonlyMap<string, { readonly digest: string }>) {
@@ -309,6 +313,38 @@ function envelopeId(o: Operation) {
   return `urn:factory:commands:${envelope(o)}Of${parseId(o.inputSchemaId ?? "")?.name}:1`;
 }
 
+function inputMetadata(o: Operation, byId: ReadonlyMap<string, JsonObject>) {
+  const { inputSchemaId: schemaId } = o;
+  const schema = schemaId && byId.get(schemaId);
+  const properties = schema && isObject(schema.properties) ? schema.properties : {};
+  if (schemaId && o.method !== "GET") {
+    const command = byId.get(envelopeId(o));
+    if (!isObject(command?.properties) || !Array.isArray(command.required)) throw new Error("Missing command envelope");
+    const required = command.required;
+    const fields = Object.entries(command.properties).flatMap(([name, field]) =>
+      isObject(field) && typeof field.$ref === "string"
+        ? [{ name, schemaId: field.$ref, required: required.includes(name) }]
+        : [],
+    );
+    const targets = pathParameterNames(o.path).filter((name) => name === "resourceId" || name === "leaseId");
+    return { kind: "command", schemaId, fields, targets, matchCommandId: Object.hasOwn(properties, "commandId") };
+  }
+  if (schemaId) {
+    const fields = readFields(o, schema || undefined)?.map(({ name, in: location }) => {
+      const property = properties[name];
+      return { name, in: location, integer: isObject(property) && property.type === "integer" };
+    });
+    if (!fields) throw new Error("Missing read input");
+    return { kind: "fields", schemaId, fields };
+  }
+  const name = queryOf(o);
+  if (!name) return null;
+  const result = byId.get(o.outputSchemaId)?.properties;
+  const field = isObject(result) ? result[name] : undefined;
+  if (!isObject(field) || !Array.isArray(field.enum)) throw new Error("Missing query choices");
+  return { kind: "choice", name, choices: field.enum };
+}
+
 function build(root: string, report: (line: string) => void = () => {}) {
   const documents = new Map<string, string>();
   const rows = load(root);
@@ -360,8 +396,16 @@ function build(root: string, report: (line: string) => void = () => {}) {
     } else documents.set(file, formatJson(doc, file));
   }
   documents.set(SDK, formatText(renderSdk(served, schemas), SDK));
+  const byId = new Map(published.map(({ schema }) => [String(schema.$id), schema]));
   const operations = served
-    .map(({ operationId, method, path, scope, status }) => ({ operationId, method, path, scope, status }))
+    .map((o) => ({
+      operationId: o.operationId,
+      method: o.method,
+      path: o.path,
+      scope: o.scope,
+      status: o.status,
+      input: inputMetadata(o, byId),
+    }))
     .sort((a, b) => (a.operationId < b.operationId ? -1 : 1));
   documents.set(
     OPERATIONS,

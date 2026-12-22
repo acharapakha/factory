@@ -6,6 +6,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/leases",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:tools:LeaseAcquireInput:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:tools:LeaseAcquireInput:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "AnswerAsk",
@@ -13,6 +25,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/pipelines/{id}/answers",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:human-desk:AnswerAsk:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:human-desk:AnswerAsk:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "AskDesk",
@@ -20,6 +44,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/work/{id}/conversation",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:human-desk:AskDesk:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:human-desk:AskDesk:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "CancelWork",
@@ -27,6 +63,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/work/{id}/commands/cancel",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:work:CancelWork:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:work:CancelWork:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "CloseAttach",
@@ -34,6 +82,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/runs/{id}/attach/close",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:attach:AttachClosePayload:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:attach:AttachClosePayload:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "DiscardDraft",
@@ -41,6 +101,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/work/{id}/drafts/{draftId}/discard",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:human-desk:DiscardDraft:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:human-desk:DiscardDraft:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "ForceReleaseLease",
@@ -48,6 +120,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/leases/{leaseId}/force-release",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:tools:LeaseForceReleaseInput:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:tools:LeaseForceReleaseInput:1", required: true },
+      ],
+      targets: ["leaseId"],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "GetApproval",
@@ -55,6 +139,7 @@ export const operations = [
     path: "/v1/projects/{projectId}/approvals/{id}",
     scope: "project",
     status: 200,
+    input: null,
   },
   {
     operationId: "GetApprovalChallenge",
@@ -62,6 +147,7 @@ export const operations = [
     path: "/v1/projects/{projectId}/approvals/{id}/challenge",
     scope: "project",
     status: 200,
+    input: null,
   },
   {
     operationId: "GetAttachInstructions",
@@ -69,6 +155,7 @@ export const operations = [
     path: "/v1/projects/{projectId}/runs/{id}/attach",
     scope: "project",
     status: 200,
+    input: null,
   },
   {
     operationId: "GetCommand",
@@ -76,6 +163,7 @@ export const operations = [
     path: "/v1/projects/{projectId}/commands/{commandId}",
     scope: "project",
     status: 200,
+    input: null,
   },
   {
     operationId: "GetConversation",
@@ -83,6 +171,16 @@ export const operations = [
     path: "/v1/projects/{projectId}/work/{id}/conversation",
     scope: "project",
     status: 200,
+    input: {
+      kind: "fields",
+      schemaId: "urn:factory:human-desk:ConversationInput:1",
+      fields: [
+        { name: "runId", in: "query", integer: false },
+        { name: "limit", in: "query", integer: true },
+        { name: "cursor", in: "query", integer: false },
+        { name: "snapshotId", in: "query", integer: false },
+      ],
+    },
   },
   {
     operationId: "GetEntryEvidence",
@@ -90,6 +188,7 @@ export const operations = [
     path: "/v1/projects/{projectId}/inbox/{entryId}/evidence/{id}",
     scope: "project",
     status: 200,
+    input: null,
   },
   {
     operationId: "GetHumanStep",
@@ -97,14 +196,32 @@ export const operations = [
     path: "/v1/projects/{projectId}/human-steps/{id}",
     scope: "project",
     status: 200,
+    input: null,
   },
-  { operationId: "GetInbox", method: "GET", path: "/v1/projects/{projectId}/inbox", scope: "project", status: 200 },
+  {
+    operationId: "GetInbox",
+    method: "GET",
+    path: "/v1/projects/{projectId}/inbox",
+    scope: "project",
+    status: 200,
+    input: {
+      kind: "fields",
+      schemaId: "urn:factory:human-desk:InboxInput:1",
+      fields: [
+        { name: "state", in: "query", integer: false },
+        { name: "limit", in: "query", integer: true },
+        { name: "cursor", in: "query", integer: false },
+        { name: "snapshotId", in: "query", integer: false },
+      ],
+    },
+  },
   {
     operationId: "GetInboxEntry",
     method: "GET",
     path: "/v1/projects/{projectId}/inbox/{entryId}",
     scope: "project",
     status: 200,
+    input: null,
   },
   {
     operationId: "GetLeaseQueuePosition",
@@ -112,6 +229,11 @@ export const operations = [
     path: "/v1/projects/{projectId}/leases/queue/{requestId}",
     scope: "project",
     status: 200,
+    input: {
+      kind: "fields",
+      schemaId: "urn:factory:tools:LeaseQueuePositionInput:1",
+      fields: [{ name: "requestId", in: "path", integer: false }],
+    },
   },
   {
     operationId: "GetMachineCommand",
@@ -119,6 +241,7 @@ export const operations = [
     path: "/v1/instance/commands/{commandId}",
     scope: "instance",
     status: 200,
+    input: null,
   },
   {
     operationId: "GetSpend",
@@ -126,14 +249,16 @@ export const operations = [
     path: "/v1/projects/{projectId}/work/{id}/spend",
     scope: "project",
     status: 200,
+    input: { kind: "choice", name: "scope", choices: ["own", "chain"] },
   },
-  { operationId: "GetVersions", method: "GET", path: "/versions", scope: "bootstrap", status: 200 },
+  { operationId: "GetVersions", method: "GET", path: "/versions", scope: "bootstrap", status: 200, input: null },
   {
     operationId: "GetWorkContext",
     method: "GET",
     path: "/v1/projects/{projectId}/work/{id}/context",
     scope: "project",
     status: 200,
+    input: { kind: "choice", name: "depth", choices: ["summary", "decisions", "full"] },
   },
   {
     operationId: "HumanReport",
@@ -141,6 +266,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/human-steps/{id}/reports",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:human-desk:HumanReportRequest:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:human-desk:HumanReportRequest:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: true,
+    },
   },
   {
     operationId: "IssueApprovalChallenge",
@@ -148,6 +285,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/approvals/{id}/challenges",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:human-desk:IssueApprovalChallenge:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:human-desk:IssueApprovalChallenge:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "ListHumanSteps",
@@ -155,14 +304,52 @@ export const operations = [
     path: "/v1/projects/{projectId}/human-steps",
     scope: "project",
     status: 200,
+    input: {
+      kind: "fields",
+      schemaId: "urn:factory:human-desk:HumanStepListInput:1",
+      fields: [
+        { name: "state", in: "query", integer: false },
+        { name: "limit", in: "query", integer: true },
+        { name: "cursor", in: "query", integer: false },
+      ],
+    },
   },
-  { operationId: "ListLeases", method: "GET", path: "/v1/projects/{projectId}/leases", scope: "project", status: 200 },
+  {
+    operationId: "ListLeases",
+    method: "GET",
+    path: "/v1/projects/{projectId}/leases",
+    scope: "project",
+    status: 200,
+    input: {
+      kind: "fields",
+      schemaId: "urn:factory:tools:LeaseListInput:1",
+      fields: [
+        { name: "resourceId", in: "query", integer: false },
+        { name: "kind", in: "query", integer: false },
+        { name: "state", in: "query", integer: false },
+        { name: "limit", in: "query", integer: true },
+        { name: "cursor", in: "query", integer: false },
+      ],
+    },
+  },
   {
     operationId: "PauseWork",
     method: "POST",
     path: "/v1/projects/{projectId}/work/{id}/commands/pause",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:work:PauseWork:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:work:PauseWork:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "RegisterResource",
@@ -170,6 +357,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/resources",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:tools:ResourceRegisterInput:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:tools:ResourceRegisterInput:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: true,
+    },
   },
   {
     operationId: "ReleaseLease",
@@ -177,6 +376,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/leases/{leaseId}/release",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:tools:LeaseReleaseInput:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:tools:LeaseReleaseInput:1", required: true },
+      ],
+      targets: ["leaseId"],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "RenewLease",
@@ -184,6 +395,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/leases/{leaseId}/renew",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:tools:LeaseRenewInput:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:tools:LeaseRenewInput:1", required: true },
+      ],
+      targets: ["leaseId"],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "RequestInteractiveAttach",
@@ -191,6 +414,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/runs/{id}/attach/interactive",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:attach:AttachInteractivePayload:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:attach:AttachInteractivePayload:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "ResumeWork",
@@ -198,6 +433,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/work/{id}/commands/resume",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:work:ResumeWork:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:work:ResumeWork:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "RetireResource",
@@ -205,6 +452,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/resources/{resourceId}/retire",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:tools:ResourceRetireInput:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:tools:ResourceRetireInput:1", required: true },
+      ],
+      targets: ["resourceId"],
+      matchCommandId: true,
+    },
   },
   {
     operationId: "StopWork",
@@ -212,6 +471,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/work/{id}/commands/stop",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:work:StopWork:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:work:StopWork:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "SubmitApprovalDecision",
@@ -219,6 +490,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/approvals/{id}/responses",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:security:SubmitApprovalDecision:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:security:SubmitApprovalDecision:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "SubmitAttachInstruction",
@@ -226,6 +509,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/runs/{id}/attach/instructions",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:attach:AttachInstructionPayload:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:attach:AttachInstructionPayload:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "SubmitSteer",
@@ -233,6 +528,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/work/{id}/commands/steer",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:work:SubmitSteer:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:work:SubmitSteer:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "WithdrawApproval",
@@ -240,6 +547,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/approvals/{id}/withdraw",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:human-desk:WithdrawApproval:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:human-desk:WithdrawApproval:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
 ] as const;
 export type HttpOperation = (typeof operations)[number];
