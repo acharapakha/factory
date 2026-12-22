@@ -1,0 +1,11 @@
+{
+  "description": "A machine key that also names a project: rejected",
+  "input": {
+    "variant": "machine",
+    "instanceId": "inst-1",
+    "projectId": "proj-1",
+    "principalScopeId": "principal-1",
+    "commandId": "cmd-1"
+  },
+  "rejected": true
+}

@@ -1,0 +1,7 @@
+{
+  "description": "A bare commandId: rejected",
+  "input": {
+    "commandId": "cmd-1"
+  },
+  "rejected": true
+}

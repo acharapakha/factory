@@ -1,0 +1,10 @@
+{
+  "description": "A project key without its principal scope: rejected, a partial key is never hashed",
+  "input": {
+    "variant": "project",
+    "instanceId": "inst-1",
+    "projectId": "proj-1",
+    "commandId": "cmd-1"
+  },
+  "rejected": true
+}
