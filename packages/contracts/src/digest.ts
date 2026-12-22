@@ -11,7 +11,7 @@ import { validateCommandReceiptKey } from "../generated/validators/commands.js";
 import { validateDigest } from "../generated/validators/common.js";
 import { validatePackManifest, validateWorkTypePackEntry } from "../generated/validators/packs.js";
 import { validateApprovalStepScope } from "../generated/validators/security.js";
-import { canonicalJson, type JsonValue, plainJson } from "./canonical.ts";
+import { canonicalJson, type JsonValue, plainJson, sortSet } from "./canonical.ts";
 import { declaredFiles, type PackFile } from "./rules-pack.ts";
 
 export type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
@@ -170,6 +170,41 @@ export function commandKey(key: CommandReceiptKey): string {
   return uuidV5(COMMAND_KEY_NAMESPACE, canonicalJson(snapshot));
 }
 
+// Array fields marked x-factory-set in the pack schemas and WorkDefinition. The other
+// arrays (including stage bindings, edges and provider chains) retain their order.
+const PACK_SETS = new Set([
+  "roles",
+  "policyPresets",
+  "workTypes",
+  "commonSkills",
+  "commonTools",
+  "hardDenyFloor",
+  "defaultTrustSources",
+  "distinctProviderFrom",
+  "modes",
+  "skills",
+  "tools",
+  "permittedEffectClasses",
+  "extraHardDeny",
+  "workTypeSkills",
+  "workTypeTools",
+  "policy.hard_deny",
+  "warnPercent",
+  "allowedDetourRoles",
+  "gates",
+  "completionPredicates",
+  "linkedAdmissionRules",
+]);
+
+function normalizePack(value: JsonValue, field = ""): JsonValue {
+  if (Array.isArray(value)) {
+    const items = value.map((item: JsonValue) => normalizePack(item));
+    return PACK_SETS.has(field) ? sortSet(items) : items;
+  }
+  if (!isJsonObject(value)) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, normalizePack(child, key)]));
+}
+
 /** Parsed authoring content, independent of comments and file enumeration order. Archive pins use digestBytes. */
 export function packContentDigest(manifest: PackManifest, files: readonly PackFile[]): Digest {
   const header = plainJson(manifest);
@@ -177,7 +212,8 @@ export function packContentDigest(manifest: PackManifest, files: readonly PackFi
   const declared = declaredFiles(header);
   const remaining = new Map(declared.map(({ path, validate }) => [path, validate]));
   const snapshot = plainJson(files);
-  if (!Array.isArray(snapshot) || remaining.size !== declared.length) throw new TypeError("invalid pack file list");
+  if (!Array.isArray(snapshot) || remaining.size !== declared.length || remaining.has("pack.yaml"))
+    throw new TypeError("invalid pack file list");
   const sorted = snapshot.map((item: JsonValue) => {
     if (
       !isJsonObject(item) ||
@@ -191,7 +227,7 @@ export function packContentDigest(manifest: PackManifest, files: readonly PackFi
   });
   if (remaining.size > 0) throw new TypeError("missing pack file");
   sorted.sort((a, b) => (a.path < b.path ? -1 : 1));
-  return digest({ manifest: header, files: sorted });
+  return digest(normalizePack({ manifest: header, files: sorted }));
 }
 
 /** Admission hashes the resolved entry together with the exact two archive identities. */
@@ -209,5 +245,5 @@ export function effectiveWorkDefinitionDigest(input: {
     !validateWorkTypePackEntry(snapshot.effectiveEntry)
   )
     throw new TypeError("invalid effective work definition or archive digest");
-  return digest(snapshot);
+  return digest(normalizePack(snapshot));
 }

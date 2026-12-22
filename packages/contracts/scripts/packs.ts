@@ -1,8 +1,8 @@
 // Dev-only pack gate. Load only regular files found under the pack root, then check the
 // generated schemas, the existing work graph rules and finally the bundle's cross-references.
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
-import { parseDocument, visit } from "yaml";
+import { basename, dirname, join, resolve } from "node:path";
+import { LineCounter, parseDocument, visit } from "yaml";
 import type { ToolCatalogueEntry } from "../generated/index.ts";
 import { validatePackManifest } from "../generated/validators/packs.js";
 import { validateToolCatalogueEntry } from "../generated/validators/tools.js";
@@ -37,9 +37,9 @@ function reporter(out: Finding[], file: string) {
   };
 }
 
-function readPack(root: string, dir: string, out: Finding[]): Pack | undefined {
+function readPack(dir: string, out: Finding[]): Pack | undefined {
   const folder = basename(dir);
-  const at = (path: string) => reporter(out, relative(root, join(dir, path)));
+  const at = (path: string) => reporter(out, join(folder, path));
   const header = at("pack.yaml");
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
     header("pack-data-only", "/", "pack root is not a directory", "Supply a regular pack directory");
@@ -61,26 +61,40 @@ function readPack(root: string, dir: string, out: Finding[]): Pack | undefined {
       report("pack-data-only", "/", "declared file is missing or unsafe", "Supply a regular file inside the pack");
       return;
     }
-    try {
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(join(dir, path)));
-      const doc = parseDocument(text, { uniqueKeys: true, prettyErrors: false, stringKeys: true });
-      const issue = doc.errors[0] ?? doc.warnings[0];
-      if (issue) throw issue;
-      const before = out.length;
-      visit(doc, {
-        Scalar(_, scalar) {
-          if (typeof scalar.value === "number") checkPackNumber(scalar.value, scalar.source, scalar.range?.[0], report);
-        },
-      });
-      return out.length === before ? plainJson(doc.toJS({ maxAliasCount: 0 })) : undefined;
-    } catch (e) {
+    const lines = new LineCounter();
+    const invalid = (offset = 0) => {
       report(
         "parse",
         "/",
-        e instanceof Error ? e.message : "invalid YAML",
+        `invalid YAML at line ${lines.linePos(offset).line || 1}`,
         "Write one UTF-8 YAML document with unique keys and no aliases",
       );
-      return;
+      return undefined;
+    };
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(join(dir, path)));
+      const doc = parseDocument(text, { uniqueKeys: true, prettyErrors: false, stringKeys: true, lineCounter: lines });
+      const issue = doc.errors[0] ?? doc.warnings[0];
+      if (issue) return invalid(issue.pos[0]);
+      const before = out.length;
+      visit(doc, {
+        Alias(_, alias) {
+          invalid(alias.range?.[0]);
+          return visit.BREAK;
+        },
+        Scalar(_, scalar) {
+          const offset = scalar.range?.[0] ?? 0;
+          if (typeof scalar.value === "number")
+            checkPackNumber(scalar.value, scalar.source, lines.linePos(offset).line, report);
+          if (typeof scalar.value === "string" && !scalar.value.isWellFormed()) {
+            invalid(offset);
+            return visit.BREAK;
+          }
+        },
+      });
+      return out.length === before ? plainJson(doc.toJS({ maxAliasCount: 0 })) : undefined;
+    } catch {
+      return invalid();
     }
   }
   const manifest = read("pack.yaml");
@@ -167,11 +181,10 @@ function validate(root: string, dirs: readonly string[], mode: PackCheckMode) {
   }
   const packs: Pack[] = [];
   for (const dir of dirs) {
-    const pack = readPack(root, dir, findings);
+    const pack = readPack(dir, findings);
     if (pack) packs.push(pack);
   }
-  const at = (folder: string, path: string) =>
-    reporter(findings, relative(root, join(dirname(dirs[0] ?? root), folder, path)));
+  const at = (folder: string, path: string) => reporter(findings, join(folder, path));
   if (!findings.length) {
     for (const pack of packs) {
       for (const { path, value } of [{ path: "pack.yaml", value: pack.manifest }, ...pack.files]) {
@@ -183,8 +196,8 @@ function validate(root: string, dirs: readonly string[], mode: PackCheckMode) {
   let pending: string[] = [];
   if (packs.length && !findings.length) {
     const tools = toolCatalogue(root, mode);
-    const setting = packSettings(root, validatorAjv(expand(schemas), { formats }));
-    pending = checkPackRules(packs, { tools, setting }, mode, at);
+    const settings = packSettings(root, validatorAjv(expand(schemas), { formats }));
+    pending = checkPackRules(packs, { tools, ...settings }, mode, at);
   }
   return { findings: [...schemaIssues, ...findings], packs, pending };
 }

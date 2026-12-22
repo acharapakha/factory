@@ -199,8 +199,7 @@ test("commandKey matches the command-key vectors and refuses a partial or foreig
   assert.equal(keys.size, 7, "v01 and v05 share a key; every other vector has its own");
 });
 
-// Why: filesystem enumeration order must not change the digest shared by pack authors.
-test("pack content hashes the manifest and parsed files in path order", () => {
+function contentVector() {
   const v = readJson(join(FIXTURES, "packs/v01-content.json"));
   const input = field(v, "input");
   const manifest = field(input, "manifest");
@@ -211,9 +210,28 @@ test("pack content hashes the manifest and parsed files in path order", () => {
     assert.ok(validateWorkTypePackEntry(value));
     return { path: text(field(item, "path")), value };
   });
-  assert.equal(packContentDigest(manifest, entries), field(field(v, "expect"), "digest"));
+  return { manifest, entries, expected: field(field(v, "expect"), "digest") };
+}
+
+// Why: filesystem enumeration and set order must not change the digest shared by pack authors.
+test("pack content hashes the manifest and parsed files in path order", () => {
+  const { manifest, entries, expected } = contentVector();
+  assert.equal(packContentDigest(manifest, entries), expected);
+  manifest.contents.workTypes.reverse();
+  assert.equal(packContentDigest(manifest, entries), expected);
+  for (const { value } of entries) value.defaultBudget.warnPercent.reverse();
+  assert.equal(packContentDigest(manifest, entries), expected);
   assert.throws(() => packContentDigest(manifest, [...entries, ...entries]));
   assert.throws(() => packContentDigest(manifest, entries.slice(1)));
+});
+
+test("pack.yaml cannot be one of its own files", () => {
+  const { manifest, entries } = contentVector();
+  const first = entries[0];
+  assert.ok(first);
+  first.path = "pack.yaml";
+  manifest.contents.workTypes[0] = first.path;
+  assert.throws(() => packContentDigest(manifest, entries), /invalid pack file list/);
 });
 
 // Why: changing either archive or a resolved override must invalidate an admission record.
@@ -231,6 +249,14 @@ test("the effective digest binds both archive pins and the entire effective entr
   const record = { packArchiveDigest, corePackArchiveDigest, effectiveEntry };
   const expected = field(field(v, "expect"), "digest");
   assert.equal(effectiveWorkDefinitionDigest(record), expected);
+  effectiveEntry.defaultBudget.warnPercent.reverse();
+  assert.equal(effectiveWorkDefinitionDigest(record), expected);
+  assert.deepEqual(effectiveEntry.defaultBudget.warnPercent, [200, 100, 50]);
+  const chain = ["a", "b"];
+  const bound = { ...effectiveEntry, settingsDefaults: { "project.bindings.{role}": { lead: { chain } } } };
+  const ordered = effectiveWorkDefinitionDigest({ ...record, effectiveEntry: bound });
+  chain.reverse();
+  assert.notEqual(effectiveWorkDefinitionDigest({ ...record, effectiveEntry: bound }), ordered);
   assert.notEqual(effectiveWorkDefinitionDigest({ ...record, packArchiveDigest: corePackArchiveDigest }), expected);
   assert.notEqual(effectiveWorkDefinitionDigest({ ...record, corePackArchiveDigest: packArchiveDigest }), expected);
   assert.notEqual(
