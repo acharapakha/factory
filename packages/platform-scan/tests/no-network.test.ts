@@ -2,7 +2,7 @@
 // operation (sandbox-exec on macOS, a new network namespace on Linux), gives the same result.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { test } from "node:test";
 import { PROVIDER_TOKENS } from "./support/fixtures.ts";
@@ -10,11 +10,23 @@ import { PROVIDER_TOKENS } from "./support/fixtures.ts";
 const script = join(import.meta.dirname, "support", "scan-once.ts");
 const input = Object.values(PROVIDER_TOKENS).join("\n");
 
+/** A new, empty network namespace. */
+function linuxPrefix(): string[] {
+  const unprivileged = ["unshare", "--user", "--map-root-user", "--net"];
+  if (spawnSync(unprivileged[0] as string, [...unprivileged.slice(1), "true"]).status === 0) return unprivileged;
+  // Ubuntu 24.04 (the CI runners) forbids unprivileged user namespaces: create the network
+  // namespace with sudo, then drop back to this user before running anything.
+  const uid = process.getuid?.();
+  const gid = process.getgid?.();
+  if (uid === undefined || gid === undefined) throw new Error("no uid on this platform");
+  return ["sudo", "-n", "unshare", "--net", "setpriv", `--reuid=${uid}`, `--regid=${gid}`, "--clear-groups"];
+}
+
 function sandboxed(): string[] {
   if (process.platform === "darwin") {
     return ["sandbox-exec", "-p", "(version 1)(allow default)(deny network*)", process.execPath, script];
   }
-  if (process.platform === "linux") return ["unshare", "--user", "--map-root-user", "--net", process.execPath, script];
+  if (process.platform === "linux") return [...linuxPrefix(), process.execPath, script];
   throw new Error(`no network sandbox for ${process.platform}`);
 }
 

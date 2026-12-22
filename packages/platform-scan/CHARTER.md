@@ -20,10 +20,10 @@ One deterministic answer to "does this contain a secret", used wherever content 
 
 - `openScanner({ binaryPath, limits? }): Promise<Result<Scanner, ScanError>>`
   - `binaryPath` is absolute, with no link anywhere on it, and names a regular file whose SHA-256 is `GITLEAKS.targets[<platform>-<arch>].binarySha256`. Anything else is refused (`binary-is-link`, `binary-checksum-mismatch`, …). Only darwin and linux on arm64 and x64 are pinned.
-  - `Scanner.scan(bytes): Promise<Result<readonly Finding[], ScanError>>`. Same bytes, same findings, in the same order (line, column, rule). Each scan first checks that the binary is still the file that was hashed (`binary-changed`).
+  - `Scanner.scan(bytes): Promise<Result<readonly Finding[], ScanError>>`. Same bytes, same findings, in the same order (line, column, rule). Each scan first checks that the binary is still the file that was hashed (`binary-changed`). That check and the start of the process are separate steps, so it catches a replaced binary, not a racing swap: whoever can write the binary's folder controls the scanner anyway.
   - `Finding` is `{ kind: "rule", rule, startLine, startColumn, endLine, endColumn }`: the gitleaks rule id and its location as gitleaks reports it. The report is read redacted and only these fields are kept.
 - `scanExact(bytes, values): Result<readonly ExactFinding[], ExactError>`, pure and synchronous.
-  - Finds each value raw, base64 and base64url (at any byte alignment inside a larger encoded text), hex (either case) and URL-encoded (`encodeURIComponent` form, escapes in either case).
+  - Finds each value raw, base64 and base64url (at any byte alignment inside a larger encoded text), hex (either case) and URL-encoded (the `encodeURIComponent` form and the form encoding of `URLSearchParams`, with `+` for space; escapes in either case).
   - `ExactFinding` is `{ kind: "exact", value, encoding, offset }`: the value's index in `values`, the encoding and the byte offset. A match two encodings share is reported once, under the first in `ENCODINGS`. Errors name values by index.
   - Values shorter than `MIN_VALUE_BYTES` (8) are refused: they would match by chance.
 - `GITLEAKS` (the pin), `gitleaksTarget(platform, arch)`, `FACTORY_RULE_IDS`, `DEFAULT_LIMITS`, `LIMIT_CEILINGS`, `EXACT_LIMITS`, `ENCODINGS`.
@@ -39,7 +39,7 @@ gitleaks' default rules, plus:
 | `google-oauth-access-token`  | agy (Google login) access token (`ya29.`)                                              |
 | `google-oauth-refresh-token` | agy (Google login) refresh token (`1//0`)                                              |
 
-codex's ChatGPT login tokens are JWTs and are found by gitleaks' default `jwt` rule. The per-run placeholder `sk-ant-oat01-PH-<runId>-<rand>` is allowlisted: sandboxes hold it, and it is not a secret.
+codex's ChatGPT login tokens are JWTs and are found by gitleaks' default `jwt` rule. The per-run placeholder `sk-ant-oat01-PH-<runId>-<rand>` is allowlisted exactly, with `<runId>` a lowercase UUID and `<rand>` 16 to 64 letters and digits: sandboxes hold it, and it is not a secret. Anything looser that starts the same way is a token.
 
 ### Running gitleaks
 

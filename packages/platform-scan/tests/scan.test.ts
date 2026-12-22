@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { FACTORY_RULE_IDS, type Finding, openScanner, type Scanner } from "../src/index.ts";
-import { binaryPath, PLACEHOLDER, PROVIDER_TOKENS } from "./support/fixtures.ts";
+import { binaryPath, NEAR_MISSES, PLACEHOLDER, PROVIDER_TOKENS } from "./support/fixtures.ts";
 
 const text = (value: string): Uint8Array => new TextEncoder().encode(value);
 
@@ -41,6 +41,19 @@ describe("provider token formats", () => {
 
   test("every factory rule has a fixture", () => {
     for (const rule of FACTORY_RULE_IDS) assert.ok(rule in PROVIDER_TOKENS, rule);
+  });
+
+  for (const rule of FACTORY_RULE_IDS) {
+    test(`a near miss of ${rule} is not found`, async () => {
+      assert.deepEqual(await findings(`key: ${NEAR_MISSES[rule]}\n`), []);
+    });
+  }
+
+  test("a placeholder-looking value outside the placeholder format is found", async () => {
+    assert.deepEqual(
+      (await findings(`key: ${NEAR_MISSES.placeholder}\n`)).map((f) => f.rule),
+      ["anthropic-oauth-token"],
+    );
   });
 
   test("a run placeholder is not found", async () => {
@@ -89,6 +102,17 @@ describe("bounds", () => {
     const input = Array.from({ length: 50 }, () => PROVIDER_TOKENS["google-oauth-access-token"]).join("\n");
     const result = await (await scanner({ maxReportBytes: 64 })).scan(text(input));
     assert.deepEqual(result, { ok: false, error: { kind: "report-too-large", limit: 64 } });
+  });
+
+  test("decoding stops at maxDecodeDepth", async () => {
+    const wrapped = `blob: ${Buffer.from(`token=${PROVIDER_TOKENS["anthropic-oauth-token"]}\n`).toString("base64")}\n`;
+    const at = async (maxDecodeDepth: number): Promise<readonly string[]> => {
+      const result = await (await scanner({ maxDecodeDepth })).scan(text(wrapped));
+      assert.ok(result.ok);
+      return result.value.map((f) => f.rule);
+    };
+    assert.deepEqual(await at(0), []);
+    assert.deepEqual(await at(1), ["anthropic-oauth-token"]);
   });
 
   test("a limit above its ceiling is refused", async () => {

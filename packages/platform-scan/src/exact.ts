@@ -102,8 +102,12 @@ function needlesFor(value: number, raw: Buffer): Needle[] {
   for (const core of base64Cores(raw, "base64")) candidates.push(["base64", core]);
   for (const core of base64Cores(raw, "base64url")) candidates.push(["base64url", core]);
   candidates.push(["hex", raw.toString("hex")], ["hex", raw.toString("hex").toUpperCase()]);
-  const url = percentEncode(raw);
-  candidates.push(["url", url], ["url", url.replace(/%[0-9A-F]{2}/g, (code) => code.toLowerCase())]);
+  const url = percentEncode(raw, /[A-Za-z0-9\-_.!~*'()]/);
+  // Form encoding (URLSearchParams, HTML forms): space as `+`, and only `*-._` left bare.
+  const form = percentEncode(raw, /[A-Za-z0-9*\-._]/).replace(/%20/g, "+");
+  for (const text of [url, form]) {
+    candidates.push(["url", text], ["url", text.replace(/%[0-9A-F]{2}/g, (code) => code.toLowerCase())]);
+  }
   const texts = new Set<string>();
   const needles: Needle[] = [];
   for (const [encoding, text] of candidates) {
@@ -131,12 +135,12 @@ function base64Cores(raw: Buffer, alphabet: "base64" | "base64url"): string[] {
   return cores;
 }
 
-/** `encodeURIComponent` over bytes: unreserved ASCII kept, every other byte as `%XX`. */
-function percentEncode(raw: Buffer): string {
+/** Percent-encoding over bytes: characters matching `bare` kept, every other byte as `%XX`. */
+function percentEncode(raw: Buffer, bare: RegExp): string {
   let out = "";
   for (const byte of raw) {
     const char = String.fromCharCode(byte);
-    out += /[A-Za-z0-9\-_.!~*'()]/.test(char) ? char : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+    out += bare.test(char) ? char : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
   }
   return out;
 }

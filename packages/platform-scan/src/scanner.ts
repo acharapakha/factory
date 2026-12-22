@@ -116,7 +116,8 @@ export async function openScanner(options: ScannerOptions): Promise<Result<Scann
 
 function resolveLimits(given: Partial<ScanLimits> | undefined): Result<ScanLimits, ScanError> {
   const limits: ScanLimits = { ...DEFAULT_LIMITS, ...given };
-  for (const key of Object.keys(LIMIT_CEILINGS) as (keyof ScanLimits)[]) {
+  const keys: readonly (keyof ScanLimits)[] = ["maxInputBytes", "timeoutMs", "maxReportBytes", "maxDecodeDepth"];
+  for (const key of keys) {
     const value = limits[key];
     const floor = key === "maxDecodeDepth" ? 0 : 1;
     if (!Number.isSafeInteger(value) || value < floor || value > LIMIT_CEILINGS[key]) {
@@ -147,7 +148,10 @@ async function verifyBinary(path: string, expectedSha256: string): Promise<Resul
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       const hash = createHash("sha256");
-      for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk as Buffer);
+      for await (const chunk of handle.createReadStream({ autoClose: false })) {
+        if (!Buffer.isBuffer(chunk)) throw new TypeError("expected a Buffer chunk");
+        hash.update(chunk);
+      }
       digest = hash.digest("hex");
     } finally {
       await handle.close();
@@ -243,14 +247,14 @@ function parseReport(text: string): Result<readonly Finding[], ScanError> {
   }
   if (!Array.isArray(parsed)) return err({ kind: "report-malformed" });
   const findings: Finding[] = [];
-  for (const entry of parsed as unknown[]) {
-    if (typeof entry !== "object" || entry === null) return err({ kind: "report-malformed" });
-    const record = entry as Record<string, unknown>;
-    const rule = record.RuleID;
-    const startLine = record.StartLine;
-    const startColumn = record.StartColumn;
-    const endLine = record.EndLine;
-    const endColumn = record.EndColumn;
+  for (const entry of parsed) {
+    const record: unknown = entry;
+    if (typeof record !== "object" || record === null) return err({ kind: "report-malformed" });
+    const rule = field(record, "RuleID");
+    const startLine = field(record, "StartLine");
+    const startColumn = field(record, "StartColumn");
+    const endLine = field(record, "EndLine");
+    const endColumn = field(record, "EndColumn");
     if (
       typeof rule !== "string" ||
       !/^[A-Za-z0-9._-]{1,128}$/.test(rule) ||
@@ -264,6 +268,10 @@ function parseReport(text: string): Result<readonly Finding[], ScanError> {
     findings.push({ kind: "rule", rule, startLine, startColumn, endLine, endColumn });
   }
   return ok(dedupe(findings.sort(compareFindings)));
+}
+
+function field(record: object, key: string): unknown {
+  return Object.hasOwn(record, key) ? Reflect.get(record, key) : undefined;
 }
 
 function isPosition(value: unknown): value is number {
@@ -281,7 +289,9 @@ function compareFindings(a: Finding, b: Finding): number {
 }
 
 function dedupe(sorted: Finding[]): readonly Finding[] {
-  return sorted.filter((finding, index) => index === 0 || compareFindings(sorted[index - 1] as Finding, finding) !== 0);
+  return sorted.filter(
+    (finding, index) => index === 0 || compareFindings(sorted.at(index - 1) ?? finding, finding) !== 0,
+  );
 }
 
 function errorCode(error: unknown): string {

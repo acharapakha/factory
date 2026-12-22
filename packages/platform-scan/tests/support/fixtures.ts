@@ -41,4 +41,13 @@ export const PROVIDER_TOKENS = {
 } as const;
 
 /** A per-run placeholder: the shape sandboxes hold, which is not a secret. */
-export const PLACEHOLDER = `${["sk", "ant", "oat01", "PH"].join("-")}-run-0193a5c2-${filler(6, 16)}`;
+export const PLACEHOLDER = `${["sk", "ant", "oat01", "PH"].join("-")}-0193a5c2-7e4b-7c1d-9a2f-3b5c6d7e8f90-${filler(6, 16)}`;
+
+/** Near misses: one per factory rule, shaped like its token but outside its format. None is a finding. */
+export const NEAR_MISSES = {
+  "anthropic-oauth-token": `${["sk", "ant", "oat01", ""].join("-")}FAKE${filler(11, 8)}`,
+  "google-oauth-access-token": `${["ya29", ""].join("_")}FAKE${filler(12, 40)}`,
+  "google-oauth-refresh-token": `${["1", "", "1"].join("/")}FAKE${filler(13, 40)}`,
+  /** A placeholder whose run id is not a UUID: not the placeholder format, so it is a token. */
+  placeholder: `${["sk", "ant", "oat01", "PH"].join("-")}-${filler(14, 60)}`,
+} as const;

@@ -57,6 +57,13 @@ describe("scanExact", () => {
     assert.equal(exact(lower)[0]?.encoding, "url");
   });
 
+  test("form encoding (space as +) is found as url", () => {
+    const value = `FAKE held (value) ~ ${filler(10, 12)}!`;
+    const form = new URLSearchParams({ q: value }).toString().slice(2);
+    assert.notEqual(form, encodeURIComponent(value));
+    assert.deepEqual(exact(`a=1&q=${form}`, [value]), [{ kind: "exact", value: 0, encoding: "url", offset: 6 }]);
+  });
+
   test("same input, same findings", () => {
     const input = [encoded.raw(""), encoded.hex("a"), encoded.base64("ab"), encoded.url("")].join(" | ");
     const first = exact(input);

@@ -3,7 +3,8 @@
 // so nothing in the scanned tree or the working folder can replace it.
 //
 // Rule ids are the finding kinds callers see. The run placeholder format
-// (`sk-ant-oat01-PH-<runId>-<rand>`) is allowlisted: placeholders are not secrets.
+// (`sk-ant-oat01-PH-<runId>-<rand>`: a lowercase UUID, then 16 to 64 letters and digits)
+// is allowlisted, exactly: placeholders are not secrets, and nothing looser is let through.
 
 export const FACTORY_RULE_IDS = [
   "anthropic-oauth-token",
@@ -24,7 +25,7 @@ keywords = ["sk-ant-oat01", "sk-ant-ort01"]
 [[rules.allowlists]]
 description = "per-run placeholders handed to sandboxes"
 regexTarget = "secret"
-regexes = ['''^sk-ant-oat01-PH-[A-Za-z0-9_\\-]+$''']
+regexes = ['''^sk-ant-oat01-PH-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[A-Za-z0-9]{16,64}$''']
 
 [[rules]]
 id = "google-oauth-access-token"
