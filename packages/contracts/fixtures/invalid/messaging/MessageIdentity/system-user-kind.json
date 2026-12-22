@@ -1,0 +1,8 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "variant": "system",
+    "causeRef": "ask-1",
+    "kind": "answer"
+  }
+}

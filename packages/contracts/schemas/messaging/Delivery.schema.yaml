@@ -1,0 +1,28 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:Delivery:1
+title: Delivery
+description: >-
+  One recipient's delivery of a message. A presented or acknowledged delivery is bound to a batch under a fence of
+  its resolved run; an acknowledged one has the fenced checkpoint's acknowledgement, and only it does; a redirected, held or bounced one records the
+  matching redirect disposition (rule delivery-state in src/rules.ts). possibly_seen survives re-presentation.
+type: object
+additionalProperties: false
+required: [projectId, deliveryId, messageId, recipientAssignmentId, successorChain, state, possibly_seen]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  deliveryId: { $ref: "urn:factory:common:Id:1" }
+  messageId: { $ref: "urn:factory:common:Id:1" }
+  recipientAssignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  resolvedRunId: { $ref: "urn:factory:common:RunId:1" }
+  successorChain:
+    description: The runs the delivery followed through recorded successor links, oldest first.
+    type: array
+    items: { $ref: "urn:factory:common:RunId:1" }
+    uniqueItems: true
+  state: { $ref: "urn:factory:messaging:DeliveryState:1" }
+  batchId: { $ref: "urn:factory:common:Id:1" }
+  possibly_seen: { type: boolean }
+  presentedFence: { $ref: "urn:factory:common:Fence:1" }
+  acknowledgementRef: { $ref: "urn:factory:common:Id:1" }
+  redirectDisposition: { $ref: "urn:factory:messaging:RedirectDisposition:1" }
+  resolutionRef: { $ref: "urn:factory:common:Id:1" }

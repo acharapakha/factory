@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:DeliveryState:1
+title: DeliveryState
+description: >-
+  The state of one delivery, exactly the states of the delivery machine. acknowledged, redirected, bounced, refused
+  and timed_out are final.
+type: string
+enum: [posted, pending, presented, refused, acknowledged, redirected, held, bounced, timed_out]

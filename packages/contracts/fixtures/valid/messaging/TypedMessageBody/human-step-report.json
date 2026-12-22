@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "human_step_report",
+    "outcome": "unsure",
+    "text": "The DNS record is set; propagation is not confirmed."
+  }
+}

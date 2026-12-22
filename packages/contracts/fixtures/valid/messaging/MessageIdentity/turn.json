@@ -1,0 +1,13 @@
+{
+  "value": {
+    "variant": "turn",
+    "requestIdentity": {
+      "logicalTurn": {
+        "projectId": "proj-1",
+        "assignmentId": "asg-1",
+        "logicalTurnSeq": 7
+      },
+      "publicationSlot": 0
+    }
+  }
+}

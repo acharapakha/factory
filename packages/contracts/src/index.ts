@@ -3,4 +3,11 @@
 export * from "../generated/index.ts";
 export type { Content } from "./generics.ts";
 export { decodeProblemCore, HTTP_STATUS, type KnownProblemCode, problemType } from "./problems.ts";
-export { checkRules, RULES, type RuleContext, type RuleName, type RuleViolation } from "./rules.ts";
+export {
+  checkRules,
+  checkStagedAdoption,
+  RULES,
+  type RuleContext,
+  type RuleName,
+  type RuleViolation,
+} from "./rules.ts";

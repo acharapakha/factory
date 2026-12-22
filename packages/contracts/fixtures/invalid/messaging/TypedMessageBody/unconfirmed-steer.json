@@ -1,0 +1,9 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "variant": "steer",
+    "text": "Keep the public API unchanged.",
+    "baseRevision": "rev-3",
+    "confirmed": false
+  }
+}

@@ -1,0 +1,34 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:MessageIdentity:1
+title: MessageIdentity
+description: >-
+  The logical identity of a message, independent of the run that presents it. A turn message is identified by its
+  request (assignment-scoped, never run-scoped), a turnless owner submission by its principal scope and command, and
+  a system message by its durable cause (the ask of a
+  no_answer, the delivery of a redirect_notice) and kind, with a recipient scope where one cause can produce several
+  notices. A repeated identity with a different input digest is an
+  IDEMPOTENCY_CONFLICT.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, requestIdentity]
+    properties:
+      variant: { const: turn }
+      requestIdentity: { $ref: "urn:factory:common:RequestIdentity:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, principalScope, commandId]
+    properties:
+      variant: { const: owner }
+      principalScope: { $ref: "urn:factory:common:Id:1" }
+      commandId: { $ref: "urn:factory:common:CommandId:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, causeRef, kind]
+    properties:
+      variant: { const: system }
+      causeRef: { $ref: "urn:factory:common:Id:1" }
+      kind: { $ref: "urn:factory:messaging:SystemMessageKind:1" }
+      recipientScope: { $ref: "urn:factory:common:Id:1" }

@@ -34,6 +34,19 @@ export type { ProbeFailure } from "./types/effects/ProbeFailure.ts";
 export type { ProbeResult } from "./types/effects/ProbeResult.ts";
 export type { ReceiptState } from "./types/effects/ReceiptState.ts";
 export type { StepDisposition } from "./types/effects/StepDisposition.ts";
+export type { Delivery } from "./types/messaging/Delivery.ts";
+export type { DeliveryState } from "./types/messaging/DeliveryState.ts";
+export type { Message } from "./types/messaging/Message.ts";
+export type { MessageIdentity } from "./types/messaging/MessageIdentity.ts";
+export type { MessageKind } from "./types/messaging/MessageKind.ts";
+export type { RedirectDisposition } from "./types/messaging/RedirectDisposition.ts";
+export type { StagedRequest } from "./types/messaging/StagedRequest.ts";
+export type { SteerResolution } from "./types/messaging/SteerResolution.ts";
+export type { SystemMessageKind } from "./types/messaging/SystemMessageKind.ts";
+export type { TurnCommit } from "./types/messaging/TurnCommit.ts";
+export type { TurnDisposition } from "./types/messaging/TurnDisposition.ts";
+export type { TurnState } from "./types/messaging/TurnState.ts";
+export type { TypedMessageBody } from "./types/messaging/TypedMessageBody.ts";
 export type { AcceptedRevision } from "./types/security/AcceptedRevision.ts";
 export type { ApprovalEvidenceBundle } from "./types/security/ApprovalEvidenceBundle.ts";
 export type { ApprovalResponse } from "./types/security/ApprovalResponse.ts";
@@ -85,6 +98,21 @@ export {
   validateReceiptState,
   validateStepDisposition,
 } from "./validators/effects.js";
+export {
+  validateDelivery,
+  validateDeliveryState,
+  validateMessage,
+  validateMessageIdentity,
+  validateMessageKind,
+  validateRedirectDisposition,
+  validateStagedRequest,
+  validateSteerResolution,
+  validateSystemMessageKind,
+  validateTurnCommit,
+  validateTurnDisposition,
+  validateTurnState,
+  validateTypedMessageBody,
+} from "./validators/messaging.js";
 export {
   validateAcceptedRevision,
   validateApprovalEvidenceBundle,

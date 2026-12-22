@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:RedirectDisposition:1
+title: RedirectDisposition
+description: >-
+  What happens to a delivery whose addressee is dead: redirect to the role's eligible successor, hold it, or bounce
+  it to the sender. A stopped addressee is held.
+type: string
+enum: [role, hold, bounce]

@@ -1,0 +1,31 @@
+{
+  "rejectedBy": "ref-in-project",
+  "value": {
+    "logicalTurn": {
+      "projectId": "proj-1",
+      "assignmentId": "asg-1",
+      "logicalTurnSeq": 7
+    },
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-2",
+      "generation": 1
+    },
+    "checkpointId": "cp-1",
+    "batchId": "batch-1",
+    "consumedDeliveryIds": ["del-1"],
+    "stagedRequestIds": [
+      {
+        "logicalTurn": {
+          "projectId": "proj-2",
+          "assignmentId": "asg-1",
+          "logicalTurnSeq": 7
+        },
+        "publicationSlot": 0
+      }
+    ],
+    "journalRef": "jr-1",
+    "evidenceIds": ["ev-1"],
+    "outcomeRef": "out-1"
+  }
+}
