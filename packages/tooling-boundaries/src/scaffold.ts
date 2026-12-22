@@ -4,7 +4,7 @@ import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import { stringify } from "yaml";
 import { requiredSections } from "./charter.ts";
 import { GENERATED_DIR, insideWorkspace, refuseSymlinks, staleFiles } from "./generate.ts";
-import { discover, KINDS, type Kind, placementOf, workspaceAreas } from "./workspace.ts";
+import { discover, GROUPS, groupFolder, KINDS, type Kind, placementOf, workspaceAreas } from "./workspace.ts";
 
 /** Every workspace package is named after its folder under this prefix. */
 const PACKAGE_PREFIX = "@acharapakha/factory-";
@@ -36,17 +36,18 @@ function sdkRange(): string {
 /** Kinds that are always one package with a fixed folder name. */
 const BARE_KINDS: ReadonlySet<Kind> = new Set<Kind>(["kernel", "contracts", "ports", "testkit"]);
 
-/** Written as the repo's formatter prints it. */
-const TSCONFIG = `{
+// Written as the repo's formatter prints it. `prefix` is empty, or `*/` for a package of unit folders.
+const tsconfig = (prefix: string): string => `{
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "noEmit": true },
-  "include": ["src/**/*.ts", "tests/**/*.ts"]
+  "include": ["${prefix}src/**/*.ts", "${prefix}tests/**/*.ts"]
 }
 `;
 
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const ROOT_ENTRY = { ".": "./src/index.ts" } as const;
 const TS_SCRIPTS = { typecheck: "tsc -p tsconfig.json", test: "node --test 'tests/**/*.test.ts'" } as const;
+const GROUP_SCRIPTS = { ...TS_SCRIPTS, test: "node --test '*/tests/**/*.test.ts'" } as const;
 
 export interface NewUnit {
   readonly kind: string;
@@ -128,10 +129,42 @@ function shapeOf(kind: Kind, entries: readonly string[]): Result<Shape, string> 
 
 const isKind = (value: string): value is Kind => KINDS.some((kind) => kind === value);
 
+/** The package that holds every unit of a kind, once the workspace has it. */
+function groupOf(root: string, kind: Kind): string | undefined {
+  const group = Object.keys(GROUPS).find((folder) => GROUPS[folder] === kind);
+  return group !== undefined && existsSync(join(root, "packages", group, "package.json")) ? group : undefined;
+}
+
 /** The folder a kind and name live in, from the workspace root. */
-function folderOf(kind: Kind, name: string): string {
+function folderOf(kind: Kind, name: string, group: string | undefined): string {
   if (kind === "app") return `apps/${name}`;
+  if (group !== undefined) return `packages/${group}/${groupFolder(kind, name)}`;
   return BARE_KINDS.has(kind) ? `packages/${kind}` : `packages/${kind}-${name}`;
+}
+
+/** The shared package.json with the unit's exports, moved under its folder, and dependencies added. */
+function extendManifest(
+  manifest: object,
+  name: string,
+  shape: Shape,
+  dependencies: Readonly<Record<string, string>>,
+): string {
+  const merge = (field: string, more: Readonly<Record<string, string>>): void => {
+    if (Object.keys(more).length === 0) return;
+    const all = { ...more, ...Object(Reflect.get(manifest, field)) };
+    Reflect.set(manifest, field, Object.fromEntries(Object.entries(all).sort(([a], [b]) => (a < b ? -1 : 1))));
+  };
+  const under = (path: string): string => `./${name}${path.slice(1)}`;
+  merge(
+    "exports",
+    Object.fromEntries(
+      Object.entries(shape.exports).map(([key, target]) => [key === "." ? `./${name}` : under(key), under(target)]),
+    ),
+  );
+  merge("dependencies", dependencies);
+  if (Object.keys(shape.scripts).length > 0)
+    Reflect.set(manifest, "scripts", { ...GROUP_SCRIPTS, ...Object(Reflect.get(manifest, "scripts")) });
+  return `${JSON.stringify(manifest, null, 2)}\n`;
 }
 
 /** What each required section says until someone writes it: true of the empty package. */
@@ -164,7 +197,8 @@ function rootLicense(root: string): string | undefined {
 }
 
 /**
- * Creates a unit's package in the shape its kind takes: `package.json`, `tsconfig.json`,
+ * Creates a unit in the shape its kind takes: in a package of its own (`package.json`,
+ * `tsconfig.json`), or as a folder of the package that holds its kind, adding its exports there; with
  * one empty source file per entry, and a charter that passes every check as it stands. Every input is checked before anything is written; an
  * existing folder is never touched. Returns the new unit's path from the workspace root.
  */
@@ -180,11 +214,13 @@ export function scaffold(root: string, unit: NewUnit): Result<string, string> {
   const shape = shapeOf(kind, unit.entries);
   if (!shape.ok) return shape;
 
-  const dir = folderOf(kind, name);
+  const group = groupOf(root, kind);
+  const dir = folderOf(kind, name, group);
   const placement = placementOf(dir);
   if (!placement.ok || placement.kind !== kind || placement.name !== name)
     return err(`${dir} would not read back as ${kind} "${name}"`);
-  const [area = "", folder = ""] = dir.split("/");
+  const last = dir.slice(dir.lastIndexOf("/") + 1);
+  const folder = group === undefined ? last : `${kind}-${name}`;
   const areas = workspaceAreas(root);
   if (!areas.ok) return areas;
   // Before discovery, which would follow a symlinked area.
@@ -209,23 +245,27 @@ export function scaffold(root: string, unit: NewUnit): Result<string, string> {
   const { exports, scripts, sources, charter } = shape.value;
   const zone = Object.hasOwn(exports, "./workflows");
   const license = rootLicense(root);
-  const manifest = {
-    name: packageName,
+  const dependencies: Record<string, string> = zone ? { [SDK]: sdkRange() } : {};
+  const manifestOf = (unscoped: string, description: string) => ({
+    name: `${PACKAGE_PREFIX}${unscoped}`,
     version: "0.0.0",
     private: true,
-    description: purpose,
+    description,
     ...(license === undefined ? {} : { license }),
     type: "module",
+  });
+  const manifest = {
+    ...manifestOf(folder, purpose),
     ...(Object.keys(exports).length === 0 ? {} : { exports }),
     ...(Object.keys(scripts).length === 0 ? {} : { scripts }),
-    ...(zone ? { dependencies: { [SDK]: sdkRange() } } : {}),
+    ...(zone ? { dependencies } : {}),
   };
   const external = zone
     ? [{ name: SDK, verdict: "direct", reason: "the workflow SDK its generated calls.ts uses" }]
     : [];
   const frontMatter = { kind, name, purpose, imports: [], external, ...charter };
   const files = new Map<string, string>([
-    ["package.json", `${JSON.stringify(manifest, null, 2)}\n`],
+    ...(group === undefined ? [["package.json", `${JSON.stringify(manifest, null, 2)}\n`] as const] : []),
     [
       "CHARTER.md",
       `---\n${stringify(frontMatter, { lineWidth: 0 })}---\n\n${charterBody(folder, kind, purpose, Object.keys(exports))}\n`,
@@ -233,17 +273,32 @@ export function scaffold(root: string, unit: NewUnit): Result<string, string> {
   ]);
   const code = [...Object.values(exports), ...sources];
   if (code.length > 0) {
-    files.set("tsconfig.json", TSCONFIG);
+    if (group === undefined) files.set("tsconfig.json", tsconfig(""));
     for (const path of code) files.set(path.slice(2), "export {};\n");
   }
 
-  mkdirSync(join(root, area), { recursive: true });
+  const shared = group === undefined ? undefined : join(root, "packages", group, "package.json");
+  let extended: string | undefined;
+  if (group !== undefined && shared !== undefined) {
+    const current: unknown = existsSync(shared)
+      ? JSON.parse(readFileSync(shared, "utf8"))
+      : manifestOf(group, `Every ${kind} unit, one folder each.`);
+    if (typeof current !== "object" || current === null) return err(`packages/${group}/package.json is not an object`);
+    extended = extendManifest(current, name, shape.value, dependencies);
+  }
+
+  mkdirSync(dirname(target), { recursive: true });
   // Not recursive: fails if the folder appeared meanwhile, so nothing is overwritten.
   mkdirSync(target);
   try {
     for (const [path, content] of files) {
       mkdirSync(dirname(join(target, path)), { recursive: true });
       writeFileSync(join(target, path), content, { flag: "wx" });
+    }
+    if (shared !== undefined && extended !== undefined) {
+      const config = join(dirname(shared), "tsconfig.json");
+      if (code.length > 0 && !existsSync(config)) writeFileSync(config, tsconfig("*/"));
+      writeFileSync(shared, extended);
     }
   } catch (error) {
     rmSync(target, { recursive: true, force: true });

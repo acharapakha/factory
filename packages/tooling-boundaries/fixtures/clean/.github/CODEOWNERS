@@ -14,6 +14,13 @@
 /scripts/public-text.ts @fixture-owner
 /packages/domain-policy/** @fixture-owner
 /packages/domain-decisions/** @fixture-owner
+/packages/tooling/boundaries/** @fixture-owner
+/packages/tooling/package.json @fixture-owner
+/packages/domain/policy/** @fixture-owner
+/packages/domain/decisions/** @fixture-owner
+/packages/domain/package.json @fixture-owner
+/packages/packs/pack-core/** @fixture-owner
+/packages/packs/package.json @fixture-owner
 /pnpm-workspace.yaml @fixture-owner
 /scripts/isolation.ts @fixture-owner
 /scripts/isolation-reporter.ts @fixture-owner

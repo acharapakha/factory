@@ -1,0 +1,16 @@
+{
+  "name": "@fixture/platform",
+  "private": true,
+  "exports": {
+    "./clock": "./clock/src/index.ts",
+    "./log": "./log/src/index.ts",
+    "./hidden": "./log/src/hidden.ts"
+  },
+  "dependencies": {
+    "@fixture/kernel": "workspace:*",
+    "tiny-format": "^1.0.0"
+  },
+  "devDependencies": {
+    "tiny-print": "^1.0.0"
+  }
+}

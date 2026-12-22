@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -15,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { linkWorkspace } from "../src/index.ts";
 
@@ -116,7 +117,7 @@ test("check prints one line per finding and the same finding as JSON, and exits 
     );
     assert.match(
       text.stdout,
-      /^boundaries failed: C1 passed \(10 units\), C2 failed, C3 passed \(10 units\), C4 passed \(10 units\), C5 passed \(10 units\), C6 passed \(10 units\), C8 passed \(10 units\), C9 failed, C10 passed \(10 units\)$/m,
+      /^boundaries failed: C1 passed \(15 units\), C2 failed, C3 passed \(15 units\), C4 passed \(15 units\), C5 passed \(15 units\), C6 passed \(15 units\), C8 passed \(15 units\), C9 failed, C10 passed \(15 units\)$/m,
     );
 
     const json = boundaries("check", "--only", "C9", "--json", "--root", dir);
@@ -284,6 +285,25 @@ test("with an invalid charter, generate fails and C2 is unavailable", () => {
     assert.equal(check.status, 1);
     assert.match(check.stdout, /^C2 unavailable: no valid charter in packages\/feature-messaging/m);
   });
+});
+
+// Why: in a package of unit folders, a file beside them and a charter deeper down would each be
+// seen by no check; discovery must refuse both instead of skipping them.
+test("code and charters outside the unit folders of a shared package stop every check", () => {
+  for (const [file, message] of [
+    ["packages/domain/shared.ts", /packages\/domain\/shared\.ts is in no unit/],
+    ["packages/domain/CHARTER.md", /packages\/domain\/CHARTER\.md is in no unit/],
+    ["packages/platform-db/extra/CHARTER.md", /packages\/platform-db\/extra has a CHARTER\.md/],
+    ["packages/domain/gamma/inner/CHARTER.md", /packages\/domain\/gamma\/inner has a CHARTER\.md/],
+  ] as const) {
+    withCopy(join(FIXTURES, "clean"), (dir) => {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), "");
+      const run = boundaries("check", "--root", dir);
+      assert.equal(run.status, 1);
+      assert.match(run.stdout, message);
+    });
+  }
 });
 
 // Why: generate deletes stray files; a symlinked generated folder must not let it

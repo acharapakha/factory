@@ -3,7 +3,9 @@
     {
       "includes": [
         "packages/domain-*/src/**",
-        "packages/kernel/src/**"
+        "packages/domain/*/src/**",
+        "packages/kernel/src/**",
+        "packages/contracts/kernel/src/**"
       ],
       "plugins": [
         "./packages/tooling-boundaries/generated/no-math-random.grit"
@@ -80,7 +82,8 @@
     },
     {
       "includes": [
-        "packages/feature-*/src/workflows/**"
+        "packages/feature-*/src/workflows/**",
+        "packages/features/*/src/workflows/**"
       ],
       "linter": {
         "rules": {

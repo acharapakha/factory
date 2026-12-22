@@ -26,7 +26,7 @@ import { API } from "typescript/sync";
 import type { CharterFrontMatter } from "./charter.ts";
 import type { Finding } from "./checks.ts";
 import { compositionFile, privilegedImport } from "./import-graph.ts";
-import type { Unit } from "./workspace.ts";
+import { packagesOf, type Unit, unitAt } from "./workspace.ts";
 
 /**
  * The part of C3 that reads source text instead of the import graph: what
@@ -97,7 +97,7 @@ function propertyName(node: Identifier): boolean {
  * freshness) may carry schema fields named `require` as data: `data.require`, `{ require: … }`.
  * Hand-written code may not, since an alias of `module` would pass for data.
  */
-const GENERATED = /^(packages|apps)\/[^/]+\/generated\//;
+const isGenerated = (unit: Unit, file: string): boolean => file.startsWith(`${unit.dir}/generated/`);
 
 /** Why a node loads a module untraceably, or undefined. */
 function untraceable(node: Node, generated: boolean): string | undefined {
@@ -243,33 +243,36 @@ export function checkSources({ root, units, charters, files, imported }: SourceC
     };
 
     const db = units.find((unit) => unit.folder === "platform-db")?.manifest.name;
-    for (const unit of units) {
-      const kind = charters.get(unit.dir)?.kind;
+    // A unit in a shared package may still hold a tsconfig of its own.
+    for (const dir of new Set([...packagesOf(units), ...units].map((each) => each.dir))) {
       // A path mapping makes the type checker resolve a specifier to another file than Node does.
-      const tsconfig = join(root, unit.dir, "tsconfig.json");
+      const tsconfig = join(root, dir, "tsconfig.json");
       if (existsSync(tsconfig)) {
         const paths = api.parseConfigFile(tsconfig).options.paths ?? {};
         if (Object.keys(paths).length > 0)
           add(
             "entry-points-only",
-            `${unit.dir}/tsconfig.json`,
+            `${dir}/tsconfig.json`,
             `maps ${Object.keys(paths).join(", ")} through compilerOptions.paths (its own or an extended config's), so the type checker resolves imports Node does not. Remove paths; import units by their package names`,
           );
       }
+    }
+    for (const unit of units) {
+      const kind = charters.get(unit.dir)?.kind;
       if (kind === "feature")
         for (const [key, targets] of Object.entries(unit.manifest.exportTargets ?? {})) {
           const folder = Object.hasOwn(ZONE_FOLDERS, key) ? ZONE_FOLDERS[key] : undefined;
           for (const target of targets.filter((t) => folder === undefined || !t.startsWith(folder) || t.includes("..")))
             add(
               "entry-points-only",
-              `${unit.dir}/package.json`,
+              `${unit.pkg.dir}/package.json`,
               `exports "${key}" as ${target}, outside ${folder ?? "any zone folder"}. Point each zone entry into its zone's folder, so the zone rules see its code`,
             );
         }
       if (kind === undefined) continue;
       const own = files.filter(
         (file) =>
-          file.startsWith(`${unit.dir}/`) &&
+          unitAt(units, file) === unit &&
           CODE.test(file) &&
           // A build script loads what it likes, until runtime code imports it.
           (!file.startsWith(`${unit.dir}/scripts/`) || imported.has(file)),
@@ -289,7 +292,7 @@ export function checkSources({ root, units, charters, files, imported }: SourceC
         if (!loads) continue;
         const seen = new Set<string>();
         walk(source, (node) => {
-          const why = untraceable(node, GENERATED.test(file));
+          const why = untraceable(node, isGenerated(unit, file));
           if (why === undefined || seen.has(why)) return;
           seen.add(why);
           add(
@@ -306,8 +309,9 @@ export function checkSources({ root, units, charters, files, imported }: SourceC
       if (coWrite === undefined || coWrite === "none") continue;
       const [feature, method] = coWrite.activity.split(".");
       if (feature === undefined || method === undefined) continue;
-      const path = `packages/feature-${feature}/src/activities/${kebab(method)}.ts`;
-      if (!existsSync(join(root, path))) continue;
+      const dir = units.find((unit) => unit.folder === `feature-${feature}`)?.dir;
+      const path = `${dir}/src/activities/${kebab(method)}.ts`;
+      if (dir === undefined || !existsSync(join(root, path))) continue;
       if (parse(path).statements.some(passesTypesOn))
         add(
           "cowrite-type-confined",

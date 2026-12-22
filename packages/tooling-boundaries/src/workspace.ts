@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import { parse } from "yaml";
@@ -76,24 +76,80 @@ const reachedOf = (value: unknown): string[] =>
     .map((conditions) => resolveTarget(value, conditions))
     .filter((target) => typeof target === "string");
 
-/** One workspace package. */
+/** A folder with a charter: a whole package, or one folder of a package that groups units of one kind. */
 export interface Unit {
-  /** Path from the workspace root, with `/` separators, e.g. `packages/domain-work`. */
+  /** Path from the workspace root, with `/` separators, e.g. `packages/domain-work` or `packages/domain/work`. */
   readonly dir: string;
-  /** The last path segment. */
+  /** The name charters use, the same in both layouts, e.g. `domain-work`. */
   readonly folder: string;
   readonly placement: Placement;
+  /** The unit's own view of its package: in a grouped one, its part of `exports` and `<package>/<folder>` as name. */
   readonly manifest: PackageManifest;
+  /** The package that holds the unit. Its `dir` is the unit's own unless units share it. */
+  readonly pkg: { readonly dir: string; readonly manifest: PackageManifest };
+}
+
+/** A workspace package with every unit it holds. */
+export interface Package {
+  readonly dir: string;
+  readonly manifest: PackageManifest;
+  readonly units: readonly Unit[];
+}
+
+export function packagesOf(units: readonly Unit[]): readonly Package[] {
+  const packages = new Map<string, Package & { units: Unit[] }>();
+  for (const unit of units) {
+    const known = packages.get(unit.pkg.dir);
+    if (known === undefined) packages.set(unit.pkg.dir, { ...unit.pkg, units: [unit] });
+    else known.units.push(unit);
+  }
+  return [...packages.values()];
+}
+
+/** The unit a path belongs to: the one with the nearest folder above it, since contracts holds the kernel's. */
+export function unitAt<T extends { readonly dir: string }>(units: readonly T[], path: string): T | undefined {
+  let nearest: T | undefined;
+  for (const unit of units)
+    if (path.startsWith(`${unit.dir}/`) && unit.dir.length > (nearest?.dir.length ?? 0)) nearest = unit;
+  return nearest;
 }
 
 const BARE: ReadonlySet<string> = new Set(["kernel", "contracts", "ports", "testkit"]);
 const PREFIXED: ReadonlySet<string> = new Set(["domain", "connector", "platform", "feature", "pack", "tooling"]);
 
-/** `apps/<name>` is an app; `packages/<prefix>-<name>` or a bare `packages/<kind>` carries its kind. */
+/** The packages that hold one unit per folder, each with the kind of its units. */
+export const GROUPS: Readonly<Record<string, Kind>> = {
+  domain: "domain",
+  features: "feature",
+  connectors: "connector",
+  platform: "platform",
+  packs: "pack",
+  tooling: "tooling",
+};
+const groupKind = (folder: string): Kind | undefined => (Object.hasOwn(GROUPS, folder) ? GROUPS[folder] : undefined);
+
+/** The kernel's folder inside the contracts package, the one unit inside another. */
+const KERNEL_DIR = "packages/contracts/kernel";
+
+/** The folder of a unit in its group. A pack keeps `pack-` in front: that folder name is its identity, wherever it is copied. */
+export const groupFolder = (kind: Kind, name: string): string => (kind === "pack" ? `pack-${name}` : name);
+
+/**
+ * `apps/<name>` is an app; `packages/<prefix>-<name>`, `packages/<group>/<name>` or a bare
+ * `packages/<kind>` carries its kind.
+ */
 export function placementOf(dir: string): Placement {
-  const [area, folder, ...rest] = dir.split("/");
-  if (folder === undefined || rest.length > 0)
-    return { ok: false, reason: `${dir} is not apps/<name> or packages/<name>` };
+  const [area, folder, inner, ...rest] = dir.split("/");
+  if (dir === KERNEL_DIR) return { ok: true, kind: "kernel", name: "kernel" };
+  const group = folder === undefined ? undefined : groupKind(folder);
+  if (area === "packages" && group !== undefined && inner !== undefined && rest.length === 0) {
+    const name = group === "pack" ? /^pack-(.+)$/.exec(inner)?.[1] : inner;
+    return name === undefined
+      ? { ok: false, reason: `a pack's folder is pack-<name>, not "${inner}"` }
+      : { ok: true, kind: group, name };
+  }
+  if (folder === undefined || inner !== undefined)
+    return { ok: false, reason: `${dir} is not apps/<name>, packages/<name> or packages/<group>/<name>` };
   if (area === "apps") return { ok: true, kind: "app", name: folder };
   if (area !== "packages") return { ok: false, reason: `${dir} is outside apps/ and packages/` };
   if (BARE.has(folder)) return { ok: true, kind: folder as Kind, name: folder };
@@ -180,9 +236,68 @@ export function workspaceAreas(root: string): Result<readonly string[], string> 
   return ok(areas);
 }
 
+/** The name charters give a unit: its folder, with the kind in front inside a group. */
+function unitName(dir: string, placement: Placement): string {
+  const [, , inner] = dir.split("/");
+  if (inner === undefined) return dir.slice(dir.lastIndexOf("/") + 1);
+  return placement.ok && placement.kind !== "kernel" ? `${placement.kind}-${placement.name}` : inner;
+}
+
 /**
- * Lists the workspace packages the way pnpm does for `<dir>/*` patterns. Any other
- * pattern form is refused rather than guessed, so the checks never silently skip a package.
+ * One unit's view of the manifest its package shares: the exports under `./<folder>` moved to the
+ * root, or, for the unit that is the package itself, all but those. A target outside the unit keeps
+ * its path, so no import through it lands on a file of the unit.
+ */
+function viewOf(manifest: PackageManifest, folder: string, inside: boolean): PackageManifest {
+  const strip = (path: string): string | undefined =>
+    path === `./${folder}` ? "." : path.startsWith(`./${folder}/`) ? `.${path.slice(folder.length + 2)}` : undefined;
+  const key = (path: string): string | undefined =>
+    inside ? strip(path) : strip(path) === undefined ? path : undefined;
+  const targets = (map: PackageManifest["exportTargets"]): Readonly<Record<string, readonly string[]>> =>
+    Object.fromEntries(
+      Object.entries(map ?? {}).flatMap(([path, files]) => {
+        const own = key(path);
+        return own === undefined ? [] : [[own, inside ? files.map((file) => strip(file) ?? file) : files]];
+      }),
+    );
+  return {
+    ...manifest,
+    ...(manifest.name === undefined || !inside ? {} : { name: `${manifest.name}/${folder}` }),
+    exports: (manifest.exports ?? []).flatMap((path) => key(path) ?? []),
+    exportTargets: targets(manifest.exportTargets),
+    reachedTargets: targets(manifest.reachedTargets),
+  };
+}
+
+/** Folders an install or a build leaves in a package; they hold no unit. */
+const NOT_UNITS: ReadonlySet<string> = new Set(["node_modules", "dist", ".turbo", ".cache"]);
+/** The files a package that groups units keeps beside their folders. Code there would belong to no unit. */
+const GROUP_FILES: ReadonlySet<string> = new Set(["package.json", "tsconfig.json", "README.md", ".DS_Store"]);
+
+/** The unit folders of one package folder: its own, each folder of a group, or its own and the kernel's. */
+function unitDirs(root: string, dir: string): Result<readonly string[], string> {
+  const grouped = dir.startsWith("packages/") && groupKind(dir.slice("packages/".length)) !== undefined;
+  const dirs: string[] = grouped ? [] : [dir];
+  for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+    const path = `${dir}/${entry.name}`;
+    if (NOT_UNITS.has(entry.name) || (!grouped && path !== KERNEL_DIR)) continue;
+    if (entry.isSymbolicLink()) return err(`${path} is a symlink; a unit is a real folder. Move the unit there`);
+    if (entry.isDirectory()) dirs.push(path);
+    else if (!GROUP_FILES.has(entry.name))
+      return err(`${path} is in no unit: ${dir} holds one folder per unit. Move it into one`);
+  }
+  if (dirs.length === 0) return err(`${dir} holds no unit. Add one folder per unit, each with a CHARTER.md`);
+  for (const charter of dirs.flatMap((unit) => globSync(`${unit}/*/CHARTER.md`, { cwd: root }))) {
+    const inner = charter.slice(0, -"/CHARTER.md".length);
+    if (!dirs.includes(inner))
+      return err(`${inner} has a CHARTER.md, but its parent is one unit, so no check would see it. Move the unit out`);
+  }
+  return ok(dirs);
+}
+
+/**
+ * Lists the units of the workspace packages, found the way pnpm does for `<dir>/*` patterns. Any
+ * other pattern form is refused rather than guessed, so the checks never silently skip a package.
  */
 export function discover(root: string): Result<readonly Unit[], string> {
   const areas = workspaceAreas(root);
@@ -200,7 +315,8 @@ export function discover(root: string): Result<readonly Unit[], string> {
       if (!entry.isDirectory()) continue;
       if (!existsSync(manifestPath)) {
         // Left by another branch, an install or a build, a folder is no unit; one with a charter is.
-        if (existsSync(join(areaPath, entry.name, "CHARTER.md")))
+        const charter = globSync(["CHARTER.md", "*/CHARTER.md"], { cwd: join(areaPath, entry.name) }).length > 0;
+        if (charter)
           return err(
             `${dir} has a CHARTER.md but no package.json, so no check would see it. Restore it, or remove both`,
           );
@@ -208,7 +324,19 @@ export function discover(root: string): Result<readonly Unit[], string> {
       }
       const manifest = readManifest(JSON.parse(readFileSync(manifestPath, "utf8")));
       if (!manifest.ok) return err(`${dir}/package.json: ${manifest.error}`);
-      units.push({ dir, folder: entry.name, placement: placementOf(dir), manifest: manifest.value });
+      const pkg = { dir, manifest: manifest.value };
+      const dirs = unitDirs(root, dir);
+      if (!dirs.ok) return dirs;
+      for (const unit of dirs.value) {
+        const placement = placementOf(unit);
+        const view =
+          unit !== dir
+            ? viewOf(pkg.manifest, unit.slice(dir.length + 1), true)
+            : dirs.value.length > 1
+              ? viewOf(pkg.manifest, "kernel", false)
+              : pkg.manifest;
+        units.push({ dir: unit, folder: unitName(unit, placement), placement, manifest: view, pkg });
+      }
     }
   }
   // Ordinal, not locale order, so output is the same on every machine.

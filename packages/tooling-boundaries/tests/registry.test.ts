@@ -83,7 +83,7 @@ function bindings(root: string): void {
   edit(root, "packages/connector-lease-postgres/CHARTER.md", "external: []", "implements_port: lease-store");
   edit(root, "packages/connector-comms-cli/CHARTER.md", "external: []", "implements_port: comms");
   create("feature", "resources", "--entry", "activities");
-  edit(root, "packages/feature-resources/CHARTER.md", "external: []", "tables: { owns: [leases], appends: [outbox] }");
+  edit(root, "packages/features/resources/CHARTER.md", "external: []", "tables: { owns: [leases], appends: [outbox] }");
   edit(root, REGISTRY, "enqueue: [session]", "enqueue: [session, resources]");
   edit(
     root,
@@ -142,7 +142,7 @@ test("C2 allows fenced leases, named appends and message reads only within the d
     generate(root);
   });
   await t.test("refuses an append after the feature drops the right", async () => {
-    edit(root, "packages/feature-resources/CHARTER.md", ", appends: [outbox]", "");
+    edit(root, "packages/features/resources/CHARTER.md", ", appends: [outbox]", "");
     await refused(root);
   });
 });

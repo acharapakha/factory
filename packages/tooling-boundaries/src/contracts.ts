@@ -619,7 +619,7 @@ export function checkContracts(
       add(
         "wrong-implementer",
         file,
-        `${id} is declared for ${owner}, but packages/feature-${owner}/CHARTER.md does not ${declaration.kind === "activity" ? `implement it in ${declaration.execution === "host" ? "host_activities" : "activities"}.implements` : declaration.kind === "child" ? `define ${id.split(".").at(-2)} in workflow.types` : "receive it in workflow.receives"}. Declare it there, or fix the owner`,
+        `${id} is declared for ${owner}, but the charter of feature-${owner} does not ${declaration.kind === "activity" ? `implement it in ${declaration.execution === "host" ? "host_activities" : "activities"}.implements` : declaration.kind === "child" ? `define ${id.split(".").at(-2)} in workflow.types` : "receive it in workflow.receives"}. Declare it there, or fix the owner`,
         partyFiles(owner),
       );
 
@@ -646,7 +646,7 @@ export function checkContracts(
       add(
         "undeclared-caller",
         file,
-        `${id} lists the caller ${caller}, but packages/feature-${unit}/CHARTER.md does not declare that call (${dispatch ? "api.dispatches sends only signals and Updates" : declaration.kind === "update" ? "only a dispatcher sends an Update: api.dispatches" : "workflow.types and workflow.calls"}). Declare it there, or drop the caller`,
+        `${id} lists the caller ${caller}, but the charter of feature-${unit} does not declare that call (${dispatch ? "api.dispatches sends only signals and Updates" : declaration.kind === "update" ? "only a dispatcher sends an Update: api.dispatches" : "workflow.types and workflow.calls"}). Declare it there, or drop the caller`,
         partyFiles(unit),
       );
     }
@@ -663,7 +663,7 @@ export function checkContracts(
       add(
         "receiver-mismatch",
         file,
-        `${id} lists the receiver ${receiver}, but packages/feature-${unit}/CHARTER.md does not receive it (workflow.types and workflow.receives). Declare it there, or drop the receiver`,
+        `${id} lists the receiver ${receiver}, but the charter of feature-${unit} does not receive it (workflow.types and workflow.receives). Declare it there, or drop the receiver`,
         partyFiles(unit),
       );
     }

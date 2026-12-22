@@ -29,10 +29,18 @@ function boundaries(...args: string[]): { status: number | null; stdout: string;
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
 }
 
-function withClean(body: (dir: string) => void): void {
+/** The packages of the clean tree that hold one unit per folder. */
+const GROUPS = ["domain", "features", "platform"];
+
+function withClean(body: (dir: string) => void, grouped = false): void {
   const dir = mkdtempSync(join(tmpdir(), "boundaries-new-"));
   try {
     cpSync(CLEAN, dir, { recursive: true });
+    // One package per unit: `new` adds to a package that groups a kind as soon as there is one.
+    if (!grouped) {
+      for (const group of GROUPS) rmSync(join(dir, "packages", group), { recursive: true });
+      assert.equal(boundaries("generate", "--root", dir).status, 0);
+    }
     // As pnpm install would, so workspace imports resolve.
     linkWorkspace(dir);
     body(dir);
@@ -69,6 +77,8 @@ test("a scaffolded unit of every kind passes every check untouched", () => {
       const run = boundaries("new", ...unit.args, "--purpose", "A test unit.", "--root", dir);
       assert.equal(run.status, 0, `${unit.args.join(" ")}: ${run.stderr}`);
       assert.match(run.stdout, new RegExp(`^created ${unit.dir}$`, "m"));
+      const config = join(dir, unit.dir, "tsconfig.json");
+      if (existsSync(config)) JSON.parse(readFileSync(config, "utf8"));
     }
     for (const folder of ["temporal", "schemas"])
       cpSync(join(kept, folder), join(contracts, folder), { recursive: true });
@@ -80,6 +90,28 @@ test("a scaffolded unit of every kind passes every check untouched", () => {
     assert.match(check.stdout, /^boundaries passed: C1 passed \(\d+ units\)(, C\d+ passed \(\d+ units\))+$/m);
     assert.equal(check.status, 0);
   });
+});
+
+// Why: once a kind has a package of its own, a new unit must join it and share its manifest; a
+// package beside it, or an export or dependency left out, would fail the gate.
+test("a unit of a kind with a shared package becomes a folder there", () => {
+  withClean((dir) => {
+    for (const [kind, name, folder] of [
+      ["domain", "beta", "packages/domain/beta"],
+      ["feature", "intake", "packages/features/intake"],
+      ["platform", "bus", "packages/platform/bus"],
+    ] as const) {
+      const run = boundaries("new", kind, name, "--purpose", "A test unit.", "--root", dir);
+      assert.equal(run.status, 0, run.stderr);
+      assert.match(run.stdout, new RegExp(`^created ${folder}$`, "m"));
+      assert.ok(!existsSync(join(dir, folder, "package.json")));
+    }
+    const features: unknown = JSON.parse(readFileSync(join(dir, "packages/features/package.json"), "utf8"));
+    assert.equal(Reflect.get(Reflect.get(Object(features), "exports"), "./intake/api"), "./intake/src/api/index.ts");
+    linkWorkspace(dir);
+    const check = boundaries("check", "--root", dir);
+    assert.equal(check.status, 0, check.stdout);
+  }, true);
 });
 
 // Why: the scaffold is a template others diff against; the same command must give the same bytes.

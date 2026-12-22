@@ -219,6 +219,12 @@ for (const fixture of [
   "fx-call-zone-computed-import",
   "fx-call-local-receive",
   "fx-call-module-require",
+  // Units that share a package: what the package itself no longer refuses.
+  "fx-shared-private-file",
+  "fx-shared-undeclared-external",
+  "fx-shared-undeclared-unit",
+  "fx-shared-dev-external",
+  "fx-shared-stray-export",
 ]) {
   assert.match(stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
   assert.match(stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));

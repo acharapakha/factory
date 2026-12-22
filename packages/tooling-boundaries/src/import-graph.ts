@@ -1,7 +1,7 @@
 import type { ICruiseResult } from "dependency-cruiser";
-import type { CharterFrontMatter } from "./charter.ts";
+import { type CharterFrontMatter, declaredUnits } from "./charter.ts";
 import { dependencySource, type Finding, type Rule } from "./checks.ts";
-import { DEPENDENCY_FIELDS, DEV_ONLY_KINDS, type Unit } from "./workspace.ts";
+import { DEPENDENCY_FIELDS, DEV_ONLY_KINDS, packagesOf, type Unit, unitAt } from "./workspace.ts";
 
 /**
  * The part of C3 that walks the import graph dependency-cruiser built, for what its
@@ -199,8 +199,30 @@ const FIX: Partial<Record<Rule, string>> = {
   "ports-no-runtime":
     "Ports code, and every file its entries reach, imports at run time only kernel and ports. Use import type, or move the code out of ports",
   "connector-own-port-only": "A connector imports only the port it implements (implements_port)",
+  "undeclared-import": "Declare it in the charter of the unit that imports it",
   "no-circular": "Break the cycle: move the shared part into one of the files, or make one import type-only",
 };
+
+/** Build-time code: a unit's `scripts/` folder. */
+const inScripts = (unit: Unit, path: string): boolean => path.startsWith(`${unit.dir}/scripts/`);
+
+/**
+ * What an import reaches that its unit's charter does not declare: another unit (dev-only ones serve
+ * every test), or a third-party package missing from `external`, or listed there only for tests.
+ */
+function undeclared(from: Charted, to: Charted | undefined, pkg: string | undefined, dev: boolean): string | undefined {
+  if (to !== undefined) {
+    if (dev && DEV_ONLY_KINDS.has(to.charter.kind)) return undefined;
+    return declaredUnits(from.charter).includes(to.unit.folder)
+      ? undefined
+      : `${to.unit.folder}, which the charter of ${from.unit.folder} does not list in imports`;
+  }
+  const external = (from.charter.external ?? []).filter((e) => e.name === pkg || `@types/${e.name}` === pkg);
+  if (external.some((e) => dev || e.dev !== true)) return undefined;
+  return external.length > 0
+    ? `${pkg}, which the charter of ${from.unit.folder} lists for tests only (dev: true)`
+    : `${pkg}, which the charter of ${from.unit.folder} does not list in external`;
+}
 
 const PRIVILEGED = ["admin", "migrate", "bindings"] as const;
 
@@ -284,7 +306,8 @@ export function checkGraph({ units, charters, edges, typeEdges, reported }: Grap
     const charter = charters.get(unit.dir);
     return charter === undefined ? [] : [{ unit, charter }];
   });
-  const unitOf = (path: string): Charted | undefined => charted.find((c) => path.startsWith(`${c.unit.dir}/`));
+  const byDir = new Map(charted.map((c) => [c.unit.dir, c]));
+  const unitOf = (path: string): Charted | undefined => byDir.get(unitAt(units, path)?.dir ?? "");
   const key = (edge: Edge): string => `${edge.from}\0${edge.to}`;
   const fresh = edges.filter((edge) => !reported.has(key(edge)));
 
@@ -310,7 +333,7 @@ export function checkGraph({ units, charters, edges, typeEdges, reported }: Grap
     }
   }
 
-  const production = runtimeImported(edges);
+  const production = runtimeImported(edges, units);
   const isTest = (from: Charted, edge: Edge): boolean =>
     TEST.test(edge.from.slice(from.unit.dir.length + 1)) && !production.has(edge.from);
   // The cruised files a target names; a `*` target names every file it matches.
@@ -331,12 +354,18 @@ export function checkGraph({ units, charters, edges, typeEdges, reported }: Grap
     flagged.add(key(edge));
     findings.push({ check: "C3", rule, file: edge.from, detail });
   };
+  const shared = new Set(packagesOf(units).flatMap((pkg) => (pkg.units.length > 1 ? [pkg.dir] : [])));
   for (const edge of fresh) {
     const from = unitOf(edge.from);
     if (from === undefined || edge.unresolved || edge.core) continue;
     const to = unitOf(edge.to);
     const pkg = to === undefined ? thirdParty(edge) : undefined;
     if (to === undefined && pkg === undefined) continue; // outside every unit: the entry-point rules report it
+    // Inside one package neither Node nor TypeScript refuses a path into another unit.
+    if (to !== undefined && to.unit !== from.unit && /^[./]/.test(edge.specifier)) {
+      flag("entry-points-only", edge, `imports ${edge.to}. ${FIX["entry-points-only"]}`);
+      continue;
+    }
     const reached = [...(zonesOf.get(edge.from) ?? [])];
     const position: Position = {
       from,
@@ -353,6 +382,14 @@ export function checkGraph({ units, charters, edges, typeEdges, reported }: Grap
     if (from.charter.kind === "connector" && to?.charter.kind === "ports" && !ownPort(from.charter, to.unit, edge)) {
       flag("connector-own-port-only", edge, `imports "${edge.specifier}". ${FIX["connector-own-port-only"]}`);
       continue;
+    }
+    // A package that units share installs every unit's dependencies for all of them.
+    if (shared.has(from.unit.pkg.dir) && to?.unit !== from.unit) {
+      const missing = undeclared(from, to, pkg, position.test || inScripts(from.unit, edge.from));
+      if (missing !== undefined) {
+        flag("undeclared-import", edge, `imports ${missing}. ${FIX["undeclared-import"]}`);
+        continue;
+      }
     }
     // Into another unit: by its package name and an exported subpath, landing on the file
     // that subpath names. A relative path is already reported by the dependency-cruiser rules.
@@ -443,14 +480,13 @@ export function checkGraph({ units, charters, edges, typeEdges, reported }: Grap
  * The files production code imports: everything reachable over non-erased edges from the
  * files that are neither scripts nor tests. A script only tests import stays a build-time tool.
  */
-export function runtimeImported(edges: readonly Edge[]): Set<string> {
-  const script = /^(packages|apps)\/[^/]+\/scripts\//;
+export function runtimeImported(edges: readonly Edge[], units: readonly Unit[]): Set<string> {
   const reached = new Set<string>();
   // Production code only: tests and scripts are dev-time callers.
-  const inUnit = (path: string): string => path.replace(/^(packages|apps)\/[^/]+\//, "");
-  const queue = edges
-    .filter((edge) => !script.test(edge.from) && !TEST.test(inUnit(edge.from)))
-    .map((edge) => edge.from);
+  const queue = [...new Set(edges.map((edge) => edge.from))].filter((path) => {
+    const unit = unitAt(units, path);
+    return unit === undefined || !(inScripts(unit, path) || TEST.test(path.slice(unit.dir.length + 1)));
+  });
   const seen = new Set<string>();
   while (queue.length > 0) {
     const file = queue.pop() ?? "";

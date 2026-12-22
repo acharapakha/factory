@@ -1,28 +1,14 @@
-import { resolve } from "node:path";
-import { type CharterFrontMatter, contractId, validCharters } from "./charter.ts";
-import { dependencySource, dependencyUnit, type Finding, type Rule } from "./checks.ts";
+import { type CharterFrontMatter, contractId, declaredUnits, validCharters } from "./charter.ts";
+import { dependencyResolver, dependencySource, devOnlyKind, type Finding, type Rule } from "./checks.ts";
 import { staleFiles } from "./generate.ts";
 import { PLATFORM, REGISTRY, readRegistry, registryRights } from "./registry.ts";
-import { DEPENDENCY_FIELDS, DEV_ONLY_KINDS, type Kind, type Unit } from "./workspace.ts";
+import { DEPENDENCY_FIELDS, type Kind, packagesOf, type Unit } from "./workspace.ts";
 
 export { REGISTRY };
 
 const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
   new Set(a).size === new Set(b).size && a.every((x) => b.includes(x));
 const list = (items: Iterable<string>): string => [...items].sort().join(", ");
-
-/** Every workspace unit the charter names: `imports`, `domains`, `ports` and each zone's `imports`. */
-function declaredUnits(charter: CharterFrontMatter): string[] {
-  const zones = [charter.workflow, charter.activities, charter.host_activities, charter.api];
-  const refs = [
-    ...(charter.imports ?? []),
-    ...(charter.domains ?? []),
-    ...(charter.ports ?? []),
-    ...zones.flatMap((zone) => (zone === undefined || zone === "none" ? [] : (zone.imports ?? []))),
-  ];
-  // `ports/worker-runtime` is an entry of the `ports` unit.
-  return [...new Set(refs.map((ref) => ref.split("/")[0] ?? ref))];
-}
 
 /** The entries a charter without `entries` has: `"."` for the kinds whose package exports one root module. */
 const DEFAULT_ENTRIES: Readonly<Record<Kind, readonly string[]>> = {
@@ -46,9 +32,10 @@ const NO_RUNTIME_DEPENDENCIES: ReadonlySet<Kind> = new Set<Kind>(["ports", "pack
 const entryPath = (entry: string): string => (entry === "." || entry.startsWith("./") ? entry : `./${entry}`);
 
 /**
- * C2: generated files are fresh; each unit's package.json matches its charter (workspace
- * dependencies = declared units, third-party = `external`, `exports` = `entries`); `tables`
- * match the registry; at most one charter declares `co_writes`, and it matches the registry.
+ * C2: generated files are fresh; each package.json matches the charters of the units it holds
+ * (workspace dependencies = declared units, third-party = `external`, each unit's `exports` =
+ * `entries`); `tables` match the registry; at most one charter declares `co_writes`, and it
+ * matches the registry.
  */
 export function checkParity(root: string, units: readonly Unit[]): Finding[] {
   const findings: Finding[] = [];
@@ -62,35 +49,39 @@ export function checkParity(root: string, units: readonly Unit[]): Finding[] {
 
   const charters = validCharters(root, units);
   const byFolder = new Map(units.map((u) => [u.folder, u]));
-  const byName = new Map(units.flatMap((u) => (u.manifest.name === undefined ? [] : [[u.manifest.name, u] as const])));
-  const byPath = new Map(units.map((u) => [resolve(root, u.dir), u] as const));
+  const packages = packagesOf(units);
+  const packageFor = dependencyResolver(root, packages);
 
-  for (const unit of units) {
-    const charter = charters.get(unit.dir);
-    if (charter === undefined) continue;
-    const manifest = `${unit.dir}/package.json`;
-    const charterFile = `${unit.dir}/CHARTER.md`;
+  for (const pkg of packages) {
+    const members = pkg.units.flatMap((unit) => {
+      const charter = charters.get(unit.dir);
+      return charter === undefined ? [] : [{ unit, charter }];
+    });
+    const [first] = members;
+    if (first === undefined) continue;
+    const kind = first.charter.kind;
+    const manifest = `${pkg.dir}/package.json`;
 
     // Workspace dependencies against the declared units; third-party against `external`.
-    const declared = declaredUnits(charter);
-    const external = charter.external ?? [];
-    const runtimeExternal = new Set(external.filter((e) => e.dev !== true).map((e) => e.name));
-    const devExternal = new Set(external.filter((e) => e.dev === true).map((e) => e.name));
-    const usedUnits = new Set<string>();
+    const declared = new Set(members.flatMap(({ charter }) => declaredUnits(charter)));
+    const externals = members.flatMap(({ charter }) => charter.external ?? []);
+    const runtimeExternal = new Set(externals.filter((e) => e.dev !== true).map((e) => e.name));
+    const devExternal = new Set(externals.filter((e) => e.dev === true).map((e) => e.name));
+    const usedPackages = new Set<string>([pkg.dir]);
     const usedRuntime = new Set<string>();
     const usedDev = new Set<string>();
     for (const field of [...DEPENDENCY_FIELDS, "devDependencies"] as const) {
       const dev = field === "devDependencies";
-      for (const [dependency, spec] of Object.entries(unit.manifest[field] ?? {})) {
+      for (const [dependency, spec] of Object.entries(pkg.manifest[field] ?? {})) {
         // Resolve the spec first: the key alone never says what is installed.
         const source = dependencySource(dependency, spec);
-        const local = dependencyUnit(source, resolve(root, unit.dir), byName, byPath);
+        const local = packageFor(source, pkg.dir);
         const label = `${dependency}${spec === "workspace:*" ? "" : ` (${spec})`}`;
-        if (!dev && NO_RUNTIME_DEPENDENCIES.has(charter.kind)) {
+        if (!dev && NO_RUNTIME_DEPENDENCIES.has(kind)) {
           add(
             "undeclared-dep",
             manifest,
-            `${field} lists ${label}, but a ${charter.kind} unit has no runtime dependencies. Remove it`,
+            `${field} lists ${label}, but a ${kind} unit has no runtime dependencies. Remove it`,
           );
           // Reported here, not again as a missing dependency.
           if (local === undefined && source.from === "registry") usedRuntime.add(source.name);
@@ -98,14 +89,14 @@ export function checkParity(root: string, units: readonly Unit[]): Finding[] {
         }
         if (local !== undefined) {
           // Dev-only units (testkit, tooling) serve tests and tools; C3 rules their imports.
-          if (dev && local.placement.ok && DEV_ONLY_KINDS.has(local.placement.kind)) continue;
+          if (dev && devOnlyKind(local) !== undefined) continue;
           // Only a runtime dependency satisfies a runtime import.
-          if (!dev) usedUnits.add(local.folder);
-          if (!declared.includes(local.folder))
+          if (!dev) usedPackages.add(local.dir);
+          if (!local.units.some((unit) => declared.has(unit.folder)))
             add(
               "undeclared-dep",
               manifest,
-              `${field} lists ${label}, which resolves to ${local.folder}, a unit the charter does not import. Declare it in the charter's imports or remove it`,
+              `${field} lists ${label}, which resolves to ${local.units.length === 1 ? local.units[0]?.folder : local.dir}, a unit the charter does not import. Declare it in the charter's imports or remove it`,
             );
           continue;
         }
@@ -129,53 +120,62 @@ export function checkParity(root: string, units: readonly Unit[]): Finding[] {
           );
       }
     }
-    for (const folder of declared) {
-      if (folder === unit.folder || usedUnits.has(folder)) continue;
-      const target = byFolder.get(folder);
-      add(
-        "missing-dep",
-        charterFile,
-        target === undefined
-          ? `imports ${folder}, which is no workspace unit. Create the unit or drop the import`
-          : `imports ${folder}, but package.json does not depend on ${target.manifest.name ?? folder}. Add it as "workspace:*" or drop the import`,
-      );
-    }
-    for (const name of runtimeExternal) {
-      if (!usedRuntime.has(name))
-        add(
-          "missing-dep",
-          charterFile,
-          `external lists ${name}, but package.json does not depend on it. Add it or drop it`,
-        );
-    }
-    for (const name of devExternal) {
-      if (!usedDev.has(name))
-        add(
-          "missing-dep",
-          charterFile,
-          `external lists ${name} (dev), but devDependencies does not. Add it or drop it`,
-        );
-    }
 
-    // `exports` against `entries`.
-    const entries = (charter.entries ?? DEFAULT_ENTRIES[charter.kind]).map(entryPath);
-    const exported = unit.manifest.exports ?? [];
-    for (const path of exported) {
-      if (!entries.includes(path))
+    const claimed = new Set<string>();
+    for (const { unit, charter } of members) {
+      const charterFile = `${unit.dir}/CHARTER.md`;
+      const inner = unit.dir.slice(pkg.dir.length + 1);
+      for (const folder of declaredUnits(charter)) {
+        const target = byFolder.get(folder);
+        if (folder === unit.folder || (target !== undefined && usedPackages.has(target.pkg.dir))) continue;
         add(
-          "extra-export",
-          manifest,
-          `exports "${path}", which is not among the charter's entries. Remove it, or add it to entries`,
-        );
-    }
-    for (const path of entries) {
-      if (!exported.includes(path))
-        add(
-          "missing-export",
+          "missing-dep",
           charterFile,
-          `entries lists "${path}", which package.json does not export. Export it or drop it`,
+          target === undefined
+            ? `imports ${folder}, which is no workspace unit. Create the unit or drop the import`
+            : `imports ${folder}, but package.json does not depend on ${target.pkg.manifest.name ?? folder}. Add it as "workspace:*" or drop the import`,
         );
+      }
+      for (const { name, dev } of charter.external ?? []) {
+        if (dev !== true && !usedRuntime.has(name))
+          add(
+            "missing-dep",
+            charterFile,
+            `external lists ${name}, but package.json does not depend on it. Add it or drop it`,
+          );
+        // Another unit of the package may need at run time what this one needs only in tests.
+        if (dev === true && !usedDev.has(name) && !(pkg.units.length > 1 && usedRuntime.has(name)))
+          add(
+            "missing-dep",
+            charterFile,
+            `external lists ${name} (dev), but devDependencies does not. Add it or drop it`,
+          );
+      }
+
+      // `exports` against `entries`.
+      const entries = (charter.entries ?? DEFAULT_ENTRIES[charter.kind]).map(entryPath);
+      const exported = unit.manifest.exports ?? [];
+      for (const path of exported) {
+        claimed.add(inner === "" ? path : path === "." ? `./${inner}` : `./${inner}${path.slice(1)}`);
+        if (!entries.includes(path))
+          add(
+            "extra-export",
+            manifest,
+            `exports "${path}", which is not among the charter's entries. Remove it, or add it to entries`,
+          );
+      }
+      for (const path of entries) {
+        if (!exported.includes(path))
+          add(
+            "missing-export",
+            charterFile,
+            `entries lists "${path}", which package.json does not export. Export it or drop it`,
+          );
+      }
     }
+    for (const path of pkg.manifest.exports ?? [])
+      if (!claimed.has(path))
+        add("extra-export", manifest, `exports "${path}", which names no unit of the package. Remove it`);
   }
 
   findings.push(...checkTables(root, units, charters));

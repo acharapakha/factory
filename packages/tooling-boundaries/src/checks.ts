@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { emptySections, parseCharter } from "./charter.ts";
-import { DEPENDENCY_FIELDS, DEV_ONLY_KINDS, type Unit } from "./workspace.ts";
+import { DEPENDENCY_FIELDS, DEV_ONLY_KINDS, type Package, packagesOf, type Unit } from "./workspace.ts";
 
 /** The checks implemented so far. */
 export const CHECKS = ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10"] as const;
@@ -43,6 +43,7 @@ export const RULES = {
     "no-circular",
     "import-matrix",
     "inline-type-import",
+    "undeclared-import",
   ],
   C4: [
     "domain-global",
@@ -171,33 +172,39 @@ export function dependencySource(key: string, spec: string): DependencySource {
   return { from: "registry", name: key };
 }
 
-/** The workspace unit a dependency resolves to, if any. A registry name that is a unit's name counts as that unit. */
-export function dependencyUnit(
-  source: DependencySource,
-  from: string,
-  byName: ReadonlyMap<string, Unit>,
-  byPath: ReadonlyMap<string, Unit>,
-): Unit | undefined {
-  if (source.from === "path") return byPath.get(resolve(from, source.path));
-  if (source.from === "other") return undefined;
-  return byName.get(source.name);
+/** Finds the workspace package a dependency of the package at `from` resolves to, if any. A registry name that is a package's name counts as that package. */
+export function dependencyResolver(
+  root: string,
+  packages: readonly Package[],
+): (source: DependencySource, from: string) => Package | undefined {
+  const byName = new Map(packages.flatMap((p) => (p.manifest.name === undefined ? [] : [[p.manifest.name, p]])));
+  const byPath = new Map(packages.map((p) => [resolve(root, p.dir), p]));
+  return (source, from) => {
+    if (source.from === "path") return byPath.get(resolve(root, from, source.path));
+    return source.from === "other" ? undefined : byName.get(source.name);
+  };
 }
 
-/** C9: no unit lists a dev-only unit (tooling, testkit) as a runtime dependency. */
+/** The dev-only kind of a package's units, if it holds any. */
+export const devOnlyKind = (pkg: Package): string | undefined =>
+  pkg.units.flatMap(({ placement }) => (placement.ok && DEV_ONLY_KINDS.has(placement.kind) ? [placement.kind] : []))[0];
+
+/** C9: no package lists a dev-only one (tooling, testkit) as a runtime dependency. */
 export function checkDevOnlyDependencies(root: string, units: readonly Unit[]): Finding[] {
-  const byName = new Map(units.flatMap((u) => (u.manifest.name === undefined ? [] : [[u.manifest.name, u] as const])));
-  const byPath = new Map(units.map((u) => [resolve(root, u.dir), u] as const));
+  const packages = packagesOf(units);
+  const packageFor = dependencyResolver(root, packages);
   const findings: Finding[] = [];
-  for (const unit of units) {
+  for (const pkg of packages) {
     for (const field of DEPENDENCY_FIELDS) {
-      for (const [dependency, spec] of Object.entries(unit.manifest[field] ?? {})) {
-        const target = dependencyUnit(dependencySource(dependency, spec), resolve(root, unit.dir), byName, byPath);
-        if (target === undefined || !target.placement.ok || !DEV_ONLY_KINDS.has(target.placement.kind)) continue;
+      for (const [dependency, spec] of Object.entries(pkg.manifest[field] ?? {})) {
+        const target = packageFor(dependencySource(dependency, spec), pkg.dir);
+        const kind = target === undefined ? undefined : devOnlyKind(target);
+        if (kind === undefined) continue;
         findings.push({
           check: "C9",
           rule: "dev-only-in-runtime-deps",
-          file: `${unit.dir}/package.json`,
-          detail: `${field} lists ${dependency}, a dev-only ${target.placement.kind} unit. Move it to devDependencies`,
+          file: `${pkg.dir}/package.json`,
+          detail: `${field} lists ${dependency}, a dev-only ${kind} unit. Move it to devDependencies`,
         });
       }
     }

@@ -783,6 +783,7 @@ const BENIGN = [".json", ".md"];
 export function checkCalls(root: string, units: readonly Unit[]): Finding[] {
   const charters = validCharters(root, units);
   const expected = renderCalls(units, charters);
+  const unitDirs = new Set(units.map((unit) => unit.dir));
   const findings: Finding[] = [];
   const unanalysable = (file: string, why: string): void => {
     findings.push({
@@ -804,9 +805,10 @@ export function checkCalls(root: string, units: readonly Unit[]): Finding[] {
     }
     if (!existsSync(join(root, dir))) continue;
     const lists = zone ? declared(charters.get(unit.dir)) : undefined;
+    // A unit inside this one is read on its own.
     // A unit's install folder holds third-party packages, reached only by name; C7 walks the bundle for those.
     const install = `${unit.dir}/node_modules`;
-    for (const file of filesUnder(root, dir, (rel) => rel === install)) {
+    for (const file of filesUnder(root, dir, (rel) => rel === install || (rel !== dir && unitDirs.has(rel)))) {
       const path = join(root, file);
       if (lstatSync(path).isSymbolicLink()) {
         unanalysable(file, "is a symlink");

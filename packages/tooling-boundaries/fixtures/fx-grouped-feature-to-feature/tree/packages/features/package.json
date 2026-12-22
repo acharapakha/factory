@@ -1,0 +1,13 @@
+{
+  "name": "@fixture/features",
+  "private": true,
+  "exports": {
+    "./relay/workflows": "./relay/src/workflows/index.ts",
+    "./relay/activities/host": "./relay/src/activities/host/index.ts"
+  },
+  "dependencies": {
+    "@fixture/domain": "workspace:*",
+    "@fixture/feature-session": "workspace:*",
+    "@temporalio/workflow": "^1.28.0"
+  }
+}

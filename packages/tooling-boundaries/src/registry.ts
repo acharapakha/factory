@@ -71,7 +71,9 @@ export function registryRights(
   const drift = (detail: string): void => {
     findings.push({ check: "C2", rule: "tables-drift", file: REGISTRY, detail });
   };
-  const ports = charters.get("packages/ports")?.entries ?? [];
+  const charterOf = (kind: CharterFrontMatter["kind"], name: string): CharterFrontMatter | undefined =>
+    [...charters.values()].find((charter) => charter.kind === kind && charter.name === name);
+  const ports = charterOf("ports", "ports")?.entries ?? [];
   for (const [name, table] of Object.entries(registry.tables)) {
     const feature = (unit: string) => {
       const known = rights.get(unit);
@@ -94,13 +96,11 @@ export function registryRights(
       }
     }
     for (const grant of table.grants ?? []) {
-      const connector = charters.get(`packages/connector-${grant.connector}`);
+      const connector = charterOf("connector", grant.connector);
       const allowed = feature(grant.feature);
-      const requested = charters.get(`packages/feature-${grant.feature}`)?.tables;
+      const requested = charterOf("feature", grant.feature)?.tables;
       if (
-        connector?.kind !== "connector" ||
-        connector.name !== grant.connector ||
-        connector.implements_port?.replace(/^ports\//, "") !== grant.port ||
+        connector?.implements_port?.replace(/^ports\//, "") !== grant.port ||
         !ports.some((entry) => entry === grant.port || entry === `./${grant.port}`)
       ) {
         drift(`${name} grants ${grant.connector} the wrong port. Name a connector that implements ${grant.port}`);

@@ -2,6 +2,8 @@
 
 The `boundaries` CLI reads every unit's `CHARTER.md` and checks that the code keeps the boundaries the charter declares. CI runs it as its own job, and it fails closed: input it cannot read is a failure.
 
+A unit is a folder with a charter: a package of its own, or a folder of a package that holds one kind (`packages/domain/work`).
+
 ## Commands
 
 Run these from the repo root:

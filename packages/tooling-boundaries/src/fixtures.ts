@@ -16,13 +16,13 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { bundleTimeoutMs, closeBundleWorker, countWorkflowTargets } from "./bundle.ts";
-import { CHECK_RUN, CHECKS, type CheckId, dependencySource, dependencyUnit, RULES, type Rule } from "./checks.ts";
+import { CHECK_RUN, CHECKS, type CheckId, dependencyResolver, dependencySource, RULES, type Rule } from "./checks.ts";
 import type { FixtureWorkerData, FixtureWorkerReply, FixtureWorkerRequest } from "./fixture-worker.ts";
 import { type GateRun, runGate } from "./gate.ts";
 import { render } from "./generate.ts";
 import { BIOME_TIMEOUT_MS, canaryCacheEntries } from "./purity.ts";
 import { request } from "./worker.ts";
-import { DEPENDENCY_FIELDS, discover } from "./workspace.ts";
+import { DEPENDENCY_FIELDS, discover, packagesOf } from "./workspace.ts";
 
 /** The fixtures shipped with this package. */
 export const FIXTURES_DIR = fileURLToPath(new URL("../fixtures", import.meta.url));
@@ -153,7 +153,7 @@ function stubPackage(root: string, name: string): string {
 }
 
 /**
- * Links each unit's dependencies into its `node_modules`, as `pnpm install` does, so
+ * Links each package's dependencies into its `node_modules`, as `pnpm install` does, so
  * imports in a fixture tree resolve the way they do in the repo: through `exports`, and
  * only for declared dependencies. Workspace ones link to their unit, registry ones to a
  * stub. The links are made here, inside the temporary tree; fixture sources may hold none.
@@ -161,20 +161,17 @@ function stubPackage(root: string, name: string): string {
 export function linkWorkspace(root: string): void {
   const units = discover(root);
   if (!units.ok) return;
-  const byName = new Map(
-    units.value.flatMap((u) => (u.manifest.name === undefined ? [] : [[u.manifest.name, u] as const])),
-  );
-  const byPath = new Map(units.value.map((u) => [resolve(root, u.dir), u] as const));
-  for (const unit of units.value) {
+  const packages = packagesOf(units.value);
+  const packageFor = dependencyResolver(root, packages);
+  for (const pkg of packages) {
     for (const field of [...DEPENDENCY_FIELDS, "devDependencies"] as const) {
-      for (const [key, spec] of Object.entries(unit.manifest[field] ?? {})) {
-        const from = resolve(root, unit.dir);
+      for (const [key, spec] of Object.entries(pkg.manifest[field] ?? {})) {
+        const from = resolve(root, pkg.dir);
         if (!PACKAGE_NAME.test(key)) continue;
         const source = dependencySource(key, spec);
         const link = join(from, "node_modules", key);
         if (existsSync(link)) continue;
-        const target =
-          source.from === "registry" ? stubPackage(root, key) : dependencyUnit(source, from, byName, byPath)?.dir;
+        const target = source.from === "registry" ? stubPackage(root, key) : packageFor(source, pkg.dir)?.dir;
         if (target === undefined) continue;
         mkdirSync(dirname(link), { recursive: true });
         symlinkSync(relative(dirname(link), resolve(root, target)), link, "dir");

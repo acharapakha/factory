@@ -32,8 +32,13 @@ export const RANDOM_PLUGIN = "packages/tooling-boundaries/generated/no-math-rand
 type Zone = "domain" | "workflow";
 
 const ZONE_GLOBS: Record<Zone, readonly string[]> = {
-  domain: ["packages/domain-*/src/**", "packages/kernel/src/**"],
-  workflow: ["packages/feature-*/src/workflows/**"],
+  domain: [
+    "packages/domain-*/src/**",
+    "packages/domain/*/src/**",
+    "packages/kernel/src/**",
+    "packages/contracts/kernel/src/**",
+  ],
+  workflow: ["packages/feature-*/src/workflows/**", "packages/features/*/src/workflows/**"],
 };
 
 const IO = "No I/O here: do it in an activity, through a port";
@@ -196,9 +201,9 @@ function readDiagnostics(stdout: string): Diagnostic[] {
 }
 
 const zoneOf = (path: string): Zone | undefined =>
-  /^packages\/(?:domain-[^/]+|kernel)\/src\//.test(path)
+  /^packages\/(?:domain[-/][^/]+|(?:contracts\/)?kernel)\/src\//.test(path)
     ? "domain"
-    : /^packages\/feature-[^/]+\/src\/workflows\//.test(path)
+    : /^packages\/features?[-/][^/]+\/src\/workflows\//.test(path)
       ? "workflow"
       : undefined;
 
@@ -249,27 +254,33 @@ function ruleOf(d: Diagnostic): Rule | undefined {
  * prove the purity rules apply to each source tree: a missing `extends`, a later override that
  * turns a rule off, or an `includes` that skips a tree each leaves a line unflagged.
  */
+const DOMAIN_CANARY = [
+  ["// C4 canary: every line below must be flagged.", undefined],
+  ["export const now = Date.now();", "domain-global"],
+  ["export const roll = Math.random();", "domain-random"],
+  ['import "node:fs";', "domain-import"],
+  ['import "pg";', "domain-import"],
+  ['import "@temporalio/workflow";', "domain-import"],
+] as const;
+const KERNEL_CANARY = [
+  ["export const now = Date.now();", "domain-global"],
+  ["export const roll = Math.random();", "domain-random"],
+  ["console.log(now, roll);", "domain-global"],
+  ['import "node:fs";', "domain-import"],
+] as const;
+const WORKFLOW_CANARY = [
+  ["// C4 canary: every line below must be flagged.", undefined],
+  ["export const env = process.env;", "workflow-global"],
+  ['import "node:fs";', "workflow-import"],
+  ['import "@temporalio/client";', "workflow-import"],
+] as const;
 const CANARIES: Readonly<Record<string, readonly (readonly [source: string, rule: Rule | undefined])[]>> = {
-  "packages/domain-canary/src/canary.ts": [
-    ["// C4 canary: every line below must be flagged.", undefined],
-    ["export const now = Date.now();", "domain-global"],
-    ["export const roll = Math.random();", "domain-random"],
-    ['import "node:fs";', "domain-import"],
-    ['import "pg";', "domain-import"],
-    ['import "@temporalio/workflow";', "domain-import"],
-  ],
-  "packages/kernel/src/canary.ts": [
-    ["export const now = Date.now();", "domain-global"],
-    ["export const roll = Math.random();", "domain-random"],
-    ["console.log(now, roll);", "domain-global"],
-    ['import "node:fs";', "domain-import"],
-  ],
-  "packages/feature-canary/src/workflows/canary.ts": [
-    ["// C4 canary: every line below must be flagged.", undefined],
-    ["export const env = process.env;", "workflow-global"],
-    ['import "node:fs";', "workflow-import"],
-    ['import "@temporalio/client";', "workflow-import"],
-  ],
+  "packages/domain-canary/src/canary.ts": DOMAIN_CANARY,
+  "packages/domain/canary/src/canary.ts": DOMAIN_CANARY,
+  "packages/kernel/src/canary.ts": KERNEL_CANARY,
+  "packages/contracts/kernel/src/canary.ts": KERNEL_CANARY,
+  "packages/feature-canary/src/workflows/canary.ts": WORKFLOW_CANARY,
+  "packages/features/canary/src/workflows/canary.ts": WORKFLOW_CANARY,
 };
 
 /** Canary outcomes by the content of the config files they read: fixture runs share one Biome run per config. */

@@ -11,7 +11,7 @@ import { type CharterFrontMatter, validCharters } from "./charter.ts";
 import { type Finding, RULES } from "./checks.ts";
 import { checkGraph, edgesOf, runtimeImported } from "./import-graph.ts";
 import { checkSources } from "./import-sources.ts";
-import { RUNTIME_CONDITIONS, TYPE_CONDITIONS, type Unit } from "./workspace.ts";
+import { packagesOf, RUNTIME_CONDITIONS, TYPE_CONDITIONS, type Unit } from "./workspace.ts";
 
 /**
  * Check C3: the import rules of the matrix, generated from the charters and run by
@@ -53,7 +53,14 @@ const FIX: Record<ImportRule, string> = {
     "Write import type { … }: a declaration whose names are all inline types still loads its module",
   "import-matrix":
     "Each kind and feature zone imports only what the import matrix allows (see tooling-boundaries' charter). Move the code, or compose the units in a feature or app",
+  "undeclared-import": "Declare it in the charter of the unit that imports it",
 };
+
+/** A unit's folder of each kind in either layout, `packages/<kind>-<name>` or one folder of the kind's package. */
+const KERNEL = "packages/(contracts/)?kernel";
+const DOMAIN = "packages/domain[-/][^/]+";
+const FEATURE = "packages/features?[-/][^/]+";
+const CONNECTOR = "packages/connectors?[-/][^/]+";
 
 /** Conformance suites inside the ports unit: a `conformance.ts` file or a `conformance/` folder. */
 const CONFORMANCE = "^packages/ports/src/(|.*/)conformance(/|\\.ts$)";
@@ -106,10 +113,9 @@ interface Charted {
   readonly charter: CharterFrontMatter;
 }
 
-/** The domains a zone's charter list names (`domain-*` entries). */
-function zoneDomains(zone: CharterFrontMatter["workflow"]): string[] {
-  if (zone === undefined || zone === "none") return [];
-  return (zone.imports ?? []).filter((ref) => ref.startsWith("domain-"));
+/** The units a zone's charter list names. */
+function zoneImports(zone: CharterFrontMatter["workflow"]): readonly string[] {
+  return zone === undefined || zone === "none" ? [] : (zone.imports ?? []);
 }
 
 /** The generated dependency-cruiser configuration: options and one forbidden rule per rule or variant. */
@@ -154,26 +160,22 @@ export function depcruiseConfig(
 
   // An unresolved import of a workspace package or a path belongs to entry-points-only; the
   // allowlist rules below leave it out, so each such import breaks one rule.
-  const names = charted.flatMap(({ unit }) => (unit.manifest.name === undefined ? [] : [unit.manifest.name]));
+  const names = packagesOf(units).flatMap(({ manifest }) => (manifest.name === undefined ? [] : [manifest.name]));
   const workspaceSpecifier = names.length === 0 ? [] : [`^(${names.map(esc).join("|")})(/|$)`];
   const pathSpecifier = "^(\\.|/)";
   const notOwnedByEntryRule = [pathSpecifier, ...workspaceSpecifier];
 
   add(
     "no-domain-to-domain",
-    { path: "^packages/(domain-[^/]+)/" },
-    { path: "^packages/domain-[^/]+/", pathNot: "^packages/$1/", dependencyTypesNot: ["local"] },
+    { path: `^(${DOMAIN})/` },
+    { path: `^${DOMAIN}/`, pathNot: "^$1/", dependencyTypesNot: ["local"] },
   );
   add(
     "no-feature-to-feature",
-    { path: "^packages/(feature-[^/]+)/" },
-    { path: "^packages/feature-[^/]+/", pathNot: "^packages/$1/", dependencyTypesNot: ["local"] },
+    { path: `^(${FEATURE})/` },
+    { path: `^${FEATURE}/`, pathNot: "^$1/", dependencyTypesNot: ["local"] },
   );
-  add(
-    "no-feature-to-connector",
-    { path: "^packages/feature-[^/]+/" },
-    { path: "^packages/connector-[^/]+/", dependencyTypesNot: ["local"] },
-  );
+  add("no-feature-to-connector", { path: `^${FEATURE}/` }, { path: `^${CONNECTOR}/`, dependencyTypesNot: ["local"] });
 
   const contractsUnits = ofKind("contracts");
   const contractsTemporal = contractsUnits.flatMap(({ unit }) => targetFiles(unit, (key) => key === "./temporal"));
@@ -191,40 +193,38 @@ export function depcruiseConfig(
       { path: `${own}src/workflows/` },
       {
         pathNot: [
-          "^packages/kernel/",
+          `^${KERNEL}/`,
           // contracts: `./temporal` at run time, `.` type-only (the rule above).
           ...contractsTemporal,
           ...contractsRoot,
-          ...zoneDomains(charter.workflow).map((domain) => `^packages/${esc(domain)}/`),
+          ...ofKind("domain")
+            .filter((domain) => zoneImports(charter.workflow).includes(domain.unit.folder))
+            .map((domain) => under(domain.unit.dir)),
           `${own}src/workflows/`,
           ...pkg("@temporalio/workflow"),
           // Reported by their own rules.
           `${own}src/activities/`,
-          `^packages/feature-(?!${esc(unit.folder.slice("feature-".length))}/)[^/]+/`,
-          "^packages/connector-[^/]+/",
+          `^(?!${esc(unit.dir)}/)${FEATURE}/`,
+          `^${CONNECTOR}/`,
           ...notOwnedByEntryRule,
         ],
       },
     );
   }
-  add(
-    "workflow-not-own-activities",
-    { path: "^packages/(feature-[^/]+)/src/workflows/" },
-    { path: "^packages/$1/src/activities/" },
-  );
+  add("workflow-not-own-activities", { path: `^(${FEATURE})/src/workflows/` }, { path: "^$1/src/activities/" });
   // Direct imports here; the files of the feature a zone reaches are held to the same rule
   // by the graph walk (import-graph.ts).
   add(
     "host-zone-no-db",
-    { path: "^packages/feature-[^/]+/src/activities/host/" },
+    { path: `^${FEATURE}/src/activities/host/` },
     { path: ["^packages/platform-db/", ...pkg("pg"), ...pkg("kysely")] },
   );
   add(
     "api-zone-no-temporal",
-    { path: "^packages/feature-[^/]+/src/api/" },
+    { path: `^${FEATURE}/src/api/` },
     {
       path: [
-        "^packages/platform-temporal/",
+        "^packages/platform[-/]temporal/",
         "^node_modules/@temporalio/",
         "^node_modules/\\.pnpm/[^/]+/node_modules/@temporalio/",
         "^@temporalio/",
@@ -235,7 +235,7 @@ export function depcruiseConfig(
   const apps = ofKind("app");
   const servers = apps.filter(({ charter }) => charter.bin === undefined).map(({ unit }) => under(unit.dir));
   if (servers.length > 0) {
-    add("app-not-to-domain", { path: servers }, { path: "^packages/domain-[^/]+/", dependencyTypesNot: ["local"] });
+    add("app-not-to-domain", { path: servers }, { path: `^${DOMAIN}/`, dependencyTypesNot: ["local"] });
     add(
       "app-ports-type-only",
       { path: servers },
@@ -269,12 +269,13 @@ export function depcruiseConfig(
       "ports-no-runtime",
       // Conformance suites are dev-only test code.
       { path: "^packages/ports/src/", pathNot: CONFORMANCE },
-      { pathNot: ["^packages/kernel/", "^packages/ports/", ...notOwnedByEntryRule], dependencyTypesNot: ["type-only"] },
+      { pathNot: [`^${KERNEL}/`, "^packages/ports/", ...notOwnedByEntryRule], dependencyTypesNot: ["type-only"] },
     );
     // A port never ships code through a conformance file.
     add("ports-no-runtime:conformance", { path: "^packages/ports/src/", pathNot: CONFORMANCE }, { path: CONFORMANCE });
   }
 
+  // By package here; the graph walk holds the units of one package to the same rule.
   const unitPath = "^((packages|apps)/[^/]+)/";
   // Every import must resolve, third-party subpaths included: one that does not is a deep
   // import past `exports`, an undeclared package, or an alias only the type checker follows.
@@ -318,7 +319,8 @@ export function depcruiseConfig(
     if (coWrite === undefined || coWrite === "none") continue;
     const [feature, method] = coWrite.activity.split(".");
     if (feature === undefined || method === undefined) continue;
-    const dir = `packages/feature-${feature}`;
+    const dir = units.find((unit) => unit.folder === `feature-${feature}`)?.dir;
+    if (dir === undefined) continue;
     add(
       "cowrite-type-confined",
       { pathNot: file(dir, `src/activities/${kebab(method)}.ts`) },
@@ -332,7 +334,7 @@ export function depcruiseConfig(
     {
       pathNot: [
         "^packages/platform-db/",
-        "^packages/feature-[^/]+/src/(workflows|activities/host)/",
+        `^${FEATURE}/src/(workflows|activities/host)/`,
         `^packages/ports/src/(?!(|.*/)conformance(/|\\.ts$))`,
       ],
     },
@@ -396,7 +398,7 @@ export async function checkImports(root: string, units: readonly Unit[]): Promis
   return [
     ...imports,
     ...graph,
-    ...checkSources({ root, units, charters, files, imported: runtimeImported(edgesOf(output)) }),
+    ...checkSources({ root, units, charters, files, imported: runtimeImported(edgesOf(output), units) }),
   ];
 }
 

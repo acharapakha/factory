@@ -1,5 +1,5 @@
 // Where machine files, generated files and scenarios live in the workspace:
-//   <unit>/machines/<name>.machine.json           a machine its unit owns (packages/* and apps/*)
+//   <unit>/machines/<name>.machine.json           a machine its unit owns (packages/*, packages/*/* with a charter, apps/*)
 //   <unit>/src/machines/<name>.generated.ts       its generated table (only generated files live there)
 //   packages/tooling-sim/machines/<owner>/<name>.machine.json   staged until the owner unit exists
 //   packages/tooling-sim/scenarios/*.json         cross-machine scenarios
@@ -49,13 +49,23 @@ function machinesIn(root: string, dir: string, extra: { unitDir?: string; owner?
     });
 }
 
-/** Every unit folder (`packages/*`, `apps/*`) except tooling-sim itself. */
+/** Every unit folder (`packages/*`, `apps/*`, and each folder with a charter in a package) except tooling-sim itself. */
 export function unitDirs(root: string): string[] {
-  return UNIT_AREAS.flatMap((area) =>
-    sorted(join(root, area))
-      .map((name) => join(root, area, name))
-      .filter((dir) => isDir(dir) && relPath(root, dir) !== SIM_DIR),
-  );
+  return UNIT_AREAS.flatMap((area) => sorted(join(root, area)).map((name) => join(root, area, name)))
+    .filter(isDir)
+    .flatMap((dir) => [
+      dir,
+      ...sorted(dir)
+        .map((name) => join(dir, name))
+        .filter((inner) => existsSync(join(inner, "CHARTER.md"))),
+    ])
+    .filter((dir) => relPath(root, dir) !== SIM_DIR);
+}
+
+/** The name charters give a unit folder: its own, with the kind in front inside a package (`features/ship` is `feature-ship`). */
+export function unitName(root: string, dir: string): string {
+  const [, folder = "", inner] = relPath(root, dir).split("/");
+  return inner === undefined ? folder : folder === "packs" ? inner : `${folder.replace(/s$/, "")}-${inner}`;
 }
 
 export function discover(root: string): Workspace {

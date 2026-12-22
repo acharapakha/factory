@@ -30,6 +30,8 @@ const STAGED = "packages/tooling-sim/machines/domain-runs";
 function placeMachine(root: string, folder: string, name: string, body?: unknown): void {
   const dir = join(root, folder);
   mkdirSync(dir, { recursive: true });
+  // A folder inside a package is a unit by its charter.
+  if (folder.endsWith("/machines")) writeFileSync(join(dirname(dir), "CHARTER.md"), "");
   const target = join(dir, `${name}.machine.json`);
   if (body === undefined) cpSync(join(FIXTURES, "machines", `${name}.machine.json`), target);
   else writeFileSync(target, `${JSON.stringify(body, null, 2)}\n`);
@@ -173,13 +175,27 @@ test("a machine file that names a private design document fails sim check", asyn
   });
 });
 
+// Why: units may share a package; a folder there that sim did not see would keep a stale table and
+// hide a staged copy of its machine.
+test("a folder with a charter inside a package is a unit with machines of its own", async () => {
+  await withWorkspace((root) => {
+    placeMachine(root, "packages/tooling-sim/machines/feature-ship", "run");
+    placeMachine(root, "packages/features/ship/machines", "logical_turn");
+    assert.match(sim("gen", "--root", root).stdout, /wrote packages\/features\/ship\/src\/machines\/logical_turn\.gen/);
+    const checked = sim("check", "--root", root);
+    assert.equal(checked.status, 1);
+    assert.match(checked.stdout, /move it to packages\/features\/ship\/machines\/run\.machine\.json/);
+  });
+});
+
 // Why: a staged file left behind once its owner unit exists becomes a second, unchecked copy of
 // the machine; the check names where it belongs.
 test("a staged machine file whose owner unit exists fails sim check", async () => {
   await withWorkspace((root) => {
     placeMachine(root, STAGED, "logical_turn");
     assert.equal(sim("check", "--root", root).status, 0);
-    mkdirSync(join(root, UNIT));
+    mkdirSync(join(root, UNIT), { recursive: true });
+    writeFileSync(join(root, UNIT, "CHARTER.md"), "");
     const checked = sim("check", "--root", root);
     assert.equal(checked.status, 1);
     assert.match(

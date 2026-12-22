@@ -22,7 +22,7 @@ import type { BundleRequest, BundleResult } from "./bundle-worker.ts";
 import { type CharterFrontMatter, validCharters } from "./charter.ts";
 import type { Finding } from "./checks.ts";
 import { request as askWorker } from "./worker.ts";
-import type { Unit } from "./workspace.ts";
+import { packagesOf, type Unit, unitAt } from "./workspace.ts";
 
 /**
  * C7: the real workflow bundle. Each feature's workflow zone is bundled with Temporal's own
@@ -637,8 +637,8 @@ async function bundleEntries(
   const links = mkdtempSync(join(tmpdir(), "boundaries-c7-"));
   try {
     const modules = join(links, "node_modules");
-    for (const unit of units) {
-      const name = unit.manifest.name;
+    for (const { dir, manifest } of packagesOf(units)) {
+      const { name } = manifest;
       // Names were validated before; a link never leaves the folder or goes through another link.
       if (name === undefined || !PACKAGE_NAME.test(name)) continue;
       const link = join(modules, name);
@@ -646,8 +646,8 @@ async function bundleEntries(
       mkdirSync(parent, { recursive: true });
       if (parent !== modules && lstatSync(parent).isSymbolicLink())
         throw new Error(`the link for ${name} would go through another link`);
-      if (existsSync(link)) throw new Error(`two units are named ${name}`);
-      symlinkSync(join(top, unit.dir), link, "dir");
+      if (existsSync(link)) throw new Error(`two packages are named ${name}`);
+      symlinkSync(join(top, dir), link, "dir");
     }
     const request: BundleRequest = {
       zones: entries.map(({ feature, file }) => ({ zone: feature.dir, entry: join(top, file) })),
@@ -667,29 +667,37 @@ function targetsOf(value: unknown): string[] {
   return Object.entries(value).flatMap(([condition, target]) => (condition === "types" ? [] : targetsOf(target)));
 }
 
-function workflowTargets(path: string): string[] {
+/** Every file a package.json exports as a workflows entry, by subpath: `./workflows`, or `./<unit>/workflows` in a shared package. */
+function workflowTargets(path: string): ReadonlyMap<string, readonly string[]> {
   const manifest: unknown = JSON.parse(readFileSync(path, "utf8"));
-  return [...new Set(targetsOf(field(field(manifest, "exports"), "./workflows")))];
+  const exports = field(manifest, "exports");
+  if (typeof exports !== "object" || exports === null) return new Map();
+  return new Map(
+    Object.entries(exports)
+      .filter(([key]) => /^\.\/(?:[^/]+\/)?workflows$/.test(key))
+      .map(([key, value]) => [key, [...new Set(targetsOf(value))]]),
+  );
 }
 
 /** Upper bound before a fixture is materialized. Replaced or removed targets only add slack. */
 export function countWorkflowTargets(root: string): number {
   if (!existsSync(root)) return 0;
-  return globSync("*/feature-*/package.json", { cwd: root }).reduce(
-    (count, path) => count + workflowTargets(join(root, path)).length,
+  return globSync(["*/feature-*/package.json", "*/features/package.json"], { cwd: root }).reduce(
+    (count, path) => count + [...workflowTargets(join(root, path)).values()].flat().length,
     0,
   );
 }
 
 /** The files a feature's `./workflows` export points to, from the root; or why there are none. */
 function workflowEntries(root: string, unit: Unit): { files: string[] } | { problem: string } {
-  const targets = workflowTargets(join(root, unit.dir, "package.json"));
-  if (targets.length === 0) return { problem: "package.json exports no ./workflows target" };
+  const inner = unit.dir.slice(unit.pkg.dir.length);
+  const targets = workflowTargets(join(root, unit.pkg.dir, "package.json")).get(`.${inner}/workflows`) ?? [];
+  if (targets.length === 0) return { problem: `package.json exports no .${inner}/workflows target` };
   const files: string[] = [];
   for (const target of targets) {
-    const file = posix.normalize(posix.join(unit.dir, target));
+    const file = posix.normalize(posix.join(unit.pkg.dir, target));
     if (!target.startsWith("./") || !file.startsWith(`${unit.dir}/`))
-      return { problem: `the ./workflows export target ${target} is outside the package` };
+      return { problem: `the ./workflows export target ${target} is outside the unit` };
     if (!existsSync(join(root, file)) || !statSync(join(root, file)).isFile())
       return { problem: `the ./workflows export target ${target} does not exist` };
     files.push(file);
@@ -735,13 +743,13 @@ export async function checkBundles(root: string, units: readonly Unit[]): Promis
 async function bundleFindings(root: string, units: readonly Unit[]): Promise<Finding[]> {
   const findings = ignoreModulesFindings(root);
   const charters = validCharters(root, units);
-  for (const unit of units) {
-    const name = unit.manifest.name;
+  for (const { dir, manifest } of packagesOf(units)) {
+    const { name } = manifest;
     if (name !== undefined && !PACKAGE_NAME.test(name))
       findings.push({
         check: "C7",
         rule: "unit-name-invalid",
-        file: `${unit.dir}/package.json`,
+        file: `${dir}/package.json`,
         detail: `the package name ${JSON.stringify(name)} is not an npm package name, so C7 cannot resolve the unit by it. Use a lower-case name or @scope/name`,
       });
   }
@@ -772,7 +780,7 @@ async function bundleFindings(root: string, units: readonly Unit[]): Promise<Fin
       findings.push({
         check: "C7",
         rule: "zone-without-entry",
-        file: `${unit.dir}/package.json`,
+        file: `${unit.pkg.dir}/package.json`,
         detail: `${found.problem}, so the zone's real bundle cannot be checked. Export the workflows as ./workflows, pointing into src/workflows/`,
       });
       continue;
@@ -801,10 +809,13 @@ async function bundleFindings(root: string, units: readonly Unit[]): Promise<Fin
       }
       // The bundler writes its entry point next to the workflows file.
       if (rel.startsWith(`${posix.dirname(file)}/`) && rel.endsWith("-autogenerated-entrypoint.cjs")) continue;
+      // By the unit that owns the file too: the kernel's folder is inside contracts'.
+      const owner = unitAt(units, rel);
       if (
         rel.startsWith("../") ||
         rel.includes("/node_modules/") ||
-        !allow.workspace.some((prefix) => rel.startsWith(prefix))
+        !allow.workspace.some((prefix) => rel.startsWith(prefix)) ||
+        (owner !== undefined && owner !== feature && !allow.workspace.includes(`${owner.dir}/`))
       )
         outside.add(rel);
     }

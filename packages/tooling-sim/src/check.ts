@@ -2,12 +2,11 @@
 // fresh, no staged file waits for an owner that already exists, machine names are unique, and the
 // text of machine files and scenarios is public-safe.
 
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { type Finding, staleness } from "./generate.ts";
 import { parseJsonStrict } from "./machine.ts";
 import { statechart } from "./statechart.ts";
-import { discover, relPath } from "./workspace.ts";
+import { discover, relPath, unitDirs, unitName } from "./workspace.ts";
 
 /**
  * Text that points into private planning material: design-document references (`A<n>`, `A<n>.md`),
@@ -72,9 +71,7 @@ export async function check(root: string): Promise<CheckRun> {
   }
   for (const file of ws.machines) {
     if (file.owner === undefined) continue;
-    const ownerDir = ["packages", "apps"]
-      .map((area) => join(root, area, file.owner ?? ""))
-      .find((dir) => existsSync(dir));
+    const ownerDir = unitDirs(root).find((dir) => unitName(root, dir) === file.owner);
     if (ownerDir !== undefined) {
       const target = `${relPath(root, ownerDir)}/machines/${file.name}.machine.json`;
       findings.push({ file: file.rel, rule: "staged-placement", detail: `its owner exists; move it to ${target}` });

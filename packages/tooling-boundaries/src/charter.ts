@@ -168,3 +168,16 @@ export const contractId = (name: string): string =>
 
 /** Whether a charter marks a contract name as provisional. */
 export const isProvisional = (name: string): boolean => name.endsWith(PROVISIONAL);
+
+/** Every workspace unit a charter names: `imports`, `domains`, `ports` and each zone's `imports`. */
+export function declaredUnits(charter: CharterFrontMatter): string[] {
+  const zones = [charter.workflow, charter.activities, charter.host_activities, charter.api];
+  const refs = [
+    ...(charter.imports ?? []),
+    ...(charter.domains ?? []),
+    ...(charter.ports ?? []),
+    ...zones.flatMap((zone) => (zone === undefined || zone === "none" ? [] : (zone.imports ?? []))),
+  ];
+  // `ports/worker-runtime` is an entry of the `ports` unit.
+  return [...new Set(refs.map((ref) => ref.split("/")[0] ?? ref))];
+}
