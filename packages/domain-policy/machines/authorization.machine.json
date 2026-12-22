@@ -125,7 +125,13 @@
     {
       "from": "allowed",
       "event": "dispatch_requested",
-      "to": "rechecking"
+      "to": "rechecking",
+      "guard": "fresh_dispatch"
+    },
+    {
+      "from": "allowed",
+      "event": "dispatch_requested",
+      "to": "denied"
     },
     {
       "from": "rechecking",
