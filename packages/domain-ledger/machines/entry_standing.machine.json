@@ -1,0 +1,73 @@
+{
+  "description": "Derived standing of a non-fact ledger entry folded from its birth basis and later follow-ups",
+  "initial": "unrecorded",
+  "states": [
+    "unrecorded",
+    "unverified",
+    "reported",
+    "verified",
+    "user_confirmed",
+    "pending",
+    "accepted",
+    "rejected",
+    "refuted",
+    "superseded"
+  ],
+  "final": ["accepted", "rejected", "refuted", "superseded"],
+  "events": [
+    "record_unverified",
+    "record_reported",
+    "record_verified",
+    "record_owner",
+    "record_suggestion",
+    "evidence_added",
+    "check_passed",
+    "check_failed",
+    "owner_confirms",
+    "owner_rejects",
+    "replaced",
+    "owner_replaces",
+    "disputed"
+  ],
+  "transitions": [
+    { "from": "unrecorded", "event": "record_unverified", "to": "unverified" },
+    { "from": "unrecorded", "event": "record_reported", "to": "reported" },
+    { "from": "unrecorded", "event": "record_verified", "to": "verified" },
+    { "from": "unrecorded", "event": "record_owner", "to": "user_confirmed" },
+    { "from": "unrecorded", "event": "record_suggestion", "to": "pending" },
+
+    { "from": "unverified", "event": "evidence_added", "to": "reported" },
+    { "from": "unverified", "event": "check_passed", "to": "verified" },
+    { "from": "unverified", "event": "check_failed", "to": "refuted" },
+    { "from": "unverified", "event": "owner_confirms", "to": "user_confirmed" },
+    { "from": "unverified", "event": "owner_rejects", "to": "refuted" },
+    { "from": "unverified", "event": "replaced", "to": "superseded" },
+    { "from": "unverified", "event": "owner_replaces", "to": "superseded" },
+    { "from": "unverified", "event": "disputed", "to": "unverified" },
+
+    { "from": "reported", "event": "check_passed", "to": "verified" },
+    { "from": "reported", "event": "check_failed", "to": "refuted" },
+    { "from": "reported", "event": "owner_confirms", "to": "user_confirmed" },
+    { "from": "reported", "event": "owner_rejects", "to": "refuted" },
+    { "from": "reported", "event": "replaced", "to": "superseded" },
+    { "from": "reported", "event": "owner_replaces", "to": "superseded" },
+    { "from": "reported", "event": "disputed", "to": "reported" },
+
+    { "from": "verified", "event": "check_failed", "to": "refuted" },
+    { "from": "verified", "event": "owner_confirms", "to": "user_confirmed" },
+    { "from": "verified", "event": "owner_rejects", "to": "refuted" },
+    { "from": "verified", "event": "replaced", "to": "superseded" },
+    { "from": "verified", "event": "owner_replaces", "to": "superseded" },
+    { "from": "verified", "event": "disputed", "to": "verified" },
+
+    { "from": "user_confirmed", "event": "owner_rejects", "to": "refuted" },
+    { "from": "user_confirmed", "event": "owner_replaces", "to": "superseded" },
+    { "from": "user_confirmed", "event": "disputed", "to": "user_confirmed" },
+
+    { "from": "pending", "event": "owner_confirms", "to": "accepted" },
+    { "from": "pending", "event": "owner_rejects", "to": "rejected" },
+    { "from": "pending", "event": "replaced", "to": "superseded" },
+    { "from": "pending", "event": "owner_replaces", "to": "superseded" },
+    { "from": "pending", "event": "disputed", "to": "pending" }
+  ]
+}
