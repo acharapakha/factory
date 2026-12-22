@@ -33,7 +33,8 @@ oneOf:
         type: array
         uniqueItems: true
         x-factory-set: true
-        items: { type: string, format: uuid }
+        # A copy ID, or the trace ID of a leaked trace.
+        items: { type: string, pattern: "^([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?!0{32})[0-9a-f]{32})$" }
       causation: { $ref: "urn:factory:common:Causation:1" }
   - type: object
     additionalProperties: false

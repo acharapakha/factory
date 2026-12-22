@@ -502,7 +502,7 @@ const schema34 = {
           type: "array",
           uniqueItems: true,
           "x-factory-set": true,
-          items: { type: "string", format: "uuid" },
+          items: { type: "string", pattern: "^([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?!0{32})[0-9a-f]{32})$" },
         },
         causation: { $ref: "urn:factory:common:Causation:1" },
       },
@@ -783,6 +783,7 @@ const schema36 = {
 };
 const pattern7 = new RegExp("^[a-z][a-z0-9_]{0,63}$", "u");
 const pattern8 = new RegExp("^[1-9][0-9]{0,18}$", "u");
+const pattern9 = new RegExp("^([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?!0{32})[0-9a-f]{32})$", "u");
 const schema37 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Causation:1",
@@ -2220,13 +2221,16 @@ function validate21(
               for (let i2 = 0; i2 < len1; i2++) {
                 let data10 = data9[i2];
                 if (typeof data10 === "string") {
-                  if (!formats0(data10)) {
+                  if (!pattern9.test(data10)) {
                     const err28 = {
                       instancePath: instancePath + "/outsideCopies/" + i2,
-                      schemaPath: "#/oneOf/0/properties/outsideCopies/items/format",
-                      keyword: "format",
-                      params: { format: "uuid" },
-                      message: 'must match format "' + "uuid" + '"',
+                      schemaPath: "#/oneOf/0/properties/outsideCopies/items/pattern",
+                      keyword: "pattern",
+                      params: { pattern: "^([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?!0{32})[0-9a-f]{32})$" },
+                      message:
+                        'must match pattern "' +
+                        "^([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?!0{32})[0-9a-f]{32})$" +
+                        '"',
                     };
                     if (vErrors === null) {
                       vErrors = [err28];

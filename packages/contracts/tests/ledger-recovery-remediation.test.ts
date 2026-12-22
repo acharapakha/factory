@@ -216,6 +216,10 @@ test("QuarantineRequest validates versioned targets, registered scanner ruleId, 
   }
   assert.deepEqual(checkRules(detectTargets), []);
   assert.equal(validateQuarantineRequest(detectOutside), true);
+  // A copy that leaked into a trace is named by its trace ID, which is not a UUID.
+  const traceId = "0af7651916cd43dd8448eb211c80319c";
+  assert.equal(validateQuarantineRequest({ ...detectOutside, outsideCopies: [traceId] }), true);
+  assert.equal(validateQuarantineRequest({ ...detectOutside, outsideCopies: ["0".repeat(32)] }), false);
   assert.deepEqual(checkRules(detectOutside), []);
   assert.equal(validateQuarantineRequest(detectEmpty), true);
   assert.deepEqual(

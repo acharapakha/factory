@@ -1025,7 +1025,7 @@
       "family": "remediation",
       "name": "QuarantineRequest",
       "major": 1,
-      "digest": "sha256:3bc421c9863aa1da1faeba367429d4d946e9cb5c98cfb5ea160686ac63e3bdbf"
+      "digest": "sha256:cb69686120c4612b9a28dde486ff3ec10e6ed82b68474d05b6a98cc5a01628ee"
     },
     "urn:factory:remediation:RebuildDerivedDisposition:1": {
       "family": "remediation",
@@ -2682,7 +2682,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:remediation:QuarantineRequest:1",
-      "inputDigest": "sha256:3bc421c9863aa1da1faeba367429d4d946e9cb5c98cfb5ea160686ac63e3bdbf",
+      "inputDigest": "sha256:cb69686120c4612b9a28dde486ff3ec10e6ed82b68474d05b6a98cc5a01628ee",
       "output": ["urn:factory:remediation:QuarantineDisposition:1"],
       "outputDigests": {
         "urn:factory:remediation:QuarantineDisposition:1": "sha256:fe1718b27de070a08645f765757c25696f5121991f7d1a618456aacf5467a421"
