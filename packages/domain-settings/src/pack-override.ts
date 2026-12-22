@@ -1,4 +1,4 @@
-import type { Digest } from "@acharapakha/factory-contracts";
+import type { Digest, SettingsSnapshot } from "@acharapakha/factory-contracts";
 import type { ProjectId, Transition } from "@acharapakha/factory-kernel";
 import { type Builders, type InvalidTransition, machine } from "./machine.ts";
 import {
@@ -7,13 +7,15 @@ import {
   packOverrideStep,
 } from "./machines/pack_override.generated.ts";
 
+type SettingsRevision = SettingsSnapshot["revision"];
+
 export interface PackOverrideAttempt {
   readonly projectId: ProjectId;
   readonly packId: string;
   readonly promotionId: string;
   readonly currentDigest: Digest;
   readonly candidateDigest: Digest;
-  readonly settingsRevision: string;
+  readonly settingsRevision: SettingsRevision;
 }
 
 type Check = { readonly attempt: PackOverrideAttempt } & (
@@ -29,7 +31,7 @@ export type PackOverrideState =
 export type PackOverrideEvent =
   | { readonly type: "promotion_candidate_ready"; readonly attempt: PackOverrideAttempt }
   | ({ readonly type: "overrides_checked" } & Check)
-  | { readonly type: "settings_edited"; readonly settingsRevision: string; readonly check?: never }
+  | { readonly type: "settings_edited"; readonly settingsRevision: SettingsRevision; readonly check?: never }
   | { readonly type: "settings_edited"; readonly check: Check; readonly settingsRevision?: never }
   | { readonly type: "owner_valid_patch"; readonly check: Check }
   | { readonly type: "candidate_cancelled"; readonly promotionId: string };
@@ -52,11 +54,15 @@ function isCurrent(state: PackOverrideState, attempt: PackOverrideAttempt): bool
   );
 }
 
+function advancesRevision(next: SettingsRevision | undefined, current: SettingsRevision): boolean {
+  return typeof next === "number" && Number.isSafeInteger(next) && next >= 0 && next > current;
+}
+
 function updatedCheck(state: PackOverrideState, check: Check): boolean {
   return (
     state.attempt !== undefined &&
     sameCandidate(state.attempt, check.attempt) &&
-    state.attempt.settingsRevision !== check.attempt.settingsRevision
+    advancesRevision(check.attempt.settingsRevision, state.attempt.settingsRevision)
   );
 }
 
@@ -64,15 +70,21 @@ const guards: Record<PackOverrideGuard, (state: PackOverrideState, event: PackOv
   all_valid: (state, event) =>
     event.type === "overrides_checked" && event.result === "valid" && isCurrent(state, event.attempt),
   current_conflicts: (state, event) =>
-    event.type === "overrides_checked" && event.result === "invalid" && isCurrent(state, event.attempt),
+    event.type === "overrides_checked" &&
+    event.result === "invalid" &&
+    Array.isArray(event.conflicts) &&
+    event.conflicts.length > 0 &&
+    isCurrent(state, event.attempt),
   revision_changed: (state, event) =>
     event.type === "settings_edited" &&
     state.attempt !== undefined &&
-    typeof event.settingsRevision === "string" &&
-    event.settingsRevision.length > 0 &&
-    event.settingsRevision !== state.attempt.settingsRevision,
+    advancesRevision(event.settingsRevision, state.attempt.settingsRevision),
   updated_conflicts: (state, event) =>
-    event.type === "settings_edited" && event.check?.result === "invalid" && updatedCheck(state, event.check),
+    event.type === "settings_edited" &&
+    event.check?.result === "invalid" &&
+    Array.isArray(event.check.conflicts) &&
+    event.check.conflicts.length > 0 &&
+    updatedCheck(state, event.check),
   checked_repair: (state, event) =>
     event.type === "owner_valid_patch" && event.check.result === "valid" && updatedCheck(state, event.check),
   pending_promotion: (state, event) =>
