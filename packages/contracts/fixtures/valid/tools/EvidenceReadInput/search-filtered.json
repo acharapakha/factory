@@ -1,0 +1,9 @@
+{
+  "value": {
+    "itemId": "item-1",
+    "kinds": ["decision", "interpretation"],
+    "standing": "user_confirmed",
+    "limit": 20,
+    "cursor": "cur-1"
+  }
+}

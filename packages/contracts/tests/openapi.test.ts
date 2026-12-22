@@ -221,7 +221,8 @@ test("the client cannot become a thenable or replace its polling method", () => 
 function generated(text: string, exercise: string) {
   const dir = mkdtempSync(join(tmpdir(), "contracts-sdk-"));
   try {
-    for (const part of ["schemas", "settings", "http", "src"])
+    // The SDK's cross-field rules import the schema registry emitted with the Temporal declarations.
+    for (const part of ["schemas", "settings", "http", "temporal", "src"])
       cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
     symlinkSync(join(PACKAGE, "node_modules"), join(dir, "node_modules"), "dir");
     writeFileSync(join(dir, FILE), text);

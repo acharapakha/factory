@@ -1,0 +1,126 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemRef": "item-1",
+    "asOfRevision": "rev-5",
+    "depth": "decisions",
+    "status": "delivered",
+    "entries": [
+      {
+        "ref": {
+          "projectId": "proj-1",
+          "kind": "ledger_entry",
+          "id": "ev-1",
+          "schemaId": "urn:factory:evidence:EvidenceBody:1",
+          "labels": {
+            "untrusted": false,
+            "sensitive": false,
+            "uSources": [],
+            "sSources": []
+          },
+          "provenanceRef": "prov-1"
+        },
+        "kind": "decision",
+        "statement": "Fold entry standing over follow-ups.",
+        "standing": "user_confirmed",
+        "disputed": false,
+        "observedAt": "2026-12-22T10:01:00.000Z",
+        "producer": {
+          "instanceId": "inst-1",
+          "actorId": "run-1",
+          "kind": "run"
+        },
+        "rationale": "Preserves append-only history.",
+        "confirmedBy": {
+          "entryId": "ev-2",
+          "actor": {
+            "instanceId": "inst-1",
+            "actorId": "owner-1",
+            "kind": "human"
+          },
+          "at": "2026-12-22T10:03:00.000Z",
+          "citationId": "cite-1",
+          "quote": "exact words"
+        }
+      }
+    ],
+    "approvals": [
+      {
+        "ref": {
+          "projectId": "proj-1",
+          "kind": "approval",
+          "id": "appr-1",
+          "schemaId": "urn:factory:security:ApprovalScope:1",
+          "labels": {
+            "untrusted": false,
+            "sensitive": false,
+            "uSources": [],
+            "sSources": []
+          },
+          "provenanceRef": "prov-1"
+        },
+        "state": "approved",
+        "subject": "ship",
+        "actor": {
+          "instanceId": "inst-1",
+          "actorId": "owner-1",
+          "kind": "human"
+        },
+        "decidedAt": "2026-12-22T10:10:00.000Z",
+        "citationId": "cite-1"
+      }
+    ],
+    "latestSummary": {
+      "ref": {
+        "projectId": "proj-1",
+        "kind": "summary",
+        "id": "sum-1",
+        "schemaId": "urn:factory:evidence:WorkSummary:1",
+        "labels": {
+          "untrusted": false,
+          "sensitive": false,
+          "uSources": [],
+          "sSources": []
+        },
+        "provenanceRef": "prov-1"
+      },
+      "text": "Delivered contracts and vectors.",
+      "origin": "run_result",
+      "role": "lead",
+      "createdAt": "2026-12-22T10:15:00.000Z",
+      "entriesSince": 0
+    },
+    "omitted": [
+      {
+        "section": "timeline",
+        "count": 4
+      }
+    ],
+    "summaryRefs": [],
+    "timelineRefs": [],
+    "decisions": [],
+    "artifactRefs": [],
+    "sessionRefs": [],
+    "pullRequestRefs": [],
+    "checkIns": [],
+    "adrRefs": [],
+    "knowledgeRefs": [],
+    "openThreads": [],
+    "openSteers": [],
+    "humanSteps": [],
+    "linkedItems": [],
+    "transcriptAvailability": [
+      {
+        "sessionId": "ses-1",
+        "status": "expired",
+        "expiredAt": "2026-12-22T12:00:00.000Z"
+      }
+    ],
+    "labels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    }
+  }
+}
