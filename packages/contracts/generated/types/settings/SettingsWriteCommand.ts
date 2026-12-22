@@ -90,6 +90,7 @@ export type SettingsWriteCommand =
         | "project.channel.steer_from_roles"
         | "user.attach.default_mode"
         | "project.attach.interactive_allowed"
+        | "session.tools"
         | "policy.preset"
         | "policy.hard_deny"
         | "policy.protected_paths"
@@ -165,6 +166,7 @@ export type SettingsWriteCommand =
         | "channel.spawn_on_ask"
         | "project.channel.steer_from_roles"
         | "project.attach.interactive_allowed"
+        | "session.tools"
         | "policy.preset"
         | "policy.hard_deny"
         | "policy.protected_paths"
@@ -220,7 +222,7 @@ export type SettingsWriteCommand =
       layer: "work_type";
       scopeId: Id;
       expectedRevision: number;
-      patch: Omit<SettingsPatchForWorkType, "policy.hard_deny">;
+      patch: Omit<SettingsPatchForWorkType, "session.tools" | "policy.hard_deny">;
       privilegedGrantRef?: Id;
       stepUpProof?: Id;
     }
@@ -238,7 +240,7 @@ export type SettingsWriteCommand =
       layer: "role";
       scopeId: Id;
       expectedRevision: number;
-      patch: Omit<SettingsPatchForRole, "policy.hard_deny">;
+      patch: Omit<SettingsPatchForRole, "session.tools" | "policy.hard_deny">;
       privilegedGrantRef?: Id;
       stepUpProof?: Id;
     }
@@ -256,7 +258,7 @@ export type SettingsWriteCommand =
       layer: "stage";
       scopeId: Id;
       expectedRevision: number;
-      patch: Omit<SettingsPatchForStage, "policy.hard_deny">;
+      patch: Omit<SettingsPatchForStage, "session.tools" | "policy.hard_deny">;
       privilegedGrantRef?: Id;
       stepUpProof?: Id;
     }

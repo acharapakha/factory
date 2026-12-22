@@ -89,6 +89,8 @@
       "spend.hard_cap": {
         "variant": "off"
       },
+      "session.skills": ["code-review"],
+      "session.tools": ["pipeline_read"],
       "check_in.triggers": {
         "every_turns": 15,
         "every_minutes": 45,
@@ -540,6 +542,18 @@
         "revision": 0,
         "mergeRule": "min",
         "widenGate": "none"
+      },
+      "session.skills": {
+        "layer": "defaults",
+        "revision": 0,
+        "mergeRule": "set_union_minus_deny",
+        "widenGate": "none"
+      },
+      "session.tools": {
+        "layer": "defaults",
+        "revision": 0,
+        "mergeRule": "set_union_minus_deny",
+        "widenGate": "t3"
       },
       "check_in.triggers": {
         "layer": "defaults",

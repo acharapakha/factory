@@ -1,0 +1,19 @@
+id: session.provision.v1
+kind: activity
+execution: host
+owner: session
+callers:
+  - session.RunWorkflow
+input: urn:factory:session:AssemblyReceipt:1
+output: urn:factory:session:ProvisionDisposition:1
+identity: none
+authority: activeAttempt
+evidence:
+  - SessionProvisioned
+failures:
+  - invalid_request
+  - attempt_superseded
+  - runtime_revoked
+  - AUTH_ISOLATION_UNSUPPORTED
+lifecycle: draft
+version: 1.0.0

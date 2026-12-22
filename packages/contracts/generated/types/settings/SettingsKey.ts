@@ -58,6 +58,8 @@ export type SettingsKey =
   | "communicator.live_checkin"
   | "spend.warn_thresholds"
   | "spend.hard_cap"
+  | "session.skills"
+  | "session.tools"
   | "check_in.triggers"
   | "human_step.remind_schedule"
   | "machine.providers.claude.cli_version"

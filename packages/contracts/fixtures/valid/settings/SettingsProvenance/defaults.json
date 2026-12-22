@@ -350,6 +350,18 @@
       "mergeRule": "min",
       "widenGate": "none"
     },
+    "session.skills": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "set_union_minus_deny",
+      "widenGate": "none"
+    },
+    "session.tools": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "set_union_minus_deny",
+      "widenGate": "t3"
+    },
     "check_in.triggers": {
       "layer": "defaults",
       "revision": 0,
