@@ -1,0 +1,112 @@
+# Probe overlay on deploy/local/compose.yaml: split networks, operator-mode NATS,
+# Badger-backed Jaeger, and stand-ins for future containers. Never merged.
+x-probe: &probe
+  image: &box natsio/nats-box:0.20.2@sha256:5162fca0f56ebe6f78e612e1ded143ce978e088393476033020e6251358dba6f
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  entrypoint: ["sleep", "3600"]
+  init: true
+
+services:
+  postgres: { networks: [data, temporal-db] }
+  temporal-schema: { networks: [temporal-db] }
+  temporal: { networks: [temporal-db, orchestration] }
+  temporal-namespace: { networks: [orchestration] }
+  temporal-ui: { networks: [orchestration] }
+
+  nats-bootstrap:
+    image: *box
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    network_mode: none
+    entrypoint: ["/bin/sh", "/bootstrap.sh"]
+    volumes:
+      - ${PROBE_DIR}/nats/bootstrap.sh:/bootstrap.sh:ro
+      - nats-resolver:/resolver
+      - nats-provisioning:/provisioning
+  nats:
+    depends_on:
+      nats-bootstrap: { condition: service_completed_successfully }
+    command: ["--config", "/etc/nats/nats.conf"]
+    networks: [data]
+    volumes:
+      - ${PROBE_DIR}/nats/nats.conf:/etc/nats/nats.conf:ro
+      - nats-resolver:/resolver:ro
+  jaeger:
+    command: ["--config", "/etc/jaeger/config.yaml"]
+    environment:
+      # Jaeger traces its own queries and stores the result; this turns that off.
+      OTEL_TRACES_SAMPLER: ${SELF_SAMPLER:-always_off}
+      TRACE_TTL: ${TRACE_TTL:-168h}
+      TRACE_MAINTENANCE: ${TRACE_MAINTENANCE:-5m}
+    networks: [telemetry]
+    tmpfs: !override ["/tmp:size=${TRACE_TMPFS:-256m},mode=1777"]
+    volumes:
+      - ${PROBE_DIR}/jaeger/config.yaml:/etc/jaeger/config.yaml:ro
+
+  # Trusted provisioning tool: the only running container that mounts the seeds.
+  provisioner:
+    <<: *probe
+    networks: [data]
+    volumes:
+      - nats-provisioning:/provisioning
+      - ${PROBE_DIR}/nats/project.sh:/project.sh:ro
+  # Containers with the network membership of each future service.
+  api-shape: { <<: *probe, networks: [data, telemetry, control] }
+  runner-shape:
+    <<: *probe
+    networks: [orchestration, telemetry, control, egress]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+  proxy-shape: { <<: *probe, networks: [data, telemetry, control, egress, sandbox] }
+  sandbox-shape: { <<: *probe, networks: [sandbox] }
+  sandbox-gwhost-shape:
+    <<: *probe
+    networks: [sandbox]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+  internal-shape: { <<: *probe, networks: [temporal-db] }
+  # Published port with only an internal network, and with an internal plus a normal one.
+  pub-internal:
+    <<: *probe
+    entrypoint: ["nc", "-lk", "-p", "9000", "-e", "echo", "pub-internal"]
+    networks: [temporal-db]
+    ports: ["127.0.0.1:${PUB_INTERNAL_PORT:-19001}:9000"]
+  pub-mixed:
+    <<: *probe
+    entrypoint: ["nc", "-lk", "-p", "9000", "-e", "echo", "pub-mixed"]
+    networks: [temporal-db, orchestration]
+    ports: ["127.0.0.1:${PUB_MIXED_PORT:-19002}:9000"]
+
+  # Alternative layout: the service sits on an internal (or isolated) network plus a
+  # publish-only network of its own; its clients sit on internal networks only.
+  alt-internal:
+    <<: *probe
+    entrypoint: ["nc", "-lk", "-p", "9000", "-e", "echo", "alt-internal"]
+    networks: [alt-a, alt-publish]
+    ports: ["127.0.0.1:${ALT_INTERNAL_PORT:-19003}:9000"]
+  alt-isolated:
+    <<: *probe
+    entrypoint: ["nc", "-lk", "-p", "9000", "-e", "echo", "alt-isolated"]
+    networks: [sandbox]
+  alt-client-same: { <<: *probe, networks: [alt-a] }
+  alt-client-other: { <<: *probe, networks: [alt-b] }
+  alt-client-egress: { <<: *probe, networks: [alt-b, egress] }
+
+networks:
+  alt-a: { internal: true }
+  alt-b: { internal: true }
+  alt-publish:
+  data:
+  temporal-db: { internal: true }
+  orchestration:
+  telemetry:
+  control: { internal: true }
+  egress:
+  sandbox:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+
+volumes:
+  nats-resolver:
+  nats-provisioning:

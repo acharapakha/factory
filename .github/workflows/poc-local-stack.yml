@@ -1,0 +1,19 @@
+name: poc-local-stack
+# Lives only on this branch: runs the local-stack probes on a Linux runner.
+on:
+  push:
+    branches: [poc/local-stack]
+permissions:
+  contents: read
+concurrency:
+  group: poc-local-stack
+  cancel-in-progress: true
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash poc/local-stack/run.sh
