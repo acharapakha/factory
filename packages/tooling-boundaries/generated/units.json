@@ -56,6 +56,12 @@
       "package": "@acharapakha/factory-kernel"
     },
     {
+      "dir": "packages/platform-agents-layout",
+      "kind": "platform",
+      "name": "agents-layout",
+      "package": "@acharapakha/factory-platform-agents-layout"
+    },
+    {
       "dir": "packages/platform-fault-hook",
       "kind": "platform",
       "name": "fault-hook",
