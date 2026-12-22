@@ -1,0 +1,56 @@
+---
+kind: connector
+name: runtime-claude
+purpose: Runs the installed Claude program on the host with its own tools off, after a check has proven that they are.
+owner: core
+implements_port: worker-runtime
+imports: [contracts, ports/worker-runtime]
+external: []
+machines: [claude_session]
+---
+
+# connector-runtime-claude (module)
+
+Runs the Claude program that is installed and logged in on this machine, one process per turn. The program's own tools are off, so it can act only through the two tool servers of the run. It may start only after a check has shown this for exactly this program file and these start settings.
+
+## Boundary
+
+- **Owns** the start arguments and environment, the private folder of a turn, the process and its children, the reading of the program's output, and the check.
+- **Does not own** the tools behind the two servers, the run token, retries, a session's place in a run, or the program's login. It never reads a login: the program uses its own.
+- **May import** its own port, the contracts and Node built-ins.
+
+## Interface
+
+- `claudeRuntime(options)` implements `WorkerRuntime` for one model, one effort and one list of tools. The host gives the program's path, a private folder for checks and `runToken(fence)`, which is asked for the run's token when a turn starts.
+- `probe(request)` checks the installed program. The request must name what `pins()` returns: versions, the digest of the program file, the digest of the start settings and the tools. The check makes two short calls to a real model.
+- `start(spec)` and `resume(ref, spec)` give a handle for one turn. `sessionRef(nativeSessionId, spec)` makes the reference for a resume. Resume refuses another project, assignment, prompt, program file or settings.
+- `spec.runDir` must not exist yet, in a folder of this user that others can't write to. It is removed when the turn ends.
+- The tool servers are `factory` (`spec.gatewayUrl`) and `sandbox` (`spec.workspaceToolsUrl`). The program skips a server named `workspace` without an error, as it keeps that name for itself.
+- One tool call may take two hours, also without a sign of life.
+
+## The run token
+
+It is written to `servers.json` (mode 0600) in the turn's folder (mode 0700), and the program gets the path of that file. It is not in the arguments, the environment, the prompt or the program's session record. The folder is removed at the end, also after a stop. If this process itself is killed, the folder stays: the host must remove what it finds in the parent folder before it starts new runs.
+
+## The check
+
+1. An open start, with the program's own tools on, must find harmless files made for this check. If it misses one, the check can't tell open from closed, and the result is `inconclusive`.
+2. The closed settings then get the same attempts, on a start and on a resume. A stand-in for the model on this machine forces a call of every tool the open start listed. Each answer must be the program's known refusal, and the same for a file that exists and one that doesn't.
+3. Both starts are repeated with the real model and the installed login, for the way in that needs no tool: a file named in the prompt.
+
+The stand-in starts use an empty settings folder and a placeholder key, so no login is found or sent. Anything not proven closed is not a pass. A passed check is kept in memory: after a restart, a changed program file or changed settings, a new one is needed. The folder for checks should be under the user's temporary folder. In some other places the program doesn't load the open bait, and the check is then `inconclusive`.
+
+## State
+
+`claude_session` is the life of one turn. Only a result, no open tool call and exit code 0 together complete it. A stop first interrupts, then kills the whole process group, and is reported as an interruption whatever the exit code.
+
+## Left out
+
+- Another account kind, such as an API key: `account_kind_unsupported`.
+- A fixed answer shape: `output_schema_unsupported`.
+- A stop reason other than a finished answer: `stop_reason_unsupported`.
+- A frame this connector doesn't know: `unknown_frame`. A new program version may need a new adapter version.
+- The reset time and kind of a usage limit. A limit is reported as `rate` with no reset time, and no quota is observed.
+- A child process that leaves the process group on purpose is not found. The program's own tools, which could start one, are off.
+
+The program itself writes a session record and logs to its own folders in the user's home. They stay after a turn, because a resume needs the record.
