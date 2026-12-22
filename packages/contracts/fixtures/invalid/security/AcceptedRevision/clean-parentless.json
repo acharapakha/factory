@@ -1,0 +1,33 @@
+{
+  "rejectedBy": "accepted-revision-labels",
+  "value": {
+    "revisionRef": "rev-1",
+    "target": {
+      "system": "vcs",
+      "object": "example-org/example-repo:main",
+      "revision": "0000000000000000000000000000000000000002"
+    },
+    "revisionDigest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+    "integrityDecisionRef": "appr-1",
+    "approver": {
+      "instanceId": "inst-1",
+      "actorId": "owner-1",
+      "kind": "human"
+    },
+    "policyRevision": "pol-3",
+    "evidenceRefs": ["ev-1", "ev-merge-1", "assess-1"],
+    "changeSetLabels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    },
+    "parents": [],
+    "snapshotLabels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    }
+  }
+}

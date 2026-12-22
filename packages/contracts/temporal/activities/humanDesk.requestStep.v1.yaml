@@ -1,0 +1,20 @@
+id: humanDesk.requestStep.v1
+kind: activity
+execution: control
+owner: human-desk
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:human-desk:HumanStepRequest:1
+output:
+  - urn:factory:tools:HumanStepRef:1
+  - urn:factory:human-desk:HumanStepRefusal:1
+identity: commandId
+authority: workflowControl
+evidence:
+  - HumanStepRequested
+failures:
+  - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
+lifecycle: draft
+version: 1.0.0

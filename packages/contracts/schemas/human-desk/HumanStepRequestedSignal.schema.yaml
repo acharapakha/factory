@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanStepRequestedSignal:1
+title: HumanStepRequestedSignal
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Input to pipeline.humanStepRequested.v1: tells WorkItemWorkflow that an assignment is waiting on a
+  human step so it can start or attach to the step workflow.
+type: object
+additionalProperties: false
+required: [stepId, assignmentId]
+properties:
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }

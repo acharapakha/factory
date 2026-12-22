@@ -717,7 +717,8 @@
           "INVARIANT_FLOOR_VIOLATION",
           "PRIVILEGED_KEY_UNCITED",
           "SETTINGS_VALIDATION_FAILED",
-          "EMPTY_ACTIVE_BINDING"
+          "EMPTY_ACTIVE_BINDING",
+          "UNVERIFIED_CLOSING_EVIDENCE"
         ]
       },
       "ProjectId_v1": {
