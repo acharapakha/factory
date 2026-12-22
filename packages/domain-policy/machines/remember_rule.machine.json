@@ -1,0 +1,52 @@
+{
+  "description": "Scoped 'remember this' rule: replaces repeated action approvals of the lowest approval tier within bounds; never a floor, the step-up tier, a release or a shipping effect",
+  "initial": "proposed",
+  "states": ["proposed", "active", "refused", "exhausted", "expired", "revoked"],
+  "final": ["refused", "exhausted", "expired", "revoked"],
+  "events": ["owner_grants", "used", "ttl_elapsed", "session_ended", "owner_revokes", "policy_tightened"],
+  "transitions": [
+    {
+      "from": "proposed",
+      "event": "owner_grants",
+      "to": "active",
+      "guard": "within_bounds"
+    },
+    {
+      "from": "proposed",
+      "event": "owner_grants",
+      "to": "refused"
+    },
+    {
+      "from": "active",
+      "event": "used",
+      "to": "active",
+      "guard": "uses_remain"
+    },
+    {
+      "from": "active",
+      "event": "used",
+      "to": "exhausted"
+    },
+    {
+      "from": "active",
+      "event": "ttl_elapsed",
+      "to": "expired"
+    },
+    {
+      "from": "active",
+      "event": "session_ended",
+      "to": "expired",
+      "guard": "session_scope"
+    },
+    {
+      "from": "active",
+      "event": "owner_revokes",
+      "to": "revoked"
+    },
+    {
+      "from": "active",
+      "event": "policy_tightened",
+      "to": "revoked"
+    }
+  ]
+}
