@@ -92,6 +92,9 @@ export async function ship(
       case "expired":
         return escalated("approval_expired", approvalId);
       case "approved": {
+        // The item may have been paused since; a revocation still counts until the first dispatch.
+        await run.running();
+        if (await runtimeRevoked()) return "revoked";
         const end = await dispatchAll(run, scope, shipOperation, {
           operationId: proposed.operationId,
           approvalId,

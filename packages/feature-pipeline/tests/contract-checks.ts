@@ -45,6 +45,10 @@ const CHILDREN: Readonly<Record<string, readonly [input: string, output: string]
   ],
 };
 
+type History = Awaited<
+  ReturnType<ReturnType<TestWorkflowEnvironment["client"]["workflow"]["getHandle"]>["fetchHistory"]>
+>;
+
 interface Payloads {
   readonly payloads?: readonly { readonly data?: Uint8Array | null }[] | null;
 }
@@ -70,7 +74,7 @@ export async function checkHistories(
   let events = 0;
   let runId: string | undefined = firstRunId;
   while (runId) {
-    const history = await client.getHandle(workflowId, runId).fetchHistory();
+    const history: History = await client.getHandle(workflowId, runId).fetchHistory();
     runId = undefined;
     events += history.events?.length ?? 0;
     for (const event of history.events ?? []) {

@@ -18,7 +18,6 @@ external:
     reason: Temporal test worker and history replay runner for workflow tests
 entries:
   - ./workflows
-  - ./decisions
 workflow:
   imports:
     - kernel
@@ -66,21 +65,39 @@ workflow:
 
 # feature-pipeline (feature)
 
-Interprets the work and effects domain machines inside `WorkItemWorkflow`, turning domain effects into declared Temporal activities, child workflows, signals and timers.
+`WorkItemWorkflow` takes one work item from intake to its end. The domain machines decide what each event means; this package waits, calls and applies.
 
 ## Boundary
 
-- **Owns:** `WorkItemWorkflow` and its deterministic workflow loop, owner-command Update validation and idempotency, open-cursor query, stage fan-out and join orchestration, effect-operation execution, human-step child lifecycle, and stage-boundary continue-as-new.
-- **Does not own:** domain transition rules (`domain-work`, `domain-effects`), activity implementations (`pipeline.recordTransition.v1`, `session`, `human-desk`, `promotion`, `broker`, `ship`, `check-in`, `intake`, `resources`, `messaging`, `settings`), or API command dispatch.
-- **May import:** `kernel`, `contracts`, `domain-work`, `domain-effects`, and `@temporalio/workflow` at runtime; `@temporalio/testing` and `@temporalio/worker` in tests.
+- **Owns:** the workflow and its state, the owner-command Update, the task runs and human-step waits of a stage, the ship stage, and continue-as-new at a stage boundary.
+- **Does not own:** transition rules (`domain-work`, `domain-effects`), any activity, the run and human-step workflows, or API command dispatch.
+- **May import:** `kernel`, `contracts`, `domain-work`, `domain-effects` and `@temporalio/workflow` at runtime; `@temporalio/testing` and `@temporalio/worker` in tests.
+
+## Files
+
+| File            | Holds                                                                          |
+| --------------- | ------------------------------------------------------------------------------ |
+| `work-item.ts`  | handlers, intake, the stage loop, continue-as-new, the end                     |
+| `item-run.ts`   | the state and the only code that changes it; runs, human steps, owner commands |
+| `traversal.ts`  | one pass of a stage: runtime, tasks, revocation, route                         |
+| `ship-stage.ts` | propose, gate, approval, dispatch, probe, acceptance                           |
+| `decisions.ts`  | every choice that is not a domain machine's, pure and tested without Temporal  |
+| `io.ts`         | the declared activities with their contract types and retry policy             |
 
 ## Interface
 
-- `./workflows`: exports `WorkItemWorkflow` along with its input, state, cursor, and query types.
-- Receives Update `pipeline.ownerCommand.v1` with a state-checking validator and command-key idempotency.
-- Receives signals `pipeline.intakeReceived.v1`, `pipeline.approvalResolved.v1`, `pipeline.humanStepClosed.v1`, `pipeline.humanStepRequested.v1`, `pipeline.leaseDenied.v1`, `pipeline.leaseGranted.v1`, `pipeline.linkedOutcome.v1`, `pipeline.runtimeRevoked.v1`, and `pipeline.snapshotActivated.v1`.
-- Exposes read-only queries `pipeline.cursor.v1` (`{ effectSeq, awaitingEvidenceIds }`) and `pipeline.state.v1` (current workflow snapshot including item state, stage state, tasks, held turn slots, and `effectSeq`).
+- `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` for tests.
+- Update `pipeline.ownerCommand.v1`: pause, resume, stop, cancel and request_migration; stop, cancel and resume may name one run. A key runs once, also for concurrent Updates. approve, steer and extend are refused: no declared call can carry them out.
+- Signals: intake received, approval resolved, human step requested and closed, runtime revoked, migration required.
+- Queries: `pipeline.cursor.v1` (`{ effectSeq, awaitingEvidenceIds }`) and `pipeline.state.v1` (the whole state and the held turn slots).
+
+## Rules
+
+- **One writer.** Handlers put jobs in an inbox, and the workflow runs them one at a time at its waits.
+- **Ownership follows from state.** Held slots are the running tasks, waiters are the tasks waiting for a step, and each change of a task owes at most one lease release.
+- **A ship stage passes one way:** the approval with the asked ID and digest, a dispatch under it, a probe that finds each step's effect, and a stored acceptance. Everything else reworks or stops the item.
+- **Refused at the start:** a plan with gates, outputs or checkpoints that no declared call can assess or commit.
 
 ## State
 
-Workflow state is held in Temporal history and carried across stage-boundary continue-as-new: intake state, item state, active traversal and tasks, edge counters and extensions, `effectSeq`, `awaitingEvidenceIds`, open human steps, check-in queue and dedupe keys, applied command keys, effect operations, and absolute deadlines.
+One plain object, passed whole to continue-as-new: intake, item, stage and task states, open runs, the approval and the effect operation, pending revocations and migration, owner commands with their answers, edge counters and `effectSeq`. Continue-as-new waits for every handler and has no run open.

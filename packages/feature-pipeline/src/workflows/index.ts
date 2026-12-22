@@ -1,5 +1,7 @@
 // Entry "./workflows": WorkItemWorkflow with the types of its input, answers and queries.
 
+/** The pure choices behind the workflow. A namespace, so the worker registers none of them as a workflow. */
+export * as decisions from "./decisions.ts";
 export {
   type Approval,
   type ShipOperation,

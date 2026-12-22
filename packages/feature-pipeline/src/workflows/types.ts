@@ -8,7 +8,7 @@ import type {
   HumanStepRequest,
   Id,
   MigrationDisposition,
-  MigrationRequiredSignal,
+  MigrationRequest,
   OwnerCommand,
   OwnerCommandDisposition,
   PipelineApprovalResolved,
@@ -87,7 +87,7 @@ export interface Approval {
   readonly voidCause?: PipelineApprovalResolved["voidCause"];
 }
 
-export type MigrationTarget = Pick<MigrationRequiredSignal, "targetManifestRef" | "planRef">;
+export type MigrationTarget = Pick<MigrationRequest, "targetManifestRef" | "planRef">;
 
 export interface WorkItemState extends ItemConfig {
   intake: IntakeState;
@@ -114,7 +114,8 @@ export interface WorkItemState extends ItemConfig {
   /** The effect operation of the current ship stage. */
   operation: OperationPlan | null;
   revocations: ReleaseRevoked[];
-  migration: MigrationTarget | null;
+  /** A migration asked for; without a target the item parks. */
+  migration: { readonly target: MigrationTarget | null } | null;
   lastMigration: MigrationDisposition | null;
   /** Every owner command by its key, reserved when it arrives; `answer` is null until it ran. */
   commands: Record<string, { readonly command: OwnerCommand; readonly answer: OwnerCommandDisposition | null }>;

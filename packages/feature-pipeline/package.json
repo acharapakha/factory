@@ -6,8 +6,7 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "exports": {
-    "./workflows": "./src/workflows/index.ts",
-    "./decisions": "./src/workflows/decisions.ts"
+    "./workflows": "./src/workflows/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

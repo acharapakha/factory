@@ -86,8 +86,10 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
     state.revocations.push(raw as ReleaseRevoked);
   });
   setHandler(receiveSignal("pipeline.migrationRequired.v1"), (raw) => {
-    const { targetManifestRef, planRef } = raw as MigrationRequiredSignal;
-    state.migration = { targetManifestRef, planRef };
+    const { itemId, targetManifestRef, planRef } = raw as MigrationRequiredSignal;
+    if (itemId !== state.itemId) return;
+    const planned = targetManifestRef !== undefined && planRef !== undefined;
+    state.migration = { target: planned ? { targetManifestRef, planRef } : null };
   });
   setHandler(receiveSignal("pipeline.humanStepRequested.v1"), (raw) => {
     const { stepId, assignmentId } = raw as HumanStepRequestedSignal;
@@ -96,8 +98,8 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   setHandler(receiveSignal("pipeline.humanStepClosed.v1"), (raw) => {
     run.post(() => run.closeHumanStep(raw as HumanStepClosedSignal));
   });
-  setHandler(receiveUpdate("pipeline.ownerCommand.v1"), (raw: unknown) => run.submit(raw as OwnerCommand), {
-    validator: (raw: unknown) => {
+  setHandler(receiveUpdate("pipeline.ownerCommand.v1"), (...[raw]: unknown[]) => run.submit(raw as OwnerCommand), {
+    validator: (...[raw]: unknown[]) => {
       const command = raw as OwnerCommand;
       const known = Object.hasOwn(state.commands, command.commandKey) && state.commands[command.commandKey];
       if (known) {
@@ -142,7 +144,7 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   } catch (error) {
     if (!(error instanceof ItemEnded)) {
       // A defect or a refused call: nothing the item owns may outlive it.
-      await run.cancelTasks().catch(() => undefined);
+      await run.cancelTasks("workflow_failed").catch(() => undefined);
       throw error;
     }
   }
@@ -200,8 +202,11 @@ async function migrate(run: ItemRun): Promise<void> {
   const { projectId, itemId, itemManifestRef, migration } = state;
   if (migration === null || itemManifestRef === null) return;
   state.migration = null;
-  state.lastMigration = await run.during(run.call.checkMigration({ projectId, itemId, itemManifestRef, ...migration }));
-  if (state.lastMigration.variant === "compatible") return;
+  if (migration.target !== null) {
+    const request = { projectId, itemId, itemManifestRef, ...migration.target };
+    state.lastMigration = await run.during(run.call.checkMigration(request));
+    if (state.lastMigration.variant === "compatible") return;
+  }
   await run.running();
   await run.item({ type: "migration_required" });
   await run.running();

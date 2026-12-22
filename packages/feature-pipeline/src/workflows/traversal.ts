@@ -127,7 +127,7 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime): P
     switch (taskMove(plan.tasks, state.tasks)) {
       case "failed": {
         const failed = run.taskStates().find((task) => task.tag === "failed");
-        await run.cancelTasks();
+        if (failed) await run.cancelTasks(failed.assignmentId);
         await run.joinRuns();
         if (failed) await run.stage({ type: "task_failed_after_retries", assignmentId: failed.assignmentId });
         return "failed";
@@ -219,7 +219,7 @@ async function takeRevocations(run: ItemRun): Promise<boolean> {
     const owed: [AssignmentId, RunId][] = [];
     for (const task of run.taskStates())
       if ("runId" in task && task.runId !== null) owed.push([task.assignmentId, task.runId]);
-    await run.cancelTasks();
+    await run.cancelTasks(revoked.revocationId);
     await run.joinRuns();
     for (const task of run.taskStates()) {
       if (task.tag === "cancelled")

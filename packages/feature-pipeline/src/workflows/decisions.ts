@@ -1,4 +1,4 @@
-// Entry "./decisions": every choice WorkItemWorkflow makes that no domain machine makes. Pure.
+// Every choice WorkItemWorkflow makes that no domain machine makes. Pure.
 
 import type {
   AdmissionAssessment,
@@ -26,7 +26,7 @@ import {
   type TaskState,
   type ValidWorkType,
 } from "@acharapakha/factory-domain-work";
-import type { AssignmentId, Instant, ItemId } from "@acharapakha/factory-kernel";
+import type { AssignmentId, Instant, ItemId, RunId } from "@acharapakha/factory-kernel";
 import type { Approval, ShipOperation, StagePlan, TaskPlan } from "./types.ts";
 
 // Before the item starts
@@ -106,7 +106,12 @@ export const hasEnded = (item: ItemState): boolean => ENDED.includes(item.tag);
 /** Why the item refuses a command now, or null. A command no declared call can carry out is refused, never faked. */
 export function commandRefusal(
   command: OwnerCommand,
-  now: { readonly itemId: ItemId; readonly item: ItemState; readonly revision: number | null },
+  now: {
+    readonly itemId: ItemId;
+    readonly item: ItemState;
+    readonly revision: number | null;
+    readonly runs: Readonly<Record<RunId, AssignmentId>>;
+  },
 ): CommandRefusal | null {
   const refuse = (message: string, code: ProblemCode = "invalid_request"): CommandRefusal => ({ code, message });
   if (command.itemId !== now.itemId) return refuse(`the command names item ${command.itemId}, not ${now.itemId}`);
@@ -115,6 +120,10 @@ export function commandRefusal(
   }
   const { tag } = now.item;
   const notNow = refuse(`item is ${tag}; cannot ${command.variant}`);
+  // A command for one run leaves the item as it is.
+  if ("runId" in command && command.runId !== undefined) {
+    return Object.hasOwn(now.runs, command.runId) ? null : refuse(`the item has no open run ${command.runId}`);
+  }
   switch (command.variant) {
     case "pause":
     case "stop":
@@ -181,7 +190,7 @@ export function leaseRelease(
   const { assignmentId } = before;
   const holds = before.tag === "waiting_human_step" && before.verificationHold;
   if (after.tag === "cancelled") {
-    if (!("runId" in before) || before.runId === null) return null;
+    if (before.tag !== "running" && !holds) return null;
     const verification = holds ? { verificationRef: before.stepId } : {};
     return { reason: "task_cancelled", assignmentId, runId: before.runId, ...verification, stageDeclaresHold: false };
   }

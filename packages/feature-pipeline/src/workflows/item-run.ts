@@ -37,10 +37,7 @@ import type { WorkItemState } from "./types.ts";
 export class ItemEnded extends Error {}
 
 /** Why a run or an item is being stopped: the owner's command, or the workflow itself. */
-interface Cause {
-  readonly commandId: CommandId;
-  readonly reason?: Id;
-}
+type Cause = { readonly commandKey: string; readonly reason?: Id } | { readonly causeRef: Id };
 
 export const newCommandId = (): CommandId => uuid4() as CommandId;
 
@@ -131,9 +128,10 @@ export class ItemRun {
       itemId,
       fromState: from,
       toState: next.tag,
-      causation: cause
-        ? { variant: "command", commandId: cause.commandId, correlationId }
-        : { variant: "root", correlationId },
+      causation:
+        cause && "commandKey" in cause
+          ? { variant: "command", commandId: cause.commandKey as CommandId, correlationId }
+          : { variant: "root", correlationId },
     });
     state.revision = receipt.revision;
     await this.#perform(effects, cause);
@@ -149,12 +147,13 @@ export class ItemRun {
 
   /** False when the task does not accept the event, which then changes nothing. */
   async task(assignmentId: AssignmentId, event: TaskEvent, cause?: Cause): Promise<boolean> {
-    const before = this.state.tasks[assignmentId];
+    const { tasks } = this.state;
+    const before = tasks[assignmentId];
     if (before === undefined) return false;
     const moved = taskTransition(before, event);
     if (!moved.ok) return false;
     const after = moved.value.state;
-    this.state.tasks[assignmentId] = after;
+    tasks[assignmentId] = after;
     // The run is told first, so an outage of the leases cannot keep it working.
     await this.#perform(moved.value.effects, cause);
     if (before.tag === "waiting_human_step" && after.tag === "cancelled")
@@ -171,7 +170,7 @@ export class ItemRun {
           await this.task(effect.assignmentId, { type: "task_cancelled" }, cause);
           break;
         case "cancel_run":
-          await this.commandRun(effect.runId, "cancel", cause);
+          await this.commandRun(effect.runId, "cancel", cause ?? { causeRef: this.state.itemId });
           break;
         case "item_event":
           await this.item({ type: effect.event });
@@ -223,8 +222,10 @@ export class ItemRun {
   // Runs
 
   /** Ends every task that has not ended, and through it its run, leases and human step. */
-  async cancelTasks(): Promise<void> {
-    for (const { assignmentId } of this.taskStates()) await this.task(assignmentId, { type: "task_cancelled" });
+  async cancelTasks(causeRef: Id): Promise<void> {
+    for (const { assignmentId } of this.taskStates()) {
+      await this.task(assignmentId, { type: "task_cancelled" }, { causeRef });
+    }
   }
 
   /** Every run child has closed. A stage is not left before, so no run outlives its owner. */
@@ -249,19 +250,17 @@ export class ItemRun {
   }
 
   async #closeRun(runId: RunId, outcome: RunOutcome | null): Promise<void> {
-    const assignmentId = this.state.runs[runId];
-    delete this.state.runs[runId];
-    const task = assignmentId && this.state.tasks[assignmentId];
+    const { runs, tasks } = this.state;
+    const assignmentId = runs[runId];
+    delete runs[runId];
+    const task = assignmentId && tasks[assignmentId];
     // A run that ended while its task waits is succeeded when the wait ends.
     if (task?.tag === "running" && task.runId === runId) await this.task(task.assignmentId, runEnded(outcome));
   }
 
-  async commandRun(
-    runId: RunId,
-    kind: RunCommandSignal["kind"],
-    cause: Cause = { commandId: newCommandId() },
-  ): Promise<void> {
-    if (this.state.runs[runId] === undefined) return;
+  async commandRun(runId: RunId, kind: RunCommandSignal["kind"], cause: Cause): Promise<void> {
+    const { runs } = this.state;
+    if (runs[runId] === undefined) return;
     const command: RunCommandSignal = { kind, ...cause };
     await this.#signal(() => signalExternal("session.runCommand.v1", `run/${runId}`, command));
   }
@@ -290,7 +289,7 @@ export class ItemRun {
   /** A task waits for a step: the step's workflow runs (this item may be its second waiter) and the task waits. */
   async openHumanStep(stepId: Id, assignmentId: AssignmentId): Promise<void> {
     if (this.#waitsFor(assignmentId, stepId)) return;
-    const { projectId, itemId } = this.state;
+    const { projectId, itemId, runs, tasks } = this.state;
     this.state.effectSeq += 1;
     try {
       await startChild("humanDesk.HumanStepWorkflow.v1", {
@@ -303,6 +302,11 @@ export class ItemRun {
       // Already there: this item is one more waiter for a shared step. The workflow SDK does not export the class.
       if (!(error instanceof Error) || error.name !== "WorkflowExecutionAlreadyStartedError") throw error;
     }
+    // While the item is paused a run may outlive its last wait and ask again before its task runs again.
+    const task = tasks[assignmentId];
+    if (task?.tag === "ready" && task.runId !== null && runs[task.runId] !== undefined) {
+      await this.task(assignmentId, { type: "run_started", runId: task.runId });
+    }
     const verificationHold = this.#verificationHoldMs() !== undefined;
     const waits = await this.task(assignmentId, { type: "human_step_opened", stepId, verificationHold });
     if (!waits) return this.#withdraw(stepId, assignmentId);
@@ -314,15 +318,17 @@ export class ItemRun {
 
   async closeHumanStep(closed: HumanStepClosedSignal): Promise<void> {
     const { assignmentId, outcome } = closed;
+    const { tasks } = this.state;
     if (this.#waitsFor(assignmentId, outcome.stepId)) {
       await this.task(assignmentId, { type: outcome.variant === "done" ? "human_step_done" : "human_step_cancelled" });
-    } else if (this.state.tasks[assignmentId]?.tag === "running") {
+    } else if (tasks[assignmentId]?.tag === "running") {
       this.state.earlyClosures.push(closed);
     }
   }
 
   #waitsFor(assignmentId: AssignmentId, stepId: Id): boolean {
-    const task = this.state.tasks[assignmentId];
+    const { tasks } = this.state;
+    const task = tasks[assignmentId];
     return task?.tag === "waiting_human_step" && task.stepId === stepId;
   }
 
@@ -359,7 +365,10 @@ export class ItemRun {
   async #carryOut(command: OwnerCommand): Promise<void> {
     const { state } = this;
     const reason = "reasonRef" in command ? command.reasonRef : undefined;
-    const cause: Cause = { commandId: command.commandKey as CommandId, ...(reason === undefined ? {} : { reason }) };
+    const cause: Cause = { commandKey: command.commandKey, ...(reason === undefined ? {} : { reason }) };
+    if ("runId" in command && command.runId !== undefined) {
+      return this.commandRun(command.runId, command.variant, cause);
+    }
     switch (command.variant) {
       case "pause":
         return this.item({ type: "human_pause" }, cause);
@@ -376,7 +385,7 @@ export class ItemRun {
         return this.item({ type: "human_cancel", openTasks }, cause);
       }
       case "request_migration":
-        state.migration = { targetManifestRef: command.targetManifestRef, planRef: command.planRef };
+        state.migration = { target: { targetManifestRef: command.targetManifestRef, planRef: command.planRef } };
         return;
     }
   }

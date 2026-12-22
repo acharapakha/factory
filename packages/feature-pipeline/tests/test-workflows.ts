@@ -1,72 +1,48 @@
-// Test-only workflow bundle entry: exports the real WorkItemWorkflow alongside lightweight child
-// stubs for session.RunWorkflow.v1 and humanDesk.HumanStepWorkflow.v1 (which other tickets own).
+// The test worker's workflows: the real WorkItemWorkflow, and stand-ins for the two children other packages own.
 
 import type {
   HumanStepStart,
   HumanStepWithdrawnSignal,
-  RunCancelSignal,
-  RunFence,
+  RunCommandSignal,
   RunOutcome,
   RunStart,
-  RunStopSignal,
   VerifiedHumanOutcome,
 } from "@acharapakha/factory-contracts";
-import { condition, defineSignal, setHandler, sleep } from "@temporalio/workflow";
+import { ApplicationFailure, condition, defineSignal, setHandler } from "@temporalio/workflow";
 
 export { WorkItemWorkflow } from "../src/workflows/index.ts";
 
-/**
- * Stub for session.RunWorkflow.v1 used only in black-box WorkItemWorkflow tests.
- * Behavior is controlled by `input.profileId` prefix:
- * - "wait-cancel": waits until cancelled or fenced
- * - "slow": sleeps briefly so concurrent fan-out tasks overlap
- * - default: completes immediately with a deterministic resultRef
- */
-async function stubRunWorkflow(input: RunStart): Promise<RunOutcome> {
-  let cancelled = false;
-  let fenced = false;
+/** Sent by a test to a `held` run or an open step to let it finish. */
+const finish = defineSignal("test.finish");
 
-  setHandler(defineSignal<[RunCancelSignal]>("session.runCancelled.v1"), () => {
-    cancelled = true;
+/** `profileId` picks the behaviour: `held` runs until told, `gives_up` and `breaks` fail, any other completes. */
+async function run({ runId, profileId, assignmentId }: RunStart): Promise<RunOutcome> {
+  let told: "finish" | "cancel" | null = null;
+  setHandler(defineSignal<[RunCommandSignal]>("session.runCommand.v1"), ({ kind }) => {
+    if (kind === "cancel") told = "cancel";
   });
-  setHandler(defineSignal<[RunFence]>("session.runFenced.v1"), () => {
-    fenced = true;
+  setHandler(finish, () => {
+    told = "finish";
   });
-  setHandler(defineSignal<[RunStopSignal]>("session.stopAuthorized.v1"), () => {
-    cancelled = true;
-  });
-
-  if (input.profileId === "wait-cancel") {
-    await condition(() => cancelled || fenced);
-    return { variant: "cancelled", runId: input.runId };
-  }
-
-  if (input.profileId === "slow") {
-    await sleep(50);
-  }
-
-  return {
-    variant: "completed",
-    runId: input.runId,
-    resultRef: `res_${input.assignmentId}`,
-  };
+  if (profileId === "breaks") throw ApplicationFailure.nonRetryable("the run broke");
+  if (profileId === "gives_up") return { variant: "failed", runId, cause: "recovery_exhausted" };
+  if (profileId === "held") await condition(() => told !== null);
+  if (told === "cancel") return { variant: "cancelled", runId };
+  return { variant: "completed", runId, resultRef: `res_${assignmentId}` };
 }
 
-/**
- * Stub for humanDesk.HumanStepWorkflow.v1 used only in black-box WorkItemWorkflow tests.
- * Waits until withdrawn or cancelled.
- */
-async function stubHumanStepWorkflow(input: HumanStepStart): Promise<VerifiedHumanOutcome> {
-  let withdrawn = false;
-  setHandler(defineSignal<[HumanStepWithdrawnSignal]>("humanDesk.stepWithdrawn.v1"), () => {
-    withdrawn = true;
+/** Open until every waiter it was told of withdraws: `hs_shared` has two, any other step one. */
+async function humanStep({ stepId }: HumanStepStart): Promise<VerifiedHumanOutcome> {
+  const withdrawn = new Set<string>();
+  setHandler(defineSignal<[HumanStepWithdrawnSignal]>("humanDesk.stepWithdrawn.v1"), ({ assignmentId }) => {
+    withdrawn.add(assignmentId);
   });
-  await condition(() => withdrawn);
-  return {
-    variant: "cancelled",
-    stepId: input.stepId,
-    reason: "item_cancelled",
-  };
+  let finished = false;
+  setHandler(finish, () => {
+    finished = true;
+  });
+  await condition(() => finished || withdrawn.size === (stepId.startsWith("hs_shared") ? 2 : 1));
+  return { variant: "cancelled", stepId, reason: "item_cancelled" };
 }
 
-export { stubHumanStepWorkflow as "humanDesk.HumanStepWorkflow.v1", stubRunWorkflow as "session.RunWorkflow.v1" };
+export { humanStep as "humanDesk.HumanStepWorkflow.v1", run as "session.RunWorkflow.v1" };

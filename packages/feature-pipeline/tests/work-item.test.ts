@@ -1,884 +1,452 @@
-// Black-box tests for WorkItemWorkflow through a Temporal client with fake activities and
-// self-replay checks. No database and no real providers.
+// WorkItemWorkflow through a Temporal client. Every request, answer, child and signal is checked against its
+// contract, and every history replays (harness.ts, contract-checks.ts).
 
 import assert from "node:assert/strict";
-import { after, afterEach, before, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
-import type {
-  AcceptedRevision,
-  AdmissionAssessment,
-  ApprovalRef,
-  ApprovalScope,
-  AssessmentOutcome,
-  BoundIntakeSignal,
-  Digest,
-  GateVerdict,
-  HumanStepRef,
-  HumanStepRefusal,
-  ItemManifest,
-  LeaseReleaseDisposition,
-  OwnerCommand,
-  OwnerCommandDisposition,
-  PipelineApprovalResolved,
-  ProbeResult,
-  ProposalReceipt,
-  ReleaseRevoked,
-  RuntimeResolution,
-  StepDisposition,
-  TransitionRecordReceipt,
-  TransitionRecordRequest,
-  WorkDefinition,
-} from "@acharapakha/factory-contracts";
-import type { EffectIntent } from "@acharapakha/factory-domain-effects";
-import type { AssignmentId, CommandId, ItemId, ProjectId } from "@acharapakha/factory-kernel";
-import { TestWorkflowEnvironment } from "@temporalio/testing";
-import { bundleWorkflowCode, Worker, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
-import {
-  WORK_ITEM_CURSOR_QUERY,
-  WORK_ITEM_STATE_QUERY,
-  type WorkflowCursor,
-  type WorkItemSnapshot,
-  type WorkItemWorkflowInput,
-  type WorkItemWorkflowResult,
-} from "../src/workflows/index.ts";
-import { checkHistories, contractChecked } from "./contract-checks.ts";
+import { after, before, describe, test } from "node:test";
+import type { LeaseReleaseActivityInput, ReleaseRevoked, RunStart } from "@acharapakha/factory-contracts";
+import { WORK_ITEM_CURSOR_QUERY, type WorkflowCursor, type WorkItemSnapshot } from "../src/workflows/index.ts";
+import type { Fakes } from "./contract-checks.ts";
+import { AT, DIGEST, type Item, intakeSignal, Lab, OTHER_DIGEST, PROJECT, SHIP, stage, task } from "./harness.ts";
 
-const WORKFLOWS_PATH = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
-const TASK_QUEUE = "control-test";
+const releases = (item: Item) =>
+  (item.inputs("lease.release.v1") as LeaseReleaseActivityInput[]).map(({ reason }) => reason).sort();
+const running = (count: number) => (state: WorkItemSnapshot) => state.heldTurnSlots === count;
+const t1Done = ({ tasks }: WorkItemSnapshot) =>
+  Object.values(tasks).some((t) => t.assignmentId === "t1" && t.tag === "done");
+const approvalPending = (state: WorkItemSnapshot) => state.approval?.state === "pending";
 
-const projectId = (s: string): ProjectId => s as ProjectId;
-const itemId = (s: string): ItemId => s as ItemId;
-const assignmentId = (s: string): AssignmentId => s as AssignmentId;
-const commandId = (s: string): CommandId => s as CommandId;
-
-const PROJECT_ID = projectId("proj_test_1");
-const DIGEST_A = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" as Digest;
-const DIGEST_B = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" as Digest;
-
-interface RecordedCall {
-  readonly activity: string;
-  readonly input: unknown;
-}
-
-function makeApprovalScope(approvalId: string): ApprovalScope {
-  return {
-    approvalId,
-    kind: "gate",
-    actorRef: { instanceId: "inst_1", kind: "human", actorId: "owner_1" },
-    approverEligibilityRef: "elig_1",
-    policyRevision: "pol_1",
-    riskTier: "T3",
-    evidenceRefs: ["ev_1"],
-    evidenceDigest: DIGEST_A,
-    steps: [
-      {
-        operationKey: approvalId === "appr_ship_1" ? "op_ship_1" : "op_item_wait_2d:build:1",
-        stepId: "merge",
-        action: "vcs.pull_request.merge",
-        targetRef: {
-          system: "vcs",
-          object: "example-org/example-repo#42",
-          revision: "0000000000000000000000000000000000000001",
-        },
-        audience: DIGEST_A,
-        finalRepresentationDigest: DIGEST_A,
-        artifactRevision: "0123456789abcdef0123456789abcdef01234567",
-        evidenceDigest: DIGEST_A,
-        conditions: [
-          { variant: "base_precondition", parameters: { base: "0000000000000000000000000000000000000001" } },
-          { variant: "ci_green", parameters: { head: "0123456789abcdef0123456789abcdef01234567" } },
-        ],
-        maximumInvocations: 1,
-        stepScopeDigest: DIGEST_A,
-      },
-    ],
-    scopeDigest: DIGEST_A,
-  };
-}
-
-function twoStageWorkDef(): WorkDefinition {
-  return {
-    schemaVersion: 1,
-    typeId: "feature",
-    version: "1.0.0",
-    initialStage: "build",
-    stages: [{ stageId: "build" }, { stageId: "ship" }],
-    edges: [
-      { edgeId: "build-to-ship", from: "build", onOutcome: "passed", to: { variant: "stage", stageId: "ship" } },
-      { edgeId: "ship-done", from: "ship", onOutcome: "passed", to: { variant: "terminate", outcomeId: "delivered" } },
-      {
-        edgeId: "ship-rework",
-        from: "ship",
-        onOutcome: "ship_condition_unmet",
-        to: { variant: "stage", stageId: "build" },
-        cap: 2,
-        onCap: "ship-escalate",
-      },
-      {
-        edgeId: "ship-escalate",
-        from: "ship",
-        onOutcome: "escalated",
-        to: { variant: "terminate", outcomeId: "escalated" },
-      },
-    ],
-    requiredOutputs: [],
-    humanCheckpoints: [],
-    permittedEffectClasses: ["git_merge"],
-    completionPredicates: [],
-    terminationOutcomes: [
-      { outcomeId: "delivered", successful: true },
-      { outcomeId: "escalated", successful: false },
-    ],
-    linkedAdmissionRules: [],
-    limits: { maxTransitions: 6 },
-    lineageRules: { maximumDepth: 3 },
-  };
-}
-
-function singleStageWorkDef(): WorkDefinition {
-  return {
-    schemaVersion: 1,
-    typeId: "task",
-    version: "1.0.0",
-    initialStage: "build",
-    stages: [{ stageId: "build" }],
-    edges: [
-      {
-        edgeId: "build-done",
-        from: "build",
-        onOutcome: "passed",
-        to: { variant: "terminate", outcomeId: "delivered" },
-      },
-    ],
-    requiredOutputs: [],
-    humanCheckpoints: [],
-    permittedEffectClasses: [],
-    completionPredicates: [],
-    terminationOutcomes: [{ outcomeId: "delivered", successful: true }],
-    linkedAdmissionRules: [],
-    limits: { maxTransitions: 4 },
-    lineageRules: { maximumDepth: 3 },
-  };
-}
-
-function baseActivities(calls: RecordedCall[], overrides: Record<string, (input: unknown) => Promise<unknown>> = {}) {
-  let revision = 0;
-  const record =
-    <T>(name: string, fn: (input: unknown) => Promise<T>) =>
-    async (input: unknown): Promise<T> => {
-      calls.push({ activity: name, input });
-      const override = overrides[name];
-      if (override !== undefined) return (await override(input)) as T;
-      return fn(input);
-    };
-
-  return contractChecked({
-    "intake.prepareAdmission.v1": record<AdmissionAssessment>("intake.prepareAdmission.v1", async () => ({
-      variant: "admit",
-    })),
-    "releases.resolveItemManifest.v1": record<ItemManifest>("releases.resolveItemManifest.v1", async () => ({
-      manifestId: "man_1",
-      projectId: PROJECT_ID,
-      itemId: itemId("item_1"),
-      admittedReleaseRef: "rel_1",
-      workflowBuild: {
-        kind: "workflow_build",
-        family: "workflow",
-        version: "1.0.0",
-        digest: DIGEST_A,
-        sourceRevision: "rev_1",
-        provenanceRef: "prov_1",
-        contractRefs: ["pipeline.v1"],
-      },
-      pack: {
-        kind: "work_type_pack",
-        family: "pack",
-        version: "1.0.0",
-        digest: DIGEST_A,
-        sourceRevision: "rev_1",
-        provenanceRef: "prov_1",
-        contractRefs: ["work.v1"],
-      },
-      effectiveWorkDefinitionRef: "def_1",
-      contractMajors: { pipeline: 1 },
-      cohort: { variant: "stable" },
-      followPolicyRef: "pol_1",
-      pinnedRuntimeRef: "rt_1",
-      admittedAt: "2026-12-22T12:00:00.000Z",
-    })),
-    "releases.resolveRuntime.v1": record<RuntimeResolution>("releases.resolveRuntime.v1", async () => ({
-      variant: "resolved",
-      stageRuntimeRef: "srt_1",
-      runtimeManifestRef: "rm_1",
-    })),
-    "pipeline.recordTransition.v1": record<TransitionRecordReceipt>("pipeline.recordTransition.v1", async (raw) => {
-      const req = raw as TransitionRecordRequest;
-      revision += 1;
-      return { itemId: req.itemId, revision, recordedAt: "2026-12-22T12:00:00.000Z" };
-    }),
-    "gate.assess.v1": record<GateVerdict>("gate.assess.v1", async () => ({
-      variant: "passed",
-      assessmentRef: "assess_1",
-    })),
-    "gate.recordAccepted.v1": record<AcceptedRevision>("gate.recordAccepted.v1", async () => ({
-      revisionRef: "rev_1",
-      target: { system: "github", object: "repo/main", revision: "sha_head" },
-      revisionDigest: DIGEST_A,
-      integrityDecisionRef: "int_1",
-      approver: { instanceId: "inst_1", kind: "human", actorId: "owner_1" },
-      policyRevision: "pol_1",
-      evidenceRefs: ["ev_1"],
-      changeSetLabels: { sensitive: false, sSources: [], untrusted: false, uSources: [] },
-      parents: [],
-      snapshotLabels: { sensitive: false, sSources: [], untrusted: false, uSources: [] },
-    })),
-    "approval.request.v1": record<ApprovalRef>("approval.request.v1", async () => ({
-      approvalId: "appr_1",
-      scopeDigest: DIGEST_A,
-      state: "pending",
-    })),
-    "lease.release.v1": record<LeaseReleaseDisposition>("lease.release.v1", async () => ({
-      releasedLeaseIds: ["lease_1"],
-      alreadyReleasedLeaseIds: [],
-      heldForVerificationLeaseIds: [],
-      cancelledRequestIds: [],
-      quarantinedResourceIds: [],
-    })),
-    "checkIn.assess.v1": record<AssessmentOutcome>("checkIn.assess.v1", async () => "continue"),
-    "humanDesk.requestStep.v1": record<HumanStepRef | HumanStepRefusal>("humanDesk.requestStep.v1", async () => ({
-      stepId: "hs_1",
-      state: "with_human",
-    })),
-    "effect.propose.v1": record<ProposalReceipt>("effect.propose.v1", async () => ({
-      proposalId: "prop_1",
-      disposition: "allowed",
-      permittedNextSteps: ["dispatch"],
-    })),
-    "effect.dispatch.v1": record<StepDisposition>("effect.dispatch.v1", async () => ({
-      operationId: "op_ship_1",
-      stepId: "merge",
-      receiptState: "verified",
-      observationRefs: ["obs_1"],
-    })),
-    "effect.probe.v1": record<ProbeResult>("effect.probe.v1", async () => ({
-      variant: "present_matching",
-      targetRef: "repo/main",
-      evidenceRef: "ev_1",
-    })),
-    "effect.reconcile.v1": record<StepDisposition>("effect.reconcile.v1", async () => ({
-      operationId: "op_ship_1",
-      stepId: "merge",
-      receiptState: "verified",
-      observationRefs: ["obs_1"],
-    })),
-  } as never);
-}
-
-const handles: [string, string][] = [];
+const revocation: ReleaseRevoked = {
+  revocationId: "revo-1",
+  componentDigest: DIGEST,
+  scope: { projectId: PROJECT },
+  effectiveAt: AT,
+  affectedManifestRefs: ["rt-1"],
+};
 
 describe("WorkItemWorkflow", () => {
-  let env: TestWorkflowEnvironment;
-  let workflowBundle: WorkflowBundleWithSourceMap;
-
+  let lab: Lab;
   before(async () => {
-    env = await TestWorkflowEnvironment.createTimeSkipping();
-    workflowBundle = await bundleWorkflowCode({ workflowsPath: WORKFLOWS_PATH });
+    lab = await Lab.open();
   });
+  after(() => lab.env.teardown());
 
-  afterEach(async () => {
-    for (const [id, runId] of handles.splice(0)) await checkHistories(env.client.workflow, workflowBundle, id, runId);
-  });
-
-  after(async () => {
-    await env.teardown();
-  });
-
-  // Why: proves intake signal-with-start admits an item, runs its stage to delivery/closure,
-  // records transitions, and replays deterministically.
-  test("intake signal-with-start drives admission through delivery and passes self-replay", async () => {
-    const calls: RecordedCall[] = [];
-    const worker = await Worker.create({
-      connection: env.nativeConnection,
-      taskQueue: TASK_QUEUE,
-      workflowBundle,
-      activities: baseActivities(calls),
-    });
-
-    const id = itemId("item_intake_1");
-    const input: WorkItemWorkflowInput = {
-      kind: "start",
-      projectId: PROJECT_ID,
-      itemId: id,
-      workDefinition: singleStageWorkDef(),
-      stagePlans: {
-        build: {
-          tasks: [{ taskId: assignmentId("t1"), role: "builder", provider: "codex", profileId: "default" }],
+  describe("intake", () => {
+    // Why: a held record must not start work, and its next signal must be able to admit it.
+    test("a held record waits for its next signal, then runs to the end", async () => {
+      const held = async ({ intakeId }: { intakeId: string }) =>
+        intakeId === "intake-1"
+          ? ({ variant: "held", reasonRef: "barrier" } as const)
+          : ({ variant: "admit" } as const);
+      await lab.item(
+        { stagePlans: { build: stage(task("t1")) } },
+        { "intake.prepareAdmission.v1": held },
+        async (item) => {
+          await item.until("held", ({ intake }) => intake.tag === "held");
+          assert.equal(item.inputs("releases.resolveItemManifest.v1").length, 0);
+          await item.signal("pipeline.intakeReceived.v1", intakeSignal("intake-2"));
+          const { item: end, intake } = await item.result();
+          assert.equal(intake.tag, "admitted");
+          assert.equal(end.tag, "closed");
+          const steps = (item.inputs("pipeline.recordTransition.v1") as { toState: string }[]).map((t) => t.toState);
+          assert.deepEqual(steps, ["triaging", "ready", "running", "delivered", "closed"]);
         },
-      },
-      intake: {
-        record: { projectId: PROJECT_ID, sourceConnectorId: "linear", sourceObjectId: "LIN-1" },
-        awaitSignal: true,
-      },
-      observeWindowMs: 100,
-      correlationId: "corr_1",
-    };
-
-    const signal: BoundIntakeSignal = {
-      projectId: PROJECT_ID,
-      intakeId: "intake_1",
-      bindingRef: "bind_1",
-      sourceEvent: {
-        connectorInstanceId: "linear_1",
-        sourceEventId: "ev_1",
-        observedAt: "2026-12-22T12:00:00.000Z",
-        provenanceRef: "prov_1",
-      },
-    };
-
-    await worker.runUntil(async () => {
-      const handle = await env.client.workflow.signalWithStart("WorkItemWorkflow", {
-        taskQueue: TASK_QUEUE,
-        workflowId: `wi/${id}`,
-        args: [input],
-        signal: "pipeline.intakeReceived.v1",
-        signalArgs: [signal],
-      });
-      handles.push([
-        handle.workflowId,
-        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
-      ]);
-      const result = (await handle.result()) as WorkItemWorkflowResult;
-      assert.equal(result.itemState.tag, "closed");
-      assert.ok(result.effectSeq > 0);
-      assert.ok(calls.some((c) => c.activity === "intake.prepareAdmission.v1"));
-      assert.ok(calls.some((c) => c.activity === "releases.resolveItemManifest.v1"));
-      assert.ok(calls.some((c) => c.activity === "pipeline.recordTransition.v1"));
-
-      const history = await handle.fetchHistory();
-      await Worker.runReplayHistory({ workflowBundle }, history);
-    });
-  });
-
-  // Why: proves six-task fan-out with a join runs tasks as state inside WorkItemWorkflow,
-  // starts the join only after all six upstream tasks finish, and stays within the history budget.
-  test("six-task fan-out with join stays within history budget and replays cleanly", async () => {
-    const calls: RecordedCall[] = [];
-    const worker = await Worker.create({
-      connection: env.nativeConnection,
-      taskQueue: TASK_QUEUE,
-      workflowBundle,
-      activities: baseActivities(calls),
-    });
-
-    const id = itemId("item_fanout_6");
-    const fanOutTasks = Array.from({ length: 6 }, (_, i) => ({
-      taskId: assignmentId(`t_${i + 1}`),
-      role: "builder",
-      provider: "codex",
-      profileId: "slow",
-    }));
-    const joinTask = {
-      taskId: assignmentId("t_join"),
-      role: "reviewer",
-      provider: "codex",
-      profileId: "default",
-      dependsOn: fanOutTasks.map((t) => t.taskId),
-    };
-
-    const input: WorkItemWorkflowInput = {
-      kind: "start",
-      projectId: PROJECT_ID,
-      itemId: id,
-      workDefinition: singleStageWorkDef(),
-      stagePlans: {
-        build: { fanOut: true, tasks: [...fanOutTasks, joinTask] },
-      },
-      observeWindowMs: 10,
-      correlationId: "corr_fanout",
-    };
-
-    await worker.runUntil(async () => {
-      const handle = await env.client.workflow.start("WorkItemWorkflow", {
-        taskQueue: TASK_QUEUE,
-        workflowId: `wi/${id}`,
-        args: [input],
-      });
-      handles.push([
-        handle.workflowId,
-        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
-      ]);
-      const result = (await handle.result()) as WorkItemWorkflowResult;
-      assert.equal(result.itemState.tag, "closed");
-
-      const history = await handle.fetchHistory();
-      const eventCount = history.events?.length ?? 0;
-      assert.ok(eventCount < 300, `expected compact stage history under 300 events, got ${eventCount}`);
-      await Worker.runReplayHistory({ workflowBundle }, history);
-    });
-  });
-
-  // Why: proves Rule W on a two-day owner wait: turn slot count drops to zero and run leases are
-  // released while waiting for approval, then resumes cleanly when approval arrives.
-  test("two-day owner wait holds zero turn slots and releases run leases", async () => {
-    const calls: RecordedCall[] = [];
-    const worker = await Worker.create({
-      connection: env.nativeConnection,
-      taskQueue: TASK_QUEUE,
-      workflowBundle,
-      activities: baseActivities(calls, {
-        "gate.assess.v1": async () => {
-          const priorApprovals = calls.filter((c) => c.activity === "approval.request.v1").length;
-          if (priorApprovals === 0) {
-            return {
-              variant: "owner_required",
-              assessmentRef: "assess_wait",
-              reasons: ["policy_always_ask"],
-              approvalScope: makeApprovalScope("appr_1"),
-            } satisfies GateVerdict;
-          }
-          return { variant: "passed", assessmentRef: "assess_ok" } satisfies GateVerdict;
-        },
-      }),
-    });
-
-    const id = itemId("item_wait_2d");
-    const input: WorkItemWorkflowInput = {
-      kind: "start",
-      projectId: PROJECT_ID,
-      itemId: id,
-      workDefinition: singleStageWorkDef(),
-      stagePlans: {
-        build: {
-          tasks: [{ taskId: assignmentId("t1"), role: "builder", provider: "codex", profileId: "default" }],
-        },
-      },
-      observeWindowMs: 10,
-      correlationId: "corr_wait",
-    };
-
-    await worker.runUntil(async () => {
-      const handle = await env.client.workflow.start("WorkItemWorkflow", {
-        taskQueue: TASK_QUEUE,
-        workflowId: `wi/${id}`,
-        args: [input],
-      });
-      handles.push([
-        handle.workflowId,
-        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
-      ]);
-
-      await env.sleep("48 hours");
-
-      const snap = (await handle.query(WORK_ITEM_STATE_QUERY)) as WorkItemSnapshot;
-      assert.equal(snap.heldTurnSlots, 0, "waiting item must hold zero turn slots");
-      assert.ok(
-        calls.some((c) => c.activity === "lease.release.v1"),
-        "entering an owner wait must release run leases",
-      );
-
-      const resolved: PipelineApprovalResolved = {
-        approvalId: "appr_1",
-        scopeDigest: DIGEST_A,
-        state: "approved",
-      };
-      await handle.signal("pipeline.approvalResolved.v1", resolved);
-
-      const result = (await handle.result()) as WorkItemWorkflowResult;
-      assert.equal(result.itemState.tag, "closed");
-    });
-  });
-
-  // Why: proves owner-command Update validates state, deduplicates by commandKey, and cancel
-  // propagates to open runs and open human steps.
-  test("owner-command Update validates state, deduplicates, and cancels open human step", async () => {
-    const calls: RecordedCall[] = [];
-    const worker = await Worker.create({
-      connection: env.nativeConnection,
-      taskQueue: TASK_QUEUE,
-      workflowBundle,
-      activities: baseActivities(calls),
-    });
-
-    const id = itemId("item_cancel_hs");
-    const input: WorkItemWorkflowInput = {
-      kind: "start",
-      projectId: PROJECT_ID,
-      itemId: id,
-      workDefinition: singleStageWorkDef(),
-      stagePlans: {
-        build: {
-          tasks: [{ taskId: assignmentId("t_wait"), role: "builder", provider: "codex", profileId: "wait-cancel" }],
-        },
-      },
-      observeWindowMs: 10,
-      correlationId: "corr_cancel",
-    };
-
-    await worker.runUntil(async () => {
-      const handle = await env.client.workflow.start("WorkItemWorkflow", {
-        taskQueue: TASK_QUEUE,
-        workflowId: `wi/${id}`,
-        args: [input],
-      });
-      handles.push([
-        handle.workflowId,
-        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
-      ]);
-
-      await handle.signal("pipeline.humanStepRequested.v1", {
-        stepId: "hs_open_1",
-        assignmentId: assignmentId("t_wait"),
-      });
-
-      const badResume: OwnerCommand = {
-        variant: "resume",
-        commandKey: "d17198d8-7673-5c08-b350-6af46b2d04b2",
-        itemId: id,
-      };
-      await assert.rejects(
-        () => handle.executeUpdate("pipeline.ownerCommand.v1", { args: [badResume] }),
-        (err: unknown) =>
-          typeof err === "object" &&
-          err !== null &&
-          "cause" in err &&
-          /item is running; cannot resume/.test(String(err.cause)),
-      );
-
-      const pauseCmd: OwnerCommand = {
-        variant: "pause",
-        commandKey: "3467d565-56fd-5b30-82ac-17e189751563",
-        itemId: id,
-      };
-      const firstPause = (await handle.executeUpdate("pipeline.ownerCommand.v1", {
-        args: [pauseCmd],
-      })) as OwnerCommandDisposition;
-      const replayPause = (await handle.executeUpdate("pipeline.ownerCommand.v1", {
-        args: [pauseCmd],
-      })) as OwnerCommandDisposition;
-      assert.equal(firstPause.variant, "applied");
-      assert.deepEqual(replayPause, firstPause);
-
-      const cancelCmd: OwnerCommand = {
-        variant: "cancel",
-        commandKey: "e2c8596f-8824-5ce0-b4e2-4178b702b1af",
-        itemId: id,
-      };
-      const cancelDisp = (await handle.executeUpdate("pipeline.ownerCommand.v1", {
-        args: [cancelCmd],
-      })) as OwnerCommandDisposition;
-      assert.equal(cancelDisp.variant, "applied");
-
-      const result = (await handle.result()) as WorkItemWorkflowResult;
-      assert.equal(result.itemState.tag, "cancelled");
-    });
-  });
-
-  // Why: proves continue-as-new at a stage boundary preserves effectSeq, recovery cursor,
-  // and edge counters across runs.
-  test("continue-as-new at stage boundary preserves effectSeq, cursor and edgeCounters", async () => {
-    const calls: RecordedCall[] = [];
-    const worker = await Worker.create({
-      connection: env.nativeConnection,
-      taskQueue: TASK_QUEUE,
-      workflowBundle,
-      activities: baseActivities(calls),
-    });
-
-    const id = itemId("item_can_1");
-    const input: WorkItemWorkflowInput = {
-      kind: "start",
-      projectId: PROJECT_ID,
-      itemId: id,
-      workDefinition: twoStageWorkDef(),
-      stagePlans: {
-        build: {
-          tasks: [{ taskId: assignmentId("t_build"), role: "builder", provider: "codex", profileId: "default" }],
-        },
-        ship: { tasks: [{ taskId: assignmentId("t_ship"), role: "shipper", provider: "codex", profileId: "default" }] },
-      },
-      historySoftLimit: 1,
-      observeWindowMs: 10,
-      correlationId: "corr_can",
-    };
-
-    await worker.runUntil(async () => {
-      const handle = await env.client.workflow.start("WorkItemWorkflow", {
-        taskQueue: TASK_QUEUE,
-        workflowId: `wi/${id}`,
-        args: [input],
-      });
-      handles.push([
-        handle.workflowId,
-        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
-      ]);
-      const result = (await handle.result()) as WorkItemWorkflowResult;
-      assert.equal(result.itemState.tag, "closed");
-      assert.ok(result.continueAsNewCount >= 1, "expected at least one continue-as-new at stage boundary");
-      assert.equal(result.edgeCounters["build-to-ship"], 1);
-      assert.equal(result.edgeCounters["ship-done"], 1);
-      assert.ok(result.effectSeq >= 2, "effectSeq must survive and advance across continue-as-new");
-
-      const cursor = (await handle.query(WORK_ITEM_CURSOR_QUERY)) as WorkflowCursor;
-      assert.equal(cursor.effectSeq, result.effectSeq);
-      assert.deepEqual(cursor.awaitingEvidenceIds, []);
-    });
-  });
-
-  // Why: proves human fallback refusal is recorded as a fact without entering a wait state.
-  test("human fallback refusal records refusal without waiting", async () => {
-    const calls: RecordedCall[] = [];
-    const worker = await Worker.create({
-      connection: env.nativeConnection,
-      taskQueue: TASK_QUEUE,
-      workflowBundle,
-      activities: baseActivities(calls, {
-        "humanDesk.requestStep.v1": async () =>
-          ({ refused: true, reason: "unsupported_step" }) satisfies HumanStepRefusal,
-      }),
-    });
-
-    const id = itemId("item_refusal_1");
-    const aid = assignmentId("t1");
-    const input: WorkItemWorkflowInput = {
-      kind: "start",
-      projectId: PROJECT_ID,
-      itemId: id,
-      workDefinition: singleStageWorkDef(),
-      stagePlans: {
-        build: {
-          tasks: [{ taskId: aid, role: "builder", provider: "codex", profileId: "default" }],
-          requestHumanStep: {
-            scope: { projectId: PROJECT_ID, itemId: id, assignmentId: aid },
-            assignmentId: aid,
-            commandId: commandId("cmd_hs_1"),
-            origin: {
-              variant: "missing_credential",
-              bindingRef: "bind_1",
-              effectClass: "git_push",
-              reason: "missing_binding",
-            },
-          },
-        },
-      },
-      observeWindowMs: 10,
-      correlationId: "corr_refusal",
-    };
-
-    await worker.runUntil(async () => {
-      const handle = await env.client.workflow.start("WorkItemWorkflow", {
-        taskQueue: TASK_QUEUE,
-        workflowId: `wi/${id}`,
-        args: [input],
-      });
-      handles.push([
-        handle.workflowId,
-        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
-      ]);
-      const result = (await handle.result()) as WorkItemWorkflowResult;
-      assert.equal(result.itemState.tag, "closed");
-      const snap = (await handle.query(WORK_ITEM_STATE_QUERY)) as WorkItemSnapshot;
-      assert.deepEqual(snap.lastRefusal, { refused: true, reason: "unsupported_step" });
-      assert.equal(snap.openHumanSteps.length, 0);
-    });
-  });
-
-  // Why: proves ship gating stays in gating through effect dispatch and accepted-revision recording,
-  // and that a moved-base void (target_changed) invalidates the approval and routes to rework.
-  test("ship gating handles moved-base void and records accepted revision after dispatch", async () => {
-    const calls: RecordedCall[] = [];
-    let shipAssessCount = 0;
-    const worker = await Worker.create({
-      connection: env.nativeConnection,
-      taskQueue: TASK_QUEUE,
-      workflowBundle,
-      activities: baseActivities(calls, {
-        "gate.assess.v1": async (raw) => {
-          const input = raw as { scope: { traversalId?: string } };
-          if (!input.scope.traversalId?.includes(":ship:")) {
-            return { variant: "passed", assessmentRef: "assess_build" } satisfies GateVerdict;
-          }
-          shipAssessCount += 1;
-          if (shipAssessCount === 99) {
-            return {
-              variant: "owner_required",
-              assessmentRef: "assess_ship_1",
-              reasons: ["policy_always_ask"],
-              approvalScope: makeApprovalScope("appr_ship_1"),
-            } satisfies GateVerdict;
-          }
-          return { variant: "passed", assessmentRef: "assess_ship_2" } satisfies GateVerdict;
-        },
-      }),
-    });
-
-    const shipIntent: EffectIntent = {
-      operationKey: "op_ship_1",
-      effectClass: "git_merge",
-      inputDigest: DIGEST_A,
-      onPartial: "complete_forward",
-      steps: [{ stepKey: "merge", dependsOn: [] }],
-    };
-
-    const id = itemId("item_ship_1");
-    const input: WorkItemWorkflowInput = {
-      kind: "start",
-      projectId: PROJECT_ID,
-      itemId: id,
-      workDefinition: twoStageWorkDef(),
-      stagePlans: {
-        build: { tasks: [{ taskId: assignmentId("t_b"), role: "builder", provider: "codex", profileId: "default" }] },
-        ship: {
-          tasks: [{ taskId: assignmentId("t_s"), role: "shipper", provider: "codex", profileId: "default" }],
-          shipOperation: shipIntent,
-        },
-      },
-      observeWindowMs: 10,
-      correlationId: "corr_ship",
-    };
-
-    await worker.runUntil(async () => {
-      const handle = await env.client.workflow.start("WorkItemWorkflow", {
-        taskQueue: TASK_QUEUE,
-        workflowId: `wi/${id}`,
-        args: [input],
-      });
-      handles.push([
-        handle.workflowId,
-        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
-      ]);
-
-      await env.sleep("1 second");
-      const voided: PipelineApprovalResolved = {
-        approvalId: "appr_1",
-        scopeDigest: DIGEST_A,
-        state: "voided",
-        voidCause: "target_changed",
-      };
-      await handle.signal("pipeline.approvalResolved.v1", voided);
-
-      const result = (await handle.result()) as WorkItemWorkflowResult;
-      assert.equal(result.itemState.tag, "closed");
-      assert.equal(result.edgeCounters["ship-rework"], 1, "moved-base void must route to rework");
-      assert.ok(calls.some((c) => c.activity === "effect.dispatch.v1"));
-      assert.ok(calls.some((c) => c.activity === "gate.recordAccepted.v1"));
-    });
-  });
-
-  // Why: proves fail-closed behavior on an invalid WorkDefinition.
-  test("fails closed on invalid WorkDefinition", async () => {
-    const calls: RecordedCall[] = [];
-    const worker = await Worker.create({
-      connection: env.nativeConnection,
-      taskQueue: TASK_QUEUE,
-      workflowBundle,
-      activities: baseActivities(calls),
-    });
-
-    const badDef: WorkDefinition = {
-      ...singleStageWorkDef(),
-      stages: [],
-    };
-    const id = itemId("item_bad_def");
-    const input: WorkItemWorkflowInput = {
-      kind: "start",
-      projectId: PROJECT_ID,
-      itemId: id,
-      workDefinition: badDef,
-      stagePlans: {},
-      correlationId: "corr_bad",
-    };
-
-    await worker.runUntil(async () => {
-      const handle = await env.client.workflow.start("WorkItemWorkflow", {
-        taskQueue: TASK_QUEUE,
-        workflowId: `wi/${id}`,
-        args: [input],
-      });
-      handles.push([
-        handle.workflowId,
-        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
-      ]);
-      await assert.rejects(
-        () => handle.result(),
-        (err: unknown) =>
-          typeof err === "object" &&
-          err !== null &&
-          "cause" in err &&
-          /invalid_work_definition/i.test(String(err.cause)),
       );
     });
+
+    // Why: intake owns the depth decision; the workflow must report it and start nothing.
+    test("a refusal for depth is assessed and starts nothing", async () => {
+      const refused = async () => ({ variant: "refused_depth", reasonRef: "depth" }) as const;
+      await lab.item(
+        { stagePlans: { build: stage(task("t1")) } },
+        { "intake.prepareAdmission.v1": refused },
+        async (item) => {
+          const { intake, item: end } = await item.result();
+          assert.equal(intake.tag, "refused_depth");
+          assert.equal(end.tag, "received");
+          assert.equal(item.inputs("checkIn.assess.v1").length, 1);
+        },
+      );
+    });
+
+    // Why: a plan the workflow cannot finish must be refused before any run is paid for.
+    test("a ship gate without its operation is refused at the start", async () => {
+      await lab.item({ stagePlans: { ship: { gates: ["ship_gate"], tasks: [task("t1")] } } }, {}, async (item) => {
+        await assert.rejects(item.result());
+        assert.deepEqual(item.calls, []);
+      });
+    });
   });
 
-  // Why: proves an affecting runtime revocation fences runs and reselects runtime cleanly.
-  test("runtime revocation fences active traversal and reselects runtime", async () => {
-    const calls: RecordedCall[] = [];
-    let resolveCount = 0;
-    const worker = await Worker.create({
-      connection: env.nativeConnection,
-      taskQueue: TASK_QUEUE,
-      workflowBundle,
-      activities: baseActivities(calls, {
-        "releases.resolveRuntime.v1": async () => {
-          resolveCount += 1;
-          return {
-            variant: "resolved",
-            stageRuntimeRef: resolveCount === 1 ? DIGEST_A : DIGEST_B,
-            runtimeManifestRef: resolveCount === 1 ? "rm_a" : "rm_b",
-          } satisfies RuntimeResolution;
-        },
-      }),
+  describe("tasks", () => {
+    // Why: a join must wait for every dependency, and a fan-out must stay cheap in history.
+    test("six tasks fan out, and the join starts after the last of them", async () => {
+      const fan = ["a", "b", "c", "d", "e", "f"];
+      const plan = { ...stage(...fan.map((id) => task(id, "held")), task("join", "default", fan)), fanOut: true };
+      await lab.item({ stagePlans: { build: plan } }, {}, async (item) => {
+        await item.until("six running", running(6));
+        for (const id of fan.slice(1)) await item.finishRun(id);
+        const waiting = await item.until("one running", running(1));
+        assert.equal(waiting.tasks["join" as keyof typeof waiting.tasks]?.tag, "pending");
+        await item.finishRun("a");
+        assert.equal((await item.result()).item.tag, "closed");
+        assert.deepEqual(releases(item), Array(7).fill("run_ended"));
+      });
     });
 
-    const id = itemId("item_revoke_1");
-    const input: WorkItemWorkflowInput = {
-      kind: "start",
-      projectId: PROJECT_ID,
-      itemId: id,
-      workDefinition: singleStageWorkDef(),
-      stagePlans: {
-        build: {
-          tasks: [{ taskId: assignmentId("t_rev"), role: "builder", provider: "codex", profileId: "wait-cancel" }],
-        },
-      },
-      observeWindowMs: 10,
-      correlationId: "corr_rev",
+    // Why: a run that fails, or a child that dies without an answer, must end its task and stop its siblings,
+    // never strand them or deliver. Both are one rule over the run's end, seen through the two ways it arrives.
+    for (const profile of ["gives_up", "breaks"]) {
+      test(`a run that ${profile} fails the item and closes its siblings`, async () => {
+        await lab.item({ stagePlans: { build: stage(task("t1", "held"), task("t2", profile)) } }, {}, async (item) => {
+          const { item: end, lastEscalation } = await item.result();
+          assert.equal(end.tag, "failed");
+          assert.equal(lastEscalation, "task_failed_after_retries");
+          assert.deepEqual(releases(item), ["run_ended", "task_cancelled"]);
+        });
+      });
+    }
+
+    // Why: a person may take days. The wait must hold no slot or lease, keep its run, and give each back once.
+    test("a two-day human step holds no slot and no lease", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+        const before = await item.until("running", running(1));
+        await item.signal("pipeline.humanStepRequested.v1", { stepId: "hs-1", assignmentId: "t1" });
+        await item.until("waiting and released", (s) => running(0)(s) && releases(item).length > 0);
+        assert.deepEqual(releases(item), ["run_enters_wait"]);
+        await item.sleep("2 days");
+        assert.equal((await item.state()).heldTurnSlots, 0);
+        await item.closeStep("hs-1", "t1");
+        await item.endStep("hs-1");
+        const again = await item.until("running again", running(1));
+        assert.deepEqual(again.runs, before.runs);
+        await item.finishRun("t1");
+        assert.equal((await item.result()).item.tag, "closed");
+        assert.deepEqual(releases(item), ["run_ended", "run_enters_wait"]);
+      });
+    });
+
+    // Why: signals have no order between senders. A closure that comes before its request must end the wait at once.
+    test("a step closed before it was requested does not leave its task waiting", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+        await item.until("running", running(1));
+        await item.closeStep("hs-early", "t1");
+        await item.signal("pipeline.humanStepRequested.v1", { stepId: "hs-early", assignmentId: "t1" });
+        await item.until("waited and running", (s) => running(1)(s) && releases(item).length > 0);
+        await item.endStep("hs-early");
+        await item.finishRun("t1");
+        assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
+    // Why: the desk may refuse a setup step; that must be visible and must not become a wait nobody ends.
+    test("a refused setup step is kept and the task goes on", async () => {
+      const setup = {
+        ...task("t1"),
+        humanSetup: { variant: "agent_request", preparationRef: "0b8f6a52-6a0b-4c1c-9d3e-2f1a7c5b9e10" },
+      } as const;
+      await lab.item({ stagePlans: { build: stage(setup) } }, {}, async (item) => {
+        assert.equal((await item.result()).item.tag, "closed");
+        assert.equal((await item.state()).lastRefusal?.reason, "unsupported_step");
+      });
+    });
+  });
+
+  describe("owner commands", () => {
+    // Why: two clients can deliver one command at the same moment; it must still happen once.
+    test("concurrent Updates with one key pause once and share the answer", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+        await item.until("running", running(1));
+        const key = crypto.randomUUID();
+        const answers = await Promise.all([1, 2, 3].map(() => item.command({ variant: "pause" }, key)));
+        assert.deepEqual(answers, Array(3).fill({ variant: "applied", operationRef: key }));
+        const pauses = (item.inputs("pipeline.recordTransition.v1") as { toState: string }[]).filter(
+          ({ toState }) => toState === "paused",
+        );
+        assert.equal(pauses.length, 1);
+        await assert.rejects(item.command({ variant: "resume" }, key), "a key names one command");
+        await item.command({ variant: "resume" });
+        await item.finishRun("t1");
+        assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
+    // Why: cancel must reach everything the item owns: runs, leases, and each waiter of a shared human step.
+    test("cancel closes runs, releases once and withdraws every waiter", async () => {
+      const plan = stage(task("t1", "held"), task("t2", "held"), task("t3", "held"), task("t4", "default", ["t1"]));
+      await lab.item({ stagePlans: { build: plan } }, {}, async (item) => {
+        const { runs } = await item.until("running", running(3));
+        const stepId = `hs_shared-${item.itemId}`;
+        for (const assignmentId of ["t1", "t2"]) {
+          await item.signal("pipeline.humanStepRequested.v1", { stepId, assignmentId });
+        }
+        await item.until("two waiting", running(1));
+        await item.command({ variant: "cancel" });
+        const end = await item.result();
+        assert.equal(end.item.tag, "cancelled");
+        for (const runId of Object.keys(runs)) assert.equal(await item.child(`run/${runId}`), "COMPLETED");
+        assert.equal(await item.child(`hs/${stepId}`), "COMPLETED");
+        assert.deepEqual(releases(item), ["run_enters_wait", "run_enters_wait", "task_cancelled"]);
+      });
+    });
+
+    // Why: a paused item's run goes on. If it asks for another step then, the item must still wait for that step.
+    test("a run that asks again while the item is paused gets its wait", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+        await item.until("running", running(1));
+        await item.signal("pipeline.humanStepRequested.v1", { stepId: "hs-a", assignmentId: "t1" });
+        await item.until("waiting", running(0));
+        await item.command({ variant: "pause" });
+        await item.closeStep("hs-a", "t1");
+        await item.signal("pipeline.humanStepRequested.v1", { stepId: "hs-b", assignmentId: "t1" });
+        await item.until("waiting for the second", ({ tasks }) => JSON.stringify(tasks).includes("hs-b"));
+        await item.command({ variant: "resume" });
+        await item.closeStep("hs-b", "t1");
+        await item.until("running again", running(1));
+        await item.endStep("hs-a");
+        await item.endStep("hs-b");
+        await item.finishRun("t1");
+        assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
+    // Why: a command for one run must not touch the item or the other runs.
+    test("a stop for one run leaves the item running, and an unknown run is refused", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+        const { runs } = await item.until("running", running(1));
+        const [runId] = Object.keys(runs) as RunStart["runId"][];
+        assert.ok(runId);
+        assert.equal((await item.command({ variant: "stop", runId })).variant, "applied");
+        assert.equal((await item.state()).item.tag, "running");
+        await assert.rejects(item.command({ variant: "stop", runId: "run-none" as typeof runId }));
+        await item.finishRun("t1");
+        assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
+    // Why: an outage behind a call must not hold up the owner's cancel.
+    test("cancel works while a call keeps failing", async () => {
+      const down = async () => Promise.reject(new Error("the store is down"));
+      await lab.item({ stagePlans: { build: stage(task("t1")) } }, { "settings.snapshot.v1": down }, async (item) => {
+        await item.until("selecting", ({ stage: at }) => at?.tag === "resolving_runtime");
+        await item.command({ variant: "cancel" });
+        assert.equal((await item.result()).item.tag, "cancelled");
+      });
+    });
+  });
+
+  // Why: what arrives in one run of the workflow must hold in the next: the count, the commands and a migration.
+  test("continue-as-new carries the state, the command keys and a pending migration", async () => {
+    const stagePlans = { build: stage(task("t1", "held")), check: stage(task("t2")) };
+    // Its own server: the shared one can stop skipping time after a run continued as new.
+    const own = await Lab.open();
+    await own.item({ stagePlans, historySoftLimit: 1 }, {}, async (item) => {
+      await item.until("running", running(1));
+      const key = crypto.randomUUID();
+      const migration = { variant: "request_migration", targetManifestRef: "man-2", planRef: "plan-1" } as const;
+      const answer = await item.command(migration, key);
+      const { effectSeq } = await item.query<WorkflowCursor>(WORK_ITEM_CURSOR_QUERY);
+      await item.finishRun("t1");
+      const parked = await item.until("parked", ({ item: now }) => now.tag === "parked_migration");
+      assert.equal(parked.continuedRuns, 1);
+      assert.ok(parked.effectSeq > effectSeq);
+      assert.equal(item.inputs("releases.checkMigration.v1").length, 1);
+      assert.deepEqual(await item.command(migration, key), answer);
+      await item.command({ variant: "cancel" });
+      assert.equal((await item.result()).item.tag, "cancelled");
+    });
+    await own.env.teardown();
+  });
+
+  // Why: a migration without a plan cannot be checked, so it must park the item rather than be lost.
+  test("a migration signal without a target parks the item at the next stage", async () => {
+    await lab.item({ stagePlans: { build: stage(task("t1", "held")), check: stage(task("t2")) } }, {}, async (item) => {
+      await item.until("running", running(1));
+      await item.signal("pipeline.migrationRequired.v1", {
+        projectId: PROJECT,
+        itemId: item.itemId,
+        triggerRef: "rel-2",
+      });
+      await item.finishRun("t1");
+      await item.until("parked", ({ item: now }) => now.tag === "parked_migration");
+      assert.equal(item.inputs("releases.checkMigration.v1").length, 0);
+      await item.command({ variant: "cancel" });
+      await item.result();
+    });
+  });
+
+  // Why: work on a revoked runtime must stop, give back what it holds, and restart on another as its successor.
+  test("a revocation of the stage's runtime restarts its unfinished tasks on a new one", async () => {
+    let selections = 0;
+    const resolve = async () => {
+      selections += 1;
+      return { variant: "resolved", stageRuntimeRef: "srt-1", runtimeManifestRef: `rt-${selections}` } as const;
     };
-
-    await worker.runUntil(async () => {
-      const handle = await env.client.workflow.start("WorkItemWorkflow", {
-        taskQueue: TASK_QUEUE,
-        workflowId: `wi/${id}`,
-        args: [input],
-      });
-      handles.push([
-        handle.workflowId,
-        "firstExecutionRunId" in handle ? handle.firstExecutionRunId : handle.signaledRunId,
-      ]);
-
-      await env.sleep("100ms");
-      const revoked: ReleaseRevoked = {
-        revocationId: "rev_1",
-        componentDigest: DIGEST_A,
-        scope: { projectId: PROJECT_ID, itemId: id },
-        effectiveAt: "2026-12-22T12:00:00.000Z",
-        affectedManifestRefs: ["rm_a"],
-      };
-      await handle.signal("pipeline.runtimeRevoked.v1", revoked);
-
-      // Wait until the reselection has run.
-      for (let i = 0; i < 20 && resolveCount < 2; i++) {
-        await env.sleep("50ms");
-      }
-      assert.ok(resolveCount >= 2, `expected runtime reselection after revocation, got ${resolveCount}`);
-
-      await handle.executeUpdate("pipeline.ownerCommand.v1", {
-        args: [
-          { variant: "cancel", commandKey: "01a504e1-765d-5210-870d-593f0f84c945", itemId: id } satisfies OwnerCommand,
-        ],
-      });
-
-      const result = (await handle.result()) as WorkItemWorkflowResult;
-      assert.equal(result.itemState.tag, "cancelled");
+    const plan = stage(task("t1"), task("t2", "held"));
+    await lab.item({ stagePlans: { build: plan } }, { "releases.resolveRuntime.v1": resolve }, async (item) => {
+      const before = await item.until("only t2 running", (s) => s.traversalSeq === 1 && running(1)(s) && t1Done(s));
+      const other = { ...revocation, affectedManifestRefs: ["rt-9"] };
+      await item.signal("pipeline.runtimeRevoked.v1", other);
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      const [old] = Object.keys(before.runs);
+      const after = await item.until("restarted", (s) => running(1)(s) && !Object.hasOwn(s.runs, old ?? ""));
+      assert.equal(after.previousRuntime, "rt-2");
+      assert.equal(await item.child(`run/${old}`), "COMPLETED");
+      await item.finishRun("t2");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.deepEqual(releases(item), ["run_ended", "run_ended", "task_cancelled"]);
     });
+  });
+
+  // Why: with every runtime revoked the item must park without failing, and go on by itself once there is one.
+  test("an item without a usable runtime parks until there is one", async () => {
+    let tries = 0;
+    const resolve = async () => {
+      tries += 1;
+      return tries < 3
+        ? ({ variant: "parked", reason: "runtime_revoked", evidenceRef: "ev-1" } as const)
+        : ({ variant: "resolved", stageRuntimeRef: "srt-1", runtimeManifestRef: "rt-1" } as const);
+    };
+    await lab.item(
+      { stagePlans: { build: stage(task("t1")) } },
+      { "releases.resolveRuntime.v1": resolve },
+      async (item) => {
+        await item.until("parked", ({ item: now }) => now.tag === "parked_runtime");
+        assert.equal((await item.result()).item.tag, "closed");
+        assert.equal(tries, 3);
+      },
+    );
+  });
+
+  describe("ship", () => {
+    const stagePlans = { build: stage(task("t1")), ship: SHIP };
+
+    // Why: the whole path to delivery: only the matching approval opens dispatch, each step is probed, and the
+    // acceptance is stored. The waits before it prove what does not count as an approval.
+    test("delivers after the matching approval, one probe a step and a stored acceptance", async () => {
+      await lab.item({ stagePlans }, {}, async (item) => {
+        await item.until("approval pending", approvalPending);
+        await item.resolveApproval("approved", { approvalId: "appr-other" });
+        await item.resolveApproval("approved", { scopeDigest: OTHER_DIGEST });
+        await assert.rejects(item.command({ variant: "approve", approvalId: "appr-1" }));
+        await item.sleep("2 days");
+        const waiting = await item.state();
+        assert.equal(waiting.approval?.state, "pending");
+        assert.equal(waiting.heldTurnSlots, 0);
+        assert.equal(item.inputs("effect.dispatch.v1").length, 0);
+        await item.resolveApproval("approved");
+        assert.equal((await item.result()).item.tag, "closed");
+        const effects = item.calls.map(({ name }) => name).filter((name) => /^(effect|gate|approval)\./.test(name));
+        assert.deepEqual(effects, [
+          "effect.propose.v1",
+          "gate.assess.v1",
+          "approval.request.v1",
+          "effect.dispatch.v1",
+          "effect.probe.v1",
+          "effect.dispatch.v1",
+          "effect.probe.v1",
+          "gate.recordAccepted.v1",
+        ]);
+        const approvals = (item.inputs("effect.dispatch.v1") as { approval: unknown }[]).map((d) => d.approval);
+        assert.deepEqual(approvals, Array(2).fill({ approvalId: "appr-1", stepScopeDigest: DIGEST }));
+      });
+    });
+
+    // Why: when the base moves the approval is void; the gate must be asked again and only the new one counts.
+    test("a void before dispatch goes back to the gate with the old approval named", async () => {
+      await lab.item({ stagePlans }, {}, async (item) => {
+        await item.until("approval pending", approvalPending);
+        await item.resolveApproval("voided", { voidCause: "target_changed" });
+        await item.until("next approval", ({ approval }) => approval?.approvalId === "appr-1-next");
+        await item.resolveApproval("approved");
+        assert.equal(item.inputs("effect.dispatch.v1").length, 0);
+        await item.resolveApproval("approved", { approvalId: "appr-1-next" });
+        assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
+    // Why: a gate assessed on a revoked runtime proves nothing. Its approval must not ship the item.
+    test("a revocation while the owner decides drops the approval and asks again", async () => {
+      const stages = { ship: SHIP };
+      await lab.item({ stagePlans: stages }, {}, async (item) => {
+        await item.until("approval pending", approvalPending);
+        await item.signal("pipeline.runtimeRevoked.v1", revocation);
+        await item.until("asked again", () => item.inputs("approval.request.v1").length === 2);
+        assert.equal(item.inputs("releases.resolveRuntime.v1").length, 2);
+        assert.equal(item.inputs("effect.dispatch.v1").length, 0);
+        await item.resolveApproval("approved");
+        assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
+    // Why: a lost dispatch answer says nothing. The step must be reconciled from a probe and never sent again.
+    test("a dispatch without an answer is reconciled, not repeated", async () => {
+      let probes = 0;
+      const fakes = {
+        "effect.dispatch.v1": async () => Promise.reject(new Error("connection lost")),
+        "effect.probe.v1": async () => {
+          probes += 1;
+          return probes === 1
+            ? ({ code: "unavailable", retryable: true } as const)
+            : ({ variant: "present_matching", targetRef: "tgt-1", evidenceRef: "ev-probe" } as const);
+        },
+      };
+      await lab.item({ stagePlans }, fakes, async (item) => {
+        await item.until("approval pending", approvalPending);
+        await item.resolveApproval("approved");
+        assert.equal((await item.result()).item.tag, "closed");
+        assert.equal(item.inputs("effect.dispatch.v1").length, 2);
+        assert.equal(item.inputs("effect.reconcile.v1").length, 2);
+      });
+    });
+
+    // Why: each piece of proof is needed. Without any one of them the item must fail with its reason, not deliver.
+    const missing: readonly { name: string; fakes: Fakes; reason: string }[] = [
+      {
+        name: "the gate passes without an owner",
+        fakes: { "gate.assess.v1": async () => ({ variant: "passed", assessmentRef: "assess-1" }) as const },
+        reason: "no_approval",
+      },
+      {
+        name: "the broker denies the dispatch",
+        fakes: {
+          "effect.dispatch.v1": async ({ operationId, stepId }) => ({
+            operationId,
+            stepId,
+            receiptState: "denied",
+            observationRefs: [],
+          }),
+        },
+        reason: "operation_refused",
+      },
+      {
+        name: "the probe finds something else",
+        fakes: {
+          "effect.probe.v1": async () =>
+            ({ variant: "present_conflicting", targetRef: "tgt-1", differenceRef: "diff-1" }) as const,
+        },
+        reason: "operation_needs_owner",
+      },
+      {
+        name: "the acceptance is not stored",
+        fakes: {
+          // An answer that breaks its contract is a failed call.
+          "gate.recordAccepted.v1": async () => ({}) as never,
+        },
+        reason: "acceptance_not_recorded",
+      },
+    ];
+    for (const { name, fakes, reason } of missing) {
+      test(`does not deliver when ${name}`, async () => {
+        await lab.item({ stagePlans }, fakes, async (item) => {
+          if (reason !== "no_approval") {
+            await item.until("approval pending", approvalPending);
+            await item.resolveApproval("approved");
+          }
+          const { item: end, lastEscalation } = await item.result();
+          assert.equal(end.tag, "failed");
+          assert.equal(lastEscalation, reason);
+        });
+      });
+    }
   });
 });
