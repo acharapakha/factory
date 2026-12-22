@@ -20,6 +20,16 @@ A pnpm + Turborepo monorepo: deployable apps in `apps/`, shared packages in `pac
 
 Develop with Node 26 (`.nvmrc`) and pnpm: `pnpm install`, then `pnpm run lint`, `pnpm run typecheck`, `pnpm run test`, `pnpm run build`.
 
+## Local stack
+
+`deploy/local/` runs the factory's backing services on your machine with Docker (OrbStack, Docker Desktop or Colima): Postgres, Temporal with its UI, NATS with JetStream, and Jaeger for OpenTelemetry traces. It is for development only.
+
+- `pnpm stack:up` starts them and waits until each is healthy.
+- `pnpm stack:check` proves each one works.
+- `pnpm stack:down` stops them; add `--volumes` to delete the local data too.
+
+The defaults need no setup. To change ports or the dev-only credentials, copy `deploy/local/.env.example` to `deploy/local/.env`. Once it is up: Temporal UI at <http://localhost:8080>, Jaeger at <http://localhost:16686>, OTLP at `localhost:4317` (gRPC) and `localhost:4318` (HTTP).
+
 Skills and the tools they call live in [acharapakha/skills](https://github.com/acharapakha/skills).
 
 ## Contributing
