@@ -1,5 +1,6 @@
 // Entry ".": the run machines as pure transition functions, their state and event types, and the fence rule.
 
+export { type AssemblyError, type AssemblyInput, assembleSession } from "./assemble-session.ts";
 export { type AttachSessionEvent, type AttachSessionState, attachSessionTransition } from "./attach-session.ts";
 export {
   type CredentialProbeEvent,
