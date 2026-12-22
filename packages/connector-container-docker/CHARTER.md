@@ -32,6 +32,8 @@ It imports its own port and Node built-ins. The host supplies trusted configurat
 
 `pnpm run conformance` runs the port's conformance suite against a real engine. It needs the images from `images/build.sh`.
 
+`pnpm run sandbox` checks the protections end to end on the same engine: all four images in both authentication modes, seen from inside and from the host. The AppArmor checks need a host that enforces it, and the file permission check needs Linux. Both are skipped by name elsewhere.
+
 ## Threat model
 
 Only a local Unix socket is accepted. An explicit `socketPath` takes precedence over `env.DOCKER_HOST`, then local socket discovery. The connector does not consult the process environment or Docker configuration.
