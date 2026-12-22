@@ -1,11 +1,11 @@
-import type { CommandId } from "../common/CommandId.ts";
 import type { Id } from "../common/Id.ts";
 
 /**
- * An authorized stop, cancel or resume forwarded to the run. The optional reason is a reference to the recorded reason.
+ * Forwards an authorized stop, cancel or resume with the owner's scoped commandKey. Only a non-command cancel carries causeRef instead. Exactly one identity is required. The optional reason references the recorded reason.
  */
 export interface RunCommandSignal {
   kind: "stop" | "cancel" | "resume";
-  commandId: CommandId;
+  commandKey?: string;
+  causeRef?: Id;
   reason?: Id;
 }

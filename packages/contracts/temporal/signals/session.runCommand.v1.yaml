@@ -6,7 +6,7 @@ callers:
 receivers:
   - session.RunWorkflow
 input: urn:factory:session:RunCommandSignal:1
-identity: commandId
+identity: commandKeyOrCauseRef
 authority: workflowControl
 evidence:
   - RunStopAuthorized

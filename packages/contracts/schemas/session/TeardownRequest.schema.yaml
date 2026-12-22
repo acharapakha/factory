@@ -3,14 +3,15 @@ $id: urn:factory:session:TeardownRequest:1
 title: TeardownRequest
 $comment: "lifecycle: draft."
 description: >-
-  Removes only the sandbox of the session identified by projectId, runId, its provisioning fence
-  and sessionId. It is safe to repeat after a stop or a newer fence and preserves the journal
-  and workspace.
+  Removes only the sandbox for projectId, runId, assignmentId and sessionId. The provisioning
+  fence must name the same run. Teardown is safe to repeat after a stop or a newer fence
+  and preserves the journal and workspace.
 type: object
 additionalProperties: false
-required: [projectId, runId, fence, sessionId]
+required: [projectId, runId, assignmentId, fence, sessionId]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   runId: { $ref: "urn:factory:common:RunId:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
   fence: { $ref: "urn:factory:common:Fence:1" }
   sessionId: { $ref: "urn:factory:common:Id:1" }
