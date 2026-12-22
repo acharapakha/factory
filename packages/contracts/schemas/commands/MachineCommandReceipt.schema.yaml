@@ -1,0 +1,39 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:commands:MachineCommandReceipt:1
+title: MachineCommandReceipt
+description: >-
+  The stored disposition of an accepted machine command, in a global namespace separate from project
+  receipts. Its key is (instanceId, principalScopeId, commandId); the target machine is part of the
+  normalized input digest, so reusing the key for another target conflicts. Content-free (lint
+  content-free-machine): the request body and any citation are referenced from an authorized tenant, and resultingRef is the resulting operation or workflow as an identifier.
+  A declined receipt records why and the permitted recovery in decline, and only a declined one does; it has
+  no resultingRef (rule receipt-disposition).
+type: object
+additionalProperties: false
+required:
+  - instanceId
+  - commandId
+  - principalScopeId
+  - operationName
+  - normalizedInputDigest
+  - originalSchemaId
+  - actorRef
+  - acceptedAt
+  - disposition
+  - causationRef
+  - servingBuild
+properties:
+  instanceId: { $ref: "urn:factory:common:Id:1" }
+  commandId: { $ref: "urn:factory:common:CommandId:1" }
+  principalScopeId: { $ref: "urn:factory:common:Id:1" }
+  operationName: { type: string, pattern: "^[A-Za-z][A-Za-z0-9._-]{0,127}$" }
+  normalizedInputDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  originalSchemaId:
+    { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$" }
+  actorRef: { $ref: "urn:factory:common:ActorRef:1" }
+  acceptedAt: { $ref: "urn:factory:common:Instant:1" }
+  disposition: { $ref: "urn:factory:commands:CommandDisposition:1" }
+  decline: { $ref: "urn:factory:commands:CommandDecline:1" }
+  resultingRef: { $ref: "urn:factory:common:Id:1" }
+  causationRef: { $ref: "urn:factory:common:Causation:1" }
+  servingBuild: { $ref: "urn:factory:common:Id:1" }

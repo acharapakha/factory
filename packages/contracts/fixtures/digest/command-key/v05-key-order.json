@@ -1,0 +1,12 @@
+{
+  "description": "v01 with its keys in another source order: the same key as v01",
+  "input": {
+    "commandId": "cmd-1",
+    "principalScopeId": "principal-1",
+    "projectId": "proj-1",
+    "instanceId": "inst-1",
+    "variant": "project"
+  },
+  "canonical": "{\"commandId\":\"cmd-1\",\"instanceId\":\"inst-1\",\"principalScopeId\":\"principal-1\",\"projectId\":\"proj-1\",\"variant\":\"project\"}",
+  "commandKey": "b8a777c9-7cec-5225-985a-796483a8daf7"
+}

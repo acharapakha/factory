@@ -1,0 +1,6 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:inventory:ContractLifecycleState:1
+title: ContractLifecycleState
+description: The states of the contract lifecycle machine, per contract family and major.
+type: string
+enum: [draft, published, deprecated, internal_only, historical_only, retired]

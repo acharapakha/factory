@@ -1,0 +1,7 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:t:Body:1
+description: An ordinary (project) shape with labels.
+type: object
+additionalProperties: false
+properties:
+  labels: { type: boolean }

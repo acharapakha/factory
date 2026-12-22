@@ -7,10 +7,13 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import {
+  type CommandReceiptKey,
   canonicalInstant,
   canonicalJson,
+  commandKey,
   digest,
   digestBytes,
+  InvalidReceiptKey,
   type JsonValue,
   sortSet,
 } from "@acharapakha/factory-contracts/digest";
@@ -165,4 +168,30 @@ test("values with serialization hooks, accessors or hidden properties are refuse
   ] as const) {
     assert.throws(() => canonicalJson({ nested: [value] }), /\$\.nested\[0\]/, name);
   }
+});
+
+// Why: commandKey is the outbox dedupe key and the Update ID of an accepted command; it must cover the
+// whole receipt key (instance, project, principal scope, command, and project versus machine namespace),
+// or two principals' commands with one commandId would collapse into one delivery. Expected keys come from
+// Python's uuid.uuid5, an independent implementation.
+test("commandKey matches the command-key vectors and refuses a partial or foreign key", () => {
+  type KeyVector = { readonly input: CommandReceiptKey } & (
+    | { readonly canonical: string; readonly commandKey: string }
+    | { readonly rejected: true }
+  );
+  const dir = join(FIXTURES, "command-key");
+  const files = readdirSync(dir).sort();
+  assert.equal(files.length, 11);
+  const keys = new Set<string>();
+  for (const file of files) {
+    const vector: KeyVector = JSON.parse(readFileSync(join(dir, file), "utf8"));
+    if ("rejected" in vector) {
+      assert.throws(() => commandKey(vector.input), InvalidReceiptKey, file);
+      continue;
+    }
+    assert.equal(canonicalJson(field(readJson(join(dir, file)), "input")), vector.canonical, file);
+    assert.equal(commandKey(vector.input), vector.commandKey, file);
+    keys.add(vector.commandKey);
+  }
+  assert.equal(keys.size, 7, "v01 and v05 share a key; every other vector has its own");
 });

@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:probe:Tick:1
+description: A content-free payload.
+type: object
+additionalProperties: false
+required: [tickId]
+properties:
+  tickId: { $ref: "urn:factory:common:Id:1" }

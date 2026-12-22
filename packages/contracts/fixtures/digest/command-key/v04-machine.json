@@ -1,0 +1,11 @@
+{
+  "description": "A machine receipt key with v01's instance, principal and command: a different key from v01 (the variant is hashed)",
+  "input": {
+    "variant": "machine",
+    "instanceId": "inst-1",
+    "principalScopeId": "principal-1",
+    "commandId": "cmd-1"
+  },
+  "canonical": "{\"commandId\":\"cmd-1\",\"instanceId\":\"inst-1\",\"principalScopeId\":\"principal-1\",\"variant\":\"machine\"}",
+  "commandKey": "f1728ffc-2a2f-520c-b6b7-339317c33e12"
+}

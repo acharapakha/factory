@@ -1,0 +1,12 @@
+{
+  "description": "v01 with another commandId: a different key",
+  "input": {
+    "variant": "project",
+    "instanceId": "inst-1",
+    "projectId": "proj-1",
+    "principalScopeId": "principal-1",
+    "commandId": "cmd-2"
+  },
+  "canonical": "{\"commandId\":\"cmd-2\",\"instanceId\":\"inst-1\",\"principalScopeId\":\"principal-1\",\"projectId\":\"proj-1\",\"variant\":\"project\"}",
+  "commandKey": "b7089761-6b2c-5e37-b274-1d4287e85e7d"
+}

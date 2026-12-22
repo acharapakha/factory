@@ -1,0 +1,47 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:events:FactEvent:1
+title: FactEvent
+description: >-
+  A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent,
+  arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule
+  event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and
+  schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity,
+  original schema metadata and causation.
+type: object
+additionalProperties: false
+required:
+  - eventId
+  - instanceId
+  - projectId
+  - type
+  - schemaId
+  - schemaVersion
+  - aggregate
+  - causation
+  - correlationId
+  - actor
+  - producer
+  - servingBuild
+  - observedAt
+  - committedAt
+  - labels
+  - provenanceRef
+  - data
+properties:
+  eventId: { $ref: "urn:factory:common:Id:1" }
+  instanceId: { $ref: "urn:factory:common:Id:1" }
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  type: { type: string, pattern: "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$" }
+  schemaId: { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$" }
+  schemaVersion: { type: string, pattern: "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$" }
+  aggregate: { $ref: "urn:factory:events:Aggregate:1" }
+  causation: { $ref: "urn:factory:common:Causation:1" }
+  correlationId: { $ref: "urn:factory:common:Id:1" }
+  actor: { $ref: "urn:factory:common:ActorRef:1" }
+  producer: { $ref: "urn:factory:common:Id:1" }
+  servingBuild: { $ref: "urn:factory:common:Id:1" }
+  observedAt: { $ref: "urn:factory:common:Instant:1" }
+  committedAt: { $ref: "urn:factory:common:Instant:1" }
+  labels: { $ref: "urn:factory:common:Labels:1" }
+  provenanceRef: { $ref: "urn:factory:common:Id:1" }
+  data: { x-factory-param: true }

@@ -1,0 +1,9 @@
+{
+  "value": {
+    "code": "stale_revision",
+    "recovery": {
+      "variant": "ref",
+      "recoveryRef": "recovery-1"
+    }
+  }
+}

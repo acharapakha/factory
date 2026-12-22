@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:events:Aggregate:1
+title: Aggregate
+description: >-
+  The aggregate a fact belongs to, with the revision allocated atomically with the fact. Revisions order
+  the facts of one aggregate only; consumers detect gaps and rebuild from an authorized snapshot.
+type: object
+additionalProperties: false
+required: [kind, id, revision]
+properties:
+  kind: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  id: { $ref: "urn:factory:common:Id:1" }
+  revision: { type: integer, minimum: 1, maximum: 9007199254740991 }

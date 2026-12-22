@@ -2,11 +2,14 @@
 // workflow and domain code, which may import ".", cannot reach node:crypto through it.
 
 import { createHash } from "node:crypto";
+import type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
 import type { ApprovalStepScope } from "../generated/types/security/ApprovalStepScope.ts";
 import type { StepTarget } from "../generated/types/security/StepTarget.ts";
+import { validateCommandReceiptKey } from "../generated/validators/commands.js";
 import { validateApprovalStepScope } from "../generated/validators/security.js";
 import { canonicalJson, type JsonValue, plainJson } from "./canonical.ts";
 
+export type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
 export type { ApprovalStepScope } from "../generated/types/security/ApprovalStepScope.ts";
 export type { DeterministicCondition } from "../generated/types/security/DeterministicCondition.ts";
 export type { StepTarget } from "../generated/types/security/StepTarget.ts";
@@ -112,4 +115,53 @@ export function toApprovalStepScope(view: StepScopeView): Omit<ApprovalStepScope
   const clashes = ["stepId", "action", "targetRef"].filter((name) => Object.hasOwn(rest, name));
   if (clashes.length > 0) throw new InvalidStepScope(clashes.map((name) => `/${name} is also given by the view`));
   return { ...rest, stepId: stepKey, action: effectClass, targetRef: target };
+}
+
+// --- commandKey: the delivery identity of an accepted command -----------------------------------
+//
+// commandKey = UUIDv5(COMMAND_KEY_NAMESPACE, UTF-8 of JCS(the whole CommandReceiptKey)), variant
+// included. It is the outbox dispatch dedupe key and the Update ID; a bare commandId never is, because
+// two principals may choose the same one. The key is checked by the commands family's generated
+// validator, so a partial key (or one naming fields of the other namespace) is never hashed; the
+// vectors in fixtures/digest/command-key pin the rule.
+
+/** UUIDv5(URL namespace, "urn:factory:commands:CommandReceiptKey:1"). Never changed: every key depends on it. */
+const COMMAND_KEY_NAMESPACE = "86f27503-dc26-587d-a258-4ee234574c5b";
+
+/** A value that does not match the CommandReceiptKey schema; `issues` lists each mismatch. */
+export class InvalidReceiptKey extends Error {
+  readonly issues: readonly string[];
+  constructor(issues: readonly string[]) {
+    super(`invalid CommandReceiptKey: ${issues.join("; ")}`);
+    this.name = "InvalidReceiptKey";
+    this.issues = issues;
+  }
+}
+
+/** RFC 9562 UUID version 5: SHA-1 over the namespace bytes and the name, with version and variant set. */
+function uuidV5(namespace: string, name: string): string {
+  const hash = createHash("sha1")
+    .update(Buffer.from(namespace.replaceAll("-", ""), "hex"))
+    .update(Buffer.from(name, "utf8"))
+    .digest();
+  hash[6] = ((hash[6] ?? 0) & 0x0f) | 0x50;
+  hash[8] = ((hash[8] ?? 0) & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** The commandKey of a receipt key. Throws `InvalidReceiptKey` before hashing an invalid or partial key. */
+export function commandKey(key: CommandReceiptKey): string {
+  let snapshot: JsonValue;
+  try {
+    snapshot = plainJson(key);
+  } catch (e) {
+    throw new InvalidReceiptKey([e instanceof Error ? e.message : String(e)]);
+  }
+  if (!validateCommandReceiptKey(snapshot)) {
+    throw new InvalidReceiptKey(
+      (validateCommandReceiptKey.errors ?? []).map((e) => `${e.instancePath || "/"} ${e.message ?? "is invalid"}`),
+    );
+  }
+  return uuidV5(COMMAND_KEY_NAMESPACE, canonicalJson(snapshot));
 }

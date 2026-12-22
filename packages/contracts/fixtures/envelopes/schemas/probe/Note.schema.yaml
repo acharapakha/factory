@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:probe:Note:1
+description: A project payload that carries content.
+type: object
+additionalProperties: false
+required: [note]
+properties:
+  note: { x-factory-generic: { of: Content, arg: "urn:factory:common:Text:1" } }

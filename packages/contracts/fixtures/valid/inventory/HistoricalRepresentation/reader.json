@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "reader",
+    "schemaId": "urn:factory:work:WorkStatus:1",
+    "readerRef": "reader-1"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "value": {
+    "variant": "project",
+    "instanceId": "inst-1",
+    "projectId": "proj-1",
+    "principalScopeId": "principal-1",
+    "commandId": "cmd-1"
+  }
+}

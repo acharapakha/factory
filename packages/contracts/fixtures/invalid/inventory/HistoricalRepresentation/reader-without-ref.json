@@ -1,0 +1,7 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "variant": "reader",
+    "schemaId": "urn:factory:work:WorkStatus:1"
+  }
+}

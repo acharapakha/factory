@@ -1,0 +1,36 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:inventory:ContractConsumer:1
+title: ContractConsumer
+description: >-
+  One live consumer of a contract family and major in the release preflight's inventory, identified by
+  (consumerKind, consumerRef, projectScopeRef). lifecycleState is the state of the consumed major.
+  Identifiers, instants and closed enums only.
+type: object
+additionalProperties: false
+required: [family, major, consumerKind, consumerRef, lifecycleState, lastVerifiedAt]
+properties:
+  family: { type: string, pattern: "^[a-z][a-z0-9-]{0,63}$" }
+  major: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  representationVersion: { type: string, pattern: "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$" }
+  consumerKind:
+    type: string
+    enum:
+      - interactive_client
+      - event_subscription
+      - workflow
+      - child_workflow
+      - accepted_command
+      - outbox_record
+      - delayed_signal_or_update
+      - pending_approval
+      - staged_message
+      - connector_retry
+      - mcp_session
+      - retained_record
+  consumerRef: { $ref: "urn:factory:common:Id:1" }
+  projectScopeRef: { $ref: "urn:factory:common:Id:1" }
+  lifecycleState: { $ref: "urn:factory:inventory:ContractLifecycleState:1" }
+  requiredUntil: { $ref: "urn:factory:common:Instant:1" }
+  adapterRef: { $ref: "urn:factory:common:Id:1" }
+  migrationRef: { $ref: "urn:factory:common:Id:1" }
+  lastVerifiedAt: { $ref: "urn:factory:common:Instant:1" }

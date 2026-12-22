@@ -1,0 +1,12 @@
+{
+  "description": "v01 with one character moved across the principalScopeId/commandId boundary (principal-1c, md-1): a different key, because field boundaries are part of the hashed form",
+  "input": {
+    "variant": "project",
+    "instanceId": "inst-1",
+    "projectId": "proj-1",
+    "principalScopeId": "principal-1c",
+    "commandId": "md-1"
+  },
+  "canonical": "{\"commandId\":\"md-1\",\"instanceId\":\"inst-1\",\"principalScopeId\":\"principal-1c\",\"projectId\":\"proj-1\",\"variant\":\"project\"}",
+  "commandKey": "71e002cc-8f9d-545e-a3d9-56b80e73108a"
+}

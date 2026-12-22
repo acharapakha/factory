@@ -57,6 +57,7 @@ test("each profile rule fails its own fixture and nothing else", () => {
     "annotation-unknown",
     "brand-pattern",
     "closed-objects",
+    "content-free-machine",
     "file-name",
     "format-closed",
     "generic-template",

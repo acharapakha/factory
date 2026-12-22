@@ -1,0 +1,12 @@
+{
+  "description": "A project receipt key",
+  "input": {
+    "variant": "project",
+    "instanceId": "inst-1",
+    "projectId": "proj-1",
+    "principalScopeId": "principal-1",
+    "commandId": "cmd-1"
+  },
+  "canonical": "{\"commandId\":\"cmd-1\",\"instanceId\":\"inst-1\",\"principalScopeId\":\"principal-1\",\"projectId\":\"proj-1\",\"variant\":\"project\"}",
+  "commandKey": "b8a777c9-7cec-5225-985a-796483a8daf7"
+}

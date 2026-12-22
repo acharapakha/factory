@@ -1,0 +1,15 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "command": {
+      "commandId": "cmd-2",
+      "schemaId": "urn:factory:probe:Tick:1",
+      "expectedRevision": "rev-1",
+      "supersedesCommandId": "cmd-1",
+      "payload": {
+        "tickId": "tick-1",
+        "extra": "x"
+      }
+    }
+  }
+}

@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:t:MachineShape:1
+description: A machine shape whose map keys admit any text.
+type: object
+additionalProperties: false
+properties:
+  notes:
+    type: object
+    x-factory-map: { key: "^.{1,4000}$" }
+    additionalProperties: { type: boolean }

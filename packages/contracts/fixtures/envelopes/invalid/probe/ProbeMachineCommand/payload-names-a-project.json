@@ -1,0 +1,13 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "command": {
+      "commandId": "cmd-1",
+      "schemaId": "urn:factory:probe:Tick:1",
+      "payload": {
+        "tickId": "tick-1",
+        "projectId": "proj-1"
+      }
+    }
+  }
+}

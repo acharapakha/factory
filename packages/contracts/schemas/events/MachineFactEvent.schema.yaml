@@ -1,0 +1,41 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:events:MachineFactEvent:1
+title: MachineFactEvent
+description: >-
+  A published representation of one committed machine (global) fact. A template: x-factory-generic
+  { of: MachineFactEvent, arg: <data schema> }. Content-free, data included (lint content-free-machine): no
+  labels, no projectId, no content envelope and no free text, so a global event cannot carry a project's
+  work text, a verbatim citation or a private artifact body. Rules event-correlation and
+  event-version-consistent apply as for FactEvent.
+type: object
+additionalProperties: false
+required:
+  - eventId
+  - instanceId
+  - type
+  - schemaId
+  - schemaVersion
+  - aggregate
+  - causationRef
+  - correlationId
+  - actorRef
+  - producer
+  - servingBuild
+  - observedAt
+  - committedAt
+  - data
+properties:
+  eventId: { $ref: "urn:factory:common:Id:1" }
+  instanceId: { $ref: "urn:factory:common:Id:1" }
+  type: { type: string, pattern: "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$" }
+  schemaId: { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$" }
+  schemaVersion: { type: string, pattern: "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$" }
+  aggregate: { $ref: "urn:factory:events:Aggregate:1" }
+  causationRef: { $ref: "urn:factory:common:Causation:1" }
+  correlationId: { $ref: "urn:factory:common:Id:1" }
+  actorRef: { $ref: "urn:factory:common:ActorRef:1" }
+  producer: { $ref: "urn:factory:common:Id:1" }
+  servingBuild: { $ref: "urn:factory:common:Id:1" }
+  observedAt: { $ref: "urn:factory:common:Instant:1" }
+  committedAt: { $ref: "urn:factory:common:Instant:1" }
+  data: { x-factory-param: true }

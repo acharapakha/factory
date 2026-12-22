@@ -1,0 +1,9 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:events:StreamCursor:1
+title: StreamCursor
+description: >-
+  An opaque position in the committed event feed, sent as the SSE id and resumed with Last-Event-ID. The
+  server binds it to project, filter, representation and permitted scope; a client never parses it. An
+  expired cursor is answered with cursor_expired and a fresh snapshot.
+type: string
+pattern: "^[A-Za-z0-9_-]{1,512}$"

@@ -2,7 +2,7 @@
 // hand-written generics, and the cross-field rules that run after a schema check.
 export * from "../generated/index.ts";
 export * from "../generated/settings/keys.ts";
-export type { Content } from "./generics.ts";
+export type { Command, Content, FactEvent, MachineCommand, MachineFactEvent } from "./generics.ts";
 export { decodeProblemCore, HTTP_STATUS, type KnownProblemCode, problemType } from "./problems.ts";
 export {
   checkRules,

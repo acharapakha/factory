@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:probe:ProbeEvent:1
+description: Holds one FactEvent instance over Note.
+type: object
+additionalProperties: false
+required: [event]
+properties:
+  event: { x-factory-generic: { of: FactEvent, arg: "urn:factory:probe:Note:1" } }

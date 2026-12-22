@@ -1,0 +1,12 @@
+{
+  "description": "v01 with another principal scope: a different key, so two principals' commands with one commandId never collapse",
+  "input": {
+    "variant": "project",
+    "instanceId": "inst-1",
+    "projectId": "proj-1",
+    "principalScopeId": "principal-2",
+    "commandId": "cmd-1"
+  },
+  "canonical": "{\"commandId\":\"cmd-1\",\"instanceId\":\"inst-1\",\"principalScopeId\":\"principal-2\",\"projectId\":\"proj-1\",\"variant\":\"project\"}",
+  "commandKey": "43704da9-11c4-5596-8122-55481c2a529c"
+}
