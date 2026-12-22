@@ -1,0 +1,7 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:t:Branch:1
+type: object
+additionalProperties: false
+required: [variant]
+properties:
+  variant: { const: a }

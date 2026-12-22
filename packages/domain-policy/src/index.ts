@@ -30,6 +30,7 @@ export {
   compile,
   type HardDenyFloor,
   matchProtected,
+  outsideScope,
   type PolicyValues,
   type ProtectedHit,
 } from "./compile.ts";

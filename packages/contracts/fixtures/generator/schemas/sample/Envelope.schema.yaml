@@ -41,6 +41,6 @@ properties:
   turn: { $ref: "urn:factory:common:TurnSeq:1" }
   attempts:
     type: array
-    items: { type: integer }
+    items: { type: integer, minimum: -9007199254740991, maximum: 9007199254740991 }
     minItems: 1
     maxItems: 3

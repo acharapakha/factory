@@ -38,6 +38,12 @@
       "package": "@acharapakha/factory-domain-releases"
     },
     {
+      "dir": "packages/domain-runs",
+      "kind": "domain",
+      "name": "runs",
+      "package": "@acharapakha/factory-domain-runs"
+    },
+    {
       "dir": "packages/domain-work",
       "kind": "domain",
       "name": "work",
@@ -48,6 +54,12 @@
       "kind": "kernel",
       "name": "kernel",
       "package": "@acharapakha/factory-kernel"
+    },
+    {
+      "dir": "packages/platform-db",
+      "kind": "platform",
+      "name": "db",
+      "package": "@acharapakha/factory-platform-db"
     },
     {
       "dir": "packages/platform-fault-hook",
