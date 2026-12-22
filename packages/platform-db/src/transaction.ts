@@ -18,6 +18,10 @@ export interface Tx {
   query<P extends readonly unknown[], R>(statement: Statement<P, R>, ...values: P): Promise<readonly R[]>;
 }
 
+export interface ProjectTx extends Tx {
+  duringWrite<T>(write: (tx: Tx) => Promise<T>): Promise<T>;
+}
+
 /**
  * - `not_found`: the target is missing or the caller may not open it.
  * - `unavailable`: no verified connection, or a check before the callback failed. Nothing was committed.
@@ -127,7 +131,7 @@ export function connect(options: Options) {
   async function transact<H extends { readonly readOnly: boolean }, T>(
     scope: string,
     bind: (run: Tx["query"]) => Promise<H>,
-    fn: (tx: Tx, held: H) => Promise<T>,
+    fn: (tx: ProjectTx, held: H) => Promise<T>,
   ): Promise<T> {
     const outer = nested.getStore();
     if (outer) throw outer();
@@ -196,7 +200,22 @@ export function connect(options: Options) {
       return result;
     };
 
-    const outcome = await nested.run(poison, async () => fn({ query }, held)).then(ok, err<unknown>);
+    // Repository bookkeeping continues on the outer handle after the business write ends.
+    async function duringWrite<Value>(write: (tx: Tx) => Promise<Value>) {
+      let open = true;
+      const scoped: Tx = {
+        query: (statement, ...values) => (open ? query(statement, ...values) : Promise.reject(poison())),
+      };
+      try {
+        const value = await write(Object.freeze(scoped));
+        if (unfinished > 0) throw poison();
+        return value;
+      } finally {
+        open = false;
+      }
+    }
+
+    const outcome = await nested.run(poison, async () => fn({ query, duringWrite }, held)).then(ok, err<unknown>);
     if (unfinished > 0) poison();
     await last;
     if (is("poisoned")) {

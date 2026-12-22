@@ -140,3 +140,40 @@ test("NUL in a request, result or key is named before sending the value", async 
     );
   assert.ok(sent.every((q) => q.includes("activity_results") && !q.startsWith("update")));
 });
+
+// The result save must not silently wait for an operation the callback left behind.
+test("an unfinished inbox operation aborts the activity", async (t) => {
+  const ctx = await session(t, (sql) => (sql.startsWith("select") ? [] : [{}]));
+  const request = { workflowId: "wf", effectSeq: 1, operation: "save", input: {} };
+  await assert.rejects(
+    recordActivity(ctx, request, async (ops) => {
+      void ops.consume("reader", "event");
+      return { result: 1 };
+    }),
+    /Transaction rejected/,
+  );
+});
+
+// A caller may retain the operations and hide their errors while the result is being saved.
+test("an inbox call during result storage is refused and aborts the activity", async (t) => {
+  let late: (() => Promise<boolean>) | undefined;
+  let refusal: Promise<void> | undefined;
+  const sent: string[] = [];
+  const ctx = await session(t, (sql) => {
+    sent.push(sql);
+    if (sql.startsWith("update public.activity_results") && late)
+      refusal = assert.rejects(late(), /Transaction rejected/);
+    return sql.startsWith("select") ? [] : [{}];
+  });
+  const request = { workflowId: "wf", effectSeq: 1, operation: "save", input: {} };
+  await assert.rejects(
+    recordActivity(ctx, request, async (ops) => {
+      late = () => ops.consume("reader", "event");
+      return { result: 1 };
+    }),
+    /Transaction rejected/,
+  );
+  assert.ok(refusal);
+  await refusal;
+  assert.ok(sent.every((sql) => !sql.includes("public.inbox")));
+});

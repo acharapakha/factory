@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { Expansion, Table } from "../schema.ts";
 
 const id = "varchar(128)";
@@ -248,69 +249,7 @@ begin
 end;`;
 
 // One immutable content version. Resolve inputs from stored nodes, never from caller-supplied labels.
-const appendContent = `
-declare
- p uuid := ${project};
- doc jsonb := $1;
- k text := doc->>'kind';
- local_id text := doc->>'id';
- prov jsonb := doc->'provenance';
- hash bytea := decode(doc->>'digest','hex');
- prior public.content_nodes%rowtype;
- item jsonb;
-begin
- if (doc->>'labelCursor')::bigint is distinct from public.lock_labels() then return 'stale'; end if;
- if jsonb_typeof(doc->'contexts') is distinct from 'array' or jsonb_array_length(doc->'contexts')=0
-   or exists (select from jsonb_array_elements(doc->'contexts') c
-     where jsonb_typeof(c->'kind') is distinct from 'string' or jsonb_typeof(c->'id') is distinct from 'string'
-       or c->>'kind'='' or c->>'id'='')
- then raise exception 'invalid contexts'; end if;
- if exists (select from public.context_label_events e where project_id=p and transaction_id=pg_current_xact_id()::text
-   and not (doc->'contexts' @> jsonb_build_array(jsonb_build_object('kind',e.aggregate_kind,'id',e.aggregate_id))))
- then raise exception 'missing raised context'; end if;
- select * into prior from public.content_nodes where project_id=p and kind=k and id=local_id and version=1;
- if found then
-   if prior.digest is distinct from hash then return 'conflict'; end if;
-   if k in ('artifact','citation') and (
-     (prior.labels->'uSources' @> (doc->'labels'->'uSources') and prior.labels->'sSources' @> (doc->'labels'->'sSources')) is not true
-     or prior.contexts is distinct from doc->'contexts'
-     or (select count(*) from public.entry_inputs where project_id=p and output_kind=k and output_id=local_id)
-        is distinct from jsonb_array_length(doc->'inputs')
-     or exists (select from public.entry_inputs e where e.project_id=p and e.output_kind=k and e.output_id=local_id
-       and not (doc->'inputs' @> jsonb_build_array(jsonb_build_object('kind',e.input_kind,'id',e.input_id))))
-     or prior.aggregate_kind is distinct from doc->'aggregate'->>'kind'
-     or prior.aggregate_id is distinct from doc->'aggregate'->>'id'
-     or not exists (select from public.provenance_records where project_id=p and provenance_id=prior.provenance_id and record=prov)
-   ) then return 'conflict'; end if;
-   if k='artifact' and not exists (
-     select from public.artifacts where project_id=p and id=local_id and size_bytes=(doc->>'size')::bigint
-       and media_kind=doc->>'mediaKind' and storage_ref=doc->>'storageRef'
-       and retained_until is not distinct from (doc->>'retainedUntil')::timestamptz
-   ) then return 'conflict'; end if;
-   return 'replay';
- end if;
- insert into public.provenance_records values(p,prov->>'provenanceId',prov) on conflict do nothing;
- if not exists (select from public.provenance_records where project_id=p and provenance_id=prov->>'provenanceId' and record=prov)
- then return 'conflict'; end if;
- insert into public.content_nodes values(p,k,local_id,1,hash,doc->'labels',prov->>'provenanceId',
-   (doc->>'labelCursor')::bigint,doc->'aggregate'->>'kind',doc->'aggregate'->>'id',doc->'contexts');
- for item in select value from jsonb_array_elements(doc->'inputs') loop
-   insert into public.entry_inputs
-    select p,k,local_id,1,kind,id,version,labels,provenance_id from public.content_nodes
-    where project_id=p and kind=item->>'kind' and id=item->>'id' and version=1
-     and (kind,id)<>(k,local_id)
-     and (not (item ? 'digest') or item->>'digest'='sha256:'||encode(digest,'hex'));
-   if not found then raise exception 'missing input'; end if;
- end loop;
- if k='artifact' then
-   insert into public.artifacts values(p,k,local_id,1,(doc->>'size')::bigint,doc->>'mediaKind',doc->>'storageRef',(doc->>'retainedUntil')::timestamptz);
- elsif k='ledger' then
-   insert into public.ledger_entries values(p,k,local_id,1,(doc->>'evidenceId')::uuid,doc->'body'->>'variant',
-     doc->'body',doc->'header',(prov->>'observedAt')::timestamptz,clock_timestamp());
- -- The citation repository owns the verbatim record. Its content node participates in the same graph.
- elsif k<>'citation' then raise exception 'unsupported content'; end if;
- return 'inserted';
-end;`;
+const appendContent = readFileSync(new URL("./append-content.sql", import.meta.url), "utf8");
 
 // The graph is complete only at commit. A failed check also rolls back the projection and both counters.
 const monotonic = `
