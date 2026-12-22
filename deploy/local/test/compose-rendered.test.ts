@@ -50,10 +50,13 @@ POSTGRES_PORT=15432`,
 }
 
 // The live check sees whatever ports the operator chose, so it must accept them and still
-// refuse a config whose isolation, storage or ingress limits drifted.
+// refuse a config whose isolation, storage or ingress limits drifted. The rendered config
+// holds passwords, so a refusal names the field and never repeats a value from it.
 test("the live check accepts free ports and names what drifted", (t) => {
+  const canary = "canary-7f3a";
   const check = (overlay: string) => {
-    const config = render(t, "COMPOSE_FILE=compose.yaml:overlay.yaml\nPOSTGRES_PORT=0\n", overlay);
+    const settings = `COMPOSE_FILE=compose.yaml:overlay.yaml\nPOSTGRES_PORT=0\nPOSTGRES_PASSWORD=${canary}\n`;
+    const config = render(t, settings, overlay);
     return spawnSync(process.execPath, [join(import.meta.dirname, "../check-compose.ts")], {
       input: JSON.stringify(config),
       encoding: "utf8",
@@ -62,13 +65,15 @@ test("the live check accepts free ports and names what drifted", (t) => {
   assert.equal(check("services: {}").status, 0);
   for (const [drift, reason] of [
     ["services: { jaeger: { tmpfs: !override ['/tmp:size=4g'] } }", /jaeger.*tmpfs/],
-    ["services: { jaeger: { environment: { JAEGER_LISTEN_HOST: 0.0.0.0 } } }", /jaeger.*loopback/],
+    [`services: { jaeger: { environment: { JAEGER_LISTEN_HOST: "\${POSTGRES_PASSWORD}" } } }`, /jaeger.*loopback/],
+    [`services: { nats: { volumes: ["nats-data:/\${POSTGRES_PASSWORD}"] } }`, /nats.*volumes/],
     ["services: { temporal-ui: { ports: ['0.0.0.0:0:8080'] } }", /temporal-ui.*127\.0\.0\.1/],
     ["services: { temporal: { networks: [data] } }", /temporal.*networks/],
   ] as const) {
     const result = check(drift);
     assert.equal(result.status, 1, drift);
     assert.match(result.stderr, reason, drift);
+    assert.ok(!result.stderr.includes(canary), drift);
   }
 });
 

@@ -47,8 +47,10 @@ addr() {
 tcp() { (exec 3<>"/dev/tcp/${1%:*}/${1##*:}") 2>/dev/null; }
 
 # 1. The rendered config keeps the isolation, hardening and limit rules. It holds
-# passwords: it goes straight into the checker and nowhere else.
-reason="$(docker compose config --format json | node "$here/check-compose.ts" 2>&1)" || fail "compose_config: $reason"
+# passwords: it goes straight into the checker and nowhere else. Compose's own errors can
+# quote a value, so they are dropped.
+reason="$(docker compose config --format json 2>/dev/null | node "$here/check-compose.ts" 2>&1)" ||
+  fail "compose_config: $reason"
 pass "compose_config: pinned images, hardening, loopback publishes, networks and limits"
 
 # 2. stack.sh passes every active service from the rendered project.
