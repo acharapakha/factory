@@ -15,5 +15,9 @@
     "@acharapakha/factory-features": "workspace:*",
     "@acharapakha/factory-platform": "workspace:*",
     "@temporalio/workflow": "^1.28.0"
+  },
+  "devDependencies": {
+    "@temporalio/testing": "^1.28.0",
+    "yaml": "2.9.1"
   }
 }

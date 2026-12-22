@@ -49,11 +49,19 @@ const catalog = readFileSync(new URL("./catalog.sql", import.meta.url), "utf8");
 const expression = "(project_id = (NULLIF(current_setting('app.project_id'::text, true), ''::text))::uuid)";
 
 export async function checkCatalog(client: Client, steps: Steps) {
-  const expected = [
+  const expected: (readonly string[])[] = [
     ["schema", "public"],
     ["grant", "schema", "", "public", "", "public", "USAGE"],
-    ...steps.flatMap((s) => s.facts),
   ];
+  // Fold only the installed prefix. CREATE OR REPLACE keeps the routine identity and its grants.
+  const routines = new Map<string, readonly string[]>();
+  for (const { facts } of steps) {
+    for (const fact of facts) {
+      if (fact[0] === "routine") routines.set(JSON.stringify(fact.slice(1, 4)), fact);
+      else expected.push(fact);
+    }
+  }
+  expected.push(...routines.values());
   if (steps.length) expected.push(["private functions"]);
   const actual = (await client.query(catalog, [expression])).rows.map((r) => r.fact);
   const sorted = (facts: readonly unknown[]) => facts.map((f) => JSON.stringify(f)).sort();

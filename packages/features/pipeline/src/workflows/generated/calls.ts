@@ -6,7 +6,7 @@ import * as workflow from "@temporalio/workflow";
 type Call = (...args: unknown[]) => Promise<unknown>;
 
 /** The activities the charter declares in workflow.calls.activities. */
-export type ActivityName = "approval.request.v1" | "checkIn.assess.v1" | "effect.dispatch.v1" | "effect.probe.v1" | "effect.propose.v1" | "effect.reconcile.v1" | "gate.assess.v1" | "gate.recordAccepted.v1" | "humanDesk.requestStep.v1" | "intake.prepareAdmission.v1" | "lease.release.v1" | "pipeline.assessStage.v1" | "pipeline.recordTransition.v1" | "releases.checkMigration.v1" | "releases.resolveItemManifest.v1" | "releases.resolveRuntime.v1" | "settings.snapshot.v1";
+export type ActivityName = "approval.request.v1" | "checkIn.assess.v1" | "effect.dispatch.v1" | "effect.probe.v1" | "effect.propose.v1" | "effect.reconcile.v1" | "gate.assess.v1" | "gate.planShip.v1" | "gate.recordAccepted.v1" | "humanDesk.requestStep.v1" | "intake.prepareAdmission.v1" | "lease.release.v1" | "pipeline.assessStage.v1" | "pipeline.recordTransition.v1" | "releases.checkMigration.v1" | "releases.resolveItemManifest.v1" | "releases.resolveRuntime.v1" | "settings.snapshot.v1";
 
 /** Runs a declared activity. */
 export function callActivity(name: ActivityName, options: workflow.ActivityOptions, ...args: unknown[]): Promise<unknown> {
@@ -53,7 +53,7 @@ export async function startChild(
 }
 
 /** The signals the charter declares in workflow.calls.signals. */
-export type SignalName = "humanDesk.stepWithdrawn.v1" | "session.runCommand.v1" | "session.runFenced.v1";
+export type SignalName = "humanDesk.stepWithdrawn.v1" | "session.checkInGate.v1" | "session.runCommand.v1" | "session.runFenced.v1";
 
 /** Sends a declared signal to another workflow. */
 export function signalExternal(name: SignalName, workflowId: string, ...args: unknown[]): Promise<void> {
@@ -62,7 +62,7 @@ export function signalExternal(name: SignalName, workflowId: string, ...args: un
 }
 
 /** The signals the charter declares in workflow.receives.signals. */
-export type ReceivedSignalName = "pipeline.approvalResolved.v1" | "pipeline.humanStepClosed.v1" | "pipeline.humanStepRequested.v1" | "pipeline.intakeReceived.v1" | "pipeline.migrationRequired.v1" | "pipeline.runtimeRevoked.v1";
+export type ReceivedSignalName = "pipeline.approvalResolved.v1" | "pipeline.checkInDue.v1" | "pipeline.humanStepClosed.v1" | "pipeline.humanStepRequested.v1" | "pipeline.intakeReceived.v1" | "pipeline.migrationRequired.v1" | "pipeline.runtimeRevoked.v1" | "pipeline.successorRequested.v1";
 
 /** The definition of a declared signal, for setHandler. */
 export function receiveSignal(name: ReceivedSignalName) {

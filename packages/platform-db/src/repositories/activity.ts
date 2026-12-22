@@ -1,0 +1,206 @@
+import {
+  type ActorRef,
+  type ClientPrincipal,
+  validateClientPrincipal,
+  validateId,
+} from "@acharapakha/factory-contracts";
+import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import { err } from "@acharapakha/factory-contracts/kernel";
+import {
+  advance,
+  claimActivity,
+  positions,
+  priorActivity,
+  publish,
+  revisions,
+  saveActivity,
+} from "../statements/core.ts";
+import { consume } from "../statements/delivery.ts";
+import { ledgerPage } from "../statements/evidence.ts";
+import { openStore, type ProjectContext } from "../store.ts";
+import { type Options, type ProjectTx, TransactionError, type Tx } from "../transaction.ts";
+import { type Artifact, appendEntries, type LedgerEntry, labelCursor, raise } from "./evidence.ts";
+import { enqueueIntent, type Intent } from "./outbox.ts";
+
+interface Repository {
+  ownerChannel: string | undefined;
+  actor: ActorRef;
+  principalScopeId: string | undefined;
+  run<T>(write: (tx: ProjectTx) => Promise<T>): Promise<T>;
+}
+const issued = new WeakMap<ProjectContext, Repository>();
+export function repository(ctx: ProjectContext) {
+  const bound = issued.get(ctx);
+  if (!bound) throw new TransactionError("not_found");
+  return bound;
+}
+
+export function openRepositories(options: Options) {
+  const store = openStore(options);
+  return {
+    close: store.close,
+    async resolveScope(principal: ActorRef | ClientPrincipal, ref: string) {
+      if (!principal || typeof principal !== "object") return err("not_found" as const);
+      const identity = structuredClone(principal);
+      const client = validateClientPrincipal(identity) ? identity : undefined;
+      if ("actor" in identity && !client) return err("not_found" as const);
+      const actor = "actor" in identity ? identity.actor : identity;
+      const scope = await store.resolveScope(actor, ref);
+      if (scope.ok) {
+        const context = scope.value;
+        issued.set(context, {
+          ownerChannel: client?.verifiedOwnerChannel ? client.channel : undefined,
+          actor,
+          principalScopeId: client?.principalScopeId,
+          run: (fn) => store.withProjectTx(context, fn),
+        });
+      }
+      return scope;
+    },
+  };
+}
+export async function listPositions(ctx: ProjectContext) {
+  return repository(ctx).run((tx) => tx.query(positions));
+}
+
+async function page(tx: Tx, after: number, limit: number) {
+  if (!Number.isSafeInteger(after) || after < 0 || !Number.isInteger(limit) || limit < 1 || limit > 100)
+    throw new Error("Invalid ledger page");
+  return tx.query(ledgerPage, after, limit);
+}
+
+export function readLedger(ctx: ProjectContext, after: number, limit: number) {
+  return repository(ctx).run((tx) => page(tx, after, limit));
+}
+
+// PostgreSQL text and jsonb cannot represent NUL, including in an object key.
+export function rejectNul(value: unknown) {
+  if (typeof value === "string" && value.includes("\0")) throw new Error("INVALID_NUL");
+  if (value && typeof value === "object") {
+    for (const [key, item] of Object.entries(value)) {
+      rejectNul(key);
+      rejectNul(item);
+    }
+  }
+}
+
+interface Request {
+  workflowId: string;
+  effectSeq: number;
+  operation: string;
+  input: JsonValue;
+}
+interface Batch {
+  result: JsonValue;
+  entries?: readonly LedgerEntry[];
+  artifacts?: readonly Artifact[];
+  intents?: readonly Intent[];
+}
+
+function operations(tx: Tx, project: string) {
+  return {
+    async consume(consumer: string, eventId: string) {
+      if (!validateId(consumer) || !validateId(eventId)) throw new Error("Invalid inbox identity");
+      return (await tx.query(consume, project, consumer, eventId)).length === 1;
+    },
+    readLedger: (after: number, limit: number) => page(tx, after, limit),
+    labelCursor: () => labelCursor(tx),
+    raiseContextLabels: raise.bind(undefined, tx),
+  };
+}
+
+type Emitted = Awaited<ReturnType<typeof appendEntries>>;
+async function assignPositions(tx: Tx, project: string, events: Emitted) {
+  if (!events.length) return;
+  // Neither validated identifier contains NUL. It sorts before every permitted character.
+  const key = ({ aggregate: { kind, id } }: Emitted[number]) => `${kind}\0${id}`;
+  const groups = new Map<string, { kind: string; id: string; count: number; revision: number }>();
+  for (const event of events) {
+    const group = groups.get(key(event)) ?? { ...event.aggregate, count: 0, revision: 0 };
+    group.count++;
+    groups.set(key(event), group);
+  }
+  for (const name of [...groups.keys()].sort()) {
+    const group = groups.get(name);
+    if (!group) throw new Error("Missing aggregate");
+    const [end] = await tx.query(revisions, project, group.kind, group.id, group.count);
+    if (end === undefined || end < group.count) throw new Error("Revision missing");
+    group.revision = end - group.count;
+  }
+  const [head] = await tx.query(advance, project, events.length);
+  if (head === undefined || head < events.length) throw new Error("Feed head missing");
+  let position = head - events.length;
+  for (const event of events) {
+    const group = groups.get(key(event));
+    if (!group) throw new Error("Missing aggregate");
+    await tx.query(
+      publish,
+      project,
+      ++position,
+      event.id,
+      event.aggregate.kind,
+      event.aggregate.id,
+      ++group.revision,
+      event.type,
+      event.schemaId,
+      JSON.stringify(event.header),
+    );
+  }
+}
+
+// Only repository modules bind operations. The package entry exports the resulting functions.
+export function recordActivityWith<Area extends object>(bind: (tx: Tx, projectId: string) => Area) {
+  return async function recordActivity(
+    ctx: ProjectContext,
+    request: Request,
+    write: (ops: Readonly<ReturnType<typeof operations>> & { readonly area: Readonly<Area> }) => Promise<Batch>,
+  ): Promise<JsonValue> {
+    const { actor, run } = repository(ctx);
+    const { workflowId, effectSeq, operation, input } = request;
+    if (
+      typeof workflowId !== "string" ||
+      !/^[a-zA-Z0-9._:/~-]{1,512}$/.test(workflowId) ||
+      !validateId(operation) ||
+      !Number.isSafeInteger(effectSeq) ||
+      effectSeq < 0
+    )
+      throw new Error("Invalid activity identity");
+    rejectNul(input);
+    const hash = digest(input).slice(7);
+    const project = ctx.projectId;
+    return run(async (tx) => {
+      const lookup = async () => (await tx.query(priorActivity, workflowId, effectSeq))[0];
+      const prior = await lookup();
+      if (prior || !(await tx.query(claimActivity, project, workflowId, effectSeq, operation, hash))[0]) {
+        // A concurrent insert waits. READ COMMITTED gives the second lookup a fresh snapshot.
+        const stored = prior ?? (await lookup());
+        if (!stored) throw new Error("Activity result missing");
+        if (stored.operation !== operation || stored.digest !== hash) throw new Error("IDEMPOTENCY_CONFLICT");
+        return stored.result;
+      }
+      const output = await tx.duringWrite((scoped) => {
+        const area = Object.freeze(bind(scoped, project));
+        return write(Object.freeze({ ...operations(scoped, project), area }));
+      });
+      const batch = structuredClone(output);
+      rejectNul(batch);
+      if (Object.keys(batch).some((field) => !["result", "entries", "artifacts", "intents"].includes(field)))
+        throw new Error("Unsupported activity output");
+      const result = canonicalJson(batch.result);
+      const events = await appendEntries(tx, project, actor, batch.entries ?? [], batch.artifacts ?? []);
+      for (const intent of batch.intents ?? []) await enqueueIntent(tx, project, intent);
+      const [saved] = await tx.query(
+        saveActivity,
+        workflowId,
+        effectSeq,
+        result,
+        JSON.stringify(events.map((e) => e.id)),
+      );
+      if (!saved) throw new Error("Activity result not saved");
+      await assignPositions(tx, project, events);
+      return JSON.parse(result) as JsonValue;
+    });
+  };
+}
+
+export const recordActivity = recordActivityWith(() => ({}));

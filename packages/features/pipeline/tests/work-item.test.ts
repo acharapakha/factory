@@ -15,22 +15,7 @@ import type {
 import { ApplicationFailure } from "@temporalio/workflow";
 import { WORK_ITEM_CURSOR_QUERY, type WorkflowCursor, type WorkItemSnapshot } from "../src/workflows/index.ts";
 import type { Fakes } from "./contract-checks.ts";
-import {
-  ACCEPTED,
-  AT,
-  approvalScope,
-  DIGEST,
-  type Item,
-  intakeSignal,
-  Lab,
-  OTHER_DIGEST,
-  PROJECT,
-  RELEASED,
-  resolved,
-  SHIP,
-  stage,
-  task,
-} from "./harness.ts";
+import { AT, DIGEST, type Item, intakeSignal, Lab, PROJECT, RELEASED, resolved, stage, task } from "./harness.ts";
 
 const SETUP = { variant: "agent_request", preparationRef: "0b8f6a52-6a0b-4c1c-9d3e-2f1a7c5b9e10" } as const;
 const releases = (item: Item) =>
@@ -38,7 +23,6 @@ const releases = (item: Item) =>
 const running = (count: number) => (state: WorkItemSnapshot) => state.heldTurnSlots === count;
 const t1Done = ({ tasks }: WorkItemSnapshot) =>
   Object.values(tasks).some((t) => t.assignmentId === "t1" && t.tag === "done");
-const approvalPending = (state: WorkItemSnapshot) => state.approval?.state === "pending";
 
 const revocation: ReleaseRevoked = {
   revocationId: "revo-1",
@@ -98,8 +82,8 @@ describe("WorkItemWorkflow", () => {
     });
 
     // Why: a plan the workflow cannot finish must be refused before any run is paid for.
-    test("a ship gate without its operation is refused at the start", async () => {
-      await lab.item({ stagePlans: { ship: { gates: ["ship_gate"], tasks: [task("t1")] } } }, {}, async (item) => {
+    test("a gate this workflow does not carry is refused at the start", async () => {
+      await lab.item({ stagePlans: { build: { gates: ["validator"], tasks: [task("t1")] } } }, {}, async (item) => {
         await assert.rejects(item.result());
         assert.deepEqual(item.calls, []);
       });
@@ -302,6 +286,75 @@ describe("WorkItemWorkflow", () => {
         await item.command({ variant: "cancel" });
         assert.equal((await item.result()).item.tag, "cancelled");
       });
+    });
+  });
+
+  // Why: what a run asks of its item and waits for must be answered, or the run and the item wait for ever.
+  describe("what a run waits for", () => {
+    test("a due check-in is released, and that nobody looked is recorded", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "checks_in")) } }, {}, async (item) => {
+        const { runs } = await item.until("running", running(1));
+        const [runId] = Object.keys(runs);
+        const due = {
+          projectId: PROJECT,
+          itemId: item.itemId,
+          assignmentId: "t1",
+          trigger: "every_turns",
+          sourceId: "turn-15",
+          settingsRevision: "set-1",
+          evidenceCutRef: "cut-1",
+        };
+        await item.signal("pipeline.checkInDue.v1", { ...due, runId: "run-other" });
+        await item.signal("pipeline.checkInDue.v1", { ...due, runId });
+        assert.equal((await item.result()).item.tag, "closed");
+        const { releasedCheckIns } = await item.state();
+        assert.partialDeepStrictEqual(releasedCheckIns, [{ runId, trigger: "every_turns" }]);
+        const triggerId = releasedCheckIns[0]?.triggerId;
+        assert.deepEqual(await item.sent(), [
+          {
+            to: `run/${runId}`,
+            name: "session.checkInGate.v1",
+            payload: { variant: "release", projectId: PROJECT, assignmentId: "t1", triggerId },
+          },
+        ]);
+      });
+    });
+
+    test("a run that needs another provider ends the item with that reason", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "moves"), task("t2", "held")) } }, {}, async (item) => {
+        const { item: end, lastEscalation } = await item.result();
+        assert.deepEqual([end.tag, lastEscalation], ["failed", "run_needs_another_provider"]);
+        assert.deepEqual(releases(item), ["task_cancelled", "task_cancelled"]);
+      });
+    });
+
+    test("a stopped run that asks for a successor is ended with its item", async () => {
+      await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+        const { runs } = await item.until("running", running(1));
+        const [runId = ""] = Object.keys(runs);
+        const ask = { projectId: PROJECT, assignmentId: "t1", runId, commandKey: crypto.randomUUID() };
+        await item.signal("pipeline.successorRequested.v1", { ...ask, assignmentId: "t9" });
+        await item.command({ variant: "pause" });
+        await item.command({ variant: "resume" });
+        assert.equal((await item.state()).item.tag, "running", "another assignment's request changes nothing");
+        await item.signal("pipeline.successorRequested.v1", ask);
+        const { item: end, lastEscalation } = await item.result();
+        assert.deepEqual([end.tag, lastEscalation], ["failed", "run_needs_another_provider"]);
+        assert.equal(await item.child(`run/${runId}`), "COMPLETED");
+      });
+    });
+
+    // Why: a revision that is gone stays gone, so asking for ever would hide the failure.
+    test("a stale revision fails the call instead of repeating it", async () => {
+      const stale = () => Promise.reject(ApplicationFailure.create({ message: "moved on", type: "stale_revision" }));
+      await lab.item(
+        { stagePlans: { build: stage(task("t1")) } },
+        { "pipeline.assessStage.v1": stale },
+        async (item) => {
+          await assert.rejects(item.result());
+          assert.equal(item.inputs("pipeline.assessStage.v1").length, 1);
+        },
+      );
     });
   });
 
@@ -651,186 +704,5 @@ describe("WorkItemWorkflow", () => {
         assert.deepEqual([end.tag, lastEscalation], ["failed", "stage_assessment_escalated"]);
       });
     });
-  });
-
-  describe("ship", () => {
-    const stagePlans = { build: stage(task("t1")), ship: SHIP };
-
-    // Why: the whole path to delivery: only the matching approval opens dispatch, each step is probed, and the
-    // acceptance is stored. The waits before it prove what does not count as an approval.
-    test("delivers after the matching approval, one probe a step and a stored acceptance", async () => {
-      await lab.item({ stagePlans }, {}, async (item) => {
-        await item.until("approval pending", approvalPending);
-        await item.resolveApproval("approved", { approvalId: "appr-other" });
-        await item.resolveApproval("approved", { scopeDigest: OTHER_DIGEST });
-        await assert.rejects(item.command({ variant: "approve", approvalId: "appr-1" }));
-        await item.sleep("2 days");
-        const waiting = await item.state();
-        assert.equal(waiting.approval?.state, "pending");
-        assert.equal(waiting.heldTurnSlots, 0);
-        assert.equal(item.inputs("effect.dispatch.v1").length, 0);
-        await item.resolveApproval("approved");
-        assert.equal((await item.result()).item.tag, "closed");
-        const effects = item.calls.map(({ name }) => name).filter((name) => /^(effect|gate|approval)\./.test(name));
-        assert.deepEqual(effects, [
-          "effect.propose.v1",
-          "gate.assess.v1",
-          "approval.request.v1",
-          "effect.dispatch.v1",
-          "effect.probe.v1",
-          "effect.dispatch.v1",
-          "effect.probe.v1",
-          "gate.recordAccepted.v1",
-        ]);
-        const approvals = (item.inputs("effect.dispatch.v1") as { approval: unknown }[]).map((d) => d.approval);
-        assert.deepEqual(approvals, Array(2).fill({ approvalId: "appr-1", stepScopeDigest: DIGEST }));
-      });
-    });
-
-    // Why: when the base moves the approval is void; the gate must be asked again and only the new one counts.
-    test("a void before dispatch goes back to the gate with the old approval named", async () => {
-      await lab.item({ stagePlans }, {}, async (item) => {
-        await item.until("approval pending", approvalPending);
-        await item.resolveApproval("voided", { voidCause: "target_changed" });
-        await item.until("next approval", ({ approval }) => approval?.approvalId === "appr-1-next");
-        await item.resolveApproval("approved");
-        assert.equal(item.inputs("effect.dispatch.v1").length, 0);
-        await item.resolveApproval("approved", { approvalId: "appr-1-next" });
-        assert.equal((await item.result()).item.tag, "closed");
-      });
-    });
-
-    // Why: a gate assessed on a revoked runtime proves nothing. Its approval must not ship the item.
-    test("a revocation while the owner decides drops the approval and asks again", async () => {
-      const stages = { ship: SHIP };
-      await lab.item({ stagePlans: stages }, {}, async (item) => {
-        await item.until("approval pending", approvalPending);
-        await item.signal("pipeline.runtimeRevoked.v1", revocation);
-        await item.until("asked again", ({ approval }) => approval?.approvalId === "appr-1-next");
-        assert.equal(item.inputs("releases.resolveRuntime.v1").length, 2);
-        await item.resolveApproval("approved");
-        assert.equal((await item.state()).approval?.state, "pending");
-        await item.resolveApproval("approved", { approvalId: "appr-1-next" });
-        assert.equal((await item.result()).item.tag, "closed");
-      });
-    });
-
-    // Why: the contract only bars the last approval. An older void one must not come back to life either.
-    test("an approval that was void once is never asked for again", async () => {
-      const ids = ["appr-1", "appr-2", "appr-1"];
-      const assess = async () =>
-        ({
-          variant: "owner_required",
-          assessmentRef: "assess-1",
-          reasons: ["one_way_door"],
-          approvalScope: approvalScope(ids.shift() ?? "appr-9"),
-        }) as const;
-      await lab.item({ stagePlans: { ship: SHIP } }, { "gate.assess.v1": assess as never }, async (item) => {
-        for (const approvalId of ["appr-1", "appr-2"]) {
-          await item.until("pending", ({ approval }) => approval?.approvalId === approvalId);
-          await item.resolveApproval("voided", { approvalId, voidCause: "target_changed" });
-        }
-        assert.equal((await item.result()).lastEscalation, "approval_reused");
-      });
-    });
-
-    // Why: a lost dispatch answer says nothing. The step must be reconciled from a probe and never sent again.
-    test("a dispatch without an answer is reconciled, not repeated", async () => {
-      let probes = 0;
-      const fakes = {
-        "effect.dispatch.v1": async () => Promise.reject(new Error("connection lost")),
-        "effect.probe.v1": async () => {
-          probes += 1;
-          return probes === 1
-            ? ({ code: "unavailable", retryable: true } as const)
-            : ({ variant: "present_matching", targetRef: "tgt-1", evidenceRef: "ev-probe" } as const);
-        },
-      };
-      await lab.item({ stagePlans }, fakes, async (item) => {
-        await item.until("approval pending", approvalPending);
-        await item.resolveApproval("approved");
-        assert.equal((await item.result()).item.tag, "closed");
-        assert.equal(item.inputs("effect.dispatch.v1").length, 2);
-        assert.equal(item.inputs("effect.reconcile.v1").length, 2);
-      });
-    });
-
-    // Why: each piece of proof is needed. Without any one of them the item must fail with its reason, not deliver.
-    const missing: readonly { name: string; fakes: Fakes; reason: string }[] = [
-      {
-        name: "the gate passes without an owner",
-        fakes: { "gate.assess.v1": async () => ({ variant: "passed", assessmentRef: "assess-1" }) as const },
-        reason: "no_approval",
-      },
-      {
-        name: "the broker denies the dispatch",
-        fakes: {
-          "effect.dispatch.v1": async ({ operationId, stepId }) => ({
-            operationId,
-            stepId,
-            receiptState: "denied",
-            observationRefs: [],
-          }),
-        },
-        reason: "operation_refused",
-      },
-      {
-        name: "the probe finds something else",
-        fakes: {
-          "effect.probe.v1": async () =>
-            ({ variant: "present_conflicting", targetRef: "tgt-1", differenceRef: "diff-1" }) as const,
-        },
-        reason: "operation_needs_owner",
-      },
-      {
-        name: "the probe proves another target",
-        fakes: {
-          "effect.probe.v1": async () => ({ variant: "present_matching", targetRef: "tgt-2", evidenceRef: "ev-1" }),
-        },
-        reason: "operation_needs_owner",
-      },
-      {
-        name: "the reconciliation is of another step",
-        fakes: {
-          "effect.dispatch.v1": async () => Promise.reject(new Error("connection lost")),
-          "effect.reconcile.v1": async ({ operationId }) => ({
-            operationId,
-            stepId: "other",
-            receiptState: "verified",
-            observationRefs: [],
-            completionEvidenceRef: "ev-probe",
-          }),
-        },
-        reason: "operation_needs_owner",
-      },
-      {
-        name: "the acceptance is not stored",
-        fakes: {
-          // An answer that breaks its contract is a failed call.
-          "gate.recordAccepted.v1": async () => ({}) as never,
-        },
-        reason: "acceptance_not_recorded",
-      },
-      {
-        name: "the stored acceptance is of another approval",
-        fakes: {
-          "gate.recordAccepted.v1": async () => ({ ...ACCEPTED, integrityDecisionRef: "appr-0" }),
-        },
-        reason: "acceptance_not_recorded",
-      },
-    ];
-    for (const { name, fakes, reason } of missing) {
-      test(`does not deliver when ${name}`, async () => {
-        await lab.item({ stagePlans }, fakes, async (item) => {
-          if (reason !== "no_approval") {
-            await item.until("approval pending", approvalPending);
-            await item.resolveApproval("approved");
-          }
-          const { item: end, lastEscalation } = await item.result();
-          assert.equal(end.tag, "failed");
-          assert.equal(lastEscalation, reason);
-        });
-      });
-    }
   });
 });

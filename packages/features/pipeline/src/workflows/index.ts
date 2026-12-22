@@ -4,7 +4,7 @@
 export * as decisions from "./decisions.ts";
 export {
   type Approval,
-  type ShipOperation,
+  type ShipPhase,
   type StagePlan,
   type TaskPlan,
   WORK_ITEM_CURSOR_QUERY,

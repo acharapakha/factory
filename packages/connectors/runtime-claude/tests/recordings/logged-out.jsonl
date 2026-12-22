@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","permissionMode":"dontAsk","apiKeySource":"none","claude_code_version":"2.1.356","tools":["mcp__factory__record_evidence","mcp__sandbox__read_file"],"skills":[],"slash_commands":[],"model":"claude-haiku-5-5","session_id":"{{session}}","mcp_servers":[{"name":"factory","status":"connected","source":"dynamic"},{"name":"sandbox","status":"connected","source":"dynamic"}]}
+{"type":"assistant","parent_tool_use_id":null,"error":"authentication_failed","api_error":"no_credential","session_id":"{{session}}","message":{"role":"assistant","content":[{"type":"text","text":"(removed)"}]}}
+{"type":"result","subtype":"success","is_error":true,"api_error":"no_credential","api_error_status":null,"stop_reason":"stop_sequence","terminal_reason":"api_error","num_turns":1,"session_id":"{{session}}","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0},"result":"(removed)"}
+{"exit":1}

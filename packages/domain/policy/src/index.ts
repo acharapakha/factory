@@ -136,3 +136,4 @@ export {
   type StepUpState,
   stepUpTransition,
 } from "./step-up.ts";
+export { filterAuthorizedTools } from "./tools.ts";

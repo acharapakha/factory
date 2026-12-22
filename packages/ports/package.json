@@ -30,6 +30,8 @@
     "./resource-provider/conformance": "./src/resource-provider/conformance.ts",
     "./comms": "./src/comms/index.ts",
     "./comms/conformance": "./src/comms/conformance.ts",
+    "./workspace": "./src/workspace/index.ts",
+    "./workspace/conformance": "./src/workspace/conformance.ts",
     "./connector-resolver": "./src/connector-resolver/index.ts"
   },
   "scripts": {
