@@ -1,0 +1,289 @@
+schemaVersion: 1
+description: Implement a planned ticket from intake through verified PR merge.
+definition:
+  schemaVersion: 1
+  typeId: ticket
+  version: 0.1.0
+  initialStage: intake
+  stages:
+    - stageId: intake
+    - stageId: implement
+    - stageId: validate
+    - stageId: ship
+    - stageId: close
+  edges:
+    - edgeId: intake_passed
+      from: intake
+      onOutcome: passed
+      to:
+        variant: stage
+        stageId: implement
+    - edgeId: intake_research
+      from: intake
+      onOutcome: detour_research
+      to:
+        variant: task
+        role: researcher
+      cap: 2
+      onCap: intake_escalate
+    - edgeId: intake_not_ready
+      from: intake
+      onOutcome: not_ready
+      to:
+        variant: terminate
+        outcomeId: blocked
+    - edgeId: intake_escalate
+      from: intake
+      onOutcome: escalated
+      to:
+        variant: terminate
+        outcomeId: escalated
+    - edgeId: impl_passed
+      from: implement
+      onOutcome: passed
+      to:
+        variant: stage
+        stageId: validate
+    - edgeId: impl_research
+      from: implement
+      onOutcome: detour_research
+      to:
+        variant: task
+        role: researcher
+      cap: 3
+      onCap: impl_escalate
+    - edgeId: impl_redesign
+      from: implement
+      onOutcome: systemic_redesign
+      to:
+        variant: terminate
+        outcomeId: escalated
+    - edgeId: impl_escalate
+      from: implement
+      onOutcome: escalated
+      to:
+        variant: terminate
+        outcomeId: escalated
+    - edgeId: validate_passed
+      from: validate
+      onOutcome: passed
+      to:
+        variant: stage
+        stageId: ship
+    - edgeId: validate_fix
+      from: validate
+      onOutcome: local_fix
+      to:
+        variant: stage
+        stageId: implement
+      cap: 3
+      onCap: validate_escalate
+    - edgeId: validate_redesign
+      from: validate
+      onOutcome: systemic_redesign
+      to:
+        variant: terminate
+        outcomeId: escalated
+    - edgeId: validate_escalate
+      from: validate
+      onOutcome: escalated
+      to:
+        variant: terminate
+        outcomeId: escalated
+    - edgeId: ship_passed
+      from: ship
+      onOutcome: passed
+      to:
+        variant: stage
+        stageId: close
+    - edgeId: ship_ci_failed
+      from: ship
+      onOutcome: ship_condition_unmet
+      to:
+        variant: stage
+        stageId: implement
+      cap: 3
+      onCap: ship_escalate
+    - edgeId: ship_fix
+      from: ship
+      onOutcome: local_fix
+      to:
+        variant: stage
+        stageId: implement
+      cap: 3
+      onCap: ship_escalate
+    - edgeId: ship_rejected
+      from: ship
+      onOutcome: rejected
+      to:
+        variant: terminate
+        outcomeId: rejected
+    - edgeId: ship_escalate
+      from: ship
+      onOutcome: escalated
+      to:
+        variant: terminate
+        outcomeId: escalated
+    - edgeId: close_passed
+      from: close
+      onOutcome: passed
+      to:
+        variant: terminate
+        outcomeId: delivered
+    - edgeId: close_escalate
+      from: close
+      onOutcome: escalated
+      to:
+        variant: terminate
+        outcomeId: escalated
+  requiredOutputs:
+    - outputId: validation_contract
+      stageId: intake
+    - outputId: change_set
+      stageId: implement
+    - outputId: validation_report
+      stageId: validate
+    - outputId: ship_decision
+      stageId: ship
+    - outputId: shipping_verification
+      stageId: ship
+    - outputId: ticket_closure
+      stageId: close
+  humanCheckpoints:
+    - checkpointId: ship_approval
+      stageId: ship
+  permittedEffectClasses:
+    - git_push
+    - open_pr
+    - update_pr
+    - merge
+    - tracker_update
+  completionPredicates:
+    - variant: output_committed
+      outputId: validation_contract
+    - variant: output_committed
+      outputId: change_set
+    - variant: output_committed
+      outputId: validation_report
+    - variant: output_committed
+      outputId: ship_decision
+    - variant: output_committed
+      outputId: shipping_verification
+    - variant: output_committed
+      outputId: ticket_closure
+    - variant: checkpoint_passed
+      checkpointId: ship_approval
+  terminationOutcomes:
+    - outcomeId: delivered
+      successful: true
+    - outcomeId: blocked
+      successful: false
+    - outcomeId: rejected
+      successful: false
+    - outcomeId: escalated
+      successful: false
+  linkedAdmissionRules:
+    - variant: proposed_follow_up
+      typeId: ticket
+  lineageRules:
+    maximumDepth: 3
+  limits:
+    maxTransitions: 30
+verificationLevel: full
+humanInteraction: gated
+mergePolicy: ship_gate
+defaultBudget:
+  softTokenBudget: 500000
+  warnPercent:
+    - 50
+    - 100
+    - 200
+  maxDurationMs: 604800000
+workTypeSkills: []
+workTypeTools: []
+stageBindings:
+  - stageId: intake
+    primaryRole: lead
+    allowedDetourRoles:
+      - researcher
+    parallelism: single
+    gates:
+      - intake_readiness
+      - check_in
+    hostedCiPolicy: none
+    skills:
+      - repo-ingest
+      - to-spec
+    tools:
+      - request_human_step
+    permittedEffectClasses: []
+  - stageId: implement
+    primaryRole: lead
+    allowedDetourRoles:
+      - researcher
+    parallelism: single
+    gates:
+      - local_checks
+      - check_in
+    hostedCiPolicy: untainted_or_restricted_runner
+    skills:
+      - implement
+      - tdd
+      - least-change
+      - state-modeling
+      - domain-boundaries
+    tools:
+      - propose_git_push
+      - propose_open_pr
+      - request_human_step
+    permittedEffectClasses:
+      - git_push
+      - open_pr
+      - update_pr
+  - stageId: validate
+    primaryRole: validator
+    allowedDetourRoles: []
+    parallelism: single
+    gates:
+      - local_checks
+      - validator
+      - check_in
+    hostedCiPolicy: untainted_or_restricted_runner
+    skills:
+      - code-review
+      - test-audit
+      - security-review
+      - boundary-enforcement
+    tools: []
+    permittedEffectClasses: []
+  - stageId: ship
+    primaryRole: lead
+    allowedDetourRoles: []
+    parallelism: single
+    gates:
+      - ship_gate
+      - hosted_ci
+      - human_checkpoint
+    hostedCiPolicy: after_ship_approval
+    skills:
+      - verification-before-completion
+    tools:
+      - propose_git_push
+      - propose_open_pr
+      - request_approval
+    permittedEffectClasses:
+      - git_push
+      - open_pr
+      - update_pr
+      - merge
+  - stageId: close
+    primaryRole: lead
+    allowedDetourRoles: []
+    parallelism: single
+    gates: []
+    hostedCiPolicy: none
+    skills:
+      - handoff
+    tools: []
+    permittedEffectClasses:
+      - tracker_update

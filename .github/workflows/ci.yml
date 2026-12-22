@@ -138,7 +138,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.local-stack == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -147,7 +147,11 @@ jobs:
         with:
           mode: none
       - run: docker compose -f deploy/local/compose.yaml config -q
-      - run: shellcheck deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/test/*.sh
+      - run: shellcheck --severity=info deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/jaeger/*.sh deploy/local/test/*.sh
+      - run: node --test deploy/local/test/trace-gate.test.mjs
+        timeout-minutes: 1
+      - run: node deploy/local/test/jaeger.test.mjs
+        timeout-minutes: 7
       # Run stack:up and stack:check once, then test recovery with those accounts.
       - run: deploy/local/test/nats.test.sh --stack
       # A volume from before the Postgres roles, with workflow data, upgrades in place.

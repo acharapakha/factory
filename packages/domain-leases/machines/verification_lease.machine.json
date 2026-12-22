@@ -14,7 +14,10 @@
     "reset_failed",
     "holder_fenced",
     "run_ended",
-    "force_release"
+    "force_release",
+    "lease_renewed",
+    "holder_released",
+    "lease_expired"
   ],
   "transitions": [
     {
@@ -31,7 +34,8 @@
     {
       "from": "held_for_verification",
       "event": "renew_due",
-      "to": "held_for_verification"
+      "to": "held_for_verification",
+      "guard": "before_hold_deadline"
     },
     {
       "from": "held_for_verification",
@@ -46,7 +50,8 @@
     {
       "from": "release_pending",
       "event": "extension_authorized",
-      "to": "held_for_verification"
+      "to": "held_for_verification",
+      "guard": "owner_extension_for_expired_hold"
     },
     {
       "from": "release_pending",
@@ -56,7 +61,8 @@
     {
       "from": "resetting",
       "event": "reset_verified",
-      "to": "available"
+      "to": "available",
+      "guard": "reset_attempt_and_revocation_verified"
     },
     {
       "from": "resetting",
@@ -76,7 +82,26 @@
     {
       "from": "quarantined",
       "event": "force_release",
-      "to": "resetting"
+      "to": "resetting",
+      "guard": "actor_is_human_owner"
+    },
+    {
+      "event": "lease_renewed",
+      "to": "held_by_run",
+      "guard": "lease_gen_matches_and_not_expired",
+      "from": "held_by_run"
+    },
+    {
+      "event": "holder_released",
+      "to": "release_pending",
+      "guard": "lease_gen_matches",
+      "from": "held_by_run"
+    },
+    {
+      "event": "lease_expired",
+      "to": "release_pending",
+      "guard": "now_at_or_after_expiry",
+      "from": "held_by_run"
     }
   ]
 }

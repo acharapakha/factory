@@ -1,2 +1,11 @@
-export { aFence, aLogicalTurn, aTurnCommit, type Overrides } from "./builders/index.ts";
+export {
+  aFence,
+  aHookSpec,
+  aLeaseStatus,
+  aLogicalTurn,
+  aResourceStatus,
+  aTurnCommit,
+  type Overrides,
+} from "./builders/index.ts";
 export { type StartFaultsOptions, startFaults } from "./faults.ts";
+export { FakeResourceProvider } from "./resource-provider.ts";

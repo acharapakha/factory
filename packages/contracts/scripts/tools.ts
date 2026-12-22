@@ -31,7 +31,7 @@ interface Tool {
 }
 
 /** The entries of tools.yaml, or the findings that stop it from loading. */
-function loadTools(root: string): Tool[] | Finding {
+export function loadTools(root: string): Tool[] | Finding {
   const doc = parseDocument(readFileSync(join(root, TOOLS_FILE), "utf8"), { uniqueKeys: true, prettyErrors: false });
   const error = doc.errors[0];
   if (error !== undefined) {
