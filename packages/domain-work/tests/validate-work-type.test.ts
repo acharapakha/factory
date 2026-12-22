@@ -116,3 +116,11 @@ test("several problems are reported together", () => {
     ],
   });
 });
+
+// Why: the valid form is a plain-data copy made without globals, so it behaves the same inside a
+// workflow; a value that is not plain JSON data cannot be copied faithfully and fails by its path.
+test("a definition holding non-JSON data fails by its path", () => {
+  const raw: WorkDefinition = structuredClone(definition);
+  Reflect.set(raw.limits, "maxTransitions", new Date(0));
+  assert.throws(() => validateWorkType(raw), /definition\/limits\/maxTransitions is not plain JSON data/);
+});

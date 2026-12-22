@@ -24,7 +24,7 @@ export class ValidWorkType {
 
   constructor(key: typeof made, definition: WorkDefinition) {
     if (key !== made) throw new Error("only validateWorkType makes a ValidWorkType");
-    const copy = structuredClone(definition);
+    const copy = plainCopy(definition);
     deepFreeze(copy);
     this.#definition = copy;
   }
@@ -32,6 +32,36 @@ export class ValidWorkType {
   get definition(): DeepReadonly<WorkDefinition> {
     return this.#definition;
   }
+}
+
+/**
+ * A copy of plain JSON data (objects, arrays, strings, finite numbers, booleans, null) made without any
+ * global, so it runs the same in a workflow; anything else fails here by its path. An object property
+ * whose value is undefined is left out, as JSON would.
+ */
+function plainCopy(definition: WorkDefinition): WorkDefinition {
+  // The copy has exactly the input's keys and values, so it has the input's type; only the
+  // compiler cannot follow the recursion.
+  return copyValue(definition, "definition") as WorkDefinition;
+}
+
+function copyValue(value: unknown, path: string): unknown {
+  if (value === null || typeof value === "boolean" || typeof value === "string") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (Array.isArray(value)) return value.map((item: unknown, i) => copyValue(item, `${path}/${i}`));
+  if (typeof value === "object") {
+    // A plain object's prototype is null or the base object, whose own prototype is null.
+    const proto: object | null = Object.getPrototypeOf(value);
+    if (proto === null || Object.getPrototypeOf(proto) === null) {
+      // fromEntries defines own properties, so a "__proto__" key stays data.
+      return Object.fromEntries(
+        Object.entries(value)
+          .filter(([, v]) => v !== undefined)
+          .map(([k, v]) => [k, copyValue(v, `${path}/${k}`)]),
+      );
+    }
+  }
+  throw new Error(`${path} is not plain JSON data`);
 }
 
 function deepFreeze(value: unknown): void {
