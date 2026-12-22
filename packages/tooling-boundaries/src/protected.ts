@@ -18,6 +18,8 @@ export const PROTECTED_GLOBS = [
   "packages/contracts/published/**",
   "packages/contracts/scripts/frozen.ts",
   "packages/contracts/settings/keys.yaml",
+  "packages/contracts/src/rules-pack.ts",
+  "packages/pack-core/**",
   "scripts/public-text.ts",
   ".github/**",
   "evals/**",

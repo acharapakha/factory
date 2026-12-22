@@ -56,6 +56,12 @@
       "package": "@acharapakha/factory-kernel"
     },
     {
+      "dir": "packages/pack-core",
+      "kind": "pack",
+      "name": "core",
+      "package": "@acharapakha/factory-pack-core"
+    },
+    {
       "dir": "packages/platform-db",
       "kind": "platform",
       "name": "db",

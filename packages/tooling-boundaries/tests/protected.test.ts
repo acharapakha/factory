@@ -52,7 +52,7 @@ test("C10 fails when an owner-less line follows a protected line", () => {
     writeFileSync(path, `${readFileSync(path, "utf8")}/packages/\n`);
     const run = boundaries("check", "--only", "C10", "--root", dir);
     assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /^C10 protected-glob-unowned \.github\/CODEOWNERS: line 14 "\/packages\/" has no owner/m);
+    assert.match(run.stdout, /^C10 protected-glob-unowned \.github\/CODEOWNERS: line 16 "\/packages\/" has no owner/m);
   });
 });
 
@@ -86,6 +86,8 @@ test("protected lists the changed protected paths and the generated diff, and no
     write(dir, "packages/domain-alpha/CHARTER.md", "changed\n");
     write(dir, "packages/domain-alpha/src/index.ts", "export {};\n");
     write(dir, "packages/domain-policy/src/index.ts", "export {};\n");
+    write(dir, "packages/pack-core/pack.yaml", "schemaVersion: 1\n");
+    write(dir, "packages/contracts/src/rules-pack.ts", "export {};\n");
     // CODEOWNERS' ** crosses dot-folders, so the summary must too.
     write(dir, ".agents/beta/CHARTER.md", "new\n");
     write(dir, "packages/tooling-boundaries/generated/units.json", '{"units":2}\n```\n');
@@ -95,6 +97,8 @@ test("protected lists the changed protected paths and the generated diff, and no
     assert.equal(run.status, 0, run.stderr);
     assert.match(run.stdout, /^packages\/domain-alpha\/CHARTER\.md$/m);
     assert.match(run.stdout, /^packages\/domain-policy\/src\/index\.ts$/m);
+    assert.match(run.stdout, /^packages\/pack-core\/pack\.yaml$/m);
+    assert.match(run.stdout, /^packages\/contracts\/src\/rules-pack\.ts$/m);
     assert.match(run.stdout, /^packages\/tooling-boundaries\/generated\/units\.json$/m);
     assert.match(run.stdout, /^\.agents\/beta\/CHARTER\.md$/m);
     assert.doesNotMatch(run.stdout, /packages\/domain-alpha\/src\/index\.ts/);

@@ -8,5 +8,7 @@
 /evals/** @fixture-owner
 /packages/contracts/published/** @fixture-owner
 /packages/contracts/scripts/frozen.ts @fixture-owner
+/packages/contracts/src/rules-pack.ts @fixture-owner
+/packages/pack-core/** @fixture-owner
 /scripts/public-text.ts @fixture-owner
 /packages/domain-policy/** @fixture-owner

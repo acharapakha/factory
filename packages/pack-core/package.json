@@ -1,0 +1,8 @@
+{
+  "name": "@acharapakha/factory-pack-core",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Core factory defaults, roles, policy presets, and built-in secret incident work type.",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module"
+}

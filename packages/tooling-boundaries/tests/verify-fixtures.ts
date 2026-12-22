@@ -22,6 +22,8 @@ for (const fixture of [
   "fx-no-charter",
   "fx-kind-mismatch",
   "fx-runtime-dep-on-testkit",
+  "fx-protected-unowned-pack-core",
+  "fx-protected-unowned-rules-pack",
   "fx-generated-stale",
   "fx-undeclared-dep",
   "fx-extra-export",
