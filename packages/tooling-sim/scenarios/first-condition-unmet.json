@@ -1,0 +1,64 @@
+{
+  "id": "first-condition-unmet",
+  "source": "lifecycle-design",
+  "title": "The first step's declared condition is unmet at its first final check: the operation ends superseded_by_route from planned",
+  "instances": {
+    "op": {
+      "m": "effect_operation"
+    },
+    "auth": {
+      "m": "authorization",
+      "from": "allowed"
+    },
+    "s": {
+      "m": "effect_step"
+    }
+  },
+  "steps": [
+    {
+      "note": "A one-step operation whose step declares a condition (for example a green check on the head). Nothing has dispatched, so the operation is planned"
+    },
+    {
+      "i": "auth",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "finalCheck": {
+        "generationValid": true,
+        "targetPreconditionsMatch": true,
+        "digestMatches": true,
+        "audienceMatches": true,
+        "conditionsSatisfied": false,
+        "revocationClear": true,
+        "approvalValid": true
+      },
+      "auth": "auth",
+      "step": "s",
+      "op": "op",
+      "expect": {
+        "auth": "denied",
+        "s": "denied",
+        "op": "superseded_by_route"
+      }
+    },
+    {
+      "i": "op",
+      "e": "dispatch_started",
+      "reject": true,
+      "note": "final: nothing dispatches after the route decision"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "An unmet condition before any dispatch ends the operation superseded_by_route, with no owner step",
+      "verdict": "holds",
+      "why": "op: planned --step_condition_unmet--> superseded_by_route, derived from the FinalCheck fields"
+    },
+    {
+      "text": "The unmet condition is not a denial",
+      "verdict": "holds",
+      "why": "the derived receipt event is final_check_condition_unmet and the operation event step_condition_unmet, never step_denied"
+    }
+  ]
+}

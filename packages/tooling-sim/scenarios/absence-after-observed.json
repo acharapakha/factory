@@ -1,0 +1,239 @@
+{
+  "id": "absence-after-observed",
+  "source": "lifecycle-design",
+  "title": "Authoritative absence after observed: consumption stays, a new authorization and approval are required",
+  "instances": {
+    "apr": {
+      "m": "approval"
+    },
+    "auth": {
+      "m": "authorization"
+    },
+    "step": {
+      "m": "effect_step"
+    },
+    "apr2": {
+      "m": "approval"
+    },
+    "auth2": {
+      "m": "authorization"
+    }
+  },
+  "steps": [
+    {
+      "i": "auth",
+      "e": "request",
+      "g": {
+        "identity_invalid_or_superseded": false
+      },
+      "expect": "identified"
+    },
+    {
+      "i": "auth",
+      "e": "evaluate",
+      "g": {
+        "hard_deny_or_acl_deny": false
+      },
+      "expect": "evaluated"
+    },
+    {
+      "i": "auth",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": false,
+        "deterministic_eligible": false,
+        "floor_no_approver": false,
+        "approval_needed": true
+      },
+      "expect": "approval_pending"
+    },
+    {
+      "i": "apr",
+      "e": "approve",
+      "g": {
+        "eligible_approver_with_step_up": true
+      },
+      "expect": "approved"
+    },
+    {
+      "i": "auth",
+      "e": "approved",
+      "g": {
+        "digest_unchanged": true
+      },
+      "expect": "allowed"
+    },
+    {
+      "i": "auth",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "i": "auth",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "step",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "step",
+      "e": "dispatch_started",
+      "expect": "dispatching",
+      "note": "one invocation reserved"
+    },
+    {
+      "i": "step",
+      "e": "call_succeeded",
+      "expect": "observed"
+    },
+    {
+      "i": "auth",
+      "e": "effect_observed",
+      "expect": "consumed",
+      "note": "the invocation is consumed at observed"
+    },
+    {
+      "i": "apr",
+      "e": "step_consumed",
+      "g": {
+        "scopes_remain": false
+      },
+      "expect": "consumed",
+      "note": "the step scope (maximumInvocations 1) is exhausted"
+    },
+    {
+      "i": "step",
+      "e": "probe_absent_authoritative",
+      "expect": "reconciling",
+      "note": "the call reported success but the result is not there"
+    },
+    {
+      "i": "step",
+      "e": "probe_absent_authoritative",
+      "expect": "proposed",
+      "note": "authoritative: another dispatch is allowed, under new authority"
+    },
+    {
+      "i": "auth",
+      "e": "dispatch_ended_without_effect",
+      "reject": true,
+      "note": "consumption is final; the old authorization cannot be released or reused"
+    },
+    {
+      "assert": {
+        "apr": "consumed"
+      },
+      "why": "the original approval is not reopened"
+    },
+    {
+      "note": "invocation_state was consumed, so the broker opens a new authorization request for the same stepKey"
+    },
+    {
+      "i": "auth2",
+      "e": "request",
+      "g": {
+        "identity_invalid_or_superseded": false
+      },
+      "expect": "identified"
+    },
+    {
+      "i": "auth2",
+      "e": "evaluate",
+      "g": {
+        "hard_deny_or_acl_deny": false
+      },
+      "expect": "evaluated"
+    },
+    {
+      "i": "auth2",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": false,
+        "deterministic_eligible": false,
+        "floor_no_approver": false,
+        "approval_needed": true
+      },
+      "expect": "approval_pending"
+    },
+    {
+      "i": "apr2",
+      "e": "approve",
+      "g": {
+        "eligible_approver_with_step_up": true
+      },
+      "expect": "approved",
+      "note": "fresh approval: the old scope is at its limit"
+    },
+    {
+      "i": "auth2",
+      "e": "approved",
+      "g": {
+        "digest_unchanged": true
+      },
+      "expect": "allowed"
+    },
+    {
+      "i": "auth2",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "i": "auth2",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "step",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "step",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "i": "step",
+      "e": "call_succeeded",
+      "expect": "observed"
+    },
+    {
+      "i": "auth2",
+      "e": "effect_observed",
+      "expect": "consumed"
+    },
+    {
+      "i": "apr2",
+      "e": "step_consumed",
+      "g": {
+        "scopes_remain": false
+      },
+      "expect": "consumed"
+    },
+    {
+      "i": "step",
+      "e": "probe_present_matching",
+      "expect": "verified"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "Consumption at observed is never undone",
+      "verdict": "holds",
+      "why": "auth stays consumed: dispatch_ended_without_effect is REJECTED in consumed; apr stays consumed"
+    },
+    {
+      "text": "A retry after an observed effect vanished needs a new authorization and, where the scope is exhausted, a fresh approval",
+      "verdict": "holds",
+      "why": "auth2 runs received → approval_pending → allowed → authorized under apr2"
+    },
+    {
+      "text": "The retry passes a fresh final check under the same stepKey",
+      "verdict": "holds",
+      "why": "step: proposed --final_check_allowed--> authorized after auth2 rechecking"
+    }
+  ]
+}

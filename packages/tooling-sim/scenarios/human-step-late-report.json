@@ -1,0 +1,100 @@
+{
+  "id": "human-step-late-report",
+  "source": "lifecycle-design",
+  "title": "Reconciliation sees a human-only result before the report; late report",
+  "instances": {
+    "hs": {
+      "m": "human_step",
+      "from": "with_human"
+    },
+    "rec": {
+      "m": "reconciler_pass"
+    }
+  },
+  "steps": [
+    {
+      "i": "hs",
+      "e": "reminder_due",
+      "expect": "with_human"
+    },
+    {
+      "i": "rec",
+      "e": "start",
+      "expect": "scanning"
+    },
+    {
+      "i": "rec",
+      "e": "differences",
+      "expect": "divergent",
+      "note": "app exists in the code host"
+    },
+    {
+      "i": "rec",
+      "e": "divergence_recorded",
+      "expect": "flagged",
+      "note": "the reconciler only flags; it never advances control state"
+    },
+    {
+      "i": "hs",
+      "e": "external_observed",
+      "expect": "verifying",
+      "note": "emitted by human-desk's observation activity (scheduled poll or webhook); the reconciler only flags"
+    },
+    {
+      "i": "hs",
+      "e": "reminder_due",
+      "reject": true,
+      "note": "reminders stop outside with_human"
+    },
+    {
+      "i": "hs",
+      "e": "verify_not_ok",
+      "expect": "with_human",
+      "note": "installed on 1 of 2 repos"
+    },
+    {
+      "i": "hs",
+      "e": "reminder_due",
+      "expect": "with_human",
+      "note": "reminders resume"
+    },
+    {
+      "i": "hs",
+      "e": "external_observed",
+      "expect": "verifying"
+    },
+    {
+      "i": "hs",
+      "e": "verify_ok",
+      "expect": "done"
+    },
+    {
+      "i": "hs",
+      "e": "report_received",
+      "reject": true,
+      "note": "late \"done\" report: `done` is final, so the event is not applied; human-desk records it as `late_report` evidence"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "Verification checks the full criteria, not just existence",
+      "verdict": "holds",
+      "why": "verify_not_ok returns to with_human"
+    },
+    {
+      "text": "A late or duplicate report never reopens done",
+      "verdict": "holds",
+      "why": "`done` is final; the event is rejected"
+    },
+    {
+      "text": "Reminders stop outside with_human and resume",
+      "verdict": "holds",
+      "why": "`reminder_due` accepted only in with_human"
+    },
+    {
+      "text": "(design) the observation that moves the step has a legitimate owner",
+      "verdict": "holds (prose)",
+      "why": "the emitter is the `human-desk` observation activity. The reconciler stays read-only"
+    }
+  ]
+}

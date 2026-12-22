@@ -1,0 +1,121 @@
+{
+  "id": "rate-limit-then-outage",
+  "source": "lifecycle-design",
+  "title": "Rate limit then full outage of provider A with runs in several states",
+  "instances": {
+    "ph": {
+      "m": "provider_health",
+      "from": "healthy"
+    },
+    "run1": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "run2": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "turn2": {
+      "m": "turn_execution",
+      "from": "executing"
+    },
+    "run3": {
+      "m": "run"
+    },
+    "task2": {
+      "m": "task",
+      "from": "running"
+    }
+  },
+  "steps": [
+    {
+      "i": "ph",
+      "e": "limit_burst",
+      "expect": "rate_limited"
+    },
+    {
+      "i": "ph",
+      "e": "sustained_errors",
+      "expect": "down"
+    },
+    {
+      "i": "run1",
+      "e": "turn_limit",
+      "expect": "suspended"
+    },
+    {
+      "i": "run1",
+      "e": "failover_decided",
+      "expect": "superseded"
+    },
+    {
+      "i": "turn2",
+      "e": "adapter_error",
+      "expect": "recovering_handoff",
+      "note": "outage kills run2's turn"
+    },
+    {
+      "i": "run2",
+      "e": "turn_lost",
+      "expect": "recovering"
+    },
+    {
+      "i": "turn2",
+      "e": "provider_down",
+      "expect": "failover_handoff",
+      "note": "the turn sub-machine hands over to failover"
+    },
+    {
+      "i": "run2",
+      "e": "failover_decided",
+      "expect": "superseded",
+      "note": "failover from recovery: a new run on the next profile"
+    },
+    {
+      "assert": {
+        "task2": "running"
+      },
+      "why": "the outage is not a task failure and spends no retry budget"
+    },
+    {
+      "note": "run3 is queued: B is at its parallelism limit, run3 waits in requested (visible)"
+    },
+    {
+      "assert": {
+        "run3": "requested"
+      }
+    },
+    {
+      "i": "ph",
+      "e": "probe_succeeded",
+      "expect": "recovering"
+    },
+    {
+      "i": "ph",
+      "e": "ramp_passed",
+      "expect": "healthy"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "Global and per-provider limits are never exceeded",
+      "verdict": "holds",
+      "why": "runs enter provisioning only on `slots.granted`"
+    },
+    {
+      "text": "No item is lost or silently dropped; queued work is visible",
+      "verdict": "holds",
+      "why": "run3 visible in `requested`; run2 fails over from `recovering` and ends `superseded`"
+    },
+    {
+      "text": "A diversity quorum never degrades quietly",
+      "verdict": "not modelled",
+      "why": "quorum is not a state machine in this design"
+    },
+    {
+      "text": "Notifications aggregated per incident",
+      "verdict": "not modelled",
+      "why": "stated in prose; not a machine transition"
+    }
+  ]
+}

@@ -1,0 +1,105 @@
+{
+  "id": "lease-holder-dies",
+  "source": "lifecycle-design",
+  "title": "Exclusive lease holder dies; verification hold expires",
+  "instances": {
+    "lease": {
+      "m": "verification_lease"
+    },
+    "taskY": {
+      "m": "task",
+      "from": "waiting_lease"
+    },
+    "hold": {
+      "m": "verification_lease",
+      "from": "held_for_verification"
+    },
+    "q": {
+      "m": "verification_lease",
+      "from": "resetting"
+    }
+  },
+  "steps": [
+    {
+      "i": "lease",
+      "e": "holder_fenced",
+      "expect": "release_pending",
+      "note": "the holder's run is fenced, so its lease is released"
+    },
+    {
+      "i": "lease",
+      "e": "reset_started",
+      "expect": "resetting"
+    },
+    {
+      "i": "lease",
+      "e": "reset_verified",
+      "expect": "available",
+      "note": "grant only after reset"
+    },
+    {
+      "i": "taskY",
+      "e": "lease_granted",
+      "expect": "ready"
+    },
+    {
+      "i": "hold",
+      "e": "renew_due",
+      "expect": "held_for_verification"
+    },
+    {
+      "i": "hold",
+      "e": "hold_deadline",
+      "expect": "release_pending",
+      "note": "holder fenced; human notified"
+    },
+    {
+      "i": "hold",
+      "e": "reset_started",
+      "expect": "resetting"
+    },
+    {
+      "i": "hold",
+      "e": "reset_verified",
+      "expect": "available"
+    },
+    {
+      "i": "q",
+      "e": "reset_failed",
+      "expect": "quarantined"
+    },
+    {
+      "i": "q",
+      "e": "force_release",
+      "expect": "resetting",
+      "note": "owner-only; the reset runs again before any grant"
+    },
+    {
+      "i": "q",
+      "e": "reset_verified",
+      "expect": "available"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "An exclusive resource never has two live holders, including during reset",
+      "verdict": "holds",
+      "why": "grant only from `available` after `reset_verified`"
+    },
+    {
+      "text": "A dead holder can never act after expiry",
+      "verdict": "holds",
+      "why": "fence/generation"
+    },
+    {
+      "text": "The resource is freed after the holder dies",
+      "verdict": "holds",
+      "why": "`held_by_run --holder_fenced | run_ended--> release_pending`"
+    },
+    {
+      "text": "force_release is human-only",
+      "verdict": "holds (prose)",
+      "why": "authority is the policy's; the target is defined: `quarantined --force_release--> resetting`"
+    }
+  ]
+}

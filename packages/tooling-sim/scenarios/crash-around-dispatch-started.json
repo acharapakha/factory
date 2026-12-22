@@ -1,0 +1,328 @@
+{
+  "id": "crash-around-dispatch-started",
+  "source": "lifecycle-design",
+  "title": "Crash before and after dispatch.started",
+  "instances": {
+    "apr": {
+      "m": "approval"
+    },
+    "auth": {
+      "m": "authorization"
+    },
+    "step": {
+      "m": "effect_step"
+    },
+    "apr2": {
+      "m": "approval"
+    },
+    "auth2": {
+      "m": "authorization"
+    },
+    "step2": {
+      "m": "effect_step"
+    }
+  },
+  "steps": [
+    {
+      "note": "Window 1: the worker dies after the final check returned allowed and before dispatch.started committed"
+    },
+    {
+      "i": "auth",
+      "e": "request",
+      "g": {
+        "identity_invalid_or_superseded": false
+      },
+      "expect": "identified"
+    },
+    {
+      "i": "auth",
+      "e": "evaluate",
+      "g": {
+        "hard_deny_or_acl_deny": false
+      },
+      "expect": "evaluated"
+    },
+    {
+      "i": "auth",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": false,
+        "deterministic_eligible": false,
+        "floor_no_approver": false,
+        "approval_needed": true
+      },
+      "expect": "approval_pending"
+    },
+    {
+      "i": "apr",
+      "e": "approve",
+      "g": {
+        "eligible_approver_with_step_up": true
+      },
+      "expect": "approved"
+    },
+    {
+      "i": "auth",
+      "e": "approved",
+      "g": {
+        "digest_unchanged": true
+      },
+      "expect": "allowed"
+    },
+    {
+      "i": "auth",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "i": "auth",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "step",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "note": "recovery, under the step lock: no dispatch.started fact exists for attempt 1; attempt 1 is invalidated"
+    },
+    {
+      "i": "step",
+      "e": "dispatch_ended_without_effect",
+      "expect": "proposed",
+      "note": "an earlier design left the step stuck in authorized"
+    },
+    {
+      "i": "auth",
+      "e": "dispatch_ended_without_effect",
+      "expect": "allowed"
+    },
+    {
+      "assert": {
+        "apr": "approved"
+      },
+      "why": "nothing was reserved, so nothing is released or consumed"
+    },
+    {
+      "i": "step",
+      "e": "dispatch_started",
+      "reject": true,
+      "note": "a late dispatch.started from the dead worker is refused: the step is proposed and attempt 1 is invalid"
+    },
+    {
+      "i": "auth",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "i": "auth",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "step",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "step",
+      "e": "dispatch_started",
+      "expect": "dispatching",
+      "note": "attempt 2 reserves the invocation"
+    },
+    {
+      "i": "step",
+      "e": "call_succeeded",
+      "expect": "observed"
+    },
+    {
+      "i": "auth",
+      "e": "effect_observed",
+      "expect": "consumed"
+    },
+    {
+      "i": "apr",
+      "e": "step_consumed",
+      "g": {
+        "scopes_remain": false
+      },
+      "expect": "consumed"
+    },
+    {
+      "i": "step",
+      "e": "probe_present_matching",
+      "expect": "verified"
+    },
+    {
+      "note": "Window 2: the worker dies after dispatch.started committed, before the call result"
+    },
+    {
+      "i": "auth2",
+      "e": "request",
+      "g": {
+        "identity_invalid_or_superseded": false
+      },
+      "expect": "identified"
+    },
+    {
+      "i": "auth2",
+      "e": "evaluate",
+      "g": {
+        "hard_deny_or_acl_deny": false
+      },
+      "expect": "evaluated"
+    },
+    {
+      "i": "auth2",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": false,
+        "deterministic_eligible": false,
+        "floor_no_approver": false,
+        "approval_needed": true
+      },
+      "expect": "approval_pending"
+    },
+    {
+      "i": "apr2",
+      "e": "approve",
+      "g": {
+        "eligible_approver_with_step_up": true
+      },
+      "expect": "approved"
+    },
+    {
+      "i": "auth2",
+      "e": "approved",
+      "g": {
+        "digest_unchanged": true
+      },
+      "expect": "allowed"
+    },
+    {
+      "i": "auth2",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "i": "auth2",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "step2",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "step2",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "i": "step2",
+      "e": "dispatch_ended_without_effect",
+      "reject": true,
+      "note": "a dispatch.started fact exists: the shortcut is not available"
+    },
+    {
+      "i": "step2",
+      "e": "call_ambiguous",
+      "expect": "uncertain",
+      "note": "recovery treats the lost call as ambiguous"
+    },
+    {
+      "i": "step2",
+      "e": "reconcile_started",
+      "expect": "reconciling"
+    },
+    {
+      "i": "step2",
+      "e": "probe_absent_authoritative",
+      "expect": "proposed"
+    },
+    {
+      "i": "auth2",
+      "e": "dispatch_ended_without_effect",
+      "expect": "allowed",
+      "note": "the reservation is released"
+    },
+    {
+      "assert": {
+        "apr2": "approved"
+      },
+      "why": "the released invocation is available to the next attempt"
+    },
+    {
+      "i": "auth2",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "i": "auth2",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "step2",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "step2",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "i": "step2",
+      "e": "call_succeeded",
+      "expect": "observed"
+    },
+    {
+      "i": "auth2",
+      "e": "effect_observed",
+      "expect": "consumed"
+    },
+    {
+      "i": "apr2",
+      "e": "step_consumed",
+      "g": {
+        "scopes_remain": false
+      },
+      "expect": "consumed"
+    },
+    {
+      "i": "step2",
+      "e": "probe_present_matching",
+      "expect": "verified"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "A crash before dispatch.started leaves no stuck step",
+      "verdict": "holds",
+      "why": "step: authorized --dispatch_ended_without_effect--> proposed; auth → allowed"
+    },
+    {
+      "text": "The next attempt runs a fresh final check",
+      "verdict": "holds",
+      "why": "auth: allowed → rechecking → authorized again before dispatch_started"
+    },
+    {
+      "text": "A dead worker cannot dispatch on the old attempt",
+      "verdict": "holds",
+      "why": "dispatch_started REJECTED in proposed"
+    },
+    {
+      "text": "A crash after dispatch.started goes through reconciliation, never the shortcut",
+      "verdict": "holds",
+      "why": "step2: dispatch_ended_without_effect REJECTED in dispatching; call_ambiguous → uncertain → reconciling"
+    },
+    {
+      "text": "No retry budget or invocation is spent by window 1",
+      "verdict": "holds",
+      "why": "apr stays approved until attempt 2 is observed"
+    }
+  ]
+}

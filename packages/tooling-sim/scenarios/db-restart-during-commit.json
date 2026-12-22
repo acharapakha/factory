@@ -1,0 +1,126 @@
+{
+  "id": "db-restart-during-commit",
+  "source": "lifecycle-design",
+  "title": "Postgres restarts while a turn commits",
+  "instances": {
+    "run": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "turn": {
+      "m": "turn_execution",
+      "from": "committing"
+    },
+    "lt": {
+      "m": "logical_turn"
+    },
+    "ev": {
+      "m": "evidence_submission"
+    },
+    "ob": {
+      "m": "outbox_dispatch"
+    },
+    "rec": {
+      "m": "reconciler_pass"
+    },
+    "ow": {
+      "m": "outbox_wake"
+    }
+  },
+  "steps": [
+    {
+      "i": "ev",
+      "e": "db_down_journal_ok",
+      "expect": "buffered"
+    },
+    {
+      "i": "turn",
+      "e": "commit_retry",
+      "expect": "committing",
+      "note": "the commit activity retries; no new attempt and no fence bump"
+    },
+    {
+      "assert": {
+        "run": "in_turn",
+        "turn": "committing"
+      },
+      "why": "the run and the turn agree: `commit_pending`, the run stays in_turn"
+    },
+    {
+      "note": "DB back: the commit activity succeeds on retry"
+    },
+    {
+      "i": "ev",
+      "e": "ingest_ok",
+      "expect": "committed"
+    },
+    {
+      "i": "lt",
+      "e": "commit",
+      "g": {
+        "fence_current_and_digest_new": true
+      },
+      "expect": "committed"
+    },
+    {
+      "i": "turn",
+      "e": "turn_committed",
+      "g": {
+        "end_or_max_steps": true
+      },
+      "expect": "idle_handoff"
+    },
+    {
+      "i": "run",
+      "e": "turn_committed",
+      "g": {
+        "approval_requested": false,
+        "waiting_for": false,
+        "attach_active": false
+      },
+      "expect": "idle"
+    },
+    {
+      "i": "ow",
+      "e": "relay_published",
+      "expect": "published"
+    },
+    {
+      "i": "ob",
+      "e": "relay_delivered",
+      "expect": "delivered"
+    },
+    {
+      "i": "rec",
+      "e": "start",
+      "expect": "scanning"
+    },
+    {
+      "i": "rec",
+      "e": "no_differences",
+      "expect": "consistent"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "No ledger entry lost or duplicated",
+      "verdict": "holds",
+      "why": "buffered → committed once (same identity)"
+    },
+    {
+      "text": "A replay never repeats an agent side effect",
+      "verdict": "holds",
+      "why": ""
+    },
+    {
+      "text": "Workflow state and ledger never disagree unflagged",
+      "verdict": "holds",
+      "why": "reconciler pass"
+    },
+    {
+      "text": "(interlock) the run and the turn agree on what a DB outage at commit does",
+      "verdict": "holds",
+      "why": "`committing --commit_retry--> committing` in the turn sub-machine; only `turn.lost` leads to recovery"
+    }
+  ]
+}

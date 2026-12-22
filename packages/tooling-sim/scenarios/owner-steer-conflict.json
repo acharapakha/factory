@@ -1,0 +1,106 @@
+{
+  "id": "owner-steer-conflict",
+  "source": "lifecycle-design",
+  "title": "Owner steers through CLI and through the communicator; conflict; stale relay",
+  "instances": {
+    "p1": {
+      "m": "steer_publication",
+      "from": "confirmed"
+    },
+    "c1": {
+      "m": "steer_compliance"
+    },
+    "d1": {
+      "m": "delivery"
+    },
+    "p2": {
+      "m": "steer_publication"
+    },
+    "c2": {
+      "m": "steer_compliance"
+    },
+    "p3": {
+      "m": "steer_publication"
+    }
+  },
+  "steps": [
+    {
+      "i": "p1",
+      "e": "post",
+      "expect": "posted",
+      "note": "direct CLI steer enters at confirmed"
+    },
+    {
+      "i": "d1",
+      "e": "resolve_recipients",
+      "expect": "pending"
+    },
+    {
+      "i": "d1",
+      "e": "bind_batch",
+      "g": {
+        "recipient_authority_ok": true
+      },
+      "expect": "presented"
+    },
+    {
+      "i": "d1",
+      "e": "turn_committed",
+      "expect": "acknowledged"
+    },
+    {
+      "i": "p2",
+      "e": "owner_confirm",
+      "expect": "confirmed",
+      "note": "communicator relay needs confirmation (conflict exists)"
+    },
+    {
+      "i": "p2",
+      "e": "post",
+      "expect": "posted"
+    },
+    {
+      "i": "c1",
+      "e": "newer_contradicting_steer",
+      "expect": "superseded"
+    },
+    {
+      "assert": {
+        "c2": "open"
+      }
+    },
+    {
+      "i": "p3",
+      "e": "stale_relay_detected",
+      "expect": "held_stale",
+      "note": "held for the owner"
+    },
+    {
+      "i": "p3",
+      "e": "owner_discard",
+      "expect": "abandoned"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "The communicator never changes the work by itself",
+      "verdict": "holds",
+      "why": "drafted → confirmed only on owner_confirm"
+    },
+    {
+      "text": "Both channels see the same state",
+      "verdict": "holds (prose)",
+      "why": "status from stored facts"
+    },
+    {
+      "text": "Answering a status question does not interrupt the lead",
+      "verdict": "holds",
+      "why": "no delivery created for questions"
+    },
+    {
+      "text": "A stale relay is held for resolution",
+      "verdict": "holds",
+      "why": "`drafted --stale_relay_detected--> held_stale`, left only by the owner"
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "id": "stable-regression-rollback",
+  "source": "lifecycle-design",
+  "title": "Stable release regresses after superseding its predecessor; rollback",
+  "instances": {
+    "relN": {
+      "m": "promotion",
+      "from": "stable"
+    },
+    "relO": {
+      "m": "promotion",
+      "from": "draining"
+    }
+  },
+  "steps": [
+    {
+      "i": "relN",
+      "e": "incident",
+      "expect": "halted"
+    },
+    {
+      "i": "relN",
+      "e": "restore_verified",
+      "expect": "rolled_back",
+      "note": "predecessor re-activated through the deploy gate"
+    },
+    {
+      "i": "relO",
+      "e": "restored",
+      "expect": "stable",
+      "note": "the predecessor is the live selection again"
+    },
+    {
+      "assert": {
+        "relO": "stable"
+      },
+      "why": "lifecycle and selection agree; relO can be superseded or contained again"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "Rollback restores the previous version set exactly",
+      "verdict": "holds",
+      "why": "`draining --restored--> stable` on the predecessor when its successor rolls back"
+    }
+  ]
+}

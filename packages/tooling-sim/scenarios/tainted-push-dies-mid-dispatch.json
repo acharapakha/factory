@@ -1,0 +1,138 @@
+{
+  "id": "tainted-push-dies-mid-dispatch",
+  "source": "lifecycle-design",
+  "title": "Tainted push dies mid-dispatch; reservation held; reconcile",
+  "instances": {
+    "apr": {
+      "m": "approval",
+      "from": "approved"
+    },
+    "push": {
+      "m": "effect_step"
+    },
+    "a": {
+      "m": "authorization",
+      "from": "rechecking"
+    },
+    "push2": {
+      "m": "effect_step",
+      "from": "uncertain"
+    },
+    "a2": {
+      "m": "authorization",
+      "from": "authorized"
+    }
+  },
+  "steps": [
+    {
+      "i": "a",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "push",
+      "e": "final_check_allowed",
+      "expect": "authorized"
+    },
+    {
+      "i": "push",
+      "e": "dispatch_started",
+      "expect": "dispatching",
+      "note": "one invocation reserved in the same tx"
+    },
+    {
+      "i": "push",
+      "e": "call_ambiguous",
+      "expect": "uncertain",
+      "note": "worker dies"
+    },
+    {
+      "assert": {
+        "apr": "approved"
+      },
+      "why": "reservation stays reserved; no second dispatch can use it"
+    },
+    {
+      "i": "push",
+      "e": "reconcile_started",
+      "expect": "reconciling"
+    },
+    {
+      "i": "push",
+      "e": "probe_absent_nonauth_or_unavailable",
+      "g": {
+        "within_reconcile_budget": true
+      },
+      "expect": "reconciling"
+    },
+    {
+      "i": "push",
+      "e": "probe_present_matching",
+      "expect": "verified"
+    },
+    {
+      "i": "apr",
+      "e": "step_consumed",
+      "g": {
+        "scopes_remain": true
+      },
+      "expect": "approved"
+    },
+    {
+      "note": "variant: authoritative absence → fresh final check; meanwhile a new commit changed the digest"
+    },
+    {
+      "i": "push2",
+      "e": "reconcile_started",
+      "expect": "reconciling"
+    },
+    {
+      "i": "push2",
+      "e": "probe_absent_authoritative",
+      "expect": "proposed"
+    },
+    {
+      "i": "apr",
+      "e": "digest_changed",
+      "expect": "voided"
+    },
+    {
+      "i": "a2",
+      "e": "dispatch_ended_without_effect",
+      "expect": "allowed"
+    },
+    {
+      "i": "a2",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "i": "a2",
+      "e": "final_check_denied",
+      "expect": "denied",
+      "note": "approval no longer valid"
+    },
+    {
+      "i": "push2",
+      "e": "final_check_denied",
+      "expect": "denied"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "No second dispatch without authoritative absence",
+      "verdict": "holds",
+      "why": "uncertain → reconciling; only `probe_absent_authoritative` returns to proposed"
+    },
+    {
+      "text": "authorized is never reused for a second attempt",
+      "verdict": "holds",
+      "why": "a2: authorized → allowed → rechecking → fresh final check"
+    },
+    {
+      "text": "A voided approval cannot authorize the retry",
+      "verdict": "holds",
+      "why": "final check denied → step denied"
+    }
+  ]
+}

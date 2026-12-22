@@ -1,0 +1,154 @@
+{
+  "id": "final-check-denial-reason",
+  "source": "lifecycle-design",
+  "title": "Final-check denial reason → step.condition_unmet or step.denied",
+  "instances": {
+    "op": {
+      "m": "effect_operation",
+      "from": "in_progress"
+    },
+    "aMerge": {
+      "m": "authorization",
+      "from": "allowed"
+    },
+    "merge": {
+      "m": "effect_step"
+    },
+    "apr": {
+      "m": "approval",
+      "from": "approved"
+    },
+    "op2": {
+      "m": "effect_operation",
+      "from": "in_progress"
+    },
+    "aMerge2": {
+      "m": "authorization",
+      "from": "allowed"
+    },
+    "merge2": {
+      "m": "effect_step"
+    },
+    "apr2": {
+      "m": "approval",
+      "from": "approved"
+    }
+  },
+  "steps": [
+    {
+      "note": "Ship 1: push and open_pr verified; hosted CI red on the head. FinalCheck: every field true except conditionsSatisfied"
+    },
+    {
+      "i": "aMerge",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "finalCheck": {
+        "generationValid": true,
+        "targetPreconditionsMatch": true,
+        "digestMatches": true,
+        "audienceMatches": true,
+        "conditionsSatisfied": false,
+        "revocationClear": true,
+        "approvalValid": true
+      },
+      "auth": "aMerge",
+      "step": "merge",
+      "op": "op",
+      "expect": {
+        "aMerge": "denied",
+        "merge": "denied",
+        "op": "superseded_by_route"
+      },
+      "note": "partial state listed; the pack route decides; no owner step"
+    },
+    {
+      "i": "merge",
+      "e": "final_check_denied",
+      "reject": true,
+      "note": "the two outcomes are exclusive: the step is already final"
+    },
+    {
+      "assert": {
+        "apr": "approved"
+      },
+      "why": "a red CI does not void the approval"
+    },
+    {
+      "note": "Ship 2: same partial state, but the digest was revoked before merge. FinalCheck: revocationClear false (conditions may also fail)"
+    },
+    {
+      "i": "aMerge2",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "finalCheck": {
+        "generationValid": true,
+        "targetPreconditionsMatch": true,
+        "digestMatches": true,
+        "audienceMatches": true,
+        "conditionsSatisfied": false,
+        "revocationClear": false,
+        "approvalValid": true
+      },
+      "auth": "aMerge2",
+      "step": "merge2",
+      "op": "op2",
+      "g": {
+        "nothing_applied": false
+      },
+      "expect": {
+        "aMerge2": "denied",
+        "merge2": "denied",
+        "op2": "needs_owner"
+      },
+      "note": "push and open_pr were applied: the owner decides"
+    },
+    {
+      "i": "merge2",
+      "e": "final_check_condition_unmet",
+      "reject": true,
+      "note": "exclusive"
+    },
+    {
+      "i": "apr2",
+      "e": "revoked",
+      "expect": "voided"
+    },
+    {
+      "i": "op",
+      "e": "step_denied",
+      "reject": true,
+      "note": "superseded_by_route is final: a later step.denied cannot reroute it to needs_owner"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "Red CI (only the declared condition unmet) ends the operation superseded_by_route with no owner step",
+      "verdict": "holds",
+      "why": "merge: final_check_condition_unmet → denied; op: step_condition_unmet → superseded_by_route"
+    },
+    {
+      "text": "Any other final-check denial of a partially applied operation goes to needs_owner",
+      "verdict": "holds",
+      "why": "merge2: final_check_denied → denied; op2: step_denied[nothing_applied=false] → needs_owner"
+    },
+    {
+      "text": "The two outcomes are mutually exclusive",
+      "verdict": "holds",
+      "why": "each step accepts one denial event and is then final (two REJECTED steps)"
+    },
+    {
+      "text": "Red CI does not void the approval; revocation does",
+      "verdict": "holds",
+      "why": "apr stays approved; apr2 revoked → voided"
+    },
+    {
+      "text": "The receipt and operation events are derived from the FinalCheck fields, not chosen by hand",
+      "verdict": "holds",
+      "why": "both ships use a finalCheck step; run.mjs derives final_check_condition_unmet → step_condition_unmet and final_check_denied → step_denied, and ASSERTs op=superseded_by_route, op2=needs_owner"
+    }
+  ]
+}

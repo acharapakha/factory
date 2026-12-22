@@ -1,0 +1,125 @@
+{
+  "id": "cli-update-breaks-failover",
+  "source": "lifecycle-design",
+  "title": "Provider CLI auto-update breaks flags mid-turn; failover to fallback",
+  "instances": {
+    "ph": {
+      "m": "provider_health",
+      "from": "healthy"
+    },
+    "turn": {
+      "m": "turn_execution",
+      "from": "executing"
+    },
+    "run": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "task": {
+      "m": "task",
+      "from": "running"
+    },
+    "runB": {
+      "m": "run"
+    },
+    "cp": {
+      "m": "credential_probe",
+      "from": "isolated"
+    }
+  },
+  "steps": [
+    {
+      "i": "ph",
+      "e": "cli_changed_self_test_failed",
+      "expect": "degraded_incompatible"
+    },
+    {
+      "i": "turn",
+      "e": "adapter_error",
+      "expect": "recovering_handoff"
+    },
+    {
+      "i": "run",
+      "e": "turn_lost",
+      "expect": "recovering"
+    },
+    {
+      "i": "turn",
+      "e": "adapter_incompatible",
+      "expect": "failover_handoff"
+    },
+    {
+      "i": "run",
+      "e": "failover_decided",
+      "expect": "superseded",
+      "note": "failover from recovery"
+    },
+    {
+      "assert": {
+        "task": "running"
+      },
+      "why": "the adapter failure is not the task's failure"
+    },
+    {
+      "i": "runB",
+      "e": "slots_granted",
+      "expect": "provisioning"
+    },
+    {
+      "i": "runB",
+      "e": "sandbox_ready",
+      "expect": "idle"
+    },
+    {
+      "i": "ph",
+      "e": "adapter_or_pin_promoted_self_test_passed",
+      "expect": "healthy"
+    },
+    {
+      "i": "cp",
+      "e": "material_change",
+      "expect": "unprobed",
+      "note": "the fix promoted a new image ⇒ probe again"
+    },
+    {
+      "assert": {
+        "ph": "healthy",
+        "cp": "unprobed"
+      },
+      "why": "health says `healthy` while the probe is `unprobed`: not schedulable, because schedulable = healthy ∧ probe passed"
+    },
+    {
+      "i": "cp",
+      "e": "probe_started",
+      "expect": "probing"
+    },
+    {
+      "i": "cp",
+      "e": "result_isolated",
+      "expect": "isolated",
+      "note": "schedulable again only now"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "No new session on a CLI build that has not passed the self-test",
+      "verdict": "holds (guard)",
+      "why": "runB is on the fallback. `attempt_started` and `resume_explicit` carry `provider_eligible`; schedulable = health `healthy` ∧ probe in {isolated, readable_compensated under its open condition}"
+    },
+    {
+      "text": "An adapter failure is never the task's failure and consumes no loop cap",
+      "verdict": "holds",
+      "why": "the run ends `superseded`; the task stays `running` and no loop cap is spent"
+    },
+    {
+      "text": "No partial validator verdict is used",
+      "verdict": "holds",
+      "why": "verdict exists only on checkpoint commit"
+    },
+    {
+      "text": "No terminal scraping, no API keys",
+      "verdict": "not modelled",
+      "why": ""
+    }
+  ]
+}
