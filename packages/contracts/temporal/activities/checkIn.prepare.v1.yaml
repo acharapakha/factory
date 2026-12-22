@@ -1,0 +1,18 @@
+id: checkIn.prepare.v1
+kind: activity
+execution: control
+owner: check-in
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:check-in:CheckInOccurrence:1
+output: urn:factory:check-in:CheckInPreparation:1
+identity: none
+authority: workflowControl
+evidence: []
+failures:
+  - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
+  - POLICY_STORE_UNAVAILABLE
+lifecycle: draft
+version: 1.0.0

@@ -1,0 +1,11 @@
+{
+  "value": {
+    "variant": "presented",
+    "batchId": "batch-1",
+    "presentedDeliveryIds": [],
+    "strippedDeliveryIds": [],
+    "objectiveStripped": false,
+    "refused": []
+  },
+  "rejectedBy": "schema"
+}

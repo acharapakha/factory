@@ -4,13 +4,14 @@ title: PresentationDisposition
 $comment: >-
   lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
 description: >-
-  The result of messaging.present.v1: the deliveries presented and those stripped before presentation, or nothing presented, with the deliveries refused by a named rule.
+  The result of messaging.present.v1: the deliveries presented and those stripped before presentation, an objective
+  alone, or nothing presented. Strip flags record confirmed revocation.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
   - type: object
     additionalProperties: false
-    required: [variant, batchId, presentedDeliveryIds, strippedDeliveryIds]
+    required: [variant, batchId, presentedDeliveryIds, strippedDeliveryIds, objectiveStripped, refused]
     properties:
       variant: { const: presented }
       batchId: { $ref: "urn:factory:common:Id:1" }
@@ -22,6 +23,17 @@ oneOf:
         items: { $ref: "urn:factory:common:Id:1" }
       strippedDeliveryIds:
         { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+      objectiveStripped: { type: boolean }
+      refused: { type: array, items: { $ref: "urn:factory:messaging:RefusedDelivery:1" } }
+  - type: object
+    additionalProperties: false
+    required: [variant, batchId, objectiveRef, possiblySeen, stripped]
+    properties:
+      variant: { const: objective_only }
+      batchId: { $ref: "urn:factory:common:Id:1" }
+      objectiveRef: { $ref: "urn:factory:common:Id:1" }
+      possiblySeen: { type: boolean }
+      stripped: { type: boolean }
   - type: object
     additionalProperties: false
     required: [variant, batchId, refused]

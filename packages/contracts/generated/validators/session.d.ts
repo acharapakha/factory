@@ -1,6 +1,7 @@
 import type { ErrorObject } from "ajv";
 import type { AssemblyReceipt } from "../types/session/AssemblyReceipt.ts";
 import type { AttemptRequest } from "../types/session/AttemptRequest.ts";
+import type { CheckInGateSignal } from "../types/session/CheckInGateSignal.ts";
 import type { FenceReason } from "../types/session/FenceReason.ts";
 import type { JournalRef } from "../types/session/JournalRef.ts";
 import type { JournalRequest } from "../types/session/JournalRequest.ts";
@@ -12,6 +13,7 @@ import type { RunFence } from "../types/session/RunFence.ts";
 import type { RunOutcome } from "../types/session/RunOutcome.ts";
 import type { RunStart } from "../types/session/RunStart.ts";
 import type { RunStopSignal } from "../types/session/RunStopSignal.ts";
+import type { SpawnResolvedSignal } from "../types/session/SpawnResolvedSignal.ts";
 import type { TurnAbandonDisposition } from "../types/session/TurnAbandonDisposition.ts";
 import type { TurnAbandonEvent } from "../types/session/TurnAbandonEvent.ts";
 import type { TurnAbandonRequest } from "../types/session/TurnAbandonRequest.ts";
@@ -27,6 +29,7 @@ interface Validator<T> {
 
 export declare const validateAssemblyReceipt: Validator<AssemblyReceipt>;
 export declare const validateAttemptRequest: Validator<AttemptRequest>;
+export declare const validateCheckInGateSignal: Validator<CheckInGateSignal>;
 export declare const validateFenceReason: Validator<FenceReason>;
 export declare const validateJournalRef: Validator<JournalRef>;
 export declare const validateJournalRequest: Validator<JournalRequest>;
@@ -38,6 +41,7 @@ export declare const validateRunFence: Validator<RunFence>;
 export declare const validateRunOutcome: Validator<RunOutcome>;
 export declare const validateRunStart: Validator<RunStart>;
 export declare const validateRunStopSignal: Validator<RunStopSignal>;
+export declare const validateSpawnResolvedSignal: Validator<SpawnResolvedSignal>;
 export declare const validateTurnAbandonDisposition: Validator<TurnAbandonDisposition>;
 export declare const validateTurnAbandonEvent: Validator<TurnAbandonEvent>;
 export declare const validateTurnAbandonRequest: Validator<TurnAbandonRequest>;

@@ -1,0 +1,10 @@
+{
+  "value": {
+    "triggerId": "trigger-1",
+    "inputDigest": "sha256:abababababababababababababababababababababababababababababababab",
+    "outcome": "nudge",
+    "rationaleRef": "rationale-1",
+    "evidenceRefs": ["evidence-1"],
+    "adviceRef": "advice-1"
+  }
+}

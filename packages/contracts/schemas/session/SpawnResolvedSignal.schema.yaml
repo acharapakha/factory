@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:SpawnResolvedSignal:1
+title: SpawnResolvedSignal
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The item's recorded result for the ask and ladder step. A refused spawn carries no assignment.
+type: object
+additionalProperties: false
+required: [askId, ladderStep, decisionRef]
+properties:
+  askId: { $ref: "urn:factory:common:Id:1" }
+  ladderStep: { type: integer, enum: [0, 1, 2, 3] }
+  decisionRef: { $ref: "urn:factory:common:Id:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }

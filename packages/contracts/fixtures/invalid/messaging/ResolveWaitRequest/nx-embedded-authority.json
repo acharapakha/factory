@@ -1,0 +1,13 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "assignmentId": "asg-1",
+    "questionMessageId": "ask-1",
+    "operation": {
+      "variant": "cancel"
+    },
+    "authorized": true
+  },
+  "rejectedBy": "schema"
+}

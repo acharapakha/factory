@@ -1,0 +1,10 @@
+{
+  "value": {
+    "variant": "release",
+    "assignmentId": "asg-1",
+    "triggerId": "trigger-1",
+    "advice": {
+      "switchApproach": true
+    }
+  }
+}

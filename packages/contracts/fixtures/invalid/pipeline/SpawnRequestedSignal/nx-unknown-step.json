@@ -1,0 +1,17 @@
+{
+  "value": {
+    "askId": "ask-1",
+    "ladderStep": 4,
+    "requestIdentity": {
+      "logicalTurn": {
+        "projectId": "proj-1",
+        "assignmentId": "asg-1",
+        "logicalTurnSeq": 7
+      },
+      "publicationSlot": 1
+    },
+    "stageId": "research",
+    "targetRole": "researcher"
+  },
+  "rejectedBy": "schema"
+}

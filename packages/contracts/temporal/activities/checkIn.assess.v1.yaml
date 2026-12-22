@@ -13,6 +13,7 @@ evidence:
   - CheckInAssessed
 failures:
   - invalid_request
+  - access_denied
   - POLICY_STORE_UNAVAILABLE
 lifecycle: draft
 version: 1.0.0

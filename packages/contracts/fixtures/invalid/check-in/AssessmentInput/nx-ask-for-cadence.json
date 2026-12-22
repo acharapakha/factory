@@ -1,0 +1,10 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "triggerId": "trigger-1",
+    "trigger": "every_turns",
+    "askId": "ask-1"
+  },
+  "rejectedBy": "assessment-trigger-source"
+}

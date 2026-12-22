@@ -146,6 +146,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "checkIn.prepare.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
     id: "context.recordSummary.v1",
     kind: "activity",
     execution: "control",
@@ -205,6 +212,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     execution: "workflow",
     callers: ["pipeline.WorkItemWorkflow", "promotion.PromotionWorkflow"],
     identity: "stepKey",
+  },
+  {
+    id: "humanDesk.checkInQuestion.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
   },
   {
     id: "humanDesk.notifyStep.v1",
@@ -309,7 +323,21 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "logicalTurn",
   },
   {
+    id: "messaging.publishOwner.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow", "humanDesk.HumanStepWorkflow"],
+    identity: "none",
+  },
+  {
     id: "messaging.redirect.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow", "pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "messaging.resolveWait.v1",
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow", "pipeline.WorkItemWorkflow"],
@@ -327,6 +355,30 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "signal",
     callers: ["humanDesk.dispatcher"],
     identity: "operationKey",
+  },
+  {
+    id: "pipeline.checkInAdviceAccepted.v1",
+    kind: "signal",
+    callers: ["session.RunWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "pipeline.checkInAnswered.v1",
+    kind: "signal",
+    callers: ["humanDesk.dispatcher"],
+    identity: "none",
+  },
+  {
+    id: "pipeline.checkInDue.v1",
+    kind: "signal",
+    callers: ["session.RunWorkflow", "messaging.dispatcher"],
+    identity: "none",
+  },
+  {
+    id: "pipeline.checkInTurnClosed.v1",
+    kind: "signal",
+    callers: ["session.RunWorkflow"],
+    identity: "none",
   },
   {
     id: "pipeline.humanStepClosed.v1",
@@ -387,6 +439,18 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "pipeline.snapshotActivated.v1",
     kind: "signal",
     callers: ["settings.dispatcher"],
+    identity: "none",
+  },
+  {
+    id: "pipeline.spawnRequested.v1",
+    kind: "signal",
+    callers: ["session.RunWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "pipeline.validatorRequested.v1",
+    kind: "signal",
+    callers: ["checkIn.dispatcher"],
     identity: "none",
   },
   {
@@ -630,6 +694,12 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "logicalTurn",
   },
   {
+    id: "session.checkInGate.v1",
+    kind: "signal",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
     id: "session.commitTurn.v1",
     kind: "activity",
     execution: "control",
@@ -707,6 +777,12 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "session.snapshotActivated.v1",
     kind: "signal",
     callers: ["settings.dispatcher"],
+    identity: "none",
+  },
+  {
+    id: "session.spawnResolved.v1",
+    kind: "signal",
+    callers: ["pipeline.WorkItemWorkflow"],
     identity: "none",
   },
   {

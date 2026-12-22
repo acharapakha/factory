@@ -1,0 +1,39 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:CheckInGateSignal:1
+title: CheckInGateSignal
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The item's disposition of one check-in gate for an assignment. The trigger identifies any attached advice.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, assignmentId, triggerId, offerRef, collectUntil]
+    properties:
+      variant: { const: offer }
+      assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+      triggerId: { $ref: "urn:factory:common:Id:1" }
+      offerRef: { $ref: "urn:factory:common:Id:1" }
+      collectUntil: { $ref: "urn:factory:common:Instant:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, assignmentId, triggerId]
+    properties:
+      variant: { const: release }
+      assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+      triggerId: { $ref: "urn:factory:common:Id:1" }
+      advice:
+        type: object
+        additionalProperties: false
+        required: [switchApproach]
+        properties:
+          switchApproach: { type: boolean }
+  - type: object
+    additionalProperties: false
+    required: [variant, assignmentId, triggerId]
+    properties:
+      variant: { const: withdraw }
+      assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+      triggerId: { $ref: "urn:factory:common:Id:1" }

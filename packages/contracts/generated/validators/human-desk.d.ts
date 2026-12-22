@@ -1,6 +1,8 @@
 import type { ErrorObject } from "ajv";
 import type { ApprovalRef } from "../types/human-desk/ApprovalRef.ts";
 import type { BindingFacts } from "../types/human-desk/BindingFacts.ts";
+import type { CheckInQuestionReceipt } from "../types/human-desk/CheckInQuestionReceipt.ts";
+import type { CheckInQuestionRequest } from "../types/human-desk/CheckInQuestionRequest.ts";
 import type { ExternalObservation } from "../types/human-desk/ExternalObservation.ts";
 import type { HumanReportRef } from "../types/human-desk/HumanReportRef.ts";
 import type { HumanReportRequest } from "../types/human-desk/HumanReportRequest.ts";
@@ -42,6 +44,8 @@ interface Validator<T> {
 
 export declare const validateApprovalRef: Validator<ApprovalRef>;
 export declare const validateBindingFacts: Validator<BindingFacts>;
+export declare const validateCheckInQuestionReceipt: Validator<CheckInQuestionReceipt>;
+export declare const validateCheckInQuestionRequest: Validator<CheckInQuestionRequest>;
 export declare const validateExternalObservation: Validator<ExternalObservation>;
 export declare const validateHumanReportRef: Validator<HumanReportRef>;
 export declare const validateHumanReportRequest: Validator<HumanReportRequest>;

@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:CheckInAnsweredSignal:1
+title: CheckInAnsweredSignal
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The desk recorded a decision for an escalated check-in. The item verifies the decision before acting.
+type: object
+additionalProperties: false
+required: [itemId, triggerId, decisionRef]
+properties:
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  triggerId: { $ref: "urn:factory:common:Id:1" }
+  decisionRef: { $ref: "urn:factory:common:Id:1" }

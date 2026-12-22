@@ -1,0 +1,9 @@
+{
+  "value": {
+    "variant": "objective_only",
+    "batchId": "batch-1",
+    "objectiveRef": "objective-1",
+    "possiblySeen": false,
+    "stripped": true
+  }
+}

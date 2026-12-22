@@ -33,6 +33,7 @@ export const RULES = [
   "message-labels-retained",
   "ask-deadline",
   "check-in-reference-limit",
+  "assessment-trigger-source",
   "delivery-state",
   "adoption-keeps-request",
   "adoption-from-staged",
@@ -1963,6 +1964,27 @@ function checkInReferenceLimit(
   return [];
 }
 
+/** An assessment carries only the source keys appropriate to its trigger. */
+function assessmentTriggerSource(
+  node: Readonly<Record<string, unknown>>,
+  path: string,
+  schemaId: string | undefined,
+): RuleViolation[] {
+  if (path !== "" || schemaId !== "urn:factory:check-in:AssessmentInput:1") return [];
+  const out: RuleViolation[] = [];
+  if ((node.trigger === "no_answer") !== (node.askId !== undefined)) {
+    out.push({ rule: "assessment-trigger-source", path: "/askId", what: "askId is required exactly for no_answer" });
+  }
+  if ((node.trigger === "wait_cycle") !== (node.denialEvidenceId !== undefined)) {
+    out.push({
+      rule: "assessment-trigger-source",
+      path: "/denialEvidenceId",
+      what: "denialEvidenceId is required exactly for wait_cycle",
+    });
+  }
+  return out;
+}
+
 /** The redirect disposition each dead-addressee state records. */
 const REDIRECT_STATES: ReadonlyMap<unknown, string> = new Map([
   ["redirected", "role"],
@@ -2687,6 +2709,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...messageLabels(node, path),
       ...askDeadline(node, path, context.schemaId),
       ...checkInReferenceLimit(node, path, context.schemaId),
+      ...assessmentTriggerSource(node, path, context.schemaId),
       ...deliveryState(node, path),
       ...supersedesOther(node, path),
       ...receiptDisposition(node, path),

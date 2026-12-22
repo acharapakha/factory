@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:check-in:ValidatorRequestedSignal:1
+title: ValidatorRequestedSignal
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  A request for one read-only validator task against an immutable assessment snapshot, with its absolute deadline.
+type: object
+additionalProperties: false
+required: [itemId, triggerId, inputRef, inputDigest, deadline]
+properties:
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  triggerId: { $ref: "urn:factory:common:Id:1" }
+  inputRef: { $ref: "urn:factory:common:Id:1" }
+  inputDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  deadline: { $ref: "urn:factory:common:Instant:1" }

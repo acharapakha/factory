@@ -1,6 +1,11 @@
 export type { BootstrapProblem } from "./types/bootstrap/BootstrapProblem.ts";
 export type { VersionsResponse } from "./types/bootstrap/VersionsResponse.ts";
 export type { AssessmentInput } from "./types/check-in/AssessmentInput.ts";
+export type { CheckInOccurrence } from "./types/check-in/CheckInOccurrence.ts";
+export type { CheckInPreparation } from "./types/check-in/CheckInPreparation.ts";
+export type { CheckInTrigger } from "./types/check-in/CheckInTrigger.ts";
+export type { ValidatorRequestedSignal } from "./types/check-in/ValidatorRequestedSignal.ts";
+export type { ValidatorTaskResult } from "./types/check-in/ValidatorTaskResult.ts";
 export type { CommandDecline } from "./types/commands/CommandDecline.ts";
 export type { CommandDisposition } from "./types/commands/CommandDisposition.ts";
 export type { CommandReceipt } from "./types/commands/CommandReceipt.ts";
@@ -67,6 +72,8 @@ export type { WorkContext } from "./types/evidence/WorkContext.ts";
 export type { WorkSummary } from "./types/evidence/WorkSummary.ts";
 export type { ApprovalRef } from "./types/human-desk/ApprovalRef.ts";
 export type { BindingFacts } from "./types/human-desk/BindingFacts.ts";
+export type { CheckInQuestionReceipt } from "./types/human-desk/CheckInQuestionReceipt.ts";
+export type { CheckInQuestionRequest } from "./types/human-desk/CheckInQuestionRequest.ts";
 export type { ExternalObservation } from "./types/human-desk/ExternalObservation.ts";
 export type { HumanReportRef } from "./types/human-desk/HumanReportRef.ts";
 export type { HumanReportRequest } from "./types/human-desk/HumanReportRequest.ts";
@@ -123,9 +130,12 @@ export type { MessageIdentity } from "./types/messaging/MessageIdentity.ts";
 export type { MessageKind } from "./types/messaging/MessageKind.ts";
 export type { PresentationDisposition } from "./types/messaging/PresentationDisposition.ts";
 export type { PresentationRequest } from "./types/messaging/PresentationRequest.ts";
+export type { PublishOwnerDisposition } from "./types/messaging/PublishOwnerDisposition.ts";
+export type { PublishOwnerRequest } from "./types/messaging/PublishOwnerRequest.ts";
 export type { RedirectDisposition } from "./types/messaging/RedirectDisposition.ts";
 export type { RedirectRequest } from "./types/messaging/RedirectRequest.ts";
 export type { RefusedDelivery } from "./types/messaging/RefusedDelivery.ts";
+export type { ResolveWaitRequest } from "./types/messaging/ResolveWaitRequest.ts";
 export type { StagedRequest } from "./types/messaging/StagedRequest.ts";
 export type { SteerResolution } from "./types/messaging/SteerResolution.ts";
 export type { SystemMessageKind } from "./types/messaging/SystemMessageKind.ts";
@@ -133,6 +143,7 @@ export type { TurnCommit } from "./types/messaging/TurnCommit.ts";
 export type { TurnDisposition } from "./types/messaging/TurnDisposition.ts";
 export type { TurnState } from "./types/messaging/TurnState.ts";
 export type { TypedMessageBody } from "./types/messaging/TypedMessageBody.ts";
+export type { WaitDisposition } from "./types/messaging/WaitDisposition.ts";
 export type { CommonPackDefaults } from "./types/packs/CommonPackDefaults.ts";
 export type { PackManifest } from "./types/packs/PackManifest.ts";
 export type { PolicyPreset } from "./types/packs/PolicyPreset.ts";
@@ -141,9 +152,13 @@ export type { StageBinding } from "./types/packs/StageBinding.ts";
 export type { WorkTypeBudget } from "./types/packs/WorkTypeBudget.ts";
 export type { WorkTypePackEntry } from "./types/packs/WorkTypePackEntry.ts";
 export type { BoundIntakeSignal } from "./types/pipeline/BoundIntakeSignal.ts";
+export type { CheckInAdviceAcceptedSignal } from "./types/pipeline/CheckInAdviceAcceptedSignal.ts";
+export type { CheckInAnsweredSignal } from "./types/pipeline/CheckInAnsweredSignal.ts";
+export type { CheckInTurnClosedSignal } from "./types/pipeline/CheckInTurnClosedSignal.ts";
 export type { OwnerCommand } from "./types/pipeline/OwnerCommand.ts";
 export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDisposition.ts";
 export type { PipelineApprovalResolved } from "./types/pipeline/PipelineApprovalResolved.ts";
+export type { SpawnRequestedSignal } from "./types/pipeline/SpawnRequestedSignal.ts";
 export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordReceipt.ts";
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
 export type { CreateProjectRequest } from "./types/projects/CreateProjectRequest.ts";
@@ -258,6 +273,7 @@ export type { ReleaseReceipt } from "./types/security/ReleaseReceipt.ts";
 export type { StepTarget } from "./types/security/StepTarget.ts";
 export type { AssemblyReceipt } from "./types/session/AssemblyReceipt.ts";
 export type { AttemptRequest } from "./types/session/AttemptRequest.ts";
+export type { CheckInGateSignal } from "./types/session/CheckInGateSignal.ts";
 export type { FenceReason } from "./types/session/FenceReason.ts";
 export type { JournalRef } from "./types/session/JournalRef.ts";
 export type { JournalRequest } from "./types/session/JournalRequest.ts";
@@ -269,6 +285,7 @@ export type { RunFence } from "./types/session/RunFence.ts";
 export type { RunOutcome } from "./types/session/RunOutcome.ts";
 export type { RunStart } from "./types/session/RunStart.ts";
 export type { RunStopSignal } from "./types/session/RunStopSignal.ts";
+export type { SpawnResolvedSignal } from "./types/session/SpawnResolvedSignal.ts";
 export type { TurnAbandonDisposition } from "./types/session/TurnAbandonDisposition.ts";
 export type { TurnAbandonEvent } from "./types/session/TurnAbandonEvent.ts";
 export type { TurnAbandonRequest } from "./types/session/TurnAbandonRequest.ts";
@@ -364,7 +381,14 @@ export type { LinkedOutcome } from "./types/work/LinkedOutcome.ts";
 export type { OutcomeInputs } from "./types/work/OutcomeInputs.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
 export { validateBootstrapProblem, validateVersionsResponse } from "./validators/bootstrap.js";
-export { validateAssessmentInput } from "./validators/check-in.js";
+export {
+  validateAssessmentInput,
+  validateCheckInOccurrence,
+  validateCheckInPreparation,
+  validateCheckInTrigger,
+  validateValidatorRequestedSignal,
+  validateValidatorTaskResult,
+} from "./validators/check-in.js";
 export {
   validateCommandDecline,
   validateCommandDisposition,
@@ -441,6 +465,8 @@ export {
 export {
   validateApprovalRef,
   validateBindingFacts,
+  validateCheckInQuestionReceipt,
+  validateCheckInQuestionRequest,
   validateExternalObservation,
   validateHumanReportRef,
   validateHumanReportRequest,
@@ -503,9 +529,12 @@ export {
   validateMessageKind,
   validatePresentationDisposition,
   validatePresentationRequest,
+  validatePublishOwnerDisposition,
+  validatePublishOwnerRequest,
   validateRedirectDisposition,
   validateRedirectRequest,
   validateRefusedDelivery,
+  validateResolveWaitRequest,
   validateStagedRequest,
   validateSteerResolution,
   validateSystemMessageKind,
@@ -513,6 +542,7 @@ export {
   validateTurnDisposition,
   validateTurnState,
   validateTypedMessageBody,
+  validateWaitDisposition,
 } from "./validators/messaging.js";
 export {
   validateCommonPackDefaults,
@@ -525,9 +555,13 @@ export {
 } from "./validators/packs.js";
 export {
   validateBoundIntakeSignal,
+  validateCheckInAdviceAcceptedSignal,
+  validateCheckInAnsweredSignal,
+  validateCheckInTurnClosedSignal,
   validateOwnerCommand,
   validateOwnerCommandDisposition,
   validatePipelineApprovalResolved,
+  validateSpawnRequestedSignal,
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,
 } from "./validators/pipeline.js";
@@ -657,6 +691,7 @@ export {
 export {
   validateAssemblyReceipt,
   validateAttemptRequest,
+  validateCheckInGateSignal,
   validateFenceReason,
   validateJournalRef,
   validateJournalRequest,
@@ -668,6 +703,7 @@ export {
   validateRunOutcome,
   validateRunStart,
   validateRunStopSignal,
+  validateSpawnResolvedSignal,
   validateTurnAbandonDisposition,
   validateTurnAbandonEvent,
   validateTurnAbandonRequest,

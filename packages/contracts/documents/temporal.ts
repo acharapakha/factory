@@ -2,6 +2,9 @@
 // Workflow-safe: types and string constants only; imports no validators or runtime dependencies.
 
 import type { AssessmentInput } from "../generated/types/check-in/AssessmentInput.ts";
+import type { CheckInOccurrence } from "../generated/types/check-in/CheckInOccurrence.ts";
+import type { CheckInPreparation } from "../generated/types/check-in/CheckInPreparation.ts";
+import type { ValidatorRequestedSignal } from "../generated/types/check-in/ValidatorRequestedSignal.ts";
 import type { Fence } from "../generated/types/common/Fence.ts";
 import type { LogicalTurn } from "../generated/types/common/LogicalTurn.ts";
 import type { RecordSummaryRequest } from "../generated/types/context/RecordSummaryRequest.ts";
@@ -14,6 +17,8 @@ import type { StepDisposition } from "../generated/types/effects/StepDisposition
 import type { StepProbeRequest } from "../generated/types/effects/StepProbeRequest.ts";
 import type { StepReconciliation } from "../generated/types/effects/StepReconciliation.ts";
 import type { ApprovalRef } from "../generated/types/human-desk/ApprovalRef.ts";
+import type { CheckInQuestionReceipt } from "../generated/types/human-desk/CheckInQuestionReceipt.ts";
+import type { CheckInQuestionRequest } from "../generated/types/human-desk/CheckInQuestionRequest.ts";
 import type { ExternalObservation } from "../generated/types/human-desk/ExternalObservation.ts";
 import type { HumanReportRef } from "../generated/types/human-desk/HumanReportRef.ts";
 import type { HumanStepCancelledSignal } from "../generated/types/human-desk/HumanStepCancelledSignal.ts";
@@ -43,13 +48,21 @@ import type { MailboxScanDisposition } from "../generated/types/messaging/Mailbo
 import type { MailboxScanRequest } from "../generated/types/messaging/MailboxScanRequest.ts";
 import type { PresentationDisposition } from "../generated/types/messaging/PresentationDisposition.ts";
 import type { PresentationRequest } from "../generated/types/messaging/PresentationRequest.ts";
+import type { PublishOwnerDisposition } from "../generated/types/messaging/PublishOwnerDisposition.ts";
+import type { PublishOwnerRequest } from "../generated/types/messaging/PublishOwnerRequest.ts";
 import type { RedirectRequest } from "../generated/types/messaging/RedirectRequest.ts";
+import type { ResolveWaitRequest } from "../generated/types/messaging/ResolveWaitRequest.ts";
 import type { TurnCommit } from "../generated/types/messaging/TurnCommit.ts";
 import type { TurnDisposition } from "../generated/types/messaging/TurnDisposition.ts";
+import type { WaitDisposition } from "../generated/types/messaging/WaitDisposition.ts";
 import type { BoundIntakeSignal } from "../generated/types/pipeline/BoundIntakeSignal.ts";
+import type { CheckInAdviceAcceptedSignal } from "../generated/types/pipeline/CheckInAdviceAcceptedSignal.ts";
+import type { CheckInAnsweredSignal } from "../generated/types/pipeline/CheckInAnsweredSignal.ts";
+import type { CheckInTurnClosedSignal } from "../generated/types/pipeline/CheckInTurnClosedSignal.ts";
 import type { OwnerCommand } from "../generated/types/pipeline/OwnerCommand.ts";
 import type { OwnerCommandDisposition } from "../generated/types/pipeline/OwnerCommandDisposition.ts";
 import type { PipelineApprovalResolved } from "../generated/types/pipeline/PipelineApprovalResolved.ts";
+import type { SpawnRequestedSignal } from "../generated/types/pipeline/SpawnRequestedSignal.ts";
 import type { TransitionRecordReceipt } from "../generated/types/pipeline/TransitionRecordReceipt.ts";
 import type { TransitionRecordRequest } from "../generated/types/pipeline/TransitionRecordRequest.ts";
 import type { CreateProjectRequest } from "../generated/types/projects/CreateProjectRequest.ts";
@@ -121,6 +134,7 @@ import type { SlotRelease } from "../generated/types/scheduling/SlotRelease.ts";
 import type { AcceptedRevision } from "../generated/types/security/AcceptedRevision.ts";
 import type { AssemblyReceipt } from "../generated/types/session/AssemblyReceipt.ts";
 import type { AttemptRequest } from "../generated/types/session/AttemptRequest.ts";
+import type { CheckInGateSignal } from "../generated/types/session/CheckInGateSignal.ts";
 import type { JournalRef } from "../generated/types/session/JournalRef.ts";
 import type { JournalRequest } from "../generated/types/session/JournalRequest.ts";
 import type { MailboxWakeup } from "../generated/types/session/MailboxWakeup.ts";
@@ -131,6 +145,7 @@ import type { RunFence } from "../generated/types/session/RunFence.ts";
 import type { RunOutcome } from "../generated/types/session/RunOutcome.ts";
 import type { RunStart } from "../generated/types/session/RunStart.ts";
 import type { RunStopSignal } from "../generated/types/session/RunStopSignal.ts";
+import type { SpawnResolvedSignal } from "../generated/types/session/SpawnResolvedSignal.ts";
 import type { TurnAbandonDisposition } from "../generated/types/session/TurnAbandonDisposition.ts";
 import type { TurnAbandonRequest } from "../generated/types/session/TurnAbandonRequest.ts";
 import type { TurnExecution } from "../generated/types/session/TurnExecution.ts";
@@ -161,6 +176,7 @@ import type { OutcomeInputs } from "../generated/types/work/OutcomeInputs.ts";
 export const activityNames = [
   "approval.request.v1",
   "checkIn.assess.v1",
+  "checkIn.prepare.v1",
   "context.recordSummary.v1",
   "effect.dispatch.v1",
   "effect.probe.v1",
@@ -168,6 +184,7 @@ export const activityNames = [
   "effect.reconcile.v1",
   "gate.assess.v1",
   "gate.recordAccepted.v1",
+  "humanDesk.checkInQuestion.v1",
   "humanDesk.notifyStep.v1",
   "humanDesk.observeStep.v1",
   "humanDesk.openStep.v1",
@@ -180,7 +197,9 @@ export const activityNames = [
   "lease.release.v1",
   "messaging.bindBatch.v1",
   "messaging.present.v1",
+  "messaging.publishOwner.v1",
   "messaging.redirect.v1",
+  "messaging.resolveWait.v1",
   "messaging.scanMailbox.v1",
   "pipeline.recordTransition.v1",
   "projects.create.v1",
@@ -241,6 +260,7 @@ export interface ActivityRef<
 export const activities = {
   "approval.request.v1": { kind: "activity", name: "approval.request.v1", execution: "control" } as const,
   "checkIn.assess.v1": { kind: "activity", name: "checkIn.assess.v1", execution: "control" } as const,
+  "checkIn.prepare.v1": { kind: "activity", name: "checkIn.prepare.v1", execution: "control" } as const,
   "context.recordSummary.v1": { kind: "activity", name: "context.recordSummary.v1", execution: "control" } as const,
   "effect.dispatch.v1": { kind: "activity", name: "effect.dispatch.v1", execution: "control" } as const,
   "effect.probe.v1": { kind: "activity", name: "effect.probe.v1", execution: "control" } as const,
@@ -248,6 +268,11 @@ export const activities = {
   "effect.reconcile.v1": { kind: "activity", name: "effect.reconcile.v1", execution: "control" } as const,
   "gate.assess.v1": { kind: "activity", name: "gate.assess.v1", execution: "control" } as const,
   "gate.recordAccepted.v1": { kind: "activity", name: "gate.recordAccepted.v1", execution: "control" } as const,
+  "humanDesk.checkInQuestion.v1": {
+    kind: "activity",
+    name: "humanDesk.checkInQuestion.v1",
+    execution: "control",
+  } as const,
   "humanDesk.notifyStep.v1": { kind: "activity", name: "humanDesk.notifyStep.v1", execution: "control" } as const,
   "humanDesk.observeStep.v1": { kind: "activity", name: "humanDesk.observeStep.v1", execution: "control" } as const,
   "humanDesk.openStep.v1": { kind: "activity", name: "humanDesk.openStep.v1", execution: "control" } as const,
@@ -260,7 +285,9 @@ export const activities = {
   "lease.release.v1": { kind: "activity", name: "lease.release.v1", execution: "control" } as const,
   "messaging.bindBatch.v1": { kind: "activity", name: "messaging.bindBatch.v1", execution: "control" } as const,
   "messaging.present.v1": { kind: "activity", name: "messaging.present.v1", execution: "control" } as const,
+  "messaging.publishOwner.v1": { kind: "activity", name: "messaging.publishOwner.v1", execution: "control" } as const,
   "messaging.redirect.v1": { kind: "activity", name: "messaging.redirect.v1", execution: "control" } as const,
+  "messaging.resolveWait.v1": { kind: "activity", name: "messaging.resolveWait.v1", execution: "control" } as const,
   "messaging.scanMailbox.v1": { kind: "activity", name: "messaging.scanMailbox.v1", execution: "control" } as const,
   "pipeline.recordTransition.v1": {
     kind: "activity",
@@ -370,6 +397,7 @@ export const activities = {
 export interface AllActivities {
   readonly "approval.request.v1": (input: PolicyApprovalRequest) => Promise<ApprovalRef>;
   readonly "checkIn.assess.v1": (input: AssessmentInput) => Promise<AssessmentOutcome>;
+  readonly "checkIn.prepare.v1": (input: CheckInOccurrence) => Promise<CheckInPreparation>;
   readonly "context.recordSummary.v1": (input: RecordSummaryRequest) => Promise<RecordSummaryResult>;
   readonly "effect.dispatch.v1": (input: StepDispatchRequest) => Promise<StepDisposition>;
   readonly "effect.probe.v1": (input: StepProbeRequest) => Promise<ProbeResult | ProbeFailure>;
@@ -377,6 +405,7 @@ export interface AllActivities {
   readonly "effect.reconcile.v1": (input: StepReconciliation) => Promise<StepDisposition>;
   readonly "gate.assess.v1": (input: GateAssessmentInput) => Promise<GateVerdict>;
   readonly "gate.recordAccepted.v1": (input: RecordAcceptedInput) => Promise<AcceptedRevision>;
+  readonly "humanDesk.checkInQuestion.v1": (input: CheckInQuestionRequest) => Promise<CheckInQuestionReceipt>;
   readonly "humanDesk.notifyStep.v1": (input: StepNotificationRequest) => Promise<StepNotificationReceipt>;
   readonly "humanDesk.observeStep.v1": (input: HumanStepObservationRequest) => Promise<ExternalObservation>;
   readonly "humanDesk.openStep.v1": (input: OpenStepRequest) => Promise<OpenStepResult>;
@@ -389,7 +418,9 @@ export interface AllActivities {
   readonly "lease.release.v1": (input: LeaseReleaseActivityInput) => Promise<LeaseReleaseDisposition>;
   readonly "messaging.bindBatch.v1": (input: BatchRequest) => Promise<BoundBatch>;
   readonly "messaging.present.v1": (input: PresentationRequest) => Promise<PresentationDisposition>;
+  readonly "messaging.publishOwner.v1": (input: PublishOwnerRequest) => Promise<PublishOwnerDisposition>;
   readonly "messaging.redirect.v1": (input: RedirectRequest) => Promise<DeliveryDisposition>;
+  readonly "messaging.resolveWait.v1": (input: ResolveWaitRequest) => Promise<WaitDisposition>;
   readonly "messaging.scanMailbox.v1": (input: MailboxScanRequest) => Promise<MailboxScanDisposition>;
   readonly "pipeline.recordTransition.v1": (input: TransitionRecordRequest) => Promise<TransitionRecordReceipt>;
   readonly "projects.create.v1": (input: CreateProjectRequest) => Promise<ProjectCreated>;
@@ -472,6 +503,10 @@ export const signalNames = [
   "humanDesk.stepCancelled.v1",
   "humanDesk.stepWithdrawn.v1",
   "pipeline.approvalResolved.v1",
+  "pipeline.checkInAdviceAccepted.v1",
+  "pipeline.checkInAnswered.v1",
+  "pipeline.checkInDue.v1",
+  "pipeline.checkInTurnClosed.v1",
   "pipeline.humanStepClosed.v1",
   "pipeline.humanStepRequested.v1",
   "pipeline.intakeReceived.v1",
@@ -480,15 +515,19 @@ export const signalNames = [
   "pipeline.linkedOutcome.v1",
   "pipeline.runtimeRevoked.v1",
   "pipeline.snapshotActivated.v1",
+  "pipeline.spawnRequested.v1",
+  "pipeline.validatorRequested.v1",
   "releases.approvalResolved.v1",
   "releases.exposureChanged.v1",
   "releases.healthChanged.v1",
   "releases.revoked.v1",
   "releases.rollbackRequested.v1",
+  "session.checkInGate.v1",
   "session.mailboxReady.v1",
   "session.runCancelled.v1",
   "session.runFenced.v1",
   "session.snapshotActivated.v1",
+  "session.spawnResolved.v1",
   "session.stopAuthorized.v1",
 ] as const;
 export type SignalName = (typeof signalNames)[number];
@@ -506,6 +545,10 @@ export interface AllSignals {
   readonly "humanDesk.stepCancelled.v1": HumanStepCancelledSignal;
   readonly "humanDesk.stepWithdrawn.v1": HumanStepWithdrawnSignal;
   readonly "pipeline.approvalResolved.v1": PipelineApprovalResolved;
+  readonly "pipeline.checkInAdviceAccepted.v1": CheckInAdviceAcceptedSignal;
+  readonly "pipeline.checkInAnswered.v1": CheckInAnsweredSignal;
+  readonly "pipeline.checkInDue.v1": CheckInOccurrence;
+  readonly "pipeline.checkInTurnClosed.v1": CheckInTurnClosedSignal;
   readonly "pipeline.humanStepClosed.v1": HumanStepClosedSignal;
   readonly "pipeline.humanStepRequested.v1": HumanStepRequestedSignal;
   readonly "pipeline.intakeReceived.v1": BoundIntakeSignal;
@@ -514,15 +557,19 @@ export interface AllSignals {
   readonly "pipeline.linkedOutcome.v1": LinkedOutcome;
   readonly "pipeline.runtimeRevoked.v1": ReleaseRevoked;
   readonly "pipeline.snapshotActivated.v1": SettingsSnapshotActivatedEvent;
+  readonly "pipeline.spawnRequested.v1": SpawnRequestedSignal;
+  readonly "pipeline.validatorRequested.v1": ValidatorRequestedSignal;
   readonly "releases.approvalResolved.v1": ApprovalResolved;
   readonly "releases.exposureChanged.v1": ExposureChanged;
   readonly "releases.healthChanged.v1": HealthChanged;
   readonly "releases.revoked.v1": ReleaseRevoked;
   readonly "releases.rollbackRequested.v1": RollbackRequested;
+  readonly "session.checkInGate.v1": CheckInGateSignal;
   readonly "session.mailboxReady.v1": MailboxWakeup;
   readonly "session.runCancelled.v1": RunCancelSignal;
   readonly "session.runFenced.v1": RunFence;
   readonly "session.snapshotActivated.v1": SettingsSnapshotActivatedEvent;
+  readonly "session.spawnResolved.v1": SpawnResolvedSignal;
   readonly "session.stopAuthorized.v1": RunStopSignal;
 }
 
@@ -543,6 +590,22 @@ export const signals = {
   "pipeline.approvalResolved.v1": { kind: "signal", name: "pipeline.approvalResolved.v1" } as SignalDefinition<
     "pipeline.approvalResolved.v1",
     PipelineApprovalResolved
+  >,
+  "pipeline.checkInAdviceAccepted.v1": {
+    kind: "signal",
+    name: "pipeline.checkInAdviceAccepted.v1",
+  } as SignalDefinition<"pipeline.checkInAdviceAccepted.v1", CheckInAdviceAcceptedSignal>,
+  "pipeline.checkInAnswered.v1": { kind: "signal", name: "pipeline.checkInAnswered.v1" } as SignalDefinition<
+    "pipeline.checkInAnswered.v1",
+    CheckInAnsweredSignal
+  >,
+  "pipeline.checkInDue.v1": { kind: "signal", name: "pipeline.checkInDue.v1" } as SignalDefinition<
+    "pipeline.checkInDue.v1",
+    CheckInOccurrence
+  >,
+  "pipeline.checkInTurnClosed.v1": { kind: "signal", name: "pipeline.checkInTurnClosed.v1" } as SignalDefinition<
+    "pipeline.checkInTurnClosed.v1",
+    CheckInTurnClosedSignal
   >,
   "pipeline.humanStepClosed.v1": { kind: "signal", name: "pipeline.humanStepClosed.v1" } as SignalDefinition<
     "pipeline.humanStepClosed.v1",
@@ -576,6 +639,14 @@ export const signals = {
     "pipeline.snapshotActivated.v1",
     SettingsSnapshotActivatedEvent
   >,
+  "pipeline.spawnRequested.v1": { kind: "signal", name: "pipeline.spawnRequested.v1" } as SignalDefinition<
+    "pipeline.spawnRequested.v1",
+    SpawnRequestedSignal
+  >,
+  "pipeline.validatorRequested.v1": { kind: "signal", name: "pipeline.validatorRequested.v1" } as SignalDefinition<
+    "pipeline.validatorRequested.v1",
+    ValidatorRequestedSignal
+  >,
   "releases.approvalResolved.v1": { kind: "signal", name: "releases.approvalResolved.v1" } as SignalDefinition<
     "releases.approvalResolved.v1",
     ApprovalResolved
@@ -596,6 +667,10 @@ export const signals = {
     "releases.rollbackRequested.v1",
     RollbackRequested
   >,
+  "session.checkInGate.v1": { kind: "signal", name: "session.checkInGate.v1" } as SignalDefinition<
+    "session.checkInGate.v1",
+    CheckInGateSignal
+  >,
   "session.mailboxReady.v1": { kind: "signal", name: "session.mailboxReady.v1" } as SignalDefinition<
     "session.mailboxReady.v1",
     MailboxWakeup
@@ -611,6 +686,10 @@ export const signals = {
   "session.snapshotActivated.v1": { kind: "signal", name: "session.snapshotActivated.v1" } as SignalDefinition<
     "session.snapshotActivated.v1",
     SettingsSnapshotActivatedEvent
+  >,
+  "session.spawnResolved.v1": { kind: "signal", name: "session.spawnResolved.v1" } as SignalDefinition<
+    "session.spawnResolved.v1",
+    SpawnResolvedSignal
   >,
   "session.stopAuthorized.v1": { kind: "signal", name: "session.stopAuthorized.v1" } as SignalDefinition<
     "session.stopAuthorized.v1",

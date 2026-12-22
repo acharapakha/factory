@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:PublishOwnerRequest:1
+title: PublishOwnerRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Publish a stored owner intent after verifying the scoped command receipt and intended message.
+type: object
+additionalProperties: false
+required: [commandKey, intentRef, messageId]
+properties:
+  commandKey: { type: string, format: uuid }
+  intentRef: { $ref: "urn:factory:common:Id:1" }
+  messageId: { $ref: "urn:factory:common:Id:1" }

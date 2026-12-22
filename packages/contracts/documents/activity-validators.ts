@@ -18,6 +18,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:check-in:AssessmentInput:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:tools:AssessmentOutcome:1"], v),
   },
+  "checkIn.prepare.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:check-in:CheckInOccurrence:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:check-in:CheckInPreparation:1"], v),
+  },
   "context.recordSummary.v1": {
     validateInput: (v) => contractErrors(["urn:factory:context:RecordSummaryRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:context:RecordSummaryResult:1"], v),
@@ -46,6 +50,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "gate.recordAccepted.v1": {
     validateInput: (v) => contractErrors(["urn:factory:ship:RecordAcceptedInput:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:security:AcceptedRevision:1"], v),
+  },
+  "humanDesk.checkInQuestion.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:human-desk:CheckInQuestionRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:human-desk:CheckInQuestionReceipt:1"], v),
   },
   "humanDesk.notifyStep.v1": {
     validateInput: (v) => contractErrors(["urn:factory:human-desk:StepNotificationRequest:1"], v),
@@ -96,9 +104,17 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:messaging:PresentationRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:messaging:PresentationDisposition:1"], v),
   },
+  "messaging.publishOwner.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:messaging:PublishOwnerRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:messaging:PublishOwnerDisposition:1"], v),
+  },
   "messaging.redirect.v1": {
     validateInput: (v) => contractErrors(["urn:factory:messaging:RedirectRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:messaging:DeliveryDisposition:1"], v),
+  },
+  "messaging.resolveWait.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:messaging:ResolveWaitRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:messaging:WaitDisposition:1"], v),
   },
   "messaging.scanMailbox.v1": {
     validateInput: (v) => contractErrors(["urn:factory:messaging:MailboxScanRequest:1"], v),
