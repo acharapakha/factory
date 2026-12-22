@@ -132,6 +132,7 @@ export interface SettingsValues {
   "usage.quota.stale_after": Duration;
   "ledger.chain": "off" | "on";
   "artifacts.root": string;
+  "project.configuration": Id;
   "decide.local.endpoint": string;
   "decide.local.model": string;
   "decide.chains.{kind}": { [key: string]: string[] };

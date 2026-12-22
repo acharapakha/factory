@@ -1763,7 +1763,7 @@
       "family": "settings",
       "name": "SettingsKey",
       "major": 1,
-      "digest": "sha256:e27b847cc9a121f3069a32c3c44a607d8a745b239e7c3badde9322d54ccc7397"
+      "digest": "sha256:cca70846c5a6f8af496c003ad1ca3b933efd5dcca994a838b270a353064c62b8"
     },
     "urn:factory:settings:SettingsKeyProvenance:1": {
       "family": "settings",
@@ -1781,19 +1781,19 @@
       "family": "settings",
       "name": "SettingsPatch",
       "major": 1,
-      "digest": "sha256:3af1f8935a99e4f02061e8036bec6d996bd6549a1f83c45d2364e445f085a89d"
+      "digest": "sha256:2ef909eac9d01e2049e8a4fc496b02819c6304568e8b1afae6688222c5e47354"
     },
     "urn:factory:settings:SettingsPatchForMachine:1": {
       "family": "settings",
       "name": "SettingsPatchForMachine",
       "major": 1,
-      "digest": "sha256:09eb8b57b1680061fda6cda229303c635bc497c39384f69f948a9787c3d43e95"
+      "digest": "sha256:20e2b5beb8146b20d350b1dae859a4416725902adeacb754f69bc7dc4e72f39c"
     },
     "urn:factory:settings:SettingsPatchForProject:1": {
       "family": "settings",
       "name": "SettingsPatchForProject",
       "major": 1,
-      "digest": "sha256:13fb184469bf6e821d4a51a6a3fd1758b22eadc950085d21629fa9996c6e21c7"
+      "digest": "sha256:c887902689f7c8dd1e3b5194a5d7845056c9fb0b864e14b379b03148a30fefc4"
     },
     "urn:factory:settings:SettingsPatchForRole:1": {
       "family": "settings",
@@ -1829,7 +1829,7 @@
       "family": "settings",
       "name": "SettingsProvenance",
       "major": 1,
-      "digest": "sha256:678edacabed037a18c6b4a0b52e332d410c13302c16e7ffb026978e6c15ec8dc"
+      "digest": "sha256:0656c93165a42ca8bd5e6c5b75885801d459ed1174bfa0d9f54d377790df2e40"
     },
     "urn:factory:settings:SettingsSnapshot:1": {
       "family": "settings",
@@ -1859,13 +1859,13 @@
       "family": "settings",
       "name": "SettingsValues",
       "major": 1,
-      "digest": "sha256:4c20d8b7863f4c91e443be80a6f7253429115fc6dee4355c08cb7fa92f1bb38a"
+      "digest": "sha256:340fecbea10a48f7882ddee7f52c59c9f18db6575720f0b2045ec20c3b9dec20"
     },
     "urn:factory:settings:SettingsWriteCommand:1": {
       "family": "settings",
       "name": "SettingsWriteCommand",
       "major": 1,
-      "digest": "sha256:4e4e2096a46d40ba8dc47c4927e72f67507231b8665c3fe00cea9997c7386264"
+      "digest": "sha256:b18e6c73f68893f4b8d69560a6966257d53f1186310cb6185e566a63b16cac32"
     },
     "urn:factory:ship:ChangeSummary:1": {
       "family": "ship",
