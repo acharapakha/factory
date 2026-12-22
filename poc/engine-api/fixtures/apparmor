@@ -1,0 +1,61 @@
+# AppArmor profile for sandbox-agy, on hosts with AppArmor (profile.json `exceptions`).
+# It is Docker's default profile (github.com/moby/profiles, apparmor/template.go, Apache-2.0),
+# rendered for this name, with one change: `deny mount,` became the four mounts agy's own
+# sandbox makes inside the namespaces it creates (measured with strace), and no other. A mount
+# in the container's own namespaces still fails: every capability is dropped. Load it on the
+# host before a run:
+#   sudo apparmor_parser -r -W images/sandbox-agy/apparmor
+#include <tunables/global>
+
+profile sandbox-agy flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  network,
+  deny network ax25,
+  deny network ipx,
+  deny network appletalk,
+  deny network netrom,
+  deny network rose,
+  deny network econet,
+  deny network atmsvc,
+  deny network irda,
+  deny network wanpipe,
+  deny network isdn,
+  deny network caif,
+  deny network alg,
+  deny network vsock,
+  capability,
+  file,
+  umount,
+
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+  deny @{PROC}/sys/[^k]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+
+  # The one change from Docker's default (which has `deny mount,`): agy's sandbox setup only.
+  mount options=(rprivate) -> /,
+  mount fstype=tmpfs options=(rw) -> /dev/shm/,
+  mount fstype=tmpfs options=(rw) -> /dev/shm/setup/root/,
+  mount fstype=proc options=(rw,nosuid,nodev,noexec) -> /dev/shm/setup/root/proc/,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  signal (receive) peer=unconfined,
+  signal (receive) peer=runc,
+  signal (receive) peer=crun,
+  signal (receive) peer=dockerd,
+  signal (send,receive) peer=sandbox-agy,
+  signal (send,receive) peer=sandbox-agy//&unconfined,
+  ptrace (trace,tracedby,read,readby) peer=sandbox-agy,
+  ptrace (trace,tracedby,read,readby) peer=sandbox-agy//&unconfined,
+}

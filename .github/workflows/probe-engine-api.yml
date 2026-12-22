@@ -1,0 +1,45 @@
+name: probe-engine-api
+# Throwaway: records how the runner's Docker Engine answers the options a locked-down sandbox needs.
+on:
+  push:
+    branches: [poc/engine-api]
+permissions:
+  contents: read
+concurrency:
+  group: probe-engine-api
+  cancel-in-progress: true
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: docker build --quiet --label probe.engine-api=1 -t probe-engine-api-base:local images/sandbox-base
+      - name: load the AppArmor profile
+        run: sudo apparmor_parser -r -W poc/engine-api/fixtures/apparmor
+      - name: runner engine
+        run: node poc/engine-api/probe.ts /var/run/docker.sock probe-engine-api-base:local
+      # Older engines in containers, networks only: which release first knows the isolated gateway mode.
+      - name: older engines
+        run: |
+          try() {
+            dir=$(mktemp -d)
+            docker run -d --privileged --label probe.engine-api=1 --name "probe-$1" -v "$dir:/var/run" "$2" > /dev/null
+            for _ in $(seq 60); do
+              sudo test -S "$dir/docker.sock" && docker exec "probe-$1" docker info > /dev/null 2>&1 && break
+              sleep 1
+            done
+            sudo chmod a+rx "$dir"
+            sudo chmod a+rw "$dir/docker.sock"
+            echo "##### engine $1"
+            node poc/engine-api/probe.ts "$dir/docker.sock" "" network || docker logs --tail 30 "probe-$1"
+            docker rm -fv "probe-$1" > /dev/null
+          }
+          try 27.5.1 docker:27.5.1-dind@sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+          try 28.0.0 docker:28.0.0-dind@sha256:0a9c58ebc9f86e5af35e4330f6c738dc64fce3ca2e2574b5becdfb88765b308b
