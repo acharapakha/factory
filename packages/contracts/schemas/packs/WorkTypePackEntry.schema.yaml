@@ -38,23 +38,13 @@ properties:
     minItems: 1
     items: { $ref: "urn:factory:packs:StageBinding:1" }
   settingsDefaults:
-    description: Work-type values only. Check-in thresholds use whole percentages in stage bindings.
+    description: Work-type values only. Declare work-type tools and skills in workTypeTools and workTypeSkills. Check-in thresholds use whole percentages in stage bindings.
     type: object
     additionalProperties: false
     properties:
       leases.max_wait_hold: { $ref: "urn:factory:common:Duration:1" }
       poc.time_box: { $ref: "urn:factory:common:Duration:1" }
       channel.ask_deadline: { $ref: "urn:factory:common:Duration:1" }
-      session.skills:
-        type: array
-        uniqueItems: true
-        x-factory-set: true
-        items: { $ref: "urn:factory:common:Id:1" }
-      session.tools:
-        type: array
-        uniqueItems: true
-        x-factory-set: true
-        items: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
       policy.hard_deny:
         type: array
         uniqueItems: true

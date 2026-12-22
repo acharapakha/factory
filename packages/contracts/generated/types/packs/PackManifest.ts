@@ -8,10 +8,13 @@ export interface PackManifest {
   kind: "core" | "work_type";
   description: string;
   /**
-   * Required only for a work-type pack.
+   * Required on work-type packs and forbidden on core packs, as checked by pack-manifest-kind.
    */
   requiresCorePack?: string;
   contents: {
+    /**
+     * Required on core packs and forbidden on work-type packs, as checked by pack-manifest-kind.
+     */
     commonDefaults?: string;
     roles?: string[];
     policyPresets?: string[];

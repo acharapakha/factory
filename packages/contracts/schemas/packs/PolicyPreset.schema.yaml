@@ -19,7 +19,9 @@ properties:
   schemaVersion: { const: 1 }
   presetId: { type: string, enum: [observe, restricted, supervised, standard] }
   description: { type: string, minLength: 1 }
-  widenRelativeToSupervised: { type: boolean }
+  widenRelativeToSupervised:
+    description: True for standard and false for every other preset, as checked by pack-preset-widening.
+    type: boolean
   denyAllExternalWrites: { type: boolean }
   egressProfile: { type: string, enum: [standard, code_host_and_registries_only] }
   policyValues:
@@ -56,6 +58,7 @@ properties:
     x-factory-set: true
     items: { $ref: "urn:factory:common:Id:1" }
   tierOverrides:
+    description: Effect tier overrides may only tighten. The pack validator must enforce this against the baseline effect tiers.
     type: object
     x-factory-map: { key: "^(?!(?:constructor|prototype)$)[a-z][a-z0-9_]{0,63}$" }
     additionalProperties: { type: string, enum: [T1, T2, T3] }

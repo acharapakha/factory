@@ -668,7 +668,7 @@ const schema36 = {
     kind: { type: "string", enum: ["core", "work_type"] },
     description: { type: "string", minLength: 1 },
     requiresCorePack: {
-      description: "Required only for a work-type pack.",
+      description: "Required on work-type packs and forbidden on core packs, as checked by pack-manifest-kind.",
       type: "string",
       pattern:
         "^[~^]?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$",
@@ -678,7 +678,11 @@ const schema36 = {
       additionalProperties: false,
       required: ["workTypes"],
       properties: {
-        commonDefaults: { type: "string", pattern: "^[a-z0-9][a-z0-9_-]*(/[a-z0-9_-]+)*\\.yaml$" },
+        commonDefaults: {
+          description: "Required on core packs and forbidden on work-type packs, as checked by pack-manifest-kind.",
+          type: "string",
+          pattern: "^[a-z0-9][a-z0-9_-]*(/[a-z0-9_-]+)*\\.yaml$",
+        },
         roles: {
           type: "array",
           uniqueItems: true,
@@ -1435,7 +1439,10 @@ const schema37 = {
     schemaVersion: { const: 1 },
     presetId: { type: "string", enum: ["observe", "restricted", "supervised", "standard"] },
     description: { type: "string", minLength: 1 },
-    widenRelativeToSupervised: { type: "boolean" },
+    widenRelativeToSupervised: {
+      description: "True for standard and false for every other preset, as checked by pack-preset-widening.",
+      type: "boolean",
+    },
     denyAllExternalWrites: { type: "boolean" },
     egressProfile: { type: "string", enum: ["standard", "code_host_and_registries_only"] },
     policyValues: {
@@ -1481,6 +1488,8 @@ const schema37 = {
       items: { $ref: "urn:factory:common:Id:1" },
     },
     tierOverrides: {
+      description:
+        "Effect tier overrides may only tighten. The pack validator must enforce this against the baseline effect tiers.",
       type: "object",
       "x-factory-map": { key: "^(?!(?:constructor|prototype)$)[a-z][a-z0-9_]{0,63}$" },
       additionalProperties: false,
@@ -4967,25 +4976,14 @@ const schema44 = {
     },
     stageBindings: { type: "array", minItems: 1, items: { $ref: "urn:factory:packs:StageBinding:1" } },
     settingsDefaults: {
-      description: "Work-type values only. Check-in thresholds use whole percentages in stage bindings.",
+      description:
+        "Work-type values only. Declare work-type tools and skills in workTypeTools and workTypeSkills. Check-in thresholds use whole percentages in stage bindings.",
       type: "object",
       additionalProperties: false,
       properties: {
         "leases.max_wait_hold": { $ref: "urn:factory:common:Duration:1" },
         "poc.time_box": { $ref: "urn:factory:common:Duration:1" },
         "channel.ask_deadline": { $ref: "urn:factory:common:Duration:1" },
-        "session.skills": {
-          type: "array",
-          uniqueItems: true,
-          "x-factory-set": true,
-          items: { $ref: "urn:factory:common:Id:1" },
-        },
-        "session.tools": {
-          type: "array",
-          uniqueItems: true,
-          "x-factory-set": true,
-          items: { type: "string", pattern: "^[a-z][a-z0-9_]{0,63}$" },
-        },
         "policy.hard_deny": {
           type: "array",
           uniqueItems: true,
@@ -5258,7 +5256,7 @@ const schema48 = {
 };
 const pattern27 = new RegExp("^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$", "u");
 const pattern51 = new RegExp("^[0-9]+(ms|s|m|h|d|mo)$", "u");
-const pattern57 = new RegExp("^(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63}$", "u");
+const pattern55 = new RegExp("^(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63}$", "u");
 function validate26(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -9081,8 +9079,6 @@ function validate26(
               key19 === "leases.max_wait_hold" ||
               key19 === "poc.time_box" ||
               key19 === "channel.ask_deadline" ||
-              key19 === "session.skills" ||
-              key19 === "session.tools" ||
               key19 === "policy.hard_deny" ||
               key19 === "project.bindings.{role}"
             )
@@ -9204,8 +9200,8 @@ function validate26(
             errors++;
           }
         }
-        if (data73["session.skills"] !== undefined) {
-          let data77 = data73["session.skills"];
+        if (data73["policy.hard_deny"] !== undefined) {
+          let data77 = data73["policy.hard_deny"];
           if (Array.isArray(data77)) {
             const len12 = data77.length;
             for (let i18 = 0; i18 < len12; i18++) {
@@ -9213,7 +9209,7 @@ function validate26(
               if (typeof data78 === "string") {
                 if (!pattern4.test(data78)) {
                   const err224 = {
-                    instancePath: instancePath + "/settingsDefaults/session.skills/" + i18,
+                    instancePath: instancePath + "/settingsDefaults/policy.hard_deny/" + i18,
                     schemaPath: "urn:factory:common:Id:1/pattern",
                     keyword: "pattern",
                     params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
@@ -9228,7 +9224,7 @@ function validate26(
                 }
               } else {
                 const err225 = {
-                  instancePath: instancePath + "/settingsDefaults/session.skills/" + i18,
+                  instancePath: instancePath + "/settingsDefaults/policy.hard_deny/" + i18,
                   schemaPath: "urn:factory:common:Id:1/type",
                   keyword: "type",
                   params: { type: "string" },
@@ -9249,8 +9245,8 @@ function validate26(
                 for (j6 = i19; j6--; ) {
                   if (func0(data77[i19], data77[j6])) {
                     const err226 = {
-                      instancePath: instancePath + "/settingsDefaults/session.skills",
-                      schemaPath: "#/properties/settingsDefaults/properties/session.skills/uniqueItems",
+                      instancePath: instancePath + "/settingsDefaults/policy.hard_deny",
+                      schemaPath: "#/properties/settingsDefaults/properties/policy.hard_deny/uniqueItems",
                       keyword: "uniqueItems",
                       params: { i: i19, j: j6 },
                       message: "must NOT have duplicate items (items ## " + j6 + " and " + i19 + " are identical)",
@@ -9268,8 +9264,8 @@ function validate26(
             }
           } else {
             const err227 = {
-              instancePath: instancePath + "/settingsDefaults/session.skills",
-              schemaPath: "#/properties/settingsDefaults/properties/session.skills/type",
+              instancePath: instancePath + "/settingsDefaults/policy.hard_deny",
+              schemaPath: "#/properties/settingsDefaults/properties/policy.hard_deny/type",
               keyword: "type",
               params: { type: "array" },
               message: "must be array",
@@ -9282,173 +9278,12 @@ function validate26(
             errors++;
           }
         }
-        if (data73["session.tools"] !== undefined) {
-          let data79 = data73["session.tools"];
-          if (Array.isArray(data79)) {
-            const len13 = data79.length;
-            for (let i20 = 0; i20 < len13; i20++) {
-              let data80 = data79[i20];
-              if (typeof data80 === "string") {
-                if (!pattern5.test(data80)) {
-                  const err228 = {
-                    instancePath: instancePath + "/settingsDefaults/session.tools/" + i20,
-                    schemaPath: "#/properties/settingsDefaults/properties/session.tools/items/pattern",
-                    keyword: "pattern",
-                    params: { pattern: "^[a-z][a-z0-9_]{0,63}$" },
-                    message: 'must match pattern "' + "^[a-z][a-z0-9_]{0,63}$" + '"',
-                  };
-                  if (vErrors === null) {
-                    vErrors = [err228];
-                  } else {
-                    vErrors.push(err228);
-                  }
-                  errors++;
-                }
-              } else {
-                const err229 = {
-                  instancePath: instancePath + "/settingsDefaults/session.tools/" + i20,
-                  schemaPath: "#/properties/settingsDefaults/properties/session.tools/items/type",
-                  keyword: "type",
-                  params: { type: "string" },
-                  message: "must be string",
-                };
-                if (vErrors === null) {
-                  vErrors = [err229];
-                } else {
-                  vErrors.push(err229);
-                }
-                errors++;
-              }
-            }
-            let i21 = data79.length;
-            let j7;
-            if (i21 > 1) {
-              const indices3 = {};
-              for (; i21--; ) {
-                let item3 = data79[i21];
-                if (typeof item3 !== "string") {
-                  continue;
-                }
-                if (typeof indices3[item3] == "number") {
-                  j7 = indices3[item3];
-                  const err230 = {
-                    instancePath: instancePath + "/settingsDefaults/session.tools",
-                    schemaPath: "#/properties/settingsDefaults/properties/session.tools/uniqueItems",
-                    keyword: "uniqueItems",
-                    params: { i: i21, j: j7 },
-                    message: "must NOT have duplicate items (items ## " + j7 + " and " + i21 + " are identical)",
-                  };
-                  if (vErrors === null) {
-                    vErrors = [err230];
-                  } else {
-                    vErrors.push(err230);
-                  }
-                  errors++;
-                  break;
-                }
-                indices3[item3] = i21;
-              }
-            }
-          } else {
-            const err231 = {
-              instancePath: instancePath + "/settingsDefaults/session.tools",
-              schemaPath: "#/properties/settingsDefaults/properties/session.tools/type",
-              keyword: "type",
-              params: { type: "array" },
-              message: "must be array",
-            };
-            if (vErrors === null) {
-              vErrors = [err231];
-            } else {
-              vErrors.push(err231);
-            }
-            errors++;
-          }
-        }
-        if (data73["policy.hard_deny"] !== undefined) {
-          let data81 = data73["policy.hard_deny"];
-          if (Array.isArray(data81)) {
-            const len14 = data81.length;
-            for (let i22 = 0; i22 < len14; i22++) {
-              let data82 = data81[i22];
-              if (typeof data82 === "string") {
-                if (!pattern4.test(data82)) {
-                  const err232 = {
-                    instancePath: instancePath + "/settingsDefaults/policy.hard_deny/" + i22,
-                    schemaPath: "urn:factory:common:Id:1/pattern",
-                    keyword: "pattern",
-                    params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
-                    message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
-                  };
-                  if (vErrors === null) {
-                    vErrors = [err232];
-                  } else {
-                    vErrors.push(err232);
-                  }
-                  errors++;
-                }
-              } else {
-                const err233 = {
-                  instancePath: instancePath + "/settingsDefaults/policy.hard_deny/" + i22,
-                  schemaPath: "urn:factory:common:Id:1/type",
-                  keyword: "type",
-                  params: { type: "string" },
-                  message: "must be string",
-                };
-                if (vErrors === null) {
-                  vErrors = [err233];
-                } else {
-                  vErrors.push(err233);
-                }
-                errors++;
-              }
-            }
-            let i23 = data81.length;
-            let j8;
-            if (i23 > 1) {
-              outer4: for (; i23--; ) {
-                for (j8 = i23; j8--; ) {
-                  if (func0(data81[i23], data81[j8])) {
-                    const err234 = {
-                      instancePath: instancePath + "/settingsDefaults/policy.hard_deny",
-                      schemaPath: "#/properties/settingsDefaults/properties/policy.hard_deny/uniqueItems",
-                      keyword: "uniqueItems",
-                      params: { i: i23, j: j8 },
-                      message: "must NOT have duplicate items (items ## " + j8 + " and " + i23 + " are identical)",
-                    };
-                    if (vErrors === null) {
-                      vErrors = [err234];
-                    } else {
-                      vErrors.push(err234);
-                    }
-                    errors++;
-                    break outer4;
-                  }
-                }
-              }
-            }
-          } else {
-            const err235 = {
-              instancePath: instancePath + "/settingsDefaults/policy.hard_deny",
-              schemaPath: "#/properties/settingsDefaults/properties/policy.hard_deny/type",
-              keyword: "type",
-              params: { type: "array" },
-              message: "must be array",
-            };
-            if (vErrors === null) {
-              vErrors = [err235];
-            } else {
-              vErrors.push(err235);
-            }
-            errors++;
-          }
-        }
         if (data73["project.bindings.{role}"] !== undefined) {
-          let data83 = data73["project.bindings.{role}"];
-          if (data83 && typeof data83 == "object" && !Array.isArray(data83)) {
-            for (const key20 in data83) {
-              if (!pattern57.test(key20)) {
-                const err236 = {
+          let data79 = data73["project.bindings.{role}"];
+          if (data79 && typeof data79 == "object" && !Array.isArray(data79)) {
+            for (const key20 in data79) {
+              if (!pattern55.test(key20)) {
+                const err228 = {
                   instancePath: instancePath + "/settingsDefaults/project.bindings.{role}",
                   schemaPath:
                     "#/properties/settingsDefaults/properties/project.bindings.%7Brole%7D/additionalProperties",
@@ -9457,19 +9292,19 @@ function validate26(
                   message: "must NOT have additional properties",
                 };
                 if (vErrors === null) {
-                  vErrors = [err236];
+                  vErrors = [err228];
                 } else {
-                  vErrors.push(err236);
+                  vErrors.push(err228);
                 }
                 errors++;
               }
             }
-            for (const key21 in data83) {
-              if (pattern57.test(key21)) {
-                let data84 = data83[key21];
-                if (data84 && typeof data84 == "object" && !Array.isArray(data84)) {
-                  if (data84.chain === undefined) {
-                    const err237 = {
+            for (const key21 in data79) {
+              if (pattern55.test(key21)) {
+                let data80 = data79[key21];
+                if (data80 && typeof data80 == "object" && !Array.isArray(data80)) {
+                  if (data80.chain === undefined) {
+                    const err229 = {
                       instancePath:
                         instancePath +
                         "/settingsDefaults/project.bindings.{role}/" +
@@ -9481,15 +9316,15 @@ function validate26(
                       message: "must have required property '" + "chain" + "'",
                     };
                     if (vErrors === null) {
-                      vErrors = [err237];
+                      vErrors = [err229];
                     } else {
-                      vErrors.push(err237);
+                      vErrors.push(err229);
                     }
                     errors++;
                   }
-                  for (const key22 in data84) {
+                  for (const key22 in data80) {
                     if (!(key22 === "chain" || key22 === "distinct_provider_from")) {
-                      const err238 = {
+                      const err230 = {
                         instancePath:
                           instancePath +
                           "/settingsDefaults/project.bindings.{role}/" +
@@ -9501,28 +9336,28 @@ function validate26(
                         message: "must NOT have additional properties",
                       };
                       if (vErrors === null) {
-                        vErrors = [err238];
+                        vErrors = [err230];
                       } else {
-                        vErrors.push(err238);
+                        vErrors.push(err230);
                       }
                       errors++;
                     }
                   }
-                  if (data84.chain !== undefined) {
-                    let data85 = data84.chain;
-                    if (Array.isArray(data85)) {
-                      const len15 = data85.length;
-                      for (let i24 = 0; i24 < len15; i24++) {
-                        let data86 = data85[i24];
-                        if (typeof data86 === "string") {
-                          if (!pattern9.test(data86)) {
-                            const err239 = {
+                  if (data80.chain !== undefined) {
+                    let data81 = data80.chain;
+                    if (Array.isArray(data81)) {
+                      const len13 = data81.length;
+                      for (let i20 = 0; i20 < len13; i20++) {
+                        let data82 = data81[i20];
+                        if (typeof data82 === "string") {
+                          if (!pattern9.test(data82)) {
+                            const err231 = {
                               instancePath:
                                 instancePath +
                                 "/settingsDefaults/project.bindings.{role}/" +
                                 key21.replace(/~/g, "~0").replace(/\//g, "~1") +
                                 "/chain/" +
-                                i24,
+                                i20,
                               schemaPath:
                                 "#/properties/settingsDefaults/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F!(%3F%3Aconstructor%7Cprototype)%24)%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D%24/properties/chain/items/pattern",
                               keyword: "pattern",
@@ -9530,20 +9365,20 @@ function validate26(
                               message: 'must match pattern "' + "^[a-z][a-z0-9_-]{0,63}$" + '"',
                             };
                             if (vErrors === null) {
-                              vErrors = [err239];
+                              vErrors = [err231];
                             } else {
-                              vErrors.push(err239);
+                              vErrors.push(err231);
                             }
                             errors++;
                           }
                         } else {
-                          const err240 = {
+                          const err232 = {
                             instancePath:
                               instancePath +
                               "/settingsDefaults/project.bindings.{role}/" +
                               key21.replace(/~/g, "~0").replace(/\//g, "~1") +
                               "/chain/" +
-                              i24,
+                              i20,
                             schemaPath:
                               "#/properties/settingsDefaults/properties/project.bindings.%7Brole%7D/patternProperties/%5E(%3F!(%3F%3Aconstructor%7Cprototype)%24)%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D%24/properties/chain/items/type",
                             keyword: "type",
@@ -9551,15 +9386,15 @@ function validate26(
                             message: "must be string",
                           };
                           if (vErrors === null) {
-                            vErrors = [err240];
+                            vErrors = [err232];
                           } else {
-                            vErrors.push(err240);
+                            vErrors.push(err232);
                           }
                           errors++;
                         }
                       }
                     } else {
-                      const err241 = {
+                      const err233 = {
                         instancePath:
                           instancePath +
                           "/settingsDefaults/project.bindings.{role}/" +
@@ -9572,18 +9407,18 @@ function validate26(
                         message: "must be array",
                       };
                       if (vErrors === null) {
-                        vErrors = [err241];
+                        vErrors = [err233];
                       } else {
-                        vErrors.push(err241);
+                        vErrors.push(err233);
                       }
                       errors++;
                     }
                   }
-                  if (data84.distinct_provider_from !== undefined) {
-                    let data87 = data84.distinct_provider_from;
-                    if (typeof data87 === "string") {
-                      if (!pattern9.test(data87)) {
-                        const err242 = {
+                  if (data80.distinct_provider_from !== undefined) {
+                    let data83 = data80.distinct_provider_from;
+                    if (typeof data83 === "string") {
+                      if (!pattern9.test(data83)) {
+                        const err234 = {
                           instancePath:
                             instancePath +
                             "/settingsDefaults/project.bindings.{role}/" +
@@ -9596,14 +9431,14 @@ function validate26(
                           message: 'must match pattern "' + "^[a-z][a-z0-9_-]{0,63}$" + '"',
                         };
                         if (vErrors === null) {
-                          vErrors = [err242];
+                          vErrors = [err234];
                         } else {
-                          vErrors.push(err242);
+                          vErrors.push(err234);
                         }
                         errors++;
                       }
                     } else {
-                      const err243 = {
+                      const err235 = {
                         instancePath:
                           instancePath +
                           "/settingsDefaults/project.bindings.{role}/" +
@@ -9616,15 +9451,15 @@ function validate26(
                         message: "must be string",
                       };
                       if (vErrors === null) {
-                        vErrors = [err243];
+                        vErrors = [err235];
                       } else {
-                        vErrors.push(err243);
+                        vErrors.push(err235);
                       }
                       errors++;
                     }
                   }
                 } else {
-                  const err244 = {
+                  const err236 = {
                     instancePath:
                       instancePath +
                       "/settingsDefaults/project.bindings.{role}/" +
@@ -9636,16 +9471,16 @@ function validate26(
                     message: "must be object",
                   };
                   if (vErrors === null) {
-                    vErrors = [err244];
+                    vErrors = [err236];
                   } else {
-                    vErrors.push(err244);
+                    vErrors.push(err236);
                   }
                   errors++;
                 }
               }
             }
           } else {
-            const err245 = {
+            const err237 = {
               instancePath: instancePath + "/settingsDefaults/project.bindings.{role}",
               schemaPath: "#/properties/settingsDefaults/properties/project.bindings.%7Brole%7D/type",
               keyword: "type",
@@ -9653,15 +9488,15 @@ function validate26(
               message: "must be object",
             };
             if (vErrors === null) {
-              vErrors = [err245];
+              vErrors = [err237];
             } else {
-              vErrors.push(err245);
+              vErrors.push(err237);
             }
             errors++;
           }
         }
       } else {
-        const err246 = {
+        const err238 = {
           instancePath: instancePath + "/settingsDefaults",
           schemaPath: "#/properties/settingsDefaults/type",
           keyword: "type",
@@ -9669,15 +9504,15 @@ function validate26(
           message: "must be object",
         };
         if (vErrors === null) {
-          vErrors = [err246];
+          vErrors = [err238];
         } else {
-          vErrors.push(err246);
+          vErrors.push(err238);
         }
         errors++;
       }
     }
   } else {
-    const err247 = {
+    const err239 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -9685,9 +9520,9 @@ function validate26(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err247];
+      vErrors = [err239];
     } else {
-      vErrors.push(err247);
+      vErrors.push(err239);
     }
     errors++;
   }

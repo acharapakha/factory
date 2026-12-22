@@ -22,14 +22,12 @@ export interface WorkTypePackEntry {
    */
   stageBindings: StageBinding[];
   /**
-   * Work-type values only. Check-in thresholds use whole percentages in stage bindings.
+   * Work-type values only. Declare work-type tools and skills in workTypeTools and workTypeSkills. Check-in thresholds use whole percentages in stage bindings.
    */
   settingsDefaults?: {
     "leases.max_wait_hold"?: Duration;
     "poc.time_box"?: Duration;
     "channel.ask_deadline"?: Duration;
-    "session.skills"?: Id[];
-    "session.tools"?: string[];
     "policy.hard_deny"?: Id[];
     "project.bindings.{role}"?: {
       [k: string]:

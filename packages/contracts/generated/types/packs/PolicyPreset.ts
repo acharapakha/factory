@@ -7,6 +7,9 @@ export interface PolicyPreset {
   schemaVersion: 1;
   presetId: "observe" | "restricted" | "supervised" | "standard";
   description: string;
+  /**
+   * True for standard and false for every other preset, as checked by pack-preset-widening.
+   */
   widenRelativeToSupervised: boolean;
   denyAllExternalWrites: boolean;
   egressProfile: "standard" | "code_host_and_registries_only";
@@ -25,6 +28,9 @@ export interface PolicyPreset {
     "project.intake.untrusted_comments": "quote_as_data" | "ignore";
   };
   extraHardDeny: Id[];
+  /**
+   * Effect tier overrides may only tighten. The pack validator must enforce this against the baseline effect tiers.
+   */
   tierOverrides: {
     [k: string]: "T1" | "T2" | "T3" | undefined;
   };
