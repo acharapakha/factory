@@ -41,6 +41,22 @@ export {
   type ValueSource,
 } from "./eligibility.ts";
 export {
+  type AdapterRuntime,
+  type AuthMode,
+  authModeFor,
+  type CredentialGates,
+  type CredentialIsolationEvidence,
+  type ProbeMode,
+  type ProbeVector,
+  type ProbeVectorResult,
+  type ProbeVerdict,
+  type ProviderId,
+  probeVerdict,
+  type Schedulability,
+  schedulable,
+  type VectorOutcome,
+} from "./credentials.ts";
+export {
   type AccessGrants,
   type AuthorshipProof,
   type CapabilityId,
@@ -82,9 +98,42 @@ export {
   widerReach,
 } from "./reach.ts";
 export {
+  type ActionClassFacts,
+  proposeRule,
+  REMEMBER_MAX_USES,
+  REMEMBER_PROJECT_MAX_MS,
+  type RememberRule,
+  type RememberRuleEvent,
+  type RememberRuleRejection,
+  type RememberRuleState,
+  type RuleBoundViolation,
+  type RuleGrantFacts,
+  rememberRuleBounds,
+  rememberRuleTransition,
+} from "./remember-rule.ts";
+export {
+  checkSettingsWrite,
+  type PrivilegedGrant,
+  type SettingsWriteContext,
+  type SettingsWriteViolation,
+} from "./settings-write.ts";
+export {
   type InvocationRow,
   isScopeOf,
   matchStepScope,
   type StepFacts,
   type StepScopeRefusal,
 } from "./step-scope.ts";
+export {
+  challengeBlocked,
+  issueChallenge,
+  STEP_UP_LOCK_MS,
+  STEP_UP_MAX_FAILURES,
+  STEP_UP_TTL_MS,
+  type StepUpChallenge,
+  type StepUpEffect,
+  type StepUpEvent,
+  type StepUpRejection,
+  type StepUpState,
+  stepUpTransition,
+} from "./step-up.ts";
