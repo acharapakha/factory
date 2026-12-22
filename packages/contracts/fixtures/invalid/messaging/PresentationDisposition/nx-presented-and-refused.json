@@ -10,7 +10,8 @@
         "deliveryId": "dl-1",
         "rule": "reach"
       }
-    ]
+    ],
+    "turnContentDigest": "sha256:0f1f131b5144e62ae2fd252fe6a809d391785fff35bb424ff4a2c414c9ca557e"
   },
   "rejectedBy": "delivery-disposition"
 }

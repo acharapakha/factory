@@ -1,17 +1,17 @@
 {
-  "rejectedBy": "schema",
   "value": {
     "requestId": "probe-req-1",
     "projectId": "proj-1",
-    "profileId": "profile-claude-default",
+    "profileId": "profile-1",
     "provider": "claude",
     "adapterVersion": "1.4.0",
     "cliVersion": "2.1.3",
-    "imageDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "cliDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
     "configDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
-    "authMode": "native_isolated",
-    "layer": "L2",
+    "expectedTools": ["mcp__factory__record_evidence", "mcp__workspace__read_file"],
     "probeGeneration": 1,
-    "trigger": "probe_started"
-  }
+    "trigger": "probe_started",
+    "authMode": "native"
+  },
+  "rejectedBy": "schema"
 }

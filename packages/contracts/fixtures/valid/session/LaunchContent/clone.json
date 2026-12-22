@@ -1,0 +1,18 @@
+{
+  "value": {
+    "model": "model-a",
+    "effort": "medium",
+    "sandboxImageDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "skills": [
+      {
+        "skillId": "review",
+        "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      }
+    ],
+    "rules": "Run the project checks.",
+    "workspace": {
+      "repository": "repo-1",
+      "baseRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+}

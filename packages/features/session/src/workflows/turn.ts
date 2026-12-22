@@ -75,6 +75,7 @@ export class Turn {
       ...key,
       batchId,
       objectiveRef,
+      turnContentDigest: shown.turnContentDigest,
       deliveryIds: shown.variant === "presented" ? shown.presentedDeliveryIds : [],
       possiblySeen: this.adopted || batch.possiblySeen || (shown.variant === "objective_only" && shown.possiblySeen),
       abandonedStagedRequests: scan.abandonedStagedRequests,

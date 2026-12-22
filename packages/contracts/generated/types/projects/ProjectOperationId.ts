@@ -44,6 +44,7 @@ export type ProjectOperationId =
   | "StopWork"
   | "SubmitApprovalDecision"
   | "SubmitAttachInstruction"
+  | "SubmitIntake"
   | "SubmitSteer"
   | "UpdateProjectSettings"
   | "UploadEnrollmentSecret"

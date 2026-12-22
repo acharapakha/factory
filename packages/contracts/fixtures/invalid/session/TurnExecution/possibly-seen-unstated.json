@@ -22,7 +22,8 @@
         },
         "publicationSlot": 0
       }
-    ]
+    ],
+    "turnContentDigest": "sha256:2ce1cd132113b2fb4a6bc85411e543c3ebc48896b73d166d74be93a184c76f6a"
   },
   "rejectedBy": "schema"
 }
