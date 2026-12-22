@@ -282,9 +282,9 @@ test("an unset is checked as the value it falls back to", () => {
 });
 
 /** A write as it arrives from outside the type system. */
-const raw = (patch: string, layer = "project"): SettingsWriteCommand =>
+const raw = (patch: string, layer = "project", scopeId = layer === "user" ? "_instance" : "s"): SettingsWriteCommand =>
   JSON.parse(
-    `{"commandId":"cmd-5","layer":"${layer}","scopeId":"s","expectedRevision":1,"patch":${patch},"stepUpProof":"su-1","privilegedGrantRef":"grant-1"}`,
+    `{"commandId":"cmd-5","layer":"${layer}","scopeId":"${scopeId}","expectedRevision":1,"patch":${patch},"stepUpProof":"su-1","privilegedGrantRef":"grant-1"}`,
   );
 
 // Why: a key the catalogue does not hold exactly has no rule to check it, so it must be refused, never skipped.
@@ -301,7 +301,9 @@ test("a command the contract does not accept is refused as a whole", () => {
     ["null widen map", raw('{"policy.widen.{ruleId}":null}')],
     ["widen map as a list", raw('{"policy.widen.{ruleId}":[]}')],
     ["widen map as a string", raw('{"policy.widen.{ruleId}":"none"}')],
-    ["non-boolean token flag", raw('{"auth.allow_token_in_sandbox.claude":"true"}', "machine")],
+    ["non-boolean token flag", raw('{"auth.allow_token_in_sandbox.claude":"true"}', "user")],
+    ["token flag at machine layer", raw('{"auth.allow_token_in_sandbox.claude":true}', "machine")],
+    ["hosted decisions flag at machine layer", raw('{"decide.hosted.enabled":true}', "machine")],
     ["unset deny list", raw('{"policy.hard_deny":null}', "session")],
     ["patch is a list", raw("[]")],
     ["patch is null", raw("null")],
@@ -369,9 +371,9 @@ test("removing or narrowing a delta that a stored widened value relies on is a l
 test("a token flag write needs a complete grant with its citation", () => {
   const KEY = "auth.allow_token_in_sandbox.claude";
   const grant = { ...GRANT, keys: [KEY] };
-  const below = { [KEY]: true };
+  const below = { [KEY]: false };
   for (const value of ["true", "null"]) {
-    const write = raw(`{"${KEY}":${value}}`, "machine");
+    const write = raw(`{"${KEY}":${value}}`, "user");
     assert.deepEqual(checkSettingsWrite(write, { ...CTX, below, grant }), [], value);
     for (const part of ["citationRef", "grantRef", "writeDigest", "keys", "active"])
       for (const broken of [undefined, null, ""]) {
@@ -424,4 +426,50 @@ test("durations compare exactly past the safe integer range", () => {
   const ctx = { ...CTX, below: { "leases.max_wait_hold": "9007199254740992ms" } };
   assert.deepEqual(rules(checkSettingsWrite(stage("9007199254740993ms"), ctx)), ["loosened_above_project"]);
   assert.deepEqual(checkSettingsWrite(stage("9007199254740992ms"), ctx), []);
+});
+
+// Why: stored prior values must belong to the written layer, and a user-only switch below the user layer
+// cannot legitimately differ from its shipped default; both must fail closed instead of surviving or being repaired.
+test("stored values are validated against their layer bounds and user-only defaults below user", () => {
+  const machineWrite: SettingsWriteCommand = {
+    commandId: JSON.parse('"cmd-6"'),
+    layer: "machine",
+    scopeId: "m-1",
+    expectedRevision: 1,
+    patch: { "machine.parallelism.max_sessions": 8 },
+  };
+  assert.deepEqual(checkSettingsWrite(machineWrite, CTX), []);
+  assert.deepEqual(
+    checkSettingsWrite(machineWrite, { ...CTX, prior: { "decide.hosted.enabled": true } }),
+    [{ rule: "invalid_context", part: "prior" }],
+    "user-only switch in machine prior",
+  );
+  assert.deepEqual(
+    checkSettingsWrite(machineWrite, { ...CTX, prior: { "auth.allow_token_in_sandbox.claude": true } }),
+    [{ rule: "invalid_context", part: "prior" }],
+    "token switch in machine prior",
+  );
+
+  const tokenKey = "auth.allow_token_in_sandbox.claude";
+  const hostedKey = "decide.hosted.enabled";
+  const userResetToken = raw(`{"${tokenKey}":null}`, "user");
+  const userResetHosted = raw(`{"${hostedKey}":null}`, "user");
+  const tokenGrant = { ...GRANT, keys: [tokenKey] };
+  const hostedGrant = { ...GRANT, keys: [hostedKey] };
+
+  assert.deepEqual(
+    checkSettingsWrite(userResetToken, { ...CTX, below: { [tokenKey]: true }, grant: tokenGrant }),
+    [{ rule: "invalid_context", part: "below" }],
+    "token switch true below user",
+  );
+  assert.deepEqual(
+    checkSettingsWrite(userResetHosted, { ...CTX, below: { [hostedKey]: true }, grant: hostedGrant }),
+    [{ rule: "invalid_context", part: "below" }],
+    "hosted switch true below user",
+  );
+  assert.deepEqual(
+    checkSettingsWrite(userResetHosted, { ...CTX, below: { [hostedKey]: false }, grant: hostedGrant }),
+    [],
+    "hosted switch at shipped default below user",
+  );
 });

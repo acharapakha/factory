@@ -10,8 +10,9 @@ import {
   type SandboxCreateSpec,
   transitionContainer,
 } from "@acharapakha/factory-ports/container-runtime";
-import { mounts, validPolicy, verifyImage, verifyNetwork, violation } from "./checks.ts";
+import { mounts, validPolicy, verifyImage, verifyNetwork } from "./checks.ts";
 import { healthCheck } from "./health.ts";
+import { violation } from "./ownership.ts";
 import { digest, invalid, loadProfile } from "./profile.ts";
 import { type Client, connect, type DockerEngineOptions, fail, ok } from "./transport.ts";
 
@@ -64,7 +65,7 @@ function snapshot<T extends object>(input: T, opaque: readonly (keyof T)[]): T {
   return copy;
 }
 
-function identity(instance: string, spec: SandboxData | ResourceContainerSpec) {
+function identity(instance: string, spec: SandboxData | ResourceContainerSpec, now: number) {
   const { scope, networkId } = spec;
   return {
     Labels: {
@@ -74,7 +75,7 @@ function identity(instance: string, spec: SandboxData | ResourceContainerSpec) {
       "factory.kind": scope.kind,
       "factory.operation_id": spec.operationId,
       "factory.spec_digest": digest(spec),
-      "factory.created_at_ms": String(Date.now()),
+      "factory.created_at_ms": String(now),
       ...("profileClass" in spec
         ? {
             "factory.profile_class": spec.profileClass,
@@ -89,7 +90,7 @@ function identity(instance: string, spec: SandboxData | ResourceContainerSpec) {
 
 /** Prepare Engine request bodies. The runtime owns create, read-back and start. */
 export function dockerProfile(options: DockerProfileOptions) {
-  const { instanceId, dataRoot, profileDir } = options;
+  const { instanceId, dataRoot, profileDir, now = Date.now } = options;
   if (typeof instanceId !== "string" || !SAFE_ID.test(instanceId)) return invalid("instanceId");
   if (
     typeof dataRoot !== "string" ||
@@ -183,7 +184,7 @@ export function dockerProfile(options: DockerProfileOptions) {
     // Provider entrypoints accept only their launcher, so only the fixed keeper bypasses them.
     const rewrite = oneshotCommand === undefined && Object.hasOwn(profile.providerLaunch, profileClass);
     return ok({
-      ...identity(instanceId, spec),
+      ...identity(instanceId, spec, now()),
       Image: image.value,
       Hostname: profile.hostname,
       User: profile.user,
@@ -242,7 +243,7 @@ export function dockerProfile(options: DockerProfileOptions) {
     const binds = await mounts(dataRoot, spec.scope, paths);
     if (!binds.ok) return binds;
     return ok({
-      ...identity(instanceId, spec),
+      ...identity(instanceId, spec, now()),
       Image: spec.image,
       ...(spec.command && { Cmd: spec.command }),
       Env: environment(spec.env),

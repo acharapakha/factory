@@ -8,6 +8,8 @@ import type { SettingsPatchForStage } from "./SettingsPatchForStage.ts";
 import type { SettingsPatchForUser } from "./SettingsPatchForUser.ts";
 import type { SettingsPatchForWorkType } from "./SettingsPatchForWorkType.ts";
 
+type Forbid<T, K extends PropertyKey> = Omit<T, K> & { readonly [P in K]?: never };
+
 /**
  * A write of one settings layer (settings.write.v1); the patch type follows the layer. Human and client identities only. stepUpProof is required when the patch touches a key with widen gate t3 or t3_citation, privilegedGrantRef when it touches a t3_citation key.
  */
@@ -17,7 +19,7 @@ export type SettingsWriteCommand =
       layer: "machine";
       scopeId: Id;
       expectedRevision: number;
-      patch: Omit<
+      patch: Forbid<
         SettingsPatchForMachine,
         | "project.skills.source"
         | "pack.work_type.{id}.migrate_in_flight"
@@ -36,10 +38,6 @@ export type SettingsWriteCommand =
         | "observability.capture_content"
         | "decide.thresholds.{kind}"
         | "decide.ship_gate.quorum_voters"
-        | "auth.allow_token_in_sandbox.claude"
-        | "auth.allow_token_in_sandbox.codex"
-        | "auth.allow_token_in_sandbox.agy"
-        | "decide.hosted.enabled"
       >;
       privilegedGrantRef?: Id;
       stepUpProof?: Id;
@@ -49,15 +47,7 @@ export type SettingsWriteCommand =
       layer: "machine";
       scopeId: Id;
       expectedRevision: number;
-      patch: Omit<
-        SettingsPatchForMachine,
-        | "observability.capture_content"
-        | "decide.ship_gate.quorum_voters"
-        | "auth.allow_token_in_sandbox.claude"
-        | "auth.allow_token_in_sandbox.codex"
-        | "auth.allow_token_in_sandbox.agy"
-        | "decide.hosted.enabled"
-      >;
+      patch: Forbid<SettingsPatchForMachine, "observability.capture_content" | "decide.ship_gate.quorum_voters">;
       privilegedGrantRef?: Id;
       stepUpProof: Id;
     }
@@ -75,7 +65,7 @@ export type SettingsWriteCommand =
       layer: "user";
       scopeId: "_instance";
       expectedRevision: number;
-      patch: Omit<
+      patch: Forbid<
         SettingsPatchForUser,
         | "project.skills.source"
         | "pack.work_type.{id}.migrate_in_flight"
@@ -126,7 +116,7 @@ export type SettingsWriteCommand =
       layer: "user";
       scopeId: "_instance";
       expectedRevision: number;
-      patch: Omit<
+      patch: Forbid<
         SettingsPatchForUser,
         | "policy.approval.t2_quorum_allowed"
         | "approvals.structured_facts_model"
@@ -155,7 +145,7 @@ export type SettingsWriteCommand =
       layer: "project";
       scopeId: Id;
       expectedRevision: number;
-      patch: Omit<
+      patch: Forbid<
         SettingsPatchForProject,
         | "project.skills.source"
         | "pack.work_type.{id}.migrate_in_flight"
@@ -185,6 +175,7 @@ export type SettingsWriteCommand =
         | "policy.research.mode"
         | "secrets.on_detect"
         | "project.knowledge.shared_scopes"
+        | "project.configuration"
         | "decide.thresholds.{kind}"
         | "decide.ship_gate.quorum_voters"
         | "policy.widen.{ruleId}"
@@ -197,7 +188,7 @@ export type SettingsWriteCommand =
       layer: "project";
       scopeId: Id;
       expectedRevision: number;
-      patch: Omit<
+      patch: Forbid<
         SettingsPatchForProject,
         | "policy.approval.t2_quorum_allowed"
         | "project.ship_gate.policy"
@@ -222,7 +213,7 @@ export type SettingsWriteCommand =
       layer: "work_type";
       scopeId: Id;
       expectedRevision: number;
-      patch: Omit<SettingsPatchForWorkType, "session.tools" | "policy.hard_deny">;
+      patch: Forbid<SettingsPatchForWorkType, "session.tools" | "policy.hard_deny">;
       privilegedGrantRef?: Id;
       stepUpProof?: Id;
     }
@@ -240,7 +231,7 @@ export type SettingsWriteCommand =
       layer: "role";
       scopeId: Id;
       expectedRevision: number;
-      patch: Omit<SettingsPatchForRole, "session.tools" | "policy.hard_deny">;
+      patch: Forbid<SettingsPatchForRole, "session.tools" | "policy.hard_deny">;
       privilegedGrantRef?: Id;
       stepUpProof?: Id;
     }
@@ -258,7 +249,7 @@ export type SettingsWriteCommand =
       layer: "stage";
       scopeId: Id;
       expectedRevision: number;
-      patch: Omit<SettingsPatchForStage, "session.tools" | "policy.hard_deny">;
+      patch: Forbid<SettingsPatchForStage, "session.tools" | "policy.hard_deny">;
       privilegedGrantRef?: Id;
       stepUpProof?: Id;
     }
@@ -276,7 +267,7 @@ export type SettingsWriteCommand =
       layer: "session";
       scopeId: Id;
       expectedRevision: number;
-      patch: Omit<SettingsPatchForSession, "policy.hard_deny">;
+      patch: Forbid<SettingsPatchForSession, "policy.hard_deny">;
       privilegedGrantRef?: Id;
       stepUpProof?: Id;
     }

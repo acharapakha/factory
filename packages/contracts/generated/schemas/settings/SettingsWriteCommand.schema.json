@@ -163,34 +163,6 @@
                           "decide.ship_gate.quorum_voters": true
                         },
                         "required": ["decide.ship_gate.quorum_voters"]
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "auth.allow_token_in_sandbox.claude": true
-                        },
-                        "required": ["auth.allow_token_in_sandbox.claude"]
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "auth.allow_token_in_sandbox.codex": true
-                        },
-                        "required": ["auth.allow_token_in_sandbox.codex"]
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "auth.allow_token_in_sandbox.agy": true
-                        },
-                        "required": ["auth.allow_token_in_sandbox.agy"]
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "decide.hosted.enabled": true
-                        },
-                        "required": ["decide.hosted.enabled"]
                       }
                     ]
                   }
@@ -229,34 +201,6 @@
                           "decide.ship_gate.quorum_voters": true
                         },
                         "required": ["decide.ship_gate.quorum_voters"]
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "auth.allow_token_in_sandbox.claude": true
-                        },
-                        "required": ["auth.allow_token_in_sandbox.claude"]
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "auth.allow_token_in_sandbox.codex": true
-                        },
-                        "required": ["auth.allow_token_in_sandbox.codex"]
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "auth.allow_token_in_sandbox.agy": true
-                        },
-                        "required": ["auth.allow_token_in_sandbox.agy"]
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "decide.hosted.enabled": true
-                        },
-                        "required": ["decide.hosted.enabled"]
                       }
                     ]
                   }
@@ -932,6 +876,13 @@
                           "project.knowledge.shared_scopes": true
                         },
                         "required": ["project.knowledge.shared_scopes"]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "project.configuration": true
+                        },
+                        "required": ["project.configuration"]
                       },
                       {
                         "type": "object",

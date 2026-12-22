@@ -118,6 +118,7 @@
     "usage.quota.stale_after",
     "ledger.chain",
     "artifacts.root",
+    "project.configuration",
     "decide.local.endpoint",
     "decide.local.model",
     "decide.chains.{kind}",
@@ -518,6 +519,9 @@
       "$ref": "urn:factory:settings:SettingsKeyProvenance:1"
     },
     "artifacts.root": {
+      "$ref": "urn:factory:settings:SettingsKeyProvenance:1"
+    },
+    "project.configuration": {
       "$ref": "urn:factory:settings:SettingsKeyProvenance:1"
     },
     "decide.local.endpoint": {
