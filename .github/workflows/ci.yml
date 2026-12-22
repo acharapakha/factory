@@ -119,8 +119,8 @@ jobs:
       package: ${{ toJSON(matrix.package) }}
 
   ci-ok:
-    # The single status to require on main. Skipped stages (no packages yet)
-    # pass; any failure or cancellation fails.
+    # The single status to require on main. Skipped stages (no packages, or none
+    # affected on a PR) pass; any failure or cancellation fails.
     if: always()
     needs: [prepare, audit, lint, local-stack, package]
     runs-on: ubuntu-latest
