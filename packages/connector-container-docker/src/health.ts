@@ -7,7 +7,7 @@ const modes = {
   "com.docker.network.bridge.gateway_mode_ipv6": "isolated",
 };
 
-function isolated(value: unknown): boolean {
+export function isolated(value: unknown): boolean {
   if (!record(value) || value.Internal !== true || !record(value.Options) || !record(value.IPAM)) return false;
   const { Options, IPAM } = value;
   return (
