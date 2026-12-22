@@ -2,10 +2,9 @@ import type { AssignmentId } from "../common/AssignmentId.ts";
 import type { CommandId } from "../common/CommandId.ts";
 import type { Id } from "../common/Id.ts";
 import type { Scope } from "../common/Scope.ts";
-import type { HumanStepPreparation } from "../human-desk/HumanStepPreparation.ts";
 
 /**
- * Input to humanDesk.requestStep.v1: open or join a human step from a work item workflow, either via a missing-credential route or an agent preparation. When scope.assignmentId is present, it must equal assignmentId (rule assignment-consistent).
+ * Input to humanDesk.requestStep.v1: open or join a human step from a work item workflow, either via a missing-credential route (with a closed reason code) or a reference to an agent preparation stored over the API path. Carries no free text so secrets cannot enter workflow history. When scope.assignmentId is present, it must equal assignmentId (rule assignment-consistent).
  */
 export interface HumanStepRequest {
   scope: Scope;
@@ -16,10 +15,15 @@ export interface HumanStepRequest {
         variant: "missing_credential";
         bindingRef: Id;
         effectClass: string;
-        reason: string;
+        reason:
+          | "missing_binding"
+          | "binding_unverified"
+          | "binding_failing"
+          | "credential_expired"
+          | "credential_revoked";
       }
     | {
         variant: "agent_request";
-        preparation: HumanStepPreparation;
+        preparationRef: Id;
       };
 }

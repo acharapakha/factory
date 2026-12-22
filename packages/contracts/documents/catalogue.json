@@ -197,7 +197,7 @@
       "family": "common",
       "name": "ScheduleDuration",
       "major": 1,
-      "digest": "sha256:15d8c82063492604b36b58033c138d4306e3c713c5de464bf30d3ad694817514"
+      "digest": "sha256:1369058d810b0adbf28d8a045527e12f9bdd135fa67262148e49b91c74937a68"
     },
     "urn:factory:common:Scope:1": {
       "family": "common",
@@ -353,7 +353,7 @@
       "family": "human-desk",
       "name": "BindingFacts",
       "major": 1,
-      "digest": "sha256:0b6a4e684064ee1318d7e0a9b110ae7d1b88a0fe1f237bd4fb373bd4980c0a68"
+      "digest": "sha256:3756c61ba3c3e9020304f645b0a1303f61bb1d3eb3d7a27ca5238b3ea4a609ce"
     },
     "urn:factory:human-desk:ExternalObservation:1": {
       "family": "human-desk",
@@ -425,7 +425,7 @@
       "family": "human-desk",
       "name": "HumanStepRequest",
       "major": 1,
-      "digest": "sha256:19120bc4fe8f6567783d747335162667817aafd0905472ad31a569eaab6c0ce8"
+      "digest": "sha256:659aa1df7931fcb97596e64b62174f628c6787c854fef12f5655be9df82078bc"
     },
     "urn:factory:human-desk:HumanStepRequestedSignal:1": {
       "family": "human-desk",
@@ -479,7 +479,7 @@
       "family": "human-desk",
       "name": "OpenStepResult",
       "major": 1,
-      "digest": "sha256:b8fd5a4b1062fd654c4cdc68085c97acc9f72a2ea7daec5cf7682f4a35b522d0"
+      "digest": "sha256:25117dcafe1499264332ba9eaa9dc95777c8f1d1fbbf2c9f7983eb111c61570a"
     },
     "urn:factory:human-desk:PolicyApprovalRequest:1": {
       "family": "human-desk",
@@ -509,7 +509,7 @@
       "family": "human-desk",
       "name": "RemindSchedule",
       "major": 1,
-      "digest": "sha256:034c106bc6bd5fa66b2eef4f52bf413b4949f0c8151b6f5c92dc87e909cae778"
+      "digest": "sha256:e80caea5c7eedd7bfa468d2ce21b51b96d0872fae9665ca00eb1abb31dc19a97"
     },
     "urn:factory:human-desk:StepNotificationReceipt:1": {
       "family": "human-desk",
@@ -1948,7 +1948,7 @@
       "inputDigest": "sha256:c0cbed7d1f4c0ddc6b7dbee4d5eae0495e321ed8c6c771e2fd337691ed525b07",
       "output": ["urn:factory:human-desk:OpenStepResult:1"],
       "outputDigests": {
-        "urn:factory:human-desk:OpenStepResult:1": "sha256:b8fd5a4b1062fd654c4cdc68085c97acc9f72a2ea7daec5cf7682f4a35b522d0"
+        "urn:factory:human-desk:OpenStepResult:1": "sha256:25117dcafe1499264332ba9eaa9dc95777c8f1d1fbbf2c9f7983eb111c61570a"
       },
       "identity": "stepKey",
       "authority": "workflowControl",
@@ -2002,7 +2002,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:human-desk:HumanStepRequest:1",
-      "inputDigest": "sha256:19120bc4fe8f6567783d747335162667817aafd0905472ad31a569eaab6c0ce8",
+      "inputDigest": "sha256:659aa1df7931fcb97596e64b62174f628c6787c854fef12f5655be9df82078bc",
       "output": ["urn:factory:tools:HumanStepRef:1", "urn:factory:human-desk:HumanStepRefusal:1"],
       "outputDigests": {
         "urn:factory:tools:HumanStepRef:1": "sha256:1935f22c3695cbbee307a9d2275687731101d9b538c880f860a3904e9c2fb43c",

@@ -7,7 +7,7 @@
       "variant": "missing_credential",
       "bindingRef": "bind-gh-1",
       "effectClass": "open_pr",
-      "reason": "No GitHub credential is configured for this project."
+      "reason": "missing_binding"
     }
   },
   "rejectedBy": "assignment-consistent"

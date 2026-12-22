@@ -5,8 +5,9 @@ $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
   Input to humanDesk.requestStep.v1: open or join a human step from a work item workflow, either via a
-  missing-credential route or an agent preparation. When scope.assignmentId is present, it must equal
-  assignmentId (rule assignment-consistent).
+  missing-credential route (with a closed reason code) or a reference to an agent preparation stored
+  over the API path. Carries no free text so secrets cannot enter workflow history. When
+  scope.assignmentId is present, it must equal assignmentId (rule assignment-consistent).
 type: object
 additionalProperties: false
 required: [scope, assignmentId, commandId, origin]
@@ -27,12 +28,15 @@ properties:
           effectClass: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
           reason:
             type: string
-            minLength: 1
-            maxLength: 500
-            pattern: '^[^\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]+$'
+            enum:
+              - missing_binding
+              - binding_unverified
+              - binding_failing
+              - credential_expired
+              - credential_revoked
       - type: object
         additionalProperties: false
-        required: [variant, preparation]
+        required: [variant, preparationRef]
         properties:
           variant: { const: agent_request }
-          preparation: { $ref: "urn:factory:human-desk:HumanStepPreparation:1" }
+          preparationRef: { $ref: "urn:factory:common:Id:1" }

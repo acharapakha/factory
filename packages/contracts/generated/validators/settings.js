@@ -12262,10 +12262,10 @@ const schema102 = {
   $id: "urn:factory:common:ScheduleDuration:1",
   title: "ScheduleDuration",
   description:
-    "A compact settings duration of at least 1 second (1000ms) and within safe integer milliseconds, used by schedule settings whose resolved millisecond values must stay within [1000, MAX_SAFE_INTEGER].",
+    "A positive compact settings duration of at least 1 millisecond and within safe integer milliseconds, used by schedule settings whose resolved millisecond values must stay within [1, MAX_SAFE_INTEGER].",
   type: "string",
   pattern:
-    "^([1-9][0-9]{3,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$",
+    "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$",
 };
 const pattern77 = new RegExp("^(latest-promoted|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$", "u");
 const pattern82 = new RegExp("^[a-z][a-z0-9_-]{0,63}$", "u");
@@ -12275,7 +12275,7 @@ const pattern93 = new RegExp("^-?\\d+(\\.\\d+)?$", "u");
 const pattern95 = new RegExp("^[a-z][a-z0-9_]{0,63}$", "u");
 const pattern97 = new RegExp("^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$", "u");
 const pattern96 = new RegExp(
-  "^([1-9][0-9]{3,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$",
+  "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$",
   "u",
 );
 const pattern132 = new RegExp("^(forever|[0-9]+(ms|s|m|h|d|mo))$", "u");
@@ -12286,10 +12286,9 @@ const schema101 = {
   title: "RemindSchedule",
   $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
   description:
-    "Reminder schedule for a human step: 1 to 16 intervals of at least 1 second each, matching the bounds of OpenStepResult.remindAfterMs.",
+    "Reminder schedule for a human step: non-empty list of positive durations, matching the bounds of OpenStepResult.remindAfterMs.",
   type: "array",
   minItems: 1,
-  maxItems: 16,
   items: { $ref: "urn:factory:common:ScheduleDuration:1" },
 };
 function validate152(
@@ -12307,13 +12306,13 @@ function validate152(
     evaluated0.items = undefined;
   }
   if (Array.isArray(data)) {
-    if (data.length > 16) {
+    if (data.length < 1) {
       const err0 = {
         instancePath,
-        schemaPath: "#/maxItems",
-        keyword: "maxItems",
-        params: { limit: 16 },
-        message: "must NOT have more than 16 items",
+        schemaPath: "#/minItems",
+        keyword: "minItems",
+        params: { limit: 1 },
+        message: "must NOT have fewer than 1 items",
       };
       if (vErrors === null) {
         vErrors = [err0];
@@ -12322,48 +12321,33 @@ function validate152(
       }
       errors++;
     }
-    if (data.length < 1) {
-      const err1 = {
-        instancePath,
-        schemaPath: "#/minItems",
-        keyword: "minItems",
-        params: { limit: 1 },
-        message: "must NOT have fewer than 1 items",
-      };
-      if (vErrors === null) {
-        vErrors = [err1];
-      } else {
-        vErrors.push(err1);
-      }
-      errors++;
-    }
     const len0 = data.length;
     for (let i0 = 0; i0 < len0; i0++) {
       let data0 = data[i0];
       if (typeof data0 === "string") {
         if (!pattern96.test(data0)) {
-          const err2 = {
+          const err1 = {
             instancePath: instancePath + "/" + i0,
             schemaPath: "urn:factory:common:ScheduleDuration:1/pattern",
             keyword: "pattern",
             params: {
               pattern:
-                "^([1-9][0-9]{3,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$",
+                "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$",
             },
             message:
               'must match pattern "' +
-              "^([1-9][0-9]{3,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$" +
+              "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$" +
               '"',
           };
           if (vErrors === null) {
-            vErrors = [err2];
+            vErrors = [err1];
           } else {
-            vErrors.push(err2);
+            vErrors.push(err1);
           }
           errors++;
         }
       } else {
-        const err3 = {
+        const err2 = {
           instancePath: instancePath + "/" + i0,
           schemaPath: "urn:factory:common:ScheduleDuration:1/type",
           keyword: "type",
@@ -12371,15 +12355,15 @@ function validate152(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err3];
+          vErrors = [err2];
         } else {
-          vErrors.push(err3);
+          vErrors.push(err2);
         }
         errors++;
       }
     }
   } else {
-    const err4 = {
+    const err3 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -12387,9 +12371,9 @@ function validate152(
       message: "must be array",
     };
     if (vErrors === null) {
-      vErrors = [err4];
+      vErrors = [err3];
     } else {
-      vErrors.push(err4);
+      vErrors.push(err3);
     }
     errors++;
   }
@@ -20780,11 +20764,11 @@ function validate151(
             keyword: "pattern",
             params: {
               pattern:
-                "^([1-9][0-9]{3,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$",
+                "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$",
             },
             message:
               'must match pattern "' +
-              "^([1-9][0-9]{3,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$" +
+              "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$" +
               '"',
           };
           if (vErrors === null) {

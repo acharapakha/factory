@@ -6,7 +6,7 @@
     "origin": {
       "variant": "missing_credential",
       "bindingRef": "bind-gh-1",
-      "reason": "No GitHub credential is configured."
+      "reason": "missing_binding"
     }
   },
   "rejectedBy": "schema"

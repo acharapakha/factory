@@ -17,4 +17,6 @@ properties:
   valueUpdatedAt: { $ref: "urn:factory:common:Instant:1" }
   previousValue: { type: string, enum: [refused, still_valid, unknown] }
   owner: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }
-  repository: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }
+  repository:
+    type: string
+    pattern: "^([A-Za-z0-9][A-Za-z0-9._-]{0,127}|\\.[A-Za-z0-9_-][A-Za-z0-9._-]{0,126}|\\.\\.[A-Za-z0-9._-]{1,126})$"

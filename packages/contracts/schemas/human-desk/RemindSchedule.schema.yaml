@@ -4,9 +4,8 @@ title: RemindSchedule
 $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  Reminder schedule for a human step: 1 to 16 intervals of at least 1 second each, matching the
+  Reminder schedule for a human step: non-empty list of positive durations, matching the
   bounds of OpenStepResult.remindAfterMs.
 type: array
 minItems: 1
-maxItems: 16
 items: { $ref: "urn:factory:common:ScheduleDuration:1" }

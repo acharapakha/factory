@@ -8,12 +8,10 @@ export interface OpenStepResult {
   instructionsRef: Id;
   /**
    * @minItems 1
-   * @maxItems 16
    */
   remindAfterMs: number[];
   /**
    * @minItems 1
-   * @maxItems 16
    */
   recheckAfterMs: number[];
   reconcileIntervalMs: number;

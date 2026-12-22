@@ -537,6 +537,35 @@ test("BindingFacts uses configuration binding states and ObservationDiagnosis fo
     );
   }
 
+  for (const repo of [".github", ".dotfiles", "..a", "my-repo"]) {
+    assert.equal(
+      validateBindingFacts({
+        bindingRef: "bind-1",
+        connector: "github",
+        status: "usable",
+        previousValue: "unknown",
+        owner: "acme",
+        repository: repo,
+      }),
+      true,
+      `BindingFacts must accept repository ${repo}`,
+    );
+  }
+  for (const repo of [".", "..", "", "bad/repo"]) {
+    assert.equal(
+      validateBindingFacts({
+        bindingRef: "bind-1",
+        connector: "github",
+        status: "usable",
+        previousValue: "unknown",
+        owner: "acme",
+        repository: repo,
+      }),
+      false,
+      `BindingFacts must reject repository ${JSON.stringify(repo)}`,
+    );
+  }
+
   assert.equal(
     validateObservationDiagnosis({ code: "missing_permission", target: "pull_requests:write" }),
     true,
@@ -609,7 +638,7 @@ test("HumanStepRequest requires scope.assignmentId and assignmentId to match whe
       variant: "missing_credential",
       bindingRef: "bind-gh-1",
       effectClass: "open_pr",
-      reason: "No GitHub credential is configured.",
+      reason: "missing_binding",
     },
   };
   assert.equal(validateHumanStepRequest(base), true);
@@ -633,9 +662,170 @@ test("HumanStepRequest requires scope.assignmentId and assignmentId to match whe
   );
 });
 
-// Why: openStep resolves reminder and reconcile schedules from settings; settings and OpenStepResult
-// must accept the exact same reminder counts and intervals so a valid setting never fails the activity.
-test("settings schedule bounds and OpenStepResult accept the same reminder counts and intervals", () => {
+// Why: Temporal records activity inputs and signals in workflow history before any handler can scan
+// them; HumanStepRequest and every human-step signal must carry closed codes or references only,
+// never free text or inline agent preparation.
+test("HumanStepRequest and human-step signals carry no free text or inline agent preparation", () => {
+  const secretLike = `ghp_${"A".repeat(36)}`;
+  const base = {
+    scope: { projectId: "proj-1", itemId: "item-1", assignmentId: "asgn-1" },
+    assignmentId: "asgn-1",
+    commandId: "cmd-req-1",
+  };
+
+  for (const reason of [
+    "missing_binding",
+    "binding_unverified",
+    "binding_failing",
+    "credential_expired",
+    "credential_revoked",
+  ]) {
+    assert.equal(
+      validateHumanStepRequest({
+        ...base,
+        origin: {
+          variant: "missing_credential",
+          bindingRef: "bind-gh-1",
+          effectClass: "open_pr",
+          reason,
+        },
+      }),
+      true,
+      `missing_credential must accept closed reason ${reason}`,
+    );
+  }
+
+  assert.equal(
+    validateHumanStepRequest({
+      ...base,
+      origin: {
+        variant: "missing_credential",
+        bindingRef: "bind-gh-1",
+        effectClass: "open_pr",
+        reason: secretLike,
+      },
+    }),
+    false,
+    "missing_credential must reject secret-like free text in reason",
+  );
+
+  assert.equal(
+    validateHumanStepRequest({
+      ...base,
+      origin: {
+        variant: "agent_request",
+        preparationRef: "prep-1",
+      },
+    }),
+    true,
+    "agent_request must accept preparationRef",
+  );
+
+  assert.equal(
+    validateHumanStepRequest({
+      ...base,
+      origin: {
+        variant: "agent_request",
+        preparation: {
+          recipe: { variant: "connector_setup", bindingRef: "bind-gh-1" },
+          reason: "Credential needed.",
+          prepared: [],
+          notes: secretLike,
+        },
+      },
+    }),
+    false,
+    "agent_request must reject inline preparation",
+  );
+
+  // Walk every string leaf reachable from HumanStepRequest and every human-step signal schema:
+  // each must be a const, closed enum, format, or bounded identifier/instant/digest pattern.
+  const schemaIndex = new Map<string, Record<string, unknown>>();
+  for (const family of ["common", "human-desk"]) {
+    const dir = join(PACKAGE, "schemas", family);
+    for (const file of [
+      "Id.schema.yaml",
+      "ProjectId.schema.yaml",
+      "ItemId.schema.yaml",
+      "AssignmentId.schema.yaml",
+      "RunId.schema.yaml",
+      "CommandId.schema.yaml",
+      "Instant.schema.yaml",
+      "Scope.schema.yaml",
+      "HumanStepRequest.schema.yaml",
+      "HumanReportRef.schema.yaml",
+      "HumanStepCancelledSignal.schema.yaml",
+      "HumanStepWithdrawnSignal.schema.yaml",
+      "HumanStepRequestedSignal.schema.yaml",
+      "HumanStepClosedSignal.schema.yaml",
+      "VerifiedHumanOutcome.schema.yaml",
+      "StepObservationRef.schema.yaml",
+    ]) {
+      try {
+        const doc = parse(readFileSync(join(dir, file), "utf8")) as Record<string, unknown>;
+        if (typeof doc.$id === "string") schemaIndex.set(doc.$id, doc);
+      } catch {
+        // File lives in the other family folder.
+      }
+    }
+  }
+  const allowedPatterns = new Set([
+    "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+    "^[a-z][a-z0-9_]{0,63}$",
+    "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+  ]);
+  const visited = new Set<string>();
+  const walk = (node: unknown, path: string): void => {
+    if (node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i += 1) walk(node[i], `${path}[${i}]`);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (typeof obj.$ref === "string") {
+      const target = schemaIndex.get(obj.$ref);
+      assert.ok(target !== undefined, `unindexed $ref ${obj.$ref} at ${path}`);
+      if (!visited.has(obj.$ref)) {
+        visited.add(obj.$ref);
+        walk(target, obj.$ref);
+      }
+      return;
+    }
+    if (obj.type === "string" || obj.const !== undefined) {
+      const closed =
+        obj.const !== undefined ||
+        Array.isArray(obj.enum) ||
+        typeof obj.format === "string" ||
+        (typeof obj.pattern === "string" && allowedPatterns.has(obj.pattern));
+      assert.ok(closed, `free-text string node at ${path}: ${JSON.stringify(obj)}`);
+      return;
+    }
+    for (const [k, v] of Object.entries(obj)) {
+      if (k === "properties" && v !== null && typeof v === "object") {
+        for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) walk(pv, `${path}.${pk}`);
+      } else if (k === "oneOf" || k === "items") {
+        walk(v, `${path}.${k}`);
+      }
+    }
+  };
+  for (const rootId of [
+    "urn:factory:human-desk:HumanStepRequest:1",
+    "urn:factory:human-desk:HumanReportRef:1",
+    "urn:factory:human-desk:HumanStepCancelledSignal:1",
+    "urn:factory:human-desk:HumanStepWithdrawnSignal:1",
+    "urn:factory:human-desk:HumanStepRequestedSignal:1",
+    "urn:factory:human-desk:HumanStepClosedSignal:1",
+  ]) {
+    const root = schemaIndex.get(rootId);
+    assert.ok(root !== undefined, `missing root schema ${rootId}`);
+    walk(root, rootId);
+  }
+});
+
+// Why: openStep resolves reminder, re-check and reconcile schedules; recheckAfterMs, remindAfterMs
+// and reconcileIntervalMs must accept any positive millisecond interval with no invented count cap,
+// matching the positive duration bounds of human_step.remind_schedule and reconcile.interval.
+test("settings schedule bounds and OpenStepResult accept positive intervals with no invented count caps", () => {
   const openBase = {
     stepId: "hs-1",
     instructionsRef: "inst-1",
@@ -644,60 +834,53 @@ test("settings schedule bounds and OpenStepResult accept the same reminder count
     reconcileIntervalMs: 300_000,
   };
 
-  // Reminder counts: 0 rejected, 1 accepted, 16 accepted, 17 rejected in both settings and OpenStepResult.
+  // Empty schedules are rejected everywhere.
   assert.equal(validateSettingsPatchForProject({ "human_step.remind_schedule": [] }), false);
   assert.equal(validateOpenStepResult({ ...openBase, remindAfterMs: [] }), false);
+  assert.equal(validateOpenStepResult({ ...openBase, recheckAfterMs: [] }), false);
 
-  assert.equal(validateSettingsPatchForProject({ "human_step.remind_schedule": ["1s"] }), true);
-  assert.equal(validateOpenStepResult({ ...openBase, remindAfterMs: [1_000] }), true);
-
+  // Recheck schedules: positive ms (including sub-second) and arbitrary length (> 16) are accepted.
   assert.equal(
-    validateSettingsPatchForProject({ "human_step.remind_schedule": Array.from({ length: 16 }, () => "1h") }),
+    validateOpenStepResult({ ...openBase, recheckAfterMs: [1, 500, 2_000, 5_000] }),
     true,
+    "recheckAfterMs must accept positive sub-second intervals",
   );
   assert.equal(
-    validateOpenStepResult({ ...openBase, remindAfterMs: Array.from({ length: 16 }, () => 3_600_000) }),
+    validateOpenStepResult({ ...openBase, recheckAfterMs: Array.from({ length: 17 }, () => 2_000) }),
     true,
+    "recheckAfterMs must not impose an invented 16-item cap",
   );
+  assert.equal(
+    validateOpenStepResult({ ...openBase, recheckAfterMs: [0, 2_000] }),
+    false,
+    "recheckAfterMs must reject 0ms",
+  );
+
+  // Reminder counts: 1 and 17+ are accepted in both settings and OpenStepResult.
+  assert.equal(validateSettingsPatchForProject({ "human_step.remind_schedule": ["500ms"] }), true);
+  assert.equal(validateOpenStepResult({ ...openBase, remindAfterMs: [500] }), true);
 
   assert.equal(
     validateSettingsPatchForProject({ "human_step.remind_schedule": Array.from({ length: 17 }, () => "1h") }),
-    false,
+    true,
+    "human_step.remind_schedule must not impose an invented 16-item cap",
   );
   assert.equal(
     validateOpenStepResult({ ...openBase, remindAfterMs: Array.from({ length: 17 }, () => 3_600_000) }),
-    false,
+    true,
+    "remindAfterMs must not impose an invented 16-item cap",
   );
 
-  // Intervals: < 1000ms rejected and >= 1000ms accepted in both settings and OpenStepResult.
-  for (const [dur, ms] of [
-    ["0ms", 0],
-    ["500ms", 500],
-    ["999ms", 999],
-  ] as const) {
-    assert.equal(
-      validateSettingsPatchForProject({ "human_step.remind_schedule": [dur] }),
-      false,
-      `remind_schedule must reject ${dur}`,
-    );
-    assert.equal(
-      validateOpenStepResult({ ...openBase, remindAfterMs: [ms] }),
-      false,
-      `remindAfterMs must reject ${ms}`,
-    );
-    assert.equal(
-      validateSettingsPatchForMachine({ "reconcile.interval": dur }),
-      false,
-      `reconcile.interval must reject ${dur}`,
-    );
-    assert.equal(
-      validateOpenStepResult({ ...openBase, reconcileIntervalMs: ms }),
-      false,
-      `reconcileIntervalMs must reject ${ms}`,
-    );
-  }
+  // Non-positive intervals (0ms) are rejected everywhere; positive intervals (>= 1ms) are accepted.
+  assert.equal(validateSettingsPatchForProject({ "human_step.remind_schedule": ["0ms"] }), false);
+  assert.equal(validateOpenStepResult({ ...openBase, remindAfterMs: [0] }), false);
+  assert.equal(validateSettingsPatchForMachine({ "reconcile.interval": "0ms" }), false);
+  assert.equal(validateOpenStepResult({ ...openBase, reconcileIntervalMs: 0 }), false);
 
   for (const [dur, ms] of [
+    ["1ms", 1],
+    ["500ms", 500],
+    ["999ms", 999],
     ["1000ms", 1_000],
     ["1s", 1_000],
     ["5m", 300_000],
@@ -719,16 +902,6 @@ test("settings schedule bounds and OpenStepResult accept the same reminder count
       `reconcileIntervalMs must accept ${ms}`,
     );
   }
-
-  // Structural comparison: RemindSchedule and OpenStepResult.remindAfterMs declare identical item bounds.
-  const remindSchema = parse(
-    readFileSync(join(PACKAGE, "schemas", "human-desk", "RemindSchedule.schema.yaml"), "utf8"),
-  ) as { readonly minItems: number; readonly maxItems: number };
-  const openSchema = parse(
-    readFileSync(join(PACKAGE, "schemas", "human-desk", "OpenStepResult.schema.yaml"), "utf8"),
-  ) as { readonly properties: { readonly remindAfterMs: { readonly minItems: number; readonly maxItems: number } } };
-  assert.equal(remindSchema.minItems, openSchema.properties.remindAfterMs.minItems);
-  assert.equal(remindSchema.maxItems, openSchema.properties.remindAfterMs.maxItems);
 });
 
 // Why: only a human may be assigned a step, instructions must exist whenever the step waits for the
