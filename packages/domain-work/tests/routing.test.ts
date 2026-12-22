@@ -11,6 +11,8 @@ import {
   route,
   type SpawnInput,
   spawnOnAsk,
+  type ValidWorkType,
+  validateWorkType,
 } from "../src/index.ts";
 import { assignmentId, projectId, turnSeq } from "./ids.ts";
 
@@ -52,7 +54,14 @@ const edges: readonly Edge[] = [
   { edgeId: "redesign", from: "review", onOutcome: "failed", to: { variant: "stage", stageId: "design" } },
 ];
 
-const def: WorkDefinition = {
+/** Routing reads only definitions validateWorkType accepted. */
+function valid(definition: WorkDefinition): ValidWorkType {
+  const result = validateWorkType(definition);
+  assert.ok(result.ok, `test definition is invalid: ${JSON.stringify(result)}`);
+  return result.value;
+}
+
+const raw: WorkDefinition = {
   schemaVersion: 1,
   typeId: "feature",
   version: "2.0.1",
@@ -71,6 +80,7 @@ const def: WorkDefinition = {
   limits: { maxTransitions: 6 },
   lineageRules: { maximumDepth: 3 },
 };
+const def = valid(raw);
 
 function edge(id: string): Edge {
   const found = edges.find((e) => e.edgeId === id);
@@ -87,6 +97,14 @@ function decided(input: RouteInput) {
   assert.ok(result.ok, `route refused ${input.stageId}/${input.outcome}`);
   return result.value;
 }
+
+// Why: routing trusts the stage graph, so it takes only a definition validateWorkType accepted; a raw
+// one is a compile error (checked by typecheck), and the validated one routes as usual.
+test("routing takes only a validated definition", () => {
+  // @ts-expect-error: a raw WorkDefinition is not a ValidWorkType.
+  const unchecked: RouteInput = { ...at("design", "passed"), def: raw };
+  assert.equal(unchecked.def, raw);
+});
 
 // Why: step 1; only the edges leaving this stage on this outcome are candidates, whatever they lead to.
 test("candidate edges are those leaving the stage on the outcome", () => {
@@ -144,10 +162,10 @@ test("an edge at its cap takes its on-cap edge instead", () => {
 // Why: step 3; an on-cap edge can itself be at its cap; the chain is followed to the first edge below
 // its cap, and every capped edge on the way is recorded.
 test("an on-cap chain is followed past each capped edge", () => {
-  const chained: WorkDefinition = {
-    ...def,
-    edges: def.edges.map((e) => (e.edgeId === "review-escalate" ? { ...e, cap: 1, onCap: "redesign" } : e)),
-  };
+  const chained = valid({
+    ...raw,
+    edges: raw.edges.map((e) => (e.edgeId === "review-escalate" ? { ...e, cap: 1, onCap: "redesign" } : e)),
+  });
   const next = decided({
     ...at("review", "failed", { fix: 3, "review-escalate": 1 }),
     def: chained,
@@ -237,11 +255,11 @@ test("a later ladder step follows step 1 onto the on-cap edge", () => {
 // Why: a spawn whose cap redirects it onto a stage edge is a stage transition; the transition limit holds
 // for it as for any route, so the item escalates instead of taking one transition too many.
 test("a capped spawn redirected onto a stage edge past max_transitions escalates", () => {
-  const redirected: WorkDefinition = {
-    ...def,
-    edges: def.edges.map((e) => (e.edgeId === "spawn-bug" ? { ...e, onCap: "build-done" } : e)),
+  const redirected = valid({
+    ...raw,
+    edges: raw.edges.map((e) => (e.edgeId === "spawn-bug" ? { ...e, onCap: "build-done" } : e)),
     limits: { maxTransitions: 1 },
-  };
+  });
   assert.deepEqual(spawnOnAsk({ ...spawnAt(1, { "spawn-bug": 2, "design-done": 1 }), def: redirected }), {
     ok: true,
     value: { decision: "escalate", reason: "max_transitions" },
@@ -251,11 +269,11 @@ test("a capped spawn redirected onto a stage edge past max_transitions escalates
 // Why: edge IDs are pack data; one named like an inherited object property starts at zero, is counted,
 // and uses up the transition limit like any other.
 test("an edge named constructor is counted from zero and bounded by the limit", () => {
-  const named: WorkDefinition = {
-    ...def,
-    edges: def.edges.map((e) => (e.edgeId === "design-done" ? { ...e, edgeId: "constructor" } : e)),
+  const named = valid({
+    ...raw,
+    edges: raw.edges.map((e) => (e.edgeId === "design-done" ? { ...e, edgeId: "constructor" } : e)),
     limits: { maxTransitions: 1 },
-  };
+  });
   const first = decided({ ...at("design", "passed"), def: named });
   assert.ok(first.decision === "take");
   assert.deepEqual(first.counters, { constructor: 1 });

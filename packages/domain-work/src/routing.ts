@@ -4,6 +4,7 @@
 
 import type { Id, RequestIdentity, WorkDefinition } from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
+import type { ValidWorkType } from "./work-type.ts";
 
 /** An edge of a work definition: a route out of a stage on an exit outcome. */
 export type WorkEdge = WorkDefinition["edges"][number];
@@ -32,7 +33,7 @@ export interface EdgeTaken {
 }
 
 export interface RouteInput {
-  readonly def: WorkDefinition;
+  readonly def: ValidWorkType;
   readonly stageId: string;
   readonly outcome: string;
   readonly counters: EdgeCounters;
@@ -53,7 +54,7 @@ export interface NotACandidate {
 }
 
 /** The edges leaving `stageId` on `outcome`, in the definition's order. */
-export function candidateEdges(def: WorkDefinition, stageId: string, outcome: string): readonly WorkEdge[] {
+export function candidateEdges(def: ValidWorkType, stageId: string, outcome: string): readonly WorkEdge[] {
   return def.edges.filter((e) => e.from === stageId && e.onOutcome === outcome);
 }
 
@@ -87,7 +88,7 @@ export type SpawnTarget =
   { readonly variant: "spawn"; readonly typeId: string } | { readonly variant: "task"; readonly role: string };
 
 export interface SpawnInput {
-  readonly def: WorkDefinition;
+  readonly def: ValidWorkType;
   readonly stageId: string;
   readonly target: SpawnTarget;
   readonly intent: SpawnIntent;
@@ -148,7 +149,7 @@ function sameTarget(to: WorkEdge["to"], target: SpawnTarget): boolean {
  */
 function take(
   input: {
-    readonly def: WorkDefinition;
+    readonly def: ValidWorkType;
     readonly stageId: string;
     readonly counters: EdgeCounters;
     readonly extensions: readonly EdgeExtension[];
@@ -187,7 +188,7 @@ function extra(extensions: readonly EdgeExtension[], edgeId: string): number {
 }
 
 /** Taking `edge` would be a stage-to-stage transition past `limits.maxTransitions`. */
-function pastTransitionLimit(def: WorkDefinition, counters: EdgeCounters, edge: WorkEdge): boolean {
+function pastTransitionLimit(def: ValidWorkType, counters: EdgeCounters, edge: WorkEdge): boolean {
   if (edge.to.variant !== "stage") return false;
   const taken = def.edges
     .filter((e) => e.to.variant === "stage")

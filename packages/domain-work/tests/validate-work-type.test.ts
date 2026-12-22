@@ -3,18 +3,38 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { validateWorkType, type WorkTypeDefinition } from "../src/index.ts";
+import type { WorkDefinition } from "@acharapakha/factory-contracts";
+import { validateWorkType } from "../src/index.ts";
 
-const definition: WorkTypeDefinition = {
+type Edge = WorkDefinition["edges"][number];
+
+function stageEdge(edgeId: string, from: string, to: string): Edge {
+  return { edgeId, from, onOutcome: "passed", to: { variant: "stage", stageId: to } };
+}
+
+function outputs(...ids: string[]): WorkDefinition["requiredOutputs"] {
+  return ids.map((outputId) => ({ outputId, stageId: "build" }));
+}
+
+const definition: WorkDefinition = {
+  schemaVersion: 1,
   typeId: "feature",
-  version: 1,
+  version: "1.0.0",
   initialStage: "plan",
-  stages: [{ id: "plan" }, { id: "build" }],
+  stages: [{ stageId: "plan" }, { stageId: "build" }],
   edges: [
-    { from: "plan", to: "build" },
-    { from: "build", to: "plan" },
+    stageEdge("planned", "plan", "build"),
+    stageEdge("replan", "build", "plan"),
+    { edgeId: "done", from: "build", onOutcome: "shipped", to: { variant: "terminate", outcomeId: "delivered" } },
   ],
-  requiredOutputs: ["pull_request", "test_report"],
+  requiredOutputs: outputs("pull_request", "test_report"),
+  humanCheckpoints: [],
+  permittedEffectClasses: [],
+  completionPredicates: [],
+  terminationOutcomes: [{ outcomeId: "delivered", successful: true }],
+  linkedAdmissionRules: [],
+  limits: { maxTransitions: 10 },
+  lineageRules: { maximumDepth: 3 },
 };
 
 // Why: the main path; a well-formed definition comes back unchanged, now typed as valid.
@@ -34,7 +54,10 @@ test("a definition without stages is refused", () => {
 
 // Why: two stages with one id make every edge to that id ambiguous.
 test("a duplicate stage id is refused", () => {
-  const result = validateWorkType({ ...definition, stages: [{ id: "plan" }, { id: "build" }, { id: "plan" }] });
+  const result = validateWorkType({
+    ...definition,
+    stages: [{ stageId: "plan" }, { stageId: "build" }, { stageId: "plan" }],
+  });
   assert.deepEqual(result, { ok: false, error: [{ error: "duplicate_stage", stageId: "plan" }] });
 });
 
@@ -48,10 +71,7 @@ test("an initial stage that is not declared is refused", () => {
 test("an edge to or from an undeclared stage is refused, once per bad end", () => {
   const result = validateWorkType({
     ...definition,
-    edges: [
-      { from: "plan", to: "build" },
-      { from: "review", to: "ship" },
-    ],
+    edges: [stageEdge("planned", "plan", "build"), stageEdge("stray", "review", "ship")],
   });
   assert.deepEqual(result, {
     ok: false,
@@ -64,13 +84,13 @@ test("an edge to or from an undeclared stage is refused, once per bad end", () =
 
 // Why: a repeated required output would demand the same evidence twice before delivery.
 test("a duplicate required output is refused", () => {
-  const result = validateWorkType({ ...definition, requiredOutputs: ["pull_request", "pull_request"] });
+  const result = validateWorkType({ ...definition, requiredOutputs: outputs("pull_request", "pull_request") });
   assert.deepEqual(result, { ok: false, error: [{ error: "duplicate_required_output", output: "pull_request" }] });
 });
 
 // Why: errors accumulate; one pass reports every problem with the definition.
 test("several problems are reported together", () => {
-  const result = validateWorkType({ ...definition, initialStage: "triage", requiredOutputs: ["a", "a"] });
+  const result = validateWorkType({ ...definition, initialStage: "triage", requiredOutputs: outputs("a", "a") });
   assert.deepEqual(result, {
     ok: false,
     error: [
