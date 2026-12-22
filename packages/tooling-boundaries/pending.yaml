@@ -11,6 +11,9 @@ broker:
 check-in:
   implementer:
     - checkIn.assess.v1
+    - checkIn.prepare.v1
+  caller:
+    - pipeline.validatorRequested.v1
 context:
   implementer:
     - context.recordSummary.v1
@@ -19,6 +22,7 @@ human-desk:
   implementer:
     - approval.request.v1
     - humanDesk.HumanStepWorkflow.v1
+    - humanDesk.checkInQuestion.v1
     - humanDesk.notifyStep.v1
     - humanDesk.observeStep.v1
     - humanDesk.openStep.v1
@@ -41,7 +45,9 @@ human-desk:
     - humanDesk.reportReceived.v1
     - humanDesk.stepCancelled.v1
     - humanDesk.withdrawWaiter.v1
+    - messaging.publishOwner.v1
     - pipeline.approvalResolved.v1
+    - pipeline.checkInAnswered.v1
     - pipeline.humanStepClosed.v1
     - pipeline.humanStepRequested.v1
     - releases.approvalResolved.v1
@@ -61,22 +67,35 @@ messaging:
   implementer:
     - messaging.bindBatch.v1
     - messaging.present.v1
+    - messaging.publishOwner.v1
     - messaging.redirect.v1
+    - messaging.resolveWait.v1
     - messaging.scanMailbox.v1
   caller:
+    - pipeline.checkInDue.v1
     - session.mailboxReady.v1
 pipeline:
   implementer:
+    - pipeline.checkInAdviceAccepted.v1
+    - pipeline.checkInAnswered.v1
+    - pipeline.checkInDue.v1
+    - pipeline.checkInTurnClosed.v1
     - pipeline.leaseDenied.v1
     - pipeline.leaseGranted.v1
     - pipeline.linkedOutcome.v1
     - pipeline.recordTransition.v1
     - pipeline.snapshotActivated.v1
+    - pipeline.spawnRequested.v1
+    - pipeline.validatorRequested.v1
   caller:
+    - checkIn.prepare.v1
+    - humanDesk.checkInQuestion.v1
     - intake.admitLinked.v1
     - knowledge.recordAdr.v1
     - lease.acquire.v1
+    - messaging.publishOwner.v1
     - messaging.redirect.v1
+    - messaging.resolveWait.v1
     - pipeline.linkedOutcome.v1
     - pipeline.ownerCommand.v1
     - publication.plan.v1
@@ -86,12 +105,20 @@ pipeline:
     - remediation.rebuildDerived.v1
     - remediation.tombstone.v1
     - remediation.verifyRotation.v1
+    - session.checkInGate.v1
+    - session.spawnResolved.v1
     - settings.recordItemExtension.v1
   receiver:
+    - pipeline.checkInAdviceAccepted.v1
+    - pipeline.checkInAnswered.v1
+    - pipeline.checkInDue.v1
+    - pipeline.checkInTurnClosed.v1
     - pipeline.leaseDenied.v1
     - pipeline.leaseGranted.v1
     - pipeline.linkedOutcome.v1
     - pipeline.snapshotActivated.v1
+    - pipeline.spawnRequested.v1
+    - pipeline.validatorRequested.v1
 projects:
   implementer:
     - projects.create.v1
@@ -185,6 +212,7 @@ session:
   implementer:
     - session.RunWorkflow.v1
     - session.abandonTurn.v1
+    - session.checkInGate.v1
     - session.commitTurn.v1
     - session.fenceAttempt.v1
     - session.mailboxReady.v1
@@ -199,6 +227,7 @@ session:
     - session.runFenced.v1
     - session.runTurn.v1
     - session.snapshotActivated.v1
+    - session.spawnResolved.v1
     - session.teardown.v1
   caller:
     - checkIn.assess.v1
@@ -206,7 +235,12 @@ session:
     - messaging.bindBatch.v1
     - messaging.present.v1
     - messaging.redirect.v1
+    - messaging.resolveWait.v1
     - messaging.scanMailbox.v1
+    - pipeline.checkInAdviceAccepted.v1
+    - pipeline.checkInDue.v1
+    - pipeline.checkInTurnClosed.v1
+    - pipeline.spawnRequested.v1
     - recovery.ingestJournal.v1
     - releases.resolveRuntime.v1
     - scheduling.admit.v1
@@ -228,10 +262,12 @@ session:
     - usage.observe.v1
     - usage.quotaState.v1
   receiver:
+    - session.checkInGate.v1
     - session.mailboxReady.v1
     - session.runCommand.v1
     - session.runFenced.v1
     - session.snapshotActivated.v1
+    - session.spawnResolved.v1
 settings:
   implementer:
     - settings.recordItemExtension.v1

@@ -1,0 +1,12 @@
+{
+  "value": {
+    "variant": "sealed",
+    "triggerId": "trigger-1",
+    "inputDigest": "sha256:abababababababababababababababababababababababababababababababab",
+    "outcome": "nudge",
+    "rationaleRef": "rationale-1",
+    "evidenceRefs": [],
+    "adviceRef": "advice-1"
+  },
+  "rejectedBy": "schema"
+}

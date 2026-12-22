@@ -1,0 +1,31 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:check-in:ValidatorTaskResult:1
+title: ValidatorTaskResult
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The task identifies the same frozen input even when no validator is available.
+  Verify the sealed producer and resolve the references before acting. Only nudge and
+  switch_approach require and permit adviceRef.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, triggerId, inputDigest, outcome, rationaleRef, evidenceRefs]
+    properties:
+      variant: { const: sealed }
+      triggerId: { $ref: "urn:factory:common:Id:1" }
+      inputDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+      outcome: { $ref: "urn:factory:tools:AssessmentOutcome:1" }
+      rationaleRef: { $ref: "urn:factory:common:Id:1" }
+      evidenceRefs:
+        { type: array, minItems: 1, uniqueItems: true, x-factory-set: true, items: { $ref: "urn:factory:common:Id:1" } }
+      adviceRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, triggerId, inputDigest]
+    properties:
+      variant: { const: unavailable }
+      triggerId: { $ref: "urn:factory:common:Id:1" }
+      inputDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }

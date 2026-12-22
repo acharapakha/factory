@@ -1,0 +1,19 @@
+id: messaging.resolveWait.v1
+kind: activity
+execution: control
+owner: messaging
+callers:
+  - session.RunWorkflow
+  - pipeline.WorkItemWorkflow
+input: urn:factory:messaging:ResolveWaitRequest:1
+output: urn:factory:messaging:WaitDisposition:1
+identity: none
+authority: workflowControl
+evidence: []
+failures:
+  - invalid_request
+  - access_denied
+  - POLICY_STORE_UNAVAILABLE
+  - IDEMPOTENCY_CONFLICT
+lifecycle: draft
+version: 1.0.0

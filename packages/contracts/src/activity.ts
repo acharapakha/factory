@@ -4,35 +4,66 @@
 
 import { ACTIVITY_VALIDATORS } from "../documents/activity-validators.ts";
 import type { ActivityName, ActivityRef, AllActivities } from "../documents/temporal.ts";
-import type { ResolutionScope } from "../generated/types/releases/ResolutionScope.ts";
-import type { RuntimeResolution } from "../generated/types/releases/RuntimeResolution.ts";
-import type { SessionProbeRequest } from "../generated/types/session/SessionProbeRequest.ts";
-import type { SessionProbeResult } from "../generated/types/session/SessionProbeResult.ts";
-import type { GateAssessmentInput } from "../generated/types/ship/GateAssessmentInput.ts";
-import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
 import { type JsonValue, plainJson } from "./canonical.ts";
 import { checkSessionProbeResult } from "./rules-probe.ts";
 import { checkGateVerdict } from "./rules-ship.ts";
 
-/** Cross-input/output checks that require both the validated input and the validated output. */
-const ACTIVITY_PAIR_CHECKS: Partial<
-  Readonly<Record<ActivityName, (input: JsonValue, output: JsonValue) => readonly string[]>>
-> = {
-  "gate.assess.v1": (input, output) =>
-    checkGateVerdict(input as unknown as GateAssessmentInput, output as unknown as GateVerdict).map(
-      (v) => `${v.rule}: ${v.what}`,
-    ),
-  "releases.resolveRuntime.v1": (input, output) => {
-    const scope = input as unknown as ResolutionScope;
-    const result = output as unknown as RuntimeResolution;
-    return result.variant === "revocation_not_affecting" && scope.trigger.variant !== "runtime_revoked"
-      ? ["revocation_not_affecting requires a runtime_revoked trigger"]
-      : [];
+/**
+ * Cross-input/output checks that require both the validated input and the validated output. Each finding is
+ * `<field or rule>: <what>`; only the part before the colon leaves the process, so no result value can.
+ */
+const ACTIVITY_PAIR_CHECKS: {
+  readonly [N in ActivityName]?: (
+    input: Parameters<AllActivities[N]>[0],
+    output: Awaited<ReturnType<AllActivities[N]>>,
+  ) => readonly string[];
+} = {
+  "gate.assess.v1": (input, output) => checkGateVerdict(input, output).map((v) => `${v.rule}: ${v.what}`),
+  "checkIn.prepare.v1": (input, output) => {
+    if (input.triggerId !== undefined && output.triggerId !== input.triggerId)
+      return ["triggerId: changed during preparation"];
+    if (
+      output.offer &&
+      ["no_answer", "wait_cycle", "depth_exceeded", "forbidden_config_write"].includes(input.trigger)
+    ) {
+      return ["offer: an immediate check-in cannot have a collection offer"];
+    }
+    return [];
   },
-  "session.probe.v1": (input, output) =>
-    checkSessionProbeResult(input as unknown as SessionProbeRequest, output as unknown as SessionProbeResult).map(
-      (v) => `${v.rule}: ${v.what}`,
-    ),
+  "messaging.bindBatch.v1": (input, output) => {
+    const turn = input.logicalTurn;
+    const bound = output.logicalTurn;
+    if (
+      turn.projectId !== bound.projectId ||
+      turn.assignmentId !== bound.assignmentId ||
+      turn.logicalTurnSeq !== bound.logicalTurnSeq
+    ) {
+      return ["logicalTurn: the batch belongs to another"];
+    }
+    if (output.variant !== "empty" && input.objectiveRef !== undefined && input.objectiveRef !== output.objectiveRef) {
+      return ["objectiveRef: bound differs from requested"];
+    }
+    return [];
+  },
+  "messaging.present.v1": (input, output) =>
+    input.batchId === output.batchId ? [] : ["batchId: the presentation names another"],
+  "messaging.publishOwner.v1": (input, output) =>
+    output.variant === "posted" && input.messageId !== output.messageId ? ["messageId: posted another"] : [],
+  "messaging.resolveWait.v1": (input, output) => {
+    if (output.askId !== input.questionMessageId) return ["askId: must match questionMessageId"];
+    if ("target" in output && output.target.variant === "agent") {
+      const turn = output.target.spawnIntent?.requestIdentity.logicalTurn;
+      if (turn && (turn.projectId !== input.projectId || turn.assignmentId !== input.assignmentId)) {
+        return ["spawnIntent: belongs to another project or assignment"];
+      }
+    }
+    return [];
+  },
+  "releases.resolveRuntime.v1": (input, output) =>
+    output.variant === "revocation_not_affecting" && input.trigger.variant !== "runtime_revoked"
+      ? ["trigger: revocation_not_affecting requires runtime_revoked"]
+      : [],
+  "session.probe.v1": (input, output) => checkSessionProbeResult(input, output).map((v) => `${v.rule}: ${v.what}`),
 };
 
 /** Failure codes raised by implementActivity at the activity boundary. */
@@ -109,7 +140,10 @@ export function implementActivity<N extends ActivityName>(
     if (outputErrors.length > 0) {
       throw new ActivityContractError("contract_violation", name, outputErrors);
     }
-    const pairCheck = ACTIVITY_PAIR_CHECKS[name];
+    // Both snapshots have passed the validators for this same activity name.
+    const pairCheck = ACTIVITY_PAIR_CHECKS[name] as
+      | ((input: JsonValue, output: JsonValue) => readonly string[])
+      | undefined;
     if (pairCheck !== undefined) {
       const pairErrors = pairCheck(inputSnapshot, plainResult);
       if (pairErrors.length > 0) {

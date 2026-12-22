@@ -1,0 +1,11 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "trigger": "no_answer",
+    "sourceId": "ask-1",
+    "settingsRevision": "rev-1",
+    "evidenceCutRef": "cut-1"
+  },
+  "rejectedBy": "reserved-trigger"
+}

@@ -37,6 +37,11 @@ export const RULES = [
   "message-labels-retained",
   "ask-deadline",
   "check-in-reference-limit",
+  "assessment-trigger-source",
+  "reserved-trigger",
+  "validator-advice",
+  "delivery-disposition",
+  "wait-spawn-bound",
   "delivery-state",
   "adoption-keeps-request",
   "adoption-from-staged",
@@ -2042,6 +2047,83 @@ function checkInReferenceLimit(node: Readonly<Record<string, unknown>>, path: st
   return [];
 }
 
+/** An assessment carries only the source keys appropriate to its trigger. */
+function assessmentTriggerSource(
+  node: Readonly<Record<string, unknown>>,
+  path: string,
+  schemaId: string | undefined,
+): RuleViolation[] {
+  if (path !== "" || schemaId !== "urn:factory:check-in:AssessmentInput:1") return [];
+  const out: RuleViolation[] = [];
+  if ((node.trigger === "no_answer") !== (node.askId !== undefined)) {
+    out.push({ rule: "assessment-trigger-source", path: "/askId", what: "askId is required exactly for no_answer" });
+  }
+  if ((node.trigger === "wait_cycle") !== (node.denialEvidenceId !== undefined)) {
+    out.push({
+      rule: "assessment-trigger-source",
+      path: "/denialEvidenceId",
+      what: "denialEvidenceId is required exactly for wait_cycle",
+    });
+  }
+  return out;
+}
+
+/** These rules depend on the declared result or occurrence, not on unrelated objects with similar fields. */
+function pipelineRules(node: Readonly<Record<string, unknown>>, schemaId: string | undefined): RuleViolation[] {
+  const out: RuleViolation[] = [];
+  switch (schemaId) {
+    case "urn:factory:check-in:CheckInOccurrence:1":
+      if ((node.trigger === "no_answer" || node.trigger === "spend_fraction") && node.triggerId === undefined) {
+        out.push({ rule: "reserved-trigger", path: "/triggerId", what: "the source already reserved a triggerId" });
+      }
+      break;
+    case "urn:factory:check-in:ValidatorTaskResult:1": {
+      const needsAdvice = node.outcome === "nudge" || node.outcome === "switch_approach";
+      if (node.variant === "sealed" && needsAdvice !== (node.adviceRef !== undefined)) {
+        out.push({
+          rule: "validator-advice",
+          path: "/adviceRef",
+          what: "adviceRef is required exactly for nudge or switch_approach",
+        });
+      }
+      break;
+    }
+    case "urn:factory:messaging:WaitDisposition:1": {
+      const spawn = isRecord(node.target) ? node.target.spawnIntent : undefined;
+      if (isRecord(spawn) && spawn.askId !== node.askId) {
+        out.push({
+          rule: "wait-spawn-bound",
+          path: "/target/spawnIntent/askId",
+          what: "spawnIntent must name this ask",
+        });
+      }
+      break;
+    }
+    case "urn:factory:messaging:BoundBatch:1":
+    case "urn:factory:messaging:PresentationDisposition:1": {
+      const ids = node.presentedDeliveryIds ?? node.deliveryIds;
+      if (!Array.isArray(ids)) break;
+      const included = new Set<unknown>(ids);
+      if (Array.isArray(node.strippedDeliveryIds) && node.strippedDeliveryIds.some((id) => !included.has(id))) {
+        out.push({
+          rule: "delivery-disposition",
+          path: "/strippedDeliveryIds",
+          what: "every stripped delivery must be presented",
+        });
+      }
+      if (Array.isArray(node.refused) && node.refused.some((r) => isRecord(r) && included.has(r.deliveryId))) {
+        out.push({
+          rule: "delivery-disposition",
+          path: "/refused",
+          what: "a refused delivery cannot be bound or presented",
+        });
+      }
+      break;
+    }
+  }
+  return out;
+}
+
 /** The redirect disposition each dead-addressee state records. */
 const REDIRECT_STATES: ReadonlyMap<unknown, string> = new Map([
   ["redirected", "role"],
@@ -2851,6 +2933,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...messageLabels(node, path),
       ...askDeadline(node, path),
       ...checkInReferenceLimit(node, path),
+      ...assessmentTriggerSource(node, path, context.schemaId),
       ...deliveryState(node, path),
       ...supersedesOther(node, path),
       ...receiptDisposition(node, path),
@@ -2906,7 +2989,9 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
     }
     for (const [key, child] of Object.entries(node)) visit(child, `${path}/${pointer(key)}`);
   };
-  if (isRecord(value)) out.push(...signalRules(value, context.schemaId));
+  if (isRecord(value)) {
+    out.push(...signalRules(value, context.schemaId), ...pipelineRules(value, context.schemaId));
+  }
   visit(value, "");
   const ids = projectIds(value).filter(([path]) => !instanceCitations.has(path));
   const [first] = ids;

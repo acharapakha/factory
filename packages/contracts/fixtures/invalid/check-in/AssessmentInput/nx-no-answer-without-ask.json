@@ -1,0 +1,9 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "triggerId": "trigger-1",
+    "trigger": "no_answer"
+  },
+  "rejectedBy": "assessment-trigger-source"
+}

@@ -1,0 +1,22 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:check-in:CheckInOccurrence:1
+title: CheckInOccurrence
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The source of a check-in occurrence handed to the item and verified on preparation. sourceId
+  identifies the committed source, including the ask for no_answer or the denial evidence for wait_cycle.
+type: object
+additionalProperties: false
+required: [projectId, itemId, trigger, sourceId, settingsRevision, evidenceCutRef]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  trigger: { $ref: "urn:factory:check-in:CheckInTrigger:1" }
+  sourceId: { $ref: "urn:factory:common:Id:1" }
+  triggerId: { $ref: "urn:factory:common:Id:1" }
+  settingsRevision: { $ref: "urn:factory:common:Id:1" }
+  evidenceCutRef: { $ref: "urn:factory:common:Id:1" }

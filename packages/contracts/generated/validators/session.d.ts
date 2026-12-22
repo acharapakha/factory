@@ -1,6 +1,7 @@
 import type { ErrorObject } from "ajv";
 import type { AssemblyReceipt } from "../types/session/AssemblyReceipt.ts";
 import type { AttemptRequest } from "../types/session/AttemptRequest.ts";
+import type { CheckInGateSignal } from "../types/session/CheckInGateSignal.ts";
 import type { CredentialIsolationEvidence } from "../types/session/CredentialIsolationEvidence.ts";
 import type { FenceReason } from "../types/session/FenceReason.ts";
 import type { JournalRef } from "../types/session/JournalRef.ts";
@@ -16,6 +17,7 @@ import type { RunTransitionReceipt } from "../types/session/RunTransitionReceipt
 import type { RunTransitionRequest } from "../types/session/RunTransitionRequest.ts";
 import type { SessionProbeRequest } from "../types/session/SessionProbeRequest.ts";
 import type { SessionProbeResult } from "../types/session/SessionProbeResult.ts";
+import type { SpawnResolvedSignal } from "../types/session/SpawnResolvedSignal.ts";
 import type { TeardownRequest } from "../types/session/TeardownRequest.ts";
 import type { TeardownResult } from "../types/session/TeardownResult.ts";
 import type { TurnAbandonDisposition } from "../types/session/TurnAbandonDisposition.ts";
@@ -33,6 +35,7 @@ interface Validator<T> {
 
 export declare const validateAssemblyReceipt: Validator<AssemblyReceipt>;
 export declare const validateAttemptRequest: Validator<AttemptRequest>;
+export declare const validateCheckInGateSignal: Validator<CheckInGateSignal>;
 export declare const validateCredentialIsolationEvidence: Validator<CredentialIsolationEvidence>;
 export declare const validateFenceReason: Validator<FenceReason>;
 export declare const validateJournalRef: Validator<JournalRef>;
@@ -48,6 +51,7 @@ export declare const validateRunTransitionReceipt: Validator<RunTransitionReceip
 export declare const validateRunTransitionRequest: Validator<RunTransitionRequest>;
 export declare const validateSessionProbeRequest: Validator<SessionProbeRequest>;
 export declare const validateSessionProbeResult: Validator<SessionProbeResult>;
+export declare const validateSpawnResolvedSignal: Validator<SpawnResolvedSignal>;
 export declare const validateTeardownRequest: Validator<TeardownRequest>;
 export declare const validateTeardownResult: Validator<TeardownResult>;
 export declare const validateTurnAbandonDisposition: Validator<TurnAbandonDisposition>;

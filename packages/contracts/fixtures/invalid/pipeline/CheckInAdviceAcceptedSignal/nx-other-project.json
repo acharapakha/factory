@@ -1,0 +1,10 @@
+{
+  "value": {
+    "projectId": "proj-2",
+    "assignmentId": "asg-1",
+    "triggerId": "trigger-1",
+    "accepted": false
+  },
+  "rejectedBy": "ref-in-project",
+  "projectId": "proj-1"
+}
