@@ -3,11 +3,10 @@ import type { Id } from "../common/Id.ts";
 import type { LogicalTurn } from "../common/LogicalTurn.ts";
 
 /**
- * Verify the live reservation before replay. Reject a superseded fence. Key the first binding by fence with replacesBatchId absent. On native adoption under a newer fence retain the turn, its bound batch, objective and ordered membership. Only after a stripped objective may the workflow name that batch in replacesBatchId. Verify the stored stripping decision for this turn and fence, then bind a new batch with a distinct ID or return empty without safe input. For each fence and replacesBatchId pair, replay the first answer on identical retries, including empty. Changed input for that key conflicts.
+ * Verify the live reservation before replay. Reject a superseded fence. For each logical turn and fence, replay the first binding on identical retries, including empty. Changed input for that pair conflicts. On native adoption under a newer fence retain the turn, batch ID, objective and ordered membership. A new turn gets its own binding and a distinct batch ID if nonempty.
  */
 export interface BatchRequest {
   logicalTurn: LogicalTurn;
   fence: Fence;
-  replacesBatchId?: Id;
   objectiveRef?: Id;
 }

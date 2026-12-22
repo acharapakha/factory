@@ -3,9 +3,10 @@ $id: urn:factory:session:AssemblyReceipt:1
 title: AssemblyReceipt
 $comment: "lifecycle: draft."
 description: >-
-  The stored assembly for the requesting attempt and generation. Provision verifies the entire receipt
-  against the authenticated launch binding before preparing resources. The ceiling reference identifies
-  stored policy and grants no access.
+  Provision once per fence (runId, attemptId and generation). Verify the stored receipt against the
+  authenticated launch binding before preparing resources. Retry the same preparation on the granted
+  host. Changed input for this fence conflicts. The ceiling reference identifies stored policy and
+  grants no access.
 type: object
 additionalProperties: false
 required:

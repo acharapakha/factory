@@ -1,7 +1,6 @@
 {
   "value": {
     "variant": "missing",
-    "kind": "turn",
     "logicalTurn": {
       "projectId": "proj-1",
       "assignmentId": "asg-1",
