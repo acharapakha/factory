@@ -198,7 +198,23 @@ importers:
         specifier: ^7.1.2
         version: 7.1.2
 
+  packages/connector-attach-tmux:
+    dependencies:
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+    devDependencies:
+      '@xterm/headless':
+        specifier: 6.0.0
+        version: 6.0.0
+
   packages/connector-secrets-file:
+    dependencies:
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+
+  packages/connector-stepup-local:
     dependencies:
       '@acharapakha/factory-ports':
         specifier: workspace:*
@@ -1122,6 +1138,9 @@ packages:
 
   '@webassemblyjs/wast-printer@1.14.1':
     resolution: {integrity: sha512-kPSSXE6De1XOR820C90RIo2ogvZG+c3KiHzqUoO/F34Y2shGzesfqv7o57xrxovZJH/MetF5UjroJ/R/3isoiw==}
+
+  '@xterm/headless@6.0.0':
+    resolution: {integrity: sha512-5Yj1QINYCyzrZtf8OFIHi47iQtI+0qYFPHmouEfG8dHNxbZ9Tb9YGSuLcsEwj9Z+OL75GJqPyJbyoFer80a2Hw==}
 
   '@xtuc/ieee754@1.2.0':
     resolution: {integrity: sha512-DX8nKgqcGwsc0eJSqYt5lwP4DH5FlHnmuWWBRy7X0NcaGR0ZtuyeESgMwTYVEtxmsNGY+qit4QYT/MIYTOTPeA==}
@@ -2418,6 +2437,8 @@ snapshots:
     dependencies:
       '@webassemblyjs/ast': 1.14.1
       '@xtuc/long': 4.2.2
+
+  '@xterm/headless@6.0.0': {}
 
   '@xtuc/ieee754@1.2.0': {}
 
