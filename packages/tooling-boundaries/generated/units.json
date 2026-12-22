@@ -20,6 +20,12 @@
       "package": "@acharapakha/factory-domain-handover"
     },
     {
+      "dir": "packages/domain-policy",
+      "kind": "domain",
+      "name": "policy",
+      "package": "@acharapakha/factory-domain-policy"
+    },
+    {
       "dir": "packages/domain-releases",
       "kind": "domain",
       "name": "releases",
