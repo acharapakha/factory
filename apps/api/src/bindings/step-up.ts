@@ -323,7 +323,8 @@ export async function enrollStepUp(options: EnrollStepUpOptions = {}): Promise<v
   const confirmCode = await terminal.readHidden("Enter a 6-digit code from your authenticator: ");
   const confirmAt = now();
   if (!isValidTime(confirmAt)) throw new StepUpSetupError("clock");
-  if (!(await accepts({ seed, recoveryHashes: [] }, confirmCode, confirmAt))) throw new StepUpSetupError("invalid_code");
+  if (!(await accepts({ seed, recoveryHashes: [] }, confirmCode, confirmAt)))
+    throw new StepUpSetupError("invalid_code");
 
   const recoveryHashes = recoveryCodes.map(hashRecoveryCode);
   const record: StoredStepUpRecord = {
