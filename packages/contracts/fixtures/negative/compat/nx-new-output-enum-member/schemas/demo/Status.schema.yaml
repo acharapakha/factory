@@ -1,6 +1,0 @@
-$schema: https://json-schema.org/draft/2020-12/schema
-$id: urn:factory:demo:Status:1
-title: Status
-description: Closed status enum with an added member.
-type: string
-enum: [open, closed, paused]

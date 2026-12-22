@@ -140,7 +140,17 @@ export function machinesCheck(root: string): readonly Finding[] {
 
   for (const mapping of MAPPINGS) {
     const schema = byId.get(mapping.schemaId);
-    if (schema === undefined) continue;
+    if (schema === undefined) {
+      out.push(
+        finding(
+          "missing-schema",
+          mapping.schemaId,
+          `mapped state schema ${mapping.schemaId} is missing or was renamed`,
+          "Restore the schema or update MAPPINGS in scripts/machines.ts",
+        ),
+      );
+      continue;
+    }
 
     const rawTarget =
       mapping.property === undefined
@@ -156,6 +166,17 @@ export function machinesCheck(root: string): readonly Finding[] {
           schema.file,
           `${mapping.schemaId}${mapping.property ? `.${mapping.property}` : ""} has no string enum`,
           "Declare an explicit string enum matching the state machine",
+        ),
+      );
+      continue;
+    }
+    if (targetNode["x-factory-open"] === true || "x-extensible-enum" in targetNode) {
+      out.push(
+        finding(
+          "open-enum",
+          schema.file,
+          `${mapping.schemaId}${mapping.property ? `.${mapping.property}` : ""} is marked open; state enums must stay closed`,
+          "Remove x-factory-open so the generated validator rejects states outside the machine",
         ),
       );
       continue;

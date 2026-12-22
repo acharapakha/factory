@@ -18,7 +18,8 @@ const USAGE = `Usage: contracts <command> [options]
             [--only <check>]   one of: ${[...CHECKS.keys()].join(", ")}
             [--json]           print {"findings":[{check,rule,file,what,fix}]} instead
             [--root <dir>]     package to check (default: this package)
-  compat    Check compatibility against published/ baselines (oasdiff + directional fixtures)
+  compat    Check compatibility against the base branch's published/ baseline (read via git)
+            [--base <ref>]     git ref to compare against (default: merge base with origin/main)
             [--oasdiff <bin>]  path to the oasdiff binary (default: oasdiff)
             [--json]           print {"findings":[{check,rule,file,what,fix}]} instead
             [--root <dir>]     package to check (default: this package)
@@ -38,6 +39,7 @@ async function main(argv: readonly string[]): Promise<void> {
         args: [...argv],
         options: {
           only: { type: "string" },
+          base: { type: "string" },
           oasdiff: { type: "string" },
           json: { type: "boolean", default: false },
           root: { type: "string", default: resolve(import.meta.dirname, "..") },
@@ -60,7 +62,9 @@ async function main(argv: readonly string[]): Promise<void> {
   }
   if (extra.length > 0) fail(`unexpected argument "${extra.join(" ")}"`);
   if (command === "generate") {
-    if (values.only !== undefined || values.oasdiff !== undefined || values.json) fail("generate takes only --root");
+    if (values.only !== undefined || values.base !== undefined || values.oasdiff !== undefined || values.json) {
+      fail("generate takes only --root");
+    }
     try {
       const count = await writeGenerated(values.root);
       process.stdout.write(`contracts: wrote ${count} file(s) to generated/\n`);
@@ -72,7 +76,9 @@ async function main(argv: readonly string[]): Promise<void> {
     return;
   }
   if (command === "baseline") {
-    if (values.only !== undefined || values.oasdiff !== undefined || values.json) fail("baseline takes only --root");
+    if (values.only !== undefined || values.base !== undefined || values.oasdiff !== undefined || values.json) {
+      fail("baseline takes only --root");
+    }
     try {
       const written = writeBaselines(values.root);
       process.stdout.write(`contracts: wrote ${written.length} file(s) to published/\n`);
@@ -85,7 +91,14 @@ async function main(argv: readonly string[]): Promise<void> {
     if (values.only !== undefined) fail("compat does not take --only");
     let findings: readonly Finding[];
     try {
-      findings = compatCheck(values.root, values.oasdiff === undefined ? {} : { oasdiffBin: values.oasdiff });
+      findings = compatCheck(
+        values.root,
+        {
+          ...(values.oasdiff !== undefined ? { oasdiffBin: values.oasdiff } : {}),
+          ...(values.base !== undefined ? { baseRef: values.base } : {}),
+        },
+        (line) => (values.json ? process.stderr : process.stdout).write(`${line}\n`),
+      );
     } catch (e) {
       fail(e instanceof Error ? e.message : String(e));
     }
@@ -97,7 +110,7 @@ async function main(argv: readonly string[]): Promise<void> {
     process.exitCode = findings.length > 0 ? 1 : 0;
     return;
   }
-  if (values.oasdiff !== undefined) fail("check does not take --oasdiff");
+  if (values.oasdiff !== undefined || values.base !== undefined) fail("check does not take --oasdiff or --base");
   if (values.only !== undefined && !CHECKS.has(values.only)) {
     fail(`unknown check "${values.only}"; known: ${[...CHECKS.keys()].join(", ")}`);
   }

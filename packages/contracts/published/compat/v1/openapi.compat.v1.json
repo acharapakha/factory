@@ -2,36 +2,6 @@
   "openapi": "3.1.0",
   "info": { "title": "Factory compat", "version": "1.0.0" },
   "paths": {
-    "/schemas/bootstrap/BootstrapProblem/v1": {
-      "post": {
-        "operationId": "BootstrapProblem_v1",
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BootstrapProblem_v1" } } }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BootstrapProblem_v1" } } }
-          }
-        }
-      }
-    },
-    "/schemas/bootstrap/VersionsResponse/v1": {
-      "post": {
-        "operationId": "VersionsResponse_v1",
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VersionsResponse_v1" } } }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VersionsResponse_v1" } } }
-          }
-        }
-      }
-    },
     "/schemas/commands/CommandDecline/v1": {
       "post": {
         "operationId": "CommandDecline_v1",
@@ -576,6 +546,21 @@
         }
       }
     },
+    "/schemas/effects/EffectProposal/v1": {
+      "post": {
+        "operationId": "EffectProposal_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EffectProposal_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EffectProposal_v1" } } }
+          }
+        }
+      }
+    },
     "/schemas/effects/EffectStep/v1": {
       "post": {
         "operationId": "EffectStep_v1",
@@ -587,6 +572,21 @@
           "200": {
             "description": "OK",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EffectStep_v1" } } }
+          }
+        }
+      }
+    },
+    "/schemas/effects/EffectStepPlan/v1": {
+      "post": {
+        "operationId": "EffectStepPlan_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EffectStepPlan_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EffectStepPlan_v1" } } }
           }
         }
       }
@@ -666,6 +666,21 @@
         }
       }
     },
+    "/schemas/effects/StepDispatchRequest/v1": {
+      "post": {
+        "operationId": "StepDispatchRequest_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StepDispatchRequest_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StepDispatchRequest_v1" } } }
+          }
+        }
+      }
+    },
     "/schemas/effects/StepDisposition/v1": {
       "post": {
         "operationId": "StepDisposition_v1",
@@ -681,6 +696,36 @@
         }
       }
     },
+    "/schemas/effects/StepProbeRequest/v1": {
+      "post": {
+        "operationId": "StepProbeRequest_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StepProbeRequest_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StepProbeRequest_v1" } } }
+          }
+        }
+      }
+    },
+    "/schemas/effects/StepReconciliation/v1": {
+      "post": {
+        "operationId": "StepReconciliation_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StepReconciliation_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StepReconciliation_v1" } } }
+          }
+        }
+      }
+    },
     "/schemas/events/Aggregate/v1": {
       "post": {
         "operationId": "Aggregate_v1",
@@ -692,6 +737,29 @@
           "200": {
             "description": "OK",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Aggregate_v1" } } }
+          }
+        }
+      }
+    },
+    "/schemas/events/FactEventOfSettingsSnapshotActivatedEvent/v1": {
+      "post": {
+        "operationId": "FactEventOfSettingsSnapshotActivatedEvent_v1",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/FactEventOfSettingsSnapshotActivatedEvent_v1" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/FactEventOfSettingsSnapshotActivatedEvent_v1" }
+              }
+            }
           }
         }
       }
@@ -752,6 +820,21 @@
           "200": {
             "description": "OK",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EvidenceAcceptance_v1" } } }
+          }
+        }
+      }
+    },
+    "/schemas/evidence/EvidenceBody/v1": {
+      "post": {
+        "operationId": "EvidenceBody_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EvidenceBody_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EvidenceBody_v1" } } }
           }
         }
       }
@@ -1999,6 +2082,21 @@
         }
       }
     },
+    "/schemas/usage/QuotaQuery/v1": {
+      "post": {
+        "operationId": "QuotaQuery_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/QuotaQuery_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/QuotaQuery_v1" } } }
+          }
+        }
+      }
+    },
     "/schemas/usage/QuotaState/v1": {
       "post": {
         "operationId": "QuotaState_v1",
@@ -2178,95 +2276,33 @@
           }
         }
       }
-    }
-  },
-  "components": {
-    "schemas": {
-      "BootstrapProblem_v1": {
-        "title": "BootstrapProblem",
-        "description": "The authentication and version-negotiation error, served as application/problem+json (RFC 9457). Frozen at major 1 so a client of any age decodes it: it refers to no other family, and the bootstrap-frozen check allows no change but new code values and documentation. Its code is open: a client keeps an unknown code as a string.",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["type", "title", "status", "code", "retryable", "correlationId"],
-        "properties": {
-          "type": {
-            "description": "urn:factory:problem:<code>.",
-            "type": "string",
-            "format": "uri",
-            "pattern": "^urn:factory:problem:[A-Za-z][A-Za-z0-9_]{0,63}$"
-          },
-          "title": {
-            "description": "A short summary of the code; the same for every occurrence (RFC 9457 §3.1.3).",
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200
-          },
-          "status": {
-            "description": "The HTTP status of the response that carries it.",
-            "type": "integer",
-            "minimum": 400,
-            "maximum": 599
-          },
-          "code": {
-            "description": "rate_limited is reserved; nothing produces it in major 1.",
-            "type": "string",
-            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
-            "x-factory-open": true,
-            "x-extensible-enum": [
-              "unauthenticated",
-              "client_too_old",
-              "unsupported_version",
-              "invalid_request",
-              "access_denied",
-              "rate_limited"
-            ]
-          },
-          "retryable": { "type": "boolean" },
-          "correlationId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
-          "requestedMajor": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
-          "minimumSupportedMajor": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
-          "currentMajor": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
-          "family": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
-          "upgradeHint": { "type": "string", "minLength": 1, "maxLength": 500 },
-          "retryAfterMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
-        }
-      },
-      "VersionsResponse_v1": {
-        "title": "VersionsResponse",
-        "description": "The answer of the public, unversioned GET /versions: the majors served per family. Frozen at major 1 like BootstrapProblem, so a client of any age can find a major it speaks.",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["bootstrap", "families"],
-        "properties": {
-          "bootstrap": { "const": 1 },
-          "families": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["family", "majors", "current", "deprecated"],
-              "properties": {
-                "family": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
-                "majors": {
-                  "description": "Every major served, current and deprecated ones included.",
-                  "type": "array",
-                  "items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
-                  "minItems": 1,
-                  "uniqueItems": true,
-                  "x-factory-set": true
-                },
-                "current": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
-                "deprecated": {
-                  "type": "array",
-                  "items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
-                  "uniqueItems": true,
-                  "x-factory-set": true
-                }
+    },
+    "/events/factory.settings.snapshot_activated.v1": {
+      "post": {
+        "operationId": "event_factory_settings_snapshot_activated_v1",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/FactEventOfSettingsSnapshotActivatedEvent_v1" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/FactEventOfSettingsSnapshotActivatedEvent_v1" }
               }
             }
           }
         }
-      },
+      }
+    }
+  },
+  "components": {
+    "schemas": {
       "CommandDecline_v1": {
         "title": "CommandDecline",
         "description": "Why the consumer of an accepted command declined it (a stale precondition, an invalid transition or a closed target), and the recovery it permits: a reference to it, or explicitly none. Content-free, so a machine receipt carries it too.",
@@ -2845,6 +2881,23 @@
           }
         }
       },
+      "EffectProposal_v1": {
+        "title": "EffectProposal",
+        "$comment": "lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.",
+        "description": "The input of effect.propose.v1: a logical effect operation to record under its command ID and operation key, with its step plan. A different input digest under the same key is an idempotency conflict. Each planned step is the planning part of an effect step, without receipt state or observations.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "scope", "operationKey", "effectClass", "inputDigest", "onPartial", "steps"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "scope": { "$ref": "#/components/schemas/Scope_v1" },
+          "operationKey": { "$ref": "#/components/schemas/Id_v1" },
+          "effectClass": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+          "inputDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+          "onPartial": { "type": "string", "enum": ["complete_forward", "compensate"] },
+          "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/components/schemas/EffectStepPlan_v1" } }
+        }
+      },
       "EffectStep_v1": {
         "title": "EffectStep",
         "description": "One independently observable step of an effect operation, unique under its operation and step ID. Its receipt state follows the effect_step machine. Its targetRef is its destination's (rule step-target-bound in src/rules.ts).",
@@ -2886,6 +2939,40 @@
             "items": { "$ref": "#/components/schemas/Id_v1" }
           },
           "completionEvidenceRef": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "EffectStepPlan_v1": {
+        "title": "EffectStepPlan",
+        "$comment": "lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.",
+        "description": "The planning part of an effect step, as a proposal states it: the step without its receipt state, observations or evidence. Its targetRef is its destination's (rule step-target-bound in src/rules.ts).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "stepId",
+          "dependsOn",
+          "targetRef",
+          "expectedTargetState",
+          "inputDigest",
+          "destination",
+          "probeContract",
+          "actionContract",
+          "completionContract"
+        ],
+        "properties": {
+          "stepId": { "$ref": "#/components/schemas/Id_v1" },
+          "dependsOn": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Id_v1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          },
+          "targetRef": { "$ref": "#/components/schemas/Id_v1" },
+          "expectedTargetState": { "$ref": "#/components/schemas/Id_v1" },
+          "inputDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+          "destination": { "$ref": "#/components/schemas/Destination_v1" },
+          "probeContract": { "$ref": "#/components/schemas/Id_v1" },
+          "actionContract": { "$ref": "#/components/schemas/Id_v1" },
+          "completionContract": { "$ref": "#/components/schemas/Id_v1" }
         }
       },
       "OperationState_v1": {
@@ -3006,6 +3093,31 @@
           "abandoned"
         ]
       },
+      "StepDispatchRequest_v1": {
+        "title": "StepDispatchRequest",
+        "$comment": "lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.",
+        "description": "The input of effect.dispatch.v1: dispatch one step of an operation for one dispatch attempt, rechecked under the current fence. A step that needs approval names the approval and the step-scope digest it consumes.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["operationId", "operationKey", "stepId", "scope", "dispatchAttemptId"],
+        "properties": {
+          "operationId": { "$ref": "#/components/schemas/Id_v1" },
+          "operationKey": { "$ref": "#/components/schemas/Id_v1" },
+          "stepId": { "$ref": "#/components/schemas/Id_v1" },
+          "scope": { "$ref": "#/components/schemas/Scope_v1" },
+          "dispatchAttemptId": { "$ref": "#/components/schemas/Id_v1" },
+          "fence": { "$ref": "#/components/schemas/Fence_v1" },
+          "approval": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["approvalId", "stepScopeDigest"],
+            "properties": {
+              "approvalId": { "$ref": "#/components/schemas/Id_v1" },
+              "stepScopeDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+            }
+          }
+        }
+      },
       "StepDisposition_v1": {
         "title": "StepDisposition",
         "description": "The reported outcome of one effect step, with the observations and evidence behind it.",
@@ -3021,6 +3133,55 @@
           "completionEvidenceRef": { "$ref": "#/components/schemas/Id_v1" },
           "recoveryRef": { "$ref": "#/components/schemas/Id_v1" }
         }
+      },
+      "StepProbeRequest_v1": {
+        "title": "StepProbeRequest",
+        "$comment": "lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.",
+        "description": "The input of effect.probe.v1: probe a step's target from the state the step is in, observed or reconciling. The result is a ProbeResult, or a ProbeFailure as its declared failure alternative.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["operationId", "stepId", "scope", "from"],
+        "properties": {
+          "operationId": { "$ref": "#/components/schemas/Id_v1" },
+          "stepId": { "$ref": "#/components/schemas/Id_v1" },
+          "scope": { "$ref": "#/components/schemas/Scope_v1" },
+          "from": { "type": "string", "enum": ["observed", "reconciling"] }
+        }
+      },
+      "StepReconciliation_v1": {
+        "title": "StepReconciliation",
+        "$comment": "lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.",
+        "description": "The input of effect.reconcile.v1: settle an uncertain step from a probe's evidence, within the reconcile budget, or by the owner's cited decision.",
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "operationId", "stepId", "scope", "probeEvidenceRef", "reconcileAttempt"],
+            "properties": {
+              "variant": { "const": "probe" },
+              "operationId": { "$ref": "#/components/schemas/Id_v1" },
+              "stepId": { "$ref": "#/components/schemas/Id_v1" },
+              "scope": { "$ref": "#/components/schemas/Scope_v1" },
+              "probeEvidenceRef": { "$ref": "#/components/schemas/Id_v1" },
+              "reconcileAttempt": { "type": "integer", "minimum": 1, "maximum": 1000 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "operationId", "stepId", "scope", "decision", "citationRef"],
+            "properties": {
+              "variant": { "const": "owner" },
+              "operationId": { "$ref": "#/components/schemas/Id_v1" },
+              "stepId": { "$ref": "#/components/schemas/Id_v1" },
+              "scope": { "$ref": "#/components/schemas/Scope_v1" },
+              "decision": { "type": "string", "enum": ["adopt", "retry", "abandon"] },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          }
+        ]
       },
       "Aggregate_v1": {
         "title": "Aggregate",
@@ -5662,6 +5823,18 @@
         "description": "The one shared measurement-quality enum. measured is a verified direct measurement; reported is a provider or harness assertion with no independent measurement; estimated is an inferred quantity. Quality, availability and freshness are independent.",
         "type": "string",
         "enum": ["measured", "reported", "estimated"]
+      },
+      "QuotaQuery_v1": {
+        "title": "QuotaQuery",
+        "$comment": "lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.",
+        "description": "The input of usage.quotaState.v1: the current quota state of one provider account. The activity reads the clock itself.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["provider", "providerAccountRef"],
+        "properties": {
+          "provider": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+          "providerAccountRef": { "$ref": "#/components/schemas/Id_v1" }
+        }
       },
       "QuotaState_v1": {
         "title": "QuotaState",
@@ -9553,6 +9726,56 @@
           "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
           "disclosureScopeRef": { "$ref": "#/components/schemas/Id_v1" },
           "released": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "FactEventOfSettingsSnapshotActivatedEvent_v1": {
+        "title": "FactEventOfSettingsSnapshotActivatedEvent",
+        "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "eventId",
+          "instanceId",
+          "projectId",
+          "type",
+          "schemaId",
+          "schemaVersion",
+          "aggregate",
+          "causation",
+          "correlationId",
+          "actor",
+          "producer",
+          "servingBuild",
+          "observedAt",
+          "committedAt",
+          "labels",
+          "provenanceRef",
+          "data"
+        ],
+        "properties": {
+          "eventId": { "$ref": "#/components/schemas/Id_v1" },
+          "instanceId": { "$ref": "#/components/schemas/Id_v1" },
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "type": {
+            "type": "string",
+            "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+          },
+          "schemaId": { "const": "urn:factory:settings:SettingsSnapshotActivatedEvent:1" },
+          "schemaVersion": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+          },
+          "aggregate": { "$ref": "#/components/schemas/Aggregate_v1" },
+          "causation": { "$ref": "#/components/schemas/Causation_v1" },
+          "correlationId": { "$ref": "#/components/schemas/Id_v1" },
+          "actor": { "$ref": "#/components/schemas/ActorRef_v1" },
+          "producer": { "$ref": "#/components/schemas/Id_v1" },
+          "servingBuild": { "$ref": "#/components/schemas/Id_v1" },
+          "observedAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "committedAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "labels": { "$ref": "#/components/schemas/Labels_v1" },
+          "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+          "data": { "$ref": "#/components/schemas/SettingsSnapshotActivatedEvent_v1" }
         }
       }
     }

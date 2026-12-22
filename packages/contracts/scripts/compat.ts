@@ -1,819 +1,610 @@
 // Compatibility gate (`contracts compat`) and baseline generator (`contracts baseline`).
-// Compares current schemas, HTTP OpenAPI documents and Temporal declarations against frozen
-// baselines in published/:
-// - runs oasdiff on public HTTP, instance HTTP and a synthetic compat OpenAPI 3.1 document
-//   (fails closed with `unavailable` when oasdiff is not installed);
-// - runs directional fixtures (old fixtures through new validators, new fixtures through old
-//   validators);
-// - checks declaration semantics digests, contract_lifecycle transitions, version bumps and
-//   historical_only fixture retention.
-// Purely added contracts pass without manual baseline edits; `contracts baseline` regenerates
-// all non-bootstrap baselines in one step, leaving the frozen published/bootstrap/v1/ untouched.
-// Dev-only.
+// Reads the trusted baseline from git (`--base`, default merge-base with origin/main), never from
+// working-tree files. Compares published schemas and everything they reach (draft or not), both
+// HTTP documents, declarations (identity, bindings, semantics, 1-step lifecycle, retirement
+// records, per-schema historical fixtures) and events (name and envelope). Dev-only.
 
 import { spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { parseDocument } from "yaml";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import { digest } from "../src/digest.ts";
 import formats from "../src/formats.ts";
+import { checkRules, validateRetirementReport } from "../src/index.ts";
+import {
+  CONTRACT_LIFECYCLE_EVENTS,
+  CONTRACT_LIFECYCLE_STATES,
+  type ContractLifecycleTag,
+  contractLifecycleStep,
+} from "../src/machines/contract_lifecycle.generated.ts";
 import type { Finding } from "./checks.ts";
 import { DOCUMENTS, formatJson } from "./documents.ts";
-import { closure } from "./events.ts";
+import { closure, EVENTS_FILE, type EventEntry, expandEventEnvelopes, loadEvents } from "./events.ts";
+import { loadValidFixtures, type ValidFixture } from "./fixtures.ts";
 import { bundle, expand, lintedSchemas, validatorAjv } from "./generate.ts";
 import { isTemplate } from "./profile.ts";
 import { type Authored, isJson, isObject, type Json, type JsonObject, parseId } from "./schemas.ts";
+import { loadDeclarations, outputsOf, TEMPORAL_DIR, type TemporalDeclaration } from "./temporal.ts";
 
-const CHECK = "compat";
-const PUBLISHED = "published";
-const SEVERITY_LEVELS = join(import.meta.dirname, "oasdiff-severity-levels.txt");
-const DOC_KEYS: ReadonlySet<string> = new Set(["description", "$comment", "examples"]);
-const DATA_KEYS: ReadonlySet<string> = new Set(["const", "enum", "examples"]);
-const NAME_KEYS: ReadonlySet<string> = new Set(["properties", "patternProperties"]);
+const PUB = "published";
+const BASELINE = "baseline.json";
+const COMPAT_REL = "compat/v1/openapi.compat.v1.json";
+const HTTP_SURFACES = ["public", "instance"] as const;
+const SEVERITY = join(import.meta.dirname, "oasdiff-severity-levels.txt");
+const DOC_KEYS = new Set(["description", "$comment", "examples"]);
+const DATA_KEYS = new Set(["const", "enum", "examples"]);
+const NAME_KEYS = new Set(["properties", "patternProperties"]);
+const DIGEST_KEYS = ["x-factory-digest", "x-factory-set"] as const;
+const FIX: Readonly<Record<string, string>> = {
+  unavailable: "Install oasdiff 1.46.0 (or pass --oasdiff) and provide a readable git --base ref",
+  blocked: "Fix upstream check findings first",
+  "baseline-invalid": "Repair the corrupted baseline on the base branch",
+  "baseline-modified": "Keep base baselines immutable; publish a new major or retire with a RetirementReport",
+  "missing-document": "Regenerate documents/ with contracts generate",
+  breaking: "Revert the breaking change or publish a new major version",
+  "oasdiff-error": "Ensure both OpenAPI 3.1 documents are valid",
+  "schema-removed": "Restore the schema or retire its major",
+  "digest-rule-changed": "Revert the x-factory-digest or x-factory-set change or publish a new major",
+  "directional-old-to-new": "Revert the breaking schema change or publish a new major",
+  "directional-new-to-old": "Revert the breaking schema change or publish a new major",
+  "declaration-removed": "Move to historical_only and add a valid retired/<family>/v<major>.json first",
+  "invalid-lifecycle-transition": "Follow one allowed step in contract_lifecycle",
+  "missing-retirement-record": "Add a valid RetirementReport with decision retire at retired/<family>/v<major>.json",
+  "missing-historical-fixtures": "Retain baseline fixtures for every affected schema",
+  "identity-changed": "Keep declaration identity stable on the same major",
+  "binding-changed": "Keep declaration input/output bindings stable on the same major",
+  "semantics-changed": "Revert the semantic change or publish a new major",
+  "version-bump-required": "Bump the version to match the required change level",
+  "event-removed": "Restore the event type or retire its major",
+  "event-binding-changed": "Keep event data schema and envelope stable on the same major",
+};
 
-interface BaselineFixture {
-  readonly name: string;
-  readonly value: Json;
-  readonly projectId?: string;
-}
-
-interface BaselineDeclaration {
+interface BaselineDecl {
   readonly id: string;
   readonly version: string;
   readonly lifecycle: string;
+  readonly identity: string;
   readonly input: string;
   readonly output: readonly string[];
   readonly semanticsDigest?: string;
 }
-
-interface BaselineManifest {
+interface BaselineEvent {
+  readonly type: string;
+  readonly version: string;
+  readonly data: string;
+  readonly envelope: string;
+}
+interface FamilyBaseline {
   readonly family: string;
   readonly major: number;
   readonly lifecycle: string;
-  readonly schemas: Readonly<Record<string, { readonly name: string; readonly digest: string }>>;
-  readonly declarations: Readonly<Record<string, BaselineDeclaration>>;
+  readonly schemas: Readonly<
+    Record<string, { readonly name: string; readonly digest: string; readonly schema: JsonObject }>
+  >;
+  readonly declarations: Readonly<Record<string, BaselineDecl>>;
+  readonly fixtures: Readonly<Record<string, readonly ValidFixture[]>>;
+}
+interface BaselineDoc {
+  readonly version: 1;
+  readonly compat: string;
+  readonly http: readonly string[];
+  readonly files: Readonly<Record<string, string>>;
+  readonly families: Readonly<Record<string, FamilyBaseline>>;
+  readonly events: Readonly<Record<string, BaselineEvent>>;
+}
+export interface CompatOptions {
+  readonly oasdiffBin?: string;
+  readonly baseRef?: string;
 }
 
-interface LoadedDecl {
-  readonly file: string;
-  readonly id: string;
-  readonly version: string;
-  readonly lifecycle: string;
-  readonly input: string;
-  readonly output: readonly string[];
-  readonly semanticsDigest?: string;
+const isBaseline = new Ajv2020({ strict: true }).compile<BaselineDoc>(
+  JSON.parse(readFileSync(join(import.meta.dirname, "baseline.schema.json"), "utf8")),
+);
+const fail = (rule: string, file: string, what: string): Finding => ({
+  check: "compat",
+  rule,
+  file,
+  what,
+  fix: FIX[rule] ?? "Fix the compatibility finding",
+});
+const isDraft = (s: JsonObject): boolean => typeof s.$comment === "string" && /\blifecycle:\s*draft\b/.test(s.$comment);
+const byKey = <T>(xs: readonly T[], k: (x: T) => string): T[] =>
+  [...xs].sort((a, b) => (k(a) < k(b) ? -1 : k(a) > k(b) ? 1 : 0));
+const parseJson = (text: string): Json | undefined => {
+  try {
+    const v: unknown = JSON.parse(text);
+    return isJson(v) ? v : undefined;
+  } catch {
+    return undefined;
+  }
+};
+const git = (root: string, args: readonly string[]) => {
+  const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  return { ok: r.status === 0 && r.error === undefined, out: r.stdout ?? "", err: r.stderr ?? r.error?.message ?? "" };
+};
+
+function collectPublished(root: string) {
+  const { schemas, settingsFindings } = lintedSchemas(root);
+  if (schemas === undefined) {
+    return settingsFindings.length > 0
+      ? settingsFindings.map((f) => `${f.check} ${f.rule} ${f.file}: ${f.what}. ${f.fix}`).join("\n")
+      : "profile or settings check has findings";
+  }
+  const declLoad = existsSync(join(root, TEMPORAL_DIR)) ? loadDeclarations(root) : { loaded: [], findings: [] };
+  if (declLoad.findings.length > 0) return "temporal declarations have findings";
+  const ev = existsSync(join(root, EVENTS_FILE)) ? loadEvents(root) : { events: [] };
+  if (Array.isArray(ev)) return "event catalogue has findings";
+  const { expanded, envelopes } =
+    ev.events.length > 0
+      ? expandEventEnvelopes(ev, schemas)
+      : { expanded: expand(schemas), envelopes: new Map<string, string>() };
+  const ids = new Set(expanded.map((s) => String(s.schema.$id)));
+  const roots = new Set<string>();
+  for (const s of expanded)
+    if (!isTemplate(s.schema) && s.family !== "bootstrap" && !isDraft(s.schema)) roots.add(String(s.schema.$id));
+  for (const { declaration: d } of declLoad.loaded)
+    if (d.lifecycle !== "draft") for (const id of [d.input, ...outputsOf(d)]) if (ids.has(id)) roots.add(id);
+  for (const envId of envelopes.values()) if (ids.has(envId)) roots.add(envId);
+  return {
+    expanded,
+    published: closure(expanded, [...roots].sort()),
+    decls: declLoad.loaded,
+    events: ev.events,
+    envelopes,
+  };
 }
 
-function finding(rule: string, file: string, what: string, fix: string): Finding {
-  return { check: CHECK, rule, file, what, fix };
-}
-
-/** A schema whose `$comment` marks it `lifecycle: draft` is free to change before publication. */
-export function isDraftSchema(schema: JsonObject): boolean {
-  return typeof schema.$comment === "string" && /\blifecycle:\s*draft\b/.test(schema.$comment);
-}
-
-/**
- * Builds the synthetic OpenAPI 3.1 compat document: every published (non-draft, non-template)
- * schema appears as both a request body (consumer side) and a 200 response (producer side),
- * with all transitive `$ref` targets bundled under `#/components/schemas/`.
- */
-export function buildCompatDocument(allExpanded: readonly Authored[]): JsonObject {
-  const published = allExpanded
-    .filter((s) => !isTemplate(s.schema) && !isDraftSchema(s.schema))
-    .sort((a, b) => (String(a.schema.$id) < String(b.schema.$id) ? -1 : 1));
-
-  const roots = published.map((s) => String(s.schema.$id));
+export function buildCompatDocument(
+  published: readonly Authored[],
+  events: readonly EventEntry[] = [],
+  envelopes: ReadonlyMap<string, string> = new Map(),
+): JsonObject {
   const paths: Record<string, JsonObject> = {};
-
-  for (const s of published) {
-    const id = String(s.schema.$id);
-    const parsed = parseId(id);
-    if (parsed === undefined) continue;
-    const component = `${parsed.name}_v${parsed.major}`;
-    const ref = { $ref: `#/components/schemas/${component}` };
-    const path = `/schemas/${parsed.family}/${parsed.name}/v${parsed.major}`;
+  const route = (path: string, operationId: string, component: string) => {
+    const schema = { $ref: `#/components/schemas/${component}` };
     paths[path] = {
       post: {
-        operationId: component,
-        requestBody: {
-          required: true,
-          content: { "application/json": { schema: ref } },
-        },
-        responses: {
-          "200": {
-            description: "OK",
-            content: { "application/json": { schema: ref } },
-          },
-        },
+        operationId,
+        requestBody: { required: true, content: { "application/json": { schema } } },
+        responses: { "200": { description: "OK", content: { "application/json": { schema } } } },
       },
     };
+  };
+  for (const s of byKey(published, (x) => String(x.schema.$id))) {
+    const p = s.family === "bootstrap" || isTemplate(s.schema) ? undefined : parseId(String(s.schema.$id));
+    if (p !== undefined)
+      route(`/schemas/${p.family}/${p.name}/v${p.major}`, `${p.name}_v${p.major}`, `${p.name}_v${p.major}`);
   }
-
+  for (const ev of byKey(events, (x) => x.type)) {
+    const p = parseId(envelopes.get(ev.type) ?? "");
+    if (p !== undefined) route(`/events/${ev.type}`, `event_${ev.type.replaceAll(".", "_")}`, `${p.name}_v${p.major}`);
+  }
   return {
     openapi: "3.1.0",
     info: { title: "Factory compat", version: "1.0.0" },
     paths,
-    components: {
-      schemas: bundle(closure(allExpanded, roots)),
-    },
+    components: { schemas: bundle(published) },
   };
 }
 
-/** Reads valid fixtures under `fixtures/valid/<family>/<Name>/*.json`. */
-function readValidFixtures(root: string, schemas: readonly Authored[]): Map<string, BaselineFixture[]> {
-  const byKey = new Map(schemas.map((s) => [`${s.family}/${s.name}`, String(s.schema.$id)]));
-  const out = new Map<string, BaselineFixture[]>();
-  const validRoot = join(root, "fixtures", "valid");
-  if (!existsSync(validRoot)) return out;
-
-  for (const family of readdirSync(validRoot).sort()) {
-    const famDir = join(validRoot, family);
-    if (family.startsWith(".") || !statSync(famDir).isDirectory()) continue;
-    for (const name of readdirSync(famDir).sort()) {
-      const shapeDir = join(famDir, name);
-      if (name.startsWith(".") || !statSync(shapeDir).isDirectory()) continue;
-      const id = byKey.get(`${family}/${name}`);
-      if (id === undefined) continue;
-      const list: BaselineFixture[] = [];
-      for (const file of readdirSync(shapeDir).sort()) {
-        if (!file.endsWith(".json") || file.startsWith(".")) continue;
-        const parsed: unknown = JSON.parse(readFileSync(join(shapeDir, file), "utf8"));
-        if (!isJson(parsed) || !isObject(parsed) || !("value" in parsed)) continue;
-        const projectId = typeof parsed.projectId === "string" ? parsed.projectId : undefined;
-        list.push({
-          name: file.slice(0, -5),
-          value: parsed.value,
-          ...(projectId !== undefined ? { projectId } : {}),
-        });
-      }
-      if (list.length > 0) out.set(id, list);
-    }
-  }
-  return out;
-}
-
-/** Loads Temporal declarations from `temporal/{activities,children,signals,updates}/*.yaml`. */
-function loadDeclarations(root: string): LoadedDecl[] {
-  const base = join(root, "temporal");
-  if (!existsSync(base)) return [];
-  const out: LoadedDecl[] = [];
-  for (const folder of ["activities", "children", "signals", "updates"]) {
-    const dir = join(base, folder);
-    if (!existsSync(dir) || !statSync(dir).isDirectory()) continue;
-    for (const file of readdirSync(dir).sort()) {
-      if (!file.endsWith(".yaml") || file.startsWith(".")) continue;
-      const rel = `temporal/${folder}/${file}`;
-      const doc = parseDocument(readFileSync(join(dir, file), "utf8"), { uniqueKeys: true, prettyErrors: false });
-      if (doc.errors.length > 0) continue;
-      const raw: unknown = doc.toJS();
-      if (!isJson(raw) || !isObject(raw)) continue;
-      const { id, version, lifecycle, input, output, semantics } = raw;
-      if (
-        typeof id !== "string" ||
-        typeof version !== "string" ||
-        typeof lifecycle !== "string" ||
-        typeof input !== "string"
-      ) {
-        continue;
-      }
-      const outs: string[] =
-        typeof output === "string"
-          ? [output]
-          : Array.isArray(output)
-            ? output.filter((x): x is string => typeof x === "string")
-            : [];
-      out.push({
-        file: rel,
-        id,
-        version,
-        lifecycle,
-        input,
-        output: outs,
-        ...(typeof semantics === "string" ? { semanticsDigest: digest(semantics) } : {}),
-      });
-    }
-  }
-  return out.sort((a, b) => (a.id < b.id ? -1 : 1));
-}
-
-function writeFormattedJson(path: string, value: unknown, rel: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, formatJson(value, rel));
-}
-
-/**
- * Generates `published/` baselines in one step, leaving the frozen `published/bootstrap/` untouched.
- * Returns the list of written paths relative to `root`.
- */
 export function writeBaselines(root: string): readonly string[] {
-  const { schemas, settingsFindings } = lintedSchemas(root);
-  if (schemas === undefined) {
-    const detail =
-      settingsFindings.length > 0
-        ? settingsFindings.map((f) => `${f.check} ${f.rule} ${f.file}: ${f.what}. ${f.fix}`).join("\n")
-        : "profile or settings check has findings; run `contracts check` first";
-    throw new Error(detail);
-  }
-
-  const expanded = expand(schemas);
-  const validFixtures = readValidFixtures(root, expanded);
-  const declarations = loadDeclarations(root).filter((d) => d.lifecycle !== "draft");
-
-  // Clean non-bootstrap baselines so stale files never linger; keep published/bootstrap untouched.
-  const pubDir = join(root, PUBLISHED);
-  if (existsSync(pubDir)) {
-    for (const entry of readdirSync(pubDir)) {
-      if (entry === "bootstrap") continue;
-      rmSync(join(pubDir, entry), { recursive: true, force: true });
+  const col = collectPublished(root);
+  if (typeof col === "string") throw new Error(col);
+  const validFx = loadValidFixtures(root, col.expanded);
+  const pubDir = join(root, PUB);
+  if (existsSync(pubDir))
+    for (const e of readdirSync(pubDir))
+      if (e !== "bootstrap") rmSync(join(pubDir, e), { recursive: true, force: true });
+  const files: Record<string, string> = {};
+  const write = (rel: string, data: Json): void => {
+    mkdirSync(dirname(join(pubDir, rel)), { recursive: true });
+    writeFileSync(join(pubDir, rel), formatJson(data, `${PUB}/${rel}`));
+    files[rel] = digest(data);
+  };
+  const http: string[] = [];
+  for (const s of HTTP_SURFACES) {
+    const src = join(root, DOCUMENTS, `openapi.${s}.v1.json`);
+    const parsed = existsSync(src) ? parseJson(readFileSync(src, "utf8")) : undefined;
+    if (parsed !== undefined) {
+      const rel = `http/v1/openapi.${s}.v1.json`;
+      write(rel, parsed);
+      http.push(rel);
     }
   }
+  write(COMPAT_REL, buildCompatDocument(col.published, col.events, col.envelopes));
 
-  const written: string[] = [];
-
-  // Include every published (non-draft, non-template) schema plus its transitive $ref closure
-  // so old baseline validators always resolve every reference.
-  const publishedRoots = expanded
-    .filter((s) => !isTemplate(s.schema) && !isDraftSchema(s.schema))
-    .map((s) => String(s.schema.$id));
-  const publishedSet = new Set(publishedRoots);
-  const closed = closure(expanded, publishedRoots);
-
-  // Group non-bootstrap schemas in the published closure by `<family>/v<major>`.
-  const groups = new Map<string, { family: string; major: number; schemas: Authored[] }>();
-  for (const s of closed) {
-    if (s.family === "bootstrap" || isTemplate(s.schema)) continue;
-    const parsed = parseId(String(s.schema.$id));
-    if (parsed === undefined) continue;
-    const key = `${parsed.family}/v${parsed.major}`;
-    const group = groups.get(key) ?? { family: parsed.family, major: parsed.major, schemas: [] };
-    group.schemas.push(s);
-    groups.set(key, group);
+  const groups = new Map<
+    string,
+    { family: string; major: number; schemas: Authored[]; decls: TemporalDeclaration[] }
+  >();
+  const groupOf = (family: string, major: number) => {
+    const key = `${family}/v${major}`;
+    const existing = groups.get(key);
+    if (existing !== undefined) return existing;
+    const created = { family, major, schemas: [] as Authored[], decls: [] as TemporalDeclaration[] };
+    groups.set(key, created);
+    return created;
+  };
+  for (const s of col.published) {
+    const p = s.family === "bootstrap" || isTemplate(s.schema) ? undefined : parseId(String(s.schema.$id));
+    if (p !== undefined) groupOf(p.family, p.major).schemas.push(s);
   }
-
-  // Group published declarations by their input schema's family and major.
-  const declsByGroup = new Map<string, BaselineDeclaration[]>();
-  for (const d of declarations) {
-    const parsed = parseId(d.input);
-    if (parsed === undefined) continue;
-    const key = `${parsed.family}/v${parsed.major}`;
-    const list = declsByGroup.get(key) ?? [];
-    list.push({
-      id: d.id,
-      version: d.version,
-      lifecycle: d.lifecycle,
-      input: d.input,
-      output: d.output,
-      ...(d.semanticsDigest !== undefined ? { semanticsDigest: d.semanticsDigest } : {}),
-    });
-    declsByGroup.set(key, list);
+  for (const { declaration: d } of col.decls) {
+    const p = d.lifecycle === "draft" ? undefined : parseId(d.input);
+    if (p !== undefined) groupOf(p.family, p.major).decls.push(d);
   }
-
-  for (const [key, group] of [...groups].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const sorted = [...group.schemas].sort((a, b) => (String(a.schema.$id) < String(b.schema.$id) ? -1 : 1));
-    const schemaMap: Record<string, JsonObject> = {};
-    const manifestSchemas: Record<string, { readonly name: string; readonly digest: string }> = {};
-    const fixtureMap: Record<string, readonly BaselineFixture[]> = {};
-
-    for (const s of sorted) {
+  const families: Record<string, JsonObject> = {};
+  for (const [key, g] of [...groups].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const schemas: Record<string, JsonObject> = {};
+    const fixtures: Record<string, Json[]> = {};
+    for (const s of byKey(g.schemas, (x) => String(x.schema.$id))) {
       const id = String(s.schema.$id);
-      schemaMap[id] = s.schema;
-      if (!publishedSet.has(id)) continue;
-      manifestSchemas[id] = { name: s.name, digest: digest(s.schema) };
-      const fx = validFixtures.get(id);
-      if (fx !== undefined && fx.length > 0) fixtureMap[id] = fx;
+      schemas[id] = { name: s.name, digest: digest(s.schema), schema: s.schema };
+      const fx = validFx.get(id);
+      if (fx !== undefined && fx.length > 0) {
+        fixtures[id] = fx.map((f) => ({
+          name: f.name,
+          value: f.value,
+          ...(f.projectId !== undefined ? { projectId: f.projectId } : {}),
+        }));
+      }
     }
+    const declarations = Object.fromEntries(
+      byKey(g.decls, (d) => d.id).map((d) => [
+        d.id,
+        {
+          id: d.id,
+          version: d.version,
+          lifecycle: d.lifecycle,
+          identity: d.identity,
+          input: d.input,
+          output: [...outputsOf(d)],
+          ...(d.semantics !== undefined ? { semanticsDigest: digest(d.semantics) } : {}),
+        },
+      ]),
+    );
+    families[key] = { family: g.family, major: g.major, lifecycle: "published", schemas, declarations, fixtures };
+  }
+  const events = Object.fromEntries(
+    byKey(col.events, (x) => x.type).flatMap((ev) => {
+      const envelope = col.envelopes.get(ev.type);
+      return envelope !== undefined ? [[ev.type, { type: ev.type, version: ev.version, data: ev.data, envelope }]] : [];
+    }),
+  );
+  writeFileSync(
+    join(pubDir, BASELINE),
+    formatJson({ version: 1, compat: COMPAT_REL, http, files, families, events }, `${PUB}/${BASELINE}`),
+  );
+  return [BASELINE, ...Object.keys(files)].map((r) => `${PUB}/${r}`).sort();
+}
 
-    const manifestDecls: Record<string, BaselineDeclaration> = {};
-    for (const d of declsByGroup.get(key) ?? []) {
-      manifestDecls[d.id] = d;
-    }
-
-    const manifest: BaselineManifest = {
-      family: group.family,
-      major: group.major,
-      lifecycle: "published",
-      schemas: manifestSchemas,
-      declarations: manifestDecls,
+function loadBaseFromGit(root: string, baseRef: string | undefined) {
+  const unavail = (what: string) => ({ status: "unavailable" as const, finding: fail("unavailable", PUB, what) });
+  const rev =
+    baseRef !== undefined
+      ? git(root, ["rev-parse", "--verify", `${baseRef}^{commit}`])
+      : git(root, ["merge-base", "HEAD", "origin/main"]);
+  if (!rev.ok) return unavail(`cannot resolve base ref ${baseRef ?? "origin/main"} (${rev.err.trim()})`);
+  const commit = rev.out.trim();
+  const pref = git(root, ["rev-parse", "--show-prefix"]);
+  if (!pref.ok) return unavail(`cannot inspect git prefix (${pref.err.trim()})`);
+  const pubPrefix = `${pref.out.trim()}${PUB}/`;
+  const tree = git(root, ["ls-tree", "-r", "--name-only", commit, "--", pubPrefix.slice(0, -1)]);
+  if (!tree.ok) return unavail(`cannot list ${pubPrefix} at ${commit} (${tree.err.trim()})`);
+  const allRels = tree.out
+    .split("\n")
+    .filter((l) => l.startsWith(pubPrefix))
+    .map((l) => l.slice(pubPrefix.length));
+  const nonBoot = allRels.filter((r) => !r.startsWith("bootstrap/"));
+  if (nonBoot.length === 0) return { status: "first-baseline" as const };
+  const show = (rel: string) => {
+    const r = git(root, ["show", `${commit}:${pubPrefix}${rel}`]);
+    return r.ok ? parseJson(r.out) : undefined;
+  };
+  const doc = show(BASELINE);
+  if (doc === undefined || !isBaseline(doc))
+    return {
+      status: "invalid" as const,
+      findings: [fail("baseline-invalid", `${PUB}/${BASELINE}`, "base baseline missing or malformed")],
     };
-
-    const dirRel = `${PUBLISHED}/${key}`;
-    for (const [name, data] of [
-      ["manifest.json", manifest],
-      ["schemas.json", schemaMap],
-      ["fixtures.json", fixtureMap],
-    ] as const) {
-      const rel = `${dirRel}/${name}`;
-      writeFormattedJson(join(root, rel), data, rel);
-      written.push(rel);
+  const findings: Finding[] = [];
+  const bad = (file: string, what: string) => findings.push(fail("baseline-invalid", `${PUB}/${file}`, what));
+  const rawFiles = new Map<string, Json>([[BASELINE, doc]]);
+  for (const s of HTTP_SURFACES)
+    if (!doc.http.includes(`http/v1/openapi.${s}.v1.json`)) bad(BASELINE, `omits http/v1/openapi.${s}.v1.json`);
+  for (const r of [doc.compat, ...doc.http]) if (!Object.hasOwn(doc.files, r)) bad(BASELINE, `files map omits ${r}`);
+  for (const r of nonBoot)
+    if (r !== BASELINE && !Object.hasOwn(doc.files, r)) bad(r, "untracked baseline file on base");
+  for (const [rel, exp] of Object.entries(doc.files)) {
+    const data = show(rel);
+    if (data === undefined) bad(rel, "missing or invalid JSON on base");
+    else if (digest(data) !== exp) bad(rel, "digest does not match baseline");
+    else rawFiles.set(rel, data);
+  }
+  const authored: Authored[] = [];
+  for (const rel of allRels.filter((r) => r.startsWith("bootstrap/v1/") && r.endsWith(".schema.json"))) {
+    const data = show(rel);
+    if (isObject(data) && typeof data.$id === "string")
+      authored.push({ file: `${PUB}/${rel}`, family: "bootstrap", name: rel.slice(13, -12), schema: data });
+  }
+  const schemas = new Map<string, JsonObject>();
+  const fixtures = new Map<string, readonly ValidFixture[]>();
+  for (const [key, fam] of Object.entries(doc.families)) {
+    for (const [id, e] of Object.entries(fam.schemas)) {
+      if (digest(e.schema) !== e.digest) bad(BASELINE, `digest mismatch for ${id} in ${key}`);
+      schemas.set(id, e.schema);
+      authored.push({ file: `${PUB}/${BASELINE}`, family: fam.family, name: e.name, schema: e.schema });
     }
+    for (const [id, list] of Object.entries(fam.fixtures)) fixtures.set(id, list);
   }
-
-  // Snapshot HTTP OpenAPI documents if present.
-  for (const surface of ["public", "instance"] as const) {
-    const src = join(root, DOCUMENTS, `openapi.${surface}.v1.json`);
-    if (!existsSync(src)) continue;
-    const rel = `${PUBLISHED}/http/v1/openapi.${surface}.v1.json`;
-    const parsed: unknown = JSON.parse(readFileSync(src, "utf8"));
-    writeFormattedJson(join(root, rel), parsed, rel);
-    written.push(rel);
-  }
-
-  // Snapshot the synthetic compat OpenAPI 3.1 document.
-  const compatRel = `${PUBLISHED}/compat/v1/openapi.compat.v1.json`;
-  writeFormattedJson(join(root, compatRel), buildCompatDocument(expanded), compatRel);
-  written.push(compatRel);
-
-  return written.sort();
+  return findings.length > 0
+    ? { status: "invalid" as const, findings }
+    : { status: "loaded" as const, doc, rawFiles, schemas, authored, fixtures };
 }
 
-/** Loads the contract_lifecycle transition graph from `machines/contract_lifecycle.machine.json`. */
-function loadLifecycleTransitions(root: string): Map<string, Set<string>> {
-  const local = join(root, "machines", "contract_lifecycle.machine.json");
-  const fallback = join(import.meta.dirname, "..", "machines", "contract_lifecycle.machine.json");
-  const path = existsSync(local) ? local : fallback;
-  const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
-  const edges = new Map<string, Set<string>>();
-  if (isJson(raw) && isObject(raw) && Array.isArray(raw.transitions)) {
-    for (const t of raw.transitions) {
-      if (isObject(t) && typeof t.from === "string" && typeof t.to === "string") {
-        const next = edges.get(t.from) ?? new Set<string>();
-        next.add(t.to);
-        edges.set(t.from, next);
-      }
-    }
-  }
-  return edges;
-}
-
-/** Whether `to` is reachable from `from` in the contract_lifecycle machine (including `from === to`). */
-function canReachLifecycle(edges: ReadonlyMap<string, ReadonlySet<string>>, from: string, to: string): boolean {
-  if (from === to) return true;
-  const seen = new Set<string>([from]);
-  const queue = [from];
-  while (queue.length > 0) {
-    const cur = queue.shift();
-    if (cur === undefined) break;
-    for (const next of edges.get(cur) ?? []) {
-      if (next === to) return true;
-      if (!seen.has(next)) {
-        seen.add(next);
-        queue.push(next);
-      }
-    }
-  }
-  return false;
-}
-
-type Position = "node" | "names" | "data";
-
-function childPosition(position: Position, key: string): Position {
-  if (position === "data") return "data";
-  if (position === "names") return "node";
-  if (DATA_KEYS.has(key)) return "data";
-  return NAME_KEYS.has(key) ? "names" : "node";
-}
-
-/** Whether two schemas are structurally equal (ignoring documentation-only keys on schema nodes). */
-function structurallyEqual(a: Json | undefined, b: Json | undefined, position: Position = "node"): boolean {
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((item, i) => structurallyEqual(item, b[i], position));
-  }
-  if (isObject(a) && isObject(b)) {
-    const skip = position === "node" ? DOC_KEYS : new Set<string>();
-    const keysA = Object.keys(a).filter((k) => !skip.has(k));
-    const keysB = Object.keys(b).filter((k) => !skip.has(k));
-    if (keysA.length !== keysB.length) return false;
-    return keysA.every((k) => Object.hasOwn(b, k) && structurallyEqual(a[k], b[k], childPosition(position, k)));
-  }
-  return a === b;
-}
-
-function parseSemver(version: string): readonly [number, number, number] | undefined {
-  const m = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version);
-  if (m === null) return undefined;
-  return [Number(m[1]), Number(m[2]), Number(m[3])];
-}
-
+type Pos = "node" | "names" | "data";
 type Bump = "none" | "patch" | "minor" | "major";
-
-function bumpRank(b: Bump): number {
-  return b === "none" ? 0 : b === "patch" ? 1 : b === "minor" ? 2 : 3;
-}
-
-function semverBump(oldVer: string, newVer: string): Bump {
-  const a = parseSemver(oldVer);
-  const b = parseSemver(newVer);
-  if (a === undefined || b === undefined) return "none";
-  if (b[0] > a[0]) return "major";
-  if (b[0] === a[0] && b[1] > a[1]) return "minor";
-  if (b[0] === a[0] && b[1] === a[1] && b[2] > a[2]) return "patch";
-  return "none";
-}
-
-/** Runs oasdiff on one (base, revision) OpenAPI pair. */
-function runOasdiff(
-  bin: string,
-  basePath: string,
-  revPath: string,
-  label: string,
-): { readonly unavailable: boolean; readonly findings: readonly Finding[] } {
-  const r = spawnSync(bin, ["breaking", "--fail-on", "WARN", "--severity-levels", SEVERITY_LEVELS, basePath, revPath], {
+const RANK: Readonly<Record<Bump, number>> = { none: 0, patch: 1, minor: 2, major: 3 };
+const nextPos = (p: Pos, k: string): Pos =>
+  p === "data" ? "data" : p === "names" ? "node" : DATA_KEYS.has(k) ? "data" : NAME_KEYS.has(k) ? "names" : "node";
+const structurallyEqual = (a: Json | undefined, b: Json | undefined, pos: Pos = "node"): boolean => {
+  if (Array.isArray(a) && Array.isArray(b))
+    return a.length === b.length && a.every((x, i) => structurallyEqual(x, b[i], pos));
+  if (!isObject(a) || !isObject(b)) return a === b;
+  const keys = (o: JsonObject) => Object.keys(o).filter((k) => pos !== "node" || !DOC_KEYS.has(k));
+  const ka = keys(a);
+  return (
+    ka.length === keys(b).length &&
+    ka.every((k) => Object.hasOwn(b, k) && structurallyEqual(a[k], b[k], nextPos(pos, k)))
+  );
+};
+const digestRuleChanged = (a: Json | undefined, b: Json | undefined, pos: Pos = "node"): boolean => {
+  if (Array.isArray(a) && Array.isArray(b)) return a.some((x, i) => digestRuleChanged(x, b[i], pos));
+  if (!isObject(a) || !isObject(b)) return false;
+  return (
+    (pos === "node" && DIGEST_KEYS.some((k) => a[k] !== b[k])) ||
+    Object.keys(a).some((k) => Object.hasOwn(b, k) && digestRuleChanged(a[k], b[k], nextPos(pos, k)))
+  );
+};
+const isStepAllowed = (from: string, to: string): boolean =>
+  from === to ||
+  ((CONTRACT_LIFECYCLE_STATES as readonly string[]).includes(from) &&
+    CONTRACT_LIFECYCLE_EVENTS.some((ev) =>
+      [false, true].some((g) => contractLifecycleStep(from as ContractLifecycleTag, ev, () => g)?.to === to),
+    ));
+const semverBump = (oldV: string, newV: string): Bump => {
+  const p = (v: string) => /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(v)?.slice(1).map(Number);
+  const [a, b] = [p(oldV), p(newV)];
+  if (!a || !b) return "none";
+  return (b[0] ?? 0) > (a[0] ?? 0)
+    ? "major"
+    : b[0] === a[0] && (b[1] ?? 0) > (a[1] ?? 0)
+      ? "minor"
+      : b[0] === a[0] && b[1] === a[1] && (b[2] ?? 0) > (a[2] ?? 0)
+        ? "patch"
+        : "none";
+};
+const hasValidRetirement = (root: string, family: string, major: number): boolean => {
+  const path = join(root, "retired", family, `v${major}.json`);
+  const raw = existsSync(path) ? parseJson(readFileSync(path, "utf8")) : undefined;
+  return (
+    raw !== undefined &&
+    validateRetirementReport(raw) &&
+    raw.decision === "retire" &&
+    raw.family === family &&
+    raw.major === major &&
+    checkRules(raw).length === 0
+  );
+};
+const runOasdiff = (bin: string, basePath: string, revPath: string, label: string): Finding[] => {
+  const r = spawnSync(bin, ["breaking", "--fail-on", "WARN", "--severity-levels", SEVERITY, basePath, revPath], {
     encoding: "utf8",
   });
-  if (r.error !== undefined) {
-    return {
-      unavailable: true,
-      findings: [
-        finding(
-          "unavailable",
-          "oasdiff",
-          `oasdiff could not run (${r.error.message})`,
-          "Install oasdiff 1.46.0 (or pass --oasdiff <path>) so compatibility checks can run",
-        ),
-      ],
-    };
-  }
-  if (r.status === 0) return { unavailable: false, findings: [] };
-  const detail = (r.stdout || r.stderr || `exited with status ${r.status}`).trim().split("\n").slice(0, 3).join("; ");
-  if (r.status === 1) {
-    return {
-      unavailable: false,
-      findings: [finding("breaking", label, detail, "Revert the breaking change or publish a new major version")],
-    };
-  }
-  return {
-    unavailable: false,
-    findings: [
-      finding(
-        "oasdiff-error",
-        label,
-        `oasdiff exited ${r.status ?? "null"}: ${detail}`,
-        "Check that both OpenAPI documents are valid OpenAPI 3.1",
-      ),
-    ],
-  };
-}
+  if (r.error !== undefined) return [fail("unavailable", "oasdiff", `oasdiff failed (${r.error.message})`)];
+  if (r.status === 0) return [];
+  const d = (r.stdout || r.stderr || `exited ${r.status}`).trim().split("\n").slice(0, 3).join("; ");
+  return [
+    fail(
+      r.status === 1 ? "breaking" : "oasdiff-error",
+      label,
+      r.status === 1 ? d : `oasdiff exited ${r.status ?? "null"}: ${d}`,
+    ),
+  ];
+};
 
-function parseManifest(raw: JsonObject): BaselineManifest | undefined {
-  if (typeof raw.family !== "string" || typeof raw.major !== "number" || typeof raw.lifecycle !== "string") {
-    return undefined;
-  }
-  const schemas: Record<string, { readonly name: string; readonly digest: string }> = {};
-  if (isObject(raw.schemas)) {
-    for (const [id, entry] of Object.entries(raw.schemas)) {
-      if (isObject(entry) && typeof entry.name === "string" && typeof entry.digest === "string") {
-        schemas[id] = { name: entry.name, digest: entry.digest };
-      }
-    }
-  }
-  const declarations: Record<string, BaselineDeclaration> = {};
-  if (isObject(raw.declarations)) {
-    for (const [id, entry] of Object.entries(raw.declarations)) {
-      if (
-        isObject(entry) &&
-        typeof entry.id === "string" &&
-        typeof entry.version === "string" &&
-        typeof entry.lifecycle === "string" &&
-        typeof entry.input === "string" &&
-        Array.isArray(entry.output)
-      ) {
-        declarations[id] = {
-          id: entry.id,
-          version: entry.version,
-          lifecycle: entry.lifecycle,
-          input: entry.input,
-          output: entry.output.filter((x): x is string => typeof x === "string"),
-          ...(typeof entry.semanticsDigest === "string" ? { semanticsDigest: entry.semanticsDigest } : {}),
-        };
-      }
-    }
-  }
-  return { family: raw.family, major: raw.major, lifecycle: raw.lifecycle, schemas, declarations };
-}
-
-export interface CompatOptions {
-  readonly oasdiffBin?: string;
-}
-
-/** Runs the full compatibility gate against `published/` baselines. */
-export function compatCheck(root: string, options: CompatOptions = {}): readonly Finding[] {
-  const { schemas } = lintedSchemas(root);
-  if (schemas === undefined) {
-    return [
-      finding(
-        "blocked",
-        "schemas",
-        "compatibility checks cannot run while profile or settings checks have findings",
-        "Fix the profile and settings findings first",
-      ),
-    ];
+export function compatCheck(
+  root: string,
+  options: CompatOptions = {},
+  report?: (line: string) => void,
+): readonly Finding[] {
+  const bin = options.oasdiffBin ?? "oasdiff";
+  const probe = spawnSync(bin, ["--version"], { encoding: "utf8" });
+  if (probe.error !== undefined) return [fail("unavailable", "oasdiff", `oasdiff failed (${probe.error.message})`)];
+  const col = collectPublished(root);
+  if (typeof col === "string") return [fail("blocked", "schemas", `blocked: ${col}`)];
+  const base = loadBaseFromGit(root, options.baseRef);
+  if (base.status === "unavailable") return [base.finding];
+  if (base.status === "invalid") return base.findings;
+  if (base.status === "first-baseline") {
+    report?.("compat: first baseline");
+    return [];
   }
 
   const out: Finding[] = [];
-  const pubDir = join(root, PUBLISHED);
-  const baseCompatPath = join(pubDir, "compat", "v1", "openapi.compat.v1.json");
-  if (!existsSync(baseCompatPath)) {
-    return [
-      finding(
-        "missing-baseline",
-        `${PUBLISHED}/compat/v1/openapi.compat.v1.json`,
-        "no published compatibility baseline exists",
-        'Run "pnpm --filter @acharapakha/factory-contracts run baseline" to create the baseline',
-      ),
-    ];
+  const push = (r: string, f: string, w: string) => out.push(fail(r, f, w));
+  const retired = new Set<string>();
+  for (const [key, m] of Object.entries(base.doc.families)) {
+    const ds = Object.values(m.declarations);
+    if (
+      (m.lifecycle === "historical_only" || (ds.length > 0 && ds.every((d) => d.lifecycle === "historical_only"))) &&
+      hasValidRetirement(root, m.family, m.major)
+    )
+      retired.add(key);
+  }
+  for (const [rel, baseJson] of base.rawFiles) {
+    const cur = existsSync(join(root, PUB, rel)) ? parseJson(readFileSync(join(root, PUB, rel), "utf8")) : undefined;
+    if (cur !== undefined && digest(cur) === digest(baseJson)) continue;
+    if (
+      rel === BASELINE &&
+      retired.size > 0 &&
+      isObject(cur) &&
+      isObject(baseJson) &&
+      isObject(cur.families) &&
+      isObject(baseJson.families) &&
+      Object.entries(baseJson.families).every(
+        ([k, f]) =>
+          retired.has(k) ||
+          (isObject(cur.families) &&
+            Object.hasOwn(cur.families, k) &&
+            cur.families[k] !== undefined &&
+            digest(cur.families[k]) === digest(f)),
+      )
+    ) {
+      continue;
+    }
+    push("baseline-modified", `${PUB}/${rel}`, "base baseline deleted or modified");
   }
 
-  const expanded = expand(schemas);
-  const currentById = new Map(expanded.map((s) => [String(s.schema.$id), s]));
-
-  // 1. Run oasdiff on public HTTP, instance HTTP and synthetic compat OpenAPI documents.
-  const oasdiffBin = options.oasdiffBin ?? "oasdiff";
-  const tmpDir = mkdtempSync(join(tmpdir(), "contracts-compat-"));
+  const tmp = mkdtempSync(join(tmpdir(), "contracts-compat-"));
   try {
-    const revCompatPath = join(tmpDir, "openapi.compat.v1.json");
-    writeFileSync(revCompatPath, JSON.stringify(buildCompatDocument(expanded), null, 2));
-
-    const pairs: { readonly label: string; readonly base: string; readonly rev: string }[] = [];
-    for (const surface of ["public", "instance"] as const) {
-      const base = join(pubDir, "http", "v1", `openapi.${surface}.v1.json`);
-      const rev = join(root, DOCUMENTS, `openapi.${surface}.v1.json`);
-      if (existsSync(base) && existsSync(rev)) {
-        pairs.push({ label: `${DOCUMENTS}/openapi.${surface}.v1.json`, base, rev });
+    const [revC, baseC] = [join(tmp, "rev.compat.json"), join(tmp, "base.compat.json")];
+    writeFileSync(revC, JSON.stringify(buildCompatDocument(col.published, col.events, col.envelopes)));
+    writeFileSync(baseC, JSON.stringify(base.rawFiles.get(base.doc.compat)));
+    for (const rel of base.doc.http) {
+      const docRel = `${DOCUMENTS}/${rel.split("/").at(-1)}`;
+      if (!existsSync(join(root, docRel))) {
+        push("missing-document", docRel, `missing ${docRel}`);
+        continue;
       }
+      const bPath = join(tmp, `base.${rel.replaceAll("/", "_")}`);
+      writeFileSync(bPath, JSON.stringify(base.rawFiles.get(rel)));
+      out.push(...runOasdiff(bin, bPath, join(root, docRel), docRel));
     }
-    pairs.push({ label: `${PUBLISHED}/compat/v1/openapi.compat.v1.json`, base: baseCompatPath, rev: revCompatPath });
-
-    for (const pair of pairs) {
-      const res = runOasdiff(oasdiffBin, pair.base, pair.rev, pair.label);
-      out.push(...res.findings);
-      if (res.unavailable) break;
-    }
+    out.push(...runOasdiff(bin, baseC, revC, `${PUB}/${base.doc.compat}`));
   } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true });
   }
 
-  // 2. Load all baseline family schemas, fixtures and manifests (plus frozen bootstrap schemas for $ref resolution).
-  const baselineAuthored: Authored[] = [];
-  const baselineSchemas = new Map<string, JsonObject>();
-  const publishedBaselineIds = new Set<string>();
-  const baselineFixtures = new Map<string, { readonly file: string; readonly fixtures: readonly BaselineFixture[] }>();
-  const baselineManifests = new Map<string, { readonly dir: string; readonly manifest: BaselineManifest }>();
-
-  const bootDir = join(pubDir, "bootstrap", "v1");
-  if (existsSync(bootDir)) {
-    for (const file of readdirSync(bootDir).sort()) {
-      if (!file.endsWith(".schema.json")) continue;
-      const parsed: unknown = JSON.parse(readFileSync(join(bootDir, file), "utf8"));
-      if (isJson(parsed) && isObject(parsed) && typeof parsed.$id === "string") {
-        baselineAuthored.push({
-          file: `${PUBLISHED}/bootstrap/v1/${file}`,
-          family: "bootstrap",
-          name: file.slice(0, -12),
-          schema: parsed,
-        });
-      }
+  const curById = new Map(col.expanded.map((s) => [String(s.schema.$id), s]));
+  const schemaToKey = new Map<string, string>();
+  for (const [key, m] of Object.entries(base.doc.families))
+    for (const id of Object.keys(m.schemas)) schemaToKey.set(id, key);
+  const breaking = new Set<string>();
+  for (const [id, famKey] of [...schemaToKey].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    if (retired.has(famKey)) continue;
+    const cur = curById.get(id);
+    const oldS = base.schemas.get(id);
+    if (cur === undefined) {
+      breaking.add(id);
+      push("schema-removed", id, `removed ${id}`);
+    } else if (oldS !== undefined && digestRuleChanged(oldS, cur.schema)) {
+      breaking.add(id);
+      push("digest-rule-changed", cur.file, `${id} changed digest annotation`);
     }
   }
-
-  for (const family of readdirSync(pubDir).sort()) {
-    if (family === "bootstrap" || family === "http" || family === "compat" || family.startsWith(".")) continue;
-    const famDir = join(pubDir, family);
-    if (!statSync(famDir).isDirectory()) continue;
-    for (const ver of readdirSync(famDir).sort()) {
-      const verDir = join(famDir, ver);
-      if (!ver.startsWith("v") || !statSync(verDir).isDirectory()) continue;
-      const key = `${family}/${ver}`;
-      const schemasPath = join(verDir, "schemas.json");
-      const fixturesPath = join(verDir, "fixtures.json");
-      const manifestPath = join(verDir, "manifest.json");
-
-      if (existsSync(schemasPath)) {
-        const raw: unknown = JSON.parse(readFileSync(schemasPath, "utf8"));
-        if (isJson(raw) && isObject(raw)) {
-          for (const [id, schema] of Object.entries(raw)) {
-            if (!isObject(schema)) continue;
-            const parsed = parseId(id);
-            baselineSchemas.set(id, schema);
-            baselineAuthored.push({
-              file: `${PUBLISHED}/${key}/schemas.json`,
-              family,
-              name: parsed?.name ?? id,
-              schema,
-            });
-          }
-        }
-      }
-      if (existsSync(fixturesPath)) {
-        const raw: unknown = JSON.parse(readFileSync(fixturesPath, "utf8"));
-        if (isJson(raw) && isObject(raw)) {
-          for (const [id, list] of Object.entries(raw)) {
-            if (!Array.isArray(list)) continue;
-            const entries: BaselineFixture[] = [];
-            for (const item of list) {
-              if (isObject(item) && typeof item.name === "string" && "value" in item) {
-                entries.push({
-                  name: item.name,
-                  value: item.value,
-                  ...(typeof item.projectId === "string" ? { projectId: item.projectId } : {}),
-                });
-              }
-            }
-            baselineFixtures.set(id, { file: `${PUBLISHED}/${key}/fixtures.json`, fixtures: entries });
-          }
-        }
-      }
-      if (existsSync(manifestPath)) {
-        const raw: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
-        const manifest = isJson(raw) && isObject(raw) ? parseManifest(raw) : undefined;
-        if (manifest !== undefined) {
-          for (const id of Object.keys(manifest.schemas)) publishedBaselineIds.add(id);
-          baselineManifests.set(key, {
-            dir: `${PUBLISHED}/${key}`,
-            manifest,
-          });
-        }
-      }
-    }
-  }
-
-  // 3. Directional fixtures & removed-schema checks.
-  const newAjv = validatorAjv(expanded, { formats });
-  const oldAjv = baselineAuthored.length > 0 ? validatorAjv(baselineAuthored, { formats }) : undefined;
-  const breakingSchemas = new Set<string>();
-
-  for (const id of [...publishedBaselineIds].sort()) {
-    if (!currentById.has(id)) {
-      breakingSchemas.add(id);
-      out.push(
-        finding(
-          "schema-removed",
-          id,
-          `published schema ${id} was removed`,
-          "Restore the schema or retire its major through the contract lifecycle",
-        ),
-      );
-    }
-  }
-
-  // Old baseline fixtures through new validators.
-  for (const [id, { file, fixtures }] of [...baselineFixtures].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const validate = newAjv.getSchema(id);
-    if (validate === undefined) continue;
-    for (const fx of fixtures) {
-      if (!validate(fx.value)) {
-        breakingSchemas.add(id);
-        const err = validate.errors?.[0];
-        const why = err ? ` (${err.instancePath || "/"} ${err.message ?? ""})` : "";
-        out.push(
-          finding(
-            "directional-old-to-new",
-            file,
-            `baseline fixture "${fx.name}" for ${id} is now rejected${why}`,
-            "Revert the breaking schema change or publish a new major version",
-          ),
-        );
-      }
-    }
-  }
-
-  // Current valid fixtures through old baseline validators (only for schemas present in baseline;
-  // purely added schemas have no baseline validator and pass without manual work).
-  if (oldAjv !== undefined) {
-    const currentFixtures = readValidFixtures(root, expanded);
-    for (const [id, fixtures] of [...currentFixtures].sort(([a], [b]) => (a < b ? -1 : 1))) {
-      if (!publishedBaselineIds.has(id)) continue;
-      const validate = oldAjv.getSchema(id);
+  const runDir = (
+    ajv: ReturnType<typeof validatorAjv>,
+    sets: ReadonlyMap<string, readonly ValidFixture[]>,
+    rule: string,
+    fileOf: (id: string, name: string) => string,
+    onlyBase: boolean,
+  ) => {
+    for (const [id, list] of [...sets].sort(([a], [b]) => (a < b ? -1 : 1))) {
+      if (onlyBase && !schemaToKey.has(id)) continue;
+      const validate = ajv.getSchema(id);
       if (validate === undefined) continue;
-      const current = currentById.get(id);
-      for (const fx of fixtures) {
+      for (const fx of list) {
         if (!validate(fx.value)) {
-          breakingSchemas.add(id);
-          const err = validate.errors?.[0];
-          const why = err ? ` (${err.instancePath || "/"} ${err.message ?? ""})` : "";
-          const file = current ? `fixtures/valid/${current.family}/${current.name}/${fx.name}.json` : id;
-          out.push(
-            finding(
-              "directional-new-to-old",
-              file,
-              `current fixture "${fx.name}" for ${id} is rejected by the published baseline validator${why}`,
-              "Revert the breaking schema change or publish a new major version",
-            ),
+          breaking.add(id);
+          const e = validate.errors?.[0];
+          push(
+            rule,
+            fileOf(id, fx.name),
+            `"${fx.name}" for ${id} rejected (${e?.instancePath || "/"} ${e?.message ?? ""})`,
           );
         }
       }
     }
+  };
+  runDir(validatorAjv(col.expanded, { formats }), base.fixtures, "directional-old-to-new", (id) => id, false);
+  if (base.authored.length > 0) {
+    runDir(
+      validatorAjv(base.authored, { formats }),
+      loadValidFixtures(root, col.expanded),
+      "directional-new-to-old",
+      (id, name) => {
+        const c = curById.get(id);
+        return c ? `fixtures/valid/${c.family}/${c.name}/${name}.json` : id;
+      },
+      true,
+    );
   }
 
-  // 4. Declaration lifecycle transitions, semantics digests, version bumps and historical_only checks.
-  const currentDecls = new Map(loadDeclarations(root).map((d) => [d.id, d]));
-  const lifecycleEdges = loadLifecycleTransitions(root);
-
-  for (const [key, { dir, manifest }] of [...baselineManifests].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const hasFixtures =
-      existsSync(join(root, dir, "fixtures.json")) &&
-      (() => {
-        const raw: unknown = JSON.parse(readFileSync(join(root, dir, "fixtures.json"), "utf8"));
-        return isJson(raw) && isObject(raw) && Object.values(raw).some((v) => Array.isArray(v) && v.length > 0);
-      })();
-
-    if (manifest.lifecycle === "historical_only" && !hasFixtures) {
-      out.push(
-        finding(
-          "missing-historical-fixtures",
-          `${dir}/fixtures.json`,
-          `historical_only baseline ${key} has no retained fixtures`,
-          "Retain fixtures for every historical_only major until it is retired",
-        ),
-      );
+  const curDecls = new Map(col.decls.map((d) => [d.declaration.id, d]));
+  const bumpFor = (roots: readonly string[]): Bump => {
+    let req: Bump = "none";
+    for (const s of closure(
+      col.expanded,
+      roots.filter((id) => curById.has(id)),
+    )) {
+      const id = String(s.schema.$id);
+      const oldS = base.schemas.get(id);
+      if (oldS === undefined || digest(oldS) === digest(s.schema)) continue;
+      const need: Bump = breaking.has(id) ? "major" : structurallyEqual(oldS, s.schema) ? "patch" : "minor";
+      if (RANK[need] > RANK[req]) req = need;
     }
-
-    for (const [declId, baseDecl] of Object.entries(manifest.declarations ?? {})) {
-      const cur = currentDecls.get(declId);
+    return req;
+  };
+  const needFx = (label: string, ids: readonly string[]) => {
+    for (const id of ids)
+      if ((base.fixtures.get(id)?.length ?? 0) === 0)
+        push("missing-historical-fixtures", `${PUB}/${BASELINE}`, `${label}: ${id} has no fixtures`);
+  };
+  for (const [, m] of Object.entries(base.doc.families).sort(([a], [b]) => (a < b ? -1 : 1))) {
+    if (m.lifecycle === "historical_only") needFx("historical_only", Object.keys(m.schemas));
+    for (const [declId, b] of Object.entries(m.declarations)) {
+      const cur = curDecls.get(declId);
       if (cur === undefined) {
-        out.push(
-          finding(
-            "declaration-removed",
-            declId,
-            `published declaration ${declId} was removed without retirement`,
-            "Restore the declaration or retire it through the contract lifecycle",
-          ),
-        );
+        if (!(b.lifecycle === "historical_only" && hasValidRetirement(root, m.family, m.major)))
+          push("declaration-removed", declId, `removed ${declId}`);
         continue;
       }
-
-      if (!canReachLifecycle(lifecycleEdges, baseDecl.lifecycle, cur.lifecycle)) {
-        out.push(
-          finding(
-            "invalid-lifecycle-transition",
-            cur.file,
-            `${declId} cannot move from ${baseDecl.lifecycle} to ${cur.lifecycle}`,
-            "Follow the contract_lifecycle state machine transitions",
-          ),
-        );
-      }
-
-      if (cur.lifecycle === "historical_only" && !hasFixtures) {
-        out.push(
-          finding(
-            "missing-historical-fixtures",
-            `${dir}/fixtures.json`,
-            `${declId} is historical_only but ${key} has no retained fixtures`,
-            "Keep baseline fixtures for every historical_only major",
-          ),
-        );
-      }
-
-      const actualBump = semverBump(baseDecl.version, cur.version);
-      if (baseDecl.semanticsDigest !== cur.semanticsDigest && actualBump !== "major") {
-        out.push(
-          finding(
-            "semantics-changed",
-            cur.file,
-            `${declId} changed semantics without a major version bump`,
-            "Revert the semantic change or publish a new major version",
-          ),
-        );
-      }
-
-      // Compute required bump across the declaration's input and output schemas.
-      let requiredBump: Bump = "none";
-      for (const schemaId of [baseDecl.input, ...baseDecl.output]) {
-        const baseSchema = baselineSchemas.get(schemaId);
-        const curSchema = currentById.get(schemaId)?.schema;
-        if (baseSchema === undefined || curSchema === undefined) continue;
-        if (digest(baseSchema) === digest(curSchema)) continue;
-        if (breakingSchemas.has(schemaId)) {
-          requiredBump = "major";
-        } else if (structurallyEqual(baseSchema, curSchema)) {
-          if (bumpRank("patch") > bumpRank(requiredBump)) requiredBump = "patch";
-        } else if (bumpRank("minor") > bumpRank(requiredBump)) {
-          requiredBump = "minor";
-        }
-      }
-
-      if (requiredBump !== "none" && bumpRank(actualBump) < bumpRank(requiredBump)) {
-        out.push(
-          finding(
-            "version-bump-required",
-            cur.file,
-            `${declId} requires a ${requiredBump} version bump, but version stayed ${cur.version}`,
-            `Bump version in ${cur.file} (or publish a new major) to match the change`,
-          ),
-        );
-      }
+      const d = cur.declaration;
+      if (!isStepAllowed(b.lifecycle, d.lifecycle))
+        push("invalid-lifecycle-transition", cur.file, `${declId}: ${b.lifecycle} -> ${d.lifecycle}`);
+      if (d.lifecycle === "retired" && !hasValidRetirement(root, m.family, m.major))
+        push("missing-retirement-record", `retired/${m.family}/v${m.major}.json`, `${declId} retired without record`);
+      if (d.lifecycle === "historical_only") needFx(declId, [b.input, ...b.output]);
+      const actual = semverBump(b.version, d.version);
+      if (b.identity !== d.identity && actual !== "major")
+        push("identity-changed", cur.file, `${declId}: ${b.identity} -> ${d.identity}`);
+      const curOut = outputsOf(d);
+      if (
+        (b.input !== d.input || curOut.length !== b.output.length || curOut.some((x, i) => x !== b.output[i])) &&
+        actual !== "major"
+      )
+        push("binding-changed", cur.file, `${declId} changed I/O binding`);
+      const curSem = d.semantics !== undefined ? digest(d.semantics) : undefined;
+      if (b.semanticsDigest !== curSem && actual !== "major")
+        push("semantics-changed", cur.file, `${declId} changed semantics`);
+      const req = bumpFor([b.input, ...b.output]);
+      if (req !== "none" && RANK[actual] < RANK[req])
+        push("version-bump-required", cur.file, `${declId} needs ${req} bump`);
     }
   }
-
+  const curEvents = new Map(col.events.map((e) => [e.type, e]));
+  for (const [type, b] of Object.entries(base.doc.events)) {
+    const curEv = curEvents.get(type);
+    if (curEv === undefined) {
+      push("event-removed", EVENTS_FILE, `removed event ${type}`);
+      continue;
+    }
+    if (curEv.data !== b.data || col.envelopes.get(type) !== b.envelope)
+      push("event-binding-changed", EVENTS_FILE, `${type} changed data or envelope`);
+    const req = bumpFor([b.envelope]);
+    if (req !== "none" && RANK[semverBump(b.version, curEv.version)] < RANK[req])
+      push("version-bump-required", EVENTS_FILE, `${type} needs ${req} bump`);
+  }
   return out;
 }
