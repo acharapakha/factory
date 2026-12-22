@@ -41,6 +41,7 @@
     {
       "i": "aMerge",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {
@@ -81,6 +82,7 @@
     {
       "i": "aMerge2",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {
