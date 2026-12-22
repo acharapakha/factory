@@ -47,5 +47,3 @@ interface Random {
 ## State
 
 none
-
-<!-- TEMP: C10 summary proof, to revert -->
