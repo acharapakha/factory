@@ -18,6 +18,7 @@
     "boundaries:bundle": "node packages/tooling-boundaries/src/cli.ts bundle",
     "boundaries:fixtures": "node packages/tooling-boundaries/src/cli.ts fixtures",
     "boundaries:protected": "node packages/tooling-boundaries/src/cli.ts protected",
+    "sim:check": "node packages/tooling-sim/src/cli.ts check",
     "stack:up": "docker compose -f deploy/local/compose.yaml up -d --wait --wait-timeout 300 postgres temporal temporal-ui nats jaeger",
     "stack:down": "docker compose -f deploy/local/compose.yaml down",
     "stack:check": "deploy/local/check.sh"

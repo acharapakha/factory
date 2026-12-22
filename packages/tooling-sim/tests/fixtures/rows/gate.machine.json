@@ -1,0 +1,12 @@
+{
+  "description": "Final check of one effect request: allowed or denied.",
+  "initial": "open",
+  "states": ["open", "allowed", "denied"],
+  "final": ["allowed", "denied"],
+  "events": ["final_check_allowed", "final_check_denied", "final_check_condition_unmet"],
+  "transitions": [
+    { "from": "open", "event": "final_check_allowed", "to": "allowed" },
+    { "from": "open", "event": "final_check_denied", "to": "denied" },
+    { "from": "open", "event": "final_check_condition_unmet", "to": "denied" }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "id": "T01",
+  "source": "test",
+  "title": "A run reserves a turn and commits it once",
+  "instances": {
+    "run": { "m": "run", "from": "idle" },
+    "lt": { "m": "logical_turn" }
+  },
+  "steps": [
+    { "i": "run", "e": "admit_requested", "g": { "input_available_not_paused": true }, "expect": "admitting" },
+    { "i": "run", "e": "turn_reserved", "expect": "in_turn" },
+    { "i": "lt", "e": "commit", "g": { "fence_current_and_digest_new": true }, "expect": "committed" },
+    { "note": "a second commit is refused" },
+    { "i": "lt", "e": "commit", "reject": true },
+    { "assert": { "run": "in_turn" }, "why": "the run is untouched by the turn's commit" }
+  ],
+  "mustHold": [{ "text": "A turn commits once", "verdict": "holds", "why": "the second commit is rejected" }]
+}

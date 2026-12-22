@@ -14,7 +14,12 @@
   },
   "markdown": { "parser": { "frontmatter": true } },
   "formatter": {
-    "includes": ["**", "!**/generated", "!packages/tooling-boundaries/fixtures/**/tree"],
+    "includes": [
+      "**",
+      "!**/generated",
+      "!packages/tooling-boundaries/fixtures/**/tree",
+      "!**/src/machines/*.generated.ts"
+    ],
     "indentStyle": "space",
     "indentWidth": 2,
     "lineWidth": 120

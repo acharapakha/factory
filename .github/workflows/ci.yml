@@ -2,7 +2,7 @@ name: ci
 # One pipeline, drawn as a graph on the run page:
 #
 #   prepare ──┬── lint
-#             ├── boundaries (charter checks, workflow bundles, the checks' own fixtures, protected-paths summary)
+#             ├── boundaries (charter checks, workflow bundles, the checks' own fixtures, machine-file checks, protected-paths summary)
 #             └── package / <each affected package on a PR, every package on main>:
 #                 typecheck → test → build → smoke
 #   audit (lockfile only, runs at once)
@@ -118,6 +118,8 @@ jobs:
       - run: pnpm run boundaries
       - run: pnpm run boundaries:bundle
       - run: pnpm run boundaries:fixtures
+      # Machine files: validate, generated tables fresh, staging, public-safe text.
+      - run: pnpm run sim:check
       - name: Protected paths summary (C10)
         if: ${{ !cancelled() }}
         shell: bash
