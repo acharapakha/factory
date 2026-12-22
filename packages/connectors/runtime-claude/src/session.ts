@@ -1,0 +1,290 @@
+// One session handle: one turn of the program. The `claude_session` machine decides what may happen when; this
+// file carries it out.
+
+import type {
+  InterruptReason,
+  RuntimeErrorClass,
+  RuntimeEvent,
+  RuntimeValues,
+  SessionHandle,
+  SessionProfile,
+  TurnInput,
+} from "@acharapakha/factory-ports/worker-runtime";
+import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
+import { type Frame, OutputProblem, readFrames, readLines } from "./frames.ts";
+import {
+  CLAUDE_SESSION_INITIAL,
+  type ClaudeSessionEventType,
+  type ClaudeSessionTag,
+  claudeSessionStep,
+} from "./machines/claude_session.generated.ts";
+import { launch, type Running } from "./process.ts";
+import type { Program } from "./program.ts";
+import {
+  createRunFolder,
+  type Environment,
+  type FolderContent,
+  type NativeSession,
+  programArguments,
+  type RunFolder,
+  removeRunFolder,
+  SERVERS,
+  sessionEnvironment,
+} from "./settings.ts";
+
+/** How long the program may take to exit once its output has ended. */
+const EXIT_MS = 5_000;
+
+export interface SessionPlan {
+  readonly native: NativeSession;
+  readonly profile: SessionProfile;
+  readonly tools: readonly string[];
+  readonly runDir: string;
+  /** Gives the program to start, or refuses when it isn't the one that was checked. */
+  program(): Promise<Program>;
+  content(): Promise<FolderContent>;
+  /** Changes that only the check makes. */
+  readonly check?: {
+    prepare(folder: RunFolder): Promise<void>;
+    environment(closed: Environment): Environment;
+    readonly extraArguments: readonly string[];
+    onTools(tools: readonly string[]): void;
+  };
+}
+
+type Init = Extract<Frame, { kind: "init" }>;
+type Result = Extract<Frame, { kind: "result" }>;
+type Event = RuntimeEvent<RuntimeValues>;
+
+const failure = (errorClass: RuntimeErrorClass, detail: string): Event => ({ type: "error", errorClass, detail });
+
+/** True when both lists hold the same names, in any order, and neither repeats one. */
+export function sameNames(expected: readonly string[], actual: readonly string[]): boolean {
+  const names = new Set(actual);
+  return actual.length === expected.length && names.size === expected.length && expected.every((n) => names.has(n));
+}
+
+/** The session must be the closed one that was asked for. `connected` with the exact tools proves the servers answered. */
+function checkInit(init: Init, plan: SessionPlan, program: Program): void {
+  const require = (holds: boolean, errorClass: RuntimeErrorClass, reason: string) => {
+    if (!holds) throw new OutputProblem(errorClass, reason);
+  };
+  const connected = init.servers.filter((server) => server.status === "connected").map((server) => server.name);
+  require(init.sessionId === plan.native.id, "fatal", "session_mismatch");
+  require(init.version === program.version, "adapter_incompatible", "program_version_mismatch");
+  require(init.permissionMode === "dontAsk", "adapter_incompatible", "permission_mode_mismatch");
+  require(init.apiKeySource === "none", "auth", "account_kind_unsupported");
+  require(init.extras === 0, "adapter_incompatible", "commands_or_skills_loaded");
+  require(init.servers.length === SERVERS.length, "adapter_incompatible", "tool_server_mismatch");
+  require(sameNames(SERVERS, connected), "transient", "tool_server_unavailable");
+  require(sameNames(plan.tools, init.tools), "adapter_incompatible", "tool_list_mismatch");
+}
+
+/** How the turn ended by what the program said. Only a plain success with a normal stop completes it. */
+function verdict(result: Result): Event {
+  if (result.loggedOut) return failure("auth", "login_missing");
+  if (result.status === 401 || result.status === 403) return failure("auth", "login_refused");
+  // The program names no reset time here. Which limit was reached has not been observed, so it is not guessed.
+  if (result.status === 429) return { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" };
+  if (result.status !== undefined && result.status >= 500) return failure("transient", "provider_unavailable");
+  if (result.failed || result.subtype !== "success") return failure("transient", "turn_failed");
+  if (result.stopReason !== "end_turn") return failure("fatal", "stop_reason_unsupported");
+  return { type: "turn.completed", stopReason: "end" };
+}
+
+/**
+ * The turn as one message on standard input. Every part starts with a fixed line, so no text of a ticket stands
+ * first, where the program would look for a command.
+ */
+function presentation<V extends RuntimeValues>(input: TurnInput<V>): string {
+  const seen = input.possiblySeen
+    ? " You may already have seen this input. Check what is done before you repeat it."
+    : "";
+  const parts = [
+    `Turn ${input.sequence}, batch ${JSON.stringify(input.batch)}.${seen}`,
+    ...(input.abandoned?.length ? [`Requests given up earlier: ${JSON.stringify(input.abandoned)}`] : []),
+    `Objective:\n${input.objective.text}`,
+    ...input.messages.map(
+      (message) => `Message ${JSON.stringify(message.id)}, labels ${JSON.stringify(message.labels)}:\n${message.body}`,
+    ),
+  ];
+  const content = parts.map((text) => ({ type: "text", text }));
+  return `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
+}
+
+type Stop = InterruptReason | "closed";
+
+class Turn {
+  #state: ClaudeSessionTag = CLAUDE_SESSION_INITIAL;
+  #running: Running | undefined;
+  #folder: RunFolder | undefined;
+  #stopped: Stop | undefined;
+  readonly #plan: SessionPlan;
+  /** Settles when the turn has left no process and no folder. */
+  readonly #cleaned = Promise.withResolvers<void>();
+
+  constructor(plan: SessionPlan) {
+    this.#plan = plan;
+    this.#cleaned.promise.catch(() => {});
+  }
+
+  /** Moves the machine. False when the event doesn't fit the state, which then stays. */
+  #step(event: ClaudeSessionEventType, clean = false): boolean {
+    const next = claudeSessionStep(this.#state, event, () => clean);
+    if (next === null) return false;
+    this.#state = next.to;
+    return true;
+  }
+
+  async stop(reason: Stop): Promise<void> {
+    const unused = this.#state === "prepared";
+    if (this.#step("stop")) {
+      this.#stopped ??= reason;
+      if (unused) this.#cleaned.resolve();
+      // The reader may have paused, so this doesn't wait for it to get to the end.
+      if (this.#running !== undefined) return this.#leaveNothing(this.#running);
+    }
+    return this.#cleaned.promise;
+  }
+
+  async #leaveNothing(running: Running): Promise<void> {
+    await running.stop();
+    if (this.#folder !== undefined) await removeRunFolder(this.#folder.root);
+  }
+
+  async *run(input: string | RuntimeFault): AsyncGenerator<Event> {
+    if (!this.#step("turn")) {
+      yield failure("fatal", this.#stopped === undefined ? "handle_used" : "handle_closed");
+      return;
+    }
+    // What stays when the reader leaves early.
+    let last = failure("transient", "reader_left");
+    try {
+      if (input instanceof RuntimeFault) throw input;
+      const program = await this.#plan.program();
+      this.#folder = await createRunFolder(this.#plan.runDir, await this.#plan.content());
+      await this.#plan.check?.prepare(this.#folder);
+      last = yield* this.#read(await this.#launch(program, this.#folder, input), program);
+    } catch (error) {
+      this.#step("violation");
+      last = this.#failed(error);
+    } finally {
+      last = await this.#clean(last);
+    }
+    yield last;
+  }
+
+  async #launch(program: Program, folder: RunFolder, input: string): Promise<Running> {
+    const { check, profile, native } = this.#plan;
+    if (this.#state !== "launching") throw new OutputProblem("transient", "launch_cancelled");
+    const closed = sessionEnvironment(process.env, folder.tmp);
+    this.#running = await launch({
+      path: program.path,
+      args: [...programArguments(profile, folder, native), ...(check?.extraArguments ?? [])],
+      env: check?.environment(closed) ?? closed,
+      cwd: folder.cwd,
+      input,
+    });
+    // A stop that came during the launch: `#clean` ends the program.
+    if (!this.#step("launched")) throw new OutputProblem("transient", "launch_cancelled");
+    return this.#running;
+  }
+
+  /** The turn's events. Returns how the turn ended by its output alone. */
+  async *#read(running: Running, program: Program): AsyncGenerator<Event, Event> {
+    const open = new Map<string, string>();
+    const seen = new Set<string>();
+    let result: Result | undefined;
+    for await (const line of readLines(running.output)) {
+      for (const frame of readFrames(line)) {
+        if (this.#state === "stopping") continue;
+        if (frame.kind === "init") {
+          this.#plan.check?.onTools(frame.tools);
+          checkInit(frame, this.#plan, program);
+          if (!this.#step("initialized")) throw new OutputProblem("adapter_incompatible", "second_start");
+          yield { type: "session.started", nativeSessionId: frame.sessionId, cliVersion: frame.version };
+          continue;
+        }
+        if (this.#state !== "streaming")
+          throw new OutputProblem("adapter_incompatible", result ? "frame_after_result" : "frame_before_start");
+        switch (frame.kind) {
+          case "text":
+            yield { type: "assistant.text", text: frame.text };
+            break;
+          case "call":
+            if (seen.has(frame.id)) throw new OutputProblem("adapter_incompatible", "call_repeated");
+            seen.add(frame.id);
+            open.set(frame.id, frame.tool);
+            yield { type: "tool.requested", tool: frame.tool, callId: frame.id };
+            break;
+          case "answer": {
+            const tool = open.get(frame.id);
+            if (tool === undefined) throw new OutputProblem("adapter_incompatible", "answer_without_call");
+            open.delete(frame.id);
+            const status = frame.denied ? "denied" : frame.failed ? "error" : "ok";
+            yield { type: "tool.completed", tool, callId: frame.id, status };
+            break;
+          }
+          case "result":
+            if (frame.sessionId !== this.#plan.native.id) throw new OutputProblem("fatal", "session_mismatch");
+            result = frame;
+            this.#step("result");
+            // A turn that failed before the provider counted reports zeros, which are no measurement.
+            if (!frame.failed || frame.usage.outputTokens) yield { type: "usage", ...frame.usage, quality: "exact" };
+            break;
+        }
+      }
+    }
+    if (result === undefined) return failure("transient", "output_ended_early");
+    const end = verdict(result);
+    return end.type === "turn.completed" && open.size > 0 ? failure("adapter_incompatible", "call_left_open") : end;
+  }
+
+  #failed(error: unknown): Event {
+    if (error instanceof OutputProblem || error instanceof RuntimeFault) return failure(error.errorClass, error.reason);
+    return failure("fatal", "runtime_failed");
+  }
+
+  /** Ends the program and removes the folder. The exit has the last word on success. */
+  async #clean(end: Event): Promise<Event> {
+    let last = end;
+    try {
+      const running = this.#running;
+      if (running === undefined) {
+        this.#step("refused");
+        if (this.#folder !== undefined) await removeRunFolder(this.#folder.root);
+      } else {
+        const wait = end.type === "turn.completed" && this.#state === "settling" ? EXIT_MS : 0;
+        const late = setTimeout(() => void running.stop().catch(() => {}), wait);
+        const code = await running.ended.finally(() => clearTimeout(late));
+        this.#step("exited", code === 0 && end.type === "turn.completed");
+        if (end.type === "turn.completed" && this.#state !== "completed") last = failure("transient", "exit_mismatch");
+        await this.#leaveNothing(running);
+      }
+      this.#cleaned.resolve();
+    } catch {
+      this.#cleaned.reject(new RuntimeFault("fatal", "run_left_behind"));
+      return failure("fatal", "run_left_behind");
+    }
+    // The program ends an interrupted turn with exit code 0. It is still an interrupted turn.
+    if (this.#stopped === undefined || (last.type === "error" && last.errorClass !== "transient")) return last;
+    return failure("transient", `interrupted_${this.#stopped}`);
+  }
+}
+
+/** A handle for one turn. Nothing is started, written or sent before `turn` is read. */
+export function openSession<V extends RuntimeValues>(plan: SessionPlan): SessionHandle<V> {
+  const turn = new Turn(plan);
+  const message = (input: TurnInput<V>): string | RuntimeFault => {
+    // A fixed answer shape would add a tool that the check didn't see.
+    if (input.outputSchema !== undefined) return new RuntimeFault("fatal", "output_schema_unsupported");
+    if (input.objective.text.trim() === "") return new RuntimeFault("fatal", "objective_missing");
+    return presentation(input);
+  };
+  return {
+    // Only `rate_limit_observed` carries a value of V, and this connector never yields it.
+    turn: (input) => turn.run(message(input)) as AsyncGenerator<RuntimeEvent<V>>,
+    interrupt: (reason) => turn.stop(reason),
+    close: () => turn.stop("closed"),
+  };
+}

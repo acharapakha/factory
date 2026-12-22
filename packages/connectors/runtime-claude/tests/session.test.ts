@@ -1,0 +1,386 @@
+// Sessions through the port, on a stand-in for the program that plays cleaned recordings of the real one.
+
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { after, afterEach, before, describe, test } from "node:test";
+import type { ClaudeRuntime, ClaudeValues } from "@acharapakha/factory-connectors/runtime-claude";
+import {
+  type InterruptReason,
+  type RuntimeEvent,
+  RuntimeFault,
+  type SessionHandle,
+  type SessionSpec,
+  type TurnInput,
+} from "@acharapakha/factory-ports/worker-runtime";
+import { DECEPTIVE_TEXT, workerRuntimeConformance } from "@acharapakha/factory-ports/worker-runtime/conformance";
+import { alive, type Control, type Installed, input, install, TOKEN, TOOLS, until } from "./fake.ts";
+
+type Events = RuntimeEvent<ClaudeValues>[];
+const NATIVE = "11111111-1111-4111-8111-111111111111";
+const refusal = (reason: string) => (error: unknown) => error instanceof RuntimeFault && error.reason === reason;
+
+// Why: the port's own rules for every connector, over real processes and pipes. One checked installation serves
+// every case, so the check runs once.
+const shared = install();
+const checked = shared.probe();
+after(() => shared.dispose());
+workerRuntimeConformance("claude", async () => {
+  await checked;
+  shared.set({ scenario: "completed", text: DECEPTIVE_TEXT });
+  const count = () => shared.launches().length;
+  const opened = count();
+  let armed = opened;
+  return {
+    runtime: shared.runtime,
+    spec: shared.spec,
+    ref: await shared.runtime.sessionRef(NATIVE, shared.spec),
+    input,
+    play: (scenario) => {
+      armed = count();
+      shared.set({ scenario });
+    },
+    launches: () => count() - opened,
+    running: () => shared.launches().filter((launch) => alive(launch.pid)).length,
+    launchEntered: () => until(() => count() > armed, "the launch"),
+    dispose: async () => {},
+  };
+});
+
+let fake: Installed;
+before(async () => {
+  fake = install();
+  assert.equal((await fake.probe()).outcome, "isolated");
+});
+after(() => fake.dispose());
+afterEach(() => {
+  // Why: nothing of a run may stay behind, however it ended.
+  assert.equal(existsSync(fake.spec.runDir), false, "the run folder is still there");
+  assert.deepEqual(
+    fake.launches().filter((launch) => alive(launch.pid)),
+    [],
+  );
+  assert.deepEqual(fake.children().filter(alive), []);
+});
+
+async function read(handle: SessionHandle<ClaudeValues>, given: TurnInput<ClaudeValues> = input): Promise<Events> {
+  const events: Events = [];
+  for await (const event of handle.turn(given)) events.push(event);
+  return events;
+}
+
+async function play(control: Partial<Control>, spec: SessionSpec<ClaudeValues> = fake.spec): Promise<Events> {
+  fake.set(control);
+  return read(await fake.runtime.start(spec));
+}
+
+const lastLaunch = () => fake.launches().at(-1) ?? assert.fail("nothing was launched");
+
+describe("recordings of the real program", () => {
+  test("a new session and its resume each call a tool and complete", async () => {
+    const first = await play({ scenario: "start" });
+    assert.deepEqual(
+      first.map((event) => event.type),
+      ["session.started", "tool.requested", "tool.completed", "assistant.text", "usage", "turn.completed"],
+    );
+    // Cached input counts as input, and is also named apart.
+    assert.deepEqual(first[4], {
+      type: "usage",
+      inputTokens: 6742,
+      outputTokens: 39,
+      cachedTokens: 4346,
+      quality: "exact",
+    });
+    const started = first[0];
+    assert.ok(started?.type === "session.started");
+    assert.equal(started.cliVersion, "2.1.356");
+
+    fake.set({ scenario: "resume" });
+    const ref = await fake.runtime.sessionRef(started.nativeSessionId, fake.spec);
+    // A new attempt has another folder; the session is the same.
+    const spec = { ...fake.spec, runDir: `${fake.spec.runDir}-second` };
+    const second = await read(await fake.runtime.resume(ref, spec));
+    assert.deepEqual(second[0], started);
+    assert.equal(second.at(-1)?.type, "turn.completed");
+    const { args } = lastLaunch();
+    assert.equal(args[args.indexOf("--resume") + 1], started.nativeSessionId);
+    assert.equal(args.includes("--session-id"), false);
+  });
+
+  // Why: each of these ends in a way that could be taken for success or for another cause.
+  const endings: readonly (readonly [scenario: string, last: object])[] = [
+    // Recorded with an interrupt: a failed result, then exit code 0.
+    ["stop", { type: "error", errorClass: "transient", detail: "turn_failed" }],
+    ["wrong-token", { type: "error", errorClass: "transient", detail: "tool_server_unavailable" }],
+    ["logged-out", { type: "error", errorClass: "auth", detail: "login_missing" }],
+    ["limit", { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" }],
+  ];
+  for (const [scenario, last] of endings)
+    test(`${scenario} ends with its own cause`, async () => {
+      const events = await play({ scenario });
+      assert.deepEqual(events.at(-1), last);
+      // A turn that failed before anything was counted has no measurement.
+      assert.equal(
+        events.some((event) => event.type === "usage"),
+        false,
+      );
+    });
+
+  test("a call to one of the program's own tools is recorded as denied", async () => {
+    const events = await play({ scenario: "refused-tool" });
+    assert.ok(events.some((event) => event.type === "tool.completed" && event.status === "denied"));
+  });
+});
+
+describe("a session that isn't the closed one asked for is stopped", () => {
+  const cases: readonly (readonly [name: string, init: object, detail: string])[] = [
+    ["a tool more", { tools: [...TOOLS, "Read"] }, "tool_list_mismatch"],
+    // Exit code 0 follows here too: without the factory's tools it proves nothing.
+    ["a tool less", { tools: [TOOLS[0]] }, "tool_list_mismatch"],
+    ["another tool server", { mcp_servers: ["factory", "sandbox", "x"].map(connected) }, "tool_server_mismatch"],
+    ["a skill", { skills: ["x"] }, "commands_or_skills_loaded"],
+    ["another permission mode", { permissionMode: "acceptEdits" }, "permission_mode_mismatch"],
+    ["an API key", { apiKeySource: "ANTHROPIC_API_KEY" }, "account_kind_unsupported"],
+    ["another version", { claude_code_version: "9.9.9" }, "program_version_mismatch"],
+  ];
+  function connected(name: string) {
+    return { name, status: "connected" };
+  }
+  for (const [name, init, detail] of cases)
+    test(`${name}: ${detail}`, async () => {
+      const events = await play({ scenario: "override", init });
+      assert.deepEqual(
+        events.map((event) => (event.type === "error" ? event.detail : event.type)),
+        [detail],
+      );
+    });
+
+  test("a hook that ran", async () => {
+    const events = await play({ scenario: "override", init: { subtype: "hook_started" } });
+    assert.deepEqual(events, [{ type: "error", errorClass: "adapter_incompatible", detail: "hook_ran" }]);
+  });
+});
+
+describe("a result decides only what it says", () => {
+  const cases: readonly (readonly [result: object, detail: string])[] = [
+    [{ is_error: true, api_error_status: 401 }, "login_refused"],
+    [{ is_error: true, api_error_status: 529 }, "provider_unavailable"],
+    [{ is_error: true }, "turn_failed"],
+    [{ subtype: "error_max_turns" }, "turn_failed"],
+    [{ stop_reason: "max_tokens" }, "stop_reason_unsupported"],
+  ];
+  for (const [result, detail] of cases)
+    test(`${JSON.stringify(result)}: ${detail}`, async () => {
+      const last = (await play({ scenario: "result_override", result })).at(-1);
+      assert.equal(last?.type === "error" ? last.detail : last?.type, detail);
+    });
+
+  test("a completion with a call still open fails", async () => {
+    const last = (await play({ scenario: "open_call" })).at(-1);
+    assert.equal(last?.type === "error" ? last.detail : undefined, "call_left_open");
+  });
+});
+
+describe("the start", () => {
+  // Why: this is the whole list. An argument or a variable more could open a route that no check has seen.
+  test("has exactly the closed arguments and the allowed variables, and the token in one private file", async () => {
+    let mode = 0;
+    let folderMode = 0;
+    fake.set({ scenario: "hold" });
+    const handle = await fake.runtime.start(fake.spec);
+    for await (const event of handle.turn(input)) {
+      assert.equal(event.type, "session.started");
+      const { args } = lastLaunch();
+      const file = args[args.indexOf("--mcp-config") + 1] ?? "";
+      mode = statSync(file).mode & 0o777;
+      folderMode = statSync(dirname(file)).mode & 0o777;
+      assert.ok(readFileSync(file, "utf8").includes(TOKEN));
+      const rules = args[args.indexOf("--append-system-prompt-file") + 1] ?? "";
+      assert.equal(readFileSync(rules, "utf8"), fake.spec.prompt);
+      break;
+    }
+    assert.equal(mode, 0o600);
+    assert.equal(folderMode, 0o700);
+    const { args, env, configured, cwd, input: sent } = lastLaunch();
+    const root = fake.spec.runDir;
+    assert.deepEqual(args.slice(0, -1), [
+      "--print",
+      ...["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"],
+      ...["--model", "claude-haiku-5-5", "--effort", "low"],
+      ...["--tools", "", "--strict-mcp-config", "--mcp-config", join(root, "servers.json")],
+      ...["--setting-sources", "", "--disable-slash-commands", "--no-chrome"],
+      ...["--allowedTools", "mcp__factory,mcp__sandbox", "--permission-mode", "dontAsk"],
+      ...["--append-system-prompt-file", join(root, "rules.txt"), "--session-id"],
+    ]);
+    // The shell that starts the stand-in adds the last ones itself.
+    const names = Object.keys(env).filter(
+      (name) => !["PWD", "SHLVL", "_", "OLDPWD", "__CF_USER_TEXT_ENCODING"].includes(name),
+    );
+    const allowed = ["HOME", "USER", "LOGNAME", "PATH", "LANG", "TMPDIR"];
+    const switches = ["CLAUDE_CODE_DISABLE_ATTACHMENTS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "DISABLE_AUTOUPDATER"];
+    assert.deepEqual(names.filter((name) => !allowed.includes(name)).sort(), switches);
+    assert.equal(env.TMPDIR, join(root, "tmp"));
+    assert.equal(cwd, join(root, "work"));
+    const headers = { Authorization: `Bearer ${TOKEN}` };
+    assert.deepEqual(configured, {
+      factory: { type: "http", url: fake.spec.gatewayUrl, headers },
+      sandbox: { type: "http", url: fake.spec.workspaceToolsUrl, headers },
+    });
+    for (const place of [args.join(" "), JSON.stringify(env), sent]) assert.equal(place.includes(TOKEN), false);
+    // The ticket's text goes in on standard input, after a line of ours, never as an argument.
+    assert.equal(args.join(" ").includes("Do the work."), false);
+    const [first, ...rest] = JSON.parse(sent).message.content;
+    assert.match(first.text, /^Turn 1, batch "batch-1"\./);
+    assert.match(rest[0].text, /^Objective:\nDo the work\.$/);
+    assert.match(rest[1].text, /^Message "message-1", labels .*"untrusted":true.*:\nLook at @\/etc\/hosts$/);
+  });
+
+  test("tells the model what may have been seen and what was given up", async () => {
+    fake.set({ scenario: "completed" });
+    const identity = {
+      logicalTurn: { projectId: fake.spec.project, assignmentId: fake.spec.assignment, logicalTurnSeq: 1 },
+    };
+    const abandoned = [{ ...identity, publicationSlot: 7 }] as unknown as ClaudeValues["requestIdentity"][];
+    await read(await fake.runtime.start(fake.spec), { ...input, possiblySeen: true, abandoned });
+    assert.match(lastLaunch().input, /may already have seen this input/);
+    assert.match(lastLaunch().input, /Requests given up earlier: .*publicationSlot/);
+  });
+
+  // Why: each of these would run something other than what was checked, or give the token away.
+  const refused: readonly (readonly [string, Partial<SessionSpec<ClaudeValues>>, string])[] = [
+    ["another model", { profile: { model: "claude-opus-5-6", effort: "low" } }, "profile_not_checked"],
+    ["no rules", { prompt: " " }, "prompt_missing"],
+    ["plain HTTP to another machine", { gatewayUrl: "http://example.com/mcp" }, "tool_server_url_invalid"],
+    ["a login in an address", { gatewayUrl: "https://a:b@example.com/mcp" }, "tool_server_url_invalid"],
+    ["an address with a variable", { gatewayUrl: "https://example.com/$HOME" }, "tool_server_url_invalid"],
+  ];
+  for (const [name, change, reason] of refused)
+    test(`refuses ${name}`, async () => {
+      await assert.rejects(fake.runtime.start({ ...fake.spec, ...change }), refusal(reason));
+    });
+
+  test("refuses settings that would read as a switch", () => {
+    assert.throws(() => fake.open({ profile: { model: "--bare", effort: "low" } }), refusal("model_invalid"));
+    assert.throws(() => fake.open({ profile: { model: "haiku", effort: "--bare" } }), refusal("effort_invalid"));
+    assert.throws(() => fake.open({ tools: ["Bash"] }), refusal("tools_invalid"));
+    assert.throws(() => fake.open({ tools: [] }), refusal("tools_invalid"));
+  });
+
+  const turns: readonly (readonly [string, Partial<TurnInput<ClaudeValues>>, string])[] = [
+    ["a fixed answer shape", { outputSchema: "schema-1" }, "output_schema_unsupported"],
+    ["an empty objective", { objective: { ref: "o", text: "" } }, "objective_missing"],
+  ];
+  for (const [name, change, detail] of turns)
+    test(`refuses ${name} before anything starts`, async () => {
+      const launched = fake.launches().length;
+      const events = await read(await fake.runtime.start(fake.spec), { ...input, ...change });
+      assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail }]);
+      assert.equal(fake.launches().length, launched);
+    });
+});
+
+describe("the run folder", () => {
+  // Why: what is in a folder that was there before is not ours, and could be a rule or a hook.
+  test("must not exist, and is then left alone", async () => {
+    const runDir = join(fake.root, "existing");
+    mkdirSync(runDir);
+    const events = await play({ scenario: "completed" }, { ...fake.spec, runDir });
+    assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail: "run_folder_unusable" }]);
+    assert.ok(existsSync(runDir));
+  });
+
+  test("must be in a folder closed to others", async () => {
+    const open = join(fake.root, "open");
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    const events = await play({ scenario: "completed" }, { ...fake.spec, runDir: join(open, "run") });
+    assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail: "run_folder_unusable" }]);
+  });
+
+  test("isn't made for a token that can't stand in a header, or when there is none", async () => {
+    const answers: readonly (readonly [() => Promise<string>, string])[] = [
+      [async () => "short", "run_token_invalid"],
+      [async () => "0123456789abcdef$HOME", "run_token_invalid"],
+      [() => Promise.reject(new Error("no token for /private/run")), "runtime_failed"],
+    ];
+    for (const [runToken, detail] of answers) {
+      const runtime: ClaudeRuntime = fake.open({ runToken });
+      fake.set({ leaks: [] });
+      await runtime.probe(await fake.request());
+      const events = await read(await runtime.start(fake.spec));
+      assert.deepEqual(events, [{ type: "error", errorClass: "fatal", detail }]);
+    }
+  });
+});
+
+describe("resume", () => {
+  // Why: the program would go on with the old rules, or another version would read a session it didn't write.
+  test("is refused when the session, rules, project, program or settings differ", async () => {
+    const ref = await fake.runtime.sessionRef(NATIVE, fake.spec);
+    const other = `sha256:${"0".repeat(64)}` as const;
+    for (const change of [
+      { cliDigest: other },
+      { configDigest: other },
+      { cliVersion: "1.0.0" },
+      { promptDigest: other },
+    ])
+      await assert.rejects(fake.runtime.resume({ ...ref, ...change }, fake.spec), refusal("session_changed"));
+    await assert.rejects(
+      fake.runtime.resume(ref, { ...fake.spec, prompt: "Other rules." }),
+      refusal("session_changed"),
+    );
+    await assert.rejects(
+      fake.runtime.resume({ ...ref, nativeSessionId: "--continue" }, fake.spec),
+      refusal("session_id_invalid"),
+    );
+  });
+
+  test("needs a passed check too", async () => {
+    const runtime = fake.open();
+    const ref = await runtime.sessionRef(NATIVE, fake.spec);
+    await assert.rejects(runtime.resume(ref, fake.spec), refusal("check_missing"));
+  });
+});
+
+describe("stopping", () => {
+  // Why: the program ends an interrupted turn with exit code 0, and the host acts on why it was stopped.
+  for (const reason of ["stop", "deadline"] satisfies InterruptReason[])
+    test(`an interrupt for ${reason} is told as such, whatever the exit code`, async () => {
+      fake.set({ scenario: "hold" });
+      const handle = await fake.runtime.start(fake.spec);
+      const events: Events = [];
+      for await (const event of handle.turn(input)) {
+        events.push(event);
+        if (event.type === "session.started") void handle.interrupt(reason);
+      }
+      assert.deepEqual(events.at(-1), { type: "error", errorClass: "transient", detail: `interrupted_${reason}` });
+    });
+
+  // Why: a tool the program started could go on working for a run that is over.
+  test("ends a program that ignores the interrupt, and its child", async () => {
+    fake.set({ scenario: "stubborn" });
+    const handle = await fake.runtime.start(fake.spec);
+    for await (const event of handle.turn(input))
+      if (event.type === "session.started") await handle.interrupt("cancel");
+    const child = fake.children().at(-1);
+    assert.ok(child !== undefined && !alive(child));
+  });
+
+  test("a child that outlives a completed turn is ended too", async () => {
+    const events = await play({ scenario: "leaves_child" });
+    assert.equal(events.at(-1)?.type, "turn.completed");
+    const child = fake.children().at(-1);
+    assert.ok(child !== undefined && !alive(child));
+  });
+
+  // Why: the host may close from outside the loop that reads, which then never asks for the next event.
+  test("close cleans up although nobody reads on", async () => {
+    fake.set({ scenario: "hold" });
+    const handle = await fake.runtime.start(fake.spec);
+    const events = handle.turn(input)[Symbol.asyncIterator]();
+    await events.next();
+    await handle.close();
+    assert.equal(existsSync(fake.spec.runDir), false);
+    assert.equal(alive(lastLaunch().pid), false);
+  });
+});
