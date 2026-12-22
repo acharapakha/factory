@@ -1,0 +1,9 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:RequestApprovalInput:1
+title: RequestApprovalInput
+description: Look up an existing approval for a proposal visible to the caller.
+type: object
+additionalProperties: false
+required: [proposalId]
+properties:
+  proposalId: { $ref: "urn:factory:common:Id:1" }

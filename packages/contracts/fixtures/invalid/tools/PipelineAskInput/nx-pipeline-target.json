@@ -1,0 +1,11 @@
+{
+  "value": {
+    "to": {
+      "variant": "pipeline"
+    },
+    "question": "Which approach should we use?",
+    "options": ["Local", "Remote"],
+    "deadlineMs": 1000
+  },
+  "rejectedBy": "schema"
+}

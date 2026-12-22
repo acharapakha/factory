@@ -6,9 +6,11 @@ name: ci
 #             └── package / <each affected package on a PR, every package on main>:
 #                 typecheck → test → build → smoke
 #   audit (lockfile only, runs at once)
+#   prepare ── isolation (required PostgreSQL proofs)
 #   prepare ── local-stack (stack, migration or workflow changes)
-#   prepare ── images (only when images/, its toolchain inputs or this file changed): build the sandbox images,
-#              start each with its container profile and check it from inside
+#   prepare ── images (only when images/, the Docker connector or its port, their toolchain inputs or this file changed):
+#              build the sandbox images, start each with its container profile and check it from inside,
+#              then run the container runtime conformance suite on this runner's Docker Engine
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
 #                                          all of them ── ci-ok (the one required check)
@@ -38,6 +40,7 @@ jobs:
       releases: ${{ steps.discover.outputs.releases }}
       local-stack: ${{ steps.changes.outputs.local-stack }}
       images: ${{ steps.changes.outputs.images }}
+      isolation: ${{ steps.isolation.outputs.required }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,6 +55,16 @@ jobs:
         with:
           # PRs run only the packages the change affects (and their dependents); main runs all.
           since: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+      - id: isolation
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/isolation-changed"; then
+            required=$(node scripts/isolation.ts select "$EVENT" < "$RUNNER_TEMP/isolation-changed")
+          else
+            required=true
+          fi
+          echo "required=$required" >> "$GITHUB_OUTPUT"
       - id: changes
         # The local stack and images jobs run only when their files (or what drives them) changed.
         run: |
@@ -61,8 +74,8 @@ jobs:
           else
             echo "local-stack=false" >> "$GITHUB_OUTPUT"
           fi
-          # images: its files, plus what its typecheck and setup read.
-          if grep -qE '^(images/|tsconfig\.base\.json$|package\.json$|pnpm-lock\.yaml$|\.nvmrc$|\.github/actions/setup/|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
+          # images: its files, the connector and port whose conformance runs on them, plus what its typecheck and setup read.
+          if grep -qE '^(images/|packages/connector-container-docker/|packages/ports/src/container-runtime/|tsconfig\.base\.json$|package\.json$|pnpm-lock\.yaml$|\.nvmrc$|\.github/actions/setup/|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
             echo "images=true" >> "$GITHUB_OUTPUT"
           else
             echo "images=false" >> "$GITHUB_OUTPUT"
@@ -96,7 +109,8 @@ jobs:
       # No tracked text may cite the owner's private design documents (scripts/public-text.ts).
       - run: pnpm run public-text
       - run: pnpm exec tsc -p scripts
-      - run: node --test scripts/public-text.test.ts
+      - run: pnpm exec tsc -p deploy/local
+      - run: node --test scripts/public-text.test.ts scripts/isolation.test.ts
 
   boundaries:
     # Every unit's charter and the boundaries it declares; no path filter, since every
@@ -133,6 +147,20 @@ jobs:
         # Also printed to the log, where the summary text can be searched.
         run: pnpm --silent run boundaries:protected --base HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY"
 
+  isolation:
+    needs: prepare
+    if: needs.prepare.outputs.isolation != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          mode: restore
+      - run: time bash packages/platform-db/tests/postgres.sh
+
   local-stack:
     # Brings deploy/local up, checks it, takes it down: the signal for compose image bumps.
     needs: prepare
@@ -146,10 +174,9 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           mode: restore
-      - run: bash packages/platform-db/tests/postgres.sh
       - run: docker compose -f deploy/local/compose.yaml config -q
-      - run: shellcheck --severity=info deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/jaeger/*.sh deploy/local/test/*.sh
-      - run: node --test deploy/local/test/trace-gate.test.mjs
+      - run: shellcheck --severity=info deploy/local/stack.sh deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/jaeger/*.sh deploy/local/test/*.sh
+      - run: node --test deploy/local/test/stack.test.ts deploy/local/test/compose-rendered.test.ts deploy/local/test/trace-gate.test.mjs
         timeout-minutes: 1
       - run: node deploy/local/test/jaeger.test.mjs
         timeout-minutes: 7
@@ -185,6 +212,7 @@ jobs:
       - name: load sandbox-agy's AppArmor profile (profile.json exceptions)
         run: sudo apparmor_parser -r -W images/sandbox-agy/apparmor
       - run: node --test images/test/sandbox.test.ts
+      - run: pnpm --filter @acharapakha/factory-connector-container-docker run conformance
       - name: image sizes
         if: always()
         run: docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep '^sandbox-' | tee -a "$GITHUB_STEP_SUMMARY"
@@ -205,14 +233,22 @@ jobs:
     # The single status to require on main. Skipped stages (no packages, or none
     # affected on a PR) pass; any failure or cancellation fails.
     if: always()
-    needs: [prepare, audit, lint, boundaries, local-stack, images, package]
+    needs: [prepare, audit, lint, boundaries, isolation, local-stack, images, package]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/isolation.ts
+          sparse-checkout-cone-mode: false
       - env:
+          ISOLATION_REQUIRED: ${{ needs.prepare.outputs.isolation }}
+          ISOLATION_RESULT: ${{ needs.isolation.result }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          node scripts/isolation.ts gate "$ISOLATION_REQUIRED" "$ISOLATION_RESULT"
           echo "$NEEDS" | jq -e '.prepare.result == "success" and all(.[]; .result == "success" or .result == "skipped")' > /dev/null
 
   release:

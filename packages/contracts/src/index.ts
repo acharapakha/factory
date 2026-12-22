@@ -13,6 +13,7 @@ export {
   implementActivity,
   registerActivities,
 } from "./activity.ts";
+export { buildAttachCommand } from "./attach.ts";
 export { default as formats } from "./formats.ts";
 export type { Command, Content, FactEvent, MachineCommand, MachineFactEvent } from "./generics.ts";
 export {

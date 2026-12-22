@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "ssh_tailscale",
+    "sshUser": "viewer",
+    "tailscaleHost": "100.64.0.0"
+  }
+}

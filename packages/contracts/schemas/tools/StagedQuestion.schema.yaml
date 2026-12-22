@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:StagedQuestion:1
+title: StagedQuestion
+description: Receipt for a staged question. The reserved question message ID is its ask ID.
+type: object
+additionalProperties: false
+required: [requestIdentity, disposition, askId]
+properties:
+  requestIdentity: { $ref: "urn:factory:common:RequestIdentity:1" }
+  disposition: { const: staged }
+  askId: { $ref: "urn:factory:common:Id:1" }

@@ -1,0 +1,11 @@
+{
+  "value": {
+    "commandId": "cmd-1",
+    "revisionRef": {
+      "kind": "revision",
+      "id": "rev-1"
+    },
+    "branch": "refs/heads/main"
+  },
+  "rejectedBy": "schema"
+}

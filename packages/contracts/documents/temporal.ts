@@ -47,6 +47,7 @@ import type { RedirectRequest } from "../generated/types/messaging/RedirectReque
 import type { TurnCommit } from "../generated/types/messaging/TurnCommit.ts";
 import type { TurnDisposition } from "../generated/types/messaging/TurnDisposition.ts";
 import type { BoundIntakeSignal } from "../generated/types/pipeline/BoundIntakeSignal.ts";
+import type { MigrationRequiredSignal } from "../generated/types/pipeline/MigrationRequiredSignal.ts";
 import type { OwnerCommand } from "../generated/types/pipeline/OwnerCommand.ts";
 import type { OwnerCommandDisposition } from "../generated/types/pipeline/OwnerCommandDisposition.ts";
 import type { PipelineApprovalResolved } from "../generated/types/pipeline/PipelineApprovalResolved.ts";
@@ -126,11 +127,14 @@ import type { JournalRequest } from "../generated/types/session/JournalRequest.t
 import type { MailboxWakeup } from "../generated/types/session/MailboxWakeup.ts";
 import type { ProvisionDisposition } from "../generated/types/session/ProvisionDisposition.ts";
 import type { QuotaPollRequest } from "../generated/types/session/QuotaPollRequest.ts";
-import type { RunCancelSignal } from "../generated/types/session/RunCancelSignal.ts";
+import type { RunCommandSignal } from "../generated/types/session/RunCommandSignal.ts";
 import type { RunFence } from "../generated/types/session/RunFence.ts";
 import type { RunOutcome } from "../generated/types/session/RunOutcome.ts";
 import type { RunStart } from "../generated/types/session/RunStart.ts";
-import type { RunStopSignal } from "../generated/types/session/RunStopSignal.ts";
+import type { RunTransitionReceipt } from "../generated/types/session/RunTransitionReceipt.ts";
+import type { RunTransitionRequest } from "../generated/types/session/RunTransitionRequest.ts";
+import type { TeardownRequest } from "../generated/types/session/TeardownRequest.ts";
+import type { TeardownResult } from "../generated/types/session/TeardownResult.ts";
 import type { TurnAbandonDisposition } from "../generated/types/session/TurnAbandonDisposition.ts";
 import type { TurnAbandonRequest } from "../generated/types/session/TurnAbandonRequest.ts";
 import type { TurnExecution } from "../generated/types/session/TurnExecution.ts";
@@ -218,8 +222,10 @@ export const activityNames = [
   "session.provision.v1",
   "session.readJournal.v1",
   "session.recordAssembly.v1",
+  "session.recordTransition.v1",
   "session.reserveTurn.v1",
   "session.runTurn.v1",
+  "session.teardown.v1",
   "settings.recordItemExtension.v1",
   "settings.snapshot.v1",
   "usage.observe.v1",
@@ -354,8 +360,14 @@ export const activities = {
   "session.provision.v1": { kind: "activity", name: "session.provision.v1", execution: "host" } as const,
   "session.readJournal.v1": { kind: "activity", name: "session.readJournal.v1", execution: "host" } as const,
   "session.recordAssembly.v1": { kind: "activity", name: "session.recordAssembly.v1", execution: "control" } as const,
+  "session.recordTransition.v1": {
+    kind: "activity",
+    name: "session.recordTransition.v1",
+    execution: "control",
+  } as const,
   "session.reserveTurn.v1": { kind: "activity", name: "session.reserveTurn.v1", execution: "control" } as const,
   "session.runTurn.v1": { kind: "activity", name: "session.runTurn.v1", execution: "host" } as const,
+  "session.teardown.v1": { kind: "activity", name: "session.teardown.v1", execution: "host" } as const,
   "settings.recordItemExtension.v1": {
     kind: "activity",
     name: "settings.recordItemExtension.v1",
@@ -431,8 +443,10 @@ export interface AllActivities {
   readonly "session.provision.v1": (input: AssemblyReceipt) => Promise<ProvisionDisposition>;
   readonly "session.readJournal.v1": (input: JournalRequest) => Promise<JournalRef>;
   readonly "session.recordAssembly.v1": (input: SessionAssembly) => Promise<AssemblyReceipt>;
+  readonly "session.recordTransition.v1": (input: RunTransitionRequest) => Promise<RunTransitionReceipt>;
   readonly "session.reserveTurn.v1": (input: TurnReservationRequest) => Promise<LogicalTurn>;
   readonly "session.runTurn.v1": (input: TurnExecution) => Promise<TurnExecutionResult>;
+  readonly "session.teardown.v1": (input: TeardownRequest) => Promise<TeardownResult>;
   readonly "settings.recordItemExtension.v1": (input: ItemExtensionRequest) => Promise<ItemExtensionReceipt>;
   readonly "settings.snapshot.v1": (input: SettingsSnapshotRequest) => Promise<SettingsSnapshotResult>;
   readonly "usage.observe.v1": (input: QuotaObservation) => Promise<ObservationDisposition>;
@@ -478,6 +492,7 @@ export const signalNames = [
   "pipeline.leaseDenied.v1",
   "pipeline.leaseGranted.v1",
   "pipeline.linkedOutcome.v1",
+  "pipeline.migrationRequired.v1",
   "pipeline.runtimeRevoked.v1",
   "pipeline.snapshotActivated.v1",
   "releases.approvalResolved.v1",
@@ -486,10 +501,9 @@ export const signalNames = [
   "releases.revoked.v1",
   "releases.rollbackRequested.v1",
   "session.mailboxReady.v1",
-  "session.runCancelled.v1",
+  "session.runCommand.v1",
   "session.runFenced.v1",
   "session.snapshotActivated.v1",
-  "session.stopAuthorized.v1",
 ] as const;
 export type SignalName = (typeof signalNames)[number];
 
@@ -512,6 +526,7 @@ export interface AllSignals {
   readonly "pipeline.leaseDenied.v1": LeaseDeniedSignal;
   readonly "pipeline.leaseGranted.v1": LeaseGrantedSignal;
   readonly "pipeline.linkedOutcome.v1": LinkedOutcome;
+  readonly "pipeline.migrationRequired.v1": MigrationRequiredSignal;
   readonly "pipeline.runtimeRevoked.v1": ReleaseRevoked;
   readonly "pipeline.snapshotActivated.v1": SettingsSnapshotActivatedEvent;
   readonly "releases.approvalResolved.v1": ApprovalResolved;
@@ -520,10 +535,9 @@ export interface AllSignals {
   readonly "releases.revoked.v1": ReleaseRevoked;
   readonly "releases.rollbackRequested.v1": RollbackRequested;
   readonly "session.mailboxReady.v1": MailboxWakeup;
-  readonly "session.runCancelled.v1": RunCancelSignal;
+  readonly "session.runCommand.v1": RunCommandSignal;
   readonly "session.runFenced.v1": RunFence;
   readonly "session.snapshotActivated.v1": SettingsSnapshotActivatedEvent;
-  readonly "session.stopAuthorized.v1": RunStopSignal;
 }
 
 /** Typed signal definitions keyed by declared name. */
@@ -568,6 +582,10 @@ export const signals = {
     "pipeline.linkedOutcome.v1",
     LinkedOutcome
   >,
+  "pipeline.migrationRequired.v1": { kind: "signal", name: "pipeline.migrationRequired.v1" } as SignalDefinition<
+    "pipeline.migrationRequired.v1",
+    MigrationRequiredSignal
+  >,
   "pipeline.runtimeRevoked.v1": { kind: "signal", name: "pipeline.runtimeRevoked.v1" } as SignalDefinition<
     "pipeline.runtimeRevoked.v1",
     ReleaseRevoked
@@ -600,9 +618,9 @@ export const signals = {
     "session.mailboxReady.v1",
     MailboxWakeup
   >,
-  "session.runCancelled.v1": { kind: "signal", name: "session.runCancelled.v1" } as SignalDefinition<
-    "session.runCancelled.v1",
-    RunCancelSignal
+  "session.runCommand.v1": { kind: "signal", name: "session.runCommand.v1" } as SignalDefinition<
+    "session.runCommand.v1",
+    RunCommandSignal
   >,
   "session.runFenced.v1": { kind: "signal", name: "session.runFenced.v1" } as SignalDefinition<
     "session.runFenced.v1",
@@ -611,10 +629,6 @@ export const signals = {
   "session.snapshotActivated.v1": { kind: "signal", name: "session.snapshotActivated.v1" } as SignalDefinition<
     "session.snapshotActivated.v1",
     SettingsSnapshotActivatedEvent
-  >,
-  "session.stopAuthorized.v1": { kind: "signal", name: "session.stopAuthorized.v1" } as SignalDefinition<
-    "session.stopAuthorized.v1",
-    RunStopSignal
   >,
 } as const;
 
