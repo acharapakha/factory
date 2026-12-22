@@ -1,5 +1,6 @@
 import type { ErrorObject } from "ajv";
 import type { AdmissionScope } from "../types/releases/AdmissionScope.ts";
+import type { ApplyMigrationRequest } from "../types/releases/ApplyMigrationRequest.ts";
 import type { ApprovalResolved } from "../types/releases/ApprovalResolved.ts";
 import type { AssessImpactRequest } from "../types/releases/AssessImpactRequest.ts";
 import type { CheckRetirementRequest } from "../types/releases/CheckRetirementRequest.ts";
@@ -20,6 +21,7 @@ import type { HealthChanged } from "../types/releases/HealthChanged.ts";
 import type { ImpactAssessment } from "../types/releases/ImpactAssessment.ts";
 import type { IncidentRecord } from "../types/releases/IncidentRecord.ts";
 import type { ItemManifest } from "../types/releases/ItemManifest.ts";
+import type { MigrationApplied } from "../types/releases/MigrationApplied.ts";
 import type { MigrationDisposition } from "../types/releases/MigrationDisposition.ts";
 import type { MigrationRequest } from "../types/releases/MigrationRequest.ts";
 import type { OverrideValidationReport } from "../types/releases/OverrideValidationReport.ts";
@@ -51,6 +53,7 @@ interface Validator<T> {
 }
 
 export declare const validateAdmissionScope: Validator<AdmissionScope>;
+export declare const validateApplyMigrationRequest: Validator<ApplyMigrationRequest>;
 export declare const validateApprovalResolved: Validator<ApprovalResolved>;
 export declare const validateAssessImpactRequest: Validator<AssessImpactRequest>;
 export declare const validateCheckRetirementRequest: Validator<CheckRetirementRequest>;
@@ -71,6 +74,7 @@ export declare const validateHealthChanged: Validator<HealthChanged>;
 export declare const validateImpactAssessment: Validator<ImpactAssessment>;
 export declare const validateIncidentRecord: Validator<IncidentRecord>;
 export declare const validateItemManifest: Validator<ItemManifest>;
+export declare const validateMigrationApplied: Validator<MigrationApplied>;
 export declare const validateMigrationDisposition: Validator<MigrationDisposition>;
 export declare const validateMigrationRequest: Validator<MigrationRequest>;
 export declare const validateOverrideValidationReport: Validator<OverrideValidationReport>;

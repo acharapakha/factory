@@ -23,6 +23,34 @@ const ACTIVITY_PAIR_CHECKS: {
     output: Awaited<ReturnType<AllActivities[N]>>,
   ) => readonly string[];
 } = {
+  "effect.reconcile.v1": (input, output) =>
+    input.operationId === output.operationId && input.stepId === output.stepId
+      ? []
+      : ["reconciled another operation or step"],
+  "gate.planShip.v1": (input, output) => {
+    const { scope } = output.proposal;
+    return input.projectId === scope.projectId &&
+      input.itemId === scope.itemId &&
+      input.traversalId === scope.traversalId
+      ? []
+      : ["ship plan belongs to another traversal"];
+  },
+  "pipeline.assessStage.v1": (input, output) => {
+    if (output.variant !== "passed") return [];
+    for (const key of ["projectId", "itemId", "stageId", "traversalId"] as const) {
+      if (input[key] !== output.evidence[key]) return [`assessment changed ${key}`];
+    }
+    return [];
+  },
+  "pipeline.readOperationDecision.v1": (input, output) =>
+    input.operationId === output.operationId ? [] : ["decision belongs to another operation"],
+  "pipeline.recordTransition.v1": (input, output) => (input.itemId === output.itemId ? [] : ["recorded another item"]),
+  "releases.applyMigration.v1": (input, output) => {
+    for (const key of ["projectId", "itemId", "boundaryTraversalId", "nextStage"] as const) {
+      if (input[key] !== output[key]) return [`migration changed ${key}`];
+    }
+    return [];
+  },
   "gate.assess.v1": (input, output) => checkGateVerdict(input, output).map((v) => `${v.rule}: ${v.what}`),
   "checkIn.prepare.v1": (input, output) => {
     if (input.triggerId !== undefined && output.triggerId !== input.triggerId)

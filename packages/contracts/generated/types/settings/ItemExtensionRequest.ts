@@ -1,16 +1,15 @@
 import type { Id } from "../common/Id.ts";
 import type { ItemId } from "../common/ItemId.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
-import type { SettingsKey } from "../settings/SettingsKey.ts";
 
 /**
- * Input to settings.recordItemExtension.v1: record a cited per-item settings extension. requestId is the key that keeps a repeated request one request.
+ * Record one finite edge extension using the scoped commandKey as requestId. Check the owner decision, citation, edge and increment against the stored receipt and pinned definition. Return the original receipt on retry. Never reset a counter or change a project setting.
  */
 export interface ItemExtensionRequest {
   requestId: Id;
   projectId: ProjectId;
   itemId: ItemId;
-  extensionKey: SettingsKey;
-  valueRef: Id;
+  edgeId: string;
+  extraTraversals: number;
   citationRef: Id;
 }

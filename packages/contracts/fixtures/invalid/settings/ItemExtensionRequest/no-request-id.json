@@ -2,8 +2,8 @@
   "value": {
     "projectId": "proj-1",
     "itemId": "item-1",
-    "extensionKey": "items.max_lineage_depth",
-    "valueRef": "val-1",
+    "edgeId": "fix",
+    "extraTraversals": 2,
     "citationRef": "cit-1"
   },
   "rejectedBy": "schema"

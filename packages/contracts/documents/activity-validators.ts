@@ -47,6 +47,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:ship:GateAssessmentInput:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:ship:GateVerdict:1"], v),
   },
+  "gate.planShip.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:pipeline:StageRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:ship:ShipPlan:1"], v),
+  },
   "gate.recordAccepted.v1": {
     validateInput: (v) => contractErrors(["urn:factory:ship:RecordAcceptedInput:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:security:AcceptedRevision:1"], v),
@@ -120,6 +124,14 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:messaging:MailboxScanRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:messaging:MailboxScanDisposition:1"], v),
   },
+  "pipeline.assessStage.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:pipeline:StageRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:pipeline:StageAssessment:1"], v),
+  },
+  "pipeline.readOperationDecision.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:pipeline:OperationDecisionRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:pipeline:OperationDecision:1"], v),
+  },
   "pipeline.recordTransition.v1": {
     validateInput: (v) => contractErrors(["urn:factory:pipeline:TransitionRecordRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:pipeline:TransitionRecordReceipt:1"], v),
@@ -143,6 +155,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "recovery.ingestJournal.v1": {
     validateInput: (v) => contractErrors(["urn:factory:recovery:IngestRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:recovery:IngestionDisposition:1"], v),
+  },
+  "releases.applyMigration.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:releases:ApplyMigrationRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:releases:MigrationApplied:1"], v),
   },
   "releases.assessImpact.v1": {
     validateInput: (v) => contractErrors(["urn:factory:releases:AssessImpactRequest:1"], v),

@@ -1,0 +1,11 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "boundaryTraversalId": "trav-1",
+    "nextStage": "validate",
+    "migrationId": "migration-1",
+    "absentGateIds": ["review"]
+  },
+  "rejectedBy": "schema"
+}

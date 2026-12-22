@@ -1,18 +1,18 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:settings:ItemExtensionRequest:1
 title: ItemExtensionRequest
-$comment: >-
-  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+$comment: "lifecycle: draft."
 description: >-
-  Input to settings.recordItemExtension.v1: record a cited per-item settings extension. requestId is the key that
-  keeps a repeated request one request.
+  Record one finite edge extension using the scoped commandKey as requestId. Check the owner
+  decision, citation, edge and increment against the stored receipt and pinned definition. Return
+  the original receipt on retry. Never reset a counter or change a project setting.
 type: object
 additionalProperties: false
-required: [requestId, projectId, itemId, extensionKey, valueRef, citationRef]
+required: [requestId, projectId, itemId, edgeId, extraTraversals, citationRef]
 properties:
   requestId: { $ref: "urn:factory:common:Id:1" }
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   itemId: { $ref: "urn:factory:common:ItemId:1" }
-  extensionKey: { $ref: "urn:factory:settings:SettingsKey:1" }
-  valueRef: { $ref: "urn:factory:common:Id:1" }
+  edgeId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  extraTraversals: { type: integer, minimum: 1, maximum: 9007199254740991 }
   citationRef: { $ref: "urn:factory:common:Id:1" }

@@ -1,0 +1,91 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:RunWaitSignal:1
+title: RunWaitSignal
+$comment: "lifecycle: draft."
+description: >-
+  A run reports a wait change to its parent once per requestId. Match the live assignment,
+  run and waitId before applying the event. Lease, approval, human step and linked outcomes
+  come from their own dispatchers. A wake never grants access.
+type: object
+additionalProperties: false
+required: [projectId, itemId, assignmentId, runId, waitId, requestId, event]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  waitId: { $ref: "urn:factory:common:Id:1" }
+  requestId: { $ref: "urn:factory:common:Id:1" }
+  event:
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: slot_unavailable }
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: slots_granted }
+      - type: object
+        additionalProperties: false
+        required: [variant, askRef]
+        properties:
+          variant: { const: ask_sent }
+          askRef: { $ref: "urn:factory:common:Id:1" }
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: answer }
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: no_answer }
+      - type: object
+        additionalProperties: false
+        required: [variant, approvalRef]
+        properties:
+          variant: { const: approval_opened }
+          approvalRef: { $ref: "urn:factory:common:Id:1" }
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: binding_exhausted }
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: quota_reset }
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: failover_decided }
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: no_credential }
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: credential_provided }
+      - type: object
+        additionalProperties: false
+        required: [variant, resourceRef]
+        properties:
+          variant: { const: lease_queued }
+          resourceRef: { $ref: "urn:factory:common:Id:1" }
+      - type: object
+        additionalProperties: false
+        required: [variant, linkedItemId]
+        properties:
+          variant: { const: spawn_edge_taken }
+          linkedItemId: { $ref: "urn:factory:common:ItemId:1" }

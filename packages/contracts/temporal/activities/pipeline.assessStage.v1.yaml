@@ -1,0 +1,19 @@
+id: pipeline.assessStage.v1
+kind: activity
+execution: control
+owner: pipeline
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:pipeline:StageRequest:1
+output: urn:factory:pipeline:StageAssessment:1
+identity: requestIdentity
+authority: workflowControl
+evidence:
+  - StageAssessed
+failures:
+  - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
+  - stale_revision
+lifecycle: draft
+version: 1.0.0

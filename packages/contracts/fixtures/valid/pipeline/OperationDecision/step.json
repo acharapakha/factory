@@ -1,0 +1,8 @@
+{
+  "value": {
+    "operationId": "op-1",
+    "decision": "adopt",
+    "citationRef": "cit-1",
+    "stepId": "push"
+  }
+}

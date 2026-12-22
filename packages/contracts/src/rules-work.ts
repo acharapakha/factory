@@ -14,6 +14,10 @@ export const WORK_RULES = [
   "version-set-changes",
   "compatibility-evidence",
   "release-workflow-bound",
+  "item-workflow-bound",
+  "item-transition-source",
+  "migration-check-order",
+  "stage-evidence-bound",
   "intake-source-bound",
   "intake-disposition",
   "work-refs-resolve",
@@ -92,6 +96,8 @@ const IDENTIFIED: readonly (readonly [string, string])[] = [
   ["stages", "stageId"],
   ["edges", "edgeId"],
   ["requiredOutputs", "outputId"],
+  ["outputs", "outputId"],
+  ["checkpoints", "checkpointId"],
   ["humanCheckpoints", "checkpointId"],
   ["terminationOutcomes", "outcomeId"],
   ["nodes", "nodeId"],
@@ -690,6 +696,8 @@ function workDefinition(node: Node, path: string, meter: RuleMeter): Violation[]
 
 /** An item link (`sourceItemId` beside `targetItemId`) joins two different items. */
 function linkNotSelf(node: Node, path: string): Violation[] {
+  if (typeof node.itemId === "string" && isRecord(node.event) && node.event.linkedItemId === node.itemId)
+    return [{ rule: "link-not-self", path, what: `item ${node.itemId} waits on itself` }];
   if (typeof node.sourceItemId !== "string" || node.sourceItemId !== node.targetItemId) return [];
   return [{ rule: "link-not-self", path, what: `item ${node.sourceItemId} links to itself` }];
 }
@@ -903,6 +911,52 @@ function packPresetWidening(node: Node, path: string): Violation[] {
   ];
 }
 
+/** An item transition or migration application belongs to one workflow and its own history. */
+function itemEffect(node: Node, path: string): Violation[] {
+  const { itemId, workflowId, effectSeq, checkEffectSeq, fromState, toState, stageEvidence } = node;
+  if (typeof itemId !== "string" || typeof workflowId !== "string" || typeof effectSeq !== "number") return [];
+  if (typeof checkEffectSeq !== "number" && typeof fromState !== "string") return [];
+  const out: Violation[] = [];
+  if (workflowId !== `wi/${itemId}`) {
+    out.push({ rule: "item-workflow-bound", path: `${path}/workflowId`, what: "workflowId must name this item" });
+  }
+  if (typeof checkEffectSeq === "number") {
+    if (checkEffectSeq >= effectSeq)
+      out.push({
+        rule: "migration-check-order",
+        path: `${path}/checkEffectSeq`,
+        what: "the migration check must precede application",
+      });
+    return out;
+  }
+  const { commandKey, causation } = node;
+  const confirmsType = fromState === "awaiting_type" && toState === "ready";
+  if (
+    (commandKey === undefined) === (causation === undefined) ||
+    (isRecord(causation) && causation.variant === "command") ||
+    (confirmsType && commandKey === undefined)
+  ) {
+    out.push({
+      rule: "item-transition-source",
+      path,
+      what: "use only commandKey for an owner command and only causation for other transitions",
+    });
+  }
+  const exit = fromState === "running" && (toState === "running" || toState === "delivered");
+  if (
+    exit !== isRecord(stageEvidence) ||
+    (toState === "delivered" && !exit) ||
+    (isRecord(stageEvidence) && stageEvidence.itemId !== itemId)
+  ) {
+    out.push({
+      rule: "stage-evidence-bound",
+      path: `${path}/stageEvidence`,
+      what: "only a running stage exit must carry this item's evidence",
+    });
+  }
+  return out;
+}
+
 /** Release effects use the same item's workflow, except session provisioning uses a run workflow. */
 function releaseWorkflowBound(node: Node, path: string): Violation[] {
   const { itemManifestRef, itemId, workflowId, trigger, checkKey } = node;
@@ -930,6 +984,7 @@ export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 
     ...versionSetChanges(node, path),
     ...compatibilityEvidence(node, path),
     ...releaseWorkflowBound(node, path),
+    ...itemEffect(node, path),
     ...intakeSourceBound(node, path),
     ...intakeDisposition(node, path),
     ...workDefinition(node, path, meter),

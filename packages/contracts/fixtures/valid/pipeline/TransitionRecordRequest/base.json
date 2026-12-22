@@ -2,11 +2,12 @@
   "value": {
     "projectId": "proj-1",
     "itemId": "item-1",
+    "workflowId": "wi/item-1",
+    "effectSeq": 7,
     "fromState": "admitted",
     "toState": "running",
     "causation": {
-      "variant": "command",
-      "commandId": "cmd-1",
+      "variant": "root",
       "correlationId": "cor-1"
     }
   }

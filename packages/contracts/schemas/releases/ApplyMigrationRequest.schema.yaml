@@ -1,0 +1,20 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:ApplyMigrationRequest:1
+title: ApplyMigrationRequest
+$comment: "lifecycle: draft."
+description: >-
+  On the successor execution after reading the transfer, apply the check recorded at checkEffectSeq
+  for this project and workflow. Verify the closed boundary, next stage, actual build, tested plan,
+  authorization and evidence obligations from storage. Park if any check fails. Replay the first
+  answer for (projectId, workflowId, effectSeq) without applying the migration twice.
+type: object
+additionalProperties: false
+required: [projectId, itemId, workflowId, effectSeq, checkEffectSeq, boundaryTraversalId, nextStage]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  workflowId: { type: string, pattern: "^wi/[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" }
+  effectSeq: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  checkEffectSeq: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  boundaryTraversalId: { $ref: "urn:factory:common:Id:1" }
+  nextStage: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }

@@ -5,81 +5,115 @@ $comment: >-
   lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
 description: >-
   The Update pipeline.ownerCommand.v1: a closed union of the owner's controls over an item. commandKey is the scoped command identity (the UUIDv5 over the whole receipt key) and the Update ID, so a repeated delivery is one command, also after continue-as-new.
+  Confirm only the pending type. Look up the decision for the active operation by commandKey.
+  Neither command grants approval. Resolve steers and finite extensions
+  against the stored scoped command and reject any mismatch.
   For stop, cancel and resume, runId targets a run of the item. Omit it for an item-wide command.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
   - type: object
     additionalProperties: false
-    required: [variant, commandKey, itemId]
+    required: [variant, commandKey, projectId, itemId]
     properties:
       variant: { const: pause }
       commandKey: { type: string, format: uuid }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
       itemId: { $ref: "urn:factory:common:ItemId:1" }
       expectedRevision: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
-    required: [variant, commandKey, itemId]
+    required: [variant, commandKey, projectId, itemId]
     properties:
       variant: { const: resume }
       commandKey: { type: string, format: uuid }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
       itemId: { $ref: "urn:factory:common:ItemId:1" }
       runId: { $ref: "urn:factory:common:RunId:1" }
       expectedRevision: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
-    required: [variant, commandKey, itemId]
+    required: [variant, commandKey, projectId, itemId]
     properties:
       variant: { const: cancel }
       commandKey: { type: string, format: uuid }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
       itemId: { $ref: "urn:factory:common:ItemId:1" }
       runId: { $ref: "urn:factory:common:RunId:1" }
       expectedRevision: { $ref: "urn:factory:common:Id:1" }
       reasonRef: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
-    required: [variant, commandKey, itemId]
+    required: [variant, commandKey, projectId, itemId]
     properties:
       variant: { const: stop }
       commandKey: { type: string, format: uuid }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
       itemId: { $ref: "urn:factory:common:ItemId:1" }
       runId: { $ref: "urn:factory:common:RunId:1" }
       expectedRevision: { $ref: "urn:factory:common:Id:1" }
       reasonRef: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
-    required: [variant, commandKey, itemId, approvalId]
+    required: [variant, commandKey, projectId, itemId, approvalId]
     properties:
       variant: { const: approve }
       commandKey: { type: string, format: uuid }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
       itemId: { $ref: "urn:factory:common:ItemId:1" }
       expectedRevision: { $ref: "urn:factory:common:Id:1" }
       approvalId: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
-    required: [variant, commandKey, itemId, messageId]
+    required: [variant, commandKey, projectId, itemId, messageId, intentRef, reviewedThrough]
     properties:
       variant: { const: steer }
       commandKey: { type: string, format: uuid }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
       itemId: { $ref: "urn:factory:common:ItemId:1" }
       expectedRevision: { $ref: "urn:factory:common:Id:1" }
+      reviewedThrough: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      intentRef: { $ref: "urn:factory:common:Id:1" }
       messageId: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
-    required: [variant, commandKey, itemId, extensionKind, amount]
+    required: [variant, commandKey, projectId, itemId, edgeId, extraTraversals, citationRef]
     properties:
       variant: { const: extend }
       commandKey: { type: string, format: uuid }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
       itemId: { $ref: "urn:factory:common:ItemId:1" }
       expectedRevision: { $ref: "urn:factory:common:Id:1" }
-      extensionKind: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
-      amount: { type: integer, minimum: 1, maximum: 1000000 }
+      edgeId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+      extraTraversals: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      citationRef: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
-    required: [variant, commandKey, itemId, targetManifestRef, planRef]
+    required: [variant, commandKey, projectId, itemId, typeId]
+    properties:
+      variant: { const: confirm_type }
+      commandKey: { type: string, format: uuid }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
+      itemId: { $ref: "urn:factory:common:ItemId:1" }
+      expectedRevision: { $ref: "urn:factory:common:Id:1" }
+      typeId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  - type: object
+    additionalProperties: false
+    required: [variant, commandKey, projectId, itemId, operationId]
+    properties:
+      variant: { const: resolve_operation }
+      commandKey: { type: string, format: uuid }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
+      itemId: { $ref: "urn:factory:common:ItemId:1" }
+      expectedRevision: { $ref: "urn:factory:common:Id:1" }
+      operationId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, commandKey, projectId, itemId, targetManifestRef, planRef]
     properties:
       variant: { const: request_migration }
       commandKey: { type: string, format: uuid }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
       itemId: { $ref: "urn:factory:common:ItemId:1" }
       expectedRevision: { $ref: "urn:factory:common:Id:1" }
       targetManifestRef: { $ref: "urn:factory:common:Id:1" }

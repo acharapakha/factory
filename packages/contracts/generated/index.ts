@@ -155,11 +155,19 @@ export type { BoundIntakeSignal } from "./types/pipeline/BoundIntakeSignal.ts";
 export type { CheckInAdviceAcceptedSignal } from "./types/pipeline/CheckInAdviceAcceptedSignal.ts";
 export type { CheckInAnsweredSignal } from "./types/pipeline/CheckInAnsweredSignal.ts";
 export type { CheckInTurnClosedSignal } from "./types/pipeline/CheckInTurnClosedSignal.ts";
+export type { LinkedOutcomeSignal } from "./types/pipeline/LinkedOutcomeSignal.ts";
 export type { MigrationRequiredSignal } from "./types/pipeline/MigrationRequiredSignal.ts";
+export type { OperationDecision } from "./types/pipeline/OperationDecision.ts";
+export type { OperationDecisionRequest } from "./types/pipeline/OperationDecisionRequest.ts";
 export type { OwnerCommand } from "./types/pipeline/OwnerCommand.ts";
 export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDisposition.ts";
 export type { PipelineApprovalResolved } from "./types/pipeline/PipelineApprovalResolved.ts";
+export type { PlannedTask } from "./types/pipeline/PlannedTask.ts";
+export type { RunWaitSignal } from "./types/pipeline/RunWaitSignal.ts";
 export type { SpawnRequestedSignal } from "./types/pipeline/SpawnRequestedSignal.ts";
+export type { StageAssessment } from "./types/pipeline/StageAssessment.ts";
+export type { StageEvidence } from "./types/pipeline/StageEvidence.ts";
+export type { StageRequest } from "./types/pipeline/StageRequest.ts";
 export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordReceipt.ts";
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
 export type { CreateProjectRequest } from "./types/projects/CreateProjectRequest.ts";
@@ -175,6 +183,7 @@ export type { IngestionDisposition } from "./types/recovery/IngestionDisposition
 export type { IngestRequest } from "./types/recovery/IngestRequest.ts";
 export type { ReconciliationScope } from "./types/recovery/ReconciliationScope.ts";
 export type { AdmissionScope } from "./types/releases/AdmissionScope.ts";
+export type { ApplyMigrationRequest } from "./types/releases/ApplyMigrationRequest.ts";
 export type { ApprovalResolved } from "./types/releases/ApprovalResolved.ts";
 export type { AssessImpactRequest } from "./types/releases/AssessImpactRequest.ts";
 export type { CheckRetirementRequest } from "./types/releases/CheckRetirementRequest.ts";
@@ -195,6 +204,7 @@ export type { HealthChanged } from "./types/releases/HealthChanged.ts";
 export type { ImpactAssessment } from "./types/releases/ImpactAssessment.ts";
 export type { IncidentRecord } from "./types/releases/IncidentRecord.ts";
 export type { ItemManifest } from "./types/releases/ItemManifest.ts";
+export type { MigrationApplied } from "./types/releases/MigrationApplied.ts";
 export type { MigrationDisposition } from "./types/releases/MigrationDisposition.ts";
 export type { MigrationRequest } from "./types/releases/MigrationRequest.ts";
 export type { OverrideValidationReport } from "./types/releases/OverrideValidationReport.ts";
@@ -333,6 +343,7 @@ export type { GateOwnerReason } from "./types/ship/GateOwnerReason.ts";
 export type { GateReasonCode } from "./types/ship/GateReasonCode.ts";
 export type { GateVerdict } from "./types/ship/GateVerdict.ts";
 export type { RecordAcceptedInput } from "./types/ship/RecordAcceptedInput.ts";
+export type { ShipPlan } from "./types/ship/ShipPlan.ts";
 export type { AssessmentOutcome } from "./types/tools/AssessmentOutcome.ts";
 export type { CheckInInput } from "./types/tools/CheckInInput.ts";
 export type { CheckInReport } from "./types/tools/CheckInReport.ts";
@@ -571,11 +582,19 @@ export {
   validateCheckInAdviceAcceptedSignal,
   validateCheckInAnsweredSignal,
   validateCheckInTurnClosedSignal,
+  validateLinkedOutcomeSignal,
   validateMigrationRequiredSignal,
+  validateOperationDecision,
+  validateOperationDecisionRequest,
   validateOwnerCommand,
   validateOwnerCommandDisposition,
   validatePipelineApprovalResolved,
+  validatePlannedTask,
+  validateRunWaitSignal,
   validateSpawnRequestedSignal,
+  validateStageAssessment,
+  validateStageEvidence,
+  validateStageRequest,
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,
 } from "./validators/pipeline.js";
@@ -596,6 +615,7 @@ export {
 } from "./validators/recovery.js";
 export {
   validateAdmissionScope,
+  validateApplyMigrationRequest,
   validateApprovalResolved,
   validateAssessImpactRequest,
   validateCheckRetirementRequest,
@@ -616,6 +636,7 @@ export {
   validateImpactAssessment,
   validateIncidentRecord,
   validateItemManifest,
+  validateMigrationApplied,
   validateMigrationDisposition,
   validateMigrationRequest,
   validateOverrideValidationReport,
@@ -770,6 +791,7 @@ export {
   validateGateReasonCode,
   validateGateVerdict,
   validateRecordAcceptedInput,
+  validateShipPlan,
 } from "./validators/ship.js";
 export {
   validateAssessmentOutcome,

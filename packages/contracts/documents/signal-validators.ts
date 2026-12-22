@@ -27,9 +27,10 @@ export const SIGNAL_VALIDATORS: Readonly<Record<SignalName, SignalValidator>> = 
   "pipeline.intakeReceived.v1": (v, ctx) => contractErrors(["urn:factory:pipeline:BoundIntakeSignal:1"], v, ctx),
   "pipeline.leaseDenied.v1": (v, ctx) => contractErrors(["urn:factory:resources:LeaseDeniedSignal:1"], v, ctx),
   "pipeline.leaseGranted.v1": (v, ctx) => contractErrors(["urn:factory:resources:LeaseGrantedSignal:1"], v, ctx),
-  "pipeline.linkedOutcome.v1": (v, ctx) => contractErrors(["urn:factory:work:LinkedOutcome:1"], v, ctx),
+  "pipeline.linkedOutcome.v1": (v, ctx) => contractErrors(["urn:factory:pipeline:LinkedOutcomeSignal:1"], v, ctx),
   "pipeline.migrationRequired.v1": (v, ctx) =>
     contractErrors(["urn:factory:pipeline:MigrationRequiredSignal:1"], v, ctx),
+  "pipeline.runWait.v1": (v, ctx) => contractErrors(["urn:factory:pipeline:RunWaitSignal:1"], v, ctx),
   "pipeline.runtimeRevoked.v1": (v, ctx) => contractErrors(["urn:factory:releases:ReleaseRevoked:1"], v, ctx),
   "pipeline.snapshotActivated.v1": (v, ctx) =>
     contractErrors(["urn:factory:settings:SettingsSnapshotActivatedEvent:1"], v, ctx),

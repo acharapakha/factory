@@ -1,0 +1,40 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:StageAssessment:1
+title: StageAssessment
+$comment: "lifecycle: draft."
+description: >-
+  Assess the declared stage gates and checkpoints from stored facts. Only a pass supplies evidence
+  for the transition. A pending check waits for fresh evidence. Missing or conflicting findings
+  escalate. This assessment cannot authorize shipping or replace a stored acceptance.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, evidence]
+    properties:
+      variant: { const: passed }
+      evidence: { $ref: "urn:factory:pipeline:StageEvidence:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, evidenceRef]
+    properties:
+      variant: { const: pending }
+      evidenceRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, findingId, kind]
+    properties:
+      variant: { const: finding }
+      findingId: { $ref: "urn:factory:common:Id:1" }
+      kind:
+        {
+          type: string,
+          enum: [not_ready, local_fix, systemic_redesign, rejected, still_active, cleared_false_positive],
+        }
+  - type: object
+    additionalProperties: false
+    required: [variant, findingId]
+    properties:
+      variant: { const: escalated }
+      findingId: { $ref: "urn:factory:common:Id:1" }

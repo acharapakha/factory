@@ -1,0 +1,18 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:MigrationApplied:1
+title: MigrationApplied
+$comment: "lifecycle: draft."
+description: >-
+  The recorded migration and replacement manifest. Preserve the transferred counters and obligations.
+  A gate whose position has passed is absent. A mandatory outstanding check must be reassessed.
+type: object
+additionalProperties: false
+required: [projectId, itemId, boundaryTraversalId, nextStage, migrationId, itemManifestRef, absentGateIds]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  boundaryTraversalId: { $ref: "urn:factory:common:Id:1" }
+  nextStage: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  migrationId: { $ref: "urn:factory:common:Id:1" }
+  itemManifestRef: { $ref: "urn:factory:common:Id:1" }
+  absentGateIds: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }

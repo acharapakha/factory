@@ -12,6 +12,8 @@ evidence:
   - ItemExtensionRecorded
 failures:
   - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
   - SETTINGS_VALIDATION_FAILED
   - PRIVILEGED_KEY_UNCITED
 lifecycle: draft

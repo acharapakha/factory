@@ -203,6 +203,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "operationKey",
   },
   {
+    id: "gate.planShip.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
     id: "gate.recordAccepted.v1",
     kind: "activity",
     execution: "control",
@@ -360,6 +367,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "operationKey",
   },
   {
+    id: "pipeline.assessStage.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
     id: "pipeline.checkInAdviceAccepted.v1",
     kind: "signal",
     callers: ["session.RunWorkflow"],
@@ -432,11 +446,24 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "commandKey",
   },
   {
+    id: "pipeline.readOperationDecision.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "commandKey",
+  },
+  {
     id: "pipeline.recordTransition.v1",
     kind: "activity",
     execution: "control",
     callers: ["pipeline.WorkItemWorkflow"],
-    identity: "none",
+    identity: "workflowEffectSeq",
+  },
+  {
+    id: "pipeline.runWait.v1",
+    kind: "signal",
+    callers: ["session.RunWorkflow"],
+    identity: "requestIdentity",
   },
   {
     id: "pipeline.runtimeRevoked.v1",
@@ -496,6 +523,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     execution: "control",
     callers: ["recovery.ReconcileWorkflow", "session.RunWorkflow"],
     identity: "none",
+  },
+  {
+    id: "releases.applyMigration.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "workflowEffectSeq",
   },
   {
     id: "releases.approvalResolved.v1",
@@ -1693,6 +1727,7 @@ test("checkSignal validates received signals against schema and cross-field rule
 
   // Valid voided pipeline signal with voidCause passes and returns plain typed data.
   const okPipeline = checkSignal(signals["pipeline.approvalResolved.v1"], {
+    projectId: "proj-1",
     approvalId: "appr-1",
     scopeDigest: digest,
     state: "voided",
@@ -1713,6 +1748,7 @@ test("checkSignal validates received signals against schema and cross-field rule
   assert.throws(
     () =>
       checkSignal(signals["pipeline.approvalResolved.v1"], {
+        projectId: "proj-1",
         approvalId: "appr-1",
         scopeDigest: digest,
         state: "voided",
@@ -1731,6 +1767,7 @@ test("checkSignal validates received signals against schema and cross-field rule
   assert.throws(
     () =>
       checkSignal("pipeline.approvalResolved.v1", {
+        projectId: "proj-1",
         approvalId: "appr-1",
         scopeDigest: digest,
         state: "approved",
