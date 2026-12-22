@@ -11,13 +11,8 @@ export {
   type AdmitCapacityOptions,
   admitCapacitySlot,
   type CapacityPoolInput,
-  listUsageEntries,
-  type QuotaObservationOptions,
   readCapacityPools,
-  readQuotaState,
   recordCapacityPool,
-  recordQuotaObservation,
-  recordUsageEntry,
   releaseCapacitySlot,
 } from "./repositories/capacity.ts";
 export { listCitations, recordCitation } from "./repositories/citations.ts";

@@ -15,7 +15,7 @@ import {
   validateTransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
-import { aProjectPair, resolveTestSettings } from "@acharapakha/factory-testkit";
+import { aFence, aLogicalTurn, aProjectPair, resolveTestSettings } from "@acharapakha/factory-testkit";
 import { Client, DatabaseError } from "pg";
 // These three files are private. The boundary check admits them for this proof file alone.
 import { openAdmin } from "../src/admin.ts";
@@ -23,21 +23,32 @@ import { openStore, TransactionError, type Tx } from "../src/bindings.ts";
 import {
   type Artifact,
   acceptCommand,
+  admitCapacitySlot,
   type LedgerEntry,
   listCitations,
   listPositions,
   openRepositories,
   type ProjectContext,
+  readCapacityPools,
   readItem,
+  readItemManifest,
   readiness,
   readLedger,
+  readRuntimeProfile,
   readSettingsLayer,
   readStageOutputs,
+  readStageRuntime,
   recordActivity,
+  recordCapacityPool,
   recordCitation,
+  recordItemManifest,
   recordItemTransition,
+  recordRuntimeRelease,
   recordSettingsLayer,
   recordSnapshot,
+  recordStageRuntime,
+  releaseCapacitySlot,
+  revokeRuntimeRelease,
   type SettingsLayerRevision,
   type SnapshotPlacement,
 } from "../src/index.ts";
@@ -2041,542 +2052,376 @@ test("owner citations require the authenticated channel and list only local rows
   await assert.rejects(app.query("select count(*) from public.citations"), { code: "42501" });
 });
 
-// Releases must pin immutable manifests and stage runtimes, refuse revoked releases, and block changes while items are open.
-test("runtime releases pin manifests and stage runtimes, refuse revoked releases and block change while items are open", async (t) => {
-  const {
-    readItemManifest,
-    readRuntimeProfile,
-    readStageRuntime,
-    recordItemManifest,
-    recordRuntimeRelease,
-    recordStageRuntime,
-    revokeRuntimeRelease,
-  } = await import("../src/index.ts");
-  const asItemId = (v: string) => {
-    assert.ok(validateItemId(v));
-    return v;
+// Each proof needs an empty project. A second project checks visibility under the same principal.
+async function freshProjects(t: TestContext, name: string) {
+  const { db, owner } = await repositories(t);
+  const who = actor(name, "service");
+  const a = crypto.randomUUID();
+  const b = crypto.randomUUID();
+  await owner.query("insert into public.projects values ($1,1,2,1),($2,1,2,1)", [a, b]);
+  await enrol(owner, who, [
+    [a, "member"],
+    [b, "member"],
+  ]);
+  const local = await db.resolveScope(who, a);
+  const foreign = await db.resolveScope(who, b);
+  assert.ok(local.ok && foreign.ok);
+  return { owner, ctx: local.value, other: foreign.value, who };
+}
+
+// Stop the first writer at its INSERT, then require the second to wait on that writer before letting either finish.
+async function raceWrites<A, B>(
+  owner: Client,
+  table: "runtime_releases" | "items_projection" | "runtime_revocations" | "capacity_reservations" | "item_manifests",
+  firstWrite: () => Promise<A>,
+  secondWrite: () => Promise<B>,
+) {
+  const waitForBlock = async (blocker: number | null) => {
+    const deadline = Date.now() + 3500;
+    while (Date.now() < deadline) {
+      const [row] = (
+        await owner.query(
+          "select pid from pg_locks where not granted and coalesce($1::int,pg_backend_pid())=any(pg_blocking_pids(pid))",
+          [blocker],
+        )
+      ).rows;
+      if (typeof row?.pid === "number") return row.pid;
+    }
+    assert.fail(`Missing blocked writer for ${table}`);
   };
-  const { db } = await repositories(t);
-  const sha = (ch: string): `sha256:${string}` => `sha256:${ch.repeat(64)}`;
-  const comp = (kind: string, family: string, hex: string) => ({
+  await owner.query("begin");
+  try {
+    await owner.query(`lock table public.${table} in share mode`);
+    const left = firstWrite();
+    const pid = await Promise.race([waitForBlock(null), left.then(() => assert.fail("First writer bypassed barrier"))]);
+    const right = secondWrite();
+    await Promise.race([waitForBlock(pid), right.then(() => assert.fail("Second writer bypassed project lock"))]);
+    await owner.query("commit");
+    return await Promise.all([left, right]);
+  } finally {
+    if (owner.getTransactionStatus() === "T" || owner.getTransactionStatus() === "E") await owner.query("rollback");
+  }
+}
+
+const later = "2026-01-02T00:00:00.000Z";
+const conflict = /IDEMPOTENCY_CONFLICT/;
+
+// A release change must see a concurrent open, and a pin must see a concurrent revocation.
+test("runtime releases pin manifests and stage runtimes, refuse revoked releases and block change while items are open", async (t) => {
+  const { owner, ctx, other, who } = await freshProjects(t, "release-writer");
+  const { projectId } = ctx;
+  const component = (kind: string) => ({
     kind,
-    family,
+    family: kind,
     version: "1.0.0",
-    digest: sha(hex),
-    sourceRevision: "rev-1",
-    provenanceRef: "prov-1",
-    contractRefs: ["c-1"],
+    digest: digest(kind),
+    sourceRevision: "rev",
+    provenanceRef: "source",
+    contractRefs: ["v1"],
   });
-  const makeRuntime = (
-    manifestId: string,
-    cohort: { variant: "stable" } | { variant: "canary"; experimentId: string },
-  ) => {
-    const sandboxImage = comp("sandbox_image", "sandbox-1", "1");
-    const adapter = comp("adapter", "adapter-1", "2");
-    const cli = comp("cli", "cli-1", "3");
+  const sandboxImage = component("sandbox_image");
+  const adapter = component("adapter");
+  const cli = component("cli");
+  const cohort = { variant: "stable" } as const;
+  const profile = {
+    profileId: "profile",
+    provider: "provider",
+    adapter,
+    cli,
+    capabilityRef: "cap",
+    credentialProbeRef: "probe",
+  };
+  const release = (id: string) => {
     const base = {
-      manifestId,
+      manifestId: `runtime-${id}`,
       cohort,
       components: [sandboxImage, adapter, cli],
       skills: [],
       tools: [],
       sandboxImage,
-      profiles: [
-        {
-          profileId: "profile-a",
-          provider: "openai",
-          adapter,
-          cli,
-          capabilityRef: "cap-1",
-          credentialProbeRef: "probe-1",
-        },
-        {
-          profileId: "profile-b",
-          provider: "anthropic",
-          adapter,
-          cli,
-          capabilityRef: "cap-2",
-          credentialProbeRef: "probe-2",
-        },
-      ],
-      providerAlternatives: ["profile-b"],
-      compatibilityRef: "compat-1",
-      compatibilityEvidenceRefs: ["ce-1"],
+      profiles: [profile],
+      providerAlternatives: [],
+      compatibilityRef: "compat",
+      compatibilityEvidenceRefs: ["proof"],
     };
-    return { ...base, digest: digest(base) };
+    return {
+      releaseId: id,
+      manifest: { ...base, digest: digest(base) },
+      compatibilityEvidenceRef: "proof",
+      createdAt: now,
+    };
   };
-  const makeItemManifest = (
-    projectId: typeof p1,
-    itemId: string,
-    releaseId: string,
-    manifestId: string,
-    runtimeRef: string,
-  ) => ({
-    manifestId,
+  const a = release("a");
+  const b = release("b");
+  const activate = (id: string) => recordRuntimeRelease(ctx, identity(id), release(id));
+
+  // Both initial writers would publish revision one if they only locked an existing pointer.
+  const [one, two] = await raceWrites(
+    owner,
+    "runtime_releases",
+    () => activate("a"),
+    () => activate("b"),
+  );
+  assert.deepEqual([one.revision, two.revision], [1, 2]);
+  assert.deepEqual(await recordRuntimeRelease(ctx, identity("b"), { ...b, createdAt: later }), two);
+  const changed = { ...b, manifest: { ...b.manifest, profiles: [{ ...profile, provider: "different" }] } };
+  for (const id of ["b", "fresh"]) await assert.rejects(recordRuntimeRelease(ctx, identity(id), changed), conflict);
+  await assert.rejects(
+    recordRuntimeRelease(ctx, identity("canary"), {
+      ...a,
+      manifest: { ...a.manifest, cohort: { variant: "canary", experimentId: "experiment" } },
+    }),
+    /not supported yet/,
+  );
+  assert.deepEqual(await readRuntimeProfile(ctx, "runtime-b", "profile"), profile);
+  assert.equal(await readRuntimeProfile(ctx, "runtime-b", "missing"), undefined);
+  assert.equal(await readRuntimeProfile(other, "runtime-b", "profile"), undefined);
+
+  const itemId = "item";
+  const secondId = "other";
+  assert.ok(validateItemId(itemId) && validateItemId(secondId));
+  const start = {
     projectId,
-    itemId: asItemId(itemId),
-    admittedReleaseRef: releaseId,
-    workflowBuild: comp("workflow_build", "wf-1", "4"),
-    pack: comp("work_type_pack", "pack-1", "5"),
-    effectiveWorkDefinitionRef: "wd-1",
+    itemId,
+    ...identity("wi/item"),
+    fromState: "received",
+    toState: "triaging",
+    causation: observation.causation,
+  } as const;
+  const fact = (eventId: string) => ({
+    ...observation,
+    eventId,
+    provenance: { ...observation.provenance, producer: who },
+  });
+  await raceWrites(
+    owner,
+    "items_projection",
+    () => recordItemTransition(ctx, start, { expectedRevision: 0 }, fact("opened")),
+    () => assert.rejects(activate("c"), /not supported yet/),
+  );
+  const scope = { projectId, itemId, admissionId: "admission", workType: "feature", riskRef: "risk" };
+  const manifest = {
+    manifestId: "manifest",
+    projectId,
+    itemId,
+    admittedReleaseRef: "b",
+    workflowBuild: component("workflow_build"),
+    pack: component("work_type_pack"),
+    effectiveWorkDefinitionRef: "work",
     contractMajors: { releases: 1 },
-    cohort: { variant: "stable" as const },
-    followPolicyRef: "follow-1",
-    pinnedRuntimeRef: runtimeRef,
+    cohort,
+    followPolicyRef: "follow",
+    pinnedRuntimeRef: "runtime-b",
     admittedAt: now,
-  });
-
-  const s1 = await db.resolveScope(worker, p1);
-  const s2 = await db.resolveScope(worker, p2);
-  assert.ok(s1.ok && s2.ok);
-  const ctx1 = s1.value;
-  const ctx2 = s2.value;
-
-  // Negative: canary release is refused.
-  await assert.rejects(
-    recordRuntimeRelease(ctx1, identity("rel/canary"), {
-      releaseId: "rel-canary",
-      manifest: makeRuntime("rm-canary", { variant: "canary", experimentId: "exp-1" }),
-      compatibilityEvidenceRef: "ce-1",
-      createdAt: now,
-    }),
-    /not supported yet/,
-  );
-
-  // Positive: activate one stable release on p1.
-  const rm1 = makeRuntime("rm-1", { variant: "stable" });
-  const rec1 = await recordRuntimeRelease(ctx1, identity("rel/1"), {
-    releaseId: "rel-1",
-    manifest: rm1,
-    compatibilityEvidenceRef: "ce-1",
-    createdAt: now,
-  });
-  assert.equal(rec1.revision, 1);
-
-  // Open an item on p1 and verify changing active release is refused while open.
-  const openItemId = asItemId("item-open");
-  const afterItemId = asItemId("item-after");
-  await recordItemTransition(
-    ctx1,
-    {
-      projectId: p1,
-      itemId: openItemId,
-      ...identity("wi/item-open"),
-      fromState: "received",
-      toState: "triaging",
-      causation: observation.causation,
-    },
-    { expectedRevision: 0 },
-    { ...observation, eventId: "rel-open-item" },
-  );
-  await assert.rejects(
-    recordRuntimeRelease(ctx1, identity("rel/switch-blocked"), {
-      releaseId: "rel-2",
-      manifest: makeRuntime("rm-2", { variant: "stable" }),
-      compatibilityEvidenceRef: "ce-1",
-      createdAt: now,
-    }),
-    /not supported yet/,
-  );
-
-  // Admission pins ItemManifest once, replays with reordered keys, and conflicts on drift.
-  const scope = {
-    projectId: p1,
-    itemId: openItemId,
-    admissionId: "adm-1",
-    workType: "feature",
-    riskRef: "risk-low",
   };
-  const im1 = makeItemManifest(p1, openItemId, "rel-1", "im-1", "rm-1");
-  assert.deepEqual(await recordItemManifest(ctx1, scope, im1), im1);
-  assert.deepEqual(
-    await recordItemManifest(
-      ctx1,
-      {
-        riskRef: scope.riskRef,
-        workType: scope.workType,
-        admissionId: scope.admissionId,
-        itemId: scope.itemId,
-        projectId: scope.projectId,
-      },
-      im1,
-    ),
-    im1,
+  const secondScope = { ...scope, itemId: secondId };
+  const secondManifest = { ...manifest, itemId: secondId, manifestId: "second" };
+  // One admission cannot bind two items, even when both were previously absent.
+  await raceWrites(
+    owner,
+    "item_manifests",
+    () => recordItemManifest(ctx, scope, manifest),
+    () => assert.rejects(recordItemManifest(ctx, secondScope, secondManifest), conflict),
   );
-  await assert.rejects(recordItemManifest(ctx1, { ...scope, workType: "bug" }, im1), /IDEMPOTENCY_CONFLICT/);
-  assert.deepEqual(await readItemManifest(ctx1, "item-open"), im1);
-  // Project isolation: p2 cannot see p1's manifest or release.
-  assert.equal(await readItemManifest(ctx2, "item-open"), undefined);
-  assert.equal(await readRuntimeProfile(ctx2, "rm-1", "profile-a"), undefined);
+  assert.deepEqual(await recordItemManifest(ctx, scope, { ...manifest, admittedAt: later }), manifest);
+  await assert.rejects(recordItemManifest(ctx, { ...scope, workType: "bug" }, manifest), conflict);
+  await assert.rejects(recordItemManifest(ctx, scope, { ...manifest, followPolicyRef: "changed" }), conflict);
+  assert.deepEqual(await readItemManifest(ctx, itemId), manifest);
+  assert.equal(await readItemManifest(other, itemId), undefined);
 
-  // Exact profile lookup returns only the requested profile, never an alternative.
-  assert.equal((await readRuntimeProfile(ctx1, "rm-1", "profile-a"))?.profileId, "profile-a");
-  assert.equal(await readRuntimeProfile(ctx1, "rm-1", "profile-missing"), undefined);
-
-  // Stage runtime pin replays identically on retry.
-  const resScope = {
-    projectId: p1,
-    itemId: openItemId,
-    itemManifestRef: "im-1",
-    workflowId: "wi/item-open",
-    effectSeq: 10,
-    traversalId: "trav-1",
-    trigger: { variant: "stage_entered" as const },
-  };
-  const pinOpts = { stageRuntimeRef: "sr-1", settingsSnapshotRef: "snap-1", pinnedAt: now };
-  const resolved = await recordStageRuntime(ctx1, resScope, pinOpts);
-  assert.deepEqual(await recordStageRuntime(ctx1, resScope, pinOpts), resolved);
-  assert.equal((await readStageRuntime(ctx1, "item-open", "trav-1"))?.runtimeManifestRef, "rm-1");
-
-  // Revoke release: new admissions, new stage pins, and profile lookups fail with runtime_revoked.
-  await revokeRuntimeRelease(ctx1, identity("rel/revoke"), {
-    releaseId: "rel-1",
-    reason: "sec-1",
-    revokedAt: now,
-  });
-  await assert.rejects(
-    recordItemManifest(
-      ctx1,
-      { ...scope, itemId: afterItemId, admissionId: "adm-2" },
-      makeItemManifest(p1, afterItemId, "rel-1", "im-2", "rm-1"),
-    ),
-    /runtime_revoked/,
-  );
+  const request = {
+    projectId,
+    itemId,
+    itemManifestRef: "manifest",
+    ...identity("wi/item", 3),
+    traversalId: "first",
+    trigger: { variant: "stage_entered" },
+  } as const;
+  const pin = { stageRuntimeRef: "pin", settingsSnapshotRef: "settings", pinnedAt: now };
+  const resolved = await recordStageRuntime(ctx, request, pin);
+  assert.equal(resolved.variant, "resolved");
+  assert.deepEqual(await recordStageRuntime(ctx, request, { ...pin, pinnedAt: later }), resolved);
+  await assert.rejects(recordStageRuntime(ctx, { ...request, traversalId: "different" }, pin), conflict);
+  assert.equal((await readStageRuntime(ctx, itemId, "first"))?.runtimeManifestRef, "runtime-b");
+  assert.equal(await readStageRuntime(other, itemId, "first"), undefined);
   await assert.rejects(
     recordStageRuntime(
-      ctx1,
-      { ...resScope, effectSeq: 11, traversalId: "trav-2" },
+      ctx,
       {
-        stageRuntimeRef: "sr-2",
-        settingsSnapshotRef: "snap-1",
-        pinnedAt: now,
+        ...request,
+        effectSeq: 4,
+        trigger: { variant: "runtime_revoked", revocationId: "unsafe", revokedDigest: sandboxImage.digest },
       },
+      pin,
     ),
     /runtime_revoked/,
   );
-  await assert.rejects(readRuntimeProfile(ctx1, "rm-1", "profile-a"), /runtime_revoked/);
 
-  // Closing the item allows switching the active release.
+  // The earlier receipt survives, but a new traversal cannot pin the revoked release.
+  const revoke = { releaseId: "b", reason: "unsafe", revokedAt: now };
+  await raceWrites(
+    owner,
+    "runtime_revocations",
+    () => revokeRuntimeRelease(ctx, identity("revoke"), revoke),
+    () =>
+      assert.rejects(
+        recordStageRuntime(ctx, { ...request, effectSeq: 5, traversalId: "next" }, { ...pin, stageRuntimeRef: "next" }),
+        /runtime_revoked/,
+      ),
+  );
+  await revokeRuntimeRelease(ctx, identity("revoke"), { ...revoke, revokedAt: later });
+  assert.equal(await readStageRuntime(ctx, itemId, "next"), undefined);
+  assert.deepEqual(await recordStageRuntime(ctx, request, pin), resolved);
+  await assert.rejects(
+    recordItemManifest(ctx, { ...secondScope, admissionId: "new" }, secondManifest),
+    /runtime_revoked/,
+  );
+  await assert.rejects(readRuntimeProfile(ctx, "runtime-b", "profile"), /runtime_revoked/);
   await recordItemTransition(
-    ctx1,
-    {
-      projectId: p1,
-      itemId: openItemId,
-      ...identity("wi/item-open", 2),
-      fromState: "triaging",
-      toState: "closed",
-      causation: observation.causation,
-    },
+    ctx,
+    { ...start, effectSeq: 2, fromState: "triaging", toState: "closed" },
     { expectedRevision: 1 },
-    { ...observation, eventId: "rel-close-item" },
+    fact("closed"),
   );
-  const rec2 = await recordRuntimeRelease(ctx1, identity("rel/2"), {
-    releaseId: "rel-2",
-    manifest: makeRuntime("rm-2", { variant: "stable" }),
-    compatibilityEvidenceRef: "ce-1",
-    createdAt: now,
-  });
-  assert.equal(rec2.revision, 2);
-
-  // Raw SQL cannot delete release rows or update immutable item_manifests/stage_runtime_pins.
+  assert.equal((await activate("c")).revision, 3);
+  await assert.rejects(recordRuntimeRelease(ctx, identity("restore"), b), /runtime_revoked/);
+  await assert.rejects(recordItemManifest(ctx, secondScope, secondManifest), conflict);
   const app = await login("factory_app");
   t.after(() => app.end());
-  await app.query(`set app.project_id='${p1}'`);
-  for (const table of ["runtime_releases", "active_release", "item_manifests", "stage_runtime_pins"]) {
+  await app.query(`set app.project_id='${projectId}'`);
+  for (const table of ["runtime_releases", "runtime_revocations", "item_manifests", "stage_runtime_pins"]) {
     await assert.rejects(app.query(`delete from public.${table}`), { code: "42501" });
+    await assert.rejects(app.query(`update public.${table} set project_id=project_id`), { code: "42501" });
   }
-  await assert.rejects(app.query("update public.item_manifests set release_id='rel-2'"), { code: "42501" });
-  await assert.rejects(app.query("update public.stage_runtime_pins set release_id='rel-2'"), { code: "42501" });
-});
-
-// Capacity slots must enforce exact profile matching, single-slot races, generation fencing, non-summing windows and usage corrections.
-test("capacity slots enforce exact profile, single-slot races, generation fencing, non-summing windows and usage corrections", async (t) => {
-  const {
-    admitCapacitySlot,
-    listUsageEntries,
-    readCapacityPools,
-    readQuotaState,
-    recordCapacityPool,
-    recordQuotaObservation,
-    recordUsageEntry,
-    releaseCapacitySlot,
-  } = await import("../src/index.ts");
-  const { validateAssignmentId, validateAttemptId, validateRunId } = await import("@acharapakha/factory-contracts");
-  const asItemId = (v: string) => {
-    assert.ok(validateItemId(v));
-    return v;
-  };
-  const asRunId = (v: string) => {
-    assert.ok(validateRunId(v));
-    return v;
-  };
-  const asAssignmentId = (v: string) => {
-    assert.ok(validateAssignmentId(v));
-    return v;
-  };
-  const asAttemptId = (v: string) => {
-    assert.ok(validateAttemptId(v));
-    return v;
-  };
-  const { db } = await repositories(t);
-  const s1 = await db.resolveScope(worker, p1);
-  const s2 = await db.resolveScope(worker, p2);
-  assert.ok(s1.ok && s2.ok);
-  const ctx1 = s1.value;
-  const ctx2 = s2.value;
-  const t1 = "2026-12-22T10:00:00.000Z";
-  const t2 = "2026-12-22T11:00:00.000Z";
-  const t3 = "2026-12-22T12:00:00.000Z";
-
-  await recordCapacityPool(ctx1, {
-    poolId: "pool-a",
-    hostId: "host-1",
-    profileId: "profile-a",
-    provider: "openai",
-    providerAccountRef: "acct-1",
-    totalSlots: 1,
-    updatedAt: t1,
-  });
-  await recordCapacityPool(ctx1, {
-    poolId: "pool-b",
-    hostId: "host-1",
-    profileId: "profile-b",
-    provider: "anthropic",
-    providerAccountRef: "acct-2",
-    totalSlots: 1,
-    updatedAt: t1,
-  });
-
-  // Exact profile lookup never substitutes another profile, and p2 sees none of p1's pools.
-  assert.deepEqual(
-    (await readCapacityPools(ctx1, "profile-a")).map((p) => p.profileId),
-    ["profile-a"],
-  );
-  assert.deepEqual(await readCapacityPools(ctx1, "profile-missing"), []);
-  assert.deepEqual(await readCapacityPools(ctx2, "profile-a"), []);
-  assert.deepEqual(
-    await admitCapacitySlot(
-      ctx1,
-      {
-        projectId: p1,
-        requestId: "req-missing-profile",
-        runId: asRunId("run-x"),
-        assignmentId: asAssignmentId("asg-x"),
-        fence: { runId: asRunId("run-x"), generation: 1, attemptId: asAttemptId("att-1") },
-        profileId: "profile-missing",
-      },
-      { reservationId: "res-missing", grantedAt: t1 },
-    ),
-    { variant: "unavailable", reason: "no_slot" },
-  );
-
-  // Live concurrent race on a 1-slot pool: exactly one wins and the other gets unavailable.
-  const reqA = {
-    projectId: p1,
-    requestId: "req-race-a",
-    runId: asRunId("run-a"),
-    assignmentId: asAssignmentId("asg-a"),
-    fence: { runId: asRunId("run-a"), generation: 2, attemptId: asAttemptId("att-2") },
-    profileId: "profile-a",
-  };
-  const reqB = {
-    projectId: p1,
-    requestId: "req-race-b",
-    runId: asRunId("run-b"),
-    assignmentId: asAssignmentId("asg-b"),
-    fence: { runId: asRunId("run-b"), generation: 2, attemptId: asAttemptId("att-2") },
-    profileId: "profile-a",
-  };
-  const [dispA, dispB] = await Promise.all([
-    admitCapacitySlot(ctx1, reqA, { reservationId: "res-race-a", grantedAt: t1 }),
-    admitCapacitySlot(ctx1, reqB, { reservationId: "res-race-b", grantedAt: t1 }),
-  ]);
-  const results = [
-    { req: reqA, resId: "res-race-a", disp: dispA },
-    { req: reqB, resId: "res-race-b", disp: dispB },
-  ];
-  const winner = results.find((r) => r.disp.variant === "granted");
-  const loser = results.find((r) => r.disp.variant === "unavailable");
-  assert.ok(winner && loser);
-  assert.deepEqual(loser.disp, { variant: "unavailable", reason: "no_slot" });
-
-  // Replaying winner returns the same grant; changing a field conflicts.
-  assert.deepEqual(
-    await admitCapacitySlot(ctx1, winner.req, { reservationId: winner.resId, grantedAt: t1 }),
-    winner.disp,
-  );
-  await assert.rejects(
-    admitCapacitySlot(
-      ctx1,
-      { ...winner.req, assignmentId: asAssignmentId("asg-drift") },
-      { reservationId: winner.resId, grantedAt: t1 },
-    ),
-    /IDEMPOTENCY_CONFLICT/,
-  );
-
-  // An older generation cannot release a newer generation's reservation.
-  assert.deepEqual(
-    await releaseCapacitySlot(
-      ctx1,
-      {
-        projectId: p1,
-        requestId: winner.req.requestId,
-        runId: winner.req.runId,
-        fence: { runId: winner.req.runId, generation: 1, attemptId: asAttemptId("att-1") },
-        reservationIds: [winner.resId],
-        generation: 1,
-        reason: "interrupted",
-      },
-      t2,
-    ),
-    { variant: "stale_generation", currentGeneration: 2 },
-  );
-  // Slot is still held after stale release attempt.
-  assert.deepEqual(await admitCapacitySlot(ctx1, loser.req, { reservationId: loser.resId, grantedAt: t2 }), {
-    variant: "unavailable",
-    reason: "no_slot",
-  });
-
-  // Matching generation releases the slot; repeat returns already_released; loser can now acquire.
-  const validRelease = {
-    projectId: p1,
-    requestId: winner.req.requestId,
-    runId: winner.req.runId,
-    fence: winner.req.fence,
-    reservationIds: [winner.resId],
-    generation: 2,
-    reason: "ended" as const,
-  };
-  assert.deepEqual(await releaseCapacitySlot(ctx1, validRelease, t2), { variant: "released" });
-  assert.deepEqual(await releaseCapacitySlot(ctx1, validRelease, t2), { variant: "already_released" });
-  const afterRelease = await admitCapacitySlot(ctx1, loser.req, { reservationId: loser.resId, grantedAt: t2 });
-  assert.equal(afterRelease.variant, "granted");
-  await releaseCapacitySlot(
-    ctx1,
-    {
-      projectId: p1,
-      requestId: loser.req.requestId,
-      runId: loser.req.runId,
-      fence: loser.req.fence,
-      reservationIds: [loser.resId],
-      generation: 2,
-      reason: "ended",
-    },
-    t2,
-  );
-
-  // Quota observations replace windows rather than summing overlapping windows.
-  const obs1 = {
-    variant: "observed" as const,
-    provider: "openai",
-    providerAccountRef: "acct-1",
-    observedAt: t2,
-    origin: "rpc" as const,
-    windows: [{ kind: "5h", unit: "percent" as const, remaining: 80, limitReached: false }],
-    measurementQuality: "measured" as const,
-    evidenceRef: "ev-1",
-  };
-  assert.deepEqual(await recordQuotaObservation(ctx1, obs1), { variant: "accepted", revision: 1 });
-  assert.deepEqual(await recordQuotaObservation(ctx1, obs1), { variant: "duplicate", currentRevision: 1 });
-  assert.deepEqual(await recordQuotaObservation(ctx1, { ...obs1, observedAt: t1, evidenceRef: "ev-old" }), {
-    variant: "superseded",
-    currentRevision: 1,
-  });
-  assert.deepEqual(
-    await recordQuotaObservation(ctx1, {
-      ...obs1,
-      observedAt: t3,
-      evidenceRef: "ev-2",
-      windows: [{ kind: "5h", unit: "percent", remaining: 50, limitReached: false }],
-    }),
-    { variant: "accepted", revision: 2 },
-  );
-  const quota = await readQuotaState(ctx1, { provider: "openai", providerAccountRef: "acct-1" });
-  assert.equal(quota?.revision, 2);
-  assert.deepEqual(quota?.windows, [{ kind: "5h", unit: "percent", remaining: 50, limitReached: false }]);
-  assert.equal(await readQuotaState(ctx2, { provider: "openai", providerAccountRef: "acct-1" }), undefined);
-
-  // A limited quota account causes admission to return binding_exhausted.
-  await recordQuotaObservation(ctx1, {
-    ...obs1,
-    observedAt: "2026-12-22T13:00:00.000Z",
-    evidenceRef: "ev-3",
-    windows: [{ kind: "5h", unit: "percent", remaining: 0, limitReached: true, resetsAt: "2026-12-22T18:00:00.000Z" }],
-  });
-  assert.deepEqual(
-    await admitCapacitySlot(
-      ctx1,
-      {
-        projectId: p1,
-        requestId: "req-exhausted",
-        runId: asRunId("run-ex"),
-        assignmentId: asAssignmentId("asg-ex"),
-        fence: { runId: asRunId("run-ex"), generation: 1, attemptId: asAttemptId("att-1") },
-        profileId: "profile-a",
-      },
-      { reservationId: "res-ex", grantedAt: "2026-12-22T13:01:00.000Z" },
-    ),
-    {
-      variant: "binding_exhausted",
-      hostId: "host-1",
-      providerAccountRef: "acct-1",
-      resetsAt: "2026-12-22T18:00:00.000Z",
-    },
-  );
-
-  // Usage records: corrections must point to an existing entry in the same project, match owner fields, and happen at most once.
-  const usage1 = {
-    usageId: "u-1",
-    projectId: p1,
-    itemId: asItemId("item-1"),
-    runId: asRunId("run-a"),
-    providerAccountRef: "acct-1",
-    observationRef: "obs-1",
-    quantity: 100,
-    unit: "tokens",
-    measurementQuality: "measured" as const,
-  };
-  await assert.rejects(
-    recordUsageEntry(ctx1, identity("u/self"), { ...usage1, correctionOf: "u-1" }, t1),
-    /Invalid usage entry/,
-  );
-  await assert.rejects(
-    recordUsageEntry(ctx1, identity("u/missing"), { ...usage1, correctionOf: "u-missing" }, t1),
-    /MISSING_CORRECTION_TARGET/,
-  );
-  assert.equal(await recordUsageEntry(ctx1, identity("u/1"), usage1, t1), "u-1");
-  await assert.rejects(
-    recordUsageEntry(
-      ctx1,
-      identity("u/mismatch"),
-      { ...usage1, usageId: "u-mismatch", providerAccountRef: "acct-2", correctionOf: "u-1" },
-      t2,
-    ),
-    /changes providerAccountRef/,
-  );
-  assert.equal(
-    await recordUsageEntry(ctx1, identity("u/2"), { ...usage1, usageId: "u-2", quantity: 90, correctionOf: "u-1" }, t2),
-    "u-2",
-  );
-  // Second correction pointing to the same entry fails unique constraint.
-  await assert.rejects(
-    recordUsageEntry(ctx1, identity("u/3"), { ...usage1, usageId: "u-3", quantity: 85, correctionOf: "u-1" }, t3),
-    code("rejected"),
-  );
-  assert.equal((await listUsageEntries(ctx1, "run-a")).length, 2);
-  assert.deepEqual(await listUsageEntries(ctx2, "run-a"), []);
-
-  // Raw SQL cannot insert a dangling correction (trigger fires) or mutate/delete usage_records.
-  const app = await login("factory_app");
-  t.after(() => app.end());
-  await app.query(`set app.project_id='${p1}'`);
+  await assert.rejects(app.query("update public.runtime_revocations set reason='changed'"), { code: "42501" });
+  // The database also protects the admission ID if a caller bypasses the repository.
   await assert.rejects(
     app.query(
-      "insert into public.usage_records values ($1,'u-raw','item-1','run-a',null,'acct-1','obs-1',10,'tokens',null,'measured','u-nonexistent',$2)",
-      [p1, t3],
+      `insert into public.item_manifests
+      select project_id,'other','second',admission_id,request_digest,release_id,$1::jsonb from public.item_manifests`,
+      [JSON.stringify(secondManifest)],
     ),
-    /missing or mismatched usage correction target/,
+    { code: "23505" },
   );
-  await assert.rejects(app.query("update public.usage_records set quantity=0"), { code: "42501" });
-  await assert.rejects(app.query("delete from public.usage_records"), { code: "42501" });
+});
+
+// A delayed poll or withdrawal must never acquire or release a different request's slot.
+test("capacity slots serialize polls and withdrawals, preserve host affinity and require the original fence", async (t) => {
+  const { owner, ctx, other } = await freshProjects(t, "slot-writer");
+  const { projectId } = ctx;
+  const pool = {
+    poolId: "pool",
+    profileId: "profile",
+    hostId: "east",
+    provider: "provider",
+    providerAccountRef: "account",
+    totalSlots: 1,
+    updatedAt: now,
+  };
+  const stored = await recordCapacityPool(ctx, pool);
+  assert.deepEqual(await readCapacityPools(ctx, "profile", "east"), [stored]);
+  assert.deepEqual(await readCapacityPools(ctx, "missing"), []);
+  assert.deepEqual(await readCapacityPools(other, "profile"), []);
+  for (const change of [
+    { profileId: "other" },
+    { hostId: "other" },
+    { provider: "other" },
+    { providerAccountRef: "other" },
+  ])
+    await assert.rejects(recordCapacityPool(ctx, { ...pool, ...change }), conflict);
+
+  const request = (requestId: string, run = requestId) => {
+    const fence = aFence({ runId: run, generation: 2 });
+    return {
+      projectId,
+      requestId,
+      runId: fence.runId,
+      assignmentId: aLogicalTurn().assignmentId,
+      fence,
+      profileId: "profile",
+    };
+  };
+  const poll = (req: ReturnType<typeof request>, hostId = "east", grantedAt = now) =>
+    admitCapacitySlot(ctx, req, { hostId, grantedAt, reservationId: `slot-${req.requestId}` });
+  const withdrawal = ({ requestId, runId, fence }: ReturnType<typeof request>) => ({
+    projectId,
+    requestId,
+    runId,
+    fence,
+  });
+  const noSlot = { variant: "unavailable", reason: "no_slot" };
+  const a = request("a");
+  const b = request("b");
+  assert.deepEqual(await poll({ ...request("missing"), profileId: "missing" }), noSlot);
+  const race = <A, B>(left: () => Promise<A>, right: () => Promise<B>) =>
+    raceWrites(owner, "capacity_reservations", left, right);
+  const [grant, waiting] = await race(
+    () => poll(a),
+    () => poll(b),
+  );
+  assert.deepEqual(grant, { variant: "granted", reservationIds: ["slot-a"], generation: 2, hostId: "east" });
+  assert.deepEqual(waiting, noSlot);
+  for (const req of [a, b]) await assert.rejects(poll({ ...req, profileId: "changed" }), conflict);
+  assert.deepEqual(await poll(a, "east", later), grant);
+
+  // A withdrawal has no grant fields, but it still has to match every part of the fence.
+  const withdraw = withdrawal(a);
+  const release = { ...withdraw, reservationIds: ["slot-a"], generation: 2 };
+  assert.deepEqual(await releaseCapacitySlot(ctx, { ...withdraw, fence: { ...a.fence, generation: 1 } }, now), {
+    variant: "stale_generation",
+    currentGeneration: 2,
+  });
+  for (const fence of [aFence({ runId: a.runId, generation: 2, attemptId: "foreign" }), { ...a.fence, generation: 3 }])
+    await assert.rejects(releaseCapacitySlot(ctx, { ...withdraw, fence }, now), conflict);
+  await assert.rejects(releaseCapacitySlot(ctx, { ...withdraw, generation: 2 }, now), /Invalid capacity release/);
+  await assert.rejects(releaseCapacitySlot(ctx, { ...release, reservationIds: ["slot-b"] }, now), conflict);
+  assert.deepEqual(await poll(b), noSlot);
+  assert.deepEqual(await releaseCapacitySlot(ctx, release, now), { variant: "released" });
+  assert.deepEqual(await releaseCapacitySlot(ctx, release, later), { variant: "already_released" });
+  const [firstPoll, retry] = await race(
+    () => poll(b),
+    () => poll(b, "east", later),
+  );
+  assert.deepEqual(firstPoll, { variant: "granted", reservationIds: ["slot-b"], generation: 2, hostId: "east" });
+  assert.deepEqual(retry, firstPoll);
+  assert.deepEqual(await poll(a), noSlot);
+  await releaseCapacitySlot(ctx, withdrawal(b), now);
+  await assert.rejects(
+    admitCapacitySlot(ctx, request("collision"), { reservationId: "slot-b", grantedAt: now }),
+    conflict,
+  );
+
+  // Force both commit orders for a withdrawal and the first poll.
+  const early = request("early");
+  const late = request("late");
+  const cancel = (req: typeof a) => releaseCapacitySlot(ctx, withdrawal(req), now);
+  const [, refused] = await race(
+    () => cancel(early),
+    () => poll(early),
+  );
+  assert.deepEqual(refused, noSlot);
+  const [racing, removed] = await race(
+    () => poll(late),
+    () => cancel(late),
+  );
+  assert.equal(racing.variant, "granted");
+  assert.equal(removed.variant, "released");
+  assert.deepEqual(await poll(late), noSlot);
+
+  // Two hosts with free pools cannot independently place the same run.
+  await recordCapacityPool(ctx, { ...pool, poolId: "west-pool", hostId: "west" });
+  const east = request("east-request", "same");
+  const west = request("west-request", "same");
+  const [placed, denied] = await race(
+    () => poll(east),
+    () => poll(west, "west"),
+  );
+  assert.equal(placed.variant, "granted");
+  assert.deepEqual(denied, noSlot);
+  await cancel(east);
+  const next = request("next", "same");
+  for (const fence of [aFence({ runId: "same" }), aFence({ runId: "same", generation: 2, attemptId: "foreign" })])
+    await assert.rejects(poll({ ...next, fence }), /attempt_superseded/);
+  assert.deepEqual(await poll(west, "west"), noSlot);
+  assert.equal((await poll(request("other"), "west")).variant, "granted");
 });

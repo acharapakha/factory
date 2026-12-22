@@ -84,11 +84,9 @@ tables:
   stage_outputs: { owner: pipeline, scope: tenant }
   citations: { owner: human-desk, scope: tenant }
   runtime_releases: { owner: platform, scope: tenant }
+  runtime_revocations: { owner: platform, scope: tenant }
   active_release: { owner: platform, scope: tenant }
   item_manifests: { owner: platform, scope: tenant }
   stage_runtime_pins: { owner: platform, scope: tenant }
   capacity_pools: { owner: platform, scope: tenant }
   capacity_reservations: { owner: platform, scope: tenant }
-  quota_accounts: { owner: platform, scope: tenant }
-  usage_windows: { owner: platform, scope: tenant }
-  usage_records: { owner: platform, scope: tenant }

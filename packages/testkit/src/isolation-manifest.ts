@@ -28,7 +28,7 @@ export const required = [
   "item facts rebuild the route, lineage and edge counts within each project",
   "owner citations require the authenticated channel and list only local rows",
   "runtime releases pin manifests and stage runtimes, refuse revoked releases and block change while items are open",
-  "capacity slots enforce exact profile, single-slot races, generation fencing, non-summing windows and usage corrections",
+  "capacity slots serialize polls and withdrawals, preserve host affinity and require the original fence",
 ];
 
 export const unverified = [
