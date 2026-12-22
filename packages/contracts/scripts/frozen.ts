@@ -39,8 +39,8 @@ const MANIFEST: ReadonlyMap<string, string> = new Map([
  */
 const CODE: ReadonlyMap<string, string> = new Map([
   ["src/formats.ts", "sha256:253eaeda4faaa26acb6ee477cab64676f2ff94e8aa45b1f21747850a4af4cce5"],
-  ["scripts/generate.ts", "sha256:ad8423ced2d9c1f0a64f8dcd0cb30a61431c2cdb47d4f3901afe116ce4fc8bb1"],
-  ["scripts/schemas.ts", "sha256:695156dcc5f403b36e753c45f4d1b9d17787cf03ba455111f2b6d2c3882d3cff"],
+  ["scripts/generate.ts", "sha256:ef8f8b022ee0b19fc8689124ba120a2db9cbd88b71654cf8389e756b85a2b355"],
+  ["scripts/schemas.ts", "sha256:b6ae4adfb731b14973dbbbac20fce2fc63c118e5b28732bb946b24d43a568efb"],
 ]);
 
 /** The validator library the frozen verdicts were taken with (package.json dependencies). */

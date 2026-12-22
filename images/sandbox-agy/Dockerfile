@@ -1,4 +1,4 @@
-# sandbox-agy (P04 §7): sandbox-base plus the Antigravity CLI (agy), pinned by version and
+# sandbox-agy (container profile requirements): sandbox-base plus the Antigravity CLI (agy), pinned by version and
 # by the sha512 the vendor's update manifest publishes per platform; auto-update off with
 # the variable the Homebrew cask's wrapper sets. Bump: read
 # https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_{amd64,arm64}.json

@@ -1,5 +1,5 @@
 {
-  "$comment": "Container profile for every sandbox image (P04 §7). The container runtime translates it; images/test/sandbox.test.ts checks each image against it. {placeholders} are filled per run. Nothing here is a credential.",
+  "$comment": "Container profile for every sandbox image. The container runtime translates it; images/test/sandbox.test.ts checks each image against it. {placeholders} are filled per run. Nothing here is a credential.",
   "version": 1,
   "user": "10001:10001",
   "readOnlyRootFilesystem": true,
@@ -19,7 +19,7 @@
     "shm": "64m"
   },
   "network": {
-    "$comment": "One network per run, created internal and with an isolated gateway: no address of the host is on it, so no host service is reachable, only the proxy (a peer, addressed by IP). No upstream resolver: Docker's embedded resolver answers only names on this network and forwards nothing; the proxy resolves everything else (SR-09).",
+    "$comment": "One network per run, created internal and with an isolated gateway: no address of the host is on it, so no host service is reachable, only the proxy (a peer, addressed by IP). No upstream resolver: Docker's embedded resolver answers only names on this network and forwards nothing; the proxy resolves everything else, so DNS to a chosen name is no egress path.",
     "mode": "per-run-internal",
     "name": "sandbox-run-{runId}",
     "create": {
@@ -38,7 +38,7 @@
     "config": {}
   },
   "configRewrite": {
-    "$comment": "sandbox-entry restores each file under templates at the same path in $HOME before every process start, a resume included (SR-05). Files under immutable sit on the read-only root and win over anything an agent can write: claude's managed MCP config is exclusive, its managed settings turn hooks off, and its wrapper loads no user, project or local settings file (--setting-sources \"\"). Security-relevant settings are also passed as CLI flags by the adapter.",
+    "$comment": "sandbox-entry restores each file under templates at the same path in $HOME before every process start, a resume included, so an agent cannot change its CLI's sandbox or permission config. Files under immutable sit on the read-only root and win over anything an agent can write: claude's managed MCP config is exclusive, its managed settings turn hooks off, and its wrapper loads no user, project or local settings file (--setting-sources \"\"). Security-relevant settings are also passed as CLI flags by the adapter.",
     "templates": "/etc/factory/harness",
     "files": {
       "sandbox-agy": [".gemini/config/mcp_config.json"],
@@ -58,7 +58,7 @@
     }
   },
   "environment": {
-    "$comment": "Allowlist only; the parent environment is never inherited (SR-01). A container's environment is exactly: image (base plus its own; '*' = any value) + run + placeholders[mode][image] (proxy_injected: variables whose placeholder values the proxy swaps for the real credential, §10.2) + runtime (set by the container runtime itself).",
+    "$comment": "Allowlist only; the parent environment is never inherited, since every CLI passes it through to the agent's shell. A container's environment is exactly: image (base plus its own; '*' = any value) + run + placeholders[mode][image] (proxy_injected: variables whose placeholder values the proxy swaps for the real credential) + runtime (set by the container runtime itself).",
     "image": {
       "sandbox-agy": {
         "AGY_CLI_DISABLE_AUTO_UPDATE": "true"

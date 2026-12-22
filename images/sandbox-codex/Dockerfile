@@ -1,4 +1,4 @@
-# sandbox-codex (P04 §7): sandbox-base plus the Codex CLI, pinned by version and integrity
+# sandbox-codex (container profile requirements): sandbox-base plus the Codex CLI, pinned by version and integrity
 # (package-lock.json; `npm ci` fails on any mismatch). The update check is off in the
 # config.toml template the rewrite hook restores before every start.
 ARG BASE=sandbox-base:local

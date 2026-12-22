@@ -93,6 +93,10 @@ jobs:
         with:
           mode: restore
       - run: pnpm run lint
+      # No tracked text may cite the owner's private design documents (scripts/public-text.ts).
+      - run: pnpm run public-text
+      - run: pnpm exec tsc -p scripts
+      - run: node --test scripts/public-text.test.ts
 
   boundaries:
     # Every unit's charter and the boundaries it declares; no path filter, since every
@@ -143,7 +147,7 @@ jobs:
         run: pnpm stack:down --volumes
 
   images:
-    # Sandbox images (P04 §7): build all four locally on the runner (nothing is pushed),
+    # Sandbox images (container profile requirements): build all four locally on the runner (nothing is pushed),
     # then start each with images/sandbox-base/profile.json and check it from inside.
     # No credential of any kind is used: the test supplies placeholders only.
     needs: prepare
