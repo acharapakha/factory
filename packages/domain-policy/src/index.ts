@@ -126,14 +126,12 @@ export {
   type StepScopeRefusal,
 } from "./step-scope.ts";
 export {
-  challengeBlocked,
   issueChallenge,
-  STEP_UP_LOCK_MS,
-  STEP_UP_MAX_FAILURES,
   STEP_UP_TTL_MS,
   type StepUpChallenge,
-  type StepUpEffect,
+  type StepUpError,
   type StepUpEvent,
+  type StepUpRef,
   type StepUpRejection,
   type StepUpState,
   stepUpTransition,

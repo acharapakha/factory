@@ -23,17 +23,15 @@ function verified(
   issuedAt: Instant = at(1_000),
   verifiedAt: Instant = issuedAt,
 ): StepUpState {
-  const issued = issueChallenge({ challengeId, approvalId: "ap-1", aggregateDigest: digest, issuedAt });
-  const next = stepUpTransition(issued, {
-    type: "code_submitted",
+  const binding = { challengeId, approvalId: "ap-1", aggregateDigest: digest };
+  const issued = issueChallenge({ ...binding, issuedAt });
+  const result = stepUpTransition(issued, {
+    type: "proof_received",
+    proof: { ...binding, method: "totp", timeStep: 1 },
     at: verifiedAt,
-    codeValid: true,
-    timeStep: 1,
-    timeStepUsed: false,
-    expectedDigest: digest,
   });
-  assert.ok(next.ok);
-  return next.value.state;
+  assert.ok(result.ok);
+  return result.value.state;
 }
 
 const GRANT: PrivilegedGrant = {
@@ -155,6 +153,18 @@ test("a union_deny replacement list may not drop a stored entry", () => {
   assert.deepEqual(checkSettingsWrite(write(["deny-b"]), ctx), [
     { rule: "deny_entry_dropped", key: "policy.hard_deny", entries: ["deny-a"] },
   ]);
+});
+
+// Why: a committed recovery proof has no TOTP step to persist.
+test("a gated write accepts a recovery proof from the challenge machine", () => {
+  const proof = { challengeId: "su-1", approvalId: "ap-1", aggregateDigest: DIGEST, method: "recovery" } as const;
+  const issued = issueChallenge({ ...proof, issuedAt: at(1000) });
+  const result = stepUpTransition(issued, { type: "proof_received", proof, at: at(1000) });
+  assert.ok(result.ok);
+  assert.deepEqual(
+    checkSettingsWrite(project({ "policy.preset": "restricted" }), { ...CTX, stepUp: result.value.state }),
+    [],
+  );
 });
 
 // Why: the contract only checks that a step-up reference is present; it must name a verified challenge bound to this
@@ -385,29 +395,27 @@ test("a token flag write needs a complete grant with its citation", () => {
   }
 });
 
-// Why: a stored proof that lacks its approval, its times or its time step was not made by the challenge machine, so a
-// matching id and digest alone must not authorize a write.
-test("an incomplete stored step-up proof does not authorize a write", () => {
+// Why: a stored proof must still match its challenge and carry the evidence for its method.
+test("an incomplete or mismatched stored step-up proof does not authorize a write", () => {
   const write = project({ "policy.preset": "restricted" });
-  const proof = verified("su-1", DIGEST);
-  assert.ok(proof.tag === "verified");
-  const { challenge } = proof;
+  const state = verified("su-1", DIGEST);
+  assert.ok(state.tag === "verified");
+  const { challenge, proof } = state;
   const bad: unknown[] = [
-    { tag: "verified", challenge: { challengeId: "su-1", aggregateDigest: DIGEST }, timeStep: 1 },
-    { tag: "verified", challenge },
-    { tag: "verified", challenge, timeStep: 1 },
-    { tag: "verified", challenge, timeStep: 1, verifiedAt: null },
-    { tag: "verified", challenge, timeStep: 1, verifiedAt: at(999) },
-    { tag: "verified", challenge, timeStep: 1, verifiedAt: challenge.expiresAt },
-    { tag: "verified", challenge: { ...challenge, approvalId: "" }, timeStep: 1, verifiedAt: at(1_000) },
-    { tag: "verified", challenge: { ...challenge, issuedAt: null }, timeStep: 1, verifiedAt: at(1_000) },
-    {
-      tag: "verified",
-      challenge: { ...challenge, expiresAt: challenge.expiresAt + 1 },
-      timeStep: 1,
-      verifiedAt: at(1_000),
-    },
-    { tag: "verified", challenge: null, timeStep: 1, verifiedAt: at(1_000) },
+    { tag: "verified", challenge, timeStep: 1, verifiedAt: at(1000) },
+    { ...state, proof: null },
+    { ...state, proof: { ...proof, timeStep: null } },
+    { ...state, proof: { ...proof, method: "unknown" } },
+    { ...state, proof: { ...proof, approvalId: "other" } },
+    { ...state, proof: { ...proof, challengeId: "other" } },
+    { ...state, proof: { ...proof, aggregateDigest: "other" } },
+    { ...state, verifiedAt: null },
+    { ...state, verifiedAt: at(999) },
+    { ...state, verifiedAt: challenge.expiresAt },
+    { ...state, challenge: { ...challenge, approvalId: "" } },
+    { ...state, challenge: { ...challenge, issuedAt: null } },
+    { ...state, challenge: { ...challenge, expiresAt: challenge.expiresAt + 1 } },
+    { ...state, challenge: null },
     null,
   ];
   for (const stepUp of bad)

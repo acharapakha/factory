@@ -16,8 +16,8 @@ import {
   type WritableSettingsLayer,
 } from "@acharapakha/factory-contracts";
 import type { Instant } from "@acharapakha/factory-kernel";
-import { isInstant, isRecord, isText } from "./input.ts";
-import { isStored, type StepUpState } from "./step-up.ts";
+import { isRecord, isText } from "./input.ts";
+import { isVerifiedAt, type StepUpState } from "./step-up.ts";
 
 /** A privileged grant as the grant store holds it: the keys it covers for one write, and its owner citation. */
 export interface PrivilegedGrant {
@@ -269,19 +269,11 @@ export function checkSettingsWrite(
   }
 
   if (stepUpNeeded) {
-    const now = ctx.now;
     const s = ctx.stepUp;
     if (
-      !(
-        isStored(s) &&
-        s.tag === "verified" &&
-        s.challenge.challengeId === command.stepUpProof &&
-        s.challenge.aggregateDigest === ctx.writeDigest &&
-        isInstant(now) &&
-        s.challenge.issuedAt <= s.verifiedAt &&
-        s.verifiedAt <= now &&
-        now < s.challenge.expiresAt
-      )
+      !isVerifiedAt(s, ctx.now) ||
+      s.challenge.challengeId !== command.stepUpProof ||
+      s.challenge.aggregateDigest !== ctx.writeDigest
     )
       out.push({ rule: "step_up_invalid" });
   }
