@@ -199,8 +199,8 @@ const zoneOf = (path: string): Zone | undefined =>
       ? "workflow"
       : undefined;
 
-/** Runs `biome lint` in `cwd` over `paths` and returns its diagnostics. */
-function lint(cwd: string, paths: readonly string[]): Diagnostic[] {
+/** Runs `biome lint` in `cwd` over `paths` and returns its exit status and diagnostics. */
+function lint(cwd: string, paths: readonly string[]): { status: number; diagnostics: Diagnostic[] } {
   const biome = createRequire(import.meta.url).resolve("@biomejs/biome/bin/biome");
   const run = spawnSync(
     process.execPath,
@@ -210,10 +210,10 @@ function lint(cwd: string, paths: readonly string[]): Diagnostic[] {
   if (run.error !== undefined) throw run.error;
   if (run.status !== 0 && run.status !== 1)
     throw new Error(`Biome exited with ${String(run.status)}: ${run.stderr.trim()}`);
-  return readDiagnostics(run.stdout);
+  return { status: run.status, diagnostics: readDiagnostics(run.stdout) };
 }
 
-/** The C4 rule a diagnostic proves, or undefined for other lint rules. Throws on a diagnostic that is not a lint result. */
+/** The C4 rule a diagnostic proves, or undefined for other lint rules and for anything that is not a lint result. */
 function ruleOf(d: Diagnostic): Rule | undefined {
   const zone = zoneOf(d.path);
   const rule: Rule | undefined =
@@ -226,9 +226,6 @@ function ruleOf(d: Diagnostic): Rule | undefined {
           : d.category === "plugin" && d.message === RANDOM_MESSAGE
             ? "domain-random"
             : undefined;
-  // Other lint rules are the lint job's business; anything that is not a lint result means Biome could not check.
-  if (rule === undefined && !d.category.startsWith("lint/"))
-    throw new Error(`Biome could not check ${d.path || "the zones"}: ${d.category}: ${d.message}`);
   return rule;
 }
 
@@ -283,17 +280,26 @@ function unwired(root: string): string[] {
       mkdirSync(dirname(join(dir, file)), { recursive: true });
       writeFileSync(join(dir, file), `${lines.map(([source]) => source).join("\n")}\n`);
     }
+    const run = lint(dir, Object.keys(CANARIES));
     const seen = new Set(
-      lint(dir, Object.keys(CANARIES)).flatMap((d) => {
+      run.diagnostics.flatMap((d) => {
         const rule = ruleOf(d);
         return rule === undefined ? [] : [`${rule} (${d.path}:${d.line ?? 0})`];
       }),
     );
-    const missing = Object.entries(CANARIES).flatMap(([file, lines]) =>
-      lines.flatMap(([, rule], index) =>
-        rule === undefined || seen.has(`${rule} (${file}:${index + 1})`) ? [] : [`${rule} (${file}:${index + 1})`],
+    // Anything that is not a lint result, or a failing exit with no diagnostic, means Biome did not check the canaries.
+    const unchecked = run.diagnostics
+      .filter((d) => !d.category.startsWith("lint/") && d.category !== "plugin")
+      .map((d) => `Biome could not check ${d.path || "the canaries"} (${d.category}: ${d.message})`);
+    if (run.status !== 0 && run.diagnostics.length === 0) unchecked.push("Biome failed without a diagnostic");
+    const missing = [
+      ...unchecked,
+      ...Object.entries(CANARIES).flatMap(([file, lines]) =>
+        lines.flatMap(([, rule], index) =>
+          rule === undefined || seen.has(`${rule} (${file}:${index + 1})`) ? [] : [`${rule} (${file}:${index + 1})`],
+        ),
       ),
-    );
+    ];
     canaryCache.set(digest, missing);
     return missing;
   } finally {
