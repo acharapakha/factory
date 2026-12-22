@@ -1,19 +1,4 @@
 export {
-  type CompiledPolicy,
-  compile,
-  type HardDenyFloor,
-  matchProtected,
-  type PolicyValues,
-  type ProtectedHit,
-} from "./compile.ts";
-export {
-  type DeterministicConditionNumber,
-  deterministicEligible,
-  type Eligibility,
-  outageSafe,
-  type ValueSource,
-} from "./eligibility.ts";
-
   type ApprovalEffect,
   type ApprovalEvent,
   type ApprovalRejection,
@@ -24,7 +9,6 @@ export {
   openApproval,
   type VoidCause,
 } from "./approval.ts";
-
 export {
   type AuthorizationEffect,
   type AuthorizationEvent,
@@ -41,6 +25,21 @@ export {
   type Requirement,
   receiveRequest,
 } from "./authorization.ts";
+export {
+  type CompiledPolicy,
+  compile,
+  type HardDenyFloor,
+  matchProtected,
+  type PolicyValues,
+  type ProtectedHit,
+} from "./compile.ts";
+export {
+  type DeterministicConditionNumber,
+  deterministicEligible,
+  type Eligibility,
+  outageSafe,
+  type ValueSource,
+} from "./eligibility.ts";
 export {
   type AccessGrants,
   type AuthorshipProof,
