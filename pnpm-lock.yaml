@@ -376,6 +376,8 @@ importers:
 
   packages/pack-core: {}
 
+  packages/pack-ticket: {}
+
   packages/platform-agents-layout:
     dependencies:
       yaml:

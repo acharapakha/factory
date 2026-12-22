@@ -16,7 +16,7 @@ Plans an operation on an external system as keyed steps, and runs each step's re
 
 - **Owns:** operations, steps, receipts, probe outcomes, logical operation keys, the dispatch and reconcile budgets, and the machine files `effect_operation` and `effect_step` with their generated tables.
 - **Does not own:** authority (`policy` decides; this domain receives final-check outcomes as events and asks for authority through effects), dispatch (`broker` executes the effects), what an external system is (ports), the wire shapes (`contracts`), the clock (every instant arrives in an event or argument).
-- **May import:** `kernel`, `contracts` (types only).
+- **May import:** `kernel`, `contracts` (types only). The operation and step machines use the kernel transition helper.
 
 ## Interface
 
