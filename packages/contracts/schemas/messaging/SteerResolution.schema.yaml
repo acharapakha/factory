@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:SteerResolution:1
+title: SteerResolution
+description: >-
+  How an open steer is resolved, each by an explicit substantive disposition with evidence. A disputed steer records
+  the observed conflict or violation and stays visible to assessment and shipping.
+type: string
+enum: [satisfied, superseded, disputed]

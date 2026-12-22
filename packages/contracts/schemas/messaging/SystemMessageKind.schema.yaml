@@ -1,0 +1,6 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:SystemMessageKind:1
+title: SystemMessageKind
+description: The message kinds the system generates; no participant can send them.
+type: string
+enum: [no_answer, redirect_notice]

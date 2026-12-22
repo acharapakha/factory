@@ -1,0 +1,21 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "logicalTurn": {
+      "projectId": "proj-1",
+      "assignmentId": "asg-1",
+      "logicalTurnSeq": 7
+    },
+    "checkpointId": "cp-1",
+    "committedFence": {
+      "runId": "run-1",
+      "attemptId": "att-2",
+      "generation": 1
+    },
+    "consumedDeliveryIds": ["del-1"],
+    "postedMessageIds": ["msg-1"],
+    "evidenceIds": ["ev-1"],
+    "outcomeRef": "out-1",
+    "committedAt": "2026-12-22T10:05:00.000Z"
+  }
+}

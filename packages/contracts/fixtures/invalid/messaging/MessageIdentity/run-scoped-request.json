@@ -1,0 +1,15 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "variant": "turn",
+    "requestIdentity": {
+      "logicalTurn": {
+        "projectId": "proj-1",
+        "assignmentId": "asg-1",
+        "logicalTurnSeq": 7,
+        "runId": "run-1"
+      },
+      "publicationSlot": 0
+    }
+  }
+}

@@ -1,0 +1,110 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:TypedMessageBody:1
+title: TypedMessageBody
+description: >-
+  The body of a message, tagged with its kind; the tag equals the message's kind (rule message-body-kind in
+  src/rules.ts). Supporting, searched and output references travel as the message's artifactRefs, never inside the
+  body. A steer names the revision it was written against, so a stale relay is flagged before posting, and the
+  steer it supersedes; both are kept. Only the fields the design names are here; the channel parts add the rest as new versions.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, text, options]
+    properties:
+      variant: { const: question }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+      options:
+        description: The choices offered; empty for an open question.
+        type: array
+        maxItems: 64
+        items: { type: string, minLength: 1, maxLength: 4096 }
+      proposedDefault:
+        description: The default a human escalation proposes.
+        type: string
+        minLength: 1
+        maxLength: 4096
+  - type: object
+    additionalProperties: false
+    required: [variant, text]
+    properties:
+      variant: { const: answer }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+  - type: object
+    additionalProperties: false
+    required: [variant, text]
+    properties:
+      variant: { const: status_request }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+  - type: object
+    additionalProperties: false
+    required: [variant, text]
+    properties:
+      variant: { const: status }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+  - type: object
+    additionalProperties: false
+    required: [variant, text]
+    properties:
+      variant: { const: decision }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+  - type: object
+    additionalProperties: false
+    required: [variant, text]
+    properties:
+      variant: { const: handoff }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+  - type: object
+    additionalProperties: false
+    required: [variant, text]
+    properties:
+      variant: { const: blocker }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+  - type: object
+    additionalProperties: false
+    required: [variant, text]
+    properties:
+      variant: { const: check_in }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+  - type: object
+    additionalProperties: false
+    required: [variant, text]
+    properties:
+      variant: { const: finding }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+  - type: object
+    additionalProperties: false
+    required: [variant, text]
+    properties:
+      variant: { const: ack }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+  - type: object
+    additionalProperties: false
+    required: [variant, text, baseRevision, confirmed]
+    properties:
+      variant: { const: steer }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+      baseRevision: { $ref: "urn:factory:common:Id:1" }
+      confirmed: { type: boolean }
+      supersedes: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, outcome, text]
+    properties:
+      variant: { const: human_step_report }
+      outcome: { type: string, enum: [done, failed, unsure] }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+  - type: object
+    additionalProperties: false
+    required: [variant, askId]
+    properties:
+      variant: { const: no_answer }
+      askId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, deliveryId, disposition]
+    properties:
+      variant: { const: redirect_notice }
+      deliveryId: { $ref: "urn:factory:common:Id:1" }
+      disposition: { $ref: "urn:factory:messaging:RedirectDisposition:1" }

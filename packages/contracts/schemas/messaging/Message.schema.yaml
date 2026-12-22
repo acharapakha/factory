@@ -1,0 +1,54 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:Message:1
+title: Message
+description: >-
+  A posted message. Its kind and sender match its identity (a run speaks only through a turn identity, the owner
+  from a human or client session, and only the platform sends a system kind, whose cause is the body's ask or
+  delivery: rule message-identity) and its body (rule message-body-kind). Its body's labels keep
+  the labels and sources of every artifact it references (rule message-labels-retained). An agent-addressed question
+  has an absolute ask deadline, and only a question has one (rule ask-deadline). The whole message, including every
+  reference, belongs to its project (rule ref-in-project).
+type: object
+additionalProperties: false
+required:
+  [
+    projectId,
+    messageId,
+    identity,
+    pipelineId,
+    sequence,
+    from,
+    address,
+    resolvedAssignmentIds,
+    kind,
+    body,
+    correlationId,
+    artifactRefs,
+    createdAt,
+  ]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  messageId: { $ref: "urn:factory:common:Id:1" }
+  identity: { $ref: "urn:factory:messaging:MessageIdentity:1" }
+  pipelineId: { $ref: "urn:factory:common:Id:1" }
+  sequence: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  from: { $ref: "urn:factory:common:ActorRef:1" }
+  address: { type: string, enum: [role, run, pipeline, human] }
+  targetRef: { $ref: "urn:factory:common:Id:1" }
+  resolvedAssignmentIds:
+    type: array
+    items: { $ref: "urn:factory:common:AssignmentId:1" }
+    uniqueItems: true
+    x-factory-set: true
+  kind: { $ref: "urn:factory:messaging:MessageKind:1" }
+  body: { x-factory-generic: { of: Content, arg: "urn:factory:messaging:TypedMessageBody:1" } }
+  correlationId: { $ref: "urn:factory:common:Id:1" }
+  replyTo: { $ref: "urn:factory:common:Id:1" }
+  ask_deadline: { $ref: "urn:factory:common:Instant:1" }
+  artifactRefs:
+    type: array
+    items: { $ref: "urn:factory:common:Ref:1" }
+    uniqueItems: true
+    x-factory-set: true
+  independenceScope: { $ref: "urn:factory:common:Id:1" }
+  createdAt: { $ref: "urn:factory:common:Instant:1" }

@@ -1,0 +1,9 @@
+{
+  "value": {
+    "variant": "steer",
+    "text": "Keep the public API unchanged.",
+    "baseRevision": "rev-3",
+    "confirmed": true,
+    "supersedes": "msg-0"
+  }
+}

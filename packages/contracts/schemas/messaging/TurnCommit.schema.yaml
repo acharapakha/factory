@@ -1,0 +1,33 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:TurnCommit:1
+title: TurnCommit
+description: >-
+  The checkpoint command of one logical turn, under the current fence. It lists the consumed deliveries and the
+  adopted staged requests explicitly (stagedRequestIds is required, empty when the turn staged nothing); every listed
+  request belongs to this logical turn (rule staged-in-turn in src/rules.ts). Unlisted staged rows of the turn are
+  abandoned by the same transaction.
+type: object
+additionalProperties: false
+required: [logicalTurn, fence, checkpointId, consumedDeliveryIds, stagedRequestIds, journalRef, evidenceIds, outcomeRef]
+properties:
+  logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+  fence: { $ref: "urn:factory:common:Fence:1" }
+  checkpointId: { $ref: "urn:factory:common:Id:1" }
+  batchId: { $ref: "urn:factory:common:Id:1" }
+  consumedDeliveryIds:
+    type: array
+    items: { $ref: "urn:factory:common:Id:1" }
+    uniqueItems: true
+    x-factory-set: true
+  stagedRequestIds:
+    type: array
+    items: { $ref: "urn:factory:common:RequestIdentity:1" }
+    uniqueItems: true
+    x-factory-set: true
+  journalRef: { $ref: "urn:factory:common:Id:1" }
+  evidenceIds:
+    type: array
+    items: { $ref: "urn:factory:common:Id:1" }
+    uniqueItems: true
+    x-factory-set: true
+  outcomeRef: { $ref: "urn:factory:common:Id:1" }

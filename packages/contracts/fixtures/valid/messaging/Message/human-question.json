@@ -1,0 +1,62 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "messageId": "msg-1",
+    "identity": {
+      "variant": "turn",
+      "requestIdentity": {
+        "logicalTurn": {
+          "projectId": "proj-1",
+          "assignmentId": "asg-1",
+          "logicalTurnSeq": 7
+        },
+        "publicationSlot": 0
+      }
+    },
+    "pipelineId": "pipe-1",
+    "sequence": 3,
+    "from": {
+      "instanceId": "inst-1",
+      "actorId": "run-1",
+      "kind": "run"
+    },
+    "address": "human",
+    "resolvedAssignmentIds": ["asg-2"],
+    "kind": "question",
+    "body": {
+      "value": {
+        "variant": "inline",
+        "data": {
+          "variant": "question",
+          "text": "Which schema version should the importer target?",
+          "options": ["v1", "v2"]
+        }
+      },
+      "labels": {
+        "untrusted": true,
+        "sensitive": true,
+        "uSources": ["prov-1"],
+        "sSources": ["src-1"]
+      },
+      "provenanceRef": "prov-1",
+      "disclosureScopeRef": "ds-1"
+    },
+    "correlationId": "corr-1",
+    "artifactRefs": [
+      {
+        "projectId": "proj-1",
+        "kind": "artifact",
+        "id": "art-1",
+        "schemaId": "urn:factory:work:Artifact:1",
+        "labels": {
+          "untrusted": true,
+          "sensitive": true,
+          "uSources": ["prov-1"],
+          "sSources": ["src-1"]
+        },
+        "provenanceRef": "prov-1"
+      }
+    ],
+    "createdAt": "2026-12-22T10:00:00.000Z"
+  }
+}

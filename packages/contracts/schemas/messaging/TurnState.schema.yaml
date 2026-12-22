@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:TurnState:1
+title: TurnState
+description: >-
+  The state of a logical turn, exactly the states of the logical_turn machine. reserved moves to committed only in
+  the fenced turn commit and to abandoned only before the next reservation; committed and abandoned are final.
+type: string
+enum: [reserved, committed, abandoned]

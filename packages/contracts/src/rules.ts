@@ -2,6 +2,7 @@
 // already passed its schema check; the contracts gate runs them on every fixture, and features run
 // them wherever they accept such a value.
 
+import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
 
 /** The rules, by the names findings and the catalogue use. */
@@ -19,6 +20,15 @@ export const RULES = [
   "approval-kind",
   "step-target-bound",
   "problem-consistent",
+  "fence-advances",
+  "staged-in-turn",
+  "message-identity",
+  "message-body-kind",
+  "message-labels-retained",
+  "ask-deadline",
+  "delivery-state",
+  "adoption-keeps-request",
+  "adoption-from-staged",
 ] as const;
 export type RuleName = (typeof RULES)[number];
 
@@ -297,6 +307,246 @@ function problemRules(node: Readonly<Record<string, unknown>>, path: string): Ru
   return out;
 }
 
+/** The fence that `later` holds is newer than `earlier`: within one run, a higher generation of another attempt. */
+function fenceAdvances(earlier: unknown, later: unknown): string | undefined {
+  if (!isRecord(earlier) || !isRecord(later) || earlier.runId !== later.runId) return undefined;
+  const [from, to] = [earlier.generation, later.generation];
+  if (typeof from !== "number" || typeof to !== "number") return undefined;
+  if (to <= from) return `generation ${to} of run ${String(later.runId)} is not newer than generation ${from}`;
+  if (later.attemptId === earlier.attemptId) {
+    return `attempt ${String(later.attemptId)} adopts its own row; only a replacement attempt adopts`;
+  }
+  return undefined;
+}
+
+/**
+ * A staged request (`originatingFence` beside `requestIdentity`) adopted within the same run records a newer fence
+ * of another attempt. A stale attempt that adopted the row could publish under a superseded fence.
+ */
+function stagedFence(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (node.requestIdentity === undefined || node.adoptedFence === undefined) return [];
+  const what = fenceAdvances(node.originatingFence, node.adoptedFence);
+  return what === undefined ? [] : [{ rule: "fence-advances", path, what: `adoptedFence: ${what}` }];
+}
+
+/**
+ * A turn commit (`stagedRequestIds` beside `logicalTurn`) lists only requests staged by its own logical turn, so a
+ * commit can never promote another turn's or another assignment's request. The project is ref-in-project's.
+ */
+function stagedInTurn(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { logicalTurn, stagedRequestIds } = node;
+  if (!isRecord(logicalTurn) || !Array.isArray(stagedRequestIds)) return [];
+  const out: RuleViolation[] = [];
+  stagedRequestIds.forEach((request: unknown, i) => {
+    const turn = isRecord(request) ? request.logicalTurn : undefined;
+    if (!isRecord(turn)) return;
+    if (turn.assignmentId !== logicalTurn.assignmentId || turn.logicalTurnSeq !== logicalTurn.logicalTurnSeq) {
+      out.push({
+        rule: "staged-in-turn",
+        path: `${path}/stagedRequestIds/${i}`,
+        what: `request of turn ${String(turn.assignmentId)}#${String(turn.logicalTurnSeq)} is not this turn's`,
+      });
+    }
+  });
+  return out;
+}
+
+/** The kinds only the system sends; mirrors schemas/messaging/SystemMessageKind. */
+const SYSTEM_KINDS: ReadonlySet<unknown> = new Set(["no_answer", "redirect_notice"]);
+
+/**
+ * The actor kinds that may send under each identity: a run only through its turn, the owner from a human or client
+ * session (a relay is recorded in `via`), and system messages only from the platform.
+ */
+const IDENTITY_SENDERS: ReadonlyMap<unknown, ReadonlySet<unknown>> = new Map([
+  ["turn", new Set(["run"])],
+  ["owner", new Set(["human", "client"])],
+  ["system", new Set(["service", "instance"])],
+]);
+
+/** The inline data of a Content envelope, or undefined for a reference. */
+function inlineData(content: unknown): Readonly<Record<string, unknown>> | undefined {
+  const value = isRecord(content) ? content.value : undefined;
+  const data = isRecord(value) && value.variant === "inline" ? value.data : undefined;
+  return isRecord(data) ? data : undefined;
+}
+
+/** A message: `identity`, `kind`, `from` and `body` together. */
+function isMessage(node: Readonly<Record<string, unknown>>): boolean {
+  return isRecord(node.identity) && typeof node.kind === "string" && isRecord(node.from) && isRecord(node.body);
+}
+
+/**
+ * A message's kind matches its identity: a system kind only under a system identity of that kind, whose cause is
+ * the body's ask or delivery; and each identity has its own senders (IDENTITY_SENDERS). Otherwise a participant
+ * could forge a no_answer or an owner steer, or mint a second notice for one cause.
+ */
+function messageIdentity(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!isMessage(node) || !isRecord(node.identity) || !isRecord(node.from)) return [];
+  const { identity, kind } = node;
+  const violation = (what: string): RuleViolation[] => [{ rule: "message-identity", path, what }];
+  if (identity.variant === "system" && identity.kind !== kind) {
+    return violation(`a system identity of kind ${String(identity.kind)} carries a ${String(kind)} message`);
+  }
+  if (identity.variant !== "system" && SYSTEM_KINDS.has(kind)) {
+    return violation(`a ${String(identity.variant)} identity carries the system kind ${String(kind)}`);
+  }
+  const senders = IDENTITY_SENDERS.get(identity.variant);
+  if (senders !== undefined && !senders.has(node.from.kind)) {
+    return violation(`a ${String(node.from.kind)} actor sends under a ${String(identity.variant)} identity`);
+  }
+  const data = inlineData(node.body);
+  const cause =
+    data?.variant === "no_answer" ? data.askId : data?.variant === "redirect_notice" ? data.deliveryId : undefined;
+  if (identity.variant === "system" && cause !== undefined && cause !== identity.causeRef) {
+    return violation(`the identity's cause ${String(identity.causeRef)} is not the body's ${String(cause)}`);
+  }
+  return [];
+}
+
+/** An inline message body is tagged with the message's kind. */
+function messageBodyKind(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!isMessage(node) || !isRecord(node.body)) return [];
+  const data = inlineData(node.body);
+  if (data === undefined || data.variant === node.kind) return [];
+  return [
+    {
+      rule: "message-body-kind",
+      path,
+      what: `a ${String(node.kind)} message has a ${String(data.variant)} body`,
+    },
+  ];
+}
+
+/**
+ * A message's body keeps the labels and sources of every artifact the message references, so a recipient never
+ * sees the message as cleaner than what comes with it.
+ */
+function messageLabels(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!isMessage(node) || !isRecord(node.body) || !Array.isArray(node.artifactRefs)) return [];
+  const labels = node.body.labels;
+  if (!isRecord(labels)) return [];
+  const out: RuleViolation[] = [];
+  node.artifactRefs.forEach((ref: unknown, i) => {
+    const inner = isRecord(ref) ? ref.labels : undefined;
+    if (!isRecord(inner)) return;
+    const lost = droppedLabels(labels, inner);
+    if (lost.length > 0) {
+      out.push({
+        rule: "message-labels-retained",
+        path,
+        what: `the body's labels drop artifactRefs ${i}'s ${lost.join(", ")}`,
+      });
+    }
+  });
+  return out;
+}
+
+/** A question to an agent has an absolute ask deadline (human waits use reminders); only a question has one. */
+function askDeadline(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!isMessage(node)) return [];
+  const violation = (what: string): RuleViolation[] => [{ rule: "ask-deadline", path, what }];
+  const deadline = node.ask_deadline !== undefined;
+  if (node.kind !== "question") {
+    return deadline ? violation(`a ${String(node.kind)} message has an ask_deadline`) : [];
+  }
+  if (node.address !== "human" && !deadline) {
+    return violation(`a question to a ${String(node.address)} has no ask_deadline`);
+  }
+  return [];
+}
+
+/** The redirect disposition each dead-addressee state records. */
+const REDIRECT_STATES: ReadonlyMap<unknown, string> = new Map([
+  ["redirected", "role"],
+  ["held", "hold"],
+  ["bounced", "bounce"],
+]);
+
+/**
+ * A delivery (`possibly_seen` beside `state`) holds what its state needs: presented and acknowledged are bound to a
+ * batch under a fence of the resolved run; acknowledged, and only acknowledged, has the fenced checkpoint's
+ * acknowledgement; a dead-addressee state records the matching redirect disposition.
+ */
+function deliveryState(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { state } = node;
+  if (typeof node.possibly_seen !== "boolean" || typeof state !== "string") return [];
+  const violation = (what: string): RuleViolation[] => [{ rule: "delivery-state", path, what }];
+  const acknowledged = state === "acknowledged";
+  if (state === "presented" || acknowledged) {
+    const fence = node.presentedFence;
+    if (node.batchId === undefined || !isRecord(fence) || node.resolvedRunId === undefined) {
+      return violation(`a ${state} delivery has no batchId, presentedFence or resolvedRunId`);
+    }
+    if (fence.runId !== node.resolvedRunId) {
+      return violation(
+        `presentedFence is run ${String(fence.runId)}'s, not the resolved run ${String(node.resolvedRunId)}`,
+      );
+    }
+  }
+  if (acknowledged !== (node.acknowledgementRef !== undefined)) {
+    return violation(
+      acknowledged
+        ? "an acknowledged delivery has no acknowledgementRef"
+        : `a ${state} delivery has an acknowledgementRef`,
+    );
+  }
+  const disposition = REDIRECT_STATES.get(state);
+  if (disposition !== undefined && node.redirectDisposition !== disposition) {
+    return violation(
+      `a ${state} delivery records redirectDisposition ${String(node.redirectDisposition)}, not ${disposition}`,
+    );
+  }
+  return [];
+}
+
+/** Structural equality of two JSON values, ignoring key order. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => sameJson(x, b[i]));
+  }
+  if (isRecord(a) && isRecord(b)) {
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every((k) => k in b && sameJson(a[k], b[k]));
+  }
+  return a === b;
+}
+
+/** The fields of a staged row that adoption never changes. */
+const STAGED_FIXED = ["requestIdentity", "inputDigest", "proposalRef", "originatingFence"] as const;
+
+/**
+ * Compares a stored staged request with the form an adoption would store. Adoption takes a still-staged row,
+ * keeps its identity, input digest, proposal and originating fence, and records an adopting fence newer than the
+ * row's earlier ones, never from a run the row has left (rules adoption-from-staged, adoption-keeps-request, fence-advances). Both rows have passed
+ * their schema check.
+ */
+export function checkStagedAdoption(stored: StagedRequest, adopted: StagedRequest): RuleViolation[] {
+  const out: RuleViolation[] = [];
+  if (stored.state !== "staged" || adopted.state !== "staged") {
+    out.push({
+      rule: "adoption-from-staged",
+      path: "",
+      what: `adoption moves a ${stored.state} row to ${adopted.state}; only a staged row is adopted`,
+    });
+  }
+  const changed = STAGED_FIXED.filter((key) => !sameJson(stored[key], adopted[key]));
+  if (changed.length > 0) {
+    out.push({ rule: "adoption-keeps-request", path: "", what: `adoption changes ${changed.join(", ")}` });
+  }
+  const next = adopted.adoptedFence;
+  const earlier = [stored.originatingFence, ...(stored.adoptedFence === undefined ? [] : [stored.adoptedFence])];
+  const left = stored.adoptedFence !== undefined && stored.adoptedFence.runId !== stored.originatingFence.runId;
+  const what =
+    next === undefined || earlier.some((fence) => sameJson(fence, next))
+      ? "adoption records no new adoptedFence"
+      : left && next.runId === stored.originatingFence.runId
+        ? `run ${next.runId} adopts a row its successor run already adopted`
+        : earlier.map((fence) => fenceAdvances(fence, next)).find((v) => v !== undefined);
+  if (what !== undefined) out.push({ rule: "fence-advances", path: "/adoptedFence", what });
+  return out;
+}
+
 /** Every `projectId` string in a value, in document order, with its pointer. */
 function projectIds(value: unknown): [string, string][] {
   const out: [string, string][] = [];
@@ -351,6 +601,13 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...approvalKind(node, path),
       ...stepTargetBound(node, path),
       ...problemRules(node, path),
+      ...stagedFence(node, path),
+      ...stagedInTurn(node, path),
+      ...messageIdentity(node, path),
+      ...messageBodyKind(node, path),
+      ...messageLabels(node, path),
+      ...askDeadline(node, path),
+      ...deliveryState(node, path),
     );
     for (const [key, child] of Object.entries(node)) visit(child, `${path}/${pointer(key)}`);
   };

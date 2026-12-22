@@ -1,0 +1,8 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "variant": "human_step_report",
+    "outcome": "partial",
+    "text": "Half done."
+  }
+}

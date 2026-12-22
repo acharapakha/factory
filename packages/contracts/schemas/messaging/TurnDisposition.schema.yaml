@@ -1,0 +1,42 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:TurnDisposition:1
+title: TurnDisposition
+description: >-
+  The stored result of a committed turn, returned unchanged to a duplicate commit. labels is the snapshot of the
+  authoritative context labels and sources that stamped the turn's outbound messages; it is never cleared.
+type: object
+additionalProperties: false
+required:
+  [
+    logicalTurn,
+    checkpointId,
+    committedFence,
+    consumedDeliveryIds,
+    postedMessageIds,
+    evidenceIds,
+    labels,
+    outcomeRef,
+    committedAt,
+  ]
+properties:
+  logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+  checkpointId: { $ref: "urn:factory:common:Id:1" }
+  committedFence: { $ref: "urn:factory:common:Fence:1" }
+  consumedDeliveryIds:
+    type: array
+    items: { $ref: "urn:factory:common:Id:1" }
+    uniqueItems: true
+    x-factory-set: true
+  postedMessageIds:
+    type: array
+    items: { $ref: "urn:factory:common:Id:1" }
+    uniqueItems: true
+    x-factory-set: true
+  evidenceIds:
+    type: array
+    items: { $ref: "urn:factory:common:Id:1" }
+    uniqueItems: true
+    x-factory-set: true
+  labels: { $ref: "urn:factory:common:Labels:1" }
+  outcomeRef: { $ref: "urn:factory:common:Id:1" }
+  committedAt: { $ref: "urn:factory:common:Instant:1" }

@@ -1,0 +1,26 @@
+{
+  "rejectedBy": "fence-advances",
+  "value": {
+    "requestIdentity": {
+      "logicalTurn": {
+        "projectId": "proj-1",
+        "assignmentId": "asg-1",
+        "logicalTurnSeq": 7
+      },
+      "publicationSlot": 0
+    },
+    "inputDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "proposalRef": "prop-1",
+    "state": "staged",
+    "originatingFence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 0
+    },
+    "adoptedFence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 1
+    }
+  }
+}
