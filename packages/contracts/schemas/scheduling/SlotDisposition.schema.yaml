@@ -4,18 +4,22 @@ title: SlotDisposition
 $comment: >-
   lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
 description: >-
-  The result of scheduling.admit.v1: the slot and account reservations granted, with their generation; no slot now; or the binding's quota exhausted, so the run waits for quota.
+  A grant names the runner host for this slot. Once provisioned, every grant for the run must name
+  the host holding its clone and home, even after slot release. If that host has no capacity, return
+  unavailable. On binding_exhausted, hostId routes quota polls for the selected provider account
+  without granting a slot or changing the provisioning host.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
   - type: object
     additionalProperties: false
-    required: [variant, reservationIds, generation]
+    required: [variant, reservationIds, generation, hostId]
     properties:
       variant: { const: granted }
       reservationIds:
         { type: array, minItems: 1, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
       generation: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      hostId: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
     required: [variant, reason]
@@ -24,8 +28,9 @@ oneOf:
       reason: { type: string, enum: [no_slot, project_suspended] }
   - type: object
     additionalProperties: false
-    required: [variant, providerAccountRef]
+    required: [variant, providerAccountRef, hostId]
     properties:
       variant: { const: binding_exhausted }
+      hostId: { $ref: "urn:factory:common:Id:1" }
       providerAccountRef: { $ref: "urn:factory:common:Id:1" }
       resetsAt: { $ref: "urn:factory:common:Instant:1" }

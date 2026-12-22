@@ -6,7 +6,7 @@ callers:
   - session.RunWorkflow
 input: urn:factory:session:AssemblyReceipt:1
 output: urn:factory:session:ProvisionDisposition:1
-identity: attemptId
+identity: fence
 authority: activeAttempt
 evidence:
   - SessionProvisioned

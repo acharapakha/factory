@@ -32,3 +32,4 @@ enum:
   - EMPTY_ACTIVE_BINDING
   - UNVERIFIED_CLOSING_EVIDENCE
   - validator_pending
+  - turn_lost

@@ -26,4 +26,5 @@ export type ProblemCode =
   | "SETTINGS_VALIDATION_FAILED"
   | "EMPTY_ACTIVE_BINDING"
   | "UNVERIFIED_CLOSING_EVIDENCE"
-  | "validator_pending";
+  | "validator_pending"
+  | "turn_lost";

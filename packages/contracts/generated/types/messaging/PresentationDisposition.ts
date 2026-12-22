@@ -2,7 +2,7 @@ import type { Id } from "../common/Id.ts";
 import type { RefusedDelivery } from "../messaging/RefusedDelivery.ts";
 
 /**
- * The result of messaging.present.v1: the deliveries presented and those stripped before presentation, an objective alone, or nothing presented. Strip flags record confirmed revocation.
+ * A stripped objective or delivery was presented after revoking outside access, confirming connections closed and recording the resulting labels. Both objective_only with stripped and presented with objectiveStripped are final for this batch and fence. Use the same batch and only the presented deliveries. If the objective cannot be shown, return nothing_presented even when mail is available. The workflow abandons the turn without invoking the model.
  */
 export type PresentationDisposition =
   | {

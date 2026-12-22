@@ -1,7 +1,6 @@
 {
   "value": {
     "variant": "found",
-    "kind": "turn",
     "projectId": "proj-1",
     "runId": "run-1",
     "logicalTurn": {
@@ -34,6 +33,7 @@
       "journalRef": "jr-1",
       "journalDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
       "consumedDeliveryIds": ["dl-1"],
+      "failureObservations": [],
       "stagedRequests": [],
       "stopReason": "end",
       "turnOutcome": "continue",

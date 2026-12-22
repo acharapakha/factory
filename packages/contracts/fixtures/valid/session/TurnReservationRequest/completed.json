@@ -1,5 +1,6 @@
 {
   "value": {
+    "requestId": "reserve-completed",
     "projectId": "proj-1",
     "assignmentId": "asg-1",
     "fence": {

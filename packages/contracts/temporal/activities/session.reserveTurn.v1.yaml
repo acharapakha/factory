@@ -6,7 +6,7 @@ callers:
   - session.RunWorkflow
 input: urn:factory:session:TurnReservationRequest:1
 output: urn:factory:common:LogicalTurn:1
-identity: fence
+identity: requestIdentity
 authority: activeAttempt
 evidence:
   - TurnReserved

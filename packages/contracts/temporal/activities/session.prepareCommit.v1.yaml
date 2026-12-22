@@ -6,7 +6,7 @@ callers:
   - session.RunWorkflow
 input: urn:factory:session:PrepareCommitRequest:1
 output: urn:factory:messaging:TurnCommit:1
-identity: logicalTurn
+identity: logicalTurnAndFence
 authority: activeAttempt
 evidence: []
 failures:

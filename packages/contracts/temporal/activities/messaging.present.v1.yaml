@@ -6,7 +6,7 @@ callers:
   - session.RunWorkflow
 input: urn:factory:messaging:PresentationRequest:1
 output: urn:factory:messaging:PresentationDisposition:1
-identity: logicalTurn
+identity: fenceAndBatchId
 authority: activeAttempt
 evidence:
   - MessagePresented

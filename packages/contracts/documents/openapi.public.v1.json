@@ -245,6 +245,471 @@
         ]
       }
     },
+    "/v1/projects/{projectId}/runs/{id}/attach": {
+      "get": {
+        "operationId": "GetAttachInstructions",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AttachViewResponse_v1" } } },
+            "headers": { "Cache-Control": { "required": true, "schema": { "type": "string", "const": "no-store" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "quarantined, redacted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old, transcript_expired",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "quarantined",
+          "redacted",
+          "transcript_expired"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/runs/{id}/attach/interactive": {
+      "post": {
+        "operationId": "RequestInteractiveAttach",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfAttachInteractivePayload_v1" } }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/runs/{id}/attach/instructions": {
+      "post": {
+        "operationId": "SubmitAttachInstruction",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE"
+        ],
+        "x-factory-result": { "$ref": "#/components/schemas/Citation_v1" },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfAttachInstructionPayload_v1" } }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/runs/{id}/attach/close": {
+      "post": {
+        "operationId": "CloseAttach",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfAttachClosePayload_v1" } }
+          }
+        }
+      }
+    },
     "/v1/projects/{projectId}/resources": {
       "post": {
         "operationId": "RegisterResource",
@@ -1321,6 +1786,119 @@
   "components": {
     "securitySchemes": { "bearer": { "type": "http", "scheme": "bearer" } },
     "schemas": {
+      "AttachClosePayload_v1": {
+        "title": "AttachClosePayload",
+        "description": "Close an audited attach grant or viewer.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["auditId"],
+        "properties": { "auditId": { "$ref": "#/components/schemas/Id_v1" } }
+      },
+      "AttachGrantToken_v1": {
+        "title": "AttachGrantToken",
+        "description": "An opaque single-use credential for opening the audited attach view.",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{32,128}$"
+      },
+      "AttachInstructionPayload_v1": {
+        "title": "AttachInstructionPayload",
+        "description": "A verbatim owner instruction for a run under interactive attach control.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["auditId", "text"],
+        "properties": {
+          "auditId": { "$ref": "#/components/schemas/Id_v1" },
+          "text": { "type": "string", "minLength": 1, "pattern": "^[^\\u0000]+$" }
+        }
+      },
+      "AttachInteractivePayload_v1": {
+        "title": "AttachInteractivePayload",
+        "description": "Request interactive control of an audited read-only attach. Applying the command requires verified action approval resolved from authenticated context.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["auditId"],
+        "properties": { "auditId": { "$ref": "#/components/schemas/Id_v1" } }
+      },
+      "AttachRunPhase_v1": {
+        "title": "AttachRunPhase",
+        "description": "The run state reported alongside an attach grant or state change.",
+        "type": "string",
+        "enum": [
+          "requested",
+          "provisioning",
+          "suspended",
+          "idle",
+          "failed",
+          "in_turn",
+          "awaiting_approval",
+          "awaiting_input",
+          "recovering",
+          "stopping",
+          "stopped",
+          "cancelled",
+          "superseded",
+          "attached",
+          "completed",
+          "admitting"
+        ]
+      },
+      "AttachTarget_v1": {
+        "title": "AttachTarget",
+        "description": "A local broker or a broker reachable at a Tailscale destination.",
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant"],
+            "properties": { "variant": { "const": "local" } }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "sshUser", "tailscaleHost"],
+            "properties": {
+              "variant": { "const": "ssh_tailscale" },
+              "sshUser": { "type": "string", "pattern": "^[a-z_][a-z0-9_-]{0,31}$" },
+              "tailscaleHost": {
+                "description": "A Tailscale IPv4 or IPv6 address, or a MagicDNS name.",
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^(?:100\\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2}|[fF][dD]7[aA]:115[cC]:[aA]1[eE]0(?:(?::[0-9a-fA-F]{1,4}){5}|(?::[0-9a-fA-F]{1,4}){0}::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,3})?|(?::[0-9a-fA-F]{1,4}){1}::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,2})?|(?::[0-9a-fA-F]{1,4}){2}::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,1})?|(?::[0-9a-fA-F]{1,4}){3}::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,0})?|(?::[0-9a-fA-F]{1,4}){4}::|(?::[0-9a-fA-F]{1,4}){3}:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|(?::[0-9a-fA-F]{1,4}){0}::(?:[0-9a-fA-F]{1,4}:){0,2}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|(?::[0-9a-fA-F]{1,4}){1}::(?:[0-9a-fA-F]{1,4}:){0,1}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|(?::[0-9a-fA-F]{1,4}){2}::(?:[0-9a-fA-F]{1,4}:){0,0}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+ts\\.net)$"
+              }
+            }
+          }
+        ]
+      },
+      "AttachViewResponse_v1": {
+        "title": "AttachViewResponse",
+        "description": "An audited read-only attach grant for one run attempt. The response is private and served with Cache-Control no-store. Its display command is the canonical rendering of the grant and target.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "auditId",
+          "runId",
+          "attemptId",
+          "grantToken",
+          "expiresAt",
+          "runPhase",
+          "interactiveAllowed",
+          "displayCommand",
+          "target"
+        ],
+        "properties": {
+          "auditId": { "$ref": "#/components/schemas/Id_v1" },
+          "runId": { "$ref": "#/components/schemas/RunId_v1" },
+          "attemptId": { "$ref": "#/components/schemas/AttemptId_v1" },
+          "grantToken": { "$ref": "#/components/schemas/AttachGrantToken_v1" },
+          "expiresAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "runPhase": { "$ref": "#/components/schemas/AttachRunPhase_v1" },
+          "interactiveAllowed": { "type": "boolean" },
+          "displayCommand": { "type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^[ -~]+$" },
+          "target": { "$ref": "#/components/schemas/AttachTarget_v1" }
+        }
+      },
       "BootstrapProblem_v1": {
         "title": "BootstrapProblem",
         "description": "The authentication and version-negotiation error, served as application/problem+json (RFC 9457). Frozen at major 1 so a client of any age decodes it: it refers to no other family, and the bootstrap-frozen check allows no change but new code values and documentation. Its code is open: a client keeps an unknown code as a string.",
@@ -1499,6 +2077,13 @@
         "type": "string",
         "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
         "x-factory-brand": "AssignmentId"
+      },
+      "AttemptId_v1": {
+        "title": "AttemptId",
+        "description": "One attempt of a run (kernel AttemptId); a recovered run gets a new one.",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+        "x-factory-brand": "AttemptId"
       },
       "Causation_v1": {
         "title": "Causation",
@@ -1696,7 +2281,8 @@
           "SETTINGS_VALIDATION_FAILED",
           "EMPTY_ACTIVE_BINDING",
           "UNVERIFIED_CLOSING_EVIDENCE",
-          "validator_pending"
+          "validator_pending",
+          "turn_lost"
         ]
       },
       "ProjectId_v1": {
@@ -1735,6 +2321,43 @@
         "title": "Text",
         "description": "Human-readable text. A field that carries it as content instantiates Content with it as the argument.",
         "type": "string"
+      },
+      "Citation_v1": {
+        "title": "Citation",
+        "description": "An immutable verbatim text record captured before interpretation: an owner message from an authenticated owner channel (owner_verbatim), or third-party and pasted text (quoted_third_party). textDigest is the SHA-256 digest of the UTF-8 bytes of text, which carries no NUL character.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "citationId",
+          "projectId",
+          "kind",
+          "channel",
+          "text",
+          "textDigest",
+          "receivedAt",
+          "actor",
+          "labels",
+          "provenanceRef"
+        ],
+        "properties": {
+          "citationId": { "$ref": "#/components/schemas/Id_v1" },
+          "projectId": {
+            "description": "The project the citation belongs to, or the reserved _instance tenant for machine-scope citations.",
+            "type": "string",
+            "pattern": "^(_instance|[A-Za-z0-9][A-Za-z0-9._:~-]{0,127})$"
+          },
+          "kind": { "type": "string", "enum": ["owner_verbatim", "quoted_third_party"] },
+          "channel": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+          "text": { "type": "string", "minLength": 1, "pattern": "^[^\\u0000]+$" },
+          "textDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "bytes" },
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "quotedIn": { "$ref": "#/components/schemas/Id_v1" },
+          "receivedAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "actor": { "$ref": "#/components/schemas/ActorRef_v1" },
+          "labels": { "$ref": "#/components/schemas/Labels_v1" },
+          "provenanceRef": { "$ref": "#/components/schemas/Id_v1" }
+        }
       },
       "EntryStanding_v1": {
         "title": "EntryStanding",
@@ -2468,6 +3091,57 @@
           "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
           "disclosureScopeRef": { "$ref": "#/components/schemas/Id_v1" },
           "released": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "CommandOfAttachInteractivePayload_v1": {
+        "title": "CommandOfAttachInteractivePayload",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:attach:AttachInteractivePayload:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/AttachInteractivePayload_v1" }
+        }
+      },
+      "CommandOfAttachInstructionPayload_v1": {
+        "title": "CommandOfAttachInstructionPayload",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:attach:AttachInstructionPayload:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/AttachInstructionPayload_v1" }
+        }
+      },
+      "CommandOfAttachClosePayload_v1": {
+        "title": "CommandOfAttachClosePayload",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:attach:AttachClosePayload:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/AttachClosePayload_v1" }
         }
       },
       "CommandOfResourceRegisterInput_v1": {

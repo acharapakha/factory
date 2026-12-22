@@ -5,6 +5,8 @@
 import { type RegisteredSchemaId, SCHEMA_VALIDATORS } from "../documents/schema-validators.ts";
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
+import { validateAttachViewResponse } from "../generated/validators/attach.js";
+import { buildAttachCommand } from "./attach.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
 import { checkAcceptedRevisionLabels, checkGateVerdict, SHIP_RULES, shipRules } from "./rules-ship.ts";
 import { WORK_RULES, workRules } from "./rules-work.ts";
@@ -28,6 +30,7 @@ export const RULES = [
   "problem-consistent",
   "fence-advances",
   "staged-in-turn",
+  "failure-in-turn",
   "message-identity",
   "message-body-kind",
   "message-labels-retained",
@@ -84,6 +87,7 @@ export const RULES = [
   "assignment-consistent",
   "human-step-size",
   "human-step-view",
+  "attach-display-command",
   "quarantine-targets",
   "remediation-disposition",
   "summary-run-bound",
@@ -1871,11 +1875,6 @@ function historyFault(fences: readonly unknown[]): string | undefined {
  * superseded run that adopted the row could publish under a fence that is no longer current.
  */
 function fenceRules(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
-  if (typeof node.attemptId === "string" && isRecord(node.fence) && node.fence.attemptId !== node.attemptId) {
-    return [
-      { rule: "fence-advances", path: `${path}/fence/attemptId`, what: "fence must belong to the named attempt" },
-    ];
-  }
   if (typeof node.runId === "string" && isRecord(node.fence) && node.fence.runId !== node.runId) {
     return [{ rule: "fence-advances", path: `${path}/fence/runId`, what: "fence must belong to the named run" }];
   }
@@ -1906,6 +1905,22 @@ function stagedInTurn(node: Readonly<Record<string, unknown>>, path: string): Ru
     }
   });
   return out;
+}
+
+/** Apply the same turn check to live results, sealed journal results and committed reads. */
+function failureInTurn(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!Array.isArray(node.failureObservations) || !isRecord(node.logicalTurn)) return [];
+  for (const [index, observation] of node.failureObservations.entries()) {
+    if (isRecord(observation) && !sameJson(observation.logicalTurn, node.logicalTurn))
+      return [
+        {
+          rule: "failure-in-turn",
+          path: `${path}/failureObservations/${index}/logicalTurn`,
+          what: "check failure belongs to another turn",
+        },
+      ];
+  }
+  return [];
 }
 
 /** The kinds only the system sends; mirrors schemas/messaging/SystemMessageKind. */
@@ -2672,6 +2687,18 @@ function humanStepView(node: Readonly<Record<string, unknown>>, path: string): R
   return out;
 }
 
+function attachDisplayCommand(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.displayCommand !== "string" ||
+    !validateAttachViewResponse(node) ||
+    node.displayCommand === buildAttachCommand(node).join(" ")
+  )
+    return [];
+  return [
+    { rule: "attach-display-command", path: `${path}/displayCommand`, what: "does not match the grant and target" },
+  ];
+}
+
 /** Every `projectId` string in a value, in document order, with its pointer. */
 function projectIds(value: unknown): [string, string][] {
   return fieldValues(value, "projectId");
@@ -2821,15 +2848,6 @@ function runTransitionBound(node: Readonly<Record<string, unknown>>, path: strin
 function journalRules(node: Readonly<Record<string, unknown>>): RuleViolation[] {
   if (node.variant !== "found") return [];
   const fail = (field: string, what: string): RuleViolation[] => [{ rule: "turn-journal", path: `/${field}`, what }];
-  if (node.kind === "evidence") {
-    for (const field of ["fence", "batchId", "phase", "resumeRef", "result", "loss"]) {
-      if (node[field] !== undefined) return fail(field, "execution details belong only to turn journals");
-    }
-    return [];
-  }
-  for (const field of ["logicalTurn", "fence", "batchId", "phase"]) {
-    if (node[field] === undefined) return fail(field, "a turn journal needs its original execution details");
-  }
   if ((node.phase === "lost") !== (node.loss !== undefined)) return fail("loss", "only a lost turn has fault details");
   if (isRecord(node.loss) && node.loss.journalId !== undefined && node.loss.journalId !== node.journalId)
     return fail("loss/journalId", "fault names another journal");
@@ -2982,6 +3000,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...problemRules(node, path),
       ...fenceRules(node, path),
       ...stagedInTurn(node, path),
+      ...failureInTurn(node, path),
       ...messageIdentity(node, path),
       ...messageBodyKind(node, path),
       ...messageLabels(node, path),
@@ -3022,6 +3041,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...assignmentConsistent(node, path),
       ...humanStepSize(node, path),
       ...humanStepView(node, path),
+      ...attachDisplayCommand(node, path),
       ...leaseWaitCycleDenial(node, path),
       ...leaseGenerationAdvances(node, path),
       ...leaseReleaseInput(node, path),

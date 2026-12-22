@@ -71,6 +71,7 @@ const schema32 = {
     "EMPTY_ACTIVE_BINDING",
     "UNVERIFIED_CLOSING_EVIDENCE",
     "validator_pending",
+    "turn_lost",
   ],
 };
 const schema33 = {
@@ -188,7 +189,8 @@ function validate20(
           data0 === "SETTINGS_VALIDATION_FAILED" ||
           data0 === "EMPTY_ACTIVE_BINDING" ||
           data0 === "UNVERIFIED_CLOSING_EVIDENCE" ||
-          data0 === "validator_pending"
+          data0 === "validator_pending" ||
+          data0 === "turn_lost"
         )
       ) {
         const err4 = {
