@@ -19,6 +19,7 @@ import type { Finding } from "./checks.ts";
 import { DOCUMENTS, type DocumentSource, formatJson, formatText } from "./documents.ts";
 import { EVENTS_FILE } from "./events.ts";
 import { bundle, expand, lintedSchemas } from "./generate.ts";
+import { catalogueOperations } from "./http.ts";
 import { isTemplate } from "./profile.ts";
 import { type Authored, isJson, isObject, type JsonObject, parseId } from "./schemas.ts";
 import { TOOLS_FILE } from "./tools.ts";
@@ -30,6 +31,15 @@ export const CATALOGUE_FILE = `${DOCUMENTS}/catalogue.json`;
 
 const CHECK = "temporal";
 const CO_WRITES_OWNER = "session.commitTurn.v1";
+
+const PENDING = [
+  "lease.granted",
+  "pipeline.projectStatus",
+  "recovery.rebuildProjection",
+  "releases.selfTest",
+  "session.probe",
+  "usage.recordSpend",
+];
 
 type DeclarationKind = "activity" | "child" | "signal" | "update";
 
@@ -245,6 +255,16 @@ function lintDeclarations(
         ),
       );
     }
+    const name = d.id.slice(0, d.id.lastIndexOf(".v"));
+    if (PENDING.includes(name))
+      findings.push(
+        finding(
+          "pending-resolved",
+          file,
+          `${d.id} declares the pending name ${name}`,
+          "Remove it from PENDING in scripts/temporal.ts",
+        ),
+      );
     const prior = seenIds.get(d.id);
     if (prior !== undefined) {
       findings.push(
@@ -771,9 +791,10 @@ function renderCatalogue(
     version: 1,
     schemas: schemaMap,
     declarations: declEntries,
+    pending: PENDING,
     events: catalogueEvents(root, schemas),
     tools: catalogueTools(root, schemas),
-    operations: [],
+    operations: catalogueOperations(root, schemas),
     rules: [...RULES].sort(),
   };
   return formatJson(catalogue, CATALOGUE_FILE);

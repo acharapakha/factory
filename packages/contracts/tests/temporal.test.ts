@@ -48,7 +48,17 @@ function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
 /** A copy of the package files the temporal and freshness checks read. */
 function copyOfPackage(): string {
   const dir = mkdtempSync(join(tmpdir(), "contracts-temporal-"));
-  for (const part of ["package.json", "schemas", "settings", "generated", "events", "mcp", "temporal", "documents"]) {
+  for (const part of [
+    "package.json",
+    "schemas",
+    "settings",
+    "generated",
+    "events",
+    "mcp",
+    "http",
+    "temporal",
+    "documents",
+  ]) {
     cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
   }
   return dir;
@@ -102,6 +112,7 @@ interface CatalogueDeclaration {
 }
 
 interface Catalogue {
+  readonly pending: readonly string[];
   readonly version: number;
   readonly schemas: Readonly<Record<string, CatalogueSchema>>;
   readonly declarations: readonly CatalogueDeclaration[];
@@ -746,6 +757,29 @@ function checkWorkflowSafeAst(sourceText: string, allowedReExports: ReadonlySet<
   visit(ast);
   return violations;
 }
+
+test("the catalogue lists pending Temporal names separately from declarations", () => {
+  const catalogue = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
+  assert.deepEqual(catalogue.pending, [
+    "lease.granted",
+    "pipeline.projectStatus",
+    "recovery.rebuildProjection",
+    "releases.selfTest",
+    "session.probe",
+    "usage.recordSpend",
+  ]);
+});
+
+test("declaring a pending Temporal name fails until it is removed from the list", (t) => {
+  const dir = copyOfPackage();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const rel = "temporal/activities/session.probe.v1.yaml";
+  const source = readFileSync(join(dir, "temporal/activities/session.fenceAttempt.v1.yaml"), "utf8");
+  writeFileSync(join(dir, rel), source.replace("session.fenceAttempt.v1", "session.probe.v1"));
+  const run = findings(dir);
+  assert.equal(run.code, 1);
+  assert.deepEqual(run.found, [`pending-resolved ${rel}`]);
+});
 
 // Why: C6 and preflight depend on catalogue.json carrying every Temporal declaration with its
 // RFC 8785 bundled schema digests, and every requestIdentity declaration must name an input schema
