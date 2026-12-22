@@ -269,6 +269,7 @@ export type { ReleaseReceipt } from "./types/security/ReleaseReceipt.ts";
 export type { StepTarget } from "./types/security/StepTarget.ts";
 export type { AssemblyReceipt } from "./types/session/AssemblyReceipt.ts";
 export type { AttemptRequest } from "./types/session/AttemptRequest.ts";
+export type { CredentialIsolationEvidence } from "./types/session/CredentialIsolationEvidence.ts";
 export type { FenceReason } from "./types/session/FenceReason.ts";
 export type { JournalRef } from "./types/session/JournalRef.ts";
 export type { JournalRequest } from "./types/session/JournalRequest.ts";
@@ -281,6 +282,8 @@ export type { RunOutcome } from "./types/session/RunOutcome.ts";
 export type { RunStart } from "./types/session/RunStart.ts";
 export type { RunTransitionReceipt } from "./types/session/RunTransitionReceipt.ts";
 export type { RunTransitionRequest } from "./types/session/RunTransitionRequest.ts";
+export type { SessionProbeRequest } from "./types/session/SessionProbeRequest.ts";
+export type { SessionProbeResult } from "./types/session/SessionProbeResult.ts";
 export type { TeardownRequest } from "./types/session/TeardownRequest.ts";
 export type { TeardownResult } from "./types/session/TeardownResult.ts";
 export type { TurnAbandonDisposition } from "./types/session/TurnAbandonDisposition.ts";
@@ -685,6 +688,7 @@ export {
 export {
   validateAssemblyReceipt,
   validateAttemptRequest,
+  validateCredentialIsolationEvidence,
   validateFenceReason,
   validateJournalRef,
   validateJournalRequest,
@@ -697,6 +701,8 @@ export {
   validateRunStart,
   validateRunTransitionReceipt,
   validateRunTransitionRequest,
+  validateSessionProbeRequest,
+  validateSessionProbeResult,
   validateTeardownRequest,
   validateTeardownResult,
   validateTurnAbandonDisposition,

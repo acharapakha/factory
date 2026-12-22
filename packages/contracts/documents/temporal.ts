@@ -136,6 +136,8 @@ import type { RunOutcome } from "../generated/types/session/RunOutcome.ts";
 import type { RunStart } from "../generated/types/session/RunStart.ts";
 import type { RunTransitionReceipt } from "../generated/types/session/RunTransitionReceipt.ts";
 import type { RunTransitionRequest } from "../generated/types/session/RunTransitionRequest.ts";
+import type { SessionProbeRequest } from "../generated/types/session/SessionProbeRequest.ts";
+import type { SessionProbeResult } from "../generated/types/session/SessionProbeResult.ts";
 import type { TeardownRequest } from "../generated/types/session/TeardownRequest.ts";
 import type { TeardownResult } from "../generated/types/session/TeardownResult.ts";
 import type { TurnAbandonDisposition } from "../generated/types/session/TurnAbandonDisposition.ts";
@@ -224,6 +226,7 @@ export const activityNames = [
   "session.commitTurn.v1",
   "session.fenceAttempt.v1",
   "session.pollQuota.v1",
+  "session.probe.v1",
   "session.provision.v1",
   "session.readJournal.v1",
   "session.recordAssembly.v1",
@@ -368,6 +371,7 @@ export const activities = {
   "session.commitTurn.v1": { kind: "activity", name: "session.commitTurn.v1", execution: "control" } as const,
   "session.fenceAttempt.v1": { kind: "activity", name: "session.fenceAttempt.v1", execution: "control" } as const,
   "session.pollQuota.v1": { kind: "activity", name: "session.pollQuota.v1", execution: "host" } as const,
+  "session.probe.v1": { kind: "activity", name: "session.probe.v1", execution: "host" } as const,
   "session.provision.v1": { kind: "activity", name: "session.provision.v1", execution: "host" } as const,
   "session.readJournal.v1": { kind: "activity", name: "session.readJournal.v1", execution: "host" } as const,
   "session.recordAssembly.v1": { kind: "activity", name: "session.recordAssembly.v1", execution: "control" } as const,
@@ -453,6 +457,7 @@ export interface AllActivities {
   readonly "session.commitTurn.v1": (input: TurnCommit) => Promise<TurnDisposition>;
   readonly "session.fenceAttempt.v1": (input: AttemptRequest) => Promise<Fence>;
   readonly "session.pollQuota.v1": (input: QuotaPollRequest) => Promise<QuotaObservation>;
+  readonly "session.probe.v1": (input: SessionProbeRequest) => Promise<SessionProbeResult>;
   readonly "session.provision.v1": (input: AssemblyReceipt) => Promise<ProvisionDisposition>;
   readonly "session.readJournal.v1": (input: JournalRequest) => Promise<JournalRef>;
   readonly "session.recordAssembly.v1": (input: SessionAssembly) => Promise<AssemblyReceipt>;

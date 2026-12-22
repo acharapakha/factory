@@ -8,10 +8,11 @@ import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { validateAttachViewResponse } from "../generated/validators/attach.js";
 import { buildAttachCommand } from "./attach.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
+import { checkSessionProbeResult, PROBE_RULES, probeRules } from "./rules-probe.ts";
 import { checkAcceptedRevisionLabels, checkGateVerdict, SHIP_RULES, shipRules } from "./rules-ship.ts";
 import { WORK_RULES, workRules } from "./rules-work.ts";
 
-export { checkAcceptedRevisionLabels, checkGateVerdict };
+export { checkAcceptedRevisionLabels, checkGateVerdict, checkSessionProbeResult };
 
 /** The rules, by the names findings and the catalogue use. */
 export const RULES = [
@@ -89,6 +90,7 @@ export const RULES = [
   "run-transition-bound",
   "signal-identity",
   "migration-plan-pair",
+  ...PROBE_RULES,
   ...WORK_RULES,
 ] as const;
 export type RuleName = (typeof RULES)[number];
@@ -2892,6 +2894,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...remediationDisposition(node, path),
       ...summaryRunBound(node, path),
       ...runTransitionBound(node, path),
+      ...probeRules(node, path),
       ...workRules(node, path, context.meter),
     ]) {
       out.push(violation);

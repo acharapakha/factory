@@ -679,6 +679,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "session.probe.v1",
+    kind: "activity",
+    execution: "host",
+    callers: ["session.RunWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
     id: "session.provision.v1",
     kind: "activity",
     execution: "host",
@@ -856,7 +863,6 @@ test("the catalogue lists pending Temporal names separately from declarations", 
     "lease.granted",
     "recovery.rebuildProjection",
     "releases.selfTest",
-    "session.probe",
     "usage.recordSpend",
   ]);
 });
@@ -916,9 +922,9 @@ test("migration requires one scoped command or trigger, independently of the pla
 test("declaring a pending Temporal name fails until it is removed from the list", (t) => {
   const dir = copyOfPackage();
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const rel = "temporal/activities/session.probe.v1.yaml";
+  const rel = "temporal/activities/releases.selfTest.v1.yaml";
   const source = readFileSync(join(dir, "temporal/activities/session.fenceAttempt.v1.yaml"), "utf8");
-  writeFileSync(join(dir, rel), source.replace("session.fenceAttempt.v1", "session.probe.v1"));
+  writeFileSync(join(dir, rel), source.replace("session.fenceAttempt.v1", "releases.selfTest.v1"));
   const run = findings(dir);
   assert.equal(run.code, 1);
   assert.deepEqual(run.found, [`pending-resolved ${rel}`]);

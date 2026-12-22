@@ -6,9 +6,12 @@ import { ACTIVITY_VALIDATORS } from "../documents/activity-validators.ts";
 import type { ActivityName, ActivityRef, AllActivities } from "../documents/temporal.ts";
 import type { ResolutionScope } from "../generated/types/releases/ResolutionScope.ts";
 import type { RuntimeResolution } from "../generated/types/releases/RuntimeResolution.ts";
+import type { SessionProbeRequest } from "../generated/types/session/SessionProbeRequest.ts";
+import type { SessionProbeResult } from "../generated/types/session/SessionProbeResult.ts";
 import type { GateAssessmentInput } from "../generated/types/ship/GateAssessmentInput.ts";
 import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
 import { type JsonValue, plainJson } from "./canonical.ts";
+import { checkSessionProbeResult } from "./rules-probe.ts";
 import { checkGateVerdict } from "./rules-ship.ts";
 
 /** Cross-input/output checks that require both the validated input and the validated output. */
@@ -26,6 +29,10 @@ const ACTIVITY_PAIR_CHECKS: Partial<
       ? ["revocation_not_affecting requires a runtime_revoked trigger"]
       : [];
   },
+  "session.probe.v1": (input, output) =>
+    checkSessionProbeResult(input as unknown as SessionProbeRequest, output as unknown as SessionProbeResult).map(
+      (v) => `${v.rule}: ${v.what}`,
+    ),
 };
 
 /** Failure codes raised by implementActivity at the activity boundary. */
@@ -59,6 +66,11 @@ export interface ImplementedActivity<N extends ActivityName = ActivityName> {
   readonly run: ActivityHandler<N>;
 }
 
+function redactResultError(detail: string): string {
+  const colon = detail.indexOf(":");
+  return colon > 0 ? detail.slice(0, colon) : "pair-check";
+}
+
 /**
  * Wraps an activity implementation for a declared activity name or reference:
  * validates the input against the declared input schema and cross-field rules, runs `fn`,
@@ -90,8 +102,8 @@ export function implementActivity<N extends ActivityName>(
     let plainResult: JsonValue;
     try {
       plainResult = plainJson(result);
-    } catch (e) {
-      throw new ActivityContractError("contract_violation", name, [e instanceof Error ? e.message : String(e)]);
+    } catch {
+      throw new ActivityContractError("contract_violation", name, ["plain-json: /"]);
     }
     const outputErrors = validators.validateOutput(plainResult);
     if (outputErrors.length > 0) {
@@ -101,7 +113,7 @@ export function implementActivity<N extends ActivityName>(
     if (pairCheck !== undefined) {
       const pairErrors = pairCheck(inputSnapshot, plainResult);
       if (pairErrors.length > 0) {
-        throw new ActivityContractError("contract_violation", name, pairErrors);
+        throw new ActivityContractError("contract_violation", name, pairErrors.map(redactResultError));
       }
     }
     return plainResult;
