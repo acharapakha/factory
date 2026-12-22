@@ -55,6 +55,9 @@ required.push(
   "checkpoint replay, publication and delivery acknowledgement are atomic",
   "run facts follow the machine and compare the prior state before assembly",
   "a concurrent fence bump admits no partial or late checkpoint",
+  "a repeated turn write after a lost commit reply finds the first one",
+  "an abandoned turn gives its mail back to the next one and ends its staged rows",
+  "a run transition is decided on the locked state, repeats by request and inherits raised labels",
 );
 const sessionProof = unverified.indexOf(
   "Live run-token lookup and fencing, checkpoint races and activity crash recovery",

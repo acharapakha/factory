@@ -2634,6 +2634,15 @@ test("assemblies pin run identity, launch content and per-head change summaries"
   const { ctx, owner, request, data, receipt, bump, base, reserve } = await setupRun(t, "assembly");
   assert.deepEqual(await session.recordAssembly(ctx, request, data), receipt);
   assert.deepEqual(await session.readLaunchContent(ctx, receipt), data.content);
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await app.query(`set app.project_id='${p1}'`);
+  for (const [table, column] of [
+    ["session_assemblies", "launch_content"],
+    ["messages", "body"],
+    ["change_summaries", "body"],
+  ])
+    await assert.rejects(app.query(`select ${column} from public.${table}`), { code: "42501" }, table);
   await assert.rejects(
     owner.query(
       "insert into public.run_fences select $1,run_id,generation,attempt_id,attempt_id,'new_attempt',false,run_state,0 from public.run_fences where run_id='assembly'",
@@ -2762,7 +2771,26 @@ test("both token callers lose the binding on a fence bump or expiry", async (t) 
     assert.equal(await lookup(client), null);
     await client.query("reset app.project_id");
   }
+  const { db } = await repositories(t);
+  assert.deepEqual(await db.lookupRunToken(tokenHash), {
+    projectId: p1,
+    fence: base.fence,
+    assemblyDigest,
+    expiresAt: expiry,
+  });
+  assert.equal(await db.lookupRunToken(digest("unknown")), undefined);
+  assert.equal(await session.checkRunTokenBinding(ctx, token), "bound");
+  assert.equal(await session.checkRunTokenBinding(ctx, { ...token, tokenHash: digest("other") }), "unbound");
+  assert.equal(await session.checkRunTokenBinding(ctx, { ...token, assemblyDigest: digest("wrong") }), "unbound");
+  assert.equal(
+    await session.checkRunTokenBinding(second.ctx, { ...token, projectId: p2 }),
+    "unbound",
+    "another project's hash",
+  );
   const fence = await bump("again");
+  assert.equal(await db.lookupRunToken(tokenHash), undefined);
+  assert.equal(await session.checkRunTokenBinding(ctx, token), "attempt_superseded");
+  await assert.rejects(session.readLaunchBinding(ctx, fence), /invalid_request: the attempt has no assembly/);
   for (const client of roles) assert.equal(await lookup(client), null);
   await assert.rejects(session.bindRunToken(ctx, token, expiry), /attempt_superseded/);
   await assert.rejects(session.readLaunchContent(ctx, receipt), /attempt_superseded/);
@@ -2779,6 +2807,13 @@ test("both token callers lose the binding on a fence bump or expiry", async (t) 
   );
   const resume = await session.recordAssembly(ctx, { ...request, fence, resumeFromDigest: assemblyDigest }, data);
   assert.ok(!("refused" in resume));
+  // Callers compare the assembly with the live attempt, so a resumed one must name it.
+  assert.deepEqual(await session.readLaunchBinding(ctx, fence), {
+    receipt: resume,
+    assembly: { ...data.assembly, attemptId: fence.attemptId },
+    content: data.content,
+    request: { ...request, fence, resumeFromDigest: assemblyDigest },
+  });
   const another = digest("second binding");
   await session.bindRunToken(ctx, { ...token, fence, tokenHash: another }, expiry);
   await owner.query(
@@ -2884,6 +2919,12 @@ test("one reservation wins and native adoption and cleanup preserve its number",
     { variant: "stop", runId: fence.runId, requestId: "cleanup", projectId: p1 },
     runRules,
   );
+  // A recovery attempt and a stop can both pass before the workflow cleans up.
+  await session.fenceAttempt(
+    ctx,
+    { variant: "stop", runId: fence.runId, requestId: "cleanup-again", projectId: p1 },
+    runRules,
+  );
   await assert.rejects(session.abandonTurn(ctx, { ...abandon, logicalTurn: next }, runRules), /attempt_superseded/);
   assert.equal(
     (await session.abandonTurn(ctx, { logicalTurn: next, fence, event: "stop_or_cancel" }, runRules)).variant,
@@ -2897,16 +2938,16 @@ function commandForBatch({ logicalTurn, fence }: TurnCommit) {
 
 // A sealed completion can be adopted before replacement provisioning. A different seal cannot be substituted.
 test("a sealed checkpoint survives attempt replacement without a second launch", async (t) => {
-  const { ctx, owner, reserve, base, bump } = await setupRun(t, "sealed");
+  const { ctx, owner, reserve, base, bump, data, request } = await setupRun(t, "sealed");
   const turn = await reserve("original");
   const { command, batch } = turnInput(turn, base.fence);
   await session.bindBatch(ctx, commandForBatch(command), batch, channelRules, digest("objective"));
   const { completion: result } = completion(command);
-  const fence = await bump("recovered");
+  const second = await bump("recovered");
   const journal = {
     variant: "found",
     projectId: p1,
-    runId: fence.runId,
+    runId: second.runId,
     logicalTurn: turn,
     fence: base.fence,
     batchId: batch.batchId,
@@ -2917,7 +2958,7 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
   } as const;
   const take = {
     ...base,
-    fence,
+    fence: second,
     requestId: "sealed-take",
     adoption: { variant: "adopt_completed_journal", turn, priorFence: base.fence, journalDigest: journal.digest },
   } as const;
@@ -2931,6 +2972,31 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
     /invalid_request: completion journal/,
   );
   assert.deepEqual(await session.reserveTurn(ctx, take, runRules, journal), turn);
+  assert.equal((await session.readBinding(ctx, { logicalTurn: turn, fence: second }))?.batch.variant, "objective_only");
+  await assert.rejects(
+    session.stageMessage(ctx, { logicalTurn: turn, fence: second }, proposed("late"), channelRules),
+    /attempt_superseded/,
+  );
+  // The attempt that adopted the seal can end too. The next one takes the same result, and only that one.
+  const fence = await bump("recovered-again");
+  const again = { ...take, fence, requestId: "sealed-again", adoption: { ...take.adoption, priorFence: second } };
+  await assert.rejects(
+    session.reserveTurn(ctx, again, runRules, { ...journal, result: { ...result, usageRef: "changed" } }),
+    /invalid_request: completion journal/,
+  );
+  assert.deepEqual(await session.reserveTurn(ctx, again, runRules, journal), turn);
+  const summary = {
+    ...data.content.workspace,
+    headRevision: "c".repeat(40),
+    truncated: false,
+    files: [],
+    diffRef: "diff",
+    diffDigest: digest("diff"),
+    commitCount: 1,
+    labels: clear,
+  };
+  await session.recordChangeSummary(ctx, { logicalTurn: turn, fence }, summary);
+  assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
   const adopted = { ...command, fence };
   await assert.rejects(
     session.commitTurn(ctx, adopted, { labels: clear, completion: { ...result, usageRef: "changed" } }, channelRules),
@@ -2952,6 +3018,52 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
   const stored = await session.commitTurn(ctx, adopted, { labels: clear, completion: result }, channelRules);
   assert.deepEqual(stored.committedFence, fence);
   assert.deepEqual(stored.labels, marked);
+});
+
+function publicationTo(
+  sender: string,
+  { assignmentId, runId }: Pick<LogicalTurn, "assignmentId"> & Pick<Fence, "runId">,
+  staged: readonly Awaited<ReturnType<typeof session.stageMessage>>[],
+) {
+  const pipelineId = "pipeline";
+  return {
+    pipelineId,
+    roster: [{ projectId: p1, assignmentId, runId, role: "reader", pipelineId, eligible: true }],
+    proposals: staged.map(({ requestIdentity, proposalRef }) => ({
+      proposalRef,
+      address: { variant: "run" as const, runId },
+      admittedAssignments: [assignmentId],
+      recipients: [{ assignmentId, deliveryId: proposalRef }],
+      message: {
+        projectId: p1,
+        messageId: proposalRef,
+        identity: { variant: "turn" as const, requestIdentity },
+        pipelineId,
+        from: { instanceId: "local", kind: "run" as const, actorId: sender },
+        address: "run" as const,
+        targetRef: runId,
+        kind: "status" as const,
+        body: {
+          schemaId: "urn:factory:messaging:TypedMessageBody:1" as const,
+          value: { variant: "inline" as const, data: { variant: "status" as const, text: "ready" } },
+          labels: clear,
+          provenanceRef: "source",
+          disclosureScopeRef: "local",
+        },
+        artifactRefs: [],
+        createdAt: now,
+      },
+    })),
+  };
+}
+async function raiseLabel(owner: Client, kind: string, id: string) {
+  await owner.query("select public.raise_labels($1)", [JSON.stringify({ kind, id, labels: marked, source: "source" })]);
+}
+const proposed = (proposalRef: string) => ({
+  tool: "pipeline_send",
+  inputDigest: digest(proposalRef),
+  admissionRef: "admitted",
+  proposalRef,
 });
 
 // A failed commit leaves no posted message or consumed delivery. Exact competitors observe one saved checkpoint.
@@ -2984,36 +3096,7 @@ test("checkpoint replay, publication and delivery acknowledgement are atomic", a
     assignmentId,
     fence: { runId },
   } = recipient.base;
-  const pipelineId = "pipeline";
-  const publication = {
-    pipelineId,
-    roster: [{ projectId: p1, assignmentId, runId, role: "reader", pipelineId, eligible: true }],
-    proposals: [first, last].map(({ requestIdentity, proposalRef }) => ({
-      proposalRef,
-      address: { variant: "run" as const, runId },
-      admittedAssignments: [assignmentId],
-      recipients: [{ assignmentId, deliveryId: proposalRef }],
-      message: {
-        projectId: p1,
-        messageId: proposalRef,
-        identity: { variant: "turn" as const, requestIdentity },
-        pipelineId,
-        from: { instanceId: "local", kind: "run" as const, actorId: base.fence.runId },
-        address: "run" as const,
-        targetRef: runId,
-        kind: "status" as const,
-        body: {
-          schemaId: "urn:factory:messaging:TypedMessageBody:1" as const,
-          value: { variant: "inline" as const, data: { variant: "status" as const, text: "ready" } },
-          labels: clear,
-          provenanceRef: "source",
-          disclosureScopeRef: "local",
-        },
-        artifactRefs: [],
-        createdAt: now,
-      },
-    })),
-  };
+  const publication = publicationTo(base.fence.runId, { assignmentId, runId }, [first, last]);
   const prepared = { ...completion(command), publication };
   const commit = (c = command) => session.commitTurn(ctx, c, prepared, channelRules);
   const status = async () =>
@@ -3056,7 +3139,10 @@ test("checkpoint replay, publication and delivery acknowledgement are atomic", a
   );
   assert.deepEqual(await status(), before);
   assert.equal((await owner.query("select from public.messages where pipeline_id='pipeline'")).rowCount, 0);
+  // A text received after the commit was prepared still marks what the turn publishes.
+  await raiseLabel(owner, "assignment", "sender");
   const [left, right] = await Promise.all([commit(), commit()]);
+  assert.deepEqual(left.labels, marked);
   assert.deepEqual(left, right);
   assert.deepEqual(left.postedMessageIds, ["first", "last"]);
   assert.deepEqual(await commit({ ...command, stagedRequestIds: [first.requestIdentity, last.requestIdentity] }), left);
@@ -3073,6 +3159,14 @@ test("checkpoint replay, publication and delivery acknowledgement are atomic", a
   });
   const inbox = turnInput(await recipient.reserve("two"), recipient.base.fence);
   const received = { ...inbox.batch, variant: "bound" as const, deliveryIds: ["last", "first"] };
+  const waiting = await session.readMailbox(recipient.ctx, commandForBatch(inbox.command));
+  assert.deepEqual(
+    waiting.pending.map(({ message }) => [message.messageId, message.body.labels]),
+    [
+      ["first", marked],
+      ["last", marked],
+    ],
+  );
   await session.bindBatch(recipient.ctx, commandForBatch(inbox.command), received, channelRules, objective);
   const consume = (id: string) => {
     const c = { ...inbox.command, consumedDeliveryIds: [id] };
@@ -3132,31 +3226,253 @@ test("run facts follow the machine and compare the prior state before assembly",
   );
 });
 
-// A bump either follows a complete checkpoint or prevents it, including a retry after the reply was lost.
+// A bump either follows a complete checkpoint or prevents it. Each order is held until the loser waits on the winner.
 test("a concurrent fence bump admits no partial or late checkpoint", async (t) => {
-  const { ctx, base, reserve, bump } = await setupRun(t, "bump-race");
-  const { batch, command } = turnInput(await reserve("initial"), base.fence);
-  const input = commandForBatch(command);
-  await session.bindBatch(ctx, input, batch, channelRules, digest("objective"));
-  const proposal = {
-    tool: "pipeline_send",
-    inputDigest: digest("pending"),
-    proposalRef: "pending",
-    admissionRef: "accepted",
-  };
-  await session.stageMessage(ctx, input, proposal, channelRules);
-  const commit = () => session.commitTurn(ctx, command, completion(command), channelRules);
-  const [checkpoint, replacement] = await Promise.allSettled([commit(), bump("replacement")]);
-  assert.equal(replacement.status, "fulfilled");
-  const read = () => session.readTurn(ctx, { logicalTurn: command.logicalTurn, checkpointId: command.checkpointId });
-  if (checkpoint.status === "fulfilled") assert.equal((await read()).checkpointId, command.checkpointId);
-  else {
-    assert.match(checkpoint.reason.message, /attempt_superseded/);
-    await assert.rejects(read(), /Checkpoint missing/);
+  for (const order of ["commit", "bump"] as const) {
+    const { ctx, owner, base, reserve, bump } = await setupRun(t, `${order}-first`);
+    const { batch, command } = turnInput(await reserve("initial"), base.fence);
+    const input = commandForBatch(command);
+    await session.bindBatch(ctx, input, batch, channelRules, digest("objective"));
+    const staged = await session.stageMessage(ctx, input, proposed(order), channelRules);
+    command.stagedRequestIds = [staged.requestIdentity];
+    const { assignmentId } = base;
+    const reader = (await setupRun(t, `${order}-reader`)).base;
+    const to = { assignmentId: reader.assignmentId, runId: reader.fence.runId };
+    const prepared = { ...completion(command), publication: publicationTo(base.fence.runId, to, [staged]) };
+    const commit = () => session.commitTurn(ctx, command, prepared, channelRules);
+    const settled = () =>
+      commit().then(
+        (value) => value,
+        (error: unknown) => error,
+      );
+    const rows = async () => ({
+      checkpoint: (
+        await owner.query("select from public.turns where assignment_id=$1 and checkpoint is not null", [assignmentId])
+      ).rowCount,
+      posted: (await owner.query("select from public.messages where assignment_id=$1", [assignmentId])).rowCount,
+      staged: (
+        await owner.query("select request->>'state' as state from public.staged_messages where assignment_id=$1", [
+          assignmentId,
+        ])
+      ).rows[0]?.state,
+    });
+    if (order === "commit") {
+      const [first] = await raceWrites(owner, "turns", settled, () => bump("replacement"));
+      assert.ok(first && typeof first === "object" && "checkpointId" in first, String(first));
+      assert.deepEqual(await rows(), { checkpoint: 1, posted: 1, staged: "posted" });
+    } else {
+      const [, late] = await raceWrites(owner, "attempts", () => bump("replacement"), settled);
+      assert.match(String(late), /attempt_superseded/);
+      assert.deepEqual(await rows(), { checkpoint: 0, posted: 0, staged: "staged" });
+    }
+    // The stored answer grants nothing to the replaced attempt.
+    await assert.rejects(commit(), /attempt_superseded/);
+    await assert.rejects(session.stageMessage(ctx, input, proposed(order), channelRules), /attempt_superseded/);
+    await assert.rejects(session.bindBatch(ctx, input, batch, channelRules, digest("objective")), /attempt_superseded/);
   }
-  await assert.rejects(commit(), /attempt_superseded/);
-  await assert.rejects(session.stageMessage(ctx, input, proposal, channelRules), /attempt_superseded/);
-  await assert.rejects(session.bindBatch(ctx, input, batch, channelRules, digest("objective")), /attempt_superseded/);
+});
+
+// The caller can't know whether a write whose reply was lost took place, so the same call must find it.
+test("a repeated turn write after a lost commit reply finds the first one", async (t) => {
+  const { owner, base, start } = await setupRun(t, "lost");
+  const { wire, at } = await relay(t);
+  const db = openRepositories({ ...at, max: 1, ready: { open: true } });
+  t.after(() => db.close());
+  const scope = await db.resolveScope(worker, p1);
+  assert.ok(scope.ok);
+  const ctx = scope.value;
+  const twice = async <T>(write: () => Promise<T>) => {
+    wire.commit = "lose";
+    await assert.rejects(write(), code("uncertain"));
+    wire.commit = "deliver";
+    return write();
+  };
+  const turn = await twice(() => session.reserveTurn(ctx, { ...base, requestId: "lost-turn" }, runRules));
+  assert.equal(turn.logicalTurnSeq, 1);
+  const { batch, command } = turnInput(turn, base.fence);
+  const input = commandForBatch(command);
+  await twice(() => session.bindBatch(ctx, input, batch, channelRules, digest("objective")));
+  const staged = await twice(() => session.stageMessage(ctx, input, proposed("lost-text"), channelRules));
+  assert.equal(staged.requestIdentity.publicationSlot, 1);
+  const saved = await twice(() => session.commitTurn(ctx, command, completion(command), channelRules));
+  assert.equal(saved.checkpointId, command.checkpointId);
+  const [turns] = (await owner.query("select count(*)::int as n from public.turns where assignment_id='lost'")).rows;
+  assert.equal(turns?.n, 1);
+  const attempt = { ...start, requestId: "lost-second", attemptId: aFence({ attemptId: "lost-second" }).attemptId };
+  assert.equal((await twice(() => session.fenceAttempt(ctx, attempt, runRules))).generation, 2);
+});
+
+// Mail bound to a turn that ends without a checkpoint would otherwise never reach the assignment again.
+test("an abandoned turn gives its mail back to the next one and ends its staged rows", async (t) => {
+  const sender = await setupRun(t, "mail-from");
+  const { ctx, base, reserve, bump, start, request, data, receipt } = await setupRun(t, "mail-to");
+  const outgoing = turnInput(await sender.reserve("send"), sender.base.fence);
+  const from = commandForBatch(outgoing.command);
+  await session.bindBatch(sender.ctx, from, outgoing.batch, channelRules, digest("objective"));
+  const mail = await session.stageMessage(sender.ctx, from, proposed("letter"), channelRules);
+  outgoing.command.stagedRequestIds = [mail.requestIdentity];
+  const to = { assignmentId: base.assignmentId, runId: base.fence.runId };
+  const publication = publicationTo(sender.base.fence.runId, to, [mail]);
+  await session.commitTurn(
+    sender.ctx,
+    outgoing.command,
+    { ...completion(outgoing.command), publication },
+    channelRules,
+  );
+
+  const bindLetter = async (suffix: string, fence: Fence) => {
+    const logicalTurn = await reserve(suffix, fence);
+    const input = { logicalTurn, fence };
+    const scan = () => session.scanMailbox(ctx, { variant: "turn_start", ...input }, channelRules);
+    const found = await scan();
+    assert.deepEqual(await scan(), found);
+    assert.deepEqual(found.pendingDeliveryIds, ["letter"]);
+    const { batch } = turnInput(logicalTurn, fence);
+    const bound = { ...batch, variant: "bound" as const, deliveryIds: ["letter"] };
+    await session.bindBatch(ctx, input, bound, channelRules, digest("objective"));
+    return { input, found };
+  };
+  const one = await bindLetter("one", base.fence);
+  assert.deepEqual(one.found.abandonedStagedRequests, []);
+  const reply = await session.stageMessage(ctx, one.input, proposed("reply"), channelRules);
+  const shown = await session.readMailbox(ctx, one.input);
+  assert.deepEqual(shown.pending, []);
+  assert.deepEqual(shown.staged, [reply]);
+  assert.deepEqual(
+    shown.bound.map(({ delivery, message }) => [delivery.possibly_seen, message.body.value]),
+    [[false, { variant: "inline", data: { variant: "status", text: "ready" } }]],
+  );
+  const fence = await bump("mail-next");
+  await session.abandonTurn(ctx, { ...one.input, event: "fresh_rehydration" }, runRules);
+  await session.recordAssembly(ctx, { ...request, fence, resumeFromDigest: receipt.assemblyDigest }, data);
+  const two = await bindLetter("two", fence);
+  assert.deepEqual(two.found.abandonedStagedRequests, [reply.requestIdentity]);
+  const [again] = (await session.readMailbox(ctx, two.input)).bound;
+  assert.equal(again?.delivery.possibly_seen, true);
+
+  const dead = { variant: "dead_run", projectId: p1, runId: start.runId } as const;
+  await assert.rejects(session.scanMailbox(ctx, dead, channelRules), /invalid_request: the run has not ended/);
+  await session.fenceAttempt(
+    ctx,
+    { variant: "stop", runId: start.runId, requestId: "mail-stop", projectId: p1 },
+    runRules,
+  );
+  await session.abandonTurn(ctx, { ...two.input, event: "stop_or_cancel" }, runRules);
+  await endRun(ctx, start.runId);
+  assert.deepEqual((await session.scanMailbox(ctx, dead, channelRules)).pendingDeliveryIds, ["letter"]);
+  await assert.rejects(
+    session.redirectDelivery(ctx, { projectId: p1, deliveryId: "letter", deadRunId: start.runId }),
+    (error) => error instanceof session.StorageRefusal && error.code === "invalid_request",
+  );
+});
+const transition = (runId: Fence["runId"], effectSeq: number, fromState: string, toState: string) => ({
+  ...identity(`run/${runId}`, effectSeq),
+  runId,
+  projectId: p1,
+  fromState,
+  toState,
+  causation: observation.causation,
+});
+const runFact = (runId: string, eventId: string) => ({
+  ...observation,
+  eventId,
+  labels: clear,
+  provenance: { ...observation.provenance, sourceKind: "factory_session", provenanceId: eventId, labels: clear },
+  contexts: [{ kind: "run", id: runId }] satisfies LedgerEntry["contexts"],
+});
+const endRun = (ctx: ProjectContext, runId: Fence["runId"]) =>
+  session.recordRunTransition(
+    ctx,
+    transition(runId, 90, "requested", "cancelled"),
+    () => ({ event: { type: "run_cancelled" } as const }),
+    runRules,
+    runFact(runId, `${runId}-end`),
+  );
+
+// The workflow knows only state names, may lose a reply, and must be able to end a run whatever the run has read.
+test("a run transition is decided on the locked state, repeats by request and inherits raised labels", async (t) => {
+  const { owner, base, reserve } = await setupRun(t, "decided");
+  const { runId } = base.fence;
+  const { wire, at } = await relay(t);
+  const db = openRepositories({ ...at, max: 1, ready: { open: true } });
+  t.after(() => db.close());
+  const scope = await db.resolveScope(worker, p1);
+  assert.ok(scope.ok);
+  const ctx = scope.value;
+  const logicalTurn = await reserve("held");
+  const held = { logicalTurn, fence: base.fence };
+  const first = await session.readRunState(ctx, runId);
+  assert.ok(first);
+  assert.deepEqual(first.state, { runId, tag: "requested" });
+  assert.deepEqual([first.fence, first.reason, first.turn], [base.fence, "new_attempt", held]);
+
+  let calls = 0;
+  const grant = () =>
+    session.recordRunTransition(
+      ctx,
+      transition(runId, 1, "requested", "provisioning"),
+      (state, reserved) => {
+        calls++;
+        assert.deepEqual([state, reserved], [{ runId, tag: "requested" }, held]);
+        return { event: { type: "slots_granted" } as const };
+      },
+      runRules,
+      runFact(runId, `decided-${calls}`),
+    );
+  wire.commit = "lose";
+  await assert.rejects(grant(), code("uncertain"));
+  wire.commit = "deliver";
+  assert.equal((await grant()).revision, 1);
+  assert.equal(calls, 1);
+  await assert.rejects(
+    session.recordRunTransition(
+      ctx,
+      transition(runId, 1, "requested", "stopped"),
+      () => ({}),
+      runRules,
+      runFact(runId, "x"),
+    ),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  // A refused event with equal states is a fact without a change.
+  await session.recordRunTransition(
+    ctx,
+    transition(runId, 2, "provisioning", "provisioning"),
+    () => ({ event: { type: "quota_reset" } as const }),
+    runRules,
+    runFact(runId, "unchanged"),
+  );
+  await raiseLabel(owner, "run", runId);
+  await session.recordRunTransition(
+    ctx,
+    transition(runId, 3, "provisioning", "cancelled"),
+    () => ({ event: { type: "run_cancelled" } as const }),
+    runRules,
+    runFact(runId, "ended"),
+  );
+  assert.deepEqual((await session.readRunState(ctx, runId))?.state, { runId, tag: "cancelled" });
+  const facts = await owner.query(
+    "select id,labels from public.content_nodes where kind='ledger' and aggregate_kind='run' and aggregate_id=$1 order by id",
+    [runId],
+  );
+  assert.deepEqual(facts.rows, [
+    { id: "decided-0", labels: clear },
+    { id: "ended", labels: marked },
+    { id: "unchanged", labels: clear },
+  ]);
+
+  // A command can arrive before the first attempt. The late attempt must then find the end.
+  const early = aFence({ runId: "early", attemptId: "early-first" });
+  assert.equal(await session.readRunState(ctx, early.runId), undefined);
+  await endRun(ctx, early.runId);
+  await assert.rejects(
+    session.fenceAttempt(
+      ctx,
+      { variant: "new_attempt", requestId: "early", projectId: p1, runId: early.runId, attemptId: early.attemptId },
+      runRules,
+    ),
+    /attempt_superseded: the run has ended/,
+  );
 });
 
 // Each proof needs an empty project. A second project checks visibility under the same principal.
@@ -3179,7 +3495,14 @@ async function freshProjects(t: TestContext, name: string) {
 // Stop the first writer at its INSERT, then require the second to wait on that writer before letting either finish.
 async function raceWrites<A, B>(
   owner: Client,
-  table: "runtime_releases" | "items_projection" | "runtime_revocations" | "capacity_reservations" | "item_manifests",
+  table:
+    | "attempts"
+    | "turns"
+    | "runtime_releases"
+    | "items_projection"
+    | "runtime_revocations"
+    | "capacity_reservations"
+    | "item_manifests",
   firstWrite: () => Promise<A>,
   secondWrite: () => Promise<B>,
 ) {
