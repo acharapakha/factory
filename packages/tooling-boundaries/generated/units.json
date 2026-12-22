@@ -44,6 +44,12 @@
       "package": "@acharapakha/factory-domain-runs"
     },
     {
+      "dir": "packages/domain-settings",
+      "kind": "domain",
+      "name": "settings",
+      "package": "@acharapakha/factory-domain-settings"
+    },
+    {
       "dir": "packages/domain-work",
       "kind": "domain",
       "name": "work",
