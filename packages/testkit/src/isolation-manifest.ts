@@ -32,6 +32,8 @@ export const required = [
   "item facts rebuild the route, lineage and edge counts within each project",
   "item writers serialize revisions and reject wait cycles",
   "owner citations require the authenticated channel and list only local rows",
+  "runtime releases pin manifests and stage runtimes, refuse revoked releases and block change while items are open",
+  "capacity slots serialize polls and withdrawals, preserve host affinity and require the original fence",
 ];
 
 export const unverified = [

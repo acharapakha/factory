@@ -101,6 +101,13 @@ tables:
   resolutions: { owner: messaging, scope: tenant }
   asks: { owner: messaging, scope: tenant }
   spawn_intents: { owner: messaging, scope: tenant }
+  runtime_releases: { owner: platform, scope: tenant }
+  runtime_revocations: { owner: platform, scope: tenant }
+  active_release: { owner: platform, scope: tenant }
+  item_manifests: { owner: platform, scope: tenant }
+  stage_runtime_pins: { owner: platform, scope: tenant }
+  capacity_pools: { owner: platform, scope: tenant }
+  capacity_reservations: { owner: platform, scope: tenant }
 co_writes:
   activity: session.commitTurn
   owner: messaging

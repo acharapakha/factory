@@ -1,0 +1,97 @@
+import {
+  type ItemManifest,
+  type RuntimeManifest,
+  type StageRuntime,
+  validateId,
+  validateItemManifest,
+  validateRuntimeManifest,
+  validateStageRuntime,
+} from "@acharapakha/factory-contracts";
+import { counter } from "./core.ts";
+import { declare } from "./declare.ts";
+
+export const active = declare<[], { releaseId: string; revision: number }>(
+  "callback",
+  "select release_id,revision from public.active_release",
+  (row) => {
+    if (!validateId(row.release_id)) throw new Error("Invalid active release");
+    return { releaseId: row.release_id, revision: counter(row.revision) };
+  },
+);
+
+export const hasOpenItem = declare<[], boolean>(
+  "callback",
+  "select 1 from public.items_projection where status not in ('delivered','failed','closed','cancelled') limit 1",
+  () => true,
+);
+
+export const insertRelease = declare<[string, string, string, string, string, string], boolean>(
+  "callback",
+  "insert into public.runtime_releases values ($1,$2,$3,$4,$5,$6) on conflict do nothing returning true",
+  () => true,
+);
+
+export const activate = declare<[string, string, number, string], void>(
+  "callback",
+  `insert into public.active_release values ($1,$2,$3,$4)
+ on conflict (project_id) do update set release_id=excluded.release_id,revision=excluded.revision,updated_at=excluded.updated_at`,
+  () => {},
+);
+
+interface Release {
+  manifest: RuntimeManifest;
+  compatibilityEvidenceRef: string;
+  reason: string | null;
+}
+
+export const release = declare<[string | null, string | null], Release>(
+  "callback",
+  `select manifest,compatibility_evidence_ref,reason from public.runtime_releases
+   left join public.runtime_revocations using(project_id,release_id)
+   where release_id=$1 or manifest_id=$2`,
+  ({ manifest, compatibility_evidence_ref: compatibilityEvidenceRef, reason }) => {
+    if (
+      !validateRuntimeManifest(manifest) ||
+      !validateId(compatibilityEvidenceRef) ||
+      (reason !== null && !validateId(reason))
+    )
+      throw new Error("Invalid runtime release");
+    return { manifest, compatibilityEvidenceRef, reason };
+  },
+);
+
+export const revoke = declare<[string, string, string, string], void>(
+  "callback",
+  "insert into public.runtime_revocations values ($1,$2,$3,$4)",
+  () => {},
+);
+
+export const item = declare<[string, string | null, string | null], { digest: string; manifest: ItemManifest }>(
+  "callback",
+  "select encode(request_digest,'hex') as digest,manifest from public.item_manifests where item_id=$1 or admission_id=$2 or manifest_id=$3",
+  ({ digest, manifest }) => {
+    if (typeof digest !== "string" || !validateItemManifest(manifest)) throw new Error("Invalid item manifest");
+    return { digest, manifest };
+  },
+);
+
+export const insertItem = declare<[string, string, string, string, string, string, string], boolean>(
+  "callback",
+  "insert into public.item_manifests values ($1,$2,$3,$4,decode($5,'hex'),$6,$7) on conflict do nothing returning true",
+  () => true,
+);
+
+export const pin = declare<[string, string], { stageRuntimeRef: string; runtime: StageRuntime }>(
+  "callback",
+  "select stage_runtime_ref,runtime from public.stage_runtime_pins where item_id=$1 and traversal_id=$2",
+  ({ stage_runtime_ref: stageRuntimeRef, runtime }) => {
+    if (!validateId(stageRuntimeRef) || !validateStageRuntime(runtime)) throw new Error("Invalid stage runtime pin");
+    return { stageRuntimeRef, runtime };
+  },
+);
+
+export const insertPin = declare<[string, string, string, string, string, string], boolean>(
+  "callback",
+  "insert into public.stage_runtime_pins values ($1,$2,$3,$4,$5,$6) on conflict do nothing returning true",
+  () => true,
+);

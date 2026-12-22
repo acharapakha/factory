@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { createServer, connect as dial } from "node:net";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
+import type { AssemblyRequest, Fence, LogicalTurn, SessionAssembly, TurnCommit } from "@acharapakha/factory-contracts";
 import {
   type ActorRef,
   type Citation,
@@ -15,29 +16,50 @@ import {
   validateTransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
-import { addWaitForEdge, aProjectPair, resolveTestSettings } from "@acharapakha/factory-testkit";
+import {
+  addWaitForEdge,
+  aFence,
+  aLogicalTurn,
+  aProjectPair,
+  aTurnCommit,
+  testChannelRules as channelRules,
+  resolveTestSettings,
+  testRunRules as runRules,
+} from "@acharapakha/factory-testkit";
 import { Client, DatabaseError } from "pg";
 // These three files are private. The boundary check admits them for this proof file alone.
 import { openAdmin } from "../src/admin.ts";
 import { openStore, recordActivityWith, TransactionError, type Tx } from "../src/bindings.ts";
+import * as session from "../src/index.ts";
 import {
   type Artifact,
   acceptCommand,
+  admitCapacitySlot,
   type LedgerEntry,
   listCitations,
   listPositions,
   openRepositories,
   type ProjectContext,
+  readCapacityPools,
   readItem,
+  readItemManifest,
   readiness,
   readLedger,
+  readRuntimeProfile,
   readSettingsLayer,
   readStageOutputs,
+  readStageRuntime,
   recordActivity,
+  recordCapacityPool,
   recordCitation,
+  recordItemManifest,
   recordItemTransition,
+  recordRuntimeRelease,
   recordSettingsLayer,
   recordSnapshot,
+  recordStageRuntime,
+  releaseCapacitySlot,
+  revokeRuntimeRelease,
   type SettingsLayerRevision,
   type SnapshotPlacement,
 } from "../src/index.ts";
@@ -2481,15 +2503,6 @@ test("owner citations require the authenticated channel and list only local rows
 });
 
 // Session and channel storage
-import type { AssemblyRequest, Fence, LogicalTurn, SessionAssembly, TurnCommit } from "@acharapakha/factory-contracts";
-import {
-  aFence,
-  aLogicalTurn,
-  aTurnCommit,
-  testChannelRules as channelRules,
-  testRunRules as runRules,
-} from "@acharapakha/factory-testkit";
-import * as session from "../src/index.ts";
 
 async function setupRun(t: TestContext, name: string, projectId = p1) {
   const { db, owner } = await repositories(t);
@@ -3147,6 +3160,380 @@ test("a concurrent fence bump admits no partial or late checkpoint", async (t) =
   await assert.rejects(commit(), /attempt_superseded/);
   await assert.rejects(session.stageMessage(ctx, input, proposal, channelRules), /attempt_superseded/);
   await assert.rejects(session.bindBatch(ctx, input, batch, channelRules, digest("objective")), /attempt_superseded/);
+});
+
+// Each proof needs an empty project. A second project checks visibility under the same principal.
+async function freshProjects(t: TestContext, name: string) {
+  const { db, owner } = await repositories(t);
+  const who = actor(name, "service");
+  const a = crypto.randomUUID();
+  const b = crypto.randomUUID();
+  await owner.query("insert into public.projects values ($1,1,2,1),($2,1,2,1)", [a, b]);
+  await enrol(owner, who, [
+    [a, "member"],
+    [b, "member"],
+  ]);
+  const local = await db.resolveScope(who, a);
+  const foreign = await db.resolveScope(who, b);
+  assert.ok(local.ok && foreign.ok);
+  return { owner, ctx: local.value, other: foreign.value, who };
+}
+
+// Stop the first writer at its INSERT, then require the second to wait on that writer before letting either finish.
+async function raceWrites<A, B>(
+  owner: Client,
+  table: "runtime_releases" | "items_projection" | "runtime_revocations" | "capacity_reservations" | "item_manifests",
+  firstWrite: () => Promise<A>,
+  secondWrite: () => Promise<B>,
+) {
+  const waitForBlock = async (blocker: number | null) => {
+    const deadline = Date.now() + 3500;
+    while (Date.now() < deadline) {
+      const [row] = (
+        await owner.query(
+          "select pid from pg_locks where not granted and coalesce($1::int,pg_backend_pid())=any(pg_blocking_pids(pid))",
+          [blocker],
+        )
+      ).rows;
+      if (typeof row?.pid === "number") return row.pid;
+    }
+    assert.fail(`Missing blocked writer for ${table}`);
+  };
+  await owner.query("begin");
+  try {
+    await owner.query(`lock table public.${table} in share mode`);
+    const left = firstWrite();
+    const pid = await Promise.race([waitForBlock(null), left.then(() => assert.fail("First writer bypassed barrier"))]);
+    const right = secondWrite();
+    await Promise.race([waitForBlock(pid), right.then(() => assert.fail("Second writer bypassed project lock"))]);
+    await owner.query("commit");
+    return await Promise.all([left, right]);
+  } finally {
+    if (owner.getTransactionStatus() === "T" || owner.getTransactionStatus() === "E") await owner.query("rollback");
+  }
+}
+
+const later = "2026-01-02T00:00:00.000Z";
+const conflict = /IDEMPOTENCY_CONFLICT/;
+
+// A release change must see a concurrent open, and a pin must see a concurrent revocation.
+test("runtime releases pin manifests and stage runtimes, refuse revoked releases and block change while items are open", async (t) => {
+  const { owner, ctx, other, who } = await freshProjects(t, "release-writer");
+  const { projectId } = ctx;
+  const component = (kind: string) => ({
+    kind,
+    family: kind,
+    version: "1.0.0",
+    digest: digest(kind),
+    sourceRevision: "rev",
+    provenanceRef: "source",
+    contractRefs: ["v1"],
+  });
+  const sandboxImage = component("sandbox_image");
+  const adapter = component("adapter");
+  const cli = component("cli");
+  const cohort = { variant: "stable" } as const;
+  const profile = {
+    profileId: "profile",
+    provider: "provider",
+    adapter,
+    cli,
+    capabilityRef: "cap",
+    credentialProbeRef: "probe",
+  };
+  const release = (id: string) => {
+    const base = {
+      manifestId: `runtime-${id}`,
+      cohort,
+      components: [sandboxImage, adapter, cli],
+      skills: [],
+      tools: [],
+      sandboxImage,
+      profiles: [profile],
+      providerAlternatives: [],
+      compatibilityRef: "compat",
+      compatibilityEvidenceRefs: ["proof"],
+    };
+    return {
+      releaseId: id,
+      manifest: { ...base, digest: digest(base) },
+      compatibilityEvidenceRef: "proof",
+      createdAt: now,
+    };
+  };
+  const a = release("a");
+  const b = release("b");
+  const activate = (id: string) => recordRuntimeRelease(ctx, identity(id), release(id));
+
+  // Both initial writers would publish revision one if they only locked an existing pointer.
+  const [one, two] = await raceWrites(
+    owner,
+    "runtime_releases",
+    () => activate("a"),
+    () => activate("b"),
+  );
+  assert.deepEqual([one.revision, two.revision], [1, 2]);
+  assert.deepEqual(await recordRuntimeRelease(ctx, identity("b"), { ...b, createdAt: later }), two);
+  const changed = { ...b, manifest: { ...b.manifest, profiles: [{ ...profile, provider: "different" }] } };
+  for (const id of ["b", "fresh"]) await assert.rejects(recordRuntimeRelease(ctx, identity(id), changed), conflict);
+  await assert.rejects(
+    recordRuntimeRelease(ctx, identity("canary"), {
+      ...a,
+      manifest: { ...a.manifest, cohort: { variant: "canary", experimentId: "experiment" } },
+    }),
+    /not supported yet/,
+  );
+  assert.deepEqual(await readRuntimeProfile(ctx, "runtime-b", "profile"), profile);
+  assert.equal(await readRuntimeProfile(ctx, "runtime-b", "missing"), undefined);
+  assert.equal(await readRuntimeProfile(other, "runtime-b", "profile"), undefined);
+
+  const itemId = "item";
+  const secondId = "other";
+  assert.ok(validateItemId(itemId) && validateItemId(secondId));
+  const start = {
+    projectId,
+    itemId,
+    ...identity("wi/item"),
+    fromState: "received",
+    toState: "triaging",
+    causation: observation.causation,
+  } as const;
+  const fact = (eventId: string) => ({
+    ...observation,
+    eventId,
+    provenance: { ...observation.provenance, producer: who },
+  });
+  await raceWrites(
+    owner,
+    "items_projection",
+    () => recordItemTransition(ctx, start, { expectedRevision: 0 }, fact("opened")),
+    () => assert.rejects(activate("c"), /not supported yet/),
+  );
+  const scope = { projectId, itemId, admissionId: "admission", workType: "feature", riskRef: "risk" };
+  const manifest = {
+    manifestId: "manifest",
+    projectId,
+    itemId,
+    admittedReleaseRef: "b",
+    workflowBuild: component("workflow_build"),
+    pack: component("work_type_pack"),
+    effectiveWorkDefinitionRef: "work",
+    contractMajors: { releases: 1 },
+    cohort,
+    followPolicyRef: "follow",
+    pinnedRuntimeRef: "runtime-b",
+    admittedAt: now,
+  };
+  const secondScope = { ...scope, itemId: secondId };
+  const secondManifest = { ...manifest, itemId: secondId, manifestId: "second" };
+  // One admission cannot bind two items, even when both were previously absent.
+  await raceWrites(
+    owner,
+    "item_manifests",
+    () => recordItemManifest(ctx, scope, manifest),
+    () => assert.rejects(recordItemManifest(ctx, secondScope, secondManifest), conflict),
+  );
+  assert.deepEqual(await recordItemManifest(ctx, scope, { ...manifest, admittedAt: later }), manifest);
+  await assert.rejects(recordItemManifest(ctx, { ...scope, workType: "bug" }, manifest), conflict);
+  await assert.rejects(recordItemManifest(ctx, scope, { ...manifest, followPolicyRef: "changed" }), conflict);
+  assert.deepEqual(await readItemManifest(ctx, itemId), manifest);
+  assert.equal(await readItemManifest(other, itemId), undefined);
+
+  const request = {
+    projectId,
+    itemId,
+    itemManifestRef: "manifest",
+    ...identity("wi/item", 3),
+    traversalId: "first",
+    trigger: { variant: "stage_entered" },
+  } as const;
+  const pin = { stageRuntimeRef: "pin", settingsSnapshotRef: "settings", pinnedAt: now };
+  const resolved = await recordStageRuntime(ctx, request, pin);
+  assert.equal(resolved.variant, "resolved");
+  assert.deepEqual(await recordStageRuntime(ctx, request, { ...pin, pinnedAt: later }), resolved);
+  await assert.rejects(recordStageRuntime(ctx, { ...request, traversalId: "different" }, pin), conflict);
+  assert.equal((await readStageRuntime(ctx, itemId, "first"))?.runtimeManifestRef, "runtime-b");
+  assert.equal(await readStageRuntime(other, itemId, "first"), undefined);
+  await assert.rejects(
+    recordStageRuntime(
+      ctx,
+      {
+        ...request,
+        effectSeq: 4,
+        trigger: { variant: "runtime_revoked", revocationId: "unsafe", revokedDigest: sandboxImage.digest },
+      },
+      pin,
+    ),
+    /runtime_revoked/,
+  );
+
+  // The earlier receipt survives, but a new traversal cannot pin the revoked release.
+  const revoke = { releaseId: "b", reason: "unsafe", revokedAt: now };
+  await raceWrites(
+    owner,
+    "runtime_revocations",
+    () => revokeRuntimeRelease(ctx, identity("revoke"), revoke),
+    () =>
+      assert.rejects(
+        recordStageRuntime(ctx, { ...request, effectSeq: 5, traversalId: "next" }, { ...pin, stageRuntimeRef: "next" }),
+        /runtime_revoked/,
+      ),
+  );
+  await revokeRuntimeRelease(ctx, identity("revoke"), { ...revoke, revokedAt: later });
+  assert.equal(await readStageRuntime(ctx, itemId, "next"), undefined);
+  assert.deepEqual(await recordStageRuntime(ctx, request, pin), resolved);
+  await assert.rejects(
+    recordItemManifest(ctx, { ...secondScope, admissionId: "new" }, secondManifest),
+    /runtime_revoked/,
+  );
+  await assert.rejects(readRuntimeProfile(ctx, "runtime-b", "profile"), /runtime_revoked/);
+  await recordItemTransition(
+    ctx,
+    { ...start, effectSeq: 2, fromState: "triaging", toState: "closed" },
+    { expectedRevision: 1 },
+    fact("closed"),
+  );
+  assert.equal((await activate("c")).revision, 3);
+  await assert.rejects(recordRuntimeRelease(ctx, identity("restore"), b), /runtime_revoked/);
+  await assert.rejects(recordItemManifest(ctx, secondScope, secondManifest), conflict);
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await app.query(`set app.project_id='${projectId}'`);
+  for (const table of ["runtime_releases", "runtime_revocations", "item_manifests", "stage_runtime_pins"]) {
+    await assert.rejects(app.query(`delete from public.${table}`), { code: "42501" });
+    await assert.rejects(app.query(`update public.${table} set project_id=project_id`), { code: "42501" });
+  }
+  await assert.rejects(app.query("update public.runtime_revocations set reason='changed'"), { code: "42501" });
+  // The database also protects the admission ID if a caller bypasses the repository.
+  await assert.rejects(
+    app.query(
+      `insert into public.item_manifests
+      select project_id,'other','second',admission_id,request_digest,release_id,$1::jsonb from public.item_manifests`,
+      [JSON.stringify(secondManifest)],
+    ),
+    { code: "23505" },
+  );
+});
+
+// A delayed poll or withdrawal must never acquire or release a different request's slot.
+test("capacity slots serialize polls and withdrawals, preserve host affinity and require the original fence", async (t) => {
+  const { owner, ctx, other } = await freshProjects(t, "slot-writer");
+  const { projectId } = ctx;
+  const pool = {
+    poolId: "pool",
+    profileId: "profile",
+    hostId: "east",
+    provider: "provider",
+    providerAccountRef: "account",
+    totalSlots: 1,
+    updatedAt: now,
+  };
+  const stored = await recordCapacityPool(ctx, pool);
+  assert.deepEqual(await readCapacityPools(ctx, "profile", "east"), [stored]);
+  assert.deepEqual(await readCapacityPools(ctx, "missing"), []);
+  assert.deepEqual(await readCapacityPools(other, "profile"), []);
+  for (const change of [
+    { profileId: "other" },
+    { hostId: "other" },
+    { provider: "other" },
+    { providerAccountRef: "other" },
+  ])
+    await assert.rejects(recordCapacityPool(ctx, { ...pool, ...change }), conflict);
+
+  const request = (requestId: string, run = requestId) => {
+    const fence = aFence({ runId: run, generation: 2 });
+    return {
+      projectId,
+      requestId,
+      runId: fence.runId,
+      assignmentId: aLogicalTurn().assignmentId,
+      fence,
+      profileId: "profile",
+    };
+  };
+  const poll = (req: ReturnType<typeof request>, hostId = "east", grantedAt = now) =>
+    admitCapacitySlot(ctx, req, { hostId, grantedAt, reservationId: `slot-${req.requestId}` });
+  const withdrawal = ({ requestId, runId, fence }: ReturnType<typeof request>) => ({
+    projectId,
+    requestId,
+    runId,
+    fence,
+  });
+  const noSlot = { variant: "unavailable", reason: "no_slot" };
+  const a = request("a");
+  const b = request("b");
+  assert.deepEqual(await poll({ ...request("missing"), profileId: "missing" }), noSlot);
+  const race = <A, B>(left: () => Promise<A>, right: () => Promise<B>) =>
+    raceWrites(owner, "capacity_reservations", left, right);
+  const [grant, waiting] = await race(
+    () => poll(a),
+    () => poll(b),
+  );
+  assert.deepEqual(grant, { variant: "granted", reservationIds: ["slot-a"], generation: 2, hostId: "east" });
+  assert.deepEqual(waiting, noSlot);
+  for (const req of [a, b]) await assert.rejects(poll({ ...req, profileId: "changed" }), conflict);
+  assert.deepEqual(await poll(a, "east", later), grant);
+
+  // A withdrawal has no grant fields, but it still has to match every part of the fence.
+  const withdraw = withdrawal(a);
+  const release = { ...withdraw, reservationIds: ["slot-a"], generation: 2 };
+  assert.deepEqual(await releaseCapacitySlot(ctx, { ...withdraw, fence: { ...a.fence, generation: 1 } }, now), {
+    variant: "stale_generation",
+    currentGeneration: 2,
+  });
+  for (const fence of [aFence({ runId: a.runId, generation: 2, attemptId: "foreign" }), { ...a.fence, generation: 3 }])
+    await assert.rejects(releaseCapacitySlot(ctx, { ...withdraw, fence }, now), conflict);
+  await assert.rejects(releaseCapacitySlot(ctx, { ...withdraw, generation: 2 }, now), /Invalid capacity release/);
+  await assert.rejects(releaseCapacitySlot(ctx, { ...release, reservationIds: ["slot-b"] }, now), conflict);
+  assert.deepEqual(await poll(b), noSlot);
+  assert.deepEqual(await releaseCapacitySlot(ctx, release, now), { variant: "released" });
+  assert.deepEqual(await releaseCapacitySlot(ctx, release, later), { variant: "already_released" });
+  const [firstPoll, retry] = await race(
+    () => poll(b),
+    () => poll(b, "east", later),
+  );
+  assert.deepEqual(firstPoll, { variant: "granted", reservationIds: ["slot-b"], generation: 2, hostId: "east" });
+  assert.deepEqual(retry, firstPoll);
+  assert.deepEqual(await poll(a), noSlot);
+  await releaseCapacitySlot(ctx, withdrawal(b), now);
+  await assert.rejects(
+    admitCapacitySlot(ctx, request("collision"), { reservationId: "slot-b", grantedAt: now }),
+    conflict,
+  );
+
+  // Force both commit orders for a withdrawal and the first poll.
+  const early = request("early");
+  const late = request("late");
+  const cancel = (req: typeof a) => releaseCapacitySlot(ctx, withdrawal(req), now);
+  const [, refused] = await race(
+    () => cancel(early),
+    () => poll(early),
+  );
+  assert.deepEqual(refused, noSlot);
+  const [racing, removed] = await race(
+    () => poll(late),
+    () => cancel(late),
+  );
+  assert.equal(racing.variant, "granted");
+  assert.equal(removed.variant, "released");
+  assert.deepEqual(await poll(late), noSlot);
+
+  // Two hosts with free pools cannot independently place the same run.
+  await recordCapacityPool(ctx, { ...pool, poolId: "west-pool", hostId: "west" });
+  const east = request("east-request", "same");
+  const west = request("west-request", "same");
+  const [placed, denied] = await race(
+    () => poll(east),
+    () => poll(west, "west"),
+  );
+  assert.equal(placed.variant, "granted");
+  assert.deepEqual(denied, noSlot);
+  await cancel(east);
+  const next = request("next", "same");
+  for (const fence of [aFence({ runId: "same" }), aFence({ runId: "same", generation: 2, attemptId: "foreign" })])
+    await assert.rejects(poll({ ...next, fence }), /attempt_superseded/);
+  assert.deepEqual(await poll(west, "west"), noSlot);
+  assert.equal((await poll(request("other"), "west")).variant, "granted");
 });
 
 // A matching body alone cannot authorize a replay that adds a source or dependency.

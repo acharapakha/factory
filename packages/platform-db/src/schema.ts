@@ -3,9 +3,7 @@ import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { parseDocument } from "yaml";
 import { directory, instanceProject } from "./directory.ts";
-import { migrations as base, sessionMigrations } from "./migrations/index.ts";
-
-const migrations = [...base, ...sessionMigrations];
+import { migrations } from "./migrations/index.ts";
 
 export const services = [
   "factory_app",
