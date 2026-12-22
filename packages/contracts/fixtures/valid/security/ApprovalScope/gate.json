@@ -26,7 +26,8 @@
         "evidenceDigest": "sha256:ed8b930cb9a2b84cd723eb6a9bd131daf3a15c5d5fdc05f46e37d3900b251eb0",
         "conditions": [],
         "maximumInvocations": 1,
-        "stepScopeDigest": "sha256:7e995c21d57e137e5546879f3edd87d52736966b446c86c5ddf4959c0ce57e54"
+        "stepScopeDigest": "sha256:a376c45e5bbcacd74a11298c343fb998320d8753b390e3af8650063f4574e7df",
+        "artifactRevision": "0123456789abcdef0123456789abcdef01234567"
       },
       {
         "operationKey": "op-0001",

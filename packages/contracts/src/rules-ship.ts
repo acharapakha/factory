@@ -42,6 +42,9 @@ const PASSING_ANSWERS: Readonly<Record<(typeof REQUIRED_QUESTIONS)[number], Read
   toggle: new Set(["toggled", "not_toggled"]),
 };
 
+const SUPPORTED_GATE_KINDS: ReadonlySet<string> = new Set(["ship"]);
+const MERGE_ACTIONS: ReadonlySet<string> = new Set(["merge", "vcs.pull_request.merge"]);
+
 /** A ship gate input or assessment names both its itemId and traversalId in scope. */
 function gateScope(node: Node, path: string): Violation[] {
   if (node.gateKind !== "ship" || !isRecord(node.scope)) return [];
@@ -168,11 +171,15 @@ function gateVerdictFindings(node: Node, path: string): Violation[] {
   let blocks = 0;
   let asksOwner = 0;
   let explicitInputsUnbound = false;
+  let explicitUnsupportedGateKind = false;
+  let hasOneWayDoorFinding = false;
   for (const item of node.findings) {
     if (!isRecord(item)) continue;
+    if (item.code === "one_way_door") hasOneWayDoorFinding = true;
     if (item.effect === "blocks") {
       blocks += 1;
       if (item.code === "inputs_unbound") explicitInputsUnbound = true;
+      if (item.code === "unsupported_gate_kind") explicitUnsupportedGateKind = true;
     } else if (item.effect === "asks_owner") {
       asksOwner += 1;
     }
@@ -182,6 +189,14 @@ function gateVerdictFindings(node: Node, path: string): Violation[] {
   const push = (what: string): void => {
     out.push({ rule: "gate-verdict-findings", path, what });
   };
+
+  if (typeof node.gateKind === "string" && !SUPPORTED_GATE_KINDS.has(node.gateKind)) {
+    if (node.verdict !== "failed") {
+      push(`unsupported gateKind ${node.gateKind} must end as failed with unsupported_gate_kind`);
+    } else if (!explicitUnsupportedGateKind) {
+      push(`failed assessment for unsupported gateKind ${node.gateKind} has no unsupported_gate_kind blocking finding`);
+    }
+  }
 
   if (spec.blocks === "required" && blocks === 0) {
     push(`${node.verdict} assessment has no blocking finding`);
@@ -199,21 +214,30 @@ function gateVerdictFindings(node: Node, path: string): Violation[] {
     push(`${node.verdict} assessment cannot carry ci state ${node.ci}`);
   }
   const bothRevisions = typeof node.baseRevision === "string" && typeof node.headRevision === "string";
-  if (!bothRevisions && !(spec.revisions === "unbound_may_omit" && explicitInputsUnbound)) {
+  if (
+    !bothRevisions &&
+    !(spec.revisions === "unbound_may_omit" && (explicitInputsUnbound || explicitUnsupportedGateKind))
+  ) {
     push(`${node.verdict} assessment omits baseRevision or headRevision without an inputs_unbound finding`);
   }
   if (!spec.allowUntrusted && isRecord(node.labels) && node.labels.untrusted === true) {
     push(`${node.verdict} assessment cannot carry an untrusted label`);
   }
+
+  const questionItems = Array.isArray(node.questions) ? node.questions : [];
+  const seen = new Map<string, string[]>();
+  for (const item of questionItems) {
+    if (!isRecord(item) || typeof item.question !== "string" || typeof item.answer !== "string") continue;
+    const list = seen.get(item.question) ?? [];
+    list.push(item.answer);
+    seen.set(item.question, list);
+  }
+  const hasOneWayAnswer = (seen.get("reversibility") ?? []).includes("one_way");
+  if (node.triviallyRevertible === true && (hasOneWayDoorFinding || hasOneWayAnswer)) {
+    push("triviallyRevertible cannot be true when a one-way path is present");
+  }
+
   if (spec.requirePassingQuestions) {
-    const items = Array.isArray(node.questions) ? node.questions : [];
-    const seen = new Map<string, string[]>();
-    for (const item of items) {
-      if (!isRecord(item) || typeof item.question !== "string" || typeof item.answer !== "string") continue;
-      const list = seen.get(item.question) ?? [];
-      list.push(item.answer);
-      seen.set(item.question, list);
-    }
     for (const q of REQUIRED_QUESTIONS) {
       const answers = seen.get(q) ?? [];
       if (answers.length === 0) {
@@ -224,6 +248,8 @@ function gateVerdictFindings(node: Node, path: string): Violation[] {
         const answer = answers[0] ?? "";
         if (!PASSING_ANSWERS[q].has(answer)) {
           push(`${node.verdict} assessment requires ${q} to be ${[...PASSING_ANSWERS[q]].join(" or ")}, got ${answer}`);
+        } else if (q === "toggle" && answer === "not_toggled" && node.triviallyRevertible !== true) {
+          push(`${node.verdict} assessment with toggle not_toggled requires triviallyRevertible: true`);
         }
       }
     }
@@ -380,10 +406,7 @@ export function checkAcceptedRevisionLabels(
 }
 
 function isMergeStep(step: Node): boolean {
-  if (step.stepId === "merge") return true;
-  return (
-    typeof step.action === "string" && (step.action === "vcs.pull_request.merge" || step.action.endsWith(".merge"))
-  );
+  return typeof step.action === "string" && MERGE_ACTIONS.has(step.action);
 }
 
 function checkMergeStep(step: Node, path: string): Violation[] {
@@ -444,8 +467,33 @@ function mergeStepBound(node: Node, path: string): Violation[] {
   // ApprovalScope
   if ((node.kind === "action" || node.kind === "gate") && Array.isArray(node.steps) && node.scopeDigest !== undefined) {
     const out: Violation[] = [];
+    let commonHead: string | undefined;
     node.steps.forEach((step: unknown, i) => {
-      if (isRecord(step)) out.push(...checkMergeStep(step, `${path}/steps/${i}`));
+      if (!isRecord(step)) return;
+      out.push(...checkMergeStep(step, `${path}/steps/${i}`));
+      if (node.kind === "gate") {
+        const rev =
+          typeof step.artifactRevision === "string" && step.artifactRevision.length > 0
+            ? step.artifactRevision
+            : undefined;
+        if (rev === undefined) {
+          if (!isMergeStep(step)) {
+            out.push({
+              rule: "merge-step-bound",
+              path: `${path}/steps/${i}`,
+              what: `ship step ${String(step.stepId)} has no artifactRevision`,
+            });
+          }
+        } else if (commonHead === undefined) {
+          commonHead = rev;
+        } else if (rev !== commonHead) {
+          out.push({
+            rule: "merge-step-bound",
+            path: `${path}/steps/${i}/artifactRevision`,
+            what: `ship step ${String(step.stepId)} artifactRevision ${rev} does not match head revision ${commonHead}`,
+          });
+        }
+      }
     });
     return out;
   }
@@ -453,11 +501,24 @@ function mergeStepBound(node: Node, path: string): Violation[] {
 }
 
 /**
- * Checks a GateVerdict against the GateAssessmentInput that requested it: an owner_required
- * verdict may grant only steps whose operationKey equals the requested operationKey, and its
- * approvalId must never reuse input.previousApprovalId.
+ * Checks a GateVerdict against the GateAssessmentInput that requested it: an unsupported gateKind
+ * must end as failed with unsupported_gate_kind, an owner_required verdict may grant only steps
+ * whose operationKey equals the requested operationKey, and its approvalId must never reuse
+ * input.previousApprovalId.
  */
 export function checkGateVerdict(input: GateAssessmentInput, verdict: GateVerdict): Violation[] {
+  if (!SUPPORTED_GATE_KINDS.has(input.gateKind)) {
+    if (verdict.variant !== "failed" || verdict.reasonCode !== "unsupported_gate_kind") {
+      return [
+        {
+          rule: "gate-approval-bound",
+          path: verdict.variant === "failed" ? "/reasonCode" : "",
+          what: `unsupported gateKind ${input.gateKind} must fail with unsupported_gate_kind`,
+        },
+      ];
+    }
+    return [];
+  }
   if (verdict.variant !== "owner_required") return [];
   const out: Violation[] = [];
   verdict.approvalScope.steps.forEach((step, i) => {

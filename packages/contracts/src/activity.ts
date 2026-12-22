@@ -76,6 +76,7 @@ export function implementActivity<N extends ActivityName>(
     if (inputErrors.length > 0) {
       throw new ActivityContractError("invalid_request", name, inputErrors);
     }
+    const inputSnapshot = plainJson(plainInput);
     const result = await invoke(plainInput);
     let plainResult: JsonValue;
     try {
@@ -89,7 +90,7 @@ export function implementActivity<N extends ActivityName>(
     }
     const pairCheck = ACTIVITY_PAIR_CHECKS[name];
     if (pairCheck !== undefined) {
-      const pairErrors = pairCheck(plainInput, plainResult);
+      const pairErrors = pairCheck(inputSnapshot, plainResult);
       if (pairErrors.length > 0) {
         throw new ActivityContractError("contract_violation", name, pairErrors);
       }

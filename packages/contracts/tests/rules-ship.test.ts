@@ -328,9 +328,10 @@ test("gate-verdict-findings enforces every combination of verdict, findings, CI,
   }
   assert.equal(checked, 3 * 6 * 5 * 4 * 3);
 
-  // Passed gates must carry exactly one passing answer per question (two_way, low, toggled or not_toggled);
-  // owner_required keeps undetermined/high/one_way because the owner replaces the model's judgment.
-  const passedBase = (questions: unknown[]) =>
+  // Passed gates must carry exactly one passing answer per question (two_way, low, toggled or
+  // not_toggled with triviallyRevertible evidence); owner_required keeps undetermined/high/one_way
+  // because the owner replaces the model's judgment.
+  const passedBase = (questions: unknown[], extra: Record<string, unknown> = {}) =>
     baseAssessment({
       verdict: "passed",
       findings: [],
@@ -338,18 +339,101 @@ test("gate-verdict-findings enforces every combination of verdict, findings, CI,
       questions,
       approvalId: undefined,
       scopeDigest: undefined,
+      ...extra,
     });
   assert.deepEqual(checkRules(passedBase(PASSING_QUESTIONS)), []);
+  const notToggledQuestions = [
+    { question: "reversibility", answer: "two_way", basis: "judged", findingIds: [] },
+    { question: "risk", answer: "low", basis: "judged", findingIds: [] },
+    { question: "toggle", answer: "not_toggled", basis: "judged", findingIds: [] },
+  ];
+  // not_toggled passes only with triviallyRevertible: true (one squash commit, no one-way path).
+  assert.deepEqual(checkRules(passedBase(notToggledQuestions, { triviallyRevertible: true })), []);
+  for (const [label, extra] of [
+    ["not-toggled-without-evidence", {}],
+    ["not-toggled-false", { triviallyRevertible: false }],
+  ] as const) {
+    const v = checkRules(passedBase(notToggledQuestions, extra));
+    assert.ok(v.length > 0, `expected ${label} to fail`);
+    assert.ok(
+      v.every((x) => x.rule === "gate-verdict-findings"),
+      `expected gate-verdict-findings for ${label}, got ${v.map((x) => x.rule).join(", ")}`,
+    );
+  }
+  // triviallyRevertible: true contradicts a one_way answer or one_way_door finding.
+  assert.ok(
+    checkRules(
+      baseAssessment({
+        triviallyRevertible: true,
+        questions: [
+          { question: "reversibility", answer: "one_way", basis: "fact", findingIds: [] },
+          { question: "risk", answer: "undetermined", basis: "not_judged", findingIds: [] },
+          { question: "toggle", answer: "undetermined", basis: "not_judged", findingIds: [] },
+        ],
+      }),
+    ).some((v) => v.rule === "gate-verdict-findings"),
+  );
+  assert.ok(
+    checkRules(
+      baseAssessment({
+        triviallyRevertible: true,
+        findings: [
+          {
+            findingId: "f-ow",
+            rule: "O5",
+            effect: "asks_owner",
+            code: "one_way_door",
+            subjects: ["migrations/001.sql"],
+            subjectCount: 1,
+            evidenceRefs: ["ev-1"],
+          },
+        ],
+      }),
+    ).some((v) => v.rule === "gate-verdict-findings"),
+  );
+  // Unsupported gateKind (deploy) must end as failed with an unsupported_gate_kind blocking finding.
   assert.deepEqual(
     checkRules(
-      passedBase([
-        { question: "reversibility", answer: "two_way", basis: "judged", findingIds: [] },
-        { question: "risk", answer: "low", basis: "judged", findingIds: [] },
-        { question: "toggle", answer: "not_toggled", basis: "judged", findingIds: [] },
-      ]),
+      baseAssessment({
+        gateKind: "deploy",
+        scope: { projectId: "proj-1" },
+        verdict: "failed",
+        findings: [
+          {
+            findingId: "f-b1",
+            rule: "B1",
+            effect: "blocks",
+            code: "unsupported_gate_kind",
+            subjects: ["deploy"],
+            subjectCount: 1,
+            evidenceRefs: [],
+          },
+        ],
+        baseRevision: undefined,
+        headRevision: undefined,
+        approvalId: undefined,
+        scopeDigest: undefined,
+      }),
     ),
     [],
   );
+  for (const badDeploy of [
+    baseAssessment({ gateKind: "deploy", scope: { projectId: "proj-1" }, verdict: "owner_required" }),
+    passedBase(PASSING_QUESTIONS, { gateKind: "deploy", scope: { projectId: "proj-1" } }),
+    baseAssessment({
+      gateKind: "deploy",
+      scope: { projectId: "proj-1" },
+      verdict: "failed",
+      findings: [blockingFinding],
+      approvalId: undefined,
+      scopeDigest: undefined,
+    }),
+  ]) {
+    assert.ok(
+      checkRules(badDeploy).some((v) => v.rule === "gate-verdict-findings"),
+      `deploy assessment with verdict ${String(badDeploy.verdict)} must fail gate-verdict-findings`,
+    );
+  }
   const badPassedQuestionSets: readonly (readonly [string, unknown[]])[] = [
     ["empty", []],
     [
@@ -695,6 +779,78 @@ test("merge-step-bound requires merge revisions and matching base_precondition a
     checkRules(factsNoBaseCond).map((v) => v.rule),
     ["merge-step-bound"],
   );
+
+  // Merge step recognition uses the closed action set ("merge", "vcs.pull_request.merge"), never stepId.
+  const shortMergeMissingBinding = {
+    ...GATE_STEP,
+    stepId: "step-3",
+    action: "merge",
+    targetRef: { system: "vcs", object: "example-org/example-repo#42" },
+    artifactRevision: undefined,
+    conditions: [],
+  };
+  assert.ok(
+    checkRules({ ...GATE_APPROVAL_SCOPE, steps: [shortMergeMissingBinding] }).some(
+      (v) => v.rule === "merge-step-bound",
+    ),
+    "action: merge with arbitrary stepId must fail merge-step-bound when missing bindings",
+  );
+  assert.ok(
+    checkRules({
+      ...validFacts,
+      stepId: "step-3",
+      action: "merge",
+      conditions: [],
+    }).some((v) => v.rule === "merge-step-bound"),
+    "StepScopeFacts with action: merge and arbitrary stepId must fail merge-step-bound",
+  );
+  // A non-merge action whose stepId happens to be "merge" is NOT treated as a merge step.
+  const pushNamedMerge = {
+    ...GATE_STEP,
+    stepId: "merge",
+    action: "git_push",
+    targetRef: { system: "vcs", object: "example-org/example-repo:refs/heads/task-1" },
+    conditions: [],
+  };
+  assert.deepEqual(checkRules({ ...GATE_APPROVAL_SCOPE, steps: [pushNamedMerge] }), []);
+  // An action outside the closed set (e.g. custom.merge) is NOT treated as a merge step.
+  const customMergeAction = {
+    ...GATE_STEP,
+    stepId: "step-3",
+    action: "custom.merge",
+    targetRef: { system: "vcs", object: "example-org/example-repo#42" },
+    conditions: [],
+  };
+  assert.deepEqual(checkRules({ ...GATE_APPROVAL_SCOPE, steps: [customMergeAction] }), []);
+
+  // Every ship step in a gate ApprovalScope must carry a present, common artifactRevision.
+  const pushWithSameHead = {
+    ...GATE_STEP,
+    stepId: "step-1",
+    action: "git_push",
+    targetRef: { system: "vcs", object: "example-org/example-repo:refs/heads/task-1" },
+    conditions: [],
+  };
+  assert.deepEqual(checkRules({ ...GATE_APPROVAL_SCOPE, steps: [pushWithSameHead, GATE_STEP] }), []);
+
+  const pushWithoutHead = { ...pushWithSameHead, artifactRevision: undefined };
+  assert.ok(
+    checkRules({ ...GATE_APPROVAL_SCOPE, steps: [pushWithoutHead, GATE_STEP] }).some(
+      (v) => v.rule === "merge-step-bound",
+    ),
+    "gate ApprovalScope with a revisionless push step must fail merge-step-bound",
+  );
+
+  const pushDifferentHead = {
+    ...pushWithSameHead,
+    artifactRevision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  };
+  assert.ok(
+    checkRules({ ...GATE_APPROVAL_SCOPE, steps: [pushDifferentHead, GATE_STEP] }).some(
+      (v) => v.rule === "merge-step-bound",
+    ),
+    "gate ApprovalScope whose steps name different artifactRevisions must fail merge-step-bound",
+  );
 });
 
 // Why: a gate verdict may only grant operations requested by its own input, and must never reuse
@@ -745,6 +901,32 @@ test("checkGateVerdict rejects cross-operation grants and reused previousApprova
     checkGateVerdict(input, reusedPrev).map((v) => v.rule),
     ["gate-approval-bound"],
   );
+
+  // Unsupported gateKind (deploy) must fail with unsupported_gate_kind and never accept an approval.
+  const deployInput: GateAssessmentInput = {
+    gateKind: "deploy",
+    scope: { projectId: "proj-1" as unknown as never },
+    operationKey: "op-1",
+  };
+  assert.deepEqual(
+    checkGateVerdict(deployInput, {
+      variant: "failed",
+      assessmentRef: "assess-1",
+      reasonCode: "unsupported_gate_kind",
+    }),
+    [],
+  );
+  for (const badVerdict of [
+    validVerdict,
+    { variant: "passed", assessmentRef: "assess-1" } as GateVerdict,
+    { variant: "failed", assessmentRef: "assess-1", reasonCode: "ci_failed" } as GateVerdict,
+  ]) {
+    assert.deepEqual(
+      checkGateVerdict(deployInput, badVerdict).map((v) => v.rule),
+      ["gate-approval-bound"],
+      `deploy gate must reject verdict ${badVerdict.variant}`,
+    );
+  }
 });
 
 // Why: valid merge fixtures and accepted-revision fixtures must carry real bindings (artifact
@@ -776,7 +958,9 @@ test("valid merge and accepted-revision fixtures carry real bindings and verifie
     }
   ).value;
   assert.equal(ownerVerdict.variant, "owner_required");
-  const mergeStep = ownerVerdict.approvalScope.steps.find((s) => s.stepId === "merge");
+  const mergeStep = ownerVerdict.approvalScope.steps.find(
+    (s) => s.action === "merge" || s.action === "vcs.pull_request.merge",
+  );
   assert.ok(mergeStep !== undefined);
   assert.ok(mergeStep.targetRef.revision !== undefined && mergeStep.targetRef.revision.length > 0);
   assert.ok(mergeStep.artifactRevision !== undefined && mergeStep.artifactRevision.length > 0);

@@ -38,6 +38,10 @@ export interface GateAssessment {
   }[];
   ci: "green" | "red" | "running" | "deferred" | "missing";
   verdict: "passed" | "failed" | "owner_required";
+  /**
+   * Whether the change meets the trivially-revertible exception (one squash commit with no one-way path); required to be true when a passed assessment has toggle answer not_toggled.
+   */
+  triviallyRevertible?: boolean;
   previousApprovalId?: Id;
   approvalId?: Id;
   scopeDigest?: Digest;

@@ -11,6 +11,7 @@ import {
   approvalScopeDigest,
   type Digest,
   InvalidApprovalScope,
+  stepScopeDigest,
   verifyApprovalScopeDigest,
   verifyApprovalScopeMetadata,
 } from "@acharapakha/factory-contracts/digest";
@@ -175,4 +176,51 @@ test("verifyApprovalScopeMetadata compares every field excluded from scopeDigest
   // Malformed or rule-violating scopes (such as a gate downgraded to T2) throw InvalidApprovalScope.
   assert.throws(() => verifyApprovalScopeMetadata({ ...gateStored, riskTier: "T2" }, gateStored), InvalidApprovalScope);
   assert.throws(() => verifyApprovalScopeMetadata(gateStored, { ...gateStored, riskTier: "T2" }), InvalidApprovalScope);
+});
+
+// Why: a gate approval must bind every ship step to one common head revision and recognize merge
+// steps by their action ("merge" or "vcs.pull_request.merge"), never by stepId spelling.
+test("approvalScopeDigest rejects short action: merge missing bindings and mismatched or missing ship heads", () => {
+  const vectors = loadVectors();
+  const base = scopeInput(vectors, "v01-gate-base");
+  const [pushStep, mergeStep] = base.steps;
+  assert.ok(pushStep !== undefined && mergeStep !== undefined);
+
+  // action: "merge" with stepId: "step-3" and missing bindings must be rejected even with a valid stepScopeDigest.
+  const unboundShortMergeBody = {
+    operationKey: mergeStep.operationKey,
+    stepId: "step-3",
+    action: "merge",
+    targetRef: { system: "vcs", object: "example-org/example-repo#42" },
+    audience: mergeStep.audience,
+    finalRepresentationDigest: mergeStep.finalRepresentationDigest,
+    evidenceDigest: mergeStep.evidenceDigest,
+    conditions: [],
+    maximumInvocations: 1 as const,
+  };
+  const unboundShortMerge = {
+    ...unboundShortMergeBody,
+    stepScopeDigest: stepScopeDigest(unboundShortMergeBody),
+  };
+  assert.throws(() => approvalScopeDigest({ ...base, steps: [unboundShortMerge] }), InvalidApprovalScope);
+
+  // Different artifactRevisions across ship steps must be rejected even with valid stepScopeDigests.
+  const { stepScopeDigest: _d1, ...pushBody } = pushStep;
+  const pushOtherHeadBody = {
+    ...pushBody,
+    artifactRevision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  };
+  const pushOtherHead = {
+    ...pushOtherHeadBody,
+    stepScopeDigest: stepScopeDigest(pushOtherHeadBody),
+  };
+  assert.throws(() => approvalScopeDigest({ ...base, steps: [pushOtherHead, mergeStep] }), InvalidApprovalScope);
+
+  // Revisionless push step on a gate scope must be rejected even with a valid stepScopeDigest.
+  const { artifactRevision: _rev, ...pushNoHeadBody } = pushBody;
+  const pushNoHead = {
+    ...pushNoHeadBody,
+    stepScopeDigest: stepScopeDigest(pushNoHeadBody),
+  };
+  assert.throws(() => approvalScopeDigest({ ...base, steps: [pushNoHead, mergeStep] }), InvalidApprovalScope);
 });

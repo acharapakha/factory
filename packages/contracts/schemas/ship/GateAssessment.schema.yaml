@@ -61,6 +61,11 @@ properties:
           x-factory-set: true
   ci: { type: string, enum: [green, red, running, deferred, missing] }
   verdict: { type: string, enum: [passed, failed, owner_required] }
+  triviallyRevertible:
+    description: >-
+      Whether the change meets the trivially-revertible exception (one squash commit with no one-way path);
+      required to be true when a passed assessment has toggle answer not_toggled.
+    type: boolean
   previousApprovalId: { $ref: "urn:factory:common:Id:1" }
   approvalId: { $ref: "urn:factory:common:Id:1" }
   scopeDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }

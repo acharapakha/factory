@@ -1254,6 +1254,11 @@ const schema38 = {
     },
     ci: { type: "string", enum: ["green", "red", "running", "deferred", "missing"] },
     verdict: { type: "string", enum: ["passed", "failed", "owner_required"] },
+    triviallyRevertible: {
+      description:
+        "Whether the change meets the trivially-revertible exception (one squash commit with no one-way path); required to be true when a passed assessment has toggle answer not_toggled.",
+      type: "boolean",
+    },
     previousApprovalId: { $ref: "urn:factory:common:Id:1" },
     approvalId: { $ref: "urn:factory:common:Id:1" },
     scopeDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
@@ -2964,11 +2969,28 @@ function validate23(
         errors++;
       }
     }
+    if (data.triviallyRevertible !== undefined) {
+      if (typeof data.triviallyRevertible !== "boolean") {
+        const err78 = {
+          instancePath: instancePath + "/triviallyRevertible",
+          schemaPath: "#/properties/triviallyRevertible/type",
+          keyword: "type",
+          params: { type: "boolean" },
+          message: "must be boolean",
+        };
+        if (vErrors === null) {
+          vErrors = [err78];
+        } else {
+          vErrors.push(err78);
+        }
+        errors++;
+      }
+    }
     if (data.previousApprovalId !== undefined) {
-      let data29 = data.previousApprovalId;
-      if (typeof data29 === "string") {
-        if (!pattern4.test(data29)) {
-          const err78 = {
+      let data30 = data.previousApprovalId;
+      if (typeof data30 === "string") {
+        if (!pattern4.test(data30)) {
+          const err79 = {
             instancePath: instancePath + "/previousApprovalId",
             schemaPath: "urn:factory:common:Id:1/pattern",
             keyword: "pattern",
@@ -2976,14 +2998,14 @@ function validate23(
             message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
           };
           if (vErrors === null) {
-            vErrors = [err78];
+            vErrors = [err79];
           } else {
-            vErrors.push(err78);
+            vErrors.push(err79);
           }
           errors++;
         }
       } else {
-        const err79 = {
+        const err80 = {
           instancePath: instancePath + "/previousApprovalId",
           schemaPath: "urn:factory:common:Id:1/type",
           keyword: "type",
@@ -2991,18 +3013,18 @@ function validate23(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err79];
+          vErrors = [err80];
         } else {
-          vErrors.push(err79);
+          vErrors.push(err80);
         }
         errors++;
       }
     }
     if (data.approvalId !== undefined) {
-      let data30 = data.approvalId;
-      if (typeof data30 === "string") {
-        if (!pattern4.test(data30)) {
-          const err80 = {
+      let data31 = data.approvalId;
+      if (typeof data31 === "string") {
+        if (!pattern4.test(data31)) {
+          const err81 = {
             instancePath: instancePath + "/approvalId",
             schemaPath: "urn:factory:common:Id:1/pattern",
             keyword: "pattern",
@@ -3010,14 +3032,14 @@ function validate23(
             message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
           };
           if (vErrors === null) {
-            vErrors = [err80];
+            vErrors = [err81];
           } else {
-            vErrors.push(err80);
+            vErrors.push(err81);
           }
           errors++;
         }
       } else {
-        const err81 = {
+        const err82 = {
           instancePath: instancePath + "/approvalId",
           schemaPath: "urn:factory:common:Id:1/type",
           keyword: "type",
@@ -3025,18 +3047,18 @@ function validate23(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err81];
+          vErrors = [err82];
         } else {
-          vErrors.push(err81);
+          vErrors.push(err82);
         }
         errors++;
       }
     }
     if (data.scopeDigest !== undefined) {
-      let data31 = data.scopeDigest;
-      if (typeof data31 === "string") {
-        if (!pattern6.test(data31)) {
-          const err82 = {
+      let data32 = data.scopeDigest;
+      if (typeof data32 === "string") {
+        if (!pattern6.test(data32)) {
+          const err83 = {
             instancePath: instancePath + "/scopeDigest",
             schemaPath: "urn:factory:common:Digest:1/pattern",
             keyword: "pattern",
@@ -3044,14 +3066,14 @@ function validate23(
             message: 'must match pattern "' + "^sha256:[0-9a-f]{64}$" + '"',
           };
           if (vErrors === null) {
-            vErrors = [err82];
+            vErrors = [err83];
           } else {
-            vErrors.push(err82);
+            vErrors.push(err83);
           }
           errors++;
         }
       } else {
-        const err83 = {
+        const err84 = {
           instancePath: instancePath + "/scopeDigest",
           schemaPath: "urn:factory:common:Digest:1/type",
           keyword: "type",
@@ -3059,9 +3081,9 @@ function validate23(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err83];
+          vErrors = [err84];
         } else {
-          vErrors.push(err83);
+          vErrors.push(err84);
         }
         errors++;
       }
@@ -3081,7 +3103,7 @@ function validate23(
       }
     }
   } else {
-    const err84 = {
+    const err85 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -3089,9 +3111,9 @@ function validate23(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err84];
+      vErrors = [err85];
     } else {
-      vErrors.push(err84);
+      vErrors.push(err85);
     }
     errors++;
   }

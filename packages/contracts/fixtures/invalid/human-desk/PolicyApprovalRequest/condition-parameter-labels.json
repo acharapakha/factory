@@ -42,7 +42,8 @@
             }
           ],
           "maximumInvocations": 1,
-          "stepScopeDigest": "sha256:7e995c21d57e137e5546879f3edd87d52736966b446c86c5ddf4959c0ce57e54"
+          "stepScopeDigest": "sha256:7e995c21d57e137e5546879f3edd87d52736966b446c86c5ddf4959c0ce57e54",
+          "artifactRevision": "0123456789abcdef0123456789abcdef01234567"
         },
         {
           "operationKey": "op-0001",

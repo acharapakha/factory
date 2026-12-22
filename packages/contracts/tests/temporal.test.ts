@@ -1272,6 +1272,47 @@ test("implementActivity enforces cross-field rules without falsely rejecting voi
   const validOwnerAssess = implementActivity("gate.assess.v1", async () => ownerScope("op-1", "appr-new"));
   const okVerdict = await validOwnerAssess.run(shipInput);
   assert.equal(okVerdict.variant, "owner_required");
+
+  // Mutating the handler's input object must not bypass post-handler pair checks.
+  const mutatingAssess = implementActivity("gate.assess.v1", async (input) => {
+    const mutable = input as unknown as Record<string, unknown>;
+    mutable.operationKey = "op-0001";
+    delete mutable.previousApprovalId;
+    return ownerScope("op-0001", "appr-prev");
+  });
+  await assert.rejects(
+    () => mutatingAssess.run(shipInput),
+    (err: unknown) => {
+      assert.ok(err instanceof ActivityContractError);
+      assert.equal(err.code, "contract_violation");
+      assert.ok(err.details.some((d) => d.includes("gate-approval-bound")));
+      return true;
+    },
+  );
+
+  // Unsupported gateKind (deploy) must fail with unsupported_gate_kind and never accept an approval.
+  const deployInput = {
+    gateKind: "deploy" as const,
+    scope: { projectId: "proj-1" as unknown as never },
+    operationKey: "op-0001",
+  };
+  const deployOwnerAssess = implementActivity("gate.assess.v1", async () => ownerScope("op-0001", "appr-new"));
+  await assert.rejects(
+    () => deployOwnerAssess.run(deployInput),
+    (err: unknown) => {
+      assert.ok(err instanceof ActivityContractError);
+      assert.equal(err.code, "contract_violation");
+      assert.ok(err.details.some((d) => d.includes("gate-approval-bound")));
+      return true;
+    },
+  );
+  const deployFailedAssess = implementActivity("gate.assess.v1", async () => ({
+    variant: "failed" as const,
+    assessmentRef: "assess-1",
+    reasonCode: "unsupported_gate_kind" as const,
+  }));
+  const deployVerdict = await deployFailedAssess.run(deployInput);
+  assert.equal(deployVerdict.variant, "failed");
 });
 
 // Why: received Temporal signals must be checked for both schema and cross-field rules together;

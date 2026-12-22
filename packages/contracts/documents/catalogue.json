@@ -1409,7 +1409,7 @@
       "family": "ship",
       "name": "GateAssessment",
       "major": 1,
-      "digest": "sha256:d1c663603d79c6238872da2ebcf1cdfa5e9fc454e8c1c6f2b3dabd2ec78833a3"
+      "digest": "sha256:58679503516f4104e3a8576da39b9a9bfa2041acf5f9cdda64fcc010b62f709a"
     },
     "urn:factory:ship:GateAssessmentInput:1": {
       "family": "ship",
