@@ -6062,8 +6062,173 @@ function validate41(
   return errors === 0;
 }
 validate41.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateRunFence = validate42;
+export const validateRunCancelSignal = validate42;
 const schema100 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:session:RunCancelSignal:1",
+  title: "RunCancelSignal",
+  $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+  description:
+    "Signal session.runCancelled.v1: cancel the receiving run immediately and abandon its active logical turn.",
+  type: "object",
+  additionalProperties: false,
+  required: ["reason"],
+  properties: {
+    reason: { type: "string", minLength: 1, maxLength: 256 },
+    causeRef: { $ref: "urn:factory:common:Id:1" },
+  },
+};
+function validate42(
+  data,
+  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
+) {
+  /*# sourceURL="urn:factory:session:RunCancelSignal:1" */
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate42.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    if (data.reason === undefined) {
+      const err0 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "reason" },
+        message: "must have required property '" + "reason" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+    for (const key0 in data) {
+      if (!(key0 === "reason" || key0 === "causeRef")) {
+        const err1 = {
+          instancePath,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
+        };
+        if (vErrors === null) {
+          vErrors = [err1];
+        } else {
+          vErrors.push(err1);
+        }
+        errors++;
+      }
+    }
+    if (data.reason !== undefined) {
+      let data0 = data.reason;
+      if (typeof data0 === "string") {
+        if (func3(data0) > 256) {
+          const err2 = {
+            instancePath: instancePath + "/reason",
+            schemaPath: "#/properties/reason/maxLength",
+            keyword: "maxLength",
+            params: { limit: 256 },
+            message: "must NOT have more than 256 characters",
+          };
+          if (vErrors === null) {
+            vErrors = [err2];
+          } else {
+            vErrors.push(err2);
+          }
+          errors++;
+        }
+        if (func3(data0) < 1) {
+          const err3 = {
+            instancePath: instancePath + "/reason",
+            schemaPath: "#/properties/reason/minLength",
+            keyword: "minLength",
+            params: { limit: 1 },
+            message: "must NOT have fewer than 1 characters",
+          };
+          if (vErrors === null) {
+            vErrors = [err3];
+          } else {
+            vErrors.push(err3);
+          }
+          errors++;
+        }
+      } else {
+        const err4 = {
+          instancePath: instancePath + "/reason",
+          schemaPath: "#/properties/reason/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err4];
+        } else {
+          vErrors.push(err4);
+        }
+        errors++;
+      }
+    }
+    if (data.causeRef !== undefined) {
+      let data1 = data.causeRef;
+      if (typeof data1 === "string") {
+        if (!pattern4.test(data1)) {
+          const err5 = {
+            instancePath: instancePath + "/causeRef",
+            schemaPath: "urn:factory:common:Id:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err5];
+          } else {
+            vErrors.push(err5);
+          }
+          errors++;
+        }
+      } else {
+        const err6 = {
+          instancePath: instancePath + "/causeRef",
+          schemaPath: "urn:factory:common:Id:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err6];
+        } else {
+          vErrors.push(err6);
+        }
+        errors++;
+      }
+    }
+  } else {
+    const err7 = {
+      instancePath,
+      schemaPath: "#/type",
+      keyword: "type",
+      params: { type: "object" },
+      message: "must be object",
+    };
+    if (vErrors === null) {
+      vErrors = [err7];
+    } else {
+      vErrors.push(err7);
+    }
+    errors++;
+  }
+  validate42.errors = vErrors;
+  return errors === 0;
+}
+validate42.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateRunFence = validate43;
+const schema102 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:session:RunFence:1",
   title: "RunFence",
@@ -6076,14 +6241,14 @@ const schema100 = {
   required: ["reason"],
   properties: { reason: { $ref: "urn:factory:session:FenceReason:1" }, causeRef: { $ref: "urn:factory:common:Id:1" } },
 };
-function validate42(
+function validate43(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:session:RunFence:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate42.evaluated;
+  const evaluated0 = validate43.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -6205,12 +6370,12 @@ function validate42(
     }
     errors++;
   }
-  validate42.errors = vErrors;
+  validate43.errors = vErrors;
   return errors === 0;
 }
-validate42.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateRunOutcome = validate43;
-const schema103 = {
+validate43.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateRunOutcome = validate44;
+const schema105 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:session:RunOutcome:1",
   title: "RunOutcome",
@@ -6260,14 +6425,14 @@ const schema103 = {
     },
   ],
 };
-function validate43(
+function validate44(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:session:RunOutcome:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate43.evaluated;
+  const evaluated0 = validate44.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -6585,7 +6750,7 @@ function validate43(
                 instancePath: instancePath + "/cause",
                 schemaPath: "#/oneOf/1/properties/cause/enum",
                 keyword: "enum",
-                params: { allowedValues: schema103.oneOf[1].properties.cause.enum },
+                params: { allowedValues: schema105.oneOf[1].properties.cause.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -6751,7 +6916,7 @@ function validate43(
                 instancePath: instancePath + "/cause",
                 schemaPath: "#/oneOf/2/properties/cause/enum",
                 keyword: "enum",
-                params: { allowedValues: schema103.oneOf[2].properties.cause.enum },
+                params: { allowedValues: schema105.oneOf[2].properties.cause.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -6977,13 +7142,13 @@ function validate43(
     }
     errors++;
   }
-  validate43.errors = vErrors;
+  validate44.errors = vErrors;
   evaluated0.props = props0;
   return errors === 0;
 }
-validate43.evaluated = { dynamicProps: true, dynamicItems: false };
-export const validateRunStart = validate44;
-const schema110 = {
+validate44.evaluated = { dynamicProps: true, dynamicItems: false };
+export const validateRunStart = validate45;
+const schema112 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:session:RunStart:1",
   title: "RunStart",
@@ -7014,7 +7179,7 @@ const schema110 = {
     },
   },
 };
-const schema112 = {
+const schema114 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:ItemId:1",
   title: "ItemId",
@@ -7023,7 +7188,7 @@ const schema112 = {
   pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
   "x-factory-brand": "ItemId",
 };
-const schema117 = {
+const schema119 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:releases:StageRuntime:1",
   title: "StageRuntime",
@@ -7052,14 +7217,14 @@ const schema117 = {
     compatibilityEvidenceRef: { $ref: "urn:factory:common:Id:1" },
   },
 };
-function validate45(
+function validate46(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:releases:StageRuntime:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate45.evaluated;
+  const evaluated0 = validate46.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -7518,18 +7683,18 @@ function validate45(
     }
     errors++;
   }
-  validate45.errors = vErrors;
+  validate46.errors = vErrors;
   return errors === 0;
 }
-validate45.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-function validate44(
+validate46.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+function validate45(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:session:RunStart:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate44.evaluated;
+  const evaluated0 = validate45.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -7658,7 +7823,7 @@ function validate44(
       errors++;
     }
     for (const key0 in data) {
-      if (!func1.call(schema110.properties, key0)) {
+      if (!func1.call(schema112.properties, key0)) {
         const err8 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -7914,7 +8079,7 @@ function validate44(
     }
     if (data.stageRuntime !== undefined) {
       if (
-        !validate45(data.stageRuntime, {
+        !validate46(data.stageRuntime, {
           instancePath: instancePath + "/stageRuntime",
           parentData: data,
           parentDataProperty: "stageRuntime",
@@ -7922,7 +8087,7 @@ function validate44(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate45.errors : vErrors.concat(validate45.errors);
+        vErrors = vErrors === null ? validate46.errors : vErrors.concat(validate46.errors);
         errors = vErrors.length;
       }
     }
@@ -8032,7 +8197,7 @@ function validate44(
               instancePath: instancePath + "/predecessor/reason",
               schemaPath: "#/properties/predecessor/properties/reason/enum",
               keyword: "enum",
-              params: { allowedValues: schema110.properties.predecessor.properties.reason.enum },
+              params: { allowedValues: schema112.properties.predecessor.properties.reason.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -8074,12 +8239,176 @@ function validate44(
     }
     errors++;
   }
-  validate44.errors = vErrors;
+  validate45.errors = vErrors;
   return errors === 0;
 }
-validate44.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateTurnAbandonDisposition = validate47;
-const schema126 = {
+validate45.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateRunStopSignal = validate48;
+const schema128 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:session:RunStopSignal:1",
+  title: "RunStopSignal",
+  $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+  description: "Signal session.stopAuthorized.v1: stop the receiving run immediately through the control channel.",
+  type: "object",
+  additionalProperties: false,
+  required: ["reason"],
+  properties: {
+    reason: { type: "string", minLength: 1, maxLength: 256 },
+    causeRef: { $ref: "urn:factory:common:Id:1" },
+  },
+};
+function validate48(
+  data,
+  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
+) {
+  /*# sourceURL="urn:factory:session:RunStopSignal:1" */
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate48.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    if (data.reason === undefined) {
+      const err0 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "reason" },
+        message: "must have required property '" + "reason" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+    for (const key0 in data) {
+      if (!(key0 === "reason" || key0 === "causeRef")) {
+        const err1 = {
+          instancePath,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
+        };
+        if (vErrors === null) {
+          vErrors = [err1];
+        } else {
+          vErrors.push(err1);
+        }
+        errors++;
+      }
+    }
+    if (data.reason !== undefined) {
+      let data0 = data.reason;
+      if (typeof data0 === "string") {
+        if (func3(data0) > 256) {
+          const err2 = {
+            instancePath: instancePath + "/reason",
+            schemaPath: "#/properties/reason/maxLength",
+            keyword: "maxLength",
+            params: { limit: 256 },
+            message: "must NOT have more than 256 characters",
+          };
+          if (vErrors === null) {
+            vErrors = [err2];
+          } else {
+            vErrors.push(err2);
+          }
+          errors++;
+        }
+        if (func3(data0) < 1) {
+          const err3 = {
+            instancePath: instancePath + "/reason",
+            schemaPath: "#/properties/reason/minLength",
+            keyword: "minLength",
+            params: { limit: 1 },
+            message: "must NOT have fewer than 1 characters",
+          };
+          if (vErrors === null) {
+            vErrors = [err3];
+          } else {
+            vErrors.push(err3);
+          }
+          errors++;
+        }
+      } else {
+        const err4 = {
+          instancePath: instancePath + "/reason",
+          schemaPath: "#/properties/reason/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err4];
+        } else {
+          vErrors.push(err4);
+        }
+        errors++;
+      }
+    }
+    if (data.causeRef !== undefined) {
+      let data1 = data.causeRef;
+      if (typeof data1 === "string") {
+        if (!pattern4.test(data1)) {
+          const err5 = {
+            instancePath: instancePath + "/causeRef",
+            schemaPath: "urn:factory:common:Id:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err5];
+          } else {
+            vErrors.push(err5);
+          }
+          errors++;
+        }
+      } else {
+        const err6 = {
+          instancePath: instancePath + "/causeRef",
+          schemaPath: "urn:factory:common:Id:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err6];
+        } else {
+          vErrors.push(err6);
+        }
+        errors++;
+      }
+    }
+  } else {
+    const err7 = {
+      instancePath,
+      schemaPath: "#/type",
+      keyword: "type",
+      params: { type: "object" },
+      message: "must be object",
+    };
+    if (vErrors === null) {
+      vErrors = [err7];
+    } else {
+      vErrors.push(err7);
+    }
+    errors++;
+  }
+  validate48.errors = vErrors;
+  return errors === 0;
+}
+validate48.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateTurnAbandonDisposition = validate49;
+const schema130 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:session:TurnAbandonDisposition:1",
   title: "TurnAbandonDisposition",
@@ -8111,7 +8440,7 @@ const schema126 = {
     },
   ],
 };
-const schema127 = {
+const schema131 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:session:TurnAbandonEvent:1",
   title: "TurnAbandonEvent",
@@ -8121,14 +8450,14 @@ const schema127 = {
   type: "string",
   enum: ["nothing_presented", "fresh_rehydration", "failover_fresh_session", "stop_or_cancel"],
 };
-function validate47(
+function validate49(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:session:TurnAbandonDisposition:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate47.evaluated;
+  const evaluated0 = validate49.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -8262,7 +8591,7 @@ function validate47(
                 instancePath: instancePath + "/event",
                 schemaPath: "urn:factory:session:TurnAbandonEvent:1/enum",
                 keyword: "enum",
-                params: { allowedValues: schema127.enum },
+                params: { allowedValues: schema131.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -8432,20 +8761,20 @@ function validate47(
     }
     errors++;
   }
-  validate47.errors = vErrors;
+  validate49.errors = vErrors;
   evaluated0.props = props0;
   return errors === 0;
 }
-validate47.evaluated = { dynamicProps: true, dynamicItems: false };
-export const validateTurnAbandonEvent = validate50;
-function validate50(
+validate49.evaluated = { dynamicProps: true, dynamicItems: false };
+export const validateTurnAbandonEvent = validate52;
+function validate52(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:session:TurnAbandonEvent:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate50.evaluated;
+  const evaluated0 = validate52.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -8479,7 +8808,7 @@ function validate50(
       instancePath,
       schemaPath: "#/enum",
       keyword: "enum",
-      params: { allowedValues: schema127.enum },
+      params: { allowedValues: schema131.enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -8489,12 +8818,12 @@ function validate50(
     }
     errors++;
   }
-  validate50.errors = vErrors;
+  validate52.errors = vErrors;
   return errors === 0;
 }
-validate50.evaluated = { dynamicProps: false, dynamicItems: false };
-export const validateTurnAbandonRequest = validate51;
-const schema129 = {
+validate52.evaluated = { dynamicProps: false, dynamicItems: false };
+export const validateTurnAbandonRequest = validate53;
+const schema133 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:session:TurnAbandonRequest:1",
   title: "TurnAbandonRequest",
@@ -8511,14 +8840,14 @@ const schema129 = {
     event: { $ref: "urn:factory:session:TurnAbandonEvent:1" },
   },
 };
-function validate51(
+function validate53(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:session:TurnAbandonRequest:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate51.evaluated;
+  const evaluated0 = validate53.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -8645,7 +8974,7 @@ function validate51(
           instancePath: instancePath + "/event",
           schemaPath: "urn:factory:session:TurnAbandonEvent:1/enum",
           keyword: "enum",
-          params: { allowedValues: schema127.enum },
+          params: { allowedValues: schema131.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -8671,12 +9000,12 @@ function validate51(
     }
     errors++;
   }
-  validate51.errors = vErrors;
+  validate53.errors = vErrors;
   return errors === 0;
 }
-validate51.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateTurnExecution = validate54;
-const schema131 = {
+validate53.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateTurnExecution = validate56;
+const schema135 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:session:TurnExecution:1",
   title: "TurnExecution",
@@ -8702,7 +9031,7 @@ const schema131 = {
     abandonedStagedRequests: { type: "array", items: { $ref: "urn:factory:common:RequestIdentity:1" } },
   },
 };
-const schema135 = {
+const schema139 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:RequestIdentity:1",
   title: "RequestIdentity",
@@ -8716,14 +9045,14 @@ const schema135 = {
     publicationSlot: { type: "integer", minimum: 0, maximum: 9007199254740991 },
   },
 };
-function validate57(
+function validate59(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:common:RequestIdentity:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate57.evaluated;
+  const evaluated0 = validate59.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -8857,18 +9186,18 @@ function validate57(
     }
     errors++;
   }
-  validate57.errors = vErrors;
+  validate59.errors = vErrors;
   return errors === 0;
 }
-validate57.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-function validate54(
+validate59.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+function validate56(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:session:TurnExecution:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate54.evaluated;
+  const evaluated0 = validate56.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -9190,7 +9519,7 @@ function validate54(
         const len1 = data7.length;
         for (let i2 = 0; i2 < len1; i2++) {
           if (
-            !validate57(data7[i2], {
+            !validate59(data7[i2], {
               instancePath: instancePath + "/abandonedStagedRequests/" + i2,
               parentData: data7,
               parentDataProperty: i2,
@@ -9198,7 +9527,7 @@ function validate54(
               dynamicAnchors,
             })
           ) {
-            vErrors = vErrors === null ? validate57.errors : vErrors.concat(validate57.errors);
+            vErrors = vErrors === null ? validate59.errors : vErrors.concat(validate59.errors);
             errors = vErrors.length;
           }
         }
@@ -9233,12 +9562,12 @@ function validate54(
     }
     errors++;
   }
-  validate54.errors = vErrors;
+  validate56.errors = vErrors;
   return errors === 0;
 }
-validate54.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateTurnExecutionResult = validate60;
-const schema136 = {
+validate56.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateTurnExecutionResult = validate62;
+const schema140 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:session:TurnExecutionResult:1",
   title: "TurnExecutionResult",
@@ -9299,7 +9628,7 @@ const schema136 = {
     },
   ],
 };
-const schema141 = {
+const schema145 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Instant:1",
   title: "Instant",
@@ -9309,17 +9638,17 @@ const schema141 = {
   format: "date-time",
   pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
 };
-const pattern90 = new RegExp("^([0-9a-f]{40}|[0-9a-f]{64})$", "u");
-const pattern93 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
+const pattern92 = new RegExp("^([0-9a-f]{40}|[0-9a-f]{64})$", "u");
+const pattern95 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
 const formats2 = req1["date-time"];
-function validate60(
+function validate62(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:session:TurnExecutionResult:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate60.evaluated;
+  const evaluated0 = validate62.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -9497,7 +9826,7 @@ function validate60(
             errors++;
           }
           for (const key0 in data) {
-            if (!func1.call(schema136.oneOf[0].properties, key0)) {
+            if (!func1.call(schema140.oneOf[0].properties, key0)) {
               const err11 = {
                 instancePath,
                 schemaPath: "#/oneOf/0/additionalProperties",
@@ -9629,7 +9958,7 @@ function validate60(
           if (data.wipCommit !== undefined) {
             let data5 = data.wipCommit;
             if (typeof data5 === "string") {
-              if (!pattern90.test(data5)) {
+              if (!pattern92.test(data5)) {
                 const err17 = {
                   instancePath: instancePath + "/wipCommit",
                   schemaPath: "#/oneOf/0/properties/wipCommit/pattern",
@@ -9744,7 +10073,7 @@ function validate60(
               const len1 = data8.length;
               for (let i2 = 0; i2 < len1; i2++) {
                 if (
-                  !validate57(data8[i2], {
+                  !validate59(data8[i2], {
                     instancePath: instancePath + "/stagedRequests/" + i2,
                     parentData: data8,
                     parentDataProperty: i2,
@@ -9752,7 +10081,7 @@ function validate60(
                     dynamicAnchors,
                   })
                 ) {
-                  vErrors = vErrors === null ? validate57.errors : vErrors.concat(validate57.errors);
+                  vErrors = vErrors === null ? validate59.errors : vErrors.concat(validate59.errors);
                   errors = vErrors.length;
                 }
               }
@@ -9794,7 +10123,7 @@ function validate60(
                 instancePath: instancePath + "/stopReason",
                 schemaPath: "#/oneOf/0/properties/stopReason/enum",
                 keyword: "enum",
-                params: { allowedValues: schema136.oneOf[0].properties.stopReason.enum },
+                params: { allowedValues: schema140.oneOf[0].properties.stopReason.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -9834,7 +10163,7 @@ function validate60(
                 instancePath: instancePath + "/turnOutcome",
                 schemaPath: "#/oneOf/0/properties/turnOutcome/enum",
                 keyword: "enum",
-                params: { allowedValues: schema136.oneOf[0].properties.turnOutcome.enum },
+                params: { allowedValues: schema140.oneOf[0].properties.turnOutcome.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -10050,7 +10379,7 @@ function validate60(
                 instancePath: instancePath + "/kind",
                 schemaPath: "#/oneOf/1/properties/kind/enum",
                 keyword: "enum",
-                params: { allowedValues: schema136.oneOf[1].properties.kind.enum },
+                params: { allowedValues: schema140.oneOf[1].properties.kind.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -10064,7 +10393,7 @@ function validate60(
           if (data.resetsAt !== undefined) {
             let data17 = data.resetsAt;
             if (typeof data17 === "string") {
-              if (!pattern93.test(data17)) {
+              if (!pattern95.test(data17)) {
                 const err39 = {
                   instancePath: instancePath + "/resetsAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -10113,7 +10442,7 @@ function validate60(
           if (data.wipCommit !== undefined) {
             let data18 = data.wipCommit;
             if (typeof data18 === "string") {
-              if (!pattern90.test(data18)) {
+              if (!pattern92.test(data18)) {
                 const err42 = {
                   instancePath: instancePath + "/wipCommit",
                   schemaPath: "#/oneOf/1/properties/wipCommit/pattern",
@@ -10207,13 +10536,13 @@ function validate60(
     }
     errors++;
   }
-  validate60.errors = vErrors;
+  validate62.errors = vErrors;
   evaluated0.props = props0;
   return errors === 0;
 }
-validate60.evaluated = { dynamicProps: true, dynamicItems: false };
-export const validateTurnReservationRequest = validate66;
-const schema142 = {
+validate62.evaluated = { dynamicProps: true, dynamicItems: false };
+export const validateTurnReservationRequest = validate68;
+const schema146 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:session:TurnReservationRequest:1",
   title: "TurnReservationRequest",
@@ -10230,14 +10559,14 @@ const schema142 = {
     fence: { $ref: "urn:factory:common:Fence:1" },
   },
 };
-function validate66(
+function validate68(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:session:TurnReservationRequest:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate66.evaluated;
+  const evaluated0 = validate68.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -10404,7 +10733,7 @@ function validate66(
     }
     errors++;
   }
-  validate66.errors = vErrors;
+  validate68.errors = vErrors;
   return errors === 0;
 }
-validate66.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+validate68.evaluated = { props: true, dynamicProps: false, dynamicItems: false };

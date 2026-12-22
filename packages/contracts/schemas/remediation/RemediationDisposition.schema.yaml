@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:remediation:RemediationDisposition:1
+title: RemediationDisposition
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Result of a remediation activity: the remediation record ID, state and completion timestamp.
+type: object
+additionalProperties: false
+required: [remediationId, state, completedAt]
+properties:
+  remediationId: { $ref: "urn:factory:common:Id:1" }
+  state: { type: string, enum: [applied, verified, pending] }
+  completedAt: { $ref: "urn:factory:common:Instant:1" }
