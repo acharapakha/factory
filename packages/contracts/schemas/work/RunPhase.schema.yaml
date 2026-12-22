@@ -1,0 +1,24 @@
+# Generated from domain-runs/machines/run.machine.json by contracts generate.
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:RunPhase:1
+title: RunPhase
+description: State of the run machine, or unknown when the reader has no reliable state.
+type: string
+enum:
+  - requested
+  - provisioning
+  - suspended
+  - idle
+  - failed
+  - in_turn
+  - awaiting_approval
+  - awaiting_input
+  - recovering
+  - stopping
+  - stopped
+  - cancelled
+  - superseded
+  - attached
+  - completed
+  - admitting
+  - unknown

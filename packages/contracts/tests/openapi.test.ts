@@ -80,7 +80,7 @@ test("the gate reports each missing schema and only ready operations are publish
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(rows.length, 54);
   const pending = rows.filter((row) => row.includes("pending: true"));
-  assert.equal(pending.length, 21);
+  assert.equal(pending.length, 20);
   for (const row of pending) {
     const id = row.split("\n")[0];
     const schema = row.match(/(?:input|output)SchemaId: (urn:factory:[^\s]+)/)?.[1];
@@ -114,6 +114,7 @@ test("the gate reports each missing schema and only ready operations are publish
           "human-steps",
           "human-steps/{id}",
           "human-steps/{id}/reports",
+          "work/{id}",
           "work/{id}/context",
           "work/{id}/spend",
           "commands/{commandId}",
@@ -216,9 +217,9 @@ test("lease and resource operations share tool contracts and keep privileged com
 });
 
 test("a read cannot publish an unrelated result", () => {
-  const pending = "urn:factory:work:WorkStatus:1\n    pending: true";
+  const status = "urn:factory:work:WorkStatus:1";
   for (const shape of ["common:Id", "work:ItemLink", "work:LinkedOutcome"])
-    assert.deepEqual(check(pending, `urn:factory:${shape}:1`), ["target"], shape);
+    assert.deepEqual(check(status, `urn:factory:${shape}:1`), ["target"], shape);
   assert.deepEqual(
     check("urn:factory:session:AttachInstructions:1\n    pending: true", "urn:factory:evidence:WorkContext:1"),
     ["target"],
@@ -249,7 +250,7 @@ function generated(text: string, exercise: string) {
     const r = spawnSync(process.execPath, [CLI, "generate", "--root", dir], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     cpSync(join(PACKAGE, "fixtures/valid/commands/CommandReceipt/accepted-pending.json"), join(dir, "receipt.json"));
-    cpSync(join(PACKAGE, "fixtures/valid/evidence/WorkContext/briefing.json"), join(dir, "context.json"));
+    cpSync(join(PACKAGE, "fixtures/valid/work/WorkStatus/waiting.json"), join(dir, "status.json"));
     const run = spawnSync(
       process.execPath,
       [
@@ -259,7 +260,7 @@ function generated(text: string, exercise: string) {
       import assert from "node:assert/strict";
       import { createClient } from "./src/sdk.ts";
       import fixture from "./receipt.json" with {type:"json"};
-      import context from "./context.json" with {type:"json"};
+      import status from "./status.json" with {type:"json"};
       const client=createClient({baseUrl:"https://factory.example",token:"example",projectId:"proj-1"});
       ${exercise}
     `,
@@ -295,13 +296,16 @@ test("locals and keywords can be emitted as client methods", () => {
   );
 });
 
-test("a newly served item read must match its path even without a query", () => {
+// Why: a cached response for a different item or project must never populate the current summary.
+test("the work status client binds the result to the requested project and item", () => {
   generated(
-    operations.replace("urn:factory:work:WorkStatus:1\n    pending: true", "urn:factory:evidence:WorkContext:1"),
+    operations,
     `
-    globalThis.fetch=async ()=>Response.json(context.value);
-    assert.deepEqual(await client.getWorkStatus("item-1"),context.value);
+    globalThis.fetch=async ()=>Response.json(status.value);
+    assert.deepEqual(await client.getWorkStatus("item-1"),status.value);
     await assert.rejects(client.getWorkStatus("other"),/Invalid response target/);
+    globalThis.fetch=async ()=>Response.json({...status.value, projectId:"other"});
+    await assert.rejects(client.getWorkStatus("item-1"),/invalid/i);
   `,
   );
 });

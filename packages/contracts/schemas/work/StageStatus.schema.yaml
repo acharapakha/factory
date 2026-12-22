@@ -1,0 +1,16 @@
+# Generated from domain-work/machines/stage_traversal.machine.json by contracts generate.
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:StageStatus:1
+title: StageStatus
+description: State of the stage_traversal machine, or unknown when the reader
+  has no reliable state.
+type: string
+enum:
+  - pending
+  - resolving_runtime
+  - planning
+  - running
+  - blocked_runtime
+  - gating
+  - exited
+  - unknown

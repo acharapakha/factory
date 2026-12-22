@@ -372,14 +372,19 @@ export type { ArchitectureOutcomeRef } from "./types/work/ArchitectureOutcomeRef
 export type { CancelWork } from "./types/work/CancelWork.ts";
 export type { Dissent } from "./types/work/Dissent.ts";
 export type { ItemLink } from "./types/work/ItemLink.ts";
+export type { ItemStatus } from "./types/work/ItemStatus.ts";
 export type { LineageGrant } from "./types/work/LineageGrant.ts";
 export type { LinkedOutcome } from "./types/work/LinkedOutcome.ts";
 export type { OutcomeInputs } from "./types/work/OutcomeInputs.ts";
 export type { PauseWork } from "./types/work/PauseWork.ts";
 export type { ResumeWork } from "./types/work/ResumeWork.ts";
+export type { RunPhase } from "./types/work/RunPhase.ts";
+export type { StageStatus } from "./types/work/StageStatus.ts";
 export type { StopWork } from "./types/work/StopWork.ts";
 export type { SubmitSteer } from "./types/work/SubmitSteer.ts";
+export type { TaskStatus } from "./types/work/TaskStatus.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
+export type { WorkStatus } from "./types/work/WorkStatus.ts";
 export { validateBootstrapProblem, validateVersionsResponse } from "./validators/bootstrap.js";
 export { validateAssessmentInput } from "./validators/check-in.js";
 export {
@@ -800,12 +805,17 @@ export {
   validateCancelWork,
   validateDissent,
   validateItemLink,
+  validateItemStatus,
   validateLineageGrant,
   validateLinkedOutcome,
   validateOutcomeInputs,
   validatePauseWork,
   validateResumeWork,
+  validateRunPhase,
+  validateStageStatus,
   validateStopWork,
   validateSubmitSteer,
+  validateTaskStatus,
   validateWorkDefinition,
+  validateWorkStatus,
 } from "./validators/work.js";

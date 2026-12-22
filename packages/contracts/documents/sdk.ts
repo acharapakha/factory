@@ -68,6 +68,7 @@ import {
   validateResumeWork,
   validateStopWork,
   validateSubmitSteer,
+  validateWorkStatus,
 } from "../generated/validators/work.js";
 import type { Command } from "../src/generics.ts";
 import {
@@ -86,6 +87,16 @@ export function createClient(options: ClientOptions) {
   const operations = {
     async getVersions(call?: CallOptions) {
       return request("/versions", "GET", 200, validateVersionsResponse, call);
+    },
+    async getWorkStatus(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}`,
+        "GET",
+        200,
+        validateWorkStatus,
+        call,
+        (result) => result.itemId === id,
+      );
     },
     async getWorkContext(id: string, depth: WorkContext["depth"], call?: CallOptions) {
       if (!["summary", "decisions", "full"].includes(depth)) throw new TypeError("Invalid request");

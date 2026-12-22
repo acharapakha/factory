@@ -2245,6 +2245,12 @@
       "major": 1,
       "digest": "sha256:25cc16fecc299d35e2ac724c47fb1f284f2e3aaeecff557c828ff00ddc219334"
     },
+    "urn:factory:work:ItemStatus:1": {
+      "family": "work",
+      "name": "ItemStatus",
+      "major": 1,
+      "digest": "sha256:f83a57388257ab6ac7468f032d448349894679e6b9a3911a3eb7aff6428132fd"
+    },
     "urn:factory:work:LineageGrant:1": {
       "family": "work",
       "name": "LineageGrant",
@@ -2275,6 +2281,18 @@
       "major": 1,
       "digest": "sha256:55c757fc85f489f57f01d7d9137b5be10b932ebc00e3b3eed3135e9f7d4949c2"
     },
+    "urn:factory:work:RunPhase:1": {
+      "family": "work",
+      "name": "RunPhase",
+      "major": 1,
+      "digest": "sha256:6883728569977e58fd0a03b9578d89b326ca8e81035fb8d046c639753a02b71e"
+    },
+    "urn:factory:work:StageStatus:1": {
+      "family": "work",
+      "name": "StageStatus",
+      "major": 1,
+      "digest": "sha256:cdc1717b1df20e182393673a16dabc1b8c8791be7395532fe707ec5a67364047"
+    },
     "urn:factory:work:StopWork:1": {
       "family": "work",
       "name": "StopWork",
@@ -2287,11 +2305,23 @@
       "major": 1,
       "digest": "sha256:450e4bf11a3a9dda2c7419584fd67b1bf9c17c5fcfdb00ad5fd2b96ef2318585"
     },
+    "urn:factory:work:TaskStatus:1": {
+      "family": "work",
+      "name": "TaskStatus",
+      "major": 1,
+      "digest": "sha256:ef056481c41c1a9e0144e719931b3019269289a81e089c7315b69db2ef1f1cac"
+    },
     "urn:factory:work:WorkDefinition:1": {
       "family": "work",
       "name": "WorkDefinition",
       "major": 1,
       "digest": "sha256:473750c8496426f760546c981026d037e9f4b1b213afd3ecf81de54c57abfb73"
+    },
+    "urn:factory:work:WorkStatus:1": {
+      "family": "work",
+      "name": "WorkStatus",
+      "major": 1,
+      "digest": "sha256:e187ca3fe7638add89de129b7e72d7db261c1d2476de1fbac0cffb65c180b1bd"
     }
   },
   "declarations": [
@@ -4790,6 +4820,25 @@
       "outputDigest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b"
     },
     {
+      "operationId": "GetWorkStatus",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}",
+      "actors": ["reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:WorkStatus:1",
+      "outputDigest": "sha256:e187ca3fe7638add89de129b7e72d7db261c1d2476de1fbac0cffb65c180b1bd"
+    },
+    {
       "operationId": "HumanReport",
       "method": "POST",
       "path": "/v1/projects/{projectId}/human-steps/{id}/reports",
@@ -5248,6 +5297,7 @@
     "work-graph",
     "work-path-guarded",
     "work-predicates-cover",
-    "work-refs-resolve"
+    "work-refs-resolve",
+    "work-status"
   ]
 }

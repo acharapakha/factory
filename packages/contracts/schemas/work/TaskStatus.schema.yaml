@@ -1,0 +1,22 @@
+# Generated from domain-work/machines/task.machine.json by contracts generate.
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:TaskStatus:1
+title: TaskStatus
+description: State of the task machine, or unknown when the reader has no reliable state.
+type: string
+enum:
+  - pending
+  - ready
+  - running
+  - waiting_capacity
+  - waiting_lease
+  - waiting_answer
+  - waiting_approval
+  - waiting_human_step
+  - waiting_linked_item
+  - waiting_quota
+  - waiting_credential
+  - done
+  - failed
+  - cancelled
+  - unknown

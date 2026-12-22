@@ -51,6 +51,7 @@ test("only ready routes are callable, with scoped paths, queries and one depreca
     "getSpend",
     "getVersions",
     "getWorkContext",
+    "getWorkStatus",
     "humanReport",
     "issueApprovalChallenge",
     "listHumanSteps",

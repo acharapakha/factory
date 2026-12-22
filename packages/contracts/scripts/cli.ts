@@ -8,12 +8,13 @@ import { CHECKS, DOCUMENT_SOURCES, type Finding, formatFinding, runChecks } from
 import { writeDocuments } from "./documents.ts";
 import { writeGenerated } from "./generate.ts";
 import { checkPack } from "./packs.ts";
+import { workStates } from "./work-states.ts";
 
 const USAGE = `Usage: contracts <command> [options]
 
   check-pack [--mode authoring|activate] <dir>  Validate a pack (default: authoring)
-  generate  Rewrite generated/ from schemas/ (types, validators), formatted with Biome, and
-            documents/ from the catalogues
+  generate  Derive work states from machine files, then rewrite generated/ from schemas/
+            (types, validators) and documents/ from the catalogues
             [--root <dir>]     package to generate (default: this package)
   check     Run the gate; prints one line per finding: <check> <rule> <file>: <what>. <fix>
             [--only <check>]   one of: ${[...CHECKS.keys()].join(", ")}
@@ -77,6 +78,7 @@ async function main(argv: readonly string[]): Promise<void> {
   if (command === "generate") {
     if (values.only !== undefined || values.json) fail("generate takes only --root");
     try {
+      workStates(values.root, true);
       const count = await writeGenerated(values.root);
       process.stdout.write(`contracts: wrote ${count} file(s) to generated/\n`);
       const documents = writeDocuments(values.root, DOCUMENT_SOURCES);

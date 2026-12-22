@@ -1,0 +1,104 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:WorkStatus:1
+title: WorkStatus
+description: >-
+  The reader's view of one item. Include only authorized records and identifiers. Filter before
+  limiting each list. omitted is the exact number of additional visible rows, excluding hidden
+  rows. Use the unknown variant when coverage cannot be established. Only a known empty list
+  with zero omitted establishes absence in this view. Missing optional facts are unknown or
+  inapplicable. Neither absence nor a wait establishes completion.
+type: object
+additionalProperties: false
+required: [projectId, itemId, status, tasks, openSteers]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  status: { $ref: "urn:factory:work:ItemStatus:1" }
+  workTypeId: { $ref: "urn:factory:common:Id:1" }
+  lastTransition: { $ref: "urn:factory:pipeline:TransitionRecordReceipt:1" }
+  stage:
+    description: Current traversal when known. A return to a stage has its own sequence.
+    type: object
+    additionalProperties: false
+    required: [stageId, traversalSeq, state]
+    properties:
+      stageId: { $ref: "urn:factory:common:Id:1" }
+      traversalSeq: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      state: { $ref: "urn:factory:work:StageStatus:1" }
+  tasks:
+    description: >-
+      One row per visible assignment in the traversal. Task state names the wait, including
+      a linked-item wait without disclosing its target. The run is the one held by the task,
+      possibly retained for reuse. Its phase independently reports run waits.
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: unknown }
+      - type: object
+        additionalProperties: false
+        required: [variant, items, omitted]
+        properties:
+          variant: { const: known }
+          items:
+            type: array
+            maxItems: 200
+            items:
+              type: object
+              additionalProperties: false
+              required: [assignmentId, state]
+              properties:
+                assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+                state: { $ref: "urn:factory:work:TaskStatus:1" }
+                run:
+                  type: object
+                  additionalProperties: false
+                  required: [runId, phase]
+                  properties:
+                    runId: { $ref: "urn:factory:common:RunId:1" }
+                    phase: { $ref: "urn:factory:work:RunPhase:1" }
+          omitted: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  openSteers:
+    description: Visible open steer messages, identified once each without their bodies or recipients.
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: unknown }
+      - type: object
+        additionalProperties: false
+        required: [variant, items, omitted]
+        properties:
+          variant: { const: known }
+          items:
+            type: array
+            maxItems: 200
+            items:
+              type: object
+              additionalProperties: false
+              required: [messageId, createdAt]
+              properties:
+                messageId: { $ref: "urn:factory:common:Id:1" }
+                createdAt: { $ref: "urn:factory:common:Instant:1" }
+          omitted: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  spend:
+    description: >-
+      Measured totals by currency from this item's own complete SpendRollup. Omit unless
+      usage access and direct measurement of the full cost are established. Absence never
+      means zero. The spend read carries the detailed breakdown and any gaps.
+    type: object
+    additionalProperties: false
+    required: [totalsByCurrency, omitted]
+    properties:
+      totalsByCurrency:
+        type: array
+        minItems: 1
+        maxItems: 200
+        items: { $ref: "urn:factory:usage:SpendTotal:1" }
+      omitted: { type: integer, minimum: 0, maximum: 9007199254740991 }

@@ -15,6 +15,7 @@ export const WORK_RULES = [
   "compatibility-evidence",
   "intake-source-bound",
   "intake-disposition",
+  "work-status",
   "work-refs-resolve",
   "work-edges",
   "work-graph",
@@ -902,6 +903,28 @@ function packPresetWidening(node: Node, path: string): Violation[] {
   ];
 }
 
+/** A status describes a single item, with one row per assignment and steer and only measured spend. */
+function workStatus(node: Node, path: string): Violation[] {
+  const { itemId, tasks, openSteers, lastTransition, spend } = node;
+  if (typeof itemId !== "string" || !isRecord(tasks) || !isRecord(openSteers)) return [];
+  const out: Violation[] = [];
+  if (isRecord(lastTransition) && lastTransition.itemId !== itemId) {
+    out.push({ rule: "work-status", path: `${path}/lastTransition`, what: "the transition belongs to another item" });
+  }
+  for (const [section, list, key] of [
+    ["tasks", tasks, "assignmentId"],
+    ["openSteers", openSteers, "messageId"],
+  ] as const) {
+    if (repeats(records(list.items).map((row) => String(row[key]))).length) {
+      out.push({ rule: "work-status", path: `${path}/${section}/items`, what: `duplicate ${key}` });
+    }
+  }
+  if (isRecord(spend) && records(spend.totalsByCurrency).some((row) => row.measurementQuality !== "measured")) {
+    out.push({ rule: "work-status", path: `${path}/spend`, what: "every cost must be measured" });
+  }
+  return out;
+}
+
 /** Every rule of this file, on one object; `meter` counts the graph rules' steps. */
 export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 0 }): RuleViolation[] {
   return [
@@ -914,6 +937,7 @@ export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 
     ...compatibilityEvidence(node, path),
     ...intakeSourceBound(node, path),
     ...intakeDisposition(node, path),
+    ...workStatus(node, path),
     ...workDefinition(node, path, meter),
     ...linkNotSelf(node, path),
     ...linkedOutcome(node, path),
