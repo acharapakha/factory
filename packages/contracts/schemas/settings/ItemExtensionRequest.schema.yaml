@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:settings:ItemExtensionRequest:1
+title: ItemExtensionRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Input to settings.recordItemExtension.v1: record a cited per-item settings extension.
+type: object
+additionalProperties: false
+required: [projectId, itemId, extensionKey, valueRef, citationRef]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  extensionKey: { $ref: "urn:factory:settings:SettingsKey:1" }
+  valueRef: { $ref: "urn:factory:common:Id:1" }
+  citationRef: { $ref: "urn:factory:common:Id:1" }

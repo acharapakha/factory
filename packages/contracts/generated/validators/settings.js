@@ -1,17 +1,876 @@
-import * as req0__ns from "ajv/dist/runtime/ucs2length.js";
+import * as req0__ns from "../../src/formats.ts";
 
 const req0 = req0__ns.default ?? req0__ns;
 
-import * as req1__ns from "ajv/dist/runtime/equal.js";
+import * as req1__ns from "ajv/dist/runtime/ucs2length.js";
 
 const req1 = req1__ns.default ?? req1__ns;
 
-import * as req2__ns from "../../src/formats.ts";
+import * as req2__ns from "ajv/dist/runtime/equal.js";
 
 const req2 = req2__ns.default ?? req2__ns;
 ("use strict");
-export const validatePolicyWidenDelta = validate20;
+export const validateItemExtensionReceipt = validate20;
 const schema31 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:settings:ItemExtensionReceipt:1",
+  title: "ItemExtensionReceipt",
+  $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+  description: "Result of settings.recordItemExtension.v1: the recorded extension ID, revision and timestamp.",
+  type: "object",
+  additionalProperties: false,
+  required: ["extensionId", "revision", "recordedAt"],
+  properties: {
+    extensionId: { $ref: "urn:factory:common:Id:1" },
+    revision: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+    recordedAt: { $ref: "urn:factory:common:Instant:1" },
+  },
+};
+const schema32 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:common:Id:1",
+  title: "Id",
+  description:
+    "An opaque identifier with no kernel brand. ASCII only, so a digest never depends on Unicode normalization.",
+  type: "string",
+  pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+};
+const schema33 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:common:Instant:1",
+  title: "Instant",
+  description:
+    "A UTC instant in its one spelling, exactly what Date.prototype.toISOString produces. The wire form is this string, not the kernel Instant (epoch milliseconds).",
+  type: "string",
+  format: "date-time",
+  pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+};
+const pattern4 = new RegExp("^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
+const pattern5 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
+const formats0 = req0["date-time"];
+function validate20(
+  data,
+  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
+) {
+  /*# sourceURL="urn:factory:settings:ItemExtensionReceipt:1" */
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate20.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    if (data.extensionId === undefined) {
+      const err0 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "extensionId" },
+        message: "must have required property '" + "extensionId" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+    if (data.revision === undefined) {
+      const err1 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "revision" },
+        message: "must have required property '" + "revision" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err1];
+      } else {
+        vErrors.push(err1);
+      }
+      errors++;
+    }
+    if (data.recordedAt === undefined) {
+      const err2 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "recordedAt" },
+        message: "must have required property '" + "recordedAt" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err2];
+      } else {
+        vErrors.push(err2);
+      }
+      errors++;
+    }
+    for (const key0 in data) {
+      if (!(key0 === "extensionId" || key0 === "revision" || key0 === "recordedAt")) {
+        const err3 = {
+          instancePath,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
+        };
+        if (vErrors === null) {
+          vErrors = [err3];
+        } else {
+          vErrors.push(err3);
+        }
+        errors++;
+      }
+    }
+    if (data.extensionId !== undefined) {
+      let data0 = data.extensionId;
+      if (typeof data0 === "string") {
+        if (!pattern4.test(data0)) {
+          const err4 = {
+            instancePath: instancePath + "/extensionId",
+            schemaPath: "urn:factory:common:Id:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err4];
+          } else {
+            vErrors.push(err4);
+          }
+          errors++;
+        }
+      } else {
+        const err5 = {
+          instancePath: instancePath + "/extensionId",
+          schemaPath: "urn:factory:common:Id:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err5];
+        } else {
+          vErrors.push(err5);
+        }
+        errors++;
+      }
+    }
+    if (data.revision !== undefined) {
+      let data1 = data.revision;
+      if (!(typeof data1 == "number" && !(data1 % 1) && !isNaN(data1) && isFinite(data1))) {
+        const err6 = {
+          instancePath: instancePath + "/revision",
+          schemaPath: "#/properties/revision/type",
+          keyword: "type",
+          params: { type: "integer" },
+          message: "must be integer",
+        };
+        if (vErrors === null) {
+          vErrors = [err6];
+        } else {
+          vErrors.push(err6);
+        }
+        errors++;
+      }
+      if (typeof data1 == "number" && isFinite(data1)) {
+        if (data1 > 9007199254740991 || isNaN(data1)) {
+          const err7 = {
+            instancePath: instancePath + "/revision",
+            schemaPath: "#/properties/revision/maximum",
+            keyword: "maximum",
+            params: { comparison: "<=", limit: 9007199254740991 },
+            message: "must be <= 9007199254740991",
+          };
+          if (vErrors === null) {
+            vErrors = [err7];
+          } else {
+            vErrors.push(err7);
+          }
+          errors++;
+        }
+        if (data1 < 0 || isNaN(data1)) {
+          const err8 = {
+            instancePath: instancePath + "/revision",
+            schemaPath: "#/properties/revision/minimum",
+            keyword: "minimum",
+            params: { comparison: ">=", limit: 0 },
+            message: "must be >= 0",
+          };
+          if (vErrors === null) {
+            vErrors = [err8];
+          } else {
+            vErrors.push(err8);
+          }
+          errors++;
+        }
+      }
+    }
+    if (data.recordedAt !== undefined) {
+      let data2 = data.recordedAt;
+      if (typeof data2 === "string") {
+        if (!pattern5.test(data2)) {
+          const err9 = {
+            instancePath: instancePath + "/recordedAt",
+            schemaPath: "urn:factory:common:Instant:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" },
+            message: 'must match pattern "' + "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err9];
+          } else {
+            vErrors.push(err9);
+          }
+          errors++;
+        }
+        if (!formats0(data2)) {
+          const err10 = {
+            instancePath: instancePath + "/recordedAt",
+            schemaPath: "urn:factory:common:Instant:1/format",
+            keyword: "format",
+            params: { format: "date-time" },
+            message: 'must match format "' + "date-time" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err10];
+          } else {
+            vErrors.push(err10);
+          }
+          errors++;
+        }
+      } else {
+        const err11 = {
+          instancePath: instancePath + "/recordedAt",
+          schemaPath: "urn:factory:common:Instant:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err11];
+        } else {
+          vErrors.push(err11);
+        }
+        errors++;
+      }
+    }
+  } else {
+    const err12 = {
+      instancePath,
+      schemaPath: "#/type",
+      keyword: "type",
+      params: { type: "object" },
+      message: "must be object",
+    };
+    if (vErrors === null) {
+      vErrors = [err12];
+    } else {
+      vErrors.push(err12);
+    }
+    errors++;
+  }
+  validate20.errors = vErrors;
+  return errors === 0;
+}
+validate20.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateItemExtensionRequest = validate21;
+const schema34 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:settings:ItemExtensionRequest:1",
+  title: "ItemExtensionRequest",
+  $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+  description: "Input to settings.recordItemExtension.v1: record a cited per-item settings extension.",
+  type: "object",
+  additionalProperties: false,
+  required: ["projectId", "itemId", "extensionKey", "valueRef", "citationRef"],
+  properties: {
+    projectId: { $ref: "urn:factory:common:ProjectId:1" },
+    itemId: { $ref: "urn:factory:common:ItemId:1" },
+    extensionKey: { $ref: "urn:factory:settings:SettingsKey:1" },
+    valueRef: { $ref: "urn:factory:common:Id:1" },
+    citationRef: { $ref: "urn:factory:common:Id:1" },
+  },
+};
+const schema35 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:common:ProjectId:1",
+  title: "ProjectId",
+  description:
+    "The project an object belongs to (kernel ProjectId). Every project record and every nested reference carries it.",
+  type: "string",
+  pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+  "x-factory-brand": "ProjectId",
+};
+const schema36 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:common:ItemId:1",
+  title: "ItemId",
+  description: "A work item (kernel ItemId).",
+  type: "string",
+  pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+  "x-factory-brand": "ItemId",
+};
+const schema37 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:settings:SettingsKey:1",
+  title: "SettingsKey",
+  description: "A key of the settings catalogue; a template key names the whole map.",
+  type: "string",
+  enum: [
+    "project.skills.follow",
+    "project.skills.source",
+    "runtime.resolve_at",
+    "project.work_types.{id}.pack_version",
+    "pack.work_type.{id}.migrate_in_flight",
+    "promotion.strategy.{kind}",
+    "machine.release.channel",
+    "project.release.allow_canary",
+    "user.release.canary_scope",
+    "user.release.promote_after",
+    "user.release.rollback_on",
+    "user.release.auto_rollback",
+    "user.release.max_live_builds",
+    "user.evals.schedule",
+    "providers.cli_update_cadence",
+    "contracts.supported_majors",
+    "machine.parallelism.max_sessions",
+    "machine.parallelism.provider.claude",
+    "machine.parallelism.provider.codex",
+    "machine.parallelism.provider.agy",
+    "machine.concurrency.communicator_reserve",
+    "user.parallelism.global_max",
+    "project.parallelism.max_sessions",
+    "project.parallelism.per_item",
+    "leases.max_wait_hold",
+    "items.max_lineage_depth",
+    "work_type.{id}.loop_caps.{edge}",
+    "limits.max_transitions",
+    "poc.box_action",
+    "poc.time_box",
+    "bug.needs_info.auto_close_after",
+    "intake.self_improvement.enabled",
+    "project.intake.untrusted_comments",
+    "project.missing_credential.route",
+    "project.release.on_partial",
+    "project.incident.auto_rollback",
+    "run.turns_per_history",
+    "run.idle_sandbox_ttl",
+    "run.max_recoveries",
+    "run.on_backbone_unavailable",
+    "item.history_soft_limit",
+    "pack.runs.resume_policy",
+    "channel.delivery",
+    "redirect_on_dead_addressee",
+    "channel.ask_deadline",
+    "channel.spawn_on_ask",
+    "project.channel.steer_from_roles",
+    "project.steer.verify",
+    "project.steer.on_violation",
+    "user.attach.default_mode",
+    "project.attach.interactive_allowed",
+    "machine.attach.transport",
+    "user.communication.steer_confirm",
+    "communicator.live_checkin",
+    "spend.warn_thresholds",
+    "spend.hard_cap",
+    "check_in.triggers",
+    "human_step.remind_schedule",
+    "machine.providers.claude.cli_version",
+    "machine.providers.codex.cli_version",
+    "machine.providers.agy.cli_version",
+    "machine.providers.claude.self_test",
+    "machine.providers.codex.self_test",
+    "machine.providers.agy.self_test",
+    "machine.providers.claude",
+    "machine.providers.codex",
+    "machine.providers.agy",
+    "machine.capabilities",
+    "user.model_profiles.{id}",
+    "project.bindings.{role}",
+    "project.bindings.removal_mode",
+    "failover.wait_under",
+    "failover.on_exhausted",
+    "project.placement",
+    "policy.preset",
+    "policy.hard_deny",
+    "policy.protected_paths",
+    "policy.approval.action_ttl",
+    "policy.cache_max_age",
+    "policy.approval.t2_quorum_allowed",
+    "approvals.approver",
+    "approvals.structured_facts_model",
+    "project.ship_gate.policy",
+    "project.boundary",
+    "project.trust.sources",
+    "taint.pinned_dependencies",
+    "ci.tainted_mode",
+    "project.ci.runners",
+    "research.sensitive_web",
+    "research.release.max_bytes",
+    "research.trusted_origins",
+    "policy.research.mode",
+    "secrets.on_detect",
+    "project.knowledge.shared_scopes",
+    "temporal.namespace_mode",
+    "evidence.commit_timeout",
+    "evidence.journal.max_bytes",
+    "evidence.journal.ingest_interval",
+    "reconcile.interval",
+    "recovery.boot_deadline",
+    "outbox.relay_interval",
+    "outbox.stale_after",
+    "outbox.retention",
+    "retention.transcripts",
+    "retention.summaries",
+    "observability.capture_content",
+    "observability.trace_retention",
+    "usage.quota.stale_after",
+    "ledger.chain",
+    "artifacts.root",
+    "decide.local.endpoint",
+    "decide.local.model",
+    "decide.chains.{kind}",
+    "decide.thresholds.{kind}",
+    "decide.ship_gate.quorum_voters",
+    "auth.allow_token_in_sandbox.claude",
+    "auth.allow_token_in_sandbox.codex",
+    "auth.allow_token_in_sandbox.agy",
+    "decide.hosted.enabled",
+    "policy.widen.{ruleId}",
+  ],
+};
+function validate21(
+  data,
+  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
+) {
+  /*# sourceURL="urn:factory:settings:ItemExtensionRequest:1" */
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate21.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    if (data.projectId === undefined) {
+      const err0 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "projectId" },
+        message: "must have required property '" + "projectId" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+    if (data.itemId === undefined) {
+      const err1 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "itemId" },
+        message: "must have required property '" + "itemId" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err1];
+      } else {
+        vErrors.push(err1);
+      }
+      errors++;
+    }
+    if (data.extensionKey === undefined) {
+      const err2 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "extensionKey" },
+        message: "must have required property '" + "extensionKey" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err2];
+      } else {
+        vErrors.push(err2);
+      }
+      errors++;
+    }
+    if (data.valueRef === undefined) {
+      const err3 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "valueRef" },
+        message: "must have required property '" + "valueRef" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err3];
+      } else {
+        vErrors.push(err3);
+      }
+      errors++;
+    }
+    if (data.citationRef === undefined) {
+      const err4 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "citationRef" },
+        message: "must have required property '" + "citationRef" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err4];
+      } else {
+        vErrors.push(err4);
+      }
+      errors++;
+    }
+    for (const key0 in data) {
+      if (
+        !(
+          key0 === "projectId" ||
+          key0 === "itemId" ||
+          key0 === "extensionKey" ||
+          key0 === "valueRef" ||
+          key0 === "citationRef"
+        )
+      ) {
+        const err5 = {
+          instancePath,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
+        };
+        if (vErrors === null) {
+          vErrors = [err5];
+        } else {
+          vErrors.push(err5);
+        }
+        errors++;
+      }
+    }
+    if (data.projectId !== undefined) {
+      let data0 = data.projectId;
+      if (typeof data0 === "string") {
+        if (!pattern4.test(data0)) {
+          const err6 = {
+            instancePath: instancePath + "/projectId",
+            schemaPath: "urn:factory:common:ProjectId:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err6];
+          } else {
+            vErrors.push(err6);
+          }
+          errors++;
+        }
+      } else {
+        const err7 = {
+          instancePath: instancePath + "/projectId",
+          schemaPath: "urn:factory:common:ProjectId:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err7];
+        } else {
+          vErrors.push(err7);
+        }
+        errors++;
+      }
+    }
+    if (data.itemId !== undefined) {
+      let data1 = data.itemId;
+      if (typeof data1 === "string") {
+        if (!pattern4.test(data1)) {
+          const err8 = {
+            instancePath: instancePath + "/itemId",
+            schemaPath: "urn:factory:common:ItemId:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err8];
+          } else {
+            vErrors.push(err8);
+          }
+          errors++;
+        }
+      } else {
+        const err9 = {
+          instancePath: instancePath + "/itemId",
+          schemaPath: "urn:factory:common:ItemId:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err9];
+        } else {
+          vErrors.push(err9);
+        }
+        errors++;
+      }
+    }
+    if (data.extensionKey !== undefined) {
+      let data2 = data.extensionKey;
+      if (typeof data2 !== "string") {
+        const err10 = {
+          instancePath: instancePath + "/extensionKey",
+          schemaPath: "urn:factory:settings:SettingsKey:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err10];
+        } else {
+          vErrors.push(err10);
+        }
+        errors++;
+      }
+      if (
+        !(
+          data2 === "project.skills.follow" ||
+          data2 === "project.skills.source" ||
+          data2 === "runtime.resolve_at" ||
+          data2 === "project.work_types.{id}.pack_version" ||
+          data2 === "pack.work_type.{id}.migrate_in_flight" ||
+          data2 === "promotion.strategy.{kind}" ||
+          data2 === "machine.release.channel" ||
+          data2 === "project.release.allow_canary" ||
+          data2 === "user.release.canary_scope" ||
+          data2 === "user.release.promote_after" ||
+          data2 === "user.release.rollback_on" ||
+          data2 === "user.release.auto_rollback" ||
+          data2 === "user.release.max_live_builds" ||
+          data2 === "user.evals.schedule" ||
+          data2 === "providers.cli_update_cadence" ||
+          data2 === "contracts.supported_majors" ||
+          data2 === "machine.parallelism.max_sessions" ||
+          data2 === "machine.parallelism.provider.claude" ||
+          data2 === "machine.parallelism.provider.codex" ||
+          data2 === "machine.parallelism.provider.agy" ||
+          data2 === "machine.concurrency.communicator_reserve" ||
+          data2 === "user.parallelism.global_max" ||
+          data2 === "project.parallelism.max_sessions" ||
+          data2 === "project.parallelism.per_item" ||
+          data2 === "leases.max_wait_hold" ||
+          data2 === "items.max_lineage_depth" ||
+          data2 === "work_type.{id}.loop_caps.{edge}" ||
+          data2 === "limits.max_transitions" ||
+          data2 === "poc.box_action" ||
+          data2 === "poc.time_box" ||
+          data2 === "bug.needs_info.auto_close_after" ||
+          data2 === "intake.self_improvement.enabled" ||
+          data2 === "project.intake.untrusted_comments" ||
+          data2 === "project.missing_credential.route" ||
+          data2 === "project.release.on_partial" ||
+          data2 === "project.incident.auto_rollback" ||
+          data2 === "run.turns_per_history" ||
+          data2 === "run.idle_sandbox_ttl" ||
+          data2 === "run.max_recoveries" ||
+          data2 === "run.on_backbone_unavailable" ||
+          data2 === "item.history_soft_limit" ||
+          data2 === "pack.runs.resume_policy" ||
+          data2 === "channel.delivery" ||
+          data2 === "redirect_on_dead_addressee" ||
+          data2 === "channel.ask_deadline" ||
+          data2 === "channel.spawn_on_ask" ||
+          data2 === "project.channel.steer_from_roles" ||
+          data2 === "project.steer.verify" ||
+          data2 === "project.steer.on_violation" ||
+          data2 === "user.attach.default_mode" ||
+          data2 === "project.attach.interactive_allowed" ||
+          data2 === "machine.attach.transport" ||
+          data2 === "user.communication.steer_confirm" ||
+          data2 === "communicator.live_checkin" ||
+          data2 === "spend.warn_thresholds" ||
+          data2 === "spend.hard_cap" ||
+          data2 === "check_in.triggers" ||
+          data2 === "human_step.remind_schedule" ||
+          data2 === "machine.providers.claude.cli_version" ||
+          data2 === "machine.providers.codex.cli_version" ||
+          data2 === "machine.providers.agy.cli_version" ||
+          data2 === "machine.providers.claude.self_test" ||
+          data2 === "machine.providers.codex.self_test" ||
+          data2 === "machine.providers.agy.self_test" ||
+          data2 === "machine.providers.claude" ||
+          data2 === "machine.providers.codex" ||
+          data2 === "machine.providers.agy" ||
+          data2 === "machine.capabilities" ||
+          data2 === "user.model_profiles.{id}" ||
+          data2 === "project.bindings.{role}" ||
+          data2 === "project.bindings.removal_mode" ||
+          data2 === "failover.wait_under" ||
+          data2 === "failover.on_exhausted" ||
+          data2 === "project.placement" ||
+          data2 === "policy.preset" ||
+          data2 === "policy.hard_deny" ||
+          data2 === "policy.protected_paths" ||
+          data2 === "policy.approval.action_ttl" ||
+          data2 === "policy.cache_max_age" ||
+          data2 === "policy.approval.t2_quorum_allowed" ||
+          data2 === "approvals.approver" ||
+          data2 === "approvals.structured_facts_model" ||
+          data2 === "project.ship_gate.policy" ||
+          data2 === "project.boundary" ||
+          data2 === "project.trust.sources" ||
+          data2 === "taint.pinned_dependencies" ||
+          data2 === "ci.tainted_mode" ||
+          data2 === "project.ci.runners" ||
+          data2 === "research.sensitive_web" ||
+          data2 === "research.release.max_bytes" ||
+          data2 === "research.trusted_origins" ||
+          data2 === "policy.research.mode" ||
+          data2 === "secrets.on_detect" ||
+          data2 === "project.knowledge.shared_scopes" ||
+          data2 === "temporal.namespace_mode" ||
+          data2 === "evidence.commit_timeout" ||
+          data2 === "evidence.journal.max_bytes" ||
+          data2 === "evidence.journal.ingest_interval" ||
+          data2 === "reconcile.interval" ||
+          data2 === "recovery.boot_deadline" ||
+          data2 === "outbox.relay_interval" ||
+          data2 === "outbox.stale_after" ||
+          data2 === "outbox.retention" ||
+          data2 === "retention.transcripts" ||
+          data2 === "retention.summaries" ||
+          data2 === "observability.capture_content" ||
+          data2 === "observability.trace_retention" ||
+          data2 === "usage.quota.stale_after" ||
+          data2 === "ledger.chain" ||
+          data2 === "artifacts.root" ||
+          data2 === "decide.local.endpoint" ||
+          data2 === "decide.local.model" ||
+          data2 === "decide.chains.{kind}" ||
+          data2 === "decide.thresholds.{kind}" ||
+          data2 === "decide.ship_gate.quorum_voters" ||
+          data2 === "auth.allow_token_in_sandbox.claude" ||
+          data2 === "auth.allow_token_in_sandbox.codex" ||
+          data2 === "auth.allow_token_in_sandbox.agy" ||
+          data2 === "decide.hosted.enabled" ||
+          data2 === "policy.widen.{ruleId}"
+        )
+      ) {
+        const err11 = {
+          instancePath: instancePath + "/extensionKey",
+          schemaPath: "urn:factory:settings:SettingsKey:1/enum",
+          keyword: "enum",
+          params: { allowedValues: schema37.enum },
+          message: "must be equal to one of the allowed values",
+        };
+        if (vErrors === null) {
+          vErrors = [err11];
+        } else {
+          vErrors.push(err11);
+        }
+        errors++;
+      }
+    }
+    if (data.valueRef !== undefined) {
+      let data3 = data.valueRef;
+      if (typeof data3 === "string") {
+        if (!pattern4.test(data3)) {
+          const err12 = {
+            instancePath: instancePath + "/valueRef",
+            schemaPath: "urn:factory:common:Id:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err12];
+          } else {
+            vErrors.push(err12);
+          }
+          errors++;
+        }
+      } else {
+        const err13 = {
+          instancePath: instancePath + "/valueRef",
+          schemaPath: "urn:factory:common:Id:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err13];
+        } else {
+          vErrors.push(err13);
+        }
+        errors++;
+      }
+    }
+    if (data.citationRef !== undefined) {
+      let data4 = data.citationRef;
+      if (typeof data4 === "string") {
+        if (!pattern4.test(data4)) {
+          const err14 = {
+            instancePath: instancePath + "/citationRef",
+            schemaPath: "urn:factory:common:Id:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err14];
+          } else {
+            vErrors.push(err14);
+          }
+          errors++;
+        }
+      } else {
+        const err15 = {
+          instancePath: instancePath + "/citationRef",
+          schemaPath: "urn:factory:common:Id:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err15];
+        } else {
+          vErrors.push(err15);
+        }
+        errors++;
+      }
+    }
+  } else {
+    const err16 = {
+      instancePath,
+      schemaPath: "#/type",
+      keyword: "type",
+      params: { type: "object" },
+      message: "must be object",
+    };
+    if (vErrors === null) {
+      vErrors = [err16];
+    } else {
+      vErrors.push(err16);
+    }
+    errors++;
+  }
+  validate21.errors = vErrors;
+  return errors === 0;
+}
+validate21.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validatePolicyWidenDelta = validate22;
+const schema40 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:PolicyWidenDelta:1",
   title: "PolicyWidenDelta",
@@ -268,39 +1127,17 @@ const schema31 = {
   ],
   discriminator: { propertyName: "targetKey" },
 };
-const schema32 = {
-  $schema: "https://json-schema.org/draft/2020-12/schema",
-  $id: "urn:factory:common:Id:1",
-  title: "Id",
-  description:
-    "An opaque identifier with no kernel brand. ASCII only, so a digest never depends on Unicode normalization.",
-  type: "string",
-  pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
-};
-const schema33 = {
-  $schema: "https://json-schema.org/draft/2020-12/schema",
-  $id: "urn:factory:common:Instant:1",
-  title: "Instant",
-  description:
-    "A UTC instant in its one spelling, exactly what Date.prototype.toISOString produces. The wire form is this string, not the kernel Instant (epoch milliseconds).",
-  type: "string",
-  format: "date-time",
-  pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
-};
-const func1 = req0.default;
-const func0 = req1.default;
-const pattern4 = new RegExp("^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
-const pattern5 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
-const pattern32 = new RegExp("^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$", "u");
-const formats0 = req2["date-time"];
-function validate20(
+const func1 = req1.default;
+const func0 = req2.default;
+const pattern38 = new RegExp("^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$", "u");
+function validate22(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:settings:PolicyWidenDelta:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate20.evaluated;
+  const evaluated0 = validate22.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -485,7 +1322,7 @@ function validate20(
                 instancePath: instancePath + "/fromBaseline",
                 schemaPath: "#/oneOf/0/properties/fromBaseline/enum",
                 keyword: "enum",
-                params: { allowedValues: schema31.oneOf[0].properties.fromBaseline.enum },
+                params: { allowedValues: schema40.oneOf[0].properties.fromBaseline.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -518,7 +1355,7 @@ function validate20(
                 instancePath: instancePath + "/toValue",
                 schemaPath: "#/oneOf/0/properties/toValue/enum",
                 keyword: "enum",
-                params: { allowedValues: schema31.oneOf[0].properties.toValue.enum },
+                params: { allowedValues: schema40.oneOf[0].properties.toValue.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -1159,7 +1996,7 @@ function validate20(
                 instancePath: instancePath + "/fromBaseline",
                 schemaPath: "#/oneOf/2/properties/fromBaseline/enum",
                 keyword: "enum",
-                params: { allowedValues: schema31.oneOf[2].properties.fromBaseline.enum },
+                params: { allowedValues: schema40.oneOf[2].properties.fromBaseline.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -1192,7 +2029,7 @@ function validate20(
                 instancePath: instancePath + "/toValue",
                 schemaPath: "#/oneOf/2/properties/toValue/enum",
                 keyword: "enum",
-                params: { allowedValues: schema31.oneOf[2].properties.toValue.enum },
+                params: { allowedValues: schema40.oneOf[2].properties.toValue.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -1513,7 +2350,7 @@ function validate20(
                 instancePath: instancePath + "/fromBaseline",
                 schemaPath: "#/oneOf/3/properties/fromBaseline/enum",
                 keyword: "enum",
-                params: { allowedValues: schema31.oneOf[3].properties.fromBaseline.enum },
+                params: { allowedValues: schema40.oneOf[3].properties.fromBaseline.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -1546,7 +2383,7 @@ function validate20(
                 instancePath: instancePath + "/toValue",
                 schemaPath: "#/oneOf/3/properties/toValue/enum",
                 keyword: "enum",
-                params: { allowedValues: schema31.oneOf[3].properties.toValue.enum },
+                params: { allowedValues: schema40.oneOf[3].properties.toValue.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -2755,7 +3592,7 @@ function validate20(
                 instancePath: instancePath + "/fromBaseline",
                 schemaPath: "#/oneOf/6/properties/fromBaseline/enum",
                 keyword: "enum",
-                params: { allowedValues: schema31.oneOf[6].properties.fromBaseline.enum },
+                params: { allowedValues: schema40.oneOf[6].properties.fromBaseline.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -2788,7 +3625,7 @@ function validate20(
                 instancePath: instancePath + "/toValue",
                 schemaPath: "#/oneOf/6/properties/toValue/enum",
                 keyword: "enum",
-                params: { allowedValues: schema31.oneOf[6].properties.toValue.enum },
+                params: { allowedValues: schema40.oneOf[6].properties.toValue.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -3109,7 +3946,7 @@ function validate20(
                 instancePath: instancePath + "/fromBaseline",
                 schemaPath: "#/oneOf/7/properties/fromBaseline/enum",
                 keyword: "enum",
-                params: { allowedValues: schema31.oneOf[7].properties.fromBaseline.enum },
+                params: { allowedValues: schema40.oneOf[7].properties.fromBaseline.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -3142,7 +3979,7 @@ function validate20(
                 instancePath: instancePath + "/toValue",
                 schemaPath: "#/oneOf/7/properties/toValue/enum",
                 keyword: "enum",
-                params: { allowedValues: schema31.oneOf[7].properties.toValue.enum },
+                params: { allowedValues: schema40.oneOf[7].properties.toValue.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -3914,7 +4751,7 @@ function validate20(
                 instancePath: instancePath + "/fromBaseline",
                 schemaPath: "#/oneOf/9/properties/fromBaseline/enum",
                 keyword: "enum",
-                params: { allowedValues: schema31.oneOf[9].properties.fromBaseline.enum },
+                params: { allowedValues: schema40.oneOf[9].properties.fromBaseline.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -3954,7 +4791,7 @@ function validate20(
                 instancePath: instancePath + "/toValue",
                 schemaPath: "#/oneOf/9/properties/toValue/enum",
                 keyword: "enum",
-                params: { allowedValues: schema31.oneOf[9].properties.toValue.enum },
+                params: { allowedValues: schema40.oneOf[9].properties.toValue.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -4648,7 +5485,7 @@ function validate20(
               for (let i12 = 0; i12 < len6; i12++) {
                 let data86 = data85[i12];
                 if (typeof data86 === "string") {
-                  if (!pattern32.test(data86)) {
+                  if (!pattern38.test(data86)) {
                     const err252 = {
                       instancePath: instancePath + "/fromBaseline/" + i12,
                       schemaPath: "#/oneOf/11/properties/fromBaseline/items/pattern",
@@ -4731,7 +5568,7 @@ function validate20(
               for (let i14 = 0; i14 < len7; i14++) {
                 let data88 = data87[i14];
                 if (typeof data88 === "string") {
-                  if (!pattern32.test(data88)) {
+                  if (!pattern38.test(data88)) {
                     const err256 = {
                       instancePath: instancePath + "/toValue/" + i14,
                       schemaPath: "#/oneOf/11/properties/toValue/items/pattern",
@@ -5117,7 +5954,7 @@ function validate20(
                 instancePath: instancePath + "/fromBaseline",
                 schemaPath: "#/oneOf/12/properties/fromBaseline/enum",
                 keyword: "enum",
-                params: { allowedValues: schema31.oneOf[12].properties.fromBaseline.enum },
+                params: { allowedValues: schema40.oneOf[12].properties.fromBaseline.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -5150,7 +5987,7 @@ function validate20(
                 instancePath: instancePath + "/toValue",
                 schemaPath: "#/oneOf/12/properties/toValue/enum",
                 keyword: "enum",
-                params: { allowedValues: schema31.oneOf[12].properties.toValue.enum },
+                params: { allowedValues: schema40.oneOf[12].properties.toValue.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -5785,13 +6622,13 @@ function validate20(
     }
     errors++;
   }
-  validate20.errors = vErrors;
+  validate22.errors = vErrors;
   evaluated0.props = props0;
   return errors === 0;
 }
-validate20.evaluated = { dynamicProps: true, dynamicItems: false };
-export const validateSettingsApplyPoint = validate21;
-const schema68 = {
+validate22.evaluated = { dynamicProps: true, dynamicItems: false };
+export const validateSettingsApplyPoint = validate23;
+const schema77 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsApplyPoint:1",
   title: "SettingsApplyPoint",
@@ -5808,14 +6645,14 @@ const schema68 = {
     "new_items",
   ],
 };
-function validate21(
+function validate23(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:settings:SettingsApplyPoint:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate21.evaluated;
+  const evaluated0 = validate23.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -5853,7 +6690,7 @@ function validate21(
       instancePath,
       schemaPath: "#/enum",
       keyword: "enum",
-      params: { allowedValues: schema68.enum },
+      params: { allowedValues: schema77.enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -5863,148 +6700,19 @@ function validate21(
     }
     errors++;
   }
-  validate21.errors = vErrors;
+  validate23.errors = vErrors;
   return errors === 0;
 }
-validate21.evaluated = { dynamicProps: false, dynamicItems: false };
-export const validateSettingsKey = validate22;
-const schema69 = {
-  $schema: "https://json-schema.org/draft/2020-12/schema",
-  $id: "urn:factory:settings:SettingsKey:1",
-  title: "SettingsKey",
-  description: "A key of the settings catalogue; a template key names the whole map.",
-  type: "string",
-  enum: [
-    "project.skills.follow",
-    "project.skills.source",
-    "runtime.resolve_at",
-    "project.work_types.{id}.pack_version",
-    "pack.work_type.{id}.migrate_in_flight",
-    "promotion.strategy.{kind}",
-    "machine.release.channel",
-    "project.release.allow_canary",
-    "user.release.canary_scope",
-    "user.release.promote_after",
-    "user.release.rollback_on",
-    "user.release.auto_rollback",
-    "user.release.max_live_builds",
-    "user.evals.schedule",
-    "providers.cli_update_cadence",
-    "contracts.supported_majors",
-    "machine.parallelism.max_sessions",
-    "machine.parallelism.provider.claude",
-    "machine.parallelism.provider.codex",
-    "machine.parallelism.provider.agy",
-    "machine.concurrency.communicator_reserve",
-    "user.parallelism.global_max",
-    "project.parallelism.max_sessions",
-    "project.parallelism.per_item",
-    "leases.max_wait_hold",
-    "items.max_lineage_depth",
-    "work_type.{id}.loop_caps.{edge}",
-    "limits.max_transitions",
-    "poc.box_action",
-    "poc.time_box",
-    "bug.needs_info.auto_close_after",
-    "intake.self_improvement.enabled",
-    "project.intake.untrusted_comments",
-    "project.missing_credential.route",
-    "project.release.on_partial",
-    "project.incident.auto_rollback",
-    "run.turns_per_history",
-    "run.idle_sandbox_ttl",
-    "run.max_recoveries",
-    "run.on_backbone_unavailable",
-    "item.history_soft_limit",
-    "pack.runs.resume_policy",
-    "channel.delivery",
-    "redirect_on_dead_addressee",
-    "channel.ask_deadline",
-    "channel.spawn_on_ask",
-    "project.channel.steer_from_roles",
-    "project.steer.verify",
-    "project.steer.on_violation",
-    "user.attach.default_mode",
-    "project.attach.interactive_allowed",
-    "machine.attach.transport",
-    "user.communication.steer_confirm",
-    "communicator.live_checkin",
-    "spend.warn_thresholds",
-    "spend.hard_cap",
-    "check_in.triggers",
-    "human_step.remind_schedule",
-    "machine.providers.claude.cli_version",
-    "machine.providers.codex.cli_version",
-    "machine.providers.agy.cli_version",
-    "machine.providers.claude.self_test",
-    "machine.providers.codex.self_test",
-    "machine.providers.agy.self_test",
-    "machine.providers.claude",
-    "machine.providers.codex",
-    "machine.providers.agy",
-    "machine.capabilities",
-    "user.model_profiles.{id}",
-    "project.bindings.{role}",
-    "project.bindings.removal_mode",
-    "failover.wait_under",
-    "failover.on_exhausted",
-    "project.placement",
-    "policy.preset",
-    "policy.hard_deny",
-    "policy.protected_paths",
-    "policy.approval.action_ttl",
-    "policy.cache_max_age",
-    "policy.approval.t2_quorum_allowed",
-    "approvals.approver",
-    "approvals.structured_facts_model",
-    "project.ship_gate.policy",
-    "project.boundary",
-    "project.trust.sources",
-    "taint.pinned_dependencies",
-    "ci.tainted_mode",
-    "project.ci.runners",
-    "research.sensitive_web",
-    "research.release.max_bytes",
-    "research.trusted_origins",
-    "policy.research.mode",
-    "secrets.on_detect",
-    "project.knowledge.shared_scopes",
-    "temporal.namespace_mode",
-    "evidence.commit_timeout",
-    "evidence.journal.max_bytes",
-    "evidence.journal.ingest_interval",
-    "reconcile.interval",
-    "recovery.boot_deadline",
-    "outbox.relay_interval",
-    "outbox.stale_after",
-    "outbox.retention",
-    "retention.transcripts",
-    "retention.summaries",
-    "observability.capture_content",
-    "observability.trace_retention",
-    "usage.quota.stale_after",
-    "ledger.chain",
-    "artifacts.root",
-    "decide.local.endpoint",
-    "decide.local.model",
-    "decide.chains.{kind}",
-    "decide.thresholds.{kind}",
-    "decide.ship_gate.quorum_voters",
-    "auth.allow_token_in_sandbox.claude",
-    "auth.allow_token_in_sandbox.codex",
-    "auth.allow_token_in_sandbox.agy",
-    "decide.hosted.enabled",
-    "policy.widen.{ruleId}",
-  ],
-};
-function validate22(
+validate23.evaluated = { dynamicProps: false, dynamicItems: false };
+export const validateSettingsKey = validate24;
+function validate24(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:settings:SettingsKey:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate22.evaluated;
+  const evaluated0 = validate24.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -6154,7 +6862,7 @@ function validate22(
       instancePath,
       schemaPath: "#/enum",
       keyword: "enum",
-      params: { allowedValues: schema69.enum },
+      params: { allowedValues: schema37.enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -6164,12 +6872,12 @@ function validate22(
     }
     errors++;
   }
-  validate22.errors = vErrors;
+  validate24.errors = vErrors;
   return errors === 0;
 }
-validate22.evaluated = { dynamicProps: false, dynamicItems: false };
-export const validateSettingsKeyProvenance = validate23;
-const schema70 = {
+validate24.evaluated = { dynamicProps: false, dynamicItems: false };
+export const validateSettingsKeyProvenance = validate25;
+const schema79 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsKeyProvenance:1",
   title: "SettingsKeyProvenance",
@@ -6186,7 +6894,7 @@ const schema70 = {
     grantRef: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const schema71 = {
+const schema80 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsLayer:1",
   title: "SettingsLayer",
@@ -6194,14 +6902,14 @@ const schema71 = {
   type: "string",
   enum: ["defaults", "machine", "user", "project", "work_type", "role", "stage", "session"],
 };
-function validate23(
+function validate25(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:settings:SettingsKeyProvenance:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate23.evaluated;
+  const evaluated0 = validate25.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -6328,7 +7036,7 @@ function validate23(
           instancePath: instancePath + "/layer",
           schemaPath: "urn:factory:settings:SettingsLayer:1/enum",
           keyword: "enum",
-          params: { allowedValues: schema71.enum },
+          params: { allowedValues: schema80.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -6419,7 +7127,7 @@ function validate23(
           instancePath: instancePath + "/mergeRule",
           schemaPath: "#/properties/mergeRule/enum",
           keyword: "enum",
-          params: { allowedValues: schema70.properties.mergeRule.enum },
+          params: { allowedValues: schema79.properties.mergeRule.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -6452,7 +7160,7 @@ function validate23(
           instancePath: instancePath + "/widenGate",
           schemaPath: "#/properties/widenGate/enum",
           keyword: "enum",
-          params: { allowedValues: schema70.properties.widenGate.enum },
+          params: { allowedValues: schema79.properties.widenGate.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -6546,19 +7254,19 @@ function validate23(
     }
     errors++;
   }
-  validate23.errors = vErrors;
+  validate25.errors = vErrors;
   return errors === 0;
 }
-validate23.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateSettingsLayer = validate24;
-function validate24(
+validate25.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateSettingsLayer = validate26;
+function validate26(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:settings:SettingsLayer:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate24.evaluated;
+  const evaluated0 = validate26.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -6596,7 +7304,7 @@ function validate24(
       instancePath,
       schemaPath: "#/enum",
       keyword: "enum",
-      params: { allowedValues: schema71.enum },
+      params: { allowedValues: schema80.enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -6606,12 +7314,12 @@ function validate24(
     }
     errors++;
   }
-  validate24.errors = vErrors;
+  validate26.errors = vErrors;
   return errors === 0;
 }
-validate24.evaluated = { dynamicProps: false, dynamicItems: false };
-export const validateSettingsProvenance = validate25;
-const schema75 = {
+validate26.evaluated = { dynamicProps: false, dynamicItems: false };
+export const validateSettingsProvenance = validate27;
+const schema84 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsProvenance:1",
   title: "SettingsProvenance",
@@ -6946,19 +7654,19 @@ const schema75 = {
   },
 };
 const func23 = Object.prototype.hasOwnProperty;
-const pattern44 = new RegExp("^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$", "u");
-const pattern50 = new RegExp(
+const pattern50 = new RegExp("^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$", "u");
+const pattern56 = new RegExp(
   "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$",
   "u",
 );
-function validate25(
+function validate27(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:settings:SettingsProvenance:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate25.evaluated;
+  const evaluated0 = validate27.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -8767,7 +9475,7 @@ function validate25(
       errors++;
     }
     for (const key0 in data) {
-      if (!func23.call(schema75.properties, key0)) {
+      if (!func23.call(schema84.properties, key0)) {
         const err120 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -8785,7 +9493,7 @@ function validate25(
     }
     if (data["project.skills.follow"] !== undefined) {
       if (
-        !validate23(data["project.skills.follow"], {
+        !validate25(data["project.skills.follow"], {
           instancePath: instancePath + "/project.skills.follow",
           parentData: data,
           parentDataProperty: "project.skills.follow",
@@ -8793,13 +9501,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.skills.source"] !== undefined) {
       if (
-        !validate23(data["project.skills.source"], {
+        !validate25(data["project.skills.source"], {
           instancePath: instancePath + "/project.skills.source",
           parentData: data,
           parentDataProperty: "project.skills.source",
@@ -8807,13 +9515,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["runtime.resolve_at"] !== undefined) {
       if (
-        !validate23(data["runtime.resolve_at"], {
+        !validate25(data["runtime.resolve_at"], {
           instancePath: instancePath + "/runtime.resolve_at",
           parentData: data,
           parentDataProperty: "runtime.resolve_at",
@@ -8821,7 +9529,7 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
@@ -8829,7 +9537,7 @@ function validate25(
       let data3 = data["project.work_types.{id}.pack_version"];
       if (data3 && typeof data3 == "object" && !Array.isArray(data3)) {
         for (const key1 in data3) {
-          if (!pattern44.test(key1)) {
+          if (!pattern50.test(key1)) {
             const err121 = {
               instancePath: instancePath + "/project.work_types.{id}.pack_version",
               schemaPath: "#/properties/project.work_types.%7Bid%7D.pack_version/additionalProperties",
@@ -8846,9 +9554,9 @@ function validate25(
           }
         }
         for (const key2 in data3) {
-          if (pattern44.test(key2)) {
+          if (pattern50.test(key2)) {
             if (
-              !validate23(data3[key2], {
+              !validate25(data3[key2], {
                 instancePath:
                   instancePath +
                   "/project.work_types.{id}.pack_version/" +
@@ -8859,7 +9567,7 @@ function validate25(
                 dynamicAnchors,
               })
             ) {
-              vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+              vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
               errors = vErrors.length;
             }
           }
@@ -8884,7 +9592,7 @@ function validate25(
       let data5 = data["pack.work_type.{id}.migrate_in_flight"];
       if (data5 && typeof data5 == "object" && !Array.isArray(data5)) {
         for (const key3 in data5) {
-          if (!pattern44.test(key3)) {
+          if (!pattern50.test(key3)) {
             const err123 = {
               instancePath: instancePath + "/pack.work_type.{id}.migrate_in_flight",
               schemaPath: "#/properties/pack.work_type.%7Bid%7D.migrate_in_flight/additionalProperties",
@@ -8901,9 +9609,9 @@ function validate25(
           }
         }
         for (const key4 in data5) {
-          if (pattern44.test(key4)) {
+          if (pattern50.test(key4)) {
             if (
-              !validate23(data5[key4], {
+              !validate25(data5[key4], {
                 instancePath:
                   instancePath +
                   "/pack.work_type.{id}.migrate_in_flight/" +
@@ -8914,7 +9622,7 @@ function validate25(
                 dynamicAnchors,
               })
             ) {
-              vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+              vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
               errors = vErrors.length;
             }
           }
@@ -8939,7 +9647,7 @@ function validate25(
       let data7 = data["promotion.strategy.{kind}"];
       if (data7 && typeof data7 == "object" && !Array.isArray(data7)) {
         for (const key5 in data7) {
-          if (!pattern44.test(key5)) {
+          if (!pattern50.test(key5)) {
             const err125 = {
               instancePath: instancePath + "/promotion.strategy.{kind}",
               schemaPath: "#/properties/promotion.strategy.%7Bkind%7D/additionalProperties",
@@ -8956,9 +9664,9 @@ function validate25(
           }
         }
         for (const key6 in data7) {
-          if (pattern44.test(key6)) {
+          if (pattern50.test(key6)) {
             if (
-              !validate23(data7[key6], {
+              !validate25(data7[key6], {
                 instancePath:
                   instancePath + "/promotion.strategy.{kind}/" + key6.replace(/~/g, "~0").replace(/\//g, "~1"),
                 parentData: data7,
@@ -8967,7 +9675,7 @@ function validate25(
                 dynamicAnchors,
               })
             ) {
-              vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+              vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
               errors = vErrors.length;
             }
           }
@@ -8990,7 +9698,7 @@ function validate25(
     }
     if (data["machine.release.channel"] !== undefined) {
       if (
-        !validate23(data["machine.release.channel"], {
+        !validate25(data["machine.release.channel"], {
           instancePath: instancePath + "/machine.release.channel",
           parentData: data,
           parentDataProperty: "machine.release.channel",
@@ -8998,13 +9706,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.release.allow_canary"] !== undefined) {
       if (
-        !validate23(data["project.release.allow_canary"], {
+        !validate25(data["project.release.allow_canary"], {
           instancePath: instancePath + "/project.release.allow_canary",
           parentData: data,
           parentDataProperty: "project.release.allow_canary",
@@ -9012,13 +9720,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["user.release.canary_scope"] !== undefined) {
       if (
-        !validate23(data["user.release.canary_scope"], {
+        !validate25(data["user.release.canary_scope"], {
           instancePath: instancePath + "/user.release.canary_scope",
           parentData: data,
           parentDataProperty: "user.release.canary_scope",
@@ -9026,13 +9734,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["user.release.promote_after"] !== undefined) {
       if (
-        !validate23(data["user.release.promote_after"], {
+        !validate25(data["user.release.promote_after"], {
           instancePath: instancePath + "/user.release.promote_after",
           parentData: data,
           parentDataProperty: "user.release.promote_after",
@@ -9040,13 +9748,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["user.release.rollback_on"] !== undefined) {
       if (
-        !validate23(data["user.release.rollback_on"], {
+        !validate25(data["user.release.rollback_on"], {
           instancePath: instancePath + "/user.release.rollback_on",
           parentData: data,
           parentDataProperty: "user.release.rollback_on",
@@ -9054,13 +9762,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["user.release.auto_rollback"] !== undefined) {
       if (
-        !validate23(data["user.release.auto_rollback"], {
+        !validate25(data["user.release.auto_rollback"], {
           instancePath: instancePath + "/user.release.auto_rollback",
           parentData: data,
           parentDataProperty: "user.release.auto_rollback",
@@ -9068,13 +9776,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["user.release.max_live_builds"] !== undefined) {
       if (
-        !validate23(data["user.release.max_live_builds"], {
+        !validate25(data["user.release.max_live_builds"], {
           instancePath: instancePath + "/user.release.max_live_builds",
           parentData: data,
           parentDataProperty: "user.release.max_live_builds",
@@ -9082,13 +9790,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["user.evals.schedule"] !== undefined) {
       if (
-        !validate23(data["user.evals.schedule"], {
+        !validate25(data["user.evals.schedule"], {
           instancePath: instancePath + "/user.evals.schedule",
           parentData: data,
           parentDataProperty: "user.evals.schedule",
@@ -9096,13 +9804,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["providers.cli_update_cadence"] !== undefined) {
       if (
-        !validate23(data["providers.cli_update_cadence"], {
+        !validate25(data["providers.cli_update_cadence"], {
           instancePath: instancePath + "/providers.cli_update_cadence",
           parentData: data,
           parentDataProperty: "providers.cli_update_cadence",
@@ -9110,13 +9818,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["contracts.supported_majors"] !== undefined) {
       if (
-        !validate23(data["contracts.supported_majors"], {
+        !validate25(data["contracts.supported_majors"], {
           instancePath: instancePath + "/contracts.supported_majors",
           parentData: data,
           parentDataProperty: "contracts.supported_majors",
@@ -9124,13 +9832,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.parallelism.max_sessions"] !== undefined) {
       if (
-        !validate23(data["machine.parallelism.max_sessions"], {
+        !validate25(data["machine.parallelism.max_sessions"], {
           instancePath: instancePath + "/machine.parallelism.max_sessions",
           parentData: data,
           parentDataProperty: "machine.parallelism.max_sessions",
@@ -9138,13 +9846,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.parallelism.provider.claude"] !== undefined) {
       if (
-        !validate23(data["machine.parallelism.provider.claude"], {
+        !validate25(data["machine.parallelism.provider.claude"], {
           instancePath: instancePath + "/machine.parallelism.provider.claude",
           parentData: data,
           parentDataProperty: "machine.parallelism.provider.claude",
@@ -9152,13 +9860,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.parallelism.provider.codex"] !== undefined) {
       if (
-        !validate23(data["machine.parallelism.provider.codex"], {
+        !validate25(data["machine.parallelism.provider.codex"], {
           instancePath: instancePath + "/machine.parallelism.provider.codex",
           parentData: data,
           parentDataProperty: "machine.parallelism.provider.codex",
@@ -9166,13 +9874,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.parallelism.provider.agy"] !== undefined) {
       if (
-        !validate23(data["machine.parallelism.provider.agy"], {
+        !validate25(data["machine.parallelism.provider.agy"], {
           instancePath: instancePath + "/machine.parallelism.provider.agy",
           parentData: data,
           parentDataProperty: "machine.parallelism.provider.agy",
@@ -9180,13 +9888,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.concurrency.communicator_reserve"] !== undefined) {
       if (
-        !validate23(data["machine.concurrency.communicator_reserve"], {
+        !validate25(data["machine.concurrency.communicator_reserve"], {
           instancePath: instancePath + "/machine.concurrency.communicator_reserve",
           parentData: data,
           parentDataProperty: "machine.concurrency.communicator_reserve",
@@ -9194,13 +9902,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["user.parallelism.global_max"] !== undefined) {
       if (
-        !validate23(data["user.parallelism.global_max"], {
+        !validate25(data["user.parallelism.global_max"], {
           instancePath: instancePath + "/user.parallelism.global_max",
           parentData: data,
           parentDataProperty: "user.parallelism.global_max",
@@ -9208,13 +9916,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.parallelism.max_sessions"] !== undefined) {
       if (
-        !validate23(data["project.parallelism.max_sessions"], {
+        !validate25(data["project.parallelism.max_sessions"], {
           instancePath: instancePath + "/project.parallelism.max_sessions",
           parentData: data,
           parentDataProperty: "project.parallelism.max_sessions",
@@ -9222,13 +9930,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.parallelism.per_item"] !== undefined) {
       if (
-        !validate23(data["project.parallelism.per_item"], {
+        !validate25(data["project.parallelism.per_item"], {
           instancePath: instancePath + "/project.parallelism.per_item",
           parentData: data,
           parentDataProperty: "project.parallelism.per_item",
@@ -9236,13 +9944,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["leases.max_wait_hold"] !== undefined) {
       if (
-        !validate23(data["leases.max_wait_hold"], {
+        !validate25(data["leases.max_wait_hold"], {
           instancePath: instancePath + "/leases.max_wait_hold",
           parentData: data,
           parentDataProperty: "leases.max_wait_hold",
@@ -9250,13 +9958,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["items.max_lineage_depth"] !== undefined) {
       if (
-        !validate23(data["items.max_lineage_depth"], {
+        !validate25(data["items.max_lineage_depth"], {
           instancePath: instancePath + "/items.max_lineage_depth",
           parentData: data,
           parentDataProperty: "items.max_lineage_depth",
@@ -9264,7 +9972,7 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
@@ -9272,7 +9980,7 @@ function validate25(
       let data29 = data["work_type.{id}.loop_caps.{edge}"];
       if (data29 && typeof data29 == "object" && !Array.isArray(data29)) {
         for (const key7 in data29) {
-          if (!pattern50.test(key7)) {
+          if (!pattern56.test(key7)) {
             const err127 = {
               instancePath: instancePath + "/work_type.{id}.loop_caps.{edge}",
               schemaPath: "#/properties/work_type.%7Bid%7D.loop_caps.%7Bedge%7D/additionalProperties",
@@ -9289,9 +9997,9 @@ function validate25(
           }
         }
         for (const key8 in data29) {
-          if (pattern50.test(key8)) {
+          if (pattern56.test(key8)) {
             if (
-              !validate23(data29[key8], {
+              !validate25(data29[key8], {
                 instancePath:
                   instancePath + "/work_type.{id}.loop_caps.{edge}/" + key8.replace(/~/g, "~0").replace(/\//g, "~1"),
                 parentData: data29,
@@ -9300,7 +10008,7 @@ function validate25(
                 dynamicAnchors,
               })
             ) {
-              vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+              vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
               errors = vErrors.length;
             }
           }
@@ -9323,7 +10031,7 @@ function validate25(
     }
     if (data["limits.max_transitions"] !== undefined) {
       if (
-        !validate23(data["limits.max_transitions"], {
+        !validate25(data["limits.max_transitions"], {
           instancePath: instancePath + "/limits.max_transitions",
           parentData: data,
           parentDataProperty: "limits.max_transitions",
@@ -9331,13 +10039,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["poc.box_action"] !== undefined) {
       if (
-        !validate23(data["poc.box_action"], {
+        !validate25(data["poc.box_action"], {
           instancePath: instancePath + "/poc.box_action",
           parentData: data,
           parentDataProperty: "poc.box_action",
@@ -9345,13 +10053,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["poc.time_box"] !== undefined) {
       if (
-        !validate23(data["poc.time_box"], {
+        !validate25(data["poc.time_box"], {
           instancePath: instancePath + "/poc.time_box",
           parentData: data,
           parentDataProperty: "poc.time_box",
@@ -9359,13 +10067,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["bug.needs_info.auto_close_after"] !== undefined) {
       if (
-        !validate23(data["bug.needs_info.auto_close_after"], {
+        !validate25(data["bug.needs_info.auto_close_after"], {
           instancePath: instancePath + "/bug.needs_info.auto_close_after",
           parentData: data,
           parentDataProperty: "bug.needs_info.auto_close_after",
@@ -9373,13 +10081,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["intake.self_improvement.enabled"] !== undefined) {
       if (
-        !validate23(data["intake.self_improvement.enabled"], {
+        !validate25(data["intake.self_improvement.enabled"], {
           instancePath: instancePath + "/intake.self_improvement.enabled",
           parentData: data,
           parentDataProperty: "intake.self_improvement.enabled",
@@ -9387,13 +10095,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.intake.untrusted_comments"] !== undefined) {
       if (
-        !validate23(data["project.intake.untrusted_comments"], {
+        !validate25(data["project.intake.untrusted_comments"], {
           instancePath: instancePath + "/project.intake.untrusted_comments",
           parentData: data,
           parentDataProperty: "project.intake.untrusted_comments",
@@ -9401,13 +10109,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.missing_credential.route"] !== undefined) {
       if (
-        !validate23(data["project.missing_credential.route"], {
+        !validate25(data["project.missing_credential.route"], {
           instancePath: instancePath + "/project.missing_credential.route",
           parentData: data,
           parentDataProperty: "project.missing_credential.route",
@@ -9415,13 +10123,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.release.on_partial"] !== undefined) {
       if (
-        !validate23(data["project.release.on_partial"], {
+        !validate25(data["project.release.on_partial"], {
           instancePath: instancePath + "/project.release.on_partial",
           parentData: data,
           parentDataProperty: "project.release.on_partial",
@@ -9429,13 +10137,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.incident.auto_rollback"] !== undefined) {
       if (
-        !validate23(data["project.incident.auto_rollback"], {
+        !validate25(data["project.incident.auto_rollback"], {
           instancePath: instancePath + "/project.incident.auto_rollback",
           parentData: data,
           parentDataProperty: "project.incident.auto_rollback",
@@ -9443,13 +10151,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["run.turns_per_history"] !== undefined) {
       if (
-        !validate23(data["run.turns_per_history"], {
+        !validate25(data["run.turns_per_history"], {
           instancePath: instancePath + "/run.turns_per_history",
           parentData: data,
           parentDataProperty: "run.turns_per_history",
@@ -9457,13 +10165,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["run.idle_sandbox_ttl"] !== undefined) {
       if (
-        !validate23(data["run.idle_sandbox_ttl"], {
+        !validate25(data["run.idle_sandbox_ttl"], {
           instancePath: instancePath + "/run.idle_sandbox_ttl",
           parentData: data,
           parentDataProperty: "run.idle_sandbox_ttl",
@@ -9471,13 +10179,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["run.max_recoveries"] !== undefined) {
       if (
-        !validate23(data["run.max_recoveries"], {
+        !validate25(data["run.max_recoveries"], {
           instancePath: instancePath + "/run.max_recoveries",
           parentData: data,
           parentDataProperty: "run.max_recoveries",
@@ -9485,13 +10193,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["run.on_backbone_unavailable"] !== undefined) {
       if (
-        !validate23(data["run.on_backbone_unavailable"], {
+        !validate25(data["run.on_backbone_unavailable"], {
           instancePath: instancePath + "/run.on_backbone_unavailable",
           parentData: data,
           parentDataProperty: "run.on_backbone_unavailable",
@@ -9499,13 +10207,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["item.history_soft_limit"] !== undefined) {
       if (
-        !validate23(data["item.history_soft_limit"], {
+        !validate25(data["item.history_soft_limit"], {
           instancePath: instancePath + "/item.history_soft_limit",
           parentData: data,
           parentDataProperty: "item.history_soft_limit",
@@ -9513,13 +10221,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["pack.runs.resume_policy"] !== undefined) {
       if (
-        !validate23(data["pack.runs.resume_policy"], {
+        !validate25(data["pack.runs.resume_policy"], {
           instancePath: instancePath + "/pack.runs.resume_policy",
           parentData: data,
           parentDataProperty: "pack.runs.resume_policy",
@@ -9527,13 +10235,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["channel.delivery"] !== undefined) {
       if (
-        !validate23(data["channel.delivery"], {
+        !validate25(data["channel.delivery"], {
           instancePath: instancePath + "/channel.delivery",
           parentData: data,
           parentDataProperty: "channel.delivery",
@@ -9541,13 +10249,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data.redirect_on_dead_addressee !== undefined) {
       if (
-        !validate23(data.redirect_on_dead_addressee, {
+        !validate25(data.redirect_on_dead_addressee, {
           instancePath: instancePath + "/redirect_on_dead_addressee",
           parentData: data,
           parentDataProperty: "redirect_on_dead_addressee",
@@ -9555,13 +10263,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["channel.ask_deadline"] !== undefined) {
       if (
-        !validate23(data["channel.ask_deadline"], {
+        !validate25(data["channel.ask_deadline"], {
           instancePath: instancePath + "/channel.ask_deadline",
           parentData: data,
           parentDataProperty: "channel.ask_deadline",
@@ -9569,13 +10277,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["channel.spawn_on_ask"] !== undefined) {
       if (
-        !validate23(data["channel.spawn_on_ask"], {
+        !validate25(data["channel.spawn_on_ask"], {
           instancePath: instancePath + "/channel.spawn_on_ask",
           parentData: data,
           parentDataProperty: "channel.spawn_on_ask",
@@ -9583,13 +10291,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.channel.steer_from_roles"] !== undefined) {
       if (
-        !validate23(data["project.channel.steer_from_roles"], {
+        !validate25(data["project.channel.steer_from_roles"], {
           instancePath: instancePath + "/project.channel.steer_from_roles",
           parentData: data,
           parentDataProperty: "project.channel.steer_from_roles",
@@ -9597,13 +10305,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.steer.verify"] !== undefined) {
       if (
-        !validate23(data["project.steer.verify"], {
+        !validate25(data["project.steer.verify"], {
           instancePath: instancePath + "/project.steer.verify",
           parentData: data,
           parentDataProperty: "project.steer.verify",
@@ -9611,13 +10319,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.steer.on_violation"] !== undefined) {
       if (
-        !validate23(data["project.steer.on_violation"], {
+        !validate25(data["project.steer.on_violation"], {
           instancePath: instancePath + "/project.steer.on_violation",
           parentData: data,
           parentDataProperty: "project.steer.on_violation",
@@ -9625,13 +10333,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["user.attach.default_mode"] !== undefined) {
       if (
-        !validate23(data["user.attach.default_mode"], {
+        !validate25(data["user.attach.default_mode"], {
           instancePath: instancePath + "/user.attach.default_mode",
           parentData: data,
           parentDataProperty: "user.attach.default_mode",
@@ -9639,13 +10347,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.attach.interactive_allowed"] !== undefined) {
       if (
-        !validate23(data["project.attach.interactive_allowed"], {
+        !validate25(data["project.attach.interactive_allowed"], {
           instancePath: instancePath + "/project.attach.interactive_allowed",
           parentData: data,
           parentDataProperty: "project.attach.interactive_allowed",
@@ -9653,13 +10361,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.attach.transport"] !== undefined) {
       if (
-        !validate23(data["machine.attach.transport"], {
+        !validate25(data["machine.attach.transport"], {
           instancePath: instancePath + "/machine.attach.transport",
           parentData: data,
           parentDataProperty: "machine.attach.transport",
@@ -9667,13 +10375,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["user.communication.steer_confirm"] !== undefined) {
       if (
-        !validate23(data["user.communication.steer_confirm"], {
+        !validate25(data["user.communication.steer_confirm"], {
           instancePath: instancePath + "/user.communication.steer_confirm",
           parentData: data,
           parentDataProperty: "user.communication.steer_confirm",
@@ -9681,13 +10389,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["communicator.live_checkin"] !== undefined) {
       if (
-        !validate23(data["communicator.live_checkin"], {
+        !validate25(data["communicator.live_checkin"], {
           instancePath: instancePath + "/communicator.live_checkin",
           parentData: data,
           parentDataProperty: "communicator.live_checkin",
@@ -9695,13 +10403,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["spend.warn_thresholds"] !== undefined) {
       if (
-        !validate23(data["spend.warn_thresholds"], {
+        !validate25(data["spend.warn_thresholds"], {
           instancePath: instancePath + "/spend.warn_thresholds",
           parentData: data,
           parentDataProperty: "spend.warn_thresholds",
@@ -9709,13 +10417,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["spend.hard_cap"] !== undefined) {
       if (
-        !validate23(data["spend.hard_cap"], {
+        !validate25(data["spend.hard_cap"], {
           instancePath: instancePath + "/spend.hard_cap",
           parentData: data,
           parentDataProperty: "spend.hard_cap",
@@ -9723,13 +10431,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["check_in.triggers"] !== undefined) {
       if (
-        !validate23(data["check_in.triggers"], {
+        !validate25(data["check_in.triggers"], {
           instancePath: instancePath + "/check_in.triggers",
           parentData: data,
           parentDataProperty: "check_in.triggers",
@@ -9737,13 +10445,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["human_step.remind_schedule"] !== undefined) {
       if (
-        !validate23(data["human_step.remind_schedule"], {
+        !validate25(data["human_step.remind_schedule"], {
           instancePath: instancePath + "/human_step.remind_schedule",
           parentData: data,
           parentDataProperty: "human_step.remind_schedule",
@@ -9751,13 +10459,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.providers.claude.cli_version"] !== undefined) {
       if (
-        !validate23(data["machine.providers.claude.cli_version"], {
+        !validate25(data["machine.providers.claude.cli_version"], {
           instancePath: instancePath + "/machine.providers.claude.cli_version",
           parentData: data,
           parentDataProperty: "machine.providers.claude.cli_version",
@@ -9765,13 +10473,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.providers.codex.cli_version"] !== undefined) {
       if (
-        !validate23(data["machine.providers.codex.cli_version"], {
+        !validate25(data["machine.providers.codex.cli_version"], {
           instancePath: instancePath + "/machine.providers.codex.cli_version",
           parentData: data,
           parentDataProperty: "machine.providers.codex.cli_version",
@@ -9779,13 +10487,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.providers.agy.cli_version"] !== undefined) {
       if (
-        !validate23(data["machine.providers.agy.cli_version"], {
+        !validate25(data["machine.providers.agy.cli_version"], {
           instancePath: instancePath + "/machine.providers.agy.cli_version",
           parentData: data,
           parentDataProperty: "machine.providers.agy.cli_version",
@@ -9793,13 +10501,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.providers.claude.self_test"] !== undefined) {
       if (
-        !validate23(data["machine.providers.claude.self_test"], {
+        !validate25(data["machine.providers.claude.self_test"], {
           instancePath: instancePath + "/machine.providers.claude.self_test",
           parentData: data,
           parentDataProperty: "machine.providers.claude.self_test",
@@ -9807,13 +10515,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.providers.codex.self_test"] !== undefined) {
       if (
-        !validate23(data["machine.providers.codex.self_test"], {
+        !validate25(data["machine.providers.codex.self_test"], {
           instancePath: instancePath + "/machine.providers.codex.self_test",
           parentData: data,
           parentDataProperty: "machine.providers.codex.self_test",
@@ -9821,13 +10529,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.providers.agy.self_test"] !== undefined) {
       if (
-        !validate23(data["machine.providers.agy.self_test"], {
+        !validate25(data["machine.providers.agy.self_test"], {
           instancePath: instancePath + "/machine.providers.agy.self_test",
           parentData: data,
           parentDataProperty: "machine.providers.agy.self_test",
@@ -9835,13 +10543,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.providers.claude"] !== undefined) {
       if (
-        !validate23(data["machine.providers.claude"], {
+        !validate25(data["machine.providers.claude"], {
           instancePath: instancePath + "/machine.providers.claude",
           parentData: data,
           parentDataProperty: "machine.providers.claude",
@@ -9849,13 +10557,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.providers.codex"] !== undefined) {
       if (
-        !validate23(data["machine.providers.codex"], {
+        !validate25(data["machine.providers.codex"], {
           instancePath: instancePath + "/machine.providers.codex",
           parentData: data,
           parentDataProperty: "machine.providers.codex",
@@ -9863,13 +10571,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.providers.agy"] !== undefined) {
       if (
-        !validate23(data["machine.providers.agy"], {
+        !validate25(data["machine.providers.agy"], {
           instancePath: instancePath + "/machine.providers.agy",
           parentData: data,
           parentDataProperty: "machine.providers.agy",
@@ -9877,13 +10585,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["machine.capabilities"] !== undefined) {
       if (
-        !validate23(data["machine.capabilities"], {
+        !validate25(data["machine.capabilities"], {
           instancePath: instancePath + "/machine.capabilities",
           parentData: data,
           parentDataProperty: "machine.capabilities",
@@ -9891,7 +10599,7 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
@@ -9899,7 +10607,7 @@ function validate25(
       let data72 = data["user.model_profiles.{id}"];
       if (data72 && typeof data72 == "object" && !Array.isArray(data72)) {
         for (const key9 in data72) {
-          if (!pattern44.test(key9)) {
+          if (!pattern50.test(key9)) {
             const err129 = {
               instancePath: instancePath + "/user.model_profiles.{id}",
               schemaPath: "#/properties/user.model_profiles.%7Bid%7D/additionalProperties",
@@ -9916,9 +10624,9 @@ function validate25(
           }
         }
         for (const key10 in data72) {
-          if (pattern44.test(key10)) {
+          if (pattern50.test(key10)) {
             if (
-              !validate23(data72[key10], {
+              !validate25(data72[key10], {
                 instancePath:
                   instancePath + "/user.model_profiles.{id}/" + key10.replace(/~/g, "~0").replace(/\//g, "~1"),
                 parentData: data72,
@@ -9927,7 +10635,7 @@ function validate25(
                 dynamicAnchors,
               })
             ) {
-              vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+              vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
               errors = vErrors.length;
             }
           }
@@ -9952,7 +10660,7 @@ function validate25(
       let data74 = data["project.bindings.{role}"];
       if (data74 && typeof data74 == "object" && !Array.isArray(data74)) {
         for (const key11 in data74) {
-          if (!pattern44.test(key11)) {
+          if (!pattern50.test(key11)) {
             const err131 = {
               instancePath: instancePath + "/project.bindings.{role}",
               schemaPath: "#/properties/project.bindings.%7Brole%7D/additionalProperties",
@@ -9969,9 +10677,9 @@ function validate25(
           }
         }
         for (const key12 in data74) {
-          if (pattern44.test(key12)) {
+          if (pattern50.test(key12)) {
             if (
-              !validate23(data74[key12], {
+              !validate25(data74[key12], {
                 instancePath:
                   instancePath + "/project.bindings.{role}/" + key12.replace(/~/g, "~0").replace(/\//g, "~1"),
                 parentData: data74,
@@ -9980,7 +10688,7 @@ function validate25(
                 dynamicAnchors,
               })
             ) {
-              vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+              vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
               errors = vErrors.length;
             }
           }
@@ -10003,7 +10711,7 @@ function validate25(
     }
     if (data["project.bindings.removal_mode"] !== undefined) {
       if (
-        !validate23(data["project.bindings.removal_mode"], {
+        !validate25(data["project.bindings.removal_mode"], {
           instancePath: instancePath + "/project.bindings.removal_mode",
           parentData: data,
           parentDataProperty: "project.bindings.removal_mode",
@@ -10011,13 +10719,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["failover.wait_under"] !== undefined) {
       if (
-        !validate23(data["failover.wait_under"], {
+        !validate25(data["failover.wait_under"], {
           instancePath: instancePath + "/failover.wait_under",
           parentData: data,
           parentDataProperty: "failover.wait_under",
@@ -10025,13 +10733,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["failover.on_exhausted"] !== undefined) {
       if (
-        !validate23(data["failover.on_exhausted"], {
+        !validate25(data["failover.on_exhausted"], {
           instancePath: instancePath + "/failover.on_exhausted",
           parentData: data,
           parentDataProperty: "failover.on_exhausted",
@@ -10039,13 +10747,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.placement"] !== undefined) {
       if (
-        !validate23(data["project.placement"], {
+        !validate25(data["project.placement"], {
           instancePath: instancePath + "/project.placement",
           parentData: data,
           parentDataProperty: "project.placement",
@@ -10053,13 +10761,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["policy.preset"] !== undefined) {
       if (
-        !validate23(data["policy.preset"], {
+        !validate25(data["policy.preset"], {
           instancePath: instancePath + "/policy.preset",
           parentData: data,
           parentDataProperty: "policy.preset",
@@ -10067,13 +10775,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["policy.hard_deny"] !== undefined) {
       if (
-        !validate23(data["policy.hard_deny"], {
+        !validate25(data["policy.hard_deny"], {
           instancePath: instancePath + "/policy.hard_deny",
           parentData: data,
           parentDataProperty: "policy.hard_deny",
@@ -10081,13 +10789,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["policy.protected_paths"] !== undefined) {
       if (
-        !validate23(data["policy.protected_paths"], {
+        !validate25(data["policy.protected_paths"], {
           instancePath: instancePath + "/policy.protected_paths",
           parentData: data,
           parentDataProperty: "policy.protected_paths",
@@ -10095,13 +10803,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["policy.approval.action_ttl"] !== undefined) {
       if (
-        !validate23(data["policy.approval.action_ttl"], {
+        !validate25(data["policy.approval.action_ttl"], {
           instancePath: instancePath + "/policy.approval.action_ttl",
           parentData: data,
           parentDataProperty: "policy.approval.action_ttl",
@@ -10109,13 +10817,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["policy.cache_max_age"] !== undefined) {
       if (
-        !validate23(data["policy.cache_max_age"], {
+        !validate25(data["policy.cache_max_age"], {
           instancePath: instancePath + "/policy.cache_max_age",
           parentData: data,
           parentDataProperty: "policy.cache_max_age",
@@ -10123,13 +10831,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["policy.approval.t2_quorum_allowed"] !== undefined) {
       if (
-        !validate23(data["policy.approval.t2_quorum_allowed"], {
+        !validate25(data["policy.approval.t2_quorum_allowed"], {
           instancePath: instancePath + "/policy.approval.t2_quorum_allowed",
           parentData: data,
           parentDataProperty: "policy.approval.t2_quorum_allowed",
@@ -10137,13 +10845,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["approvals.approver"] !== undefined) {
       if (
-        !validate23(data["approvals.approver"], {
+        !validate25(data["approvals.approver"], {
           instancePath: instancePath + "/approvals.approver",
           parentData: data,
           parentDataProperty: "approvals.approver",
@@ -10151,13 +10859,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["approvals.structured_facts_model"] !== undefined) {
       if (
-        !validate23(data["approvals.structured_facts_model"], {
+        !validate25(data["approvals.structured_facts_model"], {
           instancePath: instancePath + "/approvals.structured_facts_model",
           parentData: data,
           parentDataProperty: "approvals.structured_facts_model",
@@ -10165,13 +10873,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.ship_gate.policy"] !== undefined) {
       if (
-        !validate23(data["project.ship_gate.policy"], {
+        !validate25(data["project.ship_gate.policy"], {
           instancePath: instancePath + "/project.ship_gate.policy",
           parentData: data,
           parentDataProperty: "project.ship_gate.policy",
@@ -10179,13 +10887,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.boundary"] !== undefined) {
       if (
-        !validate23(data["project.boundary"], {
+        !validate25(data["project.boundary"], {
           instancePath: instancePath + "/project.boundary",
           parentData: data,
           parentDataProperty: "project.boundary",
@@ -10193,13 +10901,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.trust.sources"] !== undefined) {
       if (
-        !validate23(data["project.trust.sources"], {
+        !validate25(data["project.trust.sources"], {
           instancePath: instancePath + "/project.trust.sources",
           parentData: data,
           parentDataProperty: "project.trust.sources",
@@ -10207,13 +10915,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["taint.pinned_dependencies"] !== undefined) {
       if (
-        !validate23(data["taint.pinned_dependencies"], {
+        !validate25(data["taint.pinned_dependencies"], {
           instancePath: instancePath + "/taint.pinned_dependencies",
           parentData: data,
           parentDataProperty: "taint.pinned_dependencies",
@@ -10221,13 +10929,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["ci.tainted_mode"] !== undefined) {
       if (
-        !validate23(data["ci.tainted_mode"], {
+        !validate25(data["ci.tainted_mode"], {
           instancePath: instancePath + "/ci.tainted_mode",
           parentData: data,
           parentDataProperty: "ci.tainted_mode",
@@ -10235,13 +10943,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.ci.runners"] !== undefined) {
       if (
-        !validate23(data["project.ci.runners"], {
+        !validate25(data["project.ci.runners"], {
           instancePath: instancePath + "/project.ci.runners",
           parentData: data,
           parentDataProperty: "project.ci.runners",
@@ -10249,13 +10957,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["research.sensitive_web"] !== undefined) {
       if (
-        !validate23(data["research.sensitive_web"], {
+        !validate25(data["research.sensitive_web"], {
           instancePath: instancePath + "/research.sensitive_web",
           parentData: data,
           parentDataProperty: "research.sensitive_web",
@@ -10263,13 +10971,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["research.release.max_bytes"] !== undefined) {
       if (
-        !validate23(data["research.release.max_bytes"], {
+        !validate25(data["research.release.max_bytes"], {
           instancePath: instancePath + "/research.release.max_bytes",
           parentData: data,
           parentDataProperty: "research.release.max_bytes",
@@ -10277,13 +10985,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["research.trusted_origins"] !== undefined) {
       if (
-        !validate23(data["research.trusted_origins"], {
+        !validate25(data["research.trusted_origins"], {
           instancePath: instancePath + "/research.trusted_origins",
           parentData: data,
           parentDataProperty: "research.trusted_origins",
@@ -10291,13 +10999,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["policy.research.mode"] !== undefined) {
       if (
-        !validate23(data["policy.research.mode"], {
+        !validate25(data["policy.research.mode"], {
           instancePath: instancePath + "/policy.research.mode",
           parentData: data,
           parentDataProperty: "policy.research.mode",
@@ -10305,13 +11013,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["secrets.on_detect"] !== undefined) {
       if (
-        !validate23(data["secrets.on_detect"], {
+        !validate25(data["secrets.on_detect"], {
           instancePath: instancePath + "/secrets.on_detect",
           parentData: data,
           parentDataProperty: "secrets.on_detect",
@@ -10319,13 +11027,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["project.knowledge.shared_scopes"] !== undefined) {
       if (
-        !validate23(data["project.knowledge.shared_scopes"], {
+        !validate25(data["project.knowledge.shared_scopes"], {
           instancePath: instancePath + "/project.knowledge.shared_scopes",
           parentData: data,
           parentDataProperty: "project.knowledge.shared_scopes",
@@ -10333,13 +11041,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["temporal.namespace_mode"] !== undefined) {
       if (
-        !validate23(data["temporal.namespace_mode"], {
+        !validate25(data["temporal.namespace_mode"], {
           instancePath: instancePath + "/temporal.namespace_mode",
           parentData: data,
           parentDataProperty: "temporal.namespace_mode",
@@ -10347,13 +11055,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["evidence.commit_timeout"] !== undefined) {
       if (
-        !validate23(data["evidence.commit_timeout"], {
+        !validate25(data["evidence.commit_timeout"], {
           instancePath: instancePath + "/evidence.commit_timeout",
           parentData: data,
           parentDataProperty: "evidence.commit_timeout",
@@ -10361,13 +11069,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["evidence.journal.max_bytes"] !== undefined) {
       if (
-        !validate23(data["evidence.journal.max_bytes"], {
+        !validate25(data["evidence.journal.max_bytes"], {
           instancePath: instancePath + "/evidence.journal.max_bytes",
           parentData: data,
           parentDataProperty: "evidence.journal.max_bytes",
@@ -10375,13 +11083,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["evidence.journal.ingest_interval"] !== undefined) {
       if (
-        !validate23(data["evidence.journal.ingest_interval"], {
+        !validate25(data["evidence.journal.ingest_interval"], {
           instancePath: instancePath + "/evidence.journal.ingest_interval",
           parentData: data,
           parentDataProperty: "evidence.journal.ingest_interval",
@@ -10389,13 +11097,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["reconcile.interval"] !== undefined) {
       if (
-        !validate23(data["reconcile.interval"], {
+        !validate25(data["reconcile.interval"], {
           instancePath: instancePath + "/reconcile.interval",
           parentData: data,
           parentDataProperty: "reconcile.interval",
@@ -10403,13 +11111,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["recovery.boot_deadline"] !== undefined) {
       if (
-        !validate23(data["recovery.boot_deadline"], {
+        !validate25(data["recovery.boot_deadline"], {
           instancePath: instancePath + "/recovery.boot_deadline",
           parentData: data,
           parentDataProperty: "recovery.boot_deadline",
@@ -10417,13 +11125,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["outbox.relay_interval"] !== undefined) {
       if (
-        !validate23(data["outbox.relay_interval"], {
+        !validate25(data["outbox.relay_interval"], {
           instancePath: instancePath + "/outbox.relay_interval",
           parentData: data,
           parentDataProperty: "outbox.relay_interval",
@@ -10431,13 +11139,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["outbox.stale_after"] !== undefined) {
       if (
-        !validate23(data["outbox.stale_after"], {
+        !validate25(data["outbox.stale_after"], {
           instancePath: instancePath + "/outbox.stale_after",
           parentData: data,
           parentDataProperty: "outbox.stale_after",
@@ -10445,13 +11153,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["outbox.retention"] !== undefined) {
       if (
-        !validate23(data["outbox.retention"], {
+        !validate25(data["outbox.retention"], {
           instancePath: instancePath + "/outbox.retention",
           parentData: data,
           parentDataProperty: "outbox.retention",
@@ -10459,13 +11167,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["retention.transcripts"] !== undefined) {
       if (
-        !validate23(data["retention.transcripts"], {
+        !validate25(data["retention.transcripts"], {
           instancePath: instancePath + "/retention.transcripts",
           parentData: data,
           parentDataProperty: "retention.transcripts",
@@ -10473,13 +11181,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["retention.summaries"] !== undefined) {
       if (
-        !validate23(data["retention.summaries"], {
+        !validate25(data["retention.summaries"], {
           instancePath: instancePath + "/retention.summaries",
           parentData: data,
           parentDataProperty: "retention.summaries",
@@ -10487,13 +11195,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["observability.capture_content"] !== undefined) {
       if (
-        !validate23(data["observability.capture_content"], {
+        !validate25(data["observability.capture_content"], {
           instancePath: instancePath + "/observability.capture_content",
           parentData: data,
           parentDataProperty: "observability.capture_content",
@@ -10501,13 +11209,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["observability.trace_retention"] !== undefined) {
       if (
-        !validate23(data["observability.trace_retention"], {
+        !validate25(data["observability.trace_retention"], {
           instancePath: instancePath + "/observability.trace_retention",
           parentData: data,
           parentDataProperty: "observability.trace_retention",
@@ -10515,13 +11223,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["usage.quota.stale_after"] !== undefined) {
       if (
-        !validate23(data["usage.quota.stale_after"], {
+        !validate25(data["usage.quota.stale_after"], {
           instancePath: instancePath + "/usage.quota.stale_after",
           parentData: data,
           parentDataProperty: "usage.quota.stale_after",
@@ -10529,13 +11237,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["ledger.chain"] !== undefined) {
       if (
-        !validate23(data["ledger.chain"], {
+        !validate25(data["ledger.chain"], {
           instancePath: instancePath + "/ledger.chain",
           parentData: data,
           parentDataProperty: "ledger.chain",
@@ -10543,13 +11251,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["artifacts.root"] !== undefined) {
       if (
-        !validate23(data["artifacts.root"], {
+        !validate25(data["artifacts.root"], {
           instancePath: instancePath + "/artifacts.root",
           parentData: data,
           parentDataProperty: "artifacts.root",
@@ -10557,13 +11265,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["decide.local.endpoint"] !== undefined) {
       if (
-        !validate23(data["decide.local.endpoint"], {
+        !validate25(data["decide.local.endpoint"], {
           instancePath: instancePath + "/decide.local.endpoint",
           parentData: data,
           parentDataProperty: "decide.local.endpoint",
@@ -10571,13 +11279,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["decide.local.model"] !== undefined) {
       if (
-        !validate23(data["decide.local.model"], {
+        !validate25(data["decide.local.model"], {
           instancePath: instancePath + "/decide.local.model",
           parentData: data,
           parentDataProperty: "decide.local.model",
@@ -10585,7 +11293,7 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
@@ -10593,7 +11301,7 @@ function validate25(
       let data118 = data["decide.chains.{kind}"];
       if (data118 && typeof data118 == "object" && !Array.isArray(data118)) {
         for (const key13 in data118) {
-          if (!pattern44.test(key13)) {
+          if (!pattern50.test(key13)) {
             const err133 = {
               instancePath: instancePath + "/decide.chains.{kind}",
               schemaPath: "#/properties/decide.chains.%7Bkind%7D/additionalProperties",
@@ -10610,9 +11318,9 @@ function validate25(
           }
         }
         for (const key14 in data118) {
-          if (pattern44.test(key14)) {
+          if (pattern50.test(key14)) {
             if (
-              !validate23(data118[key14], {
+              !validate25(data118[key14], {
                 instancePath: instancePath + "/decide.chains.{kind}/" + key14.replace(/~/g, "~0").replace(/\//g, "~1"),
                 parentData: data118,
                 parentDataProperty: key14,
@@ -10620,7 +11328,7 @@ function validate25(
                 dynamicAnchors,
               })
             ) {
-              vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+              vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
               errors = vErrors.length;
             }
           }
@@ -10645,7 +11353,7 @@ function validate25(
       let data120 = data["decide.thresholds.{kind}"];
       if (data120 && typeof data120 == "object" && !Array.isArray(data120)) {
         for (const key15 in data120) {
-          if (!pattern44.test(key15)) {
+          if (!pattern50.test(key15)) {
             const err135 = {
               instancePath: instancePath + "/decide.thresholds.{kind}",
               schemaPath: "#/properties/decide.thresholds.%7Bkind%7D/additionalProperties",
@@ -10662,9 +11370,9 @@ function validate25(
           }
         }
         for (const key16 in data120) {
-          if (pattern44.test(key16)) {
+          if (pattern50.test(key16)) {
             if (
-              !validate23(data120[key16], {
+              !validate25(data120[key16], {
                 instancePath:
                   instancePath + "/decide.thresholds.{kind}/" + key16.replace(/~/g, "~0").replace(/\//g, "~1"),
                 parentData: data120,
@@ -10673,7 +11381,7 @@ function validate25(
                 dynamicAnchors,
               })
             ) {
-              vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+              vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
               errors = vErrors.length;
             }
           }
@@ -10696,7 +11404,7 @@ function validate25(
     }
     if (data["decide.ship_gate.quorum_voters"] !== undefined) {
       if (
-        !validate23(data["decide.ship_gate.quorum_voters"], {
+        !validate25(data["decide.ship_gate.quorum_voters"], {
           instancePath: instancePath + "/decide.ship_gate.quorum_voters",
           parentData: data,
           parentDataProperty: "decide.ship_gate.quorum_voters",
@@ -10704,13 +11412,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["auth.allow_token_in_sandbox.claude"] !== undefined) {
       if (
-        !validate23(data["auth.allow_token_in_sandbox.claude"], {
+        !validate25(data["auth.allow_token_in_sandbox.claude"], {
           instancePath: instancePath + "/auth.allow_token_in_sandbox.claude",
           parentData: data,
           parentDataProperty: "auth.allow_token_in_sandbox.claude",
@@ -10718,13 +11426,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["auth.allow_token_in_sandbox.codex"] !== undefined) {
       if (
-        !validate23(data["auth.allow_token_in_sandbox.codex"], {
+        !validate25(data["auth.allow_token_in_sandbox.codex"], {
           instancePath: instancePath + "/auth.allow_token_in_sandbox.codex",
           parentData: data,
           parentDataProperty: "auth.allow_token_in_sandbox.codex",
@@ -10732,13 +11440,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["auth.allow_token_in_sandbox.agy"] !== undefined) {
       if (
-        !validate23(data["auth.allow_token_in_sandbox.agy"], {
+        !validate25(data["auth.allow_token_in_sandbox.agy"], {
           instancePath: instancePath + "/auth.allow_token_in_sandbox.agy",
           parentData: data,
           parentDataProperty: "auth.allow_token_in_sandbox.agy",
@@ -10746,13 +11454,13 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
     if (data["decide.hosted.enabled"] !== undefined) {
       if (
-        !validate23(data["decide.hosted.enabled"], {
+        !validate25(data["decide.hosted.enabled"], {
           instancePath: instancePath + "/decide.hosted.enabled",
           parentData: data,
           parentDataProperty: "decide.hosted.enabled",
@@ -10760,7 +11468,7 @@ function validate25(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
         errors = vErrors.length;
       }
     }
@@ -10768,7 +11476,7 @@ function validate25(
       let data127 = data["policy.widen.{ruleId}"];
       if (data127 && typeof data127 == "object" && !Array.isArray(data127)) {
         for (const key17 in data127) {
-          if (!pattern44.test(key17)) {
+          if (!pattern50.test(key17)) {
             const err137 = {
               instancePath: instancePath + "/policy.widen.{ruleId}",
               schemaPath: "#/properties/policy.widen.%7BruleId%7D/additionalProperties",
@@ -10785,9 +11493,9 @@ function validate25(
           }
         }
         for (const key18 in data127) {
-          if (pattern44.test(key18)) {
+          if (pattern50.test(key18)) {
             if (
-              !validate23(data127[key18], {
+              !validate25(data127[key18], {
                 instancePath: instancePath + "/policy.widen.{ruleId}/" + key18.replace(/~/g, "~0").replace(/\//g, "~1"),
                 parentData: data127,
                 parentDataProperty: key18,
@@ -10795,7 +11503,7 @@ function validate25(
                 dynamicAnchors,
               })
             ) {
-              vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+              vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
               errors = vErrors.length;
             }
           }
@@ -10831,12 +11539,12 @@ function validate25(
     }
     errors++;
   }
-  validate25.errors = vErrors;
+  validate27.errors = vErrors;
   return errors === 0;
 }
-validate25.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateSettingsSnapshot = validate146;
-const schema76 = {
+validate27.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateSettingsSnapshot = validate148;
+const schema85 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsSnapshot:1",
   title: "SettingsSnapshot",
@@ -10867,7 +11575,7 @@ const schema76 = {
     provenance: { $ref: "urn:factory:settings:SettingsProvenance:1" },
   },
 };
-const schema77 = {
+const schema86 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Digest:1",
   title: "Digest",
@@ -10876,18 +11584,8 @@ const schema77 = {
   type: "string",
   pattern: "^sha256:[0-9a-f]{64}$",
 };
-const schema79 = {
-  $schema: "https://json-schema.org/draft/2020-12/schema",
-  $id: "urn:factory:common:ProjectId:1",
-  title: "ProjectId",
-  description:
-    "The project an object belongs to (kernel ProjectId). Every project record and every nested reference carries it.",
-  type: "string",
-  pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
-  "x-factory-brand": "ProjectId",
-};
-const pattern62 = new RegExp("^sha256:[0-9a-f]{64}$", "u");
-const schema82 = {
+const pattern68 = new RegExp("^sha256:[0-9a-f]{64}$", "u");
+const schema91 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsValues:1",
   title: "SettingsValues",
@@ -11406,7 +12104,7 @@ const schema82 = {
     },
   },
 };
-const schema84 = {
+const schema93 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Duration:1",
   title: "Duration",
@@ -11415,7 +12113,7 @@ const schema84 = {
   type: "string",
   pattern: "^[0-9]+(ms|s|m|h|d|mo)$",
 };
-const schema89 = {
+const schema98 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Money:1",
   title: "Money",
@@ -11425,22 +12123,22 @@ const schema89 = {
   required: ["amount", "currency"],
   properties: { amount: { type: "string", pattern: "^-?\\d+(\\.\\d+)?$" }, currency: { type: "string", minLength: 1 } },
 };
-const pattern70 = new RegExp("^(latest-promoted|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$", "u");
-const pattern75 = new RegExp("^[a-z][a-z0-9_-]{0,63}$", "u");
-const pattern76 = new RegExp("^[0-9]+(ms|s|m|h|d|mo)$", "u");
-const pattern81 = new RegExp("^(off|[0-9]+(ms|s|m|h|d|mo))$", "u");
-const pattern86 = new RegExp("^-?\\d+(\\.\\d+)?$", "u");
-const pattern88 = new RegExp("^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$", "u");
-const pattern123 = new RegExp("^(forever|[0-9]+(ms|s|m|h|d|mo))$", "u");
-const pattern126 = new RegExp("^https?://[^\\s]+$", "u");
-function validate147(
+const pattern76 = new RegExp("^(latest-promoted|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$", "u");
+const pattern81 = new RegExp("^[a-z][a-z0-9_-]{0,63}$", "u");
+const pattern82 = new RegExp("^[0-9]+(ms|s|m|h|d|mo)$", "u");
+const pattern87 = new RegExp("^(off|[0-9]+(ms|s|m|h|d|mo))$", "u");
+const pattern92 = new RegExp("^-?\\d+(\\.\\d+)?$", "u");
+const pattern94 = new RegExp("^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$", "u");
+const pattern129 = new RegExp("^(forever|[0-9]+(ms|s|m|h|d|mo))$", "u");
+const pattern132 = new RegExp("^https?://[^\\s]+$", "u");
+function validate149(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:settings:SettingsValues:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate147.evaluated;
+  const evaluated0 = validate149.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -13249,7 +13947,7 @@ function validate147(
       errors++;
     }
     for (const key0 in data) {
-      if (!func23.call(schema82.properties, key0)) {
+      if (!func23.call(schema91.properties, key0)) {
         const err120 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -13287,7 +13985,7 @@ function validate147(
           instancePath: instancePath + "/project.skills.follow",
           schemaPath: "#/properties/project.skills.follow/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["project.skills.follow"].enum },
+          params: { allowedValues: schema91.properties["project.skills.follow"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -13354,7 +14052,7 @@ function validate147(
           instancePath: instancePath + "/runtime.resolve_at",
           schemaPath: "#/properties/runtime.resolve_at/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["runtime.resolve_at"].enum },
+          params: { allowedValues: schema91.properties["runtime.resolve_at"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -13369,7 +14067,7 @@ function validate147(
       let data3 = data["project.work_types.{id}.pack_version"];
       if (data3 && typeof data3 == "object" && !Array.isArray(data3)) {
         for (const key1 in data3) {
-          if (!pattern44.test(key1)) {
+          if (!pattern50.test(key1)) {
             const err127 = {
               instancePath: instancePath + "/project.work_types.{id}.pack_version",
               schemaPath: "#/properties/project.work_types.%7Bid%7D.pack_version/additionalProperties",
@@ -13386,10 +14084,10 @@ function validate147(
           }
         }
         for (const key2 in data3) {
-          if (pattern44.test(key2)) {
+          if (pattern50.test(key2)) {
             let data4 = data3[key2];
             if (typeof data4 === "string") {
-              if (!pattern70.test(data4)) {
+              if (!pattern76.test(data4)) {
                 const err128 = {
                   instancePath:
                     instancePath +
@@ -13450,7 +14148,7 @@ function validate147(
       let data5 = data["pack.work_type.{id}.migrate_in_flight"];
       if (data5 && typeof data5 == "object" && !Array.isArray(data5)) {
         for (const key3 in data5) {
-          if (!pattern44.test(key3)) {
+          if (!pattern50.test(key3)) {
             const err131 = {
               instancePath: instancePath + "/pack.work_type.{id}.migrate_in_flight",
               schemaPath: "#/properties/pack.work_type.%7Bid%7D.migrate_in_flight/additionalProperties",
@@ -13467,7 +14165,7 @@ function validate147(
           }
         }
         for (const key4 in data5) {
-          if (pattern44.test(key4)) {
+          if (pattern50.test(key4)) {
             let data6 = data5[key4];
             if (typeof data6 !== "string") {
               const err132 = {
@@ -13499,7 +14197,7 @@ function validate147(
                 keyword: "enum",
                 params: {
                   allowedValues:
-                    schema82.properties["pack.work_type.{id}.migrate_in_flight"].patternProperties[
+                    schema91.properties["pack.work_type.{id}.migrate_in_flight"].patternProperties[
                       "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                     ].enum,
                 },
@@ -13534,7 +14232,7 @@ function validate147(
       let data7 = data["promotion.strategy.{kind}"];
       if (data7 && typeof data7 == "object" && !Array.isArray(data7)) {
         for (const key5 in data7) {
-          if (!pattern44.test(key5)) {
+          if (!pattern50.test(key5)) {
             const err135 = {
               instancePath: instancePath + "/promotion.strategy.{kind}",
               schemaPath: "#/properties/promotion.strategy.%7Bkind%7D/additionalProperties",
@@ -13551,7 +14249,7 @@ function validate147(
           }
         }
         for (const key6 in data7) {
-          if (pattern44.test(key6)) {
+          if (pattern50.test(key6)) {
             let data8 = data7[key6];
             if (typeof data8 !== "string") {
               const err136 = {
@@ -13579,7 +14277,7 @@ function validate147(
                 keyword: "enum",
                 params: {
                   allowedValues:
-                    schema82.properties["promotion.strategy.{kind}"].patternProperties[
+                    schema91.properties["promotion.strategy.{kind}"].patternProperties[
                       "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                     ].enum,
                 },
@@ -13632,7 +14330,7 @@ function validate147(
           instancePath: instancePath + "/machine.release.channel",
           schemaPath: "#/properties/machine.release.channel/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["machine.release.channel"].enum },
+          params: { allowedValues: schema91.properties["machine.release.channel"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -13747,7 +14445,7 @@ function validate147(
             for (let i0 = 0; i0 < len0; i0++) {
               let data13 = data12[i0];
               if (typeof data13 === "string") {
-                if (!pattern75.test(data13)) {
+                if (!pattern81.test(data13)) {
                   const err147 = {
                     instancePath: instancePath + "/user.release.canary_scope/work_types/" + i0,
                     schemaPath: "#/properties/user.release.canary_scope/properties/work_types/items/pattern",
@@ -14395,7 +15093,7 @@ function validate147(
     if (data["providers.cli_update_cadence"] !== undefined) {
       let data28 = data["providers.cli_update_cadence"];
       if (typeof data28 === "string") {
-        if (!pattern76.test(data28)) {
+        if (!pattern82.test(data28)) {
           const err186 = {
             instancePath: instancePath + "/providers.cli_update_cadence",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -14879,7 +15577,7 @@ function validate147(
     if (data["leases.max_wait_hold"] !== undefined) {
       let data38 = data["leases.max_wait_hold"];
       if (typeof data38 === "string") {
-        if (!pattern76.test(data38)) {
+        if (!pattern82.test(data38)) {
           const err215 = {
             instancePath: instancePath + "/leases.max_wait_hold",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -14964,7 +15662,7 @@ function validate147(
       let data40 = data["work_type.{id}.loop_caps.{edge}"];
       if (data40 && typeof data40 == "object" && !Array.isArray(data40)) {
         for (const key11 in data40) {
-          if (!pattern50.test(key11)) {
+          if (!pattern56.test(key11)) {
             const err220 = {
               instancePath: instancePath + "/work_type.{id}.loop_caps.{edge}",
               schemaPath: "#/properties/work_type.%7Bid%7D.loop_caps.%7Bedge%7D/additionalProperties",
@@ -14981,7 +15679,7 @@ function validate147(
           }
         }
         for (const key12 in data40) {
-          if (pattern50.test(key12)) {
+          if (pattern56.test(key12)) {
             let data41 = data40[key12];
             if (!(typeof data41 == "number" && !(data41 % 1) && !isNaN(data41) && isFinite(data41))) {
               const err221 = {
@@ -15126,7 +15824,7 @@ function validate147(
           instancePath: instancePath + "/poc.box_action",
           schemaPath: "#/properties/poc.box_action/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["poc.box_action"].enum },
+          params: { allowedValues: schema91.properties["poc.box_action"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -15140,7 +15838,7 @@ function validate147(
     if (data["poc.time_box"] !== undefined) {
       let data44 = data["poc.time_box"];
       if (typeof data44 === "string") {
-        if (!pattern76.test(data44)) {
+        if (!pattern82.test(data44)) {
           const err230 = {
             instancePath: instancePath + "/poc.time_box",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -15174,7 +15872,7 @@ function validate147(
     if (data["bug.needs_info.auto_close_after"] !== undefined) {
       let data45 = data["bug.needs_info.auto_close_after"];
       if (typeof data45 === "string") {
-        if (!pattern81.test(data45)) {
+        if (!pattern87.test(data45)) {
           const err232 = {
             instancePath: instancePath + "/bug.needs_info.auto_close_after",
             schemaPath: "#/properties/bug.needs_info.auto_close_after/pattern",
@@ -15244,7 +15942,7 @@ function validate147(
           instancePath: instancePath + "/project.intake.untrusted_comments",
           schemaPath: "#/properties/project.intake.untrusted_comments/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["project.intake.untrusted_comments"].enum },
+          params: { allowedValues: schema91.properties["project.intake.untrusted_comments"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -15277,7 +15975,7 @@ function validate147(
           instancePath: instancePath + "/project.missing_credential.route",
           schemaPath: "#/properties/project.missing_credential.route/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["project.missing_credential.route"].enum },
+          params: { allowedValues: schema91.properties["project.missing_credential.route"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -15310,7 +16008,7 @@ function validate147(
           instancePath: instancePath + "/project.release.on_partial",
           schemaPath: "#/properties/project.release.on_partial/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["project.release.on_partial"].enum },
+          params: { allowedValues: schema91.properties["project.release.on_partial"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -15391,7 +16089,7 @@ function validate147(
     if (data["run.idle_sandbox_ttl"] !== undefined) {
       let data52 = data["run.idle_sandbox_ttl"];
       if (typeof data52 === "string") {
-        if (!pattern76.test(data52)) {
+        if (!pattern82.test(data52)) {
           const err245 = {
             instancePath: instancePath + "/run.idle_sandbox_ttl",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -15494,7 +16192,7 @@ function validate147(
           instancePath: instancePath + "/run.on_backbone_unavailable",
           schemaPath: "#/properties/run.on_backbone_unavailable/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["run.on_backbone_unavailable"].enum },
+          params: { allowedValues: schema91.properties["run.on_backbone_unavailable"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -15577,7 +16275,7 @@ function validate147(
           instancePath: instancePath + "/pack.runs.resume_policy",
           schemaPath: "#/properties/pack.runs.resume_policy/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["pack.runs.resume_policy"].enum },
+          params: { allowedValues: schema91.properties["pack.runs.resume_policy"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -15610,7 +16308,7 @@ function validate147(
           instancePath: instancePath + "/channel.delivery",
           schemaPath: "#/properties/channel.delivery/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["channel.delivery"].enum },
+          params: { allowedValues: schema91.properties["channel.delivery"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -15643,7 +16341,7 @@ function validate147(
           instancePath: instancePath + "/redirect_on_dead_addressee",
           schemaPath: "#/properties/redirect_on_dead_addressee/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties.redirect_on_dead_addressee.enum },
+          params: { allowedValues: schema91.properties.redirect_on_dead_addressee.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -15657,7 +16355,7 @@ function validate147(
     if (data["channel.ask_deadline"] !== undefined) {
       let data59 = data["channel.ask_deadline"];
       if (typeof data59 === "string") {
-        if (!pattern76.test(data59)) {
+        if (!pattern82.test(data59)) {
           const err261 = {
             instancePath: instancePath + "/channel.ask_deadline",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -15695,7 +16393,7 @@ function validate147(
         for (let i1 = 0; i1 < len1; i1++) {
           let data61 = data60[i1];
           if (typeof data61 === "string") {
-            if (!pattern75.test(data61)) {
+            if (!pattern81.test(data61)) {
               const err263 = {
                 instancePath: instancePath + "/channel.spawn_on_ask/" + i1,
                 schemaPath: "#/properties/channel.spawn_on_ask/items/pattern",
@@ -15778,7 +16476,7 @@ function validate147(
         for (let i3 = 0; i3 < len2; i3++) {
           let data63 = data62[i3];
           if (typeof data63 === "string") {
-            if (!pattern75.test(data63)) {
+            if (!pattern81.test(data63)) {
               const err267 = {
                 instancePath: instancePath + "/project.channel.steer_from_roles/" + i3,
                 schemaPath: "#/properties/project.channel.steer_from_roles/items/pattern",
@@ -15876,7 +16574,7 @@ function validate147(
           instancePath: instancePath + "/project.steer.verify",
           schemaPath: "#/properties/project.steer.verify/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["project.steer.verify"].enum },
+          params: { allowedValues: schema91.properties["project.steer.verify"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -15909,7 +16607,7 @@ function validate147(
           instancePath: instancePath + "/project.steer.on_violation",
           schemaPath: "#/properties/project.steer.on_violation/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["project.steer.on_violation"].enum },
+          params: { allowedValues: schema91.properties["project.steer.on_violation"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -15942,7 +16640,7 @@ function validate147(
           instancePath: instancePath + "/user.attach.default_mode",
           schemaPath: "#/properties/user.attach.default_mode/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["user.attach.default_mode"].enum },
+          params: { allowedValues: schema91.properties["user.attach.default_mode"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -15992,7 +16690,7 @@ function validate147(
           instancePath: instancePath + "/machine.attach.transport",
           schemaPath: "#/properties/machine.attach.transport/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["machine.attach.transport"].enum },
+          params: { allowedValues: schema91.properties["machine.attach.transport"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16025,7 +16723,7 @@ function validate147(
           instancePath: instancePath + "/user.communication.steer_confirm",
           schemaPath: "#/properties/user.communication.steer_confirm/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["user.communication.steer_confirm"].enum },
+          params: { allowedValues: schema91.properties["user.communication.steer_confirm"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16058,7 +16756,7 @@ function validate147(
           instancePath: instancePath + "/communicator.live_checkin",
           schemaPath: "#/properties/communicator.live_checkin/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["communicator.live_checkin"].enum },
+          params: { allowedValues: schema91.properties["communicator.live_checkin"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16314,7 +17012,7 @@ function validate147(
                   if (data76.amount !== undefined) {
                     let data77 = data76.amount;
                     if (typeof data77 === "string") {
-                      if (!pattern86.test(data77)) {
+                      if (!pattern92.test(data77)) {
                         const err298 = {
                           instancePath: instancePath + "/spend.hard_cap/limit/amount",
                           schemaPath: "urn:factory:common:Money:1/properties/amount/pattern",
@@ -16887,7 +17585,7 @@ function validate147(
         for (let i6 = 0; i6 < len4; i6++) {
           let data87 = data86[i6];
           if (typeof data87 === "string") {
-            if (!pattern76.test(data87)) {
+            if (!pattern82.test(data87)) {
               const err332 = {
                 instancePath: instancePath + "/human_step.remind_schedule/" + i6,
                 schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -16937,7 +17635,7 @@ function validate147(
     if (data["machine.providers.claude.cli_version"] !== undefined) {
       let data88 = data["machine.providers.claude.cli_version"];
       if (typeof data88 === "string") {
-        if (!pattern88.test(data88)) {
+        if (!pattern94.test(data88)) {
           const err335 = {
             instancePath: instancePath + "/machine.providers.claude.cli_version",
             schemaPath: "#/properties/machine.providers.claude.cli_version/pattern",
@@ -16971,7 +17669,7 @@ function validate147(
     if (data["machine.providers.codex.cli_version"] !== undefined) {
       let data89 = data["machine.providers.codex.cli_version"];
       if (typeof data89 === "string") {
-        if (!pattern88.test(data89)) {
+        if (!pattern94.test(data89)) {
           const err337 = {
             instancePath: instancePath + "/machine.providers.codex.cli_version",
             schemaPath: "#/properties/machine.providers.codex.cli_version/pattern",
@@ -17005,7 +17703,7 @@ function validate147(
     if (data["machine.providers.agy.cli_version"] !== undefined) {
       let data90 = data["machine.providers.agy.cli_version"];
       if (typeof data90 === "string") {
-        if (!pattern88.test(data90)) {
+        if (!pattern94.test(data90)) {
           const err339 = {
             instancePath: instancePath + "/machine.providers.agy.cli_version",
             schemaPath: "#/properties/machine.providers.agy.cli_version/pattern",
@@ -17058,7 +17756,7 @@ function validate147(
           instancePath: instancePath + "/machine.providers.claude.self_test",
           schemaPath: "#/properties/machine.providers.claude.self_test/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["machine.providers.claude.self_test"].enum },
+          params: { allowedValues: schema91.properties["machine.providers.claude.self_test"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -17091,7 +17789,7 @@ function validate147(
           instancePath: instancePath + "/machine.providers.codex.self_test",
           schemaPath: "#/properties/machine.providers.codex.self_test/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["machine.providers.codex.self_test"].enum },
+          params: { allowedValues: schema91.properties["machine.providers.codex.self_test"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -17124,7 +17822,7 @@ function validate147(
           instancePath: instancePath + "/machine.providers.agy.self_test",
           schemaPath: "#/properties/machine.providers.agy.self_test/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["machine.providers.agy.self_test"].enum },
+          params: { allowedValues: schema91.properties["machine.providers.agy.self_test"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -17188,7 +17886,7 @@ function validate147(
         if (data94.adapter !== undefined) {
           let data95 = data94.adapter;
           if (typeof data95 === "string") {
-            if (!pattern75.test(data95)) {
+            if (!pattern81.test(data95)) {
               const err350 = {
                 instancePath: instancePath + "/machine.providers.claude/adapter",
                 schemaPath: "#/properties/machine.providers.claude/properties/adapter/pattern",
@@ -17322,7 +18020,7 @@ function validate147(
         if (data97.adapter !== undefined) {
           let data98 = data97.adapter;
           if (typeof data98 === "string") {
-            if (!pattern75.test(data98)) {
+            if (!pattern81.test(data98)) {
               const err358 = {
                 instancePath: instancePath + "/machine.providers.codex/adapter",
                 schemaPath: "#/properties/machine.providers.codex/properties/adapter/pattern",
@@ -17456,7 +18154,7 @@ function validate147(
         if (data100.adapter !== undefined) {
           let data101 = data100.adapter;
           if (typeof data101 === "string") {
-            if (!pattern75.test(data101)) {
+            if (!pattern81.test(data101)) {
               const err366 = {
                 instancePath: instancePath + "/machine.providers.agy/adapter",
                 schemaPath: "#/properties/machine.providers.agy/properties/adapter/pattern",
@@ -17544,7 +18242,7 @@ function validate147(
         for (let i7 = 0; i7 < len5; i7++) {
           let data104 = data103[i7];
           if (typeof data104 === "string") {
-            if (!pattern75.test(data104)) {
+            if (!pattern81.test(data104)) {
               const err371 = {
                 instancePath: instancePath + "/machine.capabilities/" + i7,
                 schemaPath: "#/properties/machine.capabilities/items/pattern",
@@ -17624,7 +18322,7 @@ function validate147(
       let data105 = data["user.model_profiles.{id}"];
       if (data105 && typeof data105 == "object" && !Array.isArray(data105)) {
         for (const key21 in data105) {
-          if (!pattern44.test(key21)) {
+          if (!pattern50.test(key21)) {
             const err375 = {
               instancePath: instancePath + "/user.model_profiles.{id}",
               schemaPath: "#/properties/user.model_profiles.%7Bid%7D/additionalProperties",
@@ -17641,7 +18339,7 @@ function validate147(
           }
         }
         for (const key22 in data105) {
-          if (pattern44.test(key22)) {
+          if (pattern50.test(key22)) {
             let data106 = data105[key22];
             if (data106 && typeof data106 == "object" && !Array.isArray(data106)) {
               if (data106.provider === undefined) {
@@ -17765,7 +18463,7 @@ function validate147(
                     keyword: "enum",
                     params: {
                       allowedValues:
-                        schema82.properties["user.model_profiles.{id}"].patternProperties[
+                        schema91.properties["user.model_profiles.{id}"].patternProperties[
                           "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                         ].properties.provider.enum,
                     },
@@ -17826,7 +18524,7 @@ function validate147(
               if (data106.effort !== undefined) {
                 let data109 = data106.effort;
                 if (typeof data109 === "string") {
-                  if (!pattern75.test(data109)) {
+                  if (!pattern81.test(data109)) {
                     const err385 = {
                       instancePath:
                         instancePath +
@@ -17870,7 +18568,7 @@ function validate147(
               if (data106.modelClass !== undefined) {
                 let data110 = data106.modelClass;
                 if (typeof data110 === "string") {
-                  if (!pattern75.test(data110)) {
+                  if (!pattern81.test(data110)) {
                     const err387 = {
                       instancePath:
                         instancePath +
@@ -17950,7 +18648,7 @@ function validate147(
       let data111 = data["project.bindings.{role}"];
       if (data111 && typeof data111 == "object" && !Array.isArray(data111)) {
         for (const key24 in data111) {
-          if (!pattern44.test(key24)) {
+          if (!pattern50.test(key24)) {
             const err391 = {
               instancePath: instancePath + "/project.bindings.{role}",
               schemaPath: "#/properties/project.bindings.%7Brole%7D/additionalProperties",
@@ -17967,7 +18665,7 @@ function validate147(
           }
         }
         for (const key25 in data111) {
-          if (pattern44.test(key25)) {
+          if (pattern50.test(key25)) {
             let data112 = data111[key25];
             if (data112 && typeof data112 == "object" && !Array.isArray(data112)) {
               if (data112.chain === undefined) {
@@ -18013,7 +18711,7 @@ function validate147(
                   for (let i9 = 0; i9 < len6; i9++) {
                     let data114 = data113[i9];
                     if (typeof data114 === "string") {
-                      if (!pattern75.test(data114)) {
+                      if (!pattern81.test(data114)) {
                         const err394 = {
                           instancePath:
                             instancePath +
@@ -18080,7 +18778,7 @@ function validate147(
               if (data112.distinct_provider_from !== undefined) {
                 let data115 = data112.distinct_provider_from;
                 if (typeof data115 === "string") {
-                  if (!pattern75.test(data115)) {
+                  if (!pattern81.test(data115)) {
                     const err397 = {
                       instancePath:
                         instancePath +
@@ -18178,7 +18876,7 @@ function validate147(
           instancePath: instancePath + "/project.bindings.removal_mode",
           schemaPath: "#/properties/project.bindings.removal_mode/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["project.bindings.removal_mode"].enum },
+          params: { allowedValues: schema91.properties["project.bindings.removal_mode"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -18192,7 +18890,7 @@ function validate147(
     if (data["failover.wait_under"] !== undefined) {
       let data117 = data["failover.wait_under"];
       if (typeof data117 === "string") {
-        if (!pattern76.test(data117)) {
+        if (!pattern82.test(data117)) {
           const err403 = {
             instancePath: instancePath + "/failover.wait_under",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -18245,7 +18943,7 @@ function validate147(
           instancePath: instancePath + "/failover.on_exhausted",
           schemaPath: "#/properties/failover.on_exhausted/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["failover.on_exhausted"].enum },
+          params: { allowedValues: schema91.properties["failover.on_exhausted"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -18279,7 +18977,7 @@ function validate147(
         if (data119.prefer !== undefined) {
           let data120 = data119.prefer;
           if (typeof data120 === "string") {
-            if (!pattern75.test(data120)) {
+            if (!pattern81.test(data120)) {
               const err408 = {
                 instancePath: instancePath + "/project.placement/prefer",
                 schemaPath: "#/properties/project.placement/properties/prefer/pattern",
@@ -18317,7 +19015,7 @@ function validate147(
             for (let i10 = 0; i10 < len7; i10++) {
               let data122 = data121[i10];
               if (typeof data122 === "string") {
-                if (!pattern75.test(data122)) {
+                if (!pattern81.test(data122)) {
                   const err410 = {
                     instancePath: instancePath + "/project.placement/require/" + i10,
                     schemaPath: "#/properties/project.placement/properties/require/items/pattern",
@@ -18431,7 +19129,7 @@ function validate147(
           instancePath: instancePath + "/policy.preset",
           schemaPath: "#/properties/policy.preset/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["policy.preset"].enum },
+          params: { allowedValues: schema91.properties["policy.preset"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -18656,7 +19354,7 @@ function validate147(
         if (data128.t2 !== undefined) {
           let data129 = data128.t2;
           if (typeof data129 === "string") {
-            if (!pattern76.test(data129)) {
+            if (!pattern82.test(data129)) {
               const err428 = {
                 instancePath: instancePath + "/policy.approval.action_ttl/t2",
                 schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -18690,7 +19388,7 @@ function validate147(
         if (data128.t3 !== undefined) {
           let data130 = data128.t3;
           if (typeof data130 === "string") {
-            if (!pattern76.test(data130)) {
+            if (!pattern82.test(data130)) {
               const err430 = {
                 instancePath: instancePath + "/policy.approval.action_ttl/t3",
                 schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -18740,7 +19438,7 @@ function validate147(
     if (data["policy.cache_max_age"] !== undefined) {
       let data131 = data["policy.cache_max_age"];
       if (typeof data131 === "string") {
-        if (!pattern76.test(data131)) {
+        if (!pattern82.test(data131)) {
           const err433 = {
             instancePath: instancePath + "/policy.cache_max_age",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -18810,7 +19508,7 @@ function validate147(
           instancePath: instancePath + "/approvals.approver",
           schemaPath: "#/properties/approvals.approver/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["approvals.approver"].enum },
+          params: { allowedValues: schema91.properties["approvals.approver"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -18843,7 +19541,7 @@ function validate147(
           instancePath: instancePath + "/approvals.structured_facts_model",
           schemaPath: "#/properties/approvals.structured_facts_model/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["approvals.structured_facts_model"].enum },
+          params: { allowedValues: schema91.properties["approvals.structured_facts_model"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -18876,7 +19574,7 @@ function validate147(
           instancePath: instancePath + "/project.ship_gate.policy",
           schemaPath: "#/properties/project.ship_gate.policy/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["project.ship_gate.policy"].enum },
+          params: { allowedValues: schema91.properties["project.ship_gate.policy"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -19065,7 +19763,7 @@ function validate147(
           instancePath: instancePath + "/taint.pinned_dependencies",
           schemaPath: "#/properties/taint.pinned_dependencies/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["taint.pinned_dependencies"].enum },
+          params: { allowedValues: schema91.properties["taint.pinned_dependencies"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -19098,7 +19796,7 @@ function validate147(
           instancePath: instancePath + "/ci.tainted_mode",
           schemaPath: "#/properties/ci.tainted_mode/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["ci.tainted_mode"].enum },
+          params: { allowedValues: schema91.properties["ci.tainted_mode"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -19216,7 +19914,7 @@ function validate147(
           instancePath: instancePath + "/research.sensitive_web",
           schemaPath: "#/properties/research.sensitive_web/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["research.sensitive_web"].enum },
+          params: { allowedValues: schema91.properties["research.sensitive_web"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -19284,7 +19982,7 @@ function validate147(
         for (let i22 = 0; i22 < len13; i22++) {
           let data147 = data146[i22];
           if (typeof data147 === "string") {
-            if (!pattern32.test(data147)) {
+            if (!pattern38.test(data147)) {
               const err463 = {
                 instancePath: instancePath + "/research.trusted_origins/" + i22,
                 schemaPath: "#/properties/research.trusted_origins/items/pattern",
@@ -19382,7 +20080,7 @@ function validate147(
           instancePath: instancePath + "/policy.research.mode",
           schemaPath: "#/properties/policy.research.mode/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["policy.research.mode"].enum },
+          params: { allowedValues: schema91.properties["policy.research.mode"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -19415,7 +20113,7 @@ function validate147(
           instancePath: instancePath + "/secrets.on_detect",
           schemaPath: "#/properties/secrets.on_detect/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["secrets.on_detect"].enum },
+          params: { allowedValues: schema91.properties["secrets.on_detect"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -19526,7 +20224,7 @@ function validate147(
           instancePath: instancePath + "/temporal.namespace_mode",
           schemaPath: "#/properties/temporal.namespace_mode/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["temporal.namespace_mode"].enum },
+          params: { allowedValues: schema91.properties["temporal.namespace_mode"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -19540,7 +20238,7 @@ function validate147(
     if (data["evidence.commit_timeout"] !== undefined) {
       let data153 = data["evidence.commit_timeout"];
       if (typeof data153 === "string") {
-        if (!pattern76.test(data153)) {
+        if (!pattern82.test(data153)) {
           const err477 = {
             instancePath: instancePath + "/evidence.commit_timeout",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -19624,7 +20322,7 @@ function validate147(
     if (data["evidence.journal.ingest_interval"] !== undefined) {
       let data155 = data["evidence.journal.ingest_interval"];
       if (typeof data155 === "string") {
-        if (!pattern76.test(data155)) {
+        if (!pattern82.test(data155)) {
           const err482 = {
             instancePath: instancePath + "/evidence.journal.ingest_interval",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -19658,7 +20356,7 @@ function validate147(
     if (data["reconcile.interval"] !== undefined) {
       let data156 = data["reconcile.interval"];
       if (typeof data156 === "string") {
-        if (!pattern76.test(data156)) {
+        if (!pattern82.test(data156)) {
           const err484 = {
             instancePath: instancePath + "/reconcile.interval",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -19692,7 +20390,7 @@ function validate147(
     if (data["recovery.boot_deadline"] !== undefined) {
       let data157 = data["recovery.boot_deadline"];
       if (typeof data157 === "string") {
-        if (!pattern76.test(data157)) {
+        if (!pattern82.test(data157)) {
           const err486 = {
             instancePath: instancePath + "/recovery.boot_deadline",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -19726,7 +20424,7 @@ function validate147(
     if (data["outbox.relay_interval"] !== undefined) {
       let data158 = data["outbox.relay_interval"];
       if (typeof data158 === "string") {
-        if (!pattern76.test(data158)) {
+        if (!pattern82.test(data158)) {
           const err488 = {
             instancePath: instancePath + "/outbox.relay_interval",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -19760,7 +20458,7 @@ function validate147(
     if (data["outbox.stale_after"] !== undefined) {
       let data159 = data["outbox.stale_after"];
       if (typeof data159 === "string") {
-        if (!pattern76.test(data159)) {
+        if (!pattern82.test(data159)) {
           const err490 = {
             instancePath: instancePath + "/outbox.stale_after",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -19794,7 +20492,7 @@ function validate147(
     if (data["outbox.retention"] !== undefined) {
       let data160 = data["outbox.retention"];
       if (typeof data160 === "string") {
-        if (!pattern76.test(data160)) {
+        if (!pattern82.test(data160)) {
           const err492 = {
             instancePath: instancePath + "/outbox.retention",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -19828,7 +20526,7 @@ function validate147(
     if (data["retention.transcripts"] !== undefined) {
       let data161 = data["retention.transcripts"];
       if (typeof data161 === "string") {
-        if (!pattern76.test(data161)) {
+        if (!pattern82.test(data161)) {
           const err494 = {
             instancePath: instancePath + "/retention.transcripts",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -19862,7 +20560,7 @@ function validate147(
     if (data["retention.summaries"] !== undefined) {
       let data162 = data["retention.summaries"];
       if (typeof data162 === "string") {
-        if (!pattern123.test(data162)) {
+        if (!pattern129.test(data162)) {
           const err496 = {
             instancePath: instancePath + "/retention.summaries",
             schemaPath: "#/properties/retention.summaries/pattern",
@@ -19913,7 +20611,7 @@ function validate147(
     if (data["observability.trace_retention"] !== undefined) {
       let data164 = data["observability.trace_retention"];
       if (typeof data164 === "string") {
-        if (!pattern76.test(data164)) {
+        if (!pattern82.test(data164)) {
           const err499 = {
             instancePath: instancePath + "/observability.trace_retention",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -19947,7 +20645,7 @@ function validate147(
     if (data["usage.quota.stale_after"] !== undefined) {
       let data165 = data["usage.quota.stale_after"];
       if (typeof data165 === "string") {
-        if (!pattern76.test(data165)) {
+        if (!pattern82.test(data165)) {
           const err501 = {
             instancePath: instancePath + "/usage.quota.stale_after",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -20000,7 +20698,7 @@ function validate147(
           instancePath: instancePath + "/ledger.chain",
           schemaPath: "#/properties/ledger.chain/enum",
           keyword: "enum",
-          params: { allowedValues: schema82.properties["ledger.chain"].enum },
+          params: { allowedValues: schema91.properties["ledger.chain"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -20048,7 +20746,7 @@ function validate147(
     if (data["decide.local.endpoint"] !== undefined) {
       let data168 = data["decide.local.endpoint"];
       if (typeof data168 === "string") {
-        if (!pattern126.test(data168)) {
+        if (!pattern132.test(data168)) {
           const err507 = {
             instancePath: instancePath + "/decide.local.endpoint",
             schemaPath: "#/properties/decide.local.endpoint/pattern",
@@ -20117,7 +20815,7 @@ function validate147(
       let data170 = data["decide.chains.{kind}"];
       if (data170 && typeof data170 == "object" && !Array.isArray(data170)) {
         for (const key29 in data170) {
-          if (!pattern44.test(key29)) {
+          if (!pattern50.test(key29)) {
             const err511 = {
               instancePath: instancePath + "/decide.chains.{kind}",
               schemaPath: "#/properties/decide.chains.%7Bkind%7D/additionalProperties",
@@ -20134,14 +20832,14 @@ function validate147(
           }
         }
         for (const key30 in data170) {
-          if (pattern44.test(key30)) {
+          if (pattern50.test(key30)) {
             let data171 = data170[key30];
             if (Array.isArray(data171)) {
               const len15 = data171.length;
               for (let i26 = 0; i26 < len15; i26++) {
                 let data172 = data171[i26];
                 if (typeof data172 === "string") {
-                  if (!pattern75.test(data172)) {
+                  if (!pattern81.test(data172)) {
                     const err512 = {
                       instancePath:
                         instancePath +
@@ -20222,7 +20920,7 @@ function validate147(
       let data173 = data["decide.thresholds.{kind}"];
       if (data173 && typeof data173 == "object" && !Array.isArray(data173)) {
         for (const key31 in data173) {
-          if (!pattern44.test(key31)) {
+          if (!pattern50.test(key31)) {
             const err516 = {
               instancePath: instancePath + "/decide.thresholds.{kind}",
               schemaPath: "#/properties/decide.thresholds.%7Bkind%7D/additionalProperties",
@@ -20239,7 +20937,7 @@ function validate147(
           }
         }
         for (const key32 in data173) {
-          if (pattern44.test(key32)) {
+          if (pattern50.test(key32)) {
             let data174 = data173[key32];
             if (typeof data174 == "number" && isFinite(data174)) {
               if (data174 > 1 || isNaN(data174)) {
@@ -20433,7 +21131,7 @@ function validate147(
       let data180 = data["policy.widen.{ruleId}"];
       if (data180 && typeof data180 == "object" && !Array.isArray(data180)) {
         for (const key33 in data180) {
-          if (!pattern44.test(key33)) {
+          if (!pattern50.test(key33)) {
             const err528 = {
               instancePath: instancePath + "/policy.widen.{ruleId}",
               schemaPath: "#/properties/policy.widen.%7BruleId%7D/additionalProperties",
@@ -20450,9 +21148,9 @@ function validate147(
           }
         }
         for (const key34 in data180) {
-          if (pattern44.test(key34)) {
+          if (pattern50.test(key34)) {
             if (
-              !validate20(data180[key34], {
+              !validate22(data180[key34], {
                 instancePath: instancePath + "/policy.widen.{ruleId}/" + key34.replace(/~/g, "~0").replace(/\//g, "~1"),
                 parentData: data180,
                 parentDataProperty: key34,
@@ -20460,7 +21158,7 @@ function validate147(
                 dynamicAnchors,
               })
             ) {
-              vErrors = vErrors === null ? validate20.errors : vErrors.concat(validate20.errors);
+              vErrors = vErrors === null ? validate22.errors : vErrors.concat(validate22.errors);
               errors = vErrors.length;
             }
           }
@@ -20496,18 +21194,18 @@ function validate147(
     }
     errors++;
   }
-  validate147.errors = vErrors;
+  validate149.errors = vErrors;
   return errors === 0;
 }
-validate147.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-function validate146(
+validate149.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+function validate148(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:settings:SettingsSnapshot:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate146.evaluated;
+  const evaluated0 = validate148.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -20651,7 +21349,7 @@ function validate146(
       errors++;
     }
     for (const key0 in data) {
-      if (!func23.call(schema76.properties, key0)) {
+      if (!func23.call(schema85.properties, key0)) {
         const err9 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -20670,7 +21368,7 @@ function validate146(
     if (data.snapshotHash !== undefined) {
       let data0 = data.snapshotHash;
       if (typeof data0 === "string") {
-        if (!pattern62.test(data0)) {
+        if (!pattern68.test(data0)) {
           const err10 = {
             instancePath: instancePath + "/snapshotHash",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -20704,7 +21402,7 @@ function validate146(
     if (data.policyHash !== undefined) {
       let data1 = data.policyHash;
       if (typeof data1 === "string") {
-        if (!pattern62.test(data1)) {
+        if (!pattern68.test(data1)) {
           const err12 = {
             instancePath: instancePath + "/policyHash",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -20954,7 +21652,7 @@ function validate146(
     }
     if (data.values !== undefined) {
       if (
-        !validate147(data.values, {
+        !validate149(data.values, {
           instancePath: instancePath + "/values",
           parentData: data,
           parentDataProperty: "values",
@@ -20962,13 +21660,13 @@ function validate146(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate147.errors : vErrors.concat(validate147.errors);
+        vErrors = vErrors === null ? validate149.errors : vErrors.concat(validate149.errors);
         errors = vErrors.length;
       }
     }
     if (data.provenance !== undefined) {
       if (
-        !validate25(data.provenance, {
+        !validate27(data.provenance, {
           instancePath: instancePath + "/provenance",
           parentData: data,
           parentDataProperty: "provenance",
@@ -20976,7 +21674,7 @@ function validate146(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
+        vErrors = vErrors === null ? validate27.errors : vErrors.concat(validate27.errors);
         errors = vErrors.length;
       }
     }
@@ -20995,12 +21693,12 @@ function validate146(
     }
     errors++;
   }
-  validate146.errors = vErrors;
+  validate148.errors = vErrors;
   return errors === 0;
 }
-validate146.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateSettingsSnapshotActivatedEvent = validate151;
-const schema110 = {
+validate148.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateSettingsSnapshotActivatedEvent = validate153;
+const schema119 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsSnapshotActivatedEvent:1",
   title: "SettingsSnapshotActivatedEvent",
@@ -21067,14 +21765,14 @@ const schema110 = {
     },
   },
 };
-function validate151(
+function validate153(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:settings:SettingsSnapshotActivatedEvent:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate151.evaluated;
+  const evaluated0 = validate153.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -21233,7 +21931,7 @@ function validate151(
       errors++;
     }
     for (const key0 in data) {
-      if (!func23.call(schema110.properties, key0)) {
+      if (!func23.call(schema119.properties, key0)) {
         const err10 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -21354,7 +22052,7 @@ function validate151(
     if (data.prevSnapshotHash !== undefined) {
       let data3 = data.prevSnapshotHash;
       if (typeof data3 === "string") {
-        if (!pattern62.test(data3)) {
+        if (!pattern68.test(data3)) {
           const err17 = {
             instancePath: instancePath + "/prevSnapshotHash",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -21388,7 +22086,7 @@ function validate151(
     if (data.nextSnapshotHash !== undefined) {
       let data4 = data.nextSnapshotHash;
       if (typeof data4 === "string") {
-        if (!pattern62.test(data4)) {
+        if (!pattern68.test(data4)) {
           const err19 = {
             instancePath: instancePath + "/nextSnapshotHash",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -21422,7 +22120,7 @@ function validate151(
     if (data.policyHash !== undefined) {
       let data5 = data.policyHash;
       if (typeof data5 === "string") {
-        if (!pattern62.test(data5)) {
+        if (!pattern68.test(data5)) {
           const err21 = {
             instancePath: instancePath + "/policyHash",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -21652,7 +22350,7 @@ function validate151(
               instancePath: instancePath + "/tightenedKeys/" + i0,
               schemaPath: "urn:factory:settings:SettingsKey:1/enum",
               keyword: "enum",
-              params: { allowedValues: schema69.enum },
+              params: { allowedValues: schema37.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -21852,7 +22550,7 @@ function validate151(
               instancePath: instancePath + "/loosenedKeys/" + i2,
               schemaPath: "urn:factory:settings:SettingsKey:1/enum",
               keyword: "enum",
-              params: { allowedValues: schema69.enum },
+              params: { allowedValues: schema37.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -22052,7 +22750,7 @@ function validate151(
               instancePath: instancePath + "/immediateKeys/" + i4,
               schemaPath: "urn:factory:settings:SettingsKey:1/enum",
               keyword: "enum",
-              params: { allowedValues: schema69.enum },
+              params: { allowedValues: schema37.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -22175,7 +22873,7 @@ function validate151(
             if (data14.role !== undefined) {
               let data15 = data14.role;
               if (typeof data15 === "string") {
-                if (!pattern75.test(data15)) {
+                if (!pattern81.test(data15)) {
                   const err42 = {
                     instancePath: instancePath + "/bindingRemovals/" + i6 + "/role",
                     schemaPath: "#/properties/bindingRemovals/items/properties/role/pattern",
@@ -22228,7 +22926,7 @@ function validate151(
                 for (let i7 = 0; i7 < len4; i7++) {
                   let data17 = data16[i7];
                   if (typeof data17 === "string") {
-                    if (!pattern75.test(data17)) {
+                    if (!pattern81.test(data17)) {
                       const err45 = {
                         instancePath: instancePath + "/bindingRemovals/" + i6 + "/removedProviders/" + i7,
                         schemaPath: "#/properties/bindingRemovals/items/properties/removedProviders/items/pattern",
@@ -22326,7 +23024,7 @@ function validate151(
                   instancePath: instancePath + "/bindingRemovals/" + i6 + "/mode",
                   schemaPath: "#/properties/bindingRemovals/items/properties/mode/enum",
                   keyword: "enum",
-                  params: { allowedValues: schema110.properties.bindingRemovals.items.properties.mode.enum },
+                  params: { allowedValues: schema119.properties.bindingRemovals.items.properties.mode.enum },
                   message: "must be equal to one of the allowed values",
                 };
                 if (vErrors === null) {
@@ -22384,12 +23082,12 @@ function validate151(
     }
     errors++;
   }
-  validate151.errors = vErrors;
+  validate153.errors = vErrors;
   return errors === 0;
 }
-validate151.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateSettingsSnapshotRequest = validate152;
-const schema120 = {
+validate153.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateSettingsSnapshotRequest = validate154;
+const schema129 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsSnapshotRequest:1",
   title: "SettingsSnapshotRequest",
@@ -22406,7 +23104,7 @@ const schema120 = {
     expectedSnapshotRef: { $ref: "urn:factory:common:Ref:1" },
   },
 };
-const schema121 = {
+const schema130 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Scope:1",
   title: "Scope",
@@ -22423,16 +23121,7 @@ const schema121 = {
     sessionId: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const schema123 = {
-  $schema: "https://json-schema.org/draft/2020-12/schema",
-  $id: "urn:factory:common:ItemId:1",
-  title: "ItemId",
-  description: "A work item (kernel ItemId).",
-  type: "string",
-  pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
-  "x-factory-brand": "ItemId",
-};
-const schema125 = {
+const schema134 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:AssignmentId:1",
   title: "AssignmentId",
@@ -22441,7 +23130,7 @@ const schema125 = {
   pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
   "x-factory-brand": "AssignmentId",
 };
-const schema126 = {
+const schema135 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:RunId:1",
   title: "RunId",
@@ -22450,14 +23139,14 @@ const schema126 = {
   pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
   "x-factory-brand": "RunId",
 };
-function validate153(
+function validate155(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:common:Scope:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate153.evaluated;
+  const evaluated0 = validate155.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -22725,11 +23414,11 @@ function validate153(
     }
     errors++;
   }
-  validate153.errors = vErrors;
+  validate155.errors = vErrors;
   return errors === 0;
 }
-validate153.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-const schema129 = {
+validate155.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+const schema138 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Ref:1",
   title: "Ref",
@@ -22750,9 +23439,9 @@ const schema129 = {
     released: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const pattern150 = new RegExp("^[a-z][a-z0-9_]{0,63}$", "u");
-const pattern154 = new RegExp("^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$", "u");
-const schema134 = {
+const pattern156 = new RegExp("^[a-z][a-z0-9_]{0,63}$", "u");
+const pattern160 = new RegExp("^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$", "u");
+const schema143 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Labels:1",
   title: "Labels",
@@ -22780,14 +23469,14 @@ const schema134 = {
     },
   },
 };
-function validate156(
+function validate158(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:common:Labels:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate156.evaluated;
+  const evaluated0 = validate158.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -23077,18 +23766,18 @@ function validate156(
     }
     errors++;
   }
-  validate156.errors = vErrors;
+  validate158.errors = vErrors;
   return errors === 0;
 }
-validate156.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-function validate155(
+validate158.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+function validate157(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:common:Ref:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate155.evaluated;
+  const evaluated0 = validate157.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -23187,7 +23876,7 @@ function validate155(
       errors++;
     }
     for (const key0 in data) {
-      if (!func23.call(schema129.properties, key0)) {
+      if (!func23.call(schema138.properties, key0)) {
         const err6 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -23240,7 +23929,7 @@ function validate155(
     if (data.kind !== undefined) {
       let data1 = data.kind;
       if (typeof data1 === "string") {
-        if (!pattern150.test(data1)) {
+        if (!pattern156.test(data1)) {
           const err9 = {
             instancePath: instancePath + "/kind",
             schemaPath: "#/properties/kind/pattern",
@@ -23342,7 +24031,7 @@ function validate155(
     if (data.digest !== undefined) {
       let data4 = data.digest;
       if (typeof data4 === "string") {
-        if (!pattern62.test(data4)) {
+        if (!pattern68.test(data4)) {
           const err15 = {
             instancePath: instancePath + "/digest",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -23376,7 +24065,7 @@ function validate155(
     if (data.schemaId !== undefined) {
       let data5 = data.schemaId;
       if (typeof data5 === "string") {
-        if (!pattern154.test(data5)) {
+        if (!pattern160.test(data5)) {
           const err17 = {
             instancePath: instancePath + "/schemaId",
             schemaPath: "#/properties/schemaId/pattern",
@@ -23409,7 +24098,7 @@ function validate155(
     }
     if (data.labels !== undefined) {
       if (
-        !validate156(data.labels, {
+        !validate158(data.labels, {
           instancePath: instancePath + "/labels",
           parentData: data,
           parentDataProperty: "labels",
@@ -23417,7 +24106,7 @@ function validate155(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate156.errors : vErrors.concat(validate156.errors);
+        vErrors = vErrors === null ? validate158.errors : vErrors.concat(validate158.errors);
         errors = vErrors.length;
       }
     }
@@ -23504,18 +24193,18 @@ function validate155(
     }
     errors++;
   }
-  validate155.errors = vErrors;
+  validate157.errors = vErrors;
   return errors === 0;
 }
-validate155.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-function validate152(
+validate157.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+function validate154(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:settings:SettingsSnapshotRequest:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate152.evaluated;
+  const evaluated0 = validate154.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -23580,7 +24269,7 @@ function validate152(
     }
     if (data.scope !== undefined) {
       if (
-        !validate153(data.scope, {
+        !validate155(data.scope, {
           instancePath: instancePath + "/scope",
           parentData: data,
           parentDataProperty: "scope",
@@ -23588,7 +24277,7 @@ function validate152(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate153.errors : vErrors.concat(validate153.errors);
+        vErrors = vErrors === null ? validate155.errors : vErrors.concat(validate155.errors);
         errors = vErrors.length;
       }
     }
@@ -23628,7 +24317,7 @@ function validate152(
     }
     if (data.packRef !== undefined) {
       if (
-        !validate155(data.packRef, {
+        !validate157(data.packRef, {
           instancePath: instancePath + "/packRef",
           parentData: data,
           parentDataProperty: "packRef",
@@ -23636,7 +24325,7 @@ function validate152(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate155.errors : vErrors.concat(validate155.errors);
+        vErrors = vErrors === null ? validate157.errors : vErrors.concat(validate157.errors);
         errors = vErrors.length;
       }
     }
@@ -23673,7 +24362,7 @@ function validate152(
           instancePath: instancePath + "/applyPoint",
           schemaPath: "urn:factory:settings:SettingsApplyPoint:1/enum",
           keyword: "enum",
-          params: { allowedValues: schema68.enum },
+          params: { allowedValues: schema77.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -23686,7 +24375,7 @@ function validate152(
     }
     if (data.expectedSnapshotRef !== undefined) {
       if (
-        !validate155(data.expectedSnapshotRef, {
+        !validate157(data.expectedSnapshotRef, {
           instancePath: instancePath + "/expectedSnapshotRef",
           parentData: data,
           parentDataProperty: "expectedSnapshotRef",
@@ -23694,7 +24383,7 @@ function validate152(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate155.errors : vErrors.concat(validate155.errors);
+        vErrors = vErrors === null ? validate157.errors : vErrors.concat(validate157.errors);
         errors = vErrors.length;
       }
     }
@@ -23713,12 +24402,12 @@ function validate152(
     }
     errors++;
   }
-  validate152.errors = vErrors;
+  validate154.errors = vErrors;
   return errors === 0;
 }
-validate152.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateSettingsSnapshotResult = validate160;
-const schema140 = {
+validate154.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateSettingsSnapshotResult = validate162;
+const schema149 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsSnapshotResult:1",
   title: "SettingsSnapshotResult",
@@ -23755,14 +24444,14 @@ const schema140 = {
     provenance: { $ref: "urn:factory:settings:SettingsProvenance:1" },
   },
 };
-function validate160(
+function validate162(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:settings:SettingsSnapshotResult:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate160.evaluated;
+  const evaluated0 = validate162.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -23904,7 +24593,7 @@ function validate160(
     }
     if (data.snapshotRef !== undefined) {
       if (
-        !validate155(data.snapshotRef, {
+        !validate157(data.snapshotRef, {
           instancePath: instancePath + "/snapshotRef",
           parentData: data,
           parentDataProperty: "snapshotRef",
@@ -23912,14 +24601,14 @@ function validate160(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate155.errors : vErrors.concat(validate155.errors);
+        vErrors = vErrors === null ? validate157.errors : vErrors.concat(validate157.errors);
         errors = vErrors.length;
       }
     }
     if (data.snapshotHash !== undefined) {
       let data1 = data.snapshotHash;
       if (typeof data1 === "string") {
-        if (!pattern62.test(data1)) {
+        if (!pattern68.test(data1)) {
           const err8 = {
             instancePath: instancePath + "/snapshotHash",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -24006,7 +24695,7 @@ function validate160(
         const len0 = data3.length;
         for (let i0 = 0; i0 < len0; i0++) {
           if (
-            !validate155(data3[i0], {
+            !validate157(data3[i0], {
               instancePath: instancePath + "/layerRevisionRefs/" + i0,
               parentData: data3,
               parentDataProperty: i0,
@@ -24014,7 +24703,7 @@ function validate160(
               dynamicAnchors,
             })
           ) {
-            vErrors = vErrors === null ? validate155.errors : vErrors.concat(validate155.errors);
+            vErrors = vErrors === null ? validate157.errors : vErrors.concat(validate157.errors);
             errors = vErrors.length;
           }
         }
@@ -24155,7 +24844,7 @@ function validate160(
     }
     if (data.values !== undefined) {
       if (
-        !validate147(data.values, {
+        !validate149(data.values, {
           instancePath: instancePath + "/values",
           parentData: data,
           parentDataProperty: "values",
@@ -24163,13 +24852,13 @@ function validate160(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate147.errors : vErrors.concat(validate147.errors);
+        vErrors = vErrors === null ? validate149.errors : vErrors.concat(validate149.errors);
         errors = vErrors.length;
       }
     }
     if (data.provenance !== undefined) {
       if (
-        !validate25(data.provenance, {
+        !validate27(data.provenance, {
           instancePath: instancePath + "/provenance",
           parentData: data,
           parentDataProperty: "provenance",
@@ -24177,7 +24866,7 @@ function validate160(
           dynamicAnchors,
         })
       ) {
-        vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
+        vErrors = vErrors === null ? validate27.errors : vErrors.concat(validate27.errors);
         errors = vErrors.length;
       }
     }
@@ -24196,8 +24885,8 @@ function validate160(
     }
     errors++;
   }
-  validate160.errors = vErrors;
+  validate162.errors = vErrors;
   return errors === 0;
 }
-validate160.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateSettingsValues = validate147;
+validate162.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateSettingsValues = validate149;

@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:StepNotificationReceipt:1
+title: StepNotificationReceipt
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Result of humanDesk.notifyStep.v1: the notification ID and delivery timestamp.
+type: object
+additionalProperties: false
+required: [notificationId, sentAt]
+properties:
+  notificationId: { $ref: "urn:factory:common:Id:1" }
+  sentAt: { $ref: "urn:factory:common:Instant:1" }
