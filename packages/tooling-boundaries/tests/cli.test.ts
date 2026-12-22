@@ -136,12 +136,52 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-bundle-global-eval",
     "fx-bundle-global-function",
     "fx-bundle-indirect-eval",
+    "fx-provisional-name",
+    "fx-provisional-undeclared",
+    "fx-contracts-missing",
+    "fx-two-implementers",
+    "fx-wrong-implementer",
+    "fx-owner-not-implementing",
+    "fx-contract-kind-mismatch",
+    "fx-host-in-control",
+    "fx-caller-not-authorized",
+    "fx-dispatcher-not-authorized",
+    "fx-update-undeclared-caller",
+    "fx-caller-undeclared-call",
+    "fx-receiver-mismatch",
+    "fx-dispatch-envelope",
+    "fx-open-activity-input",
+    "fx-open-nested-input",
+    "fx-input-schema-missing",
+    "fx-contracts-unparsable",
+    "fx-contract-file-name",
+    "fx-contract-stray-file",
+    "fx-contracts-empty",
+    "fx-open-array-items",
+    "fx-open-dangling-ref",
+    "fx-open-nullable-object",
+    "fx-open-property-union",
+    "fx-open-not",
+    "fx-open-nested-map",
+    "fx-schema-stray-file",
+    "fx-zone-on-domain",
+    "fx-provisional-unversioned",
+    "fx-owner-unknown",
+    "fx-open-map-untyped",
+    "fx-open-prefix-items",
+    "fx-open-nullable-root",
+    "fx-open-unknown-scalar",
+    "fx-open-map-properties",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));
   }
   // The type-only import of pg is erased by the bundler, so it passes C7 (C3 and C4 reject it).
   assert.match(run.stdout, /^ok {3}ok-bundle-type-only-pg \[isolated\] C7 alone: passed$/m);
+  // Every kind of contract, each implemented, called and received as declared, passes C6.
+  assert.match(run.stdout, /^ok {3}ok-contracts-every-kind \[isolated\] C6 alone: passed$/m);
+  // Arrays, declared maps, nullable objects, scalar unions and a discriminator are closed shapes.
+  assert.match(run.stdout, /^ok {3}ok-input-shapes \[isolated\] C6 alone: passed$/m);
 });
 
 // Why: the runner is what keeps the gate honest; it must fail when a fixture stops
@@ -173,7 +213,7 @@ test("check prints one line per finding and the same finding as JSON, and exits 
     );
     assert.match(
       text.stdout,
-      /^boundaries failed: C1 passed \(9 units\), C2 failed, C3 passed \(9 units\), C4 passed \(9 units\), C9 failed, C10 passed \(9 units\)$/m,
+      /^boundaries failed: C1 passed \(10 units\), C2 failed, C3 passed \(10 units\), C4 passed \(10 units\), C6 passed \(10 units\), C9 failed, C10 passed \(10 units\)$/m,
     );
 
     const json = boundaries("check", "--only", "C9", "--json", "--root", dir);
@@ -207,7 +247,7 @@ test("a check with no workspace to read is unavailable and fails", () => {
     assert.match(run.stdout, /^C1 unavailable: no pnpm-workspace\.yaml in /m);
     assert.match(
       run.stdout,
-      /^boundaries failed: C1 unavailable, C2 unavailable, C3 unavailable, C4 unavailable, C9 unavailable, C10 unavailable$/m,
+      /^boundaries failed: C1 unavailable, C2 unavailable, C3 unavailable, C4 unavailable, C6 unavailable, C9 unavailable, C10 unavailable$/m,
     );
   } finally {
     rmSync(empty, { recursive: true, force: true });

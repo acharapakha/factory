@@ -1,0 +1,3 @@
+id: flow.wave.v1
+kind: activity
+callers: [flow.FlowWorkflow

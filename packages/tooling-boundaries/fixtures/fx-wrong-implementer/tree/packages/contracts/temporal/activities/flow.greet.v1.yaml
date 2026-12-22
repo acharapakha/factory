@@ -1,0 +1,7 @@
+id: flow.greet.v1
+kind: activity
+execution: control
+owner: messaging
+callers: [flow.FlowWorkflow]
+input: urn:fixture:flow:Greeting:1
+output: urn:fixture:flow:Greeting:1
