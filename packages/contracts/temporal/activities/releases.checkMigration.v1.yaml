@@ -1,0 +1,17 @@
+id: releases.checkMigration.v1
+kind: activity
+execution: control
+owner: promotion
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:releases:MigrationRequest:1
+output: urn:factory:releases:MigrationDisposition:1
+identity: none
+authority: workflowControl
+evidence:
+  - MigrationChecked
+failures:
+  - invalid_request
+  - MIGRATION_REQUIRED
+lifecycle: draft
+version: 1.0.0

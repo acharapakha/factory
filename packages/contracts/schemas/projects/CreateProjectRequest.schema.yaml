@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:projects:CreateProjectRequest:1
+title: CreateProjectRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Input to projects.create.v1: create an isolated project with its kind and optional initial settings reference.
+  requestId is the key that keeps a repeated request one request.
+type: object
+additionalProperties: false
+required: [requestId, name, kind]
+properties:
+  requestId: { $ref: "urn:factory:common:Id:1" }
+  name: { type: string, pattern: "^[a-z][a-z0-9-]{0,63}$" }
+  kind: { type: string, enum: [ordinary, evaluation] }
+  initialSettingsRef: { $ref: "urn:factory:common:Id:1" }

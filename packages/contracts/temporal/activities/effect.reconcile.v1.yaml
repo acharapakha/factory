@@ -1,0 +1,21 @@
+id: effect.reconcile.v1
+kind: activity
+execution: control
+owner: broker
+callers:
+  - pipeline.WorkItemWorkflow
+  - humanDesk.HumanStepWorkflow
+  - promotion.PromotionWorkflow
+  - recovery.ReconcileWorkflow
+input: urn:factory:effects:StepReconciliation:1
+output: urn:factory:effects:StepDisposition:1
+identity: stepKey
+authority: policyDecision
+evidence:
+  - StepReconciled
+failures:
+  - invalid_request
+  - access_denied
+  - POLICY_STORE_UNAVAILABLE
+lifecycle: published
+version: 1.0.0

@@ -1,0 +1,17 @@
+id: session.abandonTurn.v1
+kind: activity
+execution: control
+owner: session
+callers:
+  - session.RunWorkflow
+input: urn:factory:session:TurnAbandonRequest:1
+output: urn:factory:session:TurnAbandonDisposition:1
+identity: logicalTurn
+authority: activeAttempt
+evidence:
+  - TurnAbandoned
+failures:
+  - invalid_request
+  - attempt_superseded
+lifecycle: draft
+version: 1.0.0

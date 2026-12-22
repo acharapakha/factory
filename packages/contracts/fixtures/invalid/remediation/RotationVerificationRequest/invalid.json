@@ -1,0 +1,8 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "credentialRef": "cred-1",
+    "rotatedAt": "not-an-instant"
+  },
+  "rejectedBy": "schema"
+}

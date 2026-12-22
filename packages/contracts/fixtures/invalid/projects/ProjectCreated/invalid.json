@@ -1,0 +1,7 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "createdAt": "bad"
+  },
+  "rejectedBy": "schema"
+}
