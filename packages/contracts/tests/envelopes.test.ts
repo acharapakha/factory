@@ -1,5 +1,5 @@
 // The command and event templates (Command, MachineCommand, FactEvent, MachineFactEvent), black box
-// through the contracts CLI: the package's schemas and fixtures plus a probe family that instantiates
+// through the contracts CLI: the package's schemas, settings keys and fixtures plus a probe family that instantiates
 // each template (fixtures/envelopes), so the generated instances and the rules are checked as a feature
 // would use them. Templates have no fixtures of their own.
 
@@ -22,6 +22,7 @@ test("template instances pass their valid probes and reject each invalid probe b
   const dir = mkdtempSync(join(tmpdir(), "contracts-envelopes-"));
   try {
     cpSync(join(PACKAGE, "schemas"), join(dir, "schemas"), { recursive: true });
+    cpSync(join(PACKAGE, "settings"), join(dir, "settings"), { recursive: true });
     cpSync(join(PROBE, "schemas"), join(dir, "schemas"), { recursive: true });
     for (const kind of ["valid", "invalid"]) {
       cpSync(join(PACKAGE, "fixtures", kind), join(dir, "fixtures", kind), { recursive: true });
