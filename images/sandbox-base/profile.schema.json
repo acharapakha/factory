@@ -101,7 +101,7 @@
               "/etc/claude-code/managed-settings.json",
               "/usr/local/bin/claude"
             ],
-            "sandbox-codex": []
+            "sandbox-codex": ["/usr/local/bin/codex"]
           }
         }
       }
