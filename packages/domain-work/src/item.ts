@@ -2,17 +2,17 @@
 // machines/item.machine.json; the transition table is generated from it.
 
 import type { Id, LinkedOutcome } from "@acharapakha/factory-contracts";
-import type { AssignmentId, ItemId, Transition } from "@acharapakha/factory-kernel";
-import type { WorkEffect } from "./effects.ts";
-import { type Builder, type InvalidTransition, machine, type Next } from "./machine.ts";
 import {
-  type EventOf,
-  type FromOf,
-  type ItemGuard,
-  type ItemTransitionId,
-  itemStep,
-  type ToOf,
-} from "./machines/item.generated.ts";
+  type AssignmentId,
+  type Builders,
+  type InvalidTransition,
+  type ItemId,
+  machine,
+  type Step,
+  type Transition,
+} from "@acharapakha/factory-kernel";
+import type { WorkEffect } from "./effects.ts";
+import { type ItemGuard, type ItemTransitionId, itemStep } from "./machines/item.generated.ts";
 
 /** The work type an item runs, with the outputs its completion predicate requires. */
 export interface WorkTypeRef {
@@ -84,8 +84,6 @@ const guards: Record<ItemGuard, (s: ItemState, e: ItemEvent) => boolean> = {
     s.workType.requiredOutputs.every((output) => e.committedOutputs.includes(output)),
 };
 
-type Build<K extends ItemTransitionId> = Builder<ItemState, ItemEvent, WorkEffect, FromOf<K>, EventOf<K>, ToOf<K>>;
-
 const typed = (s: Typed): Typed => ({ itemId: s.itemId, waiters: s.waiters, workType: s.workType });
 
 /** Every waiter is told the item ended without resolving its wait. */
@@ -133,12 +131,12 @@ function cancel(s: Open, e: Extract<ItemEvent, { type: "human_cancel" }>) {
   return { state: { tag: "cancelled", itemId: s.itemId }, effects } as const;
 }
 
-const toRunning = (s: Typed): Next<Extract<ItemState, { tag: "running" }>, WorkEffect> => ({
+const toRunning = (s: Typed): Step<Extract<ItemState, { tag: "running" }>, WorkEffect> => ({
   state: { tag: "running", ...typed(s) },
   effects: [],
 });
 
-const build: { [K in ItemTransitionId]: Build<K> } = {
+const build: Builders<ItemState, ItemEvent, WorkEffect, ItemTransitionId> = {
   "received.triage_started.triaging": (s) => ({
     state: { tag: "triaging", itemId: s.itemId, waiters: s.waiters },
     effects: [],
