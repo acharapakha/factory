@@ -37,7 +37,10 @@ export function formatText(input: string, file: string): string {
   const r = spawnSync(process.execPath, [biome, "format", "--config-path", config, `--stdin-file-path=${file}`], {
     input,
     encoding: "utf8",
+    // Biome once waited forever for the end of its input.
+    timeout: 30_000,
   });
+  if (r.error !== undefined) throw new Error(`biome format failed on ${file}`, { cause: r.error });
   if (r.status !== 0) throw new Error(`biome format failed on ${file}: ${r.stderr || r.stdout}`);
   return r.stdout;
 }
