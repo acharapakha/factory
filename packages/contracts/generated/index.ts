@@ -169,7 +169,9 @@ export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDispo
 export type { PipelineApprovalResolved } from "./types/pipeline/PipelineApprovalResolved.ts";
 export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordReceipt.ts";
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
+export type { Capabilities } from "./types/projects/Capabilities.ts";
 export type { CreateProjectRequest } from "./types/projects/CreateProjectRequest.ts";
+export type { ProjectCapabilities } from "./types/projects/ProjectCapabilities.ts";
 export type { ProjectCreated } from "./types/projects/ProjectCreated.ts";
 export type { Publication } from "./types/publication/Publication.ts";
 export type { PublicationDisposition } from "./types/publication/PublicationDisposition.ts";
@@ -571,7 +573,12 @@ export {
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,
 } from "./validators/pipeline.js";
-export { validateCreateProjectRequest, validateProjectCreated } from "./validators/projects.js";
+export {
+  validateCapabilities,
+  validateCreateProjectRequest,
+  validateProjectCapabilities,
+  validateProjectCreated,
+} from "./validators/projects.js";
 export {
   validatePublication,
   validatePublicationDisposition,

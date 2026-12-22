@@ -1,0 +1,17 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "versions": {
+      "bootstrap": 1,
+      "families": [
+        {
+          "family": "public",
+          "majors": [1],
+          "current": 1,
+          "deprecated": []
+        }
+      ]
+    },
+    "authorizedChoices": ["proj-1", "proj-1"]
+  }
+}

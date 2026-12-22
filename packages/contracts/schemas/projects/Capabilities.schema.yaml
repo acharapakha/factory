@@ -1,0 +1,17 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:projects:Capabilities:1
+title: Capabilities
+description: >-
+  Authenticated discovery before project selection. This response describes the caller's current choices
+  and confers no authority. Project access is checked again when a choice is used.
+type: object
+additionalProperties: false
+required: [versions, authorizedChoices]
+properties:
+  versions: { $ref: "urn:factory:bootstrap:VersionsResponse:1" }
+  authorizedChoices:
+    description: Only projects the caller can currently see and select. An empty list exposes no other projects.
+    type: array
+    items: { $ref: "urn:factory:common:ProjectId:1" }
+    uniqueItems: true
+    x-factory-set: true

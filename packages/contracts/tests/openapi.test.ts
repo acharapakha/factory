@@ -80,7 +80,7 @@ test("the gate reports each missing schema and only ready operations are publish
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(rows.length, 54);
   const pending = rows.filter((row) => row.includes("pending: true"));
-  assert.equal(pending.length, 21);
+  assert.equal(pending.length, 19);
   for (const row of pending) {
     const id = row.split("\n")[0];
     const schema = row.match(/(?:input|output)SchemaId: (urn:factory:[^\s]+)/)?.[1];
@@ -94,7 +94,9 @@ test("the gate reports each missing schema and only ready operations are publish
       pub,
       [
         "/versions",
+        "/v1/capabilities",
         ...[
+          "capabilities",
           "inbox",
           "inbox/{entryId}",
           "inbox/{entryId}/evidence/{id}",

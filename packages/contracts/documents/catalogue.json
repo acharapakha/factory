@@ -1027,11 +1027,23 @@
       "major": 1,
       "digest": "sha256:6f5a110db07b7708c055d1221617db7d468f25a6364493c15ca14e43e108f00f"
     },
+    "urn:factory:projects:Capabilities:1": {
+      "family": "projects",
+      "name": "Capabilities",
+      "major": 1,
+      "digest": "sha256:bbbde09f406b9bf6927ccc1fe02ccdd4397e6a4108c223abd8ac44a45b7cbd7e"
+    },
     "urn:factory:projects:CreateProjectRequest:1": {
       "family": "projects",
       "name": "CreateProjectRequest",
       "major": 1,
       "digest": "sha256:83924238504788b96c93e807a66f98001c8f9e42d6c69f998bf53cf39668ff7d"
+    },
+    "urn:factory:projects:ProjectCapabilities:1": {
+      "family": "projects",
+      "name": "ProjectCapabilities",
+      "major": 1,
+      "digest": "sha256:1fcb92db4bc8859927de29bb0a2b8f72e85f0969cbcea462b8bb2573a411e8ee"
     },
     "urn:factory:projects:ProjectCreated:1": {
       "family": "projects",
@@ -4569,6 +4581,25 @@
       "outputDigest": "sha256:3f6387775b64024396bd09fb5a161aa0b59a873c7677e56ad0619e253452652d"
     },
     {
+      "operationId": "GetCapabilities",
+      "method": "GET",
+      "path": "/v1/capabilities",
+      "actors": ["scoped_client"],
+      "scope": "discovery",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:projects:Capabilities:1",
+      "outputDigest": "sha256:bbbde09f406b9bf6927ccc1fe02ccdd4397e6a4108c223abd8ac44a45b7cbd7e"
+    },
+    {
       "operationId": "GetCommand",
       "method": "GET",
       "path": "/v1/projects/{projectId}/commands/{commandId}",
@@ -4735,6 +4766,25 @@
       "status": 200,
       "outputSchemaId": "urn:factory:commands:MachineCommandReceipt:1",
       "outputDigest": "sha256:5781709ffdecbd5ad7ac16ed9d91b7649ec6498f3909cec0ac9b65d3be628fa2"
+    },
+    {
+      "operationId": "GetProjectCapabilities",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/capabilities",
+      "actors": ["scoped_client"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:projects:ProjectCapabilities:1",
+      "outputDigest": "sha256:1fcb92db4bc8859927de29bb0a2b8f72e85f0969cbcea462b8bb2573a411e8ee"
     },
     {
       "operationId": "GetSpend",

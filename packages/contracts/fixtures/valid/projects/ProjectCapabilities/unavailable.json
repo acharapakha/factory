@@ -1,0 +1,29 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "versions": {
+      "bootstrap": 1,
+      "families": [
+        {
+          "family": "public",
+          "majors": [1],
+          "current": 1,
+          "deprecated": []
+        }
+      ]
+    },
+    "operations": [],
+    "channels": [
+      {
+        "bindingId": "binding-1",
+        "connectorId": "cli",
+        "buttons": false,
+        "threads": false,
+        "richContent": false,
+        "push": false,
+        "maxBytes": 1048576,
+        "delivery": "unavailable"
+      }
+    ]
+  }
+}

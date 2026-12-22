@@ -1237,6 +1237,14 @@ function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
   if (node.rootItemId !== undefined && Array.isArray(node.byItem)) {
     specs.push(["byItem", ["itemId"]]);
   }
+  if (
+    typeof node.projectId === "string" &&
+    isRecord(node.versions) &&
+    Array.isArray(node.operations) &&
+    Array.isArray(node.channels)
+  ) {
+    specs.push(["channels", ["bindingId"]]);
+  }
   if (isWorkContext(node)) {
     specs.push(
       ["transcriptAvailability", ["sessionId"]],

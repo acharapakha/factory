@@ -1,0 +1,18 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "versions": {
+      "bootstrap": 1,
+      "families": [
+        {
+          "family": "public",
+          "majors": [1],
+          "current": 1,
+          "deprecated": []
+        }
+      ]
+    },
+    "operations": [],
+    "channels": []
+  }
+}

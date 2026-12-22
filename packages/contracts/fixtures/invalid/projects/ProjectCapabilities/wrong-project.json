@@ -1,0 +1,31 @@
+{
+  "rejectedBy": "ref-in-project",
+  "value": {
+    "projectId": "proj-2",
+    "versions": {
+      "bootstrap": 1,
+      "families": [
+        {
+          "family": "public",
+          "majors": [1],
+          "current": 1,
+          "deprecated": []
+        }
+      ]
+    },
+    "operations": ["GetInbox", "AnswerAsk"],
+    "channels": [
+      {
+        "bindingId": "binding-1",
+        "connectorId": "cli",
+        "buttons": false,
+        "threads": false,
+        "richContent": false,
+        "push": false,
+        "maxBytes": 1048576,
+        "delivery": "available"
+      }
+    ]
+  },
+  "projectId": "proj-1"
+}
