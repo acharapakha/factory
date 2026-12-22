@@ -22,10 +22,12 @@ export function openAdmin(
       fn: (tx: Tx, project: string) => Promise<T>,
     ): Promise<T[]> {
       const key = principalKey(principal);
-      const targets = [...new Set(projects)].sort();
+      // Frozen, because the policy decision receives it and must not change what was checked.
+      const targets = Object.freeze(Array.isArray(projects) ? [...new Set<string>(projects)].sort() : []);
       if (
         !key ||
         principal.kind !== "human" ||
+        typeof reason !== "string" ||
         !Object.hasOwn(auditReason, reason) ||
         targets.length === 0 ||
         !targets.every(isProject) ||

@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
+import { AsyncResource } from "node:async_hooks";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer, connect as dial } from "node:net";
 import { type TestContext, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import type { ActorRef } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { aProjectPair } from "@acharapakha/factory-testkit";
 import { Client, DatabaseError } from "pg";
-import { openAdmin } from "../src/admin.ts";
-import { openStore, TransactionError, type Tx } from "../src/bindings.ts";
+import { openAdmin, openStore, TransactionError, type Tx } from "../proof/internal.ts";
 import { readiness } from "../src/index.ts";
 import { type Expansion, migrationPlan } from "../src/migrate.ts";
 
@@ -126,7 +127,7 @@ test("raw service SQL enforces visibility, write checks and complete references"
     canary: id,
   } of [first, second]) {
     await owner.query("begin");
-    await owner.query("select set_config('app.project_id',$1,true)", [project]);
+    await owner.query(`set local app.project_id='${project}'`);
     await owner.query("insert into public.attempts values ($1,1,1,1),($1,2,1,$2)", [project, id]);
     if (project === p2) await owner.query("insert into public.attempts values ($1,3,1,1)", [p2]);
     await owner.query("insert into public.protected_rows values ($1,$2)", [project, id]);
@@ -137,7 +138,7 @@ test("raw service SQL enforces visibility, write checks and complete references"
     canary: id,
   } of [first, second]) {
     await app.query("begin");
-    await app.query("select set_config('app.project_id',$1,true)", [project]);
+    await app.query(`set local app.project_id='${project}'`);
     await app.query("insert into public.turns values ($1,1,1,1)", [project]);
     assert.deepEqual((await app.query("select * from public.visible_rows")).rows, [{ id }]);
     const visible = (id: number) => app.query("select id from public.visible_rows where id=$1", [id]);
@@ -155,13 +156,13 @@ test("raw service SQL enforces visibility, write checks and complete references"
     assert.deepEqual((await client.query("select * from public.visible_rows")).rows, []);
   }
   await worker.query("begin");
-  await worker.query("select set_config('app.project_id','',true)");
+  await worker.query("set local app.project_id=''");
   assert.deepEqual((await worker.query("select * from public.turns")).rows, []);
   assert.deepEqual((await worker.query("select * from public.visible_rows")).rows, []);
   await worker.query("rollback");
   const denied = async (sql: string, code: string, project?: string) => {
     await worker.query("begin");
-    if (project) await worker.query("select set_config('app.project_id',$1,true)", [project]);
+    if (project) await worker.query(`set local app.project_id='${project}'`);
     await assert.rejects(worker.query(sql), (err: unknown) => err instanceof DatabaseError && err.code === code);
     await worker.query("rollback");
   };
@@ -175,7 +176,7 @@ test("raw service SQL enforces visibility, write checks and complete references"
   await denied("select * from public.protected_rows", "42501", p1);
   for (const project of [p1, p2]) {
     await app.query("begin");
-    await app.query("select set_config('app.project_id',$1,true)", [project]);
+    await app.query(`set local app.project_id='${project}'`);
     assert.deepEqual((await app.query("select * from public.turns")).rows, [
       { project_id: project, run_id: 1, generation: 1, attempt_id: 1 },
     ]);
@@ -195,6 +196,8 @@ const store = (t: TestContext, max: number, at: typeof appConfig = appConfig) =>
 };
 const code = (expected: string) => (error: unknown) => error instanceof TransactionError && error.code === expected;
 const currentScope = (tx: Tx) => tx.query("select current_setting('app.project_id',true) as scope");
+// Bound outside every transaction, so a callback can start work that does not count as nested.
+const outside = AsyncResource.bind(<T>(work: () => Promise<T>) => work());
 const turns = (tx: Tx) => tx.query("select project_id from public.turns");
 
 async function enrol(owner: Client, who: ActorRef, rights: readonly (readonly [string, keyof typeof grants])[]) {
@@ -292,16 +295,105 @@ test("directory access follows live grants, connector bindings and lifecycle", a
     await owner.query("reset lock_timeout");
     return turns(tx);
   });
-  const closed = openStore({ ...appConfig, max: 1, ready: { open: false } });
-  t.after(() => closed.close());
-  await assert.rejects(closed.resolveScope(human, p1), code("unavailable"));
+
+  // Values the schema refuses today must not open a project if a later schema allows them.
+  await owner.query("alter table public.project_grants drop constraint project_grants_grant_kind_check");
+  await owner.query("update public.project_grants set grant_kind=4 where target_project_id=$1", [p1]);
+  assert.equal(await open(human, p1), "not_found");
+  await owner.query("update public.project_grants set grant_kind=2 where target_project_id=$1", [p1]);
+  await owner.query(
+    "alter table public.project_grants add constraint project_grants_grant_kind_check check (((grant_kind >= 1) AND (grant_kind <= 3)))",
+  );
+  // The driver returns a bigint as text, so an archived project would no longer compare as archived.
+  await owner.query("alter table public.projects alter column lifecycle type bigint");
+  assert.equal(await open(human, p1), "not_found");
+  await owner.query("alter table public.projects alter column lifecycle type smallint");
+  assert.deepEqual(await open(human, p1), own);
+  assert.equal(await open(human, JSON.parse(`["${p1}"]`)), "not_found");
 });
 
-// A callback that hides a failure, keeps the handle or leaves its scope must not commit.
+/** Forwards to PostgreSQL, records what the store sends and can lose or replace the reply to COMMIT. */
+async function relay(t: TestContext) {
+  const wire: { sent: string; commit: "deliver" | "lose" | { readonly tag: string } } = { sent: "", commit: "deliver" };
+  const proxy = createServer((client) => {
+    const server = dial(connection.port, connection.host);
+    let losing = false;
+    client.on("data", (chunk) => {
+      wire.sent += chunk.toString("latin1");
+      const { commit } = wire;
+      const committing = chunk.includes("commit\0");
+      losing = committing && commit === "lose";
+      if (!committing || typeof commit === "string") return void server.write(chunk);
+      const length = Buffer.alloc(4);
+      length.writeInt32BE(commit.tag.length + 5);
+      client.write(Buffer.concat([Buffer.from("C"), length, Buffer.from(`${commit.tag}\0Z\0\0\0\x05I`)]));
+    });
+    server.on("data", (chunk) => (losing ? client.destroy() : client.write(chunk)));
+    client.on("close", () => server.destroy()).on("error", () => {});
+    server.on("close", () => client.destroy()).on("error", () => {});
+  });
+  t.after(() => void proxy.close());
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  const address = proxy.address();
+  assert.ok(address && typeof address === "object");
+  return { wire, at: { ...appConfig, port: address.port } };
+}
+
+// The gate can close while a caller waits for a connection or for a lock.
+test("a closing gate stops every transaction that has not entered its callback", async (t) => {
+  const owner = await login("factory_migrator");
+  const root = await login("factory");
+  const { wire, at } = await relay(t);
+  const ready = { open: true };
+  const db = openStore({ ...at, max: 1, ready });
+  t.after(async () => {
+    await db.close();
+    await owner.end();
+    await root.end();
+  });
+  const who = actor("waiting");
+  await enrol(owner, who, [[p1, "member"]]);
+  const scope = await db.resolveScope(who, p1);
+  assert.ok(scope.ok);
+  let entered = 0;
+  const enter = async () => {
+    entered++;
+  };
+  const refused = (work: Promise<unknown>) => assert.rejects(work, code("unavailable"));
+
+  let queued: Promise<void> | undefined;
+  await db.withMachineTx(async () => {
+    // A separate context, so this counts as another caller and not as a nested transaction.
+    queued = refused(outside(() => db.withMachineTx(enter)));
+    ready.open = false;
+    wire.sent = "";
+  });
+  await queued;
+  assert.ok(wire.sent.includes("commit") && !wire.sent.includes("begin"));
+  ready.open = true;
+
+  await owner.query("begin");
+  await owner.query("select from public.principals where id=decode($1,'hex') for update", [key(who)]);
+  const blocked = refused(db.withProjectTx(scope.value, enter));
+  const waiting = "select from pg_stat_activity where usename='factory_app' and wait_event_type='Lock'";
+  while ((await root.query(waiting)).rows.length === 0) await setTimeout(5);
+  ready.open = false;
+  await owner.query("commit");
+  await blocked;
+  assert.equal(entered, 0);
+
+  ready.open = JSON.parse('"yes"');
+  await refused(db.withMachineTx(enter));
+  assert.equal(entered, 0);
+});
+
+// A callback that hides a failure, keeps the handle or tries to leave its transaction must not commit.
 test("a poisoned transaction rolls back and never reaches the next one", async (t) => {
   const owner = await login("factory_migrator");
   t.after(() => owner.end());
-  const db = store(t, 1);
+  const { wire, at } = await relay(t);
+  const db = store(t, 1, at);
   const writer = actor("writer");
   await enrol(owner, writer, [[p1, "member"]]);
   const scope = await db.resolveScope(writer, p1);
@@ -322,28 +414,51 @@ test("a poisoned transaction rolls back and never reaches the next one", async (
     assert.deepEqual(rows, [], reason);
     assert.deepEqual(await db.withMachineTx(turns), [], reason);
   };
+  for (const statement of [
+    "commit",
+    "COMMIT AND CHAIN",
+    "rollback",
+    "savepoint before",
+    "set local app.project_id='x'",
+    "reset app.project_id",
+    "do 'begin end'",
+    "call nothing()",
+    "lock table public.notes",
+    "copy public.notes to stdout",
+    "/* note */ commit",
+    "with n as (select 1) merge into public.notes using n on false when not matched then do nothing",
+  ])
+    await refused(statement, async (tx) => {
+      wire.sent = "";
+      await assert.rejects(tx.query(statement), code("rejected"), statement);
+      await assert.rejects(tx.query("select 1"), code("rejected"), statement);
+      assert.equal(wire.sent, "", statement);
+    });
   await refused("caught statement failure", async (tx) => {
     await assert.rejects(tx.query("select 1/0"), code("rejected"));
-  });
-  // A savepoint makes PostgreSQL usable again after an error, so only the store still knows about it.
-  await refused("failure undone by a savepoint", async (tx) => {
-    await tx.query("savepoint before");
-    await assert.rejects(tx.query("select 1/0"), code("rejected"));
-    await tx.query("rollback to before").catch(() => {});
+    wire.sent = "";
+    await assert.rejects(tx.query("select 1"), code("rejected"));
+    assert.equal(wire.sent, "");
   });
   await refused("unfinished statement", async (tx) => {
     void tx.query("select pg_sleep(0.05)").catch(() => {});
   });
-  await refused("foreign scope", (tx) => tx.query("select set_config('app.project_id',$1,true)", [p2]));
-  await assert.rejects(
-    db.withProjectTx(ctx, () => db.withMachineTx(turns)),
-    code("rejected"),
-  );
-  // Machine work has an empty scope, so only the transaction itself shows that it ended early.
-  await assert.rejects(
-    db.withMachineTx((tx) => tx.query("rollback")),
-    code("rejected"),
-  );
+  await refused("swallowed nested transaction", async (tx) => {
+    await assert.rejects(db.withMachineTx(turns), code("rejected"));
+    await tx.query("select 1").catch(() => {});
+  });
+
+  // The database itself refuses to change the project, also when the change would be undone later.
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  for (const [statement, values] of [
+    ["select set_config('app.project_id',$1,true)", [p2]],
+    ["select set_config('app.project_id',$1,false)", [p1]],
+    ["update pg_settings set setting=$1 where name='lock_timeout'", ["1"]],
+  ] as const) {
+    await refused(statement, (tx) => tx.query(statement, values));
+    await assert.rejects(app.query(statement, values), /permission denied for function set_config/);
+  }
 
   const refusal = new Error("domain refusal");
   await assert.rejects(
@@ -360,55 +475,59 @@ test("a poisoned transaction rolls back and never reaches the next one", async (
   assert.ok(escaped);
   await assert.rejects(escaped.query("select 1"), code("rejected"));
   assert.deepEqual(await db.withProjectTx(ctx, (tx) => tx.query("select id from public.notes where id=-2")), []);
-
-  // A setting made for the whole session survives COMMIT. That connection must not serve again.
-  const serving = (tx: Tx) => tx.query("select pg_backend_pid() as pid");
-  const [tainted] = await db.withProjectTx(ctx, async (tx) => {
-    await tx.query("select set_config('app.project_id',$1,false)", [p1]);
-    return serving(tx);
-  });
-  assert.notDeepEqual(await db.withMachineTx(serving), [tainted]);
 });
 
-// A lost reply proves neither outcome. Reporting a rollback here would invite a duplicate write.
+// Only broken privileges or role settings can leave a project on a connection. Neither may serve anybody.
+test("a connection that carries a project is closed", async (t) => {
+  const root = await login("factory");
+  const setConfig = "execute on function pg_catalog.set_config(text,text,boolean)";
+  t.after(async () => {
+    await root.query(`revoke ${setConfig} from factory_app; alter role factory_app reset app.project_id`);
+    await root.end();
+  });
+  const db = store(t, 1);
+  await root.query(`grant ${setConfig} to factory_app`);
+  const [served] = await db.withMachineTx((tx) =>
+    tx.query("select pg_backend_pid() as pid, set_config('app.project_id',$1,false)", [p1]),
+  );
+  // It is closed when it comes back, not when the next caller borrows it.
+  const open = "select from pg_stat_activity where pid=$1";
+  for (let left = 200; left > 0 && (await root.query(open, [served?.pid])).rows.length > 0; left--) await setTimeout(5);
+  assert.deepEqual((await root.query(open, [served?.pid])).rows, []);
+
+  await root.query(`alter role factory_app set app.project_id='${p1}'`);
+  await assert.rejects(store(t, 2).withMachineTx(turns), code("unavailable"));
+});
+
+// Only COMMIT proves a commit. Reporting a rollback after a lost reply would invite a duplicate write.
 test("a lost commit reply is reported as uncertain", async (t) => {
   const owner = await login("factory_migrator");
-  let cut = false;
-  const proxy = createServer((client) => {
-    const server = dial(connection.port, connection.host);
-    let committing = false;
-    client.on("data", (chunk) => {
-      committing = cut && chunk.includes("commit\0");
-      server.write(chunk);
-    });
-    server.on("data", (chunk) => (committing ? client.destroy() : client.write(chunk)));
-    client.on("close", () => server.destroy()).on("error", () => {});
-    server.on("close", () => client.destroy()).on("error", () => {});
-  });
-  t.after(async () => {
-    proxy.close();
-    await owner.end();
-  });
-  proxy.listen(0, "127.0.0.1");
-  await once(proxy, "listening");
-  const address = proxy.address();
-  assert.ok(address && typeof address === "object");
+  t.after(() => owner.end());
+  const { wire, at } = await relay(t);
   const who = actor("uncertain");
   await enrol(owner, who, [[p1, "member"]]);
-  const relayed = store(t, 1, { ...appConfig, port: address.port });
+  const relayed = store(t, 1, at);
   const scope = await relayed.resolveScope(who, p1);
   assert.ok(scope.ok);
-  cut = true;
-  await assert.rejects(
-    relayed.withProjectTx(scope.value, (tx) => tx.query("insert into public.notes values ($1,-4)", [p1])),
-    code("uncertain"),
+  for (const [commit, outcome, id] of [
+    ["lose", "uncertain", -4],
+    [{ tag: "SELECT 1" }, "uncertain", -5],
+    [{ tag: "ROLLBACK" }, "rejected", -6],
+  ] as const) {
+    wire.commit = commit;
+    await assert.rejects(
+      relayed.withProjectTx(scope.value, (tx) => tx.query("insert into public.notes values ($1,$2)", [p1, id])),
+      code(outcome),
+    );
+  }
+  wire.commit = "deliver";
+  const kept = await relayed.withProjectTx(scope.value, (tx) =>
+    tx.query("select id from public.notes where id between -6 and -4"),
   );
-  cut = false;
-  const kept = await relayed.withProjectTx(scope.value, (tx) => tx.query("select id from public.notes where id=-4"));
   assert.deepEqual(kept, [{ id: -4 }]);
 });
 
-// Two clients serve every case in turn, so any scope that outlives its transaction meets the other project.
+// Two connections alternate between the projects, so any scope that outlives its transaction meets the other one.
 test("10,000 interleaved transactions leave no scope or foreign row behind", async (t) => {
   const owner = await login("factory_migrator");
   t.after(() => owner.end());
@@ -427,7 +546,13 @@ test("10,000 interleaved transactions leave no scope or foreign row behind", asy
   const lost = await db.resolveScope(revoked, p1);
   assert.ok(lost.ok);
   await owner.query("update public.project_grants set state=2 where principal_id=decode($1,'hex')", [key(revoked)]);
+  // Nothing but a cancellation ends this statement, which would otherwise sleep for a minute.
+  const cancelled = "select pg_sleep(60) where pg_cancel_backend(pg_backend_pid())";
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await assert.rejects(app.query(cancelled), (error) => error instanceof DatabaseError && error.code === "57014");
   const abort = new Error("abort");
+  const served = new Map<unknown, Set<string>>();
   const total = 10_000;
   let next = 0;
   const run = async () => {
@@ -436,7 +561,9 @@ test("10,000 interleaved transactions leave no scope or foreign row behind", asy
       assert.ok(entry);
       const { project, ctx } = entry;
       const body = async (tx: Tx) => {
-        assert.deepEqual(await turns(tx), [{ project_id: project }]);
+        const [row, ...others] = await tx.query("select project_id, pg_backend_pid() as pid from public.turns");
+        assert.deepEqual([row?.project_id, others], [project, []]);
+        served.set(row?.pid, (served.get(row?.pid) ?? new Set()).add(project));
         await tx.query("insert into public.notes values ($1,$2)", [project, i]);
       };
       switch (Math.floor(i / 2) % 5) {
@@ -456,8 +583,7 @@ test("10,000 interleaved transactions leave no scope or foreign row behind", asy
           await assert.rejects(
             db.withProjectTx(ctx, async (tx) => {
               await body(tx);
-              await tx.query("set local statement_timeout=1");
-              await tx.query("select pg_sleep(1)");
+              await tx.query(cancelled);
             }),
             code("rejected"),
           );
@@ -471,12 +597,24 @@ test("10,000 interleaved transactions leave no scope or foreign row behind", asy
     }
   };
   await Promise.all([run(), run(), run()]);
-  for (const { project } of contexts) {
+  // A connection found with a project on it is closed. The first two serving to the end means none was.
+  assert.deepEqual(
+    [...served.values()].map((projects) => [...projects].sort()),
+    [
+      [p1, p2],
+      [p1, p2],
+    ],
+  );
+  const committed = Array.from({ length: total }, (_, i) => i).filter((i) => Math.floor(i / 2) % 5 === 0);
+  for (const [index, { project }] of contexts.entries()) {
     await owner.query("begin");
-    await owner.query("select set_config('app.project_id',$1,true)", [project]);
-    const { rows } = await owner.query("select count(*)::int as kept from public.notes where id>=0");
+    await owner.query(`set local app.project_id='${project}'`);
+    const { rows } = await owner.query("select id from public.notes where id>=0 order by id");
     await owner.query("commit");
-    assert.deepEqual(rows, [{ kept: total / 10 }]);
+    assert.deepEqual(
+      rows.map((row) => row.id),
+      committed.filter((i) => i % 2 === index),
+    );
   }
 });
 
@@ -485,7 +623,16 @@ test("an operator read commits its audit first and stops at a lost grant", async
   const owner = await login("factory_migrator");
   const root = await login("factory");
   let permitted = true;
-  const admin = openAdmin({ ...appConfig, max: 1, ready: { open: true }, permit: async () => permitted });
+  const admin = openAdmin({
+    ...appConfig,
+    max: 1,
+    ready: { open: true },
+    permit: async (_who, _reason, projects) => {
+      // A policy that keeps the list must not be able to add a project to it.
+      assert.throws(() => Array.prototype.push.call(projects, p2), TypeError);
+      return permitted;
+    },
+  });
   t.after(async () => {
     await admin.close();
     await owner.end();
@@ -532,8 +679,15 @@ test("an operator read commits its audit first and stops at a lost grant", async
     [operator, ["*"]],
     [operator, [p1, missing]],
     [operator, [instance]],
+    [operator, JSON.parse(`[["${p1}"]]`)],
   ] as const)
     await assert.rejects(admin.auditedAdmin(who, "incident", projects, never), code("not_found"));
+  // A set is no list, even though it holds valid projects.
+  await assert.rejects(
+    Reflect.apply(admin.auditedAdmin, admin, [operator, "incident", new Set([p1]), never]),
+    code("not_found"),
+  );
+  await assert.rejects(admin.auditedAdmin(operator, JSON.parse('["incident"]'), [p1], never), code("not_found"));
   permitted = false;
   await assert.rejects(admin.auditedAdmin(operator, "incident", [p1], never), code("not_found"));
   permitted = true;
@@ -627,6 +781,10 @@ test("service admission closes on reconnect and catalog or role drift", async (t
           `revoke execute on function ${other} from factory_remediation_svc; grant execute on function public.tombstone() to factory_remediation_svc`,
         ] as const,
     ),
+    [
+      "grant execute on function pg_catalog.set_config(text,text,boolean) to public",
+      "revoke execute on function pg_catalog.set_config(text,text,boolean) from public",
+    ],
     ["alter role factory_proxy bypassrls", "alter role factory_proxy nobypassrls"],
     ["grant factory_remediation_svc to factory_app", "revoke factory_remediation_svc from factory_app"],
     ["alter table public.turns no force row level security", "alter table public.turns force row level security"],
@@ -716,7 +874,7 @@ test("resumes a scoped copy and retains the expansion without clearance", async 
     },
   ]);
   await owner.query("begin");
-  await owner.query("select set_config('app.project_id',$1,true)", [p2]);
+  await owner.query(`set local app.project_id='${p2}'`);
   await owner.query("insert into public.protected_rows values ($1,3)", [p2]);
   await owner.query("commit");
   assert.equal(await copy.run(config), "stopped");
@@ -725,7 +883,7 @@ test("resumes a scoped copy and retains the expansion without clearance", async 
   assert.equal(await gate.selfCheck(appConfig), false);
   for (const project of [p1, p2]) {
     await owner.query("begin");
-    await owner.query("select set_config('app.project_id',$1,true)", [project]);
+    await owner.query(`set local app.project_id='${project}'`);
     assert.deepEqual((await owner.query("select id from public.copied")).rows, project === p1 ? [{ id: 1 }] : []);
     if (project === p2) await owner.query("delete from public.protected_rows where id=3");
     await owner.query("commit");
@@ -733,7 +891,7 @@ test("resumes a scoped copy and retains the expansion without clearance", async 
   assert.equal(await copy.run(config), "ready");
   assert.equal(await gate.selfCheck(appConfig), true);
   await owner.query("begin");
-  await owner.query("select set_config('app.project_id',$1,true)", [p2]);
+  await owner.query(`set local app.project_id='${p2}'`);
   assert.deepEqual((await owner.query("select id from public.copied")).rows, [{ id: 2 }]);
   assert.deepEqual((await owner.query("select id from public.protected_rows")).rows, [{ id: 2 }]);
   await owner.query("rollback");

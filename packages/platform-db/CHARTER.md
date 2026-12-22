@@ -3,7 +3,7 @@ kind: platform
 name: db
 purpose: Database migrations, service readiness, project-scoped transactions, command receipts and outbox delivery.
 imports: [kernel, contracts]
-entries: [".", "./admin", "./bindings", "./migrate"]
+entries: [".", "./migrate"]
 external:
   - { name: pg, verdict: direct, reason: PostgreSQL sessions and catalog queries }
   - { name: yaml, verdict: direct, reason: Read the table registry }
@@ -23,25 +23,31 @@ Opens database transactions bound to one project and one authorized caller, and 
 
 - `readiness(role)` at `.` starts closed. `selfCheck(login)` closes the old connection before verifying the new one. Check `open` before admission and call `close()` on shutdown. Losing the connection closes admission.
 - `./migrate` is reserved for migration composition. `migrationPlan(expansions)` takes reviewed code only. It validates the registry and keys, generates forced project policies and checksums, and exposes history inspection, readiness and `run`. Only compatible expansions and resumable copies are supported. Old readers keep their tables. An unsupported rollback returns `RECOVERY_PLAN_REQUIRED`. Other failures stop migration without publishing driver errors.
-- `./bindings` is reserved for server composition. `openStore({ host, port, database, password, max, ready })` opens a pool for `factory_app`. `ready` is the service's admission gate. `close()` ends the pool.
+
+### Internal: transactions
+
+No entry exports these. Their callbacks receive `tx.query(text, values)`, which accepts SQL as text and can use every right of `factory_app`. Before a feature gets a transaction, a closed query set has to replace the text and refuse the directory and audit tables. Only the private statements of this module may touch those tables. `tests/entries.test.ts` fails when an entry exports more than `readiness` and `migrationPlan`. The live proofs reach the transactions through `proof/internal.ts`, and nothing else may import that file.
+
+- `openStore({ host, port, database, password, max, ready })` opens a pool for `factory_app`. `ready` is the service's admission gate, checked after a connection is borrowed and again before the callback runs. `close()` ends the pool.
   - `resolveScope(principal, ref)` takes the authenticated `ActorRef` and a project ID, or `_instance` for the reserved project. It returns a `ProjectContext` or `not_found`, the same answer for a missing project and a forbidden one. A delegated actor (`onBehalfOf` or `via`) gets `not_found`.
   - `withProjectTx(context, fn)` checks the caller's access again and holds it until the end, so revocation and archive wait. Only the store that issued a context accepts it, and only while the grant or binding is unchanged. An archived project is read-only.
   - `withMachineTx(fn)` runs with an empty scope, so every project table looks empty.
-  - `tx.query(text, values)` runs one statement. It is only for composition: no feature receives it, and a typed query surface replaces it before one does. After a failed statement nothing else runs and the transaction rolls back, even if the callback hides the error. The same holds for an unfinished statement and a changed scope. A transaction inside another is refused.
+  - `tx.query` sends only a single `select`, `insert`, `update` or `delete`, optionally led by `with`. Anything else is refused before it is sent. After a failed or refused statement, an unfinished one or a transaction opened inside another, nothing else runs and the transaction rolls back, even if the callback hides the error.
+  - No service role may execute `set_config`, so a statement cannot change the project. Database setup revokes it as superuser, and readiness stays closed without that. A connection that still carries a project is closed.
   - A `TransactionError` has the code `not_found`, `unavailable`, `conflict`, `rejected` or `uncertain`, and never the driver's message. Retry a `conflict` or an `uncertain` call whole, with the same identity. An error the callback throws itself passes through unchanged.
-- `./admin` is reserved for the worker. `openAdmin({ ..., permit })` takes the same options and the policy decision. `auditedAdmin(principal, reason, projects, fn)` accepts a human acting for themselves, a reason (`incident` or `history`) and a list of project IDs, with an operator grant on each. It commits one `admin_audit` row per project, then calls `fn` once per project in a read-only transaction. A lost grant stops the run and no result is returned. A second row per project records `completed` or `failed`. An intent with no second row did not finish.
+- `openAdmin({ ..., permit })` takes the same options and the policy decision. `auditedAdmin(principal, reason, projects, fn)` accepts a human acting for themselves, a reason (`incident` or `history`) and a list of project IDs, with an operator grant on each. It commits one `admin_audit` row per project, then calls `fn` once per project in a read-only transaction. A lost grant stops the run and no result is returned. A second row per project records `completed` or `failed`. An intent with no second row did not finish.
 
 ### Directory
 
 Global tables hold numbers, IDs, digests and times only. A principal's key is the SHA-256 digest of the canonical JSON of `{ instanceId, kind, actorId }`. A connector's row in `connector_bindings` uses the same key and gives it exactly one project. Its grants are not read.
 
-| Column                      | Values                                                                                                |
-| --------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `projects.kind`             | 1 standard, 2 evaluation, 3 instance (only the reserved project)                                      |
-| `projects.lifecycle`        | 1 provisioning, 2 active, 3 suspended, 4 archived, 5 provisioning_failed. 1 and 5 do not open.        |
-| `project_grants.grant_kind` | 1 owner, 2 member, 3 operator. The reserved project opens only for an owner, never through `./admin`. |
-| `state`                     | 1 live, 2 closed                                                                                      |
-| `admin_audit`               | `action`: 1 read. `reason`: 1 incident, 2 history. `outcome`: 1 intent, 2 completed, 3 failed         |
+| Column                      | Values                                                                                                     |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `projects.kind`             | 1 standard, 2 evaluation, 3 instance (only the reserved project)                                           |
+| `projects.lifecycle`        | 1 provisioning, 2 active, 3 suspended, 4 archived, 5 provisioning_failed. 1 and 5 do not open.             |
+| `project_grants.grant_kind` | 1 owner, 2 member, 3 operator. The reserved project opens only for an owner, never through `auditedAdmin`. |
+| `state`                     | 1 live, 2 closed                                                                                           |
+| `admin_audit`               | `action`: 1 read. `reason`: 1 incident, 2 history. `outcome`: 1 intent, 2 completed, 3 failed              |
 
 Raise `revision` with every change to a grant or binding. `factory_app` may update only `version` and `revision`, which its row locks need.
 

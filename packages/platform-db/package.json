@@ -7,8 +7,6 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./admin": "./src/admin.ts",
-    "./bindings": "./src/bindings.ts",
     "./migrate": "./src/migrate.ts"
   },
   "scripts": {

@@ -16,6 +16,7 @@ declare module "pg" {
       text: string | { text: string; queryMode: "extended" },
       values?: readonly unknown[],
     ): Promise<{ rows: Record<string, unknown>[]; rowCount: number | null; command: string }>;
+    escapeLiteral(value: string): string;
     /** `I` outside a transaction, `T` inside one, `E` inside a failed one. */
     getTransactionStatus(): "I" | "T" | "E" | null;
     on(event: "error" | "end", listener: () => void): this;

@@ -1,4 +1,7 @@
 /// <reference path="./pg.d.ts" />
+// Internal: `Tx.query` accepts SQL as text, so no package entry may hand it out. Its statements can still
+// use every right of factory_app, including those on the directory and the audit. A closed query set has to
+// replace the text, and refuse those tables, before a feature gets a transaction.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type ActorRef, validateActorRef } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -47,7 +50,8 @@ export interface Authority {
 }
 
 /** Whether a reference is a project ID exactly as the database prints it. Nothing is converted. */
-export const isProject = (ref: string) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(ref);
+export const isProject = (ref: unknown): ref is string =>
+  typeof ref === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(ref);
 
 /** The directory key of a caller acting for itself. A delegated chain cannot be checked here, so it has none. */
 export function principalKey(actor: ActorRef) {
@@ -56,26 +60,27 @@ export function principalKey(actor: ActorRef) {
   return digest({ instanceId, kind, actorId }).slice("sha256:".length);
 }
 
-const readable = [lifecycle.active, lifecycle.suspended, lifecycle.archived];
+const writable: readonly unknown[] = [lifecycle.active, lifecycle.suspended];
 const authority = (held: string, kind: string, extra = "") => `
   select p.lifecycle, ${kind} as grant_kind, g.revision
   from public.principals a join ${held}=a.id join public.projects p on p.id=g.target_project_id
   where a.id=decode($1,'hex') and a.state=${live} and g.state=${live} and p.id=$2
-    and p.lifecycle in (${readable.join(",")})
     and (p.kind<>${projectKind.instance} or ${kind}=${grantKind.owner}) ${extra}
   order by grant_kind limit 1 for share`;
 const grants = "public.project_grants g on g.principal_id";
 const authorities = {
   binding: authority("public.connector_bindings g on g.connector_instance_id", "0"),
-  grant: authority(grants, "g.grant_kind", `and g.grant_kind<>${grantKind.operator}`),
+  grant: authority(grants, "g.grant_kind", `and g.grant_kind in (${grantKind.owner},${grantKind.member})`),
   operator: authority(grants, "g.grant_kind", `and g.grant_kind=${grantKind.operator}`),
 };
 
 /** Reads the live authority and holds it, so revocation and archive wait for this transaction. */
 export async function authorize(query: Tx["query"], { source, principal, project }: Authority) {
   const [row] = await query(authorities[source], [principal, project]);
-  if (!row) throw new TransactionError("not_found");
-  return { readOnly: row.lifecycle === lifecycle.archived, version: `${row.grant_kind}:${row.revision}` };
+  const readOnly = row?.lifecycle === lifecycle.archived;
+  if (!row || !(readOnly || writable.includes(row.lifecycle)) || !Number.isSafeInteger(row.revision))
+    throw new TransactionError("not_found");
+  return { readOnly, version: `${row.grant_kind}:${row.revision}` };
 }
 
 export type Options = Login & {
@@ -87,45 +92,62 @@ export type Options = Login & {
 
 type Bind = (query: Tx["query"]) => Promise<{ readonly readOnly: boolean }>;
 
-const nested = new AsyncLocalStorage<true>();
+// One plain data statement. Transaction control, settings, locks, COPY and code blocks never leave this module.
+// WITH can also lead to MERGE, which is refused with them.
+const dataStatement = /^\s*(?:(?:select|insert|update|delete)\b|with\b(?![\s\S]*\bmerge\b))/i;
+
+/** Set inside a callback. Calling it fails the transaction that callback belongs to. */
+const nested = new AsyncLocalStorage<() => TransactionError>();
 
 export function connect(options: Options) {
   const pool = createPool(options, "factory_app");
   // A dropped connection fails its own statement. Without a listener it would end the process.
   pool.on("error", () => {}).on("connect", (client) => client.on("error", () => {}));
 
-  // A setting made for a whole session outlives COMMIT. Such a connection is closed, never cleaned.
+  const admit = () => {
+    if (options.ready.open !== true) throw new TransactionError("unavailable");
+  };
+
+  /** Whether a client is outside any transaction and carries no project. */
+  async function isClean(client: PoolClient) {
+    if (client.getTransactionStatus() !== "I") return false;
+    const { rows } = await client.query("select coalesce(current_setting('app.project_id',true),'')='' as clean");
+    return rows[0]?.clean === true;
+  }
+
+  const giveBack = async (client: PoolClient) => client.release(!(await isClean(client).catch(() => false)));
+
   async function borrow(scope: string) {
-    if (!options.ready.open) throw new TransactionError("unavailable");
-    for (;;) {
+    // Every client in the pool may be dirty. One more attempt opens a new connection.
+    for (let left = options.max; left >= 0; left--) {
       const client = await pool.connect();
       try {
-        await client.query("begin isolation level read committed; set local lock_timeout='5s'");
-        const { rows } = await client.query(
-          `with prior as materialized (select coalesce(current_setting('app.project_id',true),'') as scope)
-           select scope, set_config('app.project_id',$1,true) from prior`,
-          [scope],
-        );
-        if (rows[0]?.scope === "") return client;
+        admit();
+        if (await isClean(client)) {
+          await client.query(
+            `begin isolation level read committed; set local lock_timeout='5s';
+             set local app.project_id=${client.escapeLiteral(scope)}`,
+          );
+          return client;
+        }
       } catch (error) {
         client.release(true);
         throw error;
       }
       client.release(true);
     }
+    throw new TransactionError("unavailable");
   }
 
   async function rollback(client: PoolClient) {
-    const done = await client.query("rollback").then(
-      () => client.getTransactionStatus() === "I",
-      () => false,
-    );
-    client.release(!done);
+    await client.query("rollback").catch(() => {});
+    await giveBack(client);
   }
 
   /** Runs `fn` in one transaction bound to `scope`, a project or empty for machine work. */
   async function transact<T>(scope: string, bind: Bind, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    if (nested.getStore()) throw new TransactionError("rejected");
+    const outer = nested.getStore();
+    if (outer) throw outer();
     let state: TransactionTag = TRANSACTION_INITIAL;
     const is = (expected: TransactionTag) => state === expected;
     const move = (event: TransactionEventType) => {
@@ -139,13 +161,11 @@ export function connect(options: Options) {
       move("error");
       throw classify(error, "unavailable");
     });
-    const run: Tx["query"] = async (text, values = []) => {
-      const { rows } = await client.query({ text, queryMode: "extended" }, values);
-      if (client.getTransactionStatus() !== "T") throw new TransactionError("rejected");
-      return rows;
-    };
+    const run: Tx["query"] = async (text, values = []) =>
+      (await client.query({ text, queryMode: "extended" }, values)).rows;
     try {
       if ((await bind(run)).readOnly) await run("set transaction read only");
+      admit();
     } catch (error) {
       const refusal = classify(error, "unavailable");
       move(refusal.code === "not_found" ? "denied" : "error");
@@ -171,6 +191,7 @@ export function connect(options: Options) {
       const result = last
         .then(() => {
           move("query");
+          if (!dataStatement.test(text)) throw new TransactionError("rejected");
           return run(text, values);
         })
         .catch((error: unknown) => {
@@ -183,7 +204,7 @@ export function connect(options: Options) {
       return result;
     };
 
-    const outcome = await nested.run(true, async () => fn({ query })).then(ok, err<unknown>);
+    const outcome = await nested.run(poison, async () => fn({ query })).then(ok, err<unknown>);
     if (unfinished > 0) poison();
     await last;
     if (is("poisoned")) {
@@ -197,26 +218,22 @@ export function connect(options: Options) {
       throw outcome.error;
     }
     move("finish");
+    let refusal: unknown;
     try {
-      const [row] = await run("select current_setting('app.project_id',true) as scope");
-      if (row?.scope !== scope) throw new TransactionError("rejected");
-    } catch (error) {
-      move("rollback");
-      await rollback(client);
-      throw classify(error, "rejected");
-    }
-    try {
-      await client.query("commit");
+      const { command } = await client.query("commit");
+      if (command === "COMMIT" && client.getTransactionStatus() === "I") {
+        move("acknowledged");
+        await giveBack(client);
+        return outcome.value;
+      }
+      if (command === "ROLLBACK") refusal = new TransactionError("rejected");
     } catch (error) {
       // An error reply means PostgreSQL rolled back. Anything else leaves the outcome unknown.
-      const refused = error instanceof DatabaseError && error.severity === "ERROR";
-      move(refused ? "rollback" : "ack_lost");
-      client.release(true);
-      throw refused ? classify(error, "rejected") : new TransactionError("uncertain");
+      if (error instanceof DatabaseError && error.severity === "ERROR") refusal = error;
     }
-    move("acknowledged");
-    client.release(false);
-    return outcome.value;
+    move(refusal ? "rollback" : "ack_lost");
+    client.release(true);
+    throw refusal ? classify(refusal, "rejected") : new TransactionError("uncertain");
   }
 
   return {

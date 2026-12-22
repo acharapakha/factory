@@ -133,7 +133,7 @@ export function gate(steps: Steps, role: Service) {
 async function copy(client: Client, sequence: number, step: Steps[number]) {
   for (const [index, batch] of step.batches.entries()) {
     await client.query("begin");
-    await client.query("select set_config('app.project_id',$1,true)", [batch.project]);
+    await client.query(`set local app.project_id=${client.escapeLiteral(batch.project)}`);
     const key = [batch.project, sequence, index];
     const { rows } = await client.query(
       "select revision,expected,copied,mismatches from public.migration_progress where project_id=$1 and sequence=$2 and batch_id=$3",
