@@ -11,3 +11,4 @@
 /packages/contracts/settings/keys.yaml @fixture-owner
 /scripts/public-text.ts @fixture-owner
 /packages/domain-policy/** @fixture-owner
+/pnpm-workspace.yaml @fixture-owner

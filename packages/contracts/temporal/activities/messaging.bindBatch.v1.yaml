@@ -1,0 +1,17 @@
+id: messaging.bindBatch.v1
+kind: activity
+execution: control
+owner: messaging
+callers:
+  - session.RunWorkflow
+input: urn:factory:messaging:BatchRequest:1
+output: urn:factory:messaging:BoundBatch:1
+identity: logicalTurn
+authority: activeAttempt
+evidence:
+  - BatchBound
+failures:
+  - invalid_request
+  - attempt_superseded
+lifecycle: draft
+version: 1.0.0

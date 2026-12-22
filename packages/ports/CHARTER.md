@@ -10,6 +10,8 @@ entries:
   - ./secret-store/conformance
   - ./container-runtime
   - ./container-runtime/conformance
+  - ./worker-runtime
+  - ./worker-runtime/conformance
 ---
 
 # ports (module)
@@ -41,6 +43,13 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - Every fallible call returns `ContainerRuntimeResult<T>` over the closed `ContainerRuntimeError` union; `ContainerExit` reports exit codes and sticky `oomKillSeen` without signal names.
   - `transitionNetwork(state, event)` and `transitionContainer(state, event)` are pure state-transition functions for `NetworkState` and `ContainerState`, failing closed with `invalid_state`, `invalid_spec`, `policy_violation` or `not_found`.
 - `./container-runtime/conformance`: `containerRuntimeConformance(label, open)` registers the black-box conformance suite every container-runtime connector must pass, given a factory for a fresh runtime fixture. It covers capabilities, live health and isolated-gateway readiness, isolated network lifecycle and in-use refusal (including stopped attachments), operation-ID reconciliation and duplicate-create refusal, sandbox and resource lifecycles with resource isolation and hardening read-back, fast stop right after start, immediate exit as `start_failed`, sandbox `logs` returning `unsupported`, exec out-of-memory attribution, harness config restoration across exec turns, confirmed exec cancellation, sliding-window output scanning (including split chunks and unavailable scan fail-closed), full ownership-scope refusal on every operation, authoritative orphan reaping, and diagnostic canary redaction.
+- `./worker-runtime`: the `WorkerRuntime` port, one provider's agent run as a session, one turn at a time.
+  - `RuntimeValues` names the wire values the port carries and does not define (project, assignment, fence, labels, references, request identity, account, quota, capability and probe projections, session reference). The feature and each connector bind them to the generated `contracts` types (`testkit` proves one binding); the port copies no schema.
+  - `WorkerRuntime<V>`: `provider`, `capabilities()`, `health()` (`ready` or `unavailable` with a safe check ID), `probe(input)`, `start(spec)`, `resume(ref, spec)` and an optional `pollQuota(account)`. `start` and `resume` send nothing to the model.
+  - `SessionHandle<V>`: `turn(input)` yields `RuntimeEvent`s, `interrupt(reason)` and `close()`. A handle takes one turn; a second `turn` fails closed; `interrupt` and `close` repeat harmlessly.
+  - `RuntimeEvent`: `session.started` first, then `assistant.text`, paired `tool.requested` and `tool.completed`, `usage` (an unreported count is absent, never zero), `rate_limit_observed`, and exactly one terminal event last: `turn.completed`, `turn.limit` or `error`; a refusal before the session opens is a lone `turn.limit` or `error`. Details are fixed codes (`REASON_CODE`), never raw output.
+  - `RuntimeFault(errorClass, reason)` is the only failure a method throws before streaming; classes are `transient`, `auth`, `adapter_incompatible` and `fatal`.
+- `./worker-runtime/conformance`: `workerRuntimeConformance(label, open)` registers the suite every worker-runtime connector must pass, given a factory for a runtime over synthetic pipes (`ConformanceRuntime`: the runtime, a spec, a session reference, a turn input, `play(scenario)` to arm what the next launch delivers, `launches()`, `running()` for processes not yet stopped, `launchEntered()` so a case can act during a launch without sleeping). It covers event order and one terminal, frames split at every byte, a limit (before or after the session opens), a second result, a resume with another native ID, an unpaired tool result, denied and failed tool calls, deceptive text, an unknown frame, bytes that are not UTF-8, a truncated stream, a failed exit after a result, no launch on start or resume, a single-use handle, no turn after close, breaking out of the iteration, interrupt and close, cancel during launch, and provider, health and capabilities. `workerRuntimeCases(open)` gives the same cases one by one and `orderProblem(events)` the order check, so tests can show a faulty runtime fails. Size limits (a frame, a turn, standard error) are not covered here: their cases come with the first connector, which has the real decoder and pipes they measure.
 - Other ports join as entries when the parts that need them land.
 
 ## State

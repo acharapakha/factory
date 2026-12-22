@@ -1,0 +1,17 @@
+id: releases.freeze.v1
+kind: activity
+execution: control
+owner: promotion
+callers:
+  - promotion.PromotionWorkflow
+input: urn:factory:releases:FreezeRequest:1
+output: urn:factory:releases:FrozenCandidate:1
+identity: commandId
+authority: workflowControl
+evidence:
+  - CandidateFrozen
+failures:
+  - invalid_request
+  - IDEMPOTENCY_CONFLICT
+lifecycle: draft
+version: 1.0.0
