@@ -79,6 +79,55 @@ type Access = (
   permission: "push" | "read",
 ) => Promise<CodeHostResult<{ token: { reveal(): string } }>>;
 
+export type MirrorAncestryResult =
+  | { readonly status: "known"; readonly includesBase: boolean }
+  | { readonly status: "unknown"; readonly reason: "ancestry_unverified" | "timeout" };
+
+export async function checkMirrorAncestry(
+  runner: ReturnType<typeof gitRunner>,
+  mirrorPath: string,
+  baseSha: string,
+  headSha: string,
+): Promise<MirrorAncestryResult> {
+  if (runner.signal.aborted) return { status: "unknown", reason: "ancestry_unverified" };
+  if (!sha(baseSha) || !sha(headSha) || baseSha.length !== headSha.length) {
+    return { status: "unknown", reason: "ancestry_unverified" };
+  }
+  if (typeof mirrorPath !== "string" || !isAbsolute(mirrorPath) || mirrorPath.includes("\0")) {
+    return { status: "unknown", reason: "ancestry_unverified" };
+  }
+  const objects = await objectStore(mirrorPath);
+  if (!objects) return { status: "unknown", reason: "ancestry_unverified" };
+  try {
+    return await runner.run(async (execute) => {
+      const format = headSha.length === 64 ? "sha256" : "sha1";
+      const init = await execute(["init", "--bare", "--template=", `--object-format=${format}`], environment);
+      if (init.timedOut) return { status: "unknown", reason: "timeout" };
+      if (init.code !== 0) return { status: "unknown", reason: "ancestry_unverified" };
+      const reply = await execute(
+        [
+          "-c",
+          "core.hooksPath=/dev/null",
+          "-c",
+          "core.commitGraph=false",
+          "merge-base",
+          "--is-ancestor",
+          baseSha,
+          headSha,
+        ],
+        { ...environment, GIT_OBJECT_DIRECTORY: objects },
+      );
+      if (reply.timedOut) return { status: "unknown", reason: "timeout" };
+      if (reply.stdout !== "") return { status: "unknown", reason: "ancestry_unverified" };
+      if (reply.code === 0) return { status: "known", includesBase: true };
+      if (reply.code === 1) return { status: "known", includesBase: false };
+      return { status: "unknown", reason: "ancestry_unverified" };
+    });
+  } catch {
+    return { status: "unknown", reason: "ancestry_unverified" };
+  }
+}
+
 export function gitOperations(
   access: Access,
   runner: ReturnType<typeof gitRunner>,

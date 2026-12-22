@@ -30,6 +30,8 @@ import {
   type TriggersExecutorFact,
   type WorkflowFileSnapshot,
 } from "@acharapakha/factory-ports/code-host";
+import { checkMirrorAncestry } from "./git.ts";
+import type { gitRunner } from "./git-runner.ts";
 import { invalid, ok, type Reply, record, validRepo } from "./http.ts";
 import { normalizePrText, prRepresentationDigest } from "./render.ts";
 import { analyzeWorkflowTriggers } from "./workflows.ts";
@@ -1006,6 +1008,7 @@ async function fetchHeadIncludesBase(
   target: CodeHostLiveFactsTarget,
   baseBranch: string | undefined,
   baseRefLookup: RefLookupResult | null,
+  runner: ReturnType<typeof gitRunner>,
 ): Promise<HeadIncludesBaseFact> {
   if (!session.hasPermission("contents")) return unknownFact("missing_permission");
   if (
@@ -1025,7 +1028,20 @@ async function fetchHeadIncludesBase(
   if (!res.ok) {
     if (isTimeout(res.error)) return unknownFact("timeout");
     if (res.error.kind === "permission_denied") return unknownFact("missing_permission");
-    if (is404(res.error)) return unknownFact("ancestry_unverified");
+    if (is404(res.error)) {
+      const mirrorPath =
+        target.pushedCommitTree?.commitSha === headSha ? target.pushedCommitTree.mirrorPath : undefined;
+      if (mirrorPath === undefined) return unknownFact("ancestry_unverified");
+      const mirrorResult = await checkMirrorAncestry(runner, mirrorPath, baseSha, headSha);
+      if (mirrorResult.status !== "known") return unknownFact(mirrorResult.reason);
+      const recheck = await lookupBranchRef(session, baseBranch);
+      if (recheck.state !== "present" || recheck.sha !== baseSha) {
+        if (recheck.error && isTimeout(recheck.error)) return unknownFact("timeout");
+        if (recheck.error?.kind === "permission_denied") return unknownFact("missing_permission");
+        return unknownFact("ancestry_unverified");
+      }
+      return { status: "known", headSha, baseBranch, baseSha, includesBase: mirrorResult.includesBase };
+    }
     return unknownFact("upstream_error");
   }
   const { body } = res.value;
@@ -1086,6 +1102,7 @@ export async function gatherLiveFacts(
   openReadSession: OpenReadSession,
   now: () => number,
   rawTarget: CodeHostLiveFactsTarget,
+  runner: ReturnType<typeof gitRunner>,
 ): Promise<CodeHostResult<CodeHostLiveFacts>> {
   const validated = validateTarget(rawTarget);
   if (!validated.ok) return validated;
@@ -1094,16 +1111,17 @@ export async function gatherLiveFacts(
   const sessionRes = await openReadSession(target.repo);
   if (!sessionRes.ok) return sessionRes;
   // Access proofs and dependent reads must share one token. Retry the whole read once on renewal.
-  const facts = await readFacts(sessionRes.value, now, target);
+  const facts = await readFacts(sessionRes.value, now, target, runner);
   if (!sessionRes.value.invalidated()) return facts;
   const renewed = await openReadSession(target.repo);
-  return renewed.ok ? readFacts(renewed.value, now, target) : facts;
+  return renewed.ok ? readFacts(renewed.value, now, target, runner) : facts;
 }
 
 async function readFacts(
   session: ReadSession,
   now: () => number,
   target: CodeHostLiveFactsTarget,
+  runner: ReturnType<typeof gitRunner>,
 ): Promise<CodeHostResult<CodeHostLiveFacts>> {
   const { owner, name } = target.repo;
 
@@ -1159,7 +1177,7 @@ async function readFacts(
       fetchBranchProtection(session, owner, name, protectionBranch, repo_visibility, ref_state),
       fetchChecksOnHead(session, subject),
       fetchPrState(session, target),
-      fetchHeadIncludesBase(session, subject, baseBranch, baseRefLookup),
+      fetchHeadIncludesBase(session, subject, baseBranch, baseRefLookup, runner),
     ]);
 
   return ok({

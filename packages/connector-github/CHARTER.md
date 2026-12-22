@@ -34,7 +34,7 @@ Provides GitHub App authentication, branch pushes, remote ref checks and inbound
 - Tests can supply `gitExec` of type `GitExec`. The executor receives the scoped environment, arguments, working directory, timeout and abort signal. It must stop on cancellation and resolve only after Git exits.
 - REST uses HTTPS except for local tests. Tests can inject the HTTP transport and clock. Errors omit upstream text and credentials.
 - `liveFacts(target)` reads fresh repository state. A known fact requires evidence for the requested repository and commit. Absence requires access proof with the same installation token.
-- `headIncludesBase` uses GitHub compare. Ancestry of unpushed commits stays unknown until the isolated Git runner in a separate PR can check the trusted mirror.
+- `headIncludesBase` uses GitHub compare for pushed commits and checks the trusted mirror with the isolated Git runner when the commit is unpushed.
 - Webhooks require a valid signature over the original bytes. Unknown events are ignored only after verification.
 
 ## State
