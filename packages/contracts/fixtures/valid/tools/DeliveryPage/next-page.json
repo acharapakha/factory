@@ -10,14 +10,15 @@
           "actorId": "run-1",
           "kind": "run"
         },
-        "kind": "status",
+        "kind": "question",
         "body": {
           "schemaId": "urn:factory:messaging:TypedMessageBody:1",
           "value": {
             "variant": "inline",
             "data": {
-              "variant": "status",
-              "text": "The check passed."
+              "variant": "question",
+              "text": "Did the check pass?",
+              "options": []
             }
           },
           "labels": {

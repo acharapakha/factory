@@ -8,4 +8,4 @@ required: [commandId, revisionRef, branch]
 properties:
   commandId: { $ref: "urn:factory:common:CommandId:1" }
   revisionRef: { $ref: "urn:factory:common:InputRef:1" }
-  branch: { type: string, pattern: "\\S" }
+  branch: { $ref: "urn:factory:tools:GitBranchName:1" }

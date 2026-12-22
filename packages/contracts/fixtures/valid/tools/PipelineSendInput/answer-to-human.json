@@ -1,0 +1,13 @@
+{
+  "value": {
+    "to": {
+      "variant": "human"
+    },
+    "kind": "answer",
+    "body": {
+      "variant": "answer",
+      "text": "Yes."
+    },
+    "replyTo": "msg-1"
+  }
+}

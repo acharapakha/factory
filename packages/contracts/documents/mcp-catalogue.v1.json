@@ -38,7 +38,15 @@
       "labels": ["D"],
       "reach": ["local"],
       "effects": [],
-      "failures": ["access_denied", "attempt_superseded", "POLICY_STORE_UNAVAILABLE"],
+      "failures": [
+        "invalid_request",
+        "access_denied",
+        "attempt_superseded",
+        "stale_revision",
+        "quarantined",
+        "POLICY_STORE_UNAVAILABLE",
+        "cursor_expired"
+      ],
       "outageSafe": false
     },
     {
@@ -54,7 +62,7 @@
       "labels": ["D"],
       "reach": ["local", "project_inert"],
       "effects": [],
-      "failures": ["access_denied", "attempt_superseded", "POLICY_STORE_UNAVAILABLE"],
+      "failures": ["invalid_request", "access_denied", "attempt_superseded", "quarantined", "POLICY_STORE_UNAVAILABLE"],
       "outageSafe": false
     },
     {
@@ -240,7 +248,15 @@
       "labels": ["L", "F"],
       "reach": ["project_active", "outside"],
       "effects": ["deploy"],
-      "failures": ["access_denied", "attempt_superseded", "POLICY_STORE_UNAVAILABLE", "IDEMPOTENCY_CONFLICT"],
+      "failures": [
+        "invalid_request",
+        "access_denied",
+        "attempt_superseded",
+        "stale_revision",
+        "quarantined",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT"
+      ],
       "outageSafe": false
     },
     {
@@ -256,7 +272,15 @@
       "labels": ["L", "F"],
       "reach": ["project_inert", "project_active", "outside"],
       "effects": ["git_push"],
-      "failures": ["access_denied", "attempt_superseded", "POLICY_STORE_UNAVAILABLE", "IDEMPOTENCY_CONFLICT"],
+      "failures": [
+        "invalid_request",
+        "access_denied",
+        "attempt_superseded",
+        "stale_revision",
+        "quarantined",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT"
+      ],
       "outageSafe": false
     },
     {
@@ -272,7 +296,15 @@
       "labels": ["L", "F"],
       "reach": ["project_inert", "project_active", "outside"],
       "effects": ["open_pr"],
-      "failures": ["access_denied", "attempt_superseded", "POLICY_STORE_UNAVAILABLE", "IDEMPOTENCY_CONFLICT"],
+      "failures": [
+        "invalid_request",
+        "access_denied",
+        "attempt_superseded",
+        "stale_revision",
+        "quarantined",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT"
+      ],
       "outageSafe": false
     },
     {
@@ -288,7 +320,14 @@
       "labels": ["L"],
       "reach": ["local"],
       "effects": [],
-      "failures": ["access_denied", "attempt_superseded", "stale_revision"],
+      "failures": [
+        "invalid_request",
+        "access_denied",
+        "attempt_superseded",
+        "stale_revision",
+        "quarantined",
+        "POLICY_STORE_UNAVAILABLE"
+      ],
       "outageSafe": true
     },
     {
@@ -304,7 +343,7 @@
       "labels": ["D"],
       "reach": ["local"],
       "effects": [],
-      "failures": ["access_denied", "attempt_superseded", "POLICY_STORE_UNAVAILABLE"],
+      "failures": ["invalid_request", "access_denied", "attempt_superseded", "quarantined", "POLICY_STORE_UNAVAILABLE"],
       "outageSafe": false
     },
     {
@@ -320,7 +359,15 @@
       "labels": ["L", "F"],
       "reach": ["project_inert", "outside"],
       "effects": [],
-      "failures": ["access_denied", "attempt_superseded", "POLICY_STORE_UNAVAILABLE", "IDEMPOTENCY_CONFLICT"],
+      "failures": [
+        "invalid_request",
+        "access_denied",
+        "attempt_superseded",
+        "stale_revision",
+        "quarantined",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT"
+      ],
       "outageSafe": false
     },
     {
@@ -368,7 +415,7 @@
       "labels": ["D"],
       "reach": ["local"],
       "effects": [],
-      "failures": ["access_denied", "attempt_superseded", "POLICY_STORE_UNAVAILABLE"],
+      "failures": ["invalid_request", "access_denied", "attempt_superseded", "quarantined", "POLICY_STORE_UNAVAILABLE"],
       "outageSafe": false
     }
   ]

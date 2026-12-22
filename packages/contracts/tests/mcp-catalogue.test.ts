@@ -6,8 +6,10 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { validateToolInput } from "@acharapakha/factory-contracts";
+import { checkRules, validateToolInput } from "@acharapakha/factory-contracts";
 import catalogue from "../documents/mcp-catalogue.v1.json" with { type: "json" };
+import ask from "../fixtures/invalid/tools/PipelineAskInput/nx-human-deadline.json" with { type: "json" };
+import send from "../fixtures/invalid/tools/PipelineSendInput/nx-mismatched-body.json" with { type: "json" };
 
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
@@ -74,6 +76,21 @@ test("check-in counts the summary toward the reference limit", () => {
   assert.equal(validateToolInput("check_in", report).ok, true);
   assert.equal(validateToolInput("check_in", { ...report, summaryRef, evidenceRefs: evidenceRefs.slice(1) }).ok, true);
   assert.equal(validateToolInput("check_in", { ...report, summaryRef }).ok, false);
+  assert.deepEqual(
+    checkRules([{ ...report, summaryRef }]).map((v) => v.rule),
+    ["check-in-reference-limit"],
+  );
+});
+
+// Why: callers can check nested inputs without supplying a root schema ID.
+test("send and ask rules recognize nested inputs", () => {
+  assert.deepEqual(
+    checkRules([send.value, ask.value]).map((v) => [v.path, v.rule]),
+    [
+      ["/0", send.rejectedBy],
+      ["/1", ask.rejectedBy],
+    ],
+  );
 });
 
 // Why: discovery must include every supported run tool while leaving unfinished tools out and
@@ -114,24 +131,30 @@ test("the catalogue publishes the run tools and the existing lease and resource 
   );
 });
 
-// Why: callers need to distinguish failed staging and paging from authorization or policy-store failures.
-test("messaging and check-in advertise their wire failure codes", () => {
-  const common = [
-    "invalid_request",
-    "access_denied",
-    "attempt_superseded",
-    "stale_revision",
-    "quarantined",
-    "POLICY_STORE_UNAVAILABLE",
-  ];
+// Why: admission can fail before dispatch, and resolving a caller's reference can reject its digest.
+test("run tools advertise admission, reference and operation failures in order", () => {
+  const admission = ["invalid_request", "access_denied", "attempt_superseded"];
+  const policy = ["quarantined", "POLICY_STORE_UNAVAILABLE"];
+  const read = [...admission, ...policy];
+  const refs = [...admission, "stale_revision", ...policy];
+  const write = [...refs, "IDEMPOTENCY_CONFLICT"];
   const tools = new Map(catalogue.tools.map((tool) => [tool.name, tool]));
   for (const [name, failures] of [
-    ["pipeline_send", ["IDEMPOTENCY_CONFLICT", "unroutable"]],
-    ["pipeline_ask", ["IDEMPOTENCY_CONFLICT", "unroutable"]],
-    ["pipeline_read", ["cursor_expired"]],
-    ["check_in", ["IDEMPOTENCY_CONFLICT"]],
+    ["pipeline_send", [...write, "unroutable"]],
+    ["pipeline_ask", [...write, "unroutable"]],
+    ["pipeline_read", [...refs, "cursor_expired"]],
+    ["check_in", write],
+    ["get_work_context", read],
+    ["evidence_read", [...refs, "cursor_expired"]],
+    ["record_evidence", refs],
+    ["usage_get", read],
+    ["request_approval", read],
+    ["request_human_step", write],
+    ["propose_git_push", write],
+    ["propose_open_pr", write],
+    ["propose_deploy", write],
   ] as const) {
-    assert.deepEqual(tools.get(name)?.failures.toSorted(), [...common, ...failures].sort(), name);
+    assert.deepEqual(tools.get(name)?.failures, failures, name);
   }
 });
 
