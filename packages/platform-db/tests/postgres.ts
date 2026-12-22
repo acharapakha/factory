@@ -1,0 +1,272 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { test } from "node:test";
+import { Client, DatabaseError } from "pg";
+import { readiness } from "../src/index.ts";
+import { type Expansion, migrationPlan } from "../src/migrate.ts";
+
+const p1 = "10000000-0000-4000-8000-000000000001";
+const p2 = "20000000-0000-4000-8000-000000000002";
+const connection = { host: "127.0.0.1", port: Number(process.env.POSTGRES_PORT), database: "factory" };
+const password = (role: string) => {
+  const value = process.env[`${role.toUpperCase()}_PASSWORD`];
+  assert.ok(value);
+  return value;
+};
+const config = { ...connection, password: (role: string) => ({ revealText: () => password(role) }) };
+const appConfig = { ...connection, password: config.password("factory_app") };
+const fixture: Expansion = {
+  tables: {
+    projects: { scope: "global", columns: { id: "uuid" }, key: ["id"] },
+    attempts: {
+      scope: "tenant",
+      columns: { project_id: "uuid", run_id: "integer", generation: "integer", attempt_id: "integer" },
+      key: ["project_id", "run_id", "generation", "attempt_id"],
+    },
+    turns: {
+      scope: "tenant",
+      columns: { project_id: "uuid", run_id: "integer", generation: "integer", attempt_id: "integer" },
+      key: ["project_id", "run_id", "generation", "attempt_id"],
+      references: { attempts: ["project_id", "run_id", "generation", "attempt_id"] },
+    },
+    protected_rows: { scope: "tenant", columns: { project_id: "uuid", id: "integer" }, key: ["project_id", "id"] },
+  },
+  sql: [
+    "grant select,insert on public.turns to factory_app",
+    "grant update(project_id) on public.turns to factory_app",
+    "create view public.visible_rows with (security_barrier=true) as select id from public.protected_rows",
+    "grant select on public.visible_rows to factory_app",
+    "create schema auth",
+    "grant usage on schema auth to factory_app, factory_proxy",
+    "create function auth.lookup_run_token(bytea) returns boolean language sql security definer set search_path=pg_catalog,pg_temp as 'SELECT false'",
+    "grant execute on function auth.lookup_run_token(bytea) to factory_app,factory_proxy",
+    "create function public.tombstone() returns boolean language sql security definer set search_path=pg_catalog,pg_temp as 'SELECT false'",
+    "grant execute on function public.tombstone() to factory_remediation_svc",
+  ],
+  facts: [
+    ["grant", "turns", "factory_app", "SELECT"],
+    ["grant", "turns", "factory_app", "INSERT"],
+    ["grant", "turns.project_id", "factory_app", "UPDATE"],
+    ["view", "visible_rows", "SELECT id FROM public.protected_rows;"],
+    ["grant", "visible_rows", "factory_app", "SELECT"],
+    ["schema", "auth"],
+    ...["factory_app", "factory_proxy"].map((role) => ["grant", "auth", role, "USAGE"]),
+    ["function", "auth", "lookup_run_token", "bytea", "boolean", "SELECT false"],
+    ["function", "public", "tombstone", "", "boolean", "SELECT false"],
+    ["grant", "lookup_run_token", "factory_app", "EXECUTE"],
+    ["grant", "lookup_run_token", "factory_proxy", "EXECUTE"],
+    ["grant", "tombstone", "factory_remediation_svc", "EXECUTE"],
+  ],
+};
+
+const plan = migrationPlan([fixture]);
+
+// The real entry must serialize installs and leave the original record untouched on replay.
+test("fresh install and reboot through the app and service logins", async (t) => {
+  const gate = readiness("factory_app");
+  t.after(() => gate.close());
+  assert.equal(await gate.selfCheck(appConfig), false);
+  const run = () => spawnSync(process.execPath, ["apps/migrate/src/main.ts"], { encoding: "utf8" });
+  assert.equal(run().status, 0);
+  assert.equal(await gate.selfCheck(appConfig), true);
+  const client = await login("factory_migrator");
+  t.after(() => client.end());
+  const history = async () => (await client.query("select xmin::text,* from public.schema_migrations")).rows;
+  const before = await history();
+  assert.equal(before.length, 1);
+  assert.equal(run().status, 0);
+  assert.deepEqual(await history(), before);
+  await client.query("update public.schema_migrations set checksum=sha256('wrong'::bytea)");
+  assert.equal(run().status, 1);
+  assert.equal(await gate.selfCheck(appConfig), false);
+  await client.query("update public.schema_migrations set checksum=$1", [before[0]?.checksum]);
+  assert.deepEqual(await Promise.all([plan.run(config), plan.run(config)]), ["ready", "ready"]);
+  assert.equal(await migrationPlan([]).run(config), "RECOVERY_PLAN_REQUIRED");
+});
+
+async function login(user: string) {
+  const client = new Client({ ...connection, user, password: password(user) });
+  await client.connect();
+  return client;
+}
+
+// The owner is subject to FORCE too. Only a scoped transaction can seed a tenant.
+test("raw service SQL enforces visibility, write checks and complete references", async (t) => {
+  const owner = await login("factory_migrator");
+  const app = await login("factory_app");
+  t.after(async () => {
+    await app.end();
+    await owner.end();
+  });
+  await owner.query("insert into public.projects values ($1),($2)", [p1, p2]);
+  for (const [project, id] of [
+    [p1, 1],
+    [p2, 2],
+  ] as const) {
+    await owner.query("begin");
+    await owner.query("select set_config('app.project_id',$1,true)", [project]);
+    await owner.query("insert into public.attempts values ($1,1,1,1),($1,2,1,$2)", [project, id]);
+    if (project === p2) await owner.query("insert into public.attempts values ($1,3,1,1)", [p2]);
+    await owner.query("insert into public.protected_rows values ($1,$2)", [project, id]);
+    await owner.query("commit");
+    await app.query("begin");
+    await app.query("select set_config('app.project_id',$1,true)", [project]);
+    await app.query("insert into public.turns values ($1,1,1,1)", [project]);
+    assert.deepEqual((await app.query("select * from public.visible_rows")).rows, [{ id }]);
+    assert.deepEqual((await app.query("select project_id from public.turns")).rows, [{ project_id: project }]);
+    await app.query("commit");
+  }
+  const worker = await login("factory_app");
+  t.after(() => worker.end());
+  for (const client of [worker, app, owner]) {
+    assert.deepEqual((await client.query("select * from public.turns")).rows, []);
+    assert.deepEqual((await client.query("select * from public.visible_rows")).rows, []);
+  }
+  const denied = async (sql: string, code: string, project?: string) => {
+    await worker.query("begin");
+    if (project) await worker.query("select set_config('app.project_id',$1,true)", [project]);
+    await assert.rejects(worker.query(sql), (err: unknown) => err instanceof DatabaseError && err.code === code);
+    await worker.query("rollback");
+  };
+  const foreign = `insert into public.turns values ('${p2}',2,1,2)`;
+  await denied(foreign, "42501");
+  await denied(foreign, "42501", p1);
+  await denied(`update public.turns set project_id='${p2}'`, "42501", p1);
+  await denied("select * from public.turns", "22P02", "bad");
+  await denied(`insert into public.turns values ('${p1}',3,1,1)`, "23503", p1);
+  await denied(`insert into public.turns values ('${p1}',2,1,2)`, "23503", p1);
+  await denied("select * from public.protected_rows", "42501", p1);
+  for (const project of [p1, p2]) {
+    await app.query("begin");
+    await app.query("select set_config('app.project_id',$1,true)", [project]);
+    assert.deepEqual((await app.query("select * from public.turns")).rows, [
+      { project_id: project, run_id: 1, generation: 1, attempt_id: 1 },
+    ]);
+    await app.query("commit");
+  }
+});
+
+// Check positive controls around each change so an unavailable database cannot pass as a denial.
+test("service admission closes on reconnect and catalog or role drift", async (t) => {
+  const admin = await login("factory");
+  const gate = plan.readiness("factory_app");
+  t.after(async () => {
+    await gate.close();
+    await admin.end();
+  });
+  const scope = "project_id = NULLIF(current_setting('app.project_id',true),'')::uuid";
+  for (const [change, restore] of [
+    ["alter role factory_proxy bypassrls", "alter role factory_proxy nobypassrls"],
+    ["grant factory_remediation_svc to factory_app", "revoke factory_remediation_svc from factory_app"],
+    ["alter table public.turns no force row level security", "alter table public.turns force row level security"],
+    [
+      "alter policy project_scope on public.turns using(true)",
+      `alter policy project_scope on public.turns using(${scope})`,
+    ],
+    [
+      "alter policy project_scope on public.turns with check(true)",
+      `alter policy project_scope on public.turns with check(${scope})`,
+    ],
+    ["alter view public.visible_rows owner to factory", "alter view public.visible_rows owner to factory_migrator"],
+    ["grant select on public.protected_rows to factory_app", "revoke select on public.protected_rows from factory_app"],
+    [
+      "grant select(id) on public.protected_rows to factory_proxy",
+      "revoke select(id) on public.protected_rows from factory_proxy",
+    ],
+    [
+      "grant execute on function public.tombstone() to factory_app",
+      "revoke execute on function public.tombstone() from factory_app",
+    ],
+    [
+      "grant execute on function auth.lookup_run_token(bytea) to public",
+      "revoke execute on function auth.lookup_run_token(bytea) from public",
+    ],
+    [
+      "revoke execute on function auth.lookup_run_token(bytea) from factory_app",
+      "grant execute on function auth.lookup_run_token(bytea) to factory_app",
+    ],
+    [
+      "revoke execute on function auth.lookup_run_token(bytea) from factory_proxy",
+      "grant execute on function auth.lookup_run_token(bytea) to factory_proxy",
+    ],
+    [
+      "alter function auth.lookup_run_token(bytea) reset search_path",
+      "alter function auth.lookup_run_token(bytea) set search_path=pg_catalog,pg_temp",
+    ],
+    [
+      "create or replace function auth.lookup_run_token(bytea) returns boolean language sql security definer set search_path=pg_catalog,pg_temp as 'SELECT true'",
+      "create or replace function auth.lookup_run_token(bytea) returns boolean language sql security definer set search_path=pg_catalog,pg_temp as 'SELECT false'",
+    ],
+    ["create policy extra on public.turns using (true)", "drop policy extra on public.turns"],
+    ["create schema extra", "drop schema extra"],
+    ["create table public.extra(id uuid)", "drop table public.extra"],
+    ["create index extra on public.turns(run_id)", "drop index public.extra"],
+    ...["text", "jsonb", "varchar", "bytea"].map(
+      (type) =>
+        [
+          `alter table public.projects add column content ${type}`,
+          "alter table public.projects drop column content",
+        ] as const,
+    ),
+  ] as const) {
+    assert.equal(await gate.selfCheck(appConfig), true, change);
+    await admin.query(change);
+    try {
+      const check = gate.selfCheck(appConfig);
+      assert.equal(gate.open, false);
+      assert.equal(await check, false, change);
+      assert.equal(await plan.run(config), "stopped", change);
+    } finally {
+      await admin.query(restore);
+    }
+  }
+  assert.equal(await gate.selfCheck(appConfig), true);
+  await gate.close();
+  assert.equal(gate.open, false);
+});
+
+// A failed batch must roll back only its own writes, preserve earlier progress and keep readers out.
+test("resumes a scoped copy and retains the expansion without clearance", async (t) => {
+  const owner = await login("factory_migrator");
+  t.after(() => owner.end());
+  const copy = migrationPlan([
+    fixture,
+    {
+      tables: {
+        copied: { scope: "tenant", columns: { project_id: "uuid", id: "integer" }, key: ["project_id", "id"] },
+      },
+      batches: [p1, p2].map((project) => ({
+        project,
+        revision: 1,
+        sql: `
+      with copied as (insert into public.copied select * from public.protected_rows returning *)
+      select 1 as revision, 1 as expected, count(*)::int as copied, 0 as mismatches from copied`,
+      })),
+    },
+  ]);
+  await owner.query("begin");
+  await owner.query("select set_config('app.project_id',$1,true)", [p2]);
+  await owner.query("insert into public.protected_rows values ($1,3)", [p2]);
+  await owner.query("commit");
+  assert.equal(await copy.run(config), "stopped");
+  const gate = copy.readiness("factory_app");
+  t.after(() => gate.close());
+  assert.equal(await gate.selfCheck(appConfig), false);
+  for (const project of [p1, p2]) {
+    await owner.query("begin");
+    await owner.query("select set_config('app.project_id',$1,true)", [project]);
+    assert.deepEqual((await owner.query("select id from public.copied")).rows, project === p1 ? [{ id: 1 }] : []);
+    if (project === p2) await owner.query("delete from public.protected_rows where id=3");
+    await owner.query("commit");
+  }
+  assert.equal(await copy.run(config), "ready");
+  assert.equal(await gate.selfCheck(appConfig), true);
+  await owner.query("begin");
+  await owner.query("select set_config('app.project_id',$1,true)", [p2]);
+  assert.deepEqual((await owner.query("select id from public.copied")).rows, [{ id: 2 }]);
+  assert.deepEqual((await owner.query("select id from public.protected_rows")).rows, [{ id: 2 }]);
+  await owner.query("rollback");
+  await owner.query("update public.schema_migrations set status=2 where sequence=3");
+  assert.equal(await gate.selfCheck(appConfig), false);
+  assert.equal(await copy.run(config), "stopped");
+});
