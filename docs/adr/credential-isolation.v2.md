@@ -66,7 +66,7 @@ A `failed` probe can never be lifted this way.
 1. The exception is decided by the owner per CLI, and recorded.
 2. It applies to that CLI's image only; every other image runs the profile unchanged.
 3. It holds only the least the sandbox needs to start, found by measurement: each syscall, flag and path is dropped in turn, and anything whose removal does not stop the sandbox is left out. Each entry carries its reason.
-4. The image's entry point makes the CLI fail closed: it stops the CLI when its sandbox is reported unavailable or is not running once enabled. A CLI flag that refuses to run unsandboxed is preferred where one exists.
+4. The image's entry point makes the CLI fail closed as far as the CLI reports its sandbox: it stops the CLI when the sandbox is reported unavailable or not enabled, and refuses every input that could turn it off. A CLI flag that refuses to run unsandboxed is preferred where one exists.
 5. The images test pins the exception list exactly, checks the other images are unchanged, and checks the fail-closed stop.
 6. The adapter stays `unprobed` until probe vectors 1–7 pass with a real login under the exception; only then is it `isolated`.
 
@@ -78,7 +78,7 @@ A `failed` probe can never be lifted this way.
   - The container runtime's masked and read-only system paths go, because the kernel refuses a new `/proc` while any are mounted over it. Some kernel information becomes readable, such as key descriptions and interrupt counts. Writes to the kernel tunables still fail without capabilities. Where the runtime can only drop the masks all together, the `/sys` masks go too, although the sandbox does not need them.
   - The credential now rests on one vendor sandbox whose behaviour per command is known only from the probe.
 - **Not changed:** the network (one internal network per run, egress only through the proxy), the environment allowlist, the mounts, the read-only root, the dropped capabilities, `no-new-privileges`, and the seccomp policy for everything not listed.
-- **Host dependence:** a host whose kernel or security module restricts unprivileged user namespaces or mounts may still stop the sandbox. The CLI then fails closed, never open.
+- **Host dependence:** a host whose kernel or security module restricts unprivileged user namespaces or mounts may still stop the sandbox. The entry point then stops the CLI, as long as the CLI reports the failure. A failure the CLI does not report is caught only by the probe.
 
 The alternative, `proxy_injected` for that CLI, keeps the strict profile and is preferred wherever the CLI and the provider's terms support it.
 

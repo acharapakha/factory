@@ -3,70 +3,69 @@
 # their own user, mount, PID and UTS namespaces) is the credential boundary in this image.
 # agy fails open: when that sandbox cannot start it logs "Terminal sandbox unavailable" and
 # carries on without it, and no flag or setting makes it stop. This wrapper stops it instead:
-# - the sandbox is always requested (--sandbox);
+# - the sandbox is always requested (--sandbox), and every flag that could turn it off, move
+#   agy's log or run agy elsewhere is refused, in any spelling (-flag, --flag, -flag=value);
 # - agy logs to a file only this wrapper chooses, and agy is stopped as soon as that log
 #   reports the sandbox unavailable, for as long as agy runs;
-# - once agy logs that it is enabling the sandbox (before its first turn), its sandbox server
-#   (an agy process in a user namespace of its own) must be up within $grace seconds, or agy is
-#   stopped.
-# Stopping is SIGTERM to agy (it exits on it, as PID 1 too), then SIGKILL. A caller that tries
-# to choose the log file is refused. Only the commands below that run no agent pass straight through.
+# - agy must log that it is enabling the sandbox within $enable_deadline seconds of the start
+#   (it does so before its first turn), or it is stopped. Its startup check of the sandbox comes
+#   with that line; whether its sandbox server then stays up depends on agy's settings, so the
+#   log is the signal, not the process list.
+# Stopping: SIGTERM to agy (it exits on it, as PID 1 too), then, 2 s later, SIGKILL to every
+# other process in the container, so no command agy started outlives it. The message on stderr
+# starts with "sandbox-agy:". Only the commands below that run no agent pass straight through.
 set -eu
-grace=5
+enable_deadline=60
 case ${1-} in
   login | logout | help | changelog | models | usage | --help | -h | --version)
     exec /opt/agy/antigravity "$@"
     ;;
 esac
+# A prompt that itself looks like one of these flags is refused too; the adapter quotes prompts
+# through stdin or a file, never as such an argument.
 for arg in "$@"; do
-  case $arg in
-    --log-file | --log-file=*)
-      echo "sandbox-agy: --log-file is fixed by the image" >&2
-      exit 2
-      ;;
+  name=${arg#-}
+  name=${name#-}
+  name=${name%%=*}
+  case $arg in -*)
+    case $name in
+      log-file | sandbox | settings | server | no-server | remote-agent | remote-control | hub)
+        echo "sandbox-agy: -$name is fixed by the image" >&2
+        exit 2
+        ;;
+    esac
+    ;;
   esac
 done
 log=$(mktemp /tmp/agy-log.XXXXXX)
 # After the exec below, this process is agy.
 agy=$$
-own_userns=$(readlink /proc/self/ns/user)
-
-server_up() {
-  for dir in /proc/[0-9]*; do
-    [ "$(cat "$dir/comm" 2>/dev/null)" = antigravity ] || continue
-    userns=$(readlink "$dir/ns/user" 2>/dev/null) || continue
-    [ "$userns" != "$own_userns" ] && return 0
-  done
-  return 1
-}
 
 stop() {
-  echo "sandbox-agy: $1; agy stopped, it never runs unsandboxed" >&2
+  echo "sandbox-agy: $1; agy stopped (fail closed)" >&2
   kill -TERM "$agy" 2>/dev/null || true
   sleep 2
+  # Every process this one may signal, except itself and PID 1 (which ignores SIGKILL sent from
+  # inside its namespace, so it was asked with SIGTERM above).
+  kill -KILL -1 2>/dev/null || true
   kill -KILL "$agy" 2>/dev/null || true
   exit 0
 }
 
 (
-  ticks=0
-  enabled_at=
-  up=no
+  started=$(date +%s)
+  enabled=no
   while kill -0 "$agy" 2>/dev/null; do
     if grep -q 'Terminal sandbox unavailable' "$log" 2>/dev/null; then
       stop "agy reports its terminal sandbox unavailable"
     fi
-    if [ -z "$enabled_at" ] && grep -q 'enabling terminal sandbox' "$log" 2>/dev/null; then
-      enabled_at=$ticks
-    fi
-    if [ -n "$enabled_at" ] && [ "$up" = no ]; then
-      if server_up; then
-        up=yes
-      elif [ $((ticks - enabled_at)) -ge $((grace * 10)) ]; then
-        stop "agy's sandbox server did not start within ${grace}s of enabling it"
+    if [ "$enabled" = no ]; then
+      if grep -q 'enabling terminal sandbox' "$log" 2>/dev/null; then
+        enabled=yes
+      elif [ $(($(date +%s) - started)) -ge "$enable_deadline" ]; then
+        stop "agy did not enable its terminal sandbox within ${enable_deadline}s"
       fi
     fi
-    ticks=$((ticks + 1))
     sleep 0.1
   done
 ) </dev/null >/dev/null &
