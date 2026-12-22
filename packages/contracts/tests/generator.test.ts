@@ -1,4 +1,4 @@
-// The profile lint and the generator, black box through the contracts CLI, plus the two generator
+// The profile lint and generator, directly and through the contracts CLI, plus the two generator
 // steps whose failures no input schema can reach (the ESM rewrite and the bundle).
 
 import assert from "node:assert/strict";
@@ -22,7 +22,7 @@ import type { ProjectId, TurnSeq } from "@acharapakha/factory-contracts/kernel";
 import { type Envelope, type Probe, validateEnvelope, validateProbe } from "../fixtures/generator/generated/index.ts";
 import type { Content } from "../fixtures/generator/src/generics.ts";
 import { bundle, expand, toEsm } from "../scripts/generate.ts";
-import { isTemplate } from "../scripts/profile.ts";
+import { isTemplate, profile } from "../scripts/profile.ts";
 import { type Authored, isObject, loadSchemas } from "../scripts/schemas.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
@@ -82,9 +82,12 @@ test("each profile rule fails its own fixture and nothing else", () => {
   ]);
   for (const dir of dirs) {
     const rule = dir.split(".")[0];
-    const r = findings(["check", "--only", "profile", "--root", join(NEGATIVE, dir)]);
-    assert.equal(r.code, 1, dir);
-    assert.deepEqual(r.rules, [rule], dir);
+    const found = profile(join(NEGATIVE, dir));
+    assert.deepEqual(
+      found.map((f) => [f.check, f.rule]),
+      [["profile", rule]],
+      dir,
+    );
   }
 });
 
