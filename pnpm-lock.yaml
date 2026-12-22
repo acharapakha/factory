@@ -219,10 +219,6 @@ importers:
       yaml:
         specifier: 2.9.1
         version: 2.9.1
-    devDependencies:
-      marked:
-        specifier: 18.4.4
-        version: 18.4.4
 
   packages/connector-secrets-file:
     dependencies:
@@ -1428,11 +1424,6 @@ packages:
 
   long@5.3.2:
     resolution: {integrity: sha512-mNAgZ1GmyNhD7AuqnTG3/VQ26o760+ZYBPKjPvugO8+nLbYfX6TVpJPseBvopbdY+qpZ/lKUnmEc1LeZYS3QAA==}
-
-  marked@18.4.4:
-    resolution: {integrity: sha512-ckL5Z3LCJOwBqkBvc8CyXeLTQEuudO3UPs7aqAt//ffRQX8vsX/T5aIHmyl4ppMXUwQbZCRzGCQVtlYRgPbGkA==}
-    engines: {node: '>= 20'}
-    hasBin: true
 
   memfs@4.80.1:
     resolution: {integrity: sha512-TpBOB/np/5Uw1c9Z+NHhrbVVrnvfGyUMM0imlMaMB8pe3glseKeHDPFViNsg59tnoeAI6ubHCs3tWdzqBq3YdQ==}
@@ -2693,8 +2684,6 @@ snapshots:
   lodash@4.18.1: {}
 
   long@5.3.2: {}
-
-  marked@18.4.4: {}
 
   memfs@4.80.1:
     dependencies:
