@@ -471,7 +471,7 @@ function analyse(
                   `imports ${imported} as ${local}; it is used only under its own name, imported directly from ${SDK}`,
                 );
             }
-          } else if (lists !== undefined && Object.hasOwn(NAMED, imported)) {
+          } else if (lists !== undefined && isGeneratedCalls(specifier) && Object.hasOwn(NAMED, imported)) {
             const list = NAMED[imported];
             if (list !== undefined) named.set(local, list);
           }
@@ -620,7 +620,23 @@ function analyse(
         const callee = unwrap(field(node, "callee"));
         const args = field(node, "arguments");
         const first = Array.isArray(args) ? field(args[0], "expression") : undefined;
-        if (typeOf(callee) === "Import" || identifierName(callee) === "require") {
+        const isLoader =
+          typeOf(callee) === "Import" ||
+          identifierName(callee) === "require" ||
+          identifierName(callee) === "createRequire" ||
+          (typeOf(callee) === "MemberExpression" &&
+            identifierName(unwrap(field(callee, "object"))) === "module" &&
+            identifierName(field(callee, "property")) === "require");
+        if (isLoader && lists !== undefined) {
+          // A zone loads modules only by static import; every run-time loader is out of the allowlist.
+          add(
+            "calls-unanalysable",
+            "loads a module at run time, so C5 cannot tell what the workflow runs. Import it statically by a literal name",
+          );
+          visit(args);
+          return;
+        }
+        if (isLoader) {
           // The bundler folds a constant module name, and resolves a package from a computed one
           // only through its constant start; with none, or a relative one, it builds a context of
           // workspace files, which C7 walks (C4 bans run-time loading in a zone).

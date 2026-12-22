@@ -238,6 +238,8 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-call-sethandler-alias",
     "fx-call-conditional-sdk",
     "fx-call-zone-computed-import",
+    "fx-call-local-receive",
+    "fx-call-module-require",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));

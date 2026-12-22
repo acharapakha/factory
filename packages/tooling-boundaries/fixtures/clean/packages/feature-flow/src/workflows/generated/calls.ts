@@ -24,6 +24,14 @@ export function callLocalActivity(
   return activities[name](...args);
 }
 
+/** The signals the charter declares in workflow.receives.signals. */
+export type ReceivedSignalName = "flow.poke.v1";
+
+/** The definition of a declared signal, for setHandler. */
+export function receiveSignal(name: ReceivedSignalName) {
+  return workflow.defineSignal<unknown[]>(name);
+}
+
 /** Continues this workflow as a new run. */
 export function continueAsNew(...args: unknown[]): Promise<never> {
   return workflow.continueAsNew<Call>(...args);
