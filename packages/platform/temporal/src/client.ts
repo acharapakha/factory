@@ -1,6 +1,12 @@
 import type { ProjectId } from "@acharapakha/factory-contracts";
 import type { SignalName, UpdateName } from "@acharapakha/factory-contracts/temporal";
-import { Client, type Connection, WorkflowUpdateRPCTimeoutOrCancelledError } from "@temporalio/client";
+import {
+  Client,
+  type Connection,
+  defaultPayloadConverter,
+  WorkflowUpdateRPCTimeoutOrCancelledError,
+} from "@temporalio/client";
+
 import { type ContractKind, type StartName, verifyContract } from "./places.ts";
 import { projectNamespace, RouteMismatchError, verifyRoute, type WorkflowRoute } from "./routes.ts";
 
@@ -35,16 +41,23 @@ export interface ProjectTemporalClient {
   readonly projectId: ProjectId;
   readonly namespace: string;
   start(route: WorkflowRoute, workflow: StartName, input: unknown): Promise<StartedWorkflow>;
-  signal(route: WorkflowRoute, signal: SignalName, payload: unknown): Promise<void>;
+  signal(route: WorkflowRoute, signal: SignalName, payload: unknown, deliveryId?: string): Promise<void>;
   signalWithStart(
     route: WorkflowRoute,
     workflow: StartName,
     input: unknown,
     signal: SignalName,
     payload: unknown,
+    deliveryId?: string,
   ): Promise<StartedWorkflow>;
   /** The input's `commandKey` is the Update ID, so a repeated command is the same Update. */
   update(route: WorkflowRoute, update: UpdateName, input: unknown): Promise<UpdateOutcome>;
+  lookup(
+    route: WorkflowRoute,
+    deliveryId: string,
+    kind: "start" | "signal" | "update",
+    updateId?: string,
+  ): Promise<"absent" | "duplicate" | "closed" | UpdateOutcome>;
   describe(route: WorkflowRoute): Promise<unknown>;
   result(route: WorkflowRoute): Promise<unknown>;
 }
@@ -54,6 +67,7 @@ export interface ClientForOptions {
   readonly updateTimeoutMs?: number;
 }
 
+const deliveryIdentity = (id: string) => `outbox/${id}`;
 const DEFAULT_UPDATE_TIMEOUT_MS = 30_000;
 
 /** Returns a Temporal client pinned to `proj-<projectId>`; it holds no other namespace to fall back to. */
@@ -87,25 +101,56 @@ export function clientFor(
       const handle = await client.workflow.start(workflow, {
         workflowId: route.workflowId,
         taskQueue: route.taskQueue,
+        workflowIdReusePolicy: "REJECT_DUPLICATE",
         args: [input],
       });
       return { workflowId: handle.workflowId, firstExecutionRunId: handle.firstExecutionRunId };
     },
 
-    async signal(route, signal, rawPayload) {
+    async signal(route, signal, rawPayload, deliveryId) {
       const payload = snapshot(rawPayload);
       check(route, "signal", signal, payload);
+      // The high-level SDK generates a fresh request ID on every call. A relay retry
+      // must use the same one even if the first RPC is still in flight.
+      if (deliveryId !== undefined) {
+        await connection.workflowService.signalWorkflowExecution({
+          namespace,
+          workflowExecution: { workflowId: route.workflowId },
+          requestId: deliveryId,
+          identity: deliveryIdentity(deliveryId),
+          signalName: signal,
+          input: { payloads: [defaultPayloadConverter.toPayload(payload)] },
+        });
+        return;
+      }
       await client.workflow.getHandle(route.workflowId).signal(signal, payload);
     },
 
-    async signalWithStart(route, workflow, rawInput, signal, rawPayload) {
+    async signalWithStart(route, workflow, rawInput, signal, rawPayload, deliveryId) {
       const input = snapshot(rawInput);
       const payload = snapshot(rawPayload);
       check(route, "start", workflow, input);
       check(route, "signal", signal, payload);
+      if (deliveryId !== undefined) {
+        const { workflowId } = route;
+        const { runId } = await connection.workflowService.signalWithStartWorkflowExecution({
+          namespace,
+          workflowId,
+          workflowType: { name: workflow },
+          taskQueue: { name: route.taskQueue, kind: 1 },
+          workflowIdReusePolicy: 3, // Temporal WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE
+          requestId: deliveryId,
+          identity: deliveryIdentity(deliveryId),
+          input: { payloads: [defaultPayloadConverter.toPayload(input)] },
+          signalName: signal,
+          signalInput: { payloads: [defaultPayloadConverter.toPayload(payload)] },
+        });
+        return { workflowId, firstExecutionRunId: runId };
+      }
       const handle = await client.workflow.signalWithStart(workflow, {
         workflowId: route.workflowId,
         taskQueue: route.taskQueue,
+        workflowIdReusePolicy: "REJECT_DUPLICATE",
         args: [input],
         signal,
         signalArgs: [payload],
@@ -129,6 +174,57 @@ export function clientFor(
         if (error instanceof WorkflowUpdateRPCTimeoutOrCancelledError) return { state: "uncertain", updateId };
         throw error;
       }
+    },
+
+    async lookup(route, deliveryId, kind, updateId) {
+      checkRoute(route);
+      return client.withDeadline(Date.now() + updateTimeoutMs, async () => {
+        let runId: string | undefined;
+        let closed = false;
+        do {
+          const handle = client.workflow.getHandle(route.workflowId, runId);
+          const history = await handle.fetchHistory().catch((error: unknown) => {
+            // A missing predecessor is a gap in history. It cannot prove absence.
+            if (!runId && typeof error === "object" && error !== null && "code" in error && error.code === 5)
+              return null;
+            throw error;
+          });
+          if (!history) return "absent";
+          const events = history.events ?? [];
+          const start = events[0]?.workflowExecutionStartedEventAttributes;
+          if (!start) throw new Error("Missing workflow start");
+          if (kind === "start") return "duplicate";
+          const last = events.at(-1);
+          if (!runId)
+            closed = !!(
+              last?.workflowExecutionCompletedEventAttributes ||
+              last?.workflowExecutionFailedEventAttributes ||
+              last?.workflowExecutionTerminatedEventAttributes ||
+              last?.workflowExecutionTimedOutEventAttributes ||
+              last?.workflowExecutionCanceledEventAttributes
+            );
+          for (const event of events) {
+            if (
+              kind === "signal" &&
+              event.workflowExecutionSignaledEventAttributes?.identity === deliveryIdentity(deliveryId)
+            )
+              return "duplicate";
+            if (
+              kind === "update" &&
+              updateId &&
+              event.workflowExecutionUpdateAcceptedEventAttributes?.protocolInstanceId === updateId
+            ) {
+              if (!start.originalExecutionRunId) throw new Error("Missing execution run ID");
+              const result = await handle
+                .getUpdateHandle(updateId, { workflowRunId: start.originalExecutionRunId })
+                .result();
+              return { state: "completed", result } as const;
+            }
+          }
+          runId = start.continuedExecutionRunId || undefined;
+        } while (runId);
+        return closed ? "closed" : "absent";
+      });
     },
 
     async describe(route) {

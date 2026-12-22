@@ -6,10 +6,10 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { implementActivity, type ProjectId } from "@acharapakha/factory-contracts";
+import { implementActivity, type ProjectId, validateProjectId } from "@acharapakha/factory-contracts";
 import { hostQueue } from "@acharapakha/factory-contracts/temporal";
 import { Context } from "@temporalio/activity";
-import { Connection } from "@temporalio/client";
+import { Connection, WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
 import { NativeConnection } from "@temporalio/worker";
 import {
   buildRoute,
@@ -18,9 +18,11 @@ import {
   createWorkers,
   DEPLOYMENT_NAME,
   ensureProjectNamespace,
+  outboxSink,
   runWorkers,
   type WorkerRegistration,
 } from "../src/index.ts";
+import { intake } from "./relay-fixture.ts";
 
 const address = process.env.TEMPORAL_ADDRESS ?? "127.0.0.1:7233";
 const WAIT_MS = 30_000;
@@ -201,4 +203,51 @@ test("runWorkers serves its project until SIGTERM", { timeout: 120_000 }, async 
 test("runWorkers stops on a SIGTERM that comes while it starts", { timeout: 120_000 }, async (t) => {
   const { stop } = await runProcess(t);
   await stop();
+});
+
+// The sender died before recording success. A new client must see the intake after closure.
+test("a lost intake acknowledgement survives a client restart and neither start path reopens the item", {
+  timeout: 120_000,
+}, async (t) => {
+  const projectId = randomUUID();
+  assert.ok(validateProjectId(projectId));
+  const connection = await run(t, [{ role: "control", projectId, workflowBundle, activities: [unused] }]);
+  const row = intake(projectId);
+  const route = buildRoute({ kind: "work_item", projectId, itemId: row.target });
+  const client = clientFor(connection, projectId);
+  await within("intake", outboxSink(client).dispatch(row));
+  const { start } = row.preconditions;
+  const recovered = outboxSink(clientFor(connection, projectId));
+  assert.equal(await within("reconcile", recovered.check(row)), "duplicate");
+  const commandKey = randomUUID();
+  const update = {
+    id: randomUUID(),
+    target: row.target,
+    contract: "urn:factory:pipeline:OwnerCommand:1",
+    dedupeKey: commandKey,
+    preconditions: {},
+    payload: { commandKey, projectId, itemId: row.target, variant: "pause" },
+  };
+  await within("update", recovered.dispatch(update));
+  assert.deepEqual(await within("completion", client.result(route)), {
+    input: start,
+    received: [row.payload],
+    updates: 1,
+  });
+  const afterClose = outboxSink(clientFor(connection, projectId));
+  assert.deepEqual(await within("recover completed Update", afterClose.check(update)), {
+    variant: "applied",
+    operationRef: commandKey,
+  });
+  assert.equal(await within("recover closed intake", afterClose.check(row)), "duplicate");
+  await assert.rejects(client.start(route, "WorkItemWorkflow", start), WorkflowExecutionAlreadyStartedError);
+  await assert.rejects(
+    client.signalWithStart(route, "WorkItemWorkflow", start, "pipeline.intakeReceived.v1", row.payload),
+    WorkflowExecutionAlreadyStartedError,
+  );
+  const { history } = await connection.workflowService.getWorkflowExecutionHistory({
+    namespace: client.namespace,
+    execution: { workflowId: route.workflowId },
+  });
+  assert.equal(history?.events?.filter((e) => e.workflowExecutionSignaledEventAttributes).length, 1);
 });

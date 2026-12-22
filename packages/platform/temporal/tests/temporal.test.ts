@@ -18,12 +18,14 @@ import {
   type DispatchIntent,
   dispatchSink,
   type ManagedWorker,
+  outboxSink,
   RouteMismatchError,
   runWorkers,
   verifyRoute,
   type WorkerCreateParams,
   type WorkerRegistration,
 } from "../src/index.ts";
+import { intake } from "./relay-fixture.ts";
 
 const P1 = "11111111-aaaa-4111-8111-111111111111" as ProjectId;
 const P2 = "22222222-bbbb-4222-8222-222222222222" as ProjectId;
@@ -617,4 +619,171 @@ describe("activity guard", () => {
     const { context } = await guarded({}, TEARDOWN);
     assert.throws(() => context.client, /no Temporal client/);
   });
+});
+
+// A continuation or a different item's plan must never become the initial state of an item.
+test("item dispatch checks both inputs before sending a single signal with start", async () => {
+  const { connection, calls } = recordingConnection();
+  const sink = outboxSink(clientFor(connection, P1));
+  const row = intake(P1);
+  const { start } = row.preconditions;
+  for (const change of [
+    { preconditions: null },
+    { payload: {} },
+    { payload: { ...row.payload, projectId: P2 } },
+    ...[
+      { kind: "continue" },
+      { projectId: P2 },
+      { intake: { ...start.intake, projectId: P2 } },
+      { intake: { ...start.intake, sourceConnectorId: "elsewhere" } },
+      { stagePlans: {} },
+      { stagePlans: { build: { gates: [], tasks: [{}] } } },
+      { workDefinition: {} },
+      { historySoftLimit: 0 },
+      { extra: true },
+    ].map((fields) => ({ preconditions: { start: { ...start, ...fields } } })),
+  ])
+    assert.equal(await sink.dispatch({ ...row, ...change }), "invalid_dispatch_contract");
+  assert.equal(await sink.dispatch({ ...row, target: "other" }), "route_mismatch");
+  assert.equal(
+    await sink.dispatch({ ...row, contract: "urn:factory:session:RunCommandSignal:1" }),
+    "invalid_dispatch_contract",
+  );
+  assert.equal(calls.length, 0);
+  assert.equal(await sink.dispatch(row), "delivered");
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["signalWithStartWorkflowExecution"],
+  );
+  const request = calls[0]?.request;
+  assert.equal(request?.workflowIdReusePolicy, 3);
+  assert.equal(request?.workflowId, "wi/i1");
+  assert.equal(request?.namespace, itemRoute.namespace);
+  assert.equal(request?.requestId, row.id);
+  assert.equal(request?.signalName, "pipeline.intakeReceived.v1");
+});
+
+// Both direct start paths must reject reuse even when a prior execution has ended.
+test("every start refuses a previously completed workflow ID", async () => {
+  const { connection, calls } = recordingConnection();
+  const client = clientFor(connection, P1);
+  const {
+    preconditions: { start },
+    payload,
+  } = intake(P1);
+  await client.start(itemRoute, "WorkItemWorkflow", start);
+  await client.signalWithStart(itemRoute, "WorkItemWorkflow", start, "pipeline.intakeReceived.v1", payload);
+  assert.deepEqual(
+    calls.map((c) => c.request.workflowIdReusePolicy),
+    [3, 3],
+  );
+});
+
+// A signal retry racing its first RPC must use the same request ID, even on a fresh client.
+test("reconciliation follows earlier runs and compares the signal delivery identity", async () => {
+  const row = {
+    ...intake(P1),
+    contract: "urn:factory:human-desk:HumanStepCancelledSignal:1",
+    target: "s1",
+    payload: cancelled(P1, "s1"),
+  };
+  const { connection, calls } = recordingConnection(({ method, request }) => {
+    if (method !== "getWorkflowExecutionHistory") return {};
+    return {
+      history: {
+        events: JSON.stringify(request.execution).includes("earlier")
+          ? [
+              { workflowExecutionStartedEventAttributes: {} },
+              { workflowExecutionSignaledEventAttributes: { identity: `outbox/${row.id}` } },
+            ]
+          : [{ workflowExecutionStartedEventAttributes: { continuedExecutionRunId: "earlier" } }],
+      },
+    };
+  });
+  for (let i = 0; i < 2; i++) assert.equal(await outboxSink(clientFor(connection, P1)).dispatch(row), "delivered");
+  assert.deepEqual(
+    calls.map((c) => c.request.requestId),
+    [row.id, row.id],
+  );
+  const relay = outboxSink(clientFor(connection, P1));
+  assert.equal(await relay.check(row), "duplicate");
+  assert.equal(await relay.check({ ...row, id: "another" }), "absent");
+  assert.equal(calls.length, 6);
+});
+
+// Retrieving an Update from its accepting run takes priority over a later close.
+test("reconciliation reads the recorded Update and never interprets a lookup failure as absence", async () => {
+  const row = {
+    ...intake(P1),
+    contract: "urn:factory:pipeline:OwnerCommand:1",
+    dedupeKey: COMMAND.commandKey,
+    payload: COMMAND,
+  };
+  const applied = { variant: "applied", operationRef: "saved" };
+  const { connection, calls } = recordingConnection(({ method }) => {
+    if (method === "getWorkflowExecutionHistory")
+      return {
+        history: {
+          events: [
+            { workflowExecutionStartedEventAttributes: { originalExecutionRunId: "earlier" } },
+            { workflowExecutionUpdateAcceptedEventAttributes: { protocolInstanceId: COMMAND.commandKey } },
+            { workflowExecutionCompletedEventAttributes: {} },
+          ],
+        },
+      };
+    if (method === "pollWorkflowExecutionUpdate")
+      return {
+        outcome: {
+          success: {
+            payloads: [
+              { metadata: { encoding: Buffer.from("json/plain") }, data: Buffer.from(JSON.stringify(applied)) },
+            ],
+          },
+        },
+      };
+    throw new Error("unexpected send");
+  });
+  const relay = outboxSink(clientFor(connection, P1));
+  assert.deepEqual(await relay.check(row), applied);
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["getWorkflowExecutionHistory", "pollWorkflowExecutionUpdate"],
+  );
+  assert.equal(await relay.dispatch({ ...row, dedupeKey: "other" }), "invalid_dispatch_contract");
+  const failed = recordingConnection(() => {
+    throw new Error("offline");
+  });
+  await assert.rejects(outboxSink(clientFor(failed.connection, P1)).check(row), /offline/);
+});
+
+// A missing predecessor could contain the answer. Only a complete history can prove refusal.
+test("a gap leaves delivery uncertain while a confirmed closed target declines a new Update", async () => {
+  const row = {
+    ...intake(P1),
+    contract: "urn:factory:pipeline:OwnerCommand:1",
+    payload: COMMAND,
+    dedupeKey: COMMAND.commandKey,
+  };
+  const closed = (continuedExecutionRunId?: string) => ({
+    history: {
+      events: [
+        { workflowExecutionStartedEventAttributes: { continuedExecutionRunId } },
+        { workflowExecutionCompletedEventAttributes: {} },
+      ],
+    },
+  });
+  const gap = recordingConnection(({ request }) => {
+    if (JSON.stringify(request.execution).includes("missing"))
+      throw Object.assign(new Error("history unavailable"), { code: 5 });
+    return closed("missing");
+  });
+  await assert.rejects(outboxSink(clientFor(gap.connection, P1)).check(row), /history unavailable/);
+  const complete = recordingConnection(() => closed());
+  const relay = outboxSink(clientFor(complete.connection, P1));
+  assert.deepEqual(await relay.check(row), {
+    variant: "declined",
+    decline: { code: "unroutable", recovery: { variant: "none" } },
+  });
+  assert.equal(await relay.check({ ...row, target: "wrong" }), "route_mismatch");
+  assert.equal(complete.calls.length, 1);
 });

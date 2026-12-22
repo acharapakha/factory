@@ -2,7 +2,8 @@
 kind: app
 name: worker
 purpose: Start control workers for project workflows and control activities.
-imports: [contracts, feature-human-desk, feature-pipeline, feature-session, platform-temporal]
+imports:
+  [contracts, feature-human-desk, feature-pipeline, feature-session, platform-temporal, platform-bus, platform-db]
 external:
   - { name: "@temporalio/workflow", verdict: direct, reason: Temporal's bundler resolves it from the bundle's entry }
 ---
@@ -25,3 +26,7 @@ Owns control-worker process startup, environment parsing, and binding the featur
 ## State
 
 none
+
+## Project delivery
+
+`src/bindings/relay.ts` exports `runRelay({ context, client, busFor, signal, report })` for worker composition. Supply a resolved service context, its project client, a bus resolver keyed by project, an abort signal and a result reporter. Four independent pollers check the database every second when idle. Report dead dispatches and stale rows to the operator. Abort stops new polls and waits for active deliveries. The startup shell does not supply these bindings yet.

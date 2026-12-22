@@ -2040,3 +2040,364 @@ test("owner citations require the authenticated channel and list only local rows
   t.after(() => app.end());
   await assert.rejects(app.query("select count(*) from public.citations"), { code: "42501" });
 });
+
+// A locked row, slow receiver or lost wake must leave other work claimable only in its own project.
+test("relay skips locks, polls missed wakes and fences expired claims", { timeout: 30000 }, async (t) => {
+  const { relayOnce } = await import("../src/index.ts");
+  const { owner, db } = await repositories(t);
+  const local = "40000000-0000-4000-8000-000000000001";
+  const foreign = "40000000-0000-4000-8000-000000000002";
+  const who = actor("relay", "service");
+  await owner.query("insert into public.projects values ($1,1,2,1),($2,1,2,1)", [local, foreign]);
+  await enrol(owner, who, [
+    [local, "member"],
+    [foreign, "member"],
+  ]);
+  const scope = await db.resolveScope(who, local);
+  const other = await db.resolveScope(who, foreign);
+  assert.ok(scope.ok && other.ok);
+  const ctx = scope.value;
+  const wake = { kind: "wake", topic: "work.ready", eventId: "later" } as const;
+  const dispatch = {
+    kind: "dispatch",
+    target: "step",
+    contract: "urn:factory:human-desk:HumanStepCancelledSignal:1",
+    dedupeKey: "cancel",
+    payload: { projectId: ctx.projectId, stepId: "step", reason: "owner_cancelled" },
+  } as const;
+  await recordActivity(ctx, activity, async () => ({ result: 1, intents: [dispatch, wake] }));
+  await recordActivity(other.value, activity, async () => ({ result: 1, intents: [wake] }));
+  await owner.query(`set app.project_id='${local}'`);
+  await owner.query("update public.outbox set next_try=now()-interval '1 minute' where kind=1");
+  const calls: string[] = [];
+  const targets = {
+    async check() {
+      calls.push("check");
+      return "duplicate" as const;
+    },
+    async dispatch() {
+      calls.push("dispatch");
+      return "delivered" as const;
+    },
+    async publishWake(topic: string, event: string) {
+      calls.push(topic, event);
+    },
+  };
+  await assert.rejects(relayOnce({ ...ctx }, targets), code("not_found"));
+  await assert.rejects(relayOnce(ctx, targets, 0), /Invalid relay lease/);
+  await owner.query("begin");
+  try {
+    await owner.query("select id from public.outbox where kind=1 for update");
+    const result = await relayOnce(ctx, {
+      ...targets,
+      async publishWake() {
+        throw new Error("offline");
+      },
+    });
+    assert.equal(result?.kind, "wake");
+    assert.equal(result?.state, "pending");
+    const [pending] = (
+      await owner.query("select published_at,next_try>now() as deferred from public.outbox where kind=2")
+    ).rows;
+    assert.deepEqual(pending, { published_at: null, deferred: true });
+    await owner.query("update public.outbox set next_try=now() where kind=2");
+    await owner.query("commit");
+  } finally {
+    if (owner.getTransactionStatus() !== "I") await owner.query("rollback");
+  }
+
+  const entered = Promise.withResolvers<string>();
+  const release = Promise.withResolvers<void>();
+  const sending = relayOnce(ctx, {
+    ...targets,
+    async dispatch(intent) {
+      calls.push(intent.dedupeKey);
+      entered.resolve(intent.id);
+      await release.promise;
+      return "delivered";
+    },
+  });
+  try {
+    const id = await Promise.race([
+      entered.promise,
+      sending.then(() => {
+        throw new Error("Dispatch skipped");
+      }),
+    ]);
+    // The target holds no SQL locks. Competing pollers cannot claim a live lease.
+    assert.equal((await relayOnce(ctx, targets))?.state, "published");
+    assert.equal(await relayOnce(ctx, targets), null);
+    assert.deepEqual(calls, ["cancel", "work.ready", "later"]);
+    await owner.query("update public.outbox set claim_until=now()-interval '1 second' where id=$1", [id]);
+    const replacement = await relayOnce(ctx, {
+      ...targets,
+      async check(row) {
+        calls.push(`checked:${row.id}`);
+        // The old answer arrives during a new, unexpired lease.
+        release.resolve();
+        const old = await sending;
+        calls.push(old?.state ?? "none");
+        return "duplicate";
+      },
+    });
+    assert.equal(replacement?.state, "delivered");
+    assert.equal(replacement?.attempt, 2);
+    assert.deepEqual(calls, ["cancel", "work.ready", "later", `checked:${id}`, "lost_claim"]);
+    assert.equal(await relayOnce(ctx, targets), null);
+    assert.equal((await relayOnce(other.value, targets))?.state, "published");
+  } finally {
+    release.resolve();
+    await sending;
+  }
+});
+
+// A poisoned dispatch must leave the poll set, and only a positive absence check allows a new send.
+test("relay isolates dead contracts and requires evidence before retrying", async (t) => {
+  const { relayOnce, listDeadDispatches } = await import("../src/index.ts");
+  const { owner, db } = await repositories(t);
+  const local = "40000000-0000-4000-8000-000000000003";
+  const who = actor("relayContracts", "service");
+  await owner.query("insert into public.projects values ($1,1,2,1)", [local]);
+  await enrol(owner, who, [
+    [local, "member"],
+    [p2, "member"],
+  ]);
+  const scope = await db.resolveScope(who, local);
+  const other = await db.resolveScope(who, p2);
+  assert.ok(scope.ok && other.ok);
+  const ctx = scope.value;
+  await owner.query(`set app.project_id='${local}'`);
+  const dispatch = {
+    kind: "dispatch",
+    target: "step",
+    contract: "urn:factory:human-desk:HumanStepCancelledSignal:1",
+    dedupeKey: "bad",
+    payload: { projectId: ctx.projectId, stepId: "step", reason: "owner_cancelled" },
+  } as const;
+  await recordActivity(ctx, activity, async () => ({ result: 1, intents: [dispatch] }));
+  await owner.query("update public.outbox set contract='unknown'");
+  const calls: string[] = [];
+  const targets = {
+    async check() {
+      calls.push("check");
+      return "absent" as const;
+    },
+    async dispatch() {
+      calls.push("send");
+      return "delivered" as const;
+    },
+    async publishWake() {
+      calls.push("wake");
+    },
+  };
+  const failed = await relayOnce(ctx, targets);
+  assert.equal(failed?.state, "dead");
+  assert.deepEqual(await listDeadDispatches(ctx), [{ id: failed.id, code: "invalid_dispatch_contract" }]);
+  assert.deepEqual(await listDeadDispatches(other.value), []);
+  assert.equal(await relayOnce(ctx, targets), null);
+  assert.deepEqual(calls, []);
+  await recordActivity(ctx, { ...activity, effectSeq: 2 }, async () => ({
+    result: 1,
+    intents: [{ ...dispatch, dedupeKey: "lost" }],
+  }));
+  const due = () =>
+    owner.query("update public.outbox set next_try=now(),created_at=now()-interval '2 minutes' where state=1");
+  assert.equal(
+    (
+      await relayOnce(ctx, {
+        ...targets,
+        async dispatch() {
+          throw new Error("unavailable");
+        },
+      })
+    )?.state,
+    "pending",
+  );
+  await due();
+  const unknown = await relayOnce(ctx, {
+    ...targets,
+    async check() {
+      throw new Error("lookup failed");
+    },
+  });
+  assert.equal(unknown?.state, "pending");
+  assert.equal(unknown?.stale, true);
+  assert.deepEqual(calls, []);
+  await due();
+  assert.equal((await relayOnce(ctx, targets))?.state, "delivered");
+  assert.deepEqual(calls, ["check", "send"]);
+  await recordActivity(ctx, { ...activity, effectSeq: 3 }, async () => ({
+    result: 1,
+    intents: [{ ...dispatch, dedupeKey: "expired" }],
+  }));
+  const expired = await relayOnce(ctx, {
+    ...targets,
+    async dispatch() {
+      await owner.query("update public.outbox set claim_until=now()-interval '1 second' where state=1");
+      return "delivered";
+    },
+  });
+  assert.equal(expired?.state, "lost_claim");
+  assert.equal(
+    (
+      await relayOnce(ctx, {
+        ...targets,
+        async check() {
+          return "route_mismatch";
+        },
+      })
+    )?.state,
+    "dead",
+  );
+  assert.equal((await listDeadDispatches(ctx)).length, 2);
+});
+
+// A lost Update answer or a crash after the consumer commits must preserve its one result and receipt.
+test("relay recovers consumer results and commits receipts with delivery", async (t) => {
+  const { relayOnce } = await import("../src/index.ts");
+  const { commandKey } = await import("@acharapakha/factory-contracts/digest");
+  const { validateCommandId } = await import("@acharapakha/factory-contracts");
+  const { owner, db } = await repositories(t);
+  const local = "40000000-0000-4000-8000-000000000004";
+  const who = { ...actor("relayOwner"), kind: "human" } as const;
+  await owner.query("insert into public.projects values ($1,1,2,1)", [local]);
+  await enrol(owner, who, [[local, "member"]]);
+  const principalScopeId = "relayOwner";
+  const scope = await db.resolveScope(
+    {
+      kind: "client",
+      actor: who,
+      principalScopeId,
+      accountId: "account",
+      sessionId: "session",
+      clientId: "cli",
+      origin: "human",
+      verifiedOwnerChannel: false,
+    },
+    local,
+  );
+  assert.ok(scope.ok);
+  const ctx = scope.value;
+  await owner.query(`set app.project_id='${local}'`);
+  const projectId = ctx.projectId;
+  const request = (commandId: string) => {
+    assert.ok(validateCommandId(commandId));
+    const key = commandKey({ variant: "project", projectId, instanceId: who.instanceId, principalScopeId, commandId });
+    return {
+      commandId,
+      operationName: "pipeline.ownerCommand.v1",
+      target: "item",
+      preconditions: {},
+      originalSchemaId: "urn:factory:pipeline:OwnerCommand:1",
+      causation: observation.causation,
+      servingBuild: "test",
+      payload: { variant: "pause", commandKey: key, projectId, itemId: "item" },
+    };
+  };
+  const targets = {
+    async check() {
+      return "absent" as const;
+    },
+    async dispatch() {
+      return "delivered" as const;
+    },
+    async publishWake() {},
+  };
+  const bad = request("wrong");
+  await acceptCommand(ctx, { ...bad, payload: request("different").payload });
+  assert.equal((await relayOnce(ctx, targets))?.state, "dead");
+  const accepted = request("accepted");
+  const replay = () => acceptCommand(ctx, accepted);
+  assert.equal((await replay()).disposition, "accepted");
+  let effects = 0;
+  const lost = await relayOnce(ctx, {
+    ...targets,
+    async dispatch() {
+      effects++;
+      return "uncertain";
+    },
+  });
+  assert.equal(lost?.state, "pending");
+  assert.equal((await replay()).disposition, "accepted");
+  await owner.query("update public.outbox set next_try=now() where state=1");
+  const recovered = await relayOnce(ctx, {
+    ...targets,
+    async check(row) {
+      return { variant: "applied", operationRef: row.dedupeKey };
+    },
+    async dispatch() {
+      effects++;
+      return "uncertain";
+    },
+  });
+  assert.equal(recovered?.state, "delivered");
+  assert.equal(effects, 1);
+  const applied = await replay();
+  assert.equal(applied.disposition, "applied");
+  assert.equal(applied.resultingRef?.id, accepted.payload.commandKey);
+  const rejected = request("rejected");
+  const decline = { code: "stale_revision", recovery: { variant: "none" } } as const;
+  await acceptCommand(ctx, rejected);
+  // Lose the entire completion transaction after the target has answered.
+  const admin = await login("factory");
+  t.after(() => admin.end());
+  await admin.query("revoke update(receipt) on public.command_receipts from factory_app");
+  try {
+    await assert.rejects(
+      relayOnce(ctx, {
+        ...targets,
+        async dispatch() {
+          effects++;
+          return { variant: "declined", decline };
+        },
+      }),
+      code("rejected"),
+    );
+    assert.equal((await acceptCommand(ctx, rejected)).disposition, "accepted");
+    assert.equal((await owner.query("select from public.outbox where state=1 and claim_id is not null")).rowCount, 1);
+  } finally {
+    await owner.query("grant update(receipt) on public.command_receipts to factory_app");
+  }
+  await owner.query("update public.outbox set claim_until=now()-interval '1 second' where state=1");
+  const retry = await relayOnce(ctx, {
+    ...targets,
+    async check() {
+      return { variant: "declined", decline };
+    },
+    async dispatch() {
+      effects++;
+      return "uncertain";
+    },
+  });
+  assert.equal(retry?.state, "delivered");
+  assert.equal(effects, 2);
+  assert.deepEqual((await acceptCommand(ctx, rejected)).decline, decline);
+  // A transport duplicate is not an authoritative command disposition.
+  const duplicate = request("duplicate");
+  await acceptCommand(ctx, duplicate);
+  const acknowledged = await relayOnce(ctx, {
+    ...targets,
+    async dispatch() {
+      return "duplicate";
+    },
+  });
+  assert.equal(acknowledged?.state, "delivered");
+  assert.equal((await acceptCommand(ctx, duplicate)).disposition, "accepted");
+  // A signal cannot settle a command with an invented Update result.
+  const wrongResult = request("wrongResult");
+  const signal = {
+    ...wrongResult,
+    originalSchemaId: "urn:factory:human-desk:HumanStepCancelledSignal:1",
+    payload: { projectId, stepId: "item", reason: "owner_cancelled" },
+  };
+  await acceptCommand(ctx, signal);
+  const invalid = await relayOnce(ctx, {
+    ...targets,
+    async dispatch() {
+      return { variant: "applied", operationRef: "fake" };
+    },
+  });
+  assert.equal(invalid?.state, "dead");
+  assert.equal((await acceptCommand(ctx, signal)).disposition, "accepted");
+  assert.equal(await relayOnce(ctx, targets), null);
+});

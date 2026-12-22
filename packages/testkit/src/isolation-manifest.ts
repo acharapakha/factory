@@ -37,3 +37,9 @@ export const unverified = [
   "Scoped search and resource leasing, telemetry canaries and secret scanning",
   "Quarantine and rebuild visibility, remediation and restore before admission",
 ];
+
+required.push(
+  "relay skips locks, polls missed wakes and fences expired claims",
+  "relay isolates dead contracts and requires evidence before retrying",
+  "relay recovers consumer results and commits receipts with delivery",
+);

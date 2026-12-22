@@ -1,4 +1,5 @@
 import {
+  type BoundIntakeSignal,
   checkSignal,
   type ProjectId,
   type RegisteredSchemaId,
@@ -13,6 +14,7 @@ import {
   updateNames,
 } from "@acharapakha/factory-contracts/temporal";
 import { type ProjectTemporalClient, type StartedWorkflow, snapshot, type UpdateOutcome } from "./client.ts";
+import { validItemStart } from "./item-start.ts";
 import { verifyRoute, type WorkflowRoute } from "./routes.ts";
 
 /** Raised when a dispatch intent names an undeclared contract or carries an invalid stored input. */
@@ -44,6 +46,14 @@ const DECLARED_STARTABLE_WORKFLOWS: ReadonlyMap<ChildName, RegisteredSchemaId> =
 /** A stored outbox intent targeting a declared Temporal contract. */
 export type DispatchIntent =
   | {
+      readonly kind: "signalWithStart";
+      readonly route: WorkflowRoute;
+      readonly workflow: "WorkItemWorkflow";
+      readonly input: unknown;
+      readonly signal: "pipeline.intakeReceived.v1";
+      readonly payload: unknown;
+    }
+  | {
       readonly kind: "signal";
       readonly route: WorkflowRoute;
       readonly signal: SignalName;
@@ -68,7 +78,7 @@ export type DispatchResult =
   | { readonly kind: "start"; readonly started: StartedWorkflow };
 
 export interface DispatchSink {
-  dispatch(intent: DispatchIntent): Promise<DispatchResult>;
+  dispatch(intent: DispatchIntent, deliveryId?: string): Promise<DispatchResult>;
 }
 
 /**
@@ -78,13 +88,25 @@ export interface DispatchSink {
  */
 export function dispatchSink(resolveClient: (projectId: ProjectId) => ProjectTemporalClient): DispatchSink {
   return {
-    async dispatch(stored: DispatchIntent): Promise<DispatchResult> {
+    async dispatch(stored: DispatchIntent, deliveryId?: string): Promise<DispatchResult> {
       // One copy is validated, checked and sent. Its fields are data until the checks below have passed.
       const intent = snapshot(stored) as DispatchIntent;
       verifyRoute(intent?.route);
       const client = resolveClient(intent.route.projectId);
 
       switch (intent.kind) {
+        case "signalWithStart": {
+          const payload = checkIntake(intent);
+          const started = await client.signalWithStart(
+            intent.route,
+            intent.workflow,
+            intent.input,
+            intent.signal,
+            payload,
+            deliveryId,
+          );
+          return { kind: "start", started };
+        }
         case "signal": {
           if (!DECLARED_SIGNALS.has(intent.signal)) {
             throw new DispatchContractError(String(intent.signal), [`undeclared signal "${String(intent.signal)}"`]);
@@ -99,7 +121,7 @@ export function dispatchSink(resolveClient: (projectId: ProjectId) => ProjectTem
                 : [error instanceof Error ? error.message : String(error)];
             throw new DispatchContractError(intent.signal, details);
           }
-          await client.signal(intent.route, intent.signal, normalized);
+          await client.signal(intent.route, intent.signal, normalized, deliveryId);
           return { kind: "signal" };
         }
 
@@ -144,4 +166,18 @@ export function dispatchSink(resolveClient: (projectId: ProjectId) => ProjectTem
       }
     },
   };
+}
+
+export function checkIntake(intent: Extract<DispatchIntent, { kind: "signalWithStart" }>) {
+  if (intent.workflow !== "WorkItemWorkflow" || intent.signal !== "pipeline.intakeReceived.v1")
+    throw new DispatchContractError("WorkItemWorkflow", ["invalid intake operation"]);
+  let payload: BoundIntakeSignal;
+  try {
+    payload = checkSignal(intent.signal, intent.payload, { projectId: intent.route.projectId });
+  } catch {
+    throw new DispatchContractError(intent.signal, ["invalid intake signal"]);
+  }
+  if (!validItemStart(intent.input, payload)) throw new DispatchContractError(intent.workflow, ["invalid item start"]);
+
+  return payload;
 }
