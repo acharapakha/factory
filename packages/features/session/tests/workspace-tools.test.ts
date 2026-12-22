@@ -58,7 +58,7 @@ async function serve(t: TestContext, script: Script = {}, scan: WorkspaceToolsOp
           stderr: stderr(),
           async wait() {
             await text;
-            if (!sweep && script.breaks) return broken;
+            if (!sweep && script.breaks === "quietly") return broken;
             const exitCode = sweep ? (script.sweepExit ?? 0) : 0;
             return { ok: true, value: { exitCode, oomKilledDuringExec: false } };
           },
