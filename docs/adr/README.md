@@ -11,6 +11,8 @@ Each ADR records one architecture decision for the factory: its context, the dec
 
 ## Index
 
+[Proposed ADR-0001 v2](domain-map.v2.md) makes a unit a folder with a charter and groups the units into ten packages.
+
 [Proposed ADR-0002 v3](boundary-enforcement.v3.md) covers pending Temporal obligations during feature development.
 
 | ID       | Feature                                                                                              | Status   | Decision                                                                                                                                                                                                                          |
