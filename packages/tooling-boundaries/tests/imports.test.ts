@@ -115,3 +115,23 @@ test("a type-position import() does not close a runtime cycle", () => {
     assert.equal(run.status, 0);
   });
 });
+
+// Why: a link under the package's own name is still a way past `exports` when it points
+// elsewhere: the subpath must be one the target exports, and the file the one it names.
+test("a same-name link to another unit's folder does not open subpaths its exports lack", () => {
+  withTree(undefined, (dir) => {
+    const link = join(dir, "packages/feature-pipeline/node_modules/@fixture/platform-db");
+    rmSync(link);
+    symlinkSync("../../../platform-db/src", link, "dir");
+    writeFileSync(
+      join(dir, "packages/feature-pipeline/src/api/index.ts"),
+      'import { db } from "@fixture/platform-db/index.ts";\n\nexport const api = db;\n',
+    );
+    const run = boundaries("check", "--only", "C3", "--root", dir);
+    assert.match(
+      run.stdout,
+      /^C3 entry-points-only packages\/feature-pipeline\/src\/api\/index\.ts: imports packages\/platform-db\/src\/index\.ts as "@fixture\/platform-db\/index\.ts"\. /m,
+    );
+    assert.equal(run.status, 1);
+  });
+});

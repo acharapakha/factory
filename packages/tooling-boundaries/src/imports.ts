@@ -117,6 +117,10 @@ export interface DepcruiseConfig {
  */
 const FIXTURE_TREES = "^packages/tooling-boundaries/fixtures/";
 
+/** The `exports` conditions Node resolves an import with, and the ones the type checker does. */
+const RUNTIME_CONDITIONS = ["import", "node", "default"];
+const TYPE_CONDITIONS = ["types", "import", "node", "default"];
+
 /** The dependency-cruiser options every C3 run uses. Nothing is excluded; `node_modules` is only not followed. */
 const OPTIONS: ICruiseOptions = {
   tsPreCompilationDeps: true,
@@ -124,7 +128,8 @@ const OPTIONS: ICruiseOptions = {
   doNotFollow: { path: ["(^|/)node_modules/", FIXTURE_TREES] },
   enhancedResolveOptions: {
     exportsFields: ["exports"],
-    conditionNames: ["import", "types", "node", "default"],
+    // What Node loads. The type checker's view (`types` first) is cruised as well, by checkImports.
+    conditionNames: RUNTIME_CONDITIONS,
     extensions: [".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".json"],
   },
 };
@@ -353,27 +358,37 @@ export async function checkImports(root: string, units: readonly Unit[]): Promis
   const config = depcruiseConfig(units, charters);
   // Module paths are reported relative to the base folder, with symlinks resolved.
   const base = realpathSync(root);
-  const result = await cruise(
-    units.map((unit) => unit.dir),
-    {
-      ...config.options,
-      baseDir: base,
-      validate: true,
-      ruleSet: { forbidden: [...config.forbidden] },
-      outputType: "json",
-    },
+  // Twice: an `exports` map can send the type checker and Node to different files, and
+  // either one may break a rule. The graph walk and the source checks read Node's view.
+  const run = async (conditionNames: readonly string[]): Promise<ICruiseResult> => {
+    const result = await cruise(
+      units.map((unit) => unit.dir),
+      {
+        ...config.options,
+        enhancedResolveOptions: { ...config.options.enhancedResolveOptions, conditionNames: [...conditionNames] },
+        baseDir: base,
+        validate: true,
+        ruleSet: { forbidden: [...config.forbidden] },
+        outputType: "json",
+      },
+    );
+    const output: unknown = typeof result.output === "string" ? JSON.parse(result.output) : result.output;
+    if (!isCruiseResult(output)) throw new Error("dependency-cruiser returned no result");
+    if (output.summary.totalCruised === 0) throw new Error("dependency-cruiser cruised 0 modules");
+    return output;
+  };
+  const output = await run(RUNTIME_CONDITIONS);
+  const types = await run(TYPE_CONDITIONS);
+  const violations = new Map(
+    [...output.summary.violations, ...types.summary.violations].map((v) => [`${v.rule.name}\0${v.from}\0${v.to}`, v]),
   );
-  const output: unknown = typeof result.output === "string" ? JSON.parse(result.output) : result.output;
-  if (!isCruiseResult(output)) throw new Error("dependency-cruiser returned no result");
-  if (output.summary.totalCruised === 0) throw new Error("dependency-cruiser cruised 0 modules");
-  const imports = output.summary.violations.map((violation): Finding => {
+  const imports = [...violations.values()].map((violation): Finding => {
     const name = violation.rule.name.split(":")[0] ?? "";
     if (!isImportRule(name)) throw new Error(`dependency-cruiser reported an unknown rule ${violation.rule.name}`);
     return { check: "C3", rule: name, file: violation.from, detail: `${describe(violation)}. ${FIX[name]}` };
   });
-  const reported = new Set(output.summary.violations.map((v) => `${v.from}\0${v.to}`));
-  const entries = (unit: Unit): RegExp[] => targetFiles(unit).map((pattern) => new RegExp(pattern));
-  const graph = checkGraph({ units, charters, edges: edgesOf(output), reported, entries });
+  const reported = new Set([...violations.values()].map((v) => `${v.from}\0${v.to}`));
+  const graph = checkGraph({ units, charters, edges: edgesOf(output), reported });
   const files = output.modules.map((module) => module.source);
   return [...imports, ...graph, ...checkSources({ root, units, charters, files })];
 }

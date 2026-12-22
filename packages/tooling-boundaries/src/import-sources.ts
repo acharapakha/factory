@@ -5,6 +5,7 @@ import { SyntaxKind } from "typescript/ast";
 import {
   isCallExpression,
   isClassDeclaration,
+  isElementAccessExpression,
   isExportAssignment,
   isExportDeclaration,
   isFunctionDeclaration,
@@ -42,6 +43,12 @@ const ZONE_FOLDERS: Readonly<Record<string, string>> = {
  */
 const LOADERS: ReadonlySet<string> = new Set(["require", "createRequire", "getBuiltinModule"]);
 
+/**
+ * Objects that hand out loaders by member: a member access on one of them by a computed
+ * key (one that is not a literal) is refused, since the key could name any loader.
+ */
+const LOADER_HOLDERS: ReadonlySet<string> = new Set(["process", "module", "require", "globalThis"]);
+
 /** The built-in that makes loaders. Importing it at all is refused; its members can be reached by computed names. */
 const LOADER_MODULES: ReadonlySet<string> = new Set(["module", "node:module"]);
 
@@ -71,7 +78,20 @@ function untraceable(node: Node): string | undefined {
   }
   if (isPropertyAccessExpression(node) && isMetaProperty(node.expression) && node.name.text === "resolve")
     return "uses import.meta.resolve";
+  // By name, by dot, or by literal key: `require`, `x.createRequire`, `process["getBuiltinModule"]`.
   if (isIdentifier(node) && LOADERS.has(node.text)) return `uses ${node.text}`;
+  if (isElementAccessExpression(node)) {
+    const key = node.argumentExpression;
+    if ((isStringLiteral(key) || isNoSubstitutionTemplateLiteral(key)) && LOADERS.has(key.text))
+      return `uses ${key.text}`;
+    if (
+      !isLiteral(key) &&
+      key.kind !== SyntaxKind.NumericLiteral &&
+      isIdentifier(node.expression) &&
+      LOADER_HOLDERS.has(node.expression.text)
+    )
+      return `reads ${node.expression.text}[…] by a computed key`;
+  }
   if ((isImportDeclaration(node) || isExportDeclaration(node)) && node.moduleSpecifier !== undefined) {
     const specifier = node.moduleSpecifier;
     if (isStringLiteral(specifier) && LOADER_MODULES.has(specifier.text)) return `imports ${specifier.text}`;

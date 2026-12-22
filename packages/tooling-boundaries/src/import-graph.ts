@@ -49,6 +49,34 @@ const ZONE_DIRS: readonly (readonly [Zone, string])[] = [
 ];
 const ZONE_FIELD = { workflows: "workflow", activities: "activities", host: "host_activities", api: "api" } as const;
 
+/** What a host or api zone may never reach, by unit folder or third-party package. */
+const REACH: readonly (readonly [Zone, Rule, (target: string) => boolean])[] = [
+  ["host", "host-zone-no-db", (target) => ["platform-db", "pg", "kysely"].includes(target)],
+  ["api", "api-zone-no-temporal", (target) => target === "platform-temporal" || target.startsWith("@temporalio/")],
+];
+
+/**
+ * Whether an import of another unit goes through its `exports`: the specifier is the unit's
+ * package name plus a subpath it exports, and the import lands on a file that subpath
+ * names (under any condition). A link under the importer's own `node_modules` with the same
+ * name but another destination fails here.
+ */
+function throughExports(unit: Unit, edge: Edge): boolean {
+  const name = unit.manifest.name;
+  if (name === undefined) return false;
+  if (edge.specifier !== name && !edge.specifier.startsWith(`${name}/`)) return false;
+  const subpath = `.${edge.specifier.slice(name.length)}`;
+  const file = (target: string): string => `${unit.dir}/${target.replace(/^\.\//, "")}`;
+  return Object.entries(unit.manifest.exportTargets ?? {}).some(([key, targets]) => {
+    const star = key.indexOf("*");
+    if (star < 0) return key === subpath && targets.some((target) => file(target) === edge.to);
+    const [before, after] = [key.slice(0, star), key.slice(star + 1)];
+    if (!subpath.startsWith(before) || !subpath.endsWith(after) || subpath.length < key.length - 1) return false;
+    const match = subpath.slice(before.length, subpath.length - after.length);
+    return targets.some((target) => file(target.replace("*", match)) === edge.to);
+  });
+}
+
 /** Test code anywhere in a unit: a tests folder or a test file. */
 const TEST = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
 
@@ -171,11 +199,9 @@ interface GraphContext {
   readonly edges: readonly Edge[];
   /** `from\0to` of every edge the dependency-cruiser rules already reported: never reported twice. */
   readonly reported: ReadonlySet<string>;
-  /** Each unit's entry files, as path patterns. */
-  readonly entries: (unit: Unit) => readonly RegExp[];
 }
 
-export function checkGraph({ units, charters, edges, reported, entries }: GraphContext): Finding[] {
+export function checkGraph({ units, charters, edges, reported }: GraphContext): Finding[] {
   const findings: Finding[] = [];
   const charted = units.flatMap((unit): Charted[] => {
     const charter = charters.get(unit.dir);
@@ -207,6 +233,12 @@ export function checkGraph({ units, charters, edges, reported, entries }: GraphC
     }
   }
 
+  const flagged = new Set<string>();
+  const flag = (rule: Rule, edge: Edge, detail: string): void => {
+    if (flagged.has(key(edge))) return;
+    flagged.add(key(edge));
+    findings.push({ check: "C3", rule, file: edge.from, detail });
+  };
   for (const edge of fresh) {
     const from = unitOf(edge.from);
     if (from === undefined || edge.unresolved || edge.core) continue;
@@ -221,21 +253,43 @@ export function checkGraph({ units, charters, edges, reported, entries }: GraphC
     };
     const rule = verdict(position, to, pkg);
     if (rule !== undefined) {
-      findings.push({ check: "C3", rule, file: edge.from, detail: `imports ${edge.to}. ${FIX[rule] ?? ""}` });
+      flag(rule, edge, `imports ${edge.to}. ${FIX[rule] ?? ""}`);
       continue;
     }
-    // Into another unit: by its package name, to one of its entry files. A relative path is
-    // already reported by the dependency-cruiser rules.
+    // Into another unit: by its package name and an exported subpath, landing on the file
+    // that subpath names. A relative path is already reported by the dependency-cruiser rules.
     if (to !== undefined && to.unit !== from.unit && !/^[./]/.test(edge.specifier)) {
-      const name = to.unit.manifest.name;
-      const byName = name !== undefined && (edge.specifier === name || edge.specifier.startsWith(`${name}/`));
-      if (!byName || !entries(to.unit).some((entry) => entry.test(edge.to)))
-        findings.push({
-          check: "C3",
-          rule: "entry-points-only",
-          file: edge.from,
-          detail: `imports ${edge.to} as "${edge.specifier}". ${FIX["entry-points-only"]}`,
-        });
+      if (!throughExports(to.unit, edge))
+        flag("entry-points-only", edge, `imports ${edge.to} as "${edge.specifier}". ${FIX["entry-points-only"]}`);
+    }
+  }
+
+  // Host and api zones never reach their forbidden targets at run time, by any path: through
+  // their feature's files, other units, or a file an `exports` condition picks for Node.
+  for (const [zone, rule, forbidden] of REACH) {
+    const runtime = fresh.filter((edge) => !edge.unresolved && !edge.core && !erased(edge));
+    for (const { unit, charter } of charted) {
+      if (charter.kind !== "feature") continue;
+      const folder = ZONE_DIRS.find(([z]) => z === zone)?.[1] ?? "";
+      const seen = new Set<string>();
+      const queue = runtime.filter((e) => e.from.startsWith(`${unit.dir}/${folder}`)).map((e) => e.from);
+      while (queue.length > 0) {
+        const file = queue.pop() ?? "";
+        if (seen.has(file)) continue;
+        seen.add(file);
+        for (const edge of runtime) {
+          if (edge.from !== file) continue;
+          const target = unitOf(edge.to)?.unit.folder ?? thirdParty(edge);
+          if (target !== undefined && forbidden(target)) {
+            if (!reported.has(key(edge)))
+              flag(
+                rule,
+                edge,
+                `imports ${edge.to}, which ${unit.dir}/${folder} reaches at run time. ${FIX[rule] ?? ""}`,
+              );
+          } else queue.push(edge.to);
+        }
+      }
     }
   }
 

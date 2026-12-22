@@ -39,8 +39,8 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
   - C1: charter present, front matter valid, kind and name match the folder, no empty section.
   - C2: generated files are fresh; runtime workspace dependencies equal the units the charter imports (`imports`, `domains`, `ports` and each zone's `imports`); third-party dependencies equal `external` (`dev: true` ones in `devDependencies`), each dependency is resolved from its spec, never its key alone (an `npm:` alias is checked by its target, a path by the unit it reaches; git and URL specs fail); a workspace unit in `devDependencies` never satisfies an import; workspace `devDependencies` other than testkit and tooling units must be imported too; ports and pack units have no runtime dependencies; `exports` equal `entries` (without `entries`, kernel, domain, platform, connector, tooling and testkit units export `"."`); `tables` match the registry `packages/platform-db/schema/tables.yaml` (a feature's `owns` equals what the registry gives it, `appends` are platform tables, `reads` are registered, only features own or co-write, and no feature is named `platform`), and a charter with `tables` fails while there is no registry; exactly one charter, the feature whose activity it is, declares `co_writes`, and it matches the registry's `co_writes` entry, whose tables the registry gives to its `owner` (until that feature exists, none does).
   - C3: the import matrix, in three passes over every unit folder. It fails closed: an import it cannot trace or resolve is a finding.
-    - dependency-cruiser runs the generated per-edge rules. Nothing is excluded: `node_modules` (whole path segments) and the fixture trees are only not followed, so an import into either still shows. Every import form counts: static, type-only, dynamic, re-export, and imports in tests. Rules match on paths, since workspace imports resolve through their symlinks to `packages/...`. An import that cannot be resolved keeps its specifier as its path.
-    - A graph walk over the cruise checks the matrix per kind and feature zone. A feature's zone carries through the feature's own files that the zone reaches, so a shared file is held to every zone that uses it. The walk also checks that a cross-unit import uses the target's package name and reaches one of its entry files, and it finds cycles.
+    - dependency-cruiser runs the generated per-edge rules twice: once with the conditions Node resolves `exports` with (`import`, `node`, `default`), and once with the type checker's (`types` first). An `exports` map that sends the two to different files is checked both ways. The other passes read Node's view. Nothing is excluded: `node_modules` (whole path segments) and the fixture trees are only not followed, so an import into either still shows. Every import form counts: static, type-only, dynamic, re-export, and imports in tests. Rules match on paths, since workspace imports resolve through their symlinks to `packages/...`. An import that cannot be resolved keeps its specifier as its path.
+    - A graph walk over the cruise checks the matrix per kind and feature zone. A feature's zone carries through the feature's own files that the zone reaches, so a shared file is held to every zone that uses it. The walk also checks that a cross-unit import uses the target's package name with a subpath it exports, and lands on the file that subpath names. It finds cycles, and it follows the runtime graph from host and api zones across every unit.
     - The TypeScript compiler parses sources for loaders, exports and path mappings.
   - Its rules:
     - `no-domain-to-domain`, `no-feature-to-feature`, `no-feature-to-connector`.
@@ -51,8 +51,8 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
       - its own workflow files;
       - `@temporalio/workflow`.
     - `workflow-not-own-activities`.
-    - `host-zone-no-db`: host activities never import platform-db, `pg` or `kysely`.
-    - `api-zone-no-temporal`: an api zone never imports platform-temporal or `@temporalio/*`.
+    - `host-zone-no-db`: host activities never reach platform-db, `pg` or `kysely`, directly or by any runtime path. A transitive finding names the file whose import completes the path.
+    - `api-zone-no-temporal`: an api zone never reaches platform-temporal or `@temporalio/*`, by the same test.
     - `app-not-to-domain` and `app-ports-type-only` apply to server apps.
     - `client-contracts-only` applies to client apps (an app whose charter has `bin`). A client app imports only these:
       - its own files;
@@ -78,9 +78,16 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
     - `entry-points-only`, the ways past a unit's entry points:
       - any import that does not resolve, third-party subpaths included: a deep import past `exports`, an undeclared package, or an alias only the type checker follows;
       - a relative import into another unit;
-      - a cross-unit import that does not use the target's package name, or that resolves to a file its `exports` does not name;
+      - a cross-unit import that does not use the target's package name and an exported subpath, or that lands on another file than that subpath names (a link under the same name to another folder, say);
       - an import of anything outside every unit and the root `node_modules`, of a package folder inside a unit, or of a fixture tree;
-      - a loader the import graph cannot trace: computed `import()`, `import.meta.resolve`, `require` in any form, `createRequire`, `getBuiltinModule`, or importing `node:module`. Tooling and testkit units, and every unit's `scripts/`, are exempt;
+      - a loader the import graph cannot trace, in one of these forms:
+        - a computed `import()`;
+        - `import.meta.resolve`;
+        - `require`, `createRequire` or `getBuiltinModule`, named, by dot or by literal key;
+        - a member of `process`, `module`, `require` or `globalThis` read by a computed key;
+        - importing `node:module`.
+
+        Tooling and testkit units, and every unit's `scripts/`, are exempt. The aim is to stop careless code; deliberately obfuscated code is out of scope;
       - `compilerOptions.paths` in a unit's effective `tsconfig.json`;
       - a feature zone entry whose `exports` target is outside its zone folder (`./src/<zone>/`).
     - `tests-through-entry-points`: a unit's test code reaches its `src/` only through the files its `exports` name. Test code is `tests/`, `test/`, `__tests__/`, `*.test.*` and `*.spec.*`.
