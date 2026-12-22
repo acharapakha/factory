@@ -202,13 +202,25 @@ const zoneOf = (path: string): Zone | undefined =>
       ? "workflow"
       : undefined;
 
+export const BIOME_TIMEOUT_MS = 8_000;
+
+// The npm launcher spawns a second process. Run its native binary directly so spawnSync
+// kills and reaps the linter before the canary directory is removed on timeout.
+function biomeBinary(): string {
+  const biome = createRequire(createRequire(import.meta.url).resolve("@biomejs/biome/package.json"));
+  if (process.env.BIOME_BINARY) return biome.resolve(process.env.BIOME_BINARY);
+  const { platform, arch } = process;
+  const musl = platform === "linux" && !field(field(process.report.getReport(), "header"), "glibcVersionRuntime");
+  const binary = platform === "win32" ? "biome.exe" : "biome";
+  return biome.resolve(`@biomejs/cli-${platform}-${arch}${musl ? "-musl" : ""}/${binary}`);
+}
+
 /** Runs `biome lint` in `cwd` over `paths` and returns its exit status and diagnostics. */
 function lint(cwd: string, paths: readonly string[]): { status: number; diagnostics: Diagnostic[] } {
-  const biome = createRequire(import.meta.url).resolve("@biomejs/biome/bin/biome");
   const run = spawnSync(
-    process.execPath,
-    [biome, "lint", "--reporter=rdjson", "--max-diagnostics=none", "--diagnostic-level=error", ...paths],
-    { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+    biomeBinary(),
+    ["lint", "--reporter=rdjson", "--max-diagnostics=none", "--diagnostic-level=error", ...paths],
+    { cwd, timeout: BIOME_TIMEOUT_MS, killSignal: "SIGKILL", encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
   if (run.error !== undefined) throw run.error;
   if (run.status !== 0 && run.status !== 1)
@@ -256,6 +268,16 @@ const CANARIES: Readonly<Record<string, readonly (readonly [source: string, rule
 
 /** Canary outcomes by the content of the config files they read: fixture runs share one Biome run per config. */
 const canaryCache = new Map<string, string[]>();
+
+/** Snapshot of cached canary outcomes so fixture worker threads share the clean config's Biome run. */
+export function canaryCacheEntries(): readonly (readonly [string, readonly string[]])[] {
+  return [...canaryCache.entries()].map(([digest, missing]) => [digest, [...missing]] as const);
+}
+
+/** Seeds the canary cache from verified entries keyed by config-file SHA-256. */
+export function seedCanaryCache(entries: readonly (readonly [string, readonly string[]])[]): void {
+  for (const [digest, missing] of entries) canaryCache.set(digest, [...missing]);
+}
 
 /** The canary lines the root config leaves unflagged, as `<rule> (<file>:<line>)`. Empty when the rules are on. */
 function unwired(root: string): string[] {
