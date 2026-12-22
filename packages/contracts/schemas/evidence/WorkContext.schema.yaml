@@ -2,11 +2,14 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:evidence:WorkContext:1
 title: WorkContext
 description: >-
-  The briefing for an item at one revision and depth, as get_work_context returns it after the presentation
-  check. Every reference carries its project and labels; labels is their join, so the briefing never reads
-  cleaner than anything it points to (rule context-labels-retained), and its spend is the spend of this
-  item (rule context-item-bound). A reference appears once per list (rule keys-distinct). An expired
-  transcript is expired, distinct from quarantined and redacted, and does not erase the decisions.
+  The briefing for an item at one revision and named depth (summary, decisions or full), as get_work_context
+  returns it after the presentation check. Every reference carries its project and labels; labels is their
+  join, so the briefing never reads cleaner than anything it points to or inlines (rule
+  context-labels-retained), and its spend, when measured, is the spend of this item (rule context-item-bound).
+  A reference or keyed row appears once per list (rule keys-distinct). Non-fact brief entries carry their
+  derived standing, and user_confirmed or accepted entries name their confirming entry (rule entry-standing).
+  An expired transcript records expiredAt, distinct from quarantined and redacted (rule transcript-expiry),
+  and does not erase the decisions.
 type: object
 additionalProperties: false
 required:
@@ -15,6 +18,9 @@ required:
   - asOfRevision
   - depth
   - status
+  - entries
+  - approvals
+  - omitted
   - summaryRefs
   - timelineRefs
   - decisions
@@ -28,15 +34,75 @@ required:
   - openSteers
   - humanSteps
   - linkedItems
-  - spend
   - transcriptAvailability
   - labels
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   itemRef: { $ref: "urn:factory:common:ItemId:1" }
   asOfRevision: { $ref: "urn:factory:common:Id:1" }
-  depth: { type: integer, minimum: 0, maximum: 16 }
+  depth: { type: string, enum: [summary, decisions, full] }
   status: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  entries:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [ref, kind, statement, disputed, observedAt, producer]
+      properties:
+        ref: { $ref: "urn:factory:common:Ref:1" }
+        kind: { type: string, enum: [fact, claim, decision, suggestion, interpretation, correction] }
+        statement: { type: string, minLength: 1, maxLength: 4000 }
+        standing: { $ref: "urn:factory:evidence:EntryStanding:1" }
+        disputed: { type: boolean }
+        observedAt: { $ref: "urn:factory:common:Instant:1" }
+        producer: { $ref: "urn:factory:common:ActorRef:1" }
+        rationale: { type: string, minLength: 1, maxLength: 4000 }
+        verifyBy: { type: string, maxLength: 4000 }
+        quote: { type: string, minLength: 1, maxLength: 2000 }
+        citationId: { $ref: "urn:factory:common:Id:1" }
+        confirmedBy:
+          type: object
+          additionalProperties: false
+          required: [entryId, actor, at, citationId]
+          properties:
+            entryId: { $ref: "urn:factory:common:Id:1" }
+            actor: { $ref: "urn:factory:common:ActorRef:1" }
+            at: { $ref: "urn:factory:common:Instant:1" }
+            citationId: { $ref: "urn:factory:common:Id:1" }
+            quote: { type: string, minLength: 1, maxLength: 2000 }
+  approvals:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [ref, state, subject]
+      properties:
+        ref: { $ref: "urn:factory:common:Ref:1" }
+        state: { type: string, enum: [pending, approved, denied, expired, voided, consumed] }
+        subject: { type: string, minLength: 1, maxLength: 1024 }
+        actor: { $ref: "urn:factory:common:ActorRef:1" }
+        decidedAt: { $ref: "urn:factory:common:Instant:1" }
+        citationId: { $ref: "urn:factory:common:Id:1" }
+  latestSummary:
+    type: object
+    additionalProperties: false
+    required: [ref, text, origin, role, createdAt, entriesSince]
+    properties:
+      ref: { $ref: "urn:factory:common:Ref:1" }
+      text: { type: string, minLength: 1, maxLength: 16000 }
+      origin: { type: string, enum: [run_result, outline] }
+      role: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+      createdAt: { $ref: "urn:factory:common:Instant:1" }
+      entriesSince: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  omitted:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [section, count]
+      properties:
+        section: { type: string, pattern: "^[a-z][A-Za-z0-9_]{0,63}$" }
+        count: { type: integer, minimum: 1, maximum: 9007199254740991 }
   summaryRefs:
     type: array
     uniqueItems: true
@@ -117,4 +183,5 @@ properties:
       properties:
         sessionId: { $ref: "urn:factory:common:Id:1" }
         status: { type: string, enum: [available, expired, quarantined, redacted] }
+        expiredAt: { $ref: "urn:factory:common:Instant:1" }
   labels: { $ref: "urn:factory:common:Labels:1" }

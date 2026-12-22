@@ -1,0 +1,17 @@
+{
+  "value": {
+    "variant": "fact",
+    "statement": "Ship gate assessed item-1.",
+    "factType": "gate_assessed",
+    "subjectId": "item-1",
+    "outcome": "passed",
+    "data": {
+      "schemaId": "urn:factory:ship:GateVerdict:1",
+      "value": {
+        "verdict": "pass",
+        "checkedCount": 4
+      }
+    },
+    "evidence": []
+  }
+}

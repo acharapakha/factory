@@ -1,0 +1,40 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:evidence:LedgerEntryView:1
+title: LedgerEntryView
+description: >-
+  A ledger entry as read, with its derived standing, dispute flag and follow-up trail. Machine fact entries
+  have no standing; every other entry kind carries one (rule entry-standing).
+type: object
+additionalProperties: false
+required:
+  - ref
+  - body
+  - producer
+  - observedAt
+  - committedAt
+  - disputed
+  - followUps
+  - labels
+properties:
+  ref: { $ref: "urn:factory:common:Ref:1" }
+  body: { $ref: "urn:factory:evidence:EvidenceBody:1" }
+  producer: { $ref: "urn:factory:common:ActorRef:1" }
+  observedAt: { $ref: "urn:factory:common:Instant:1" }
+  committedAt: { $ref: "urn:factory:common:Instant:1" }
+  standing: { $ref: "urn:factory:evidence:EntryStanding:1" }
+  disputed: { type: boolean }
+  followUps:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [entryId, relation, authority, effective, producer, observedAt]
+      properties:
+        entryId: { $ref: "urn:factory:common:Id:1" }
+        relation: { type: string, enum: [confirms, refutes, replaces] }
+        authority: { type: string, enum: [owner, trusted, agent] }
+        effective: { type: boolean }
+        producer: { $ref: "urn:factory:common:ActorRef:1" }
+        observedAt: { $ref: "urn:factory:common:Instant:1" }
+        citationId: { $ref: "urn:factory:common:Id:1" }
+  labels: { $ref: "urn:factory:common:Labels:1" }

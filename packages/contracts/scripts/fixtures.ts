@@ -115,9 +115,10 @@ export function fixtures(root: string): readonly Finding[] {
           const rejected = [
             ...(validate(fixture.value) ? [] : ["schema"]),
             ...new Set(
-              checkRules(fixture.value, fixture.projectId === undefined ? {} : { projectId: fixture.projectId }).map(
-                (v) => v.rule,
-              ),
+              checkRules(fixture.value, {
+                ...(fixture.projectId === undefined ? {} : { projectId: fixture.projectId }),
+                schemaId: String(schema.schema.$id),
+              }).map((v) => v.rule),
             ),
           ];
           const schemaError = validate.errors?.[0];

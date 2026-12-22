@@ -1,0 +1,18 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:EvidenceView:1
+title: EvidenceView
+description: >-
+  The result of evidence_read: the matching ledger entries with their derived standings, any citations they
+  rest on (an interpretation always carries its citation beside it), and the cursor for the next page when
+  more candidates remain.
+type: object
+additionalProperties: false
+required: [entries, citations]
+properties:
+  entries:
+    type: array
+    items: { $ref: "urn:factory:evidence:LedgerEntryView:1" }
+  citations:
+    type: array
+    items: { $ref: "urn:factory:evidence:Citation:1" }
+  nextCursor: { type: string, pattern: "^[A-Za-z0-9._:~=-]{1,512}$" }

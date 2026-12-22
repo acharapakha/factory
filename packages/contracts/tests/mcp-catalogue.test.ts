@@ -95,15 +95,15 @@ test("a human tool in the run audience fails the tools check", () => {
 
 // Why: the gateway validates each call against the tool's schemas; a served tool needs both to exist.
 test("serving a tool whose shapes are not authored fails the tools check", () => {
-  const r = withTools("  - name: evidence_read\n    pending: true\n", "  - name: evidence_read\n");
+  const r = withTools("  - name: knowledge_search\n    pending: true\n", "  - name: knowledge_search\n");
   assert.equal(r.code, 1);
   assert.deepEqual(r.found, ["unknown-schema mcp/tools.yaml"]);
 });
 
 // Why: the host supplies project, labels, actor, fence and approvals; an input that accepts them lets the
-// caller choose its own authority (record_evidence's refs carry projectId and labels).
+// caller choose its own authority (check_in's draft CheckInReport refs carry projectId and labels).
 test("serving a tool whose input holds an authority field fails the tools check", () => {
-  const r = withTools("  - name: record_evidence\n    pending: true\n", "  - name: record_evidence\n");
+  const r = withTools("  - name: check_in\n    pending: true\n", "  - name: check_in\n");
   assert.equal(r.code, 1);
   assert.deepEqual(r.found, ["input-authority mcp/tools.yaml"]);
 });
@@ -112,8 +112,8 @@ test("serving a tool whose input holds an authority field fails the tools check"
 // itself; serving a tool whose input is InputRef must pass input-authority and the rest of the tools check.
 test("serving a tool whose input is InputRef passes the tools check", () => {
   const r = withTools(
-    "  - name: evidence_read\n    pending: true\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:EvidenceReadInput:1\n    outputSchemaId: urn:factory:tools:EvidenceView:1\n",
-    "  - name: evidence_read\n    version: 1.0.0\n    inputSchemaId: urn:factory:common:InputRef:1\n    outputSchemaId: urn:factory:evidence:EvidenceAcceptance:1\n",
+    "  - name: knowledge_search\n    pending: true\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:KnowledgeSearchInput:1\n    outputSchemaId: urn:factory:tools:KnowledgeRefs:1\n",
+    "  - name: knowledge_search\n    version: 1.0.0\n    inputSchemaId: urn:factory:common:InputRef:1\n    outputSchemaId: urn:factory:evidence:EvidenceAcceptance:1\n",
   );
   assert.equal(r.code, 0);
   assert.deepEqual(r.found, []);
@@ -124,8 +124,8 @@ test("serving a tool whose input is InputRef passes the tools check", () => {
 test("serving a tool whose input admits an authority field by pattern fails the tools check", () => {
   const condition = join("schemas", "security", "DeterministicCondition.schema.yaml");
   const r = withTools(
-    "  - name: evidence_read\n    pending: true\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:EvidenceReadInput:1\n    outputSchemaId: urn:factory:tools:EvidenceView:1\n",
-    "  - name: evidence_read\n    version: 1.0.0\n    inputSchemaId: urn:factory:security:DeterministicCondition:1\n    outputSchemaId: urn:factory:tools:AssessmentOutcome:1\n",
+    "  - name: knowledge_search\n    pending: true\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:KnowledgeSearchInput:1\n    outputSchemaId: urn:factory:tools:KnowledgeRefs:1\n",
+    "  - name: knowledge_search\n    version: 1.0.0\n    inputSchemaId: urn:factory:security:DeterministicCondition:1\n    outputSchemaId: urn:factory:tools:AssessmentOutcome:1\n",
     (dir) => {
       const text = readFileSync(join(dir, condition), "utf8");
       const open = text.replace(/key: "[^"]*"/, 'key: "^[\\\\s\\\\S]*$"');
@@ -142,8 +142,8 @@ test("serving a tool whose input admits an authority field by pattern fails the 
 test("serving a tool whose input holds an array without items fails the tools check", () => {
   const probe = join("schemas", "tools", "ItemlessProbe.schema.yaml");
   const r = withTools(
-    "  - name: evidence_read\n    pending: true\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:EvidenceReadInput:1\n    outputSchemaId: urn:factory:tools:EvidenceView:1\n",
-    "  - name: evidence_read\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:ItemlessProbe:1\n    outputSchemaId: urn:factory:tools:AssessmentOutcome:1\n",
+    "  - name: knowledge_search\n    pending: true\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:KnowledgeSearchInput:1\n    outputSchemaId: urn:factory:tools:KnowledgeRefs:1\n",
+    "  - name: knowledge_search\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:ItemlessProbe:1\n    outputSchemaId: urn:factory:tools:AssessmentOutcome:1\n",
     (dir) =>
       writeFileSync(
         join(dir, probe),
@@ -172,7 +172,7 @@ test("serving a tool whose input holds an array without items fails the tools ch
 // Why: pending must not hide a tool that could be served; once its shapes are clean it has to be served.
 test("a pending tool whose shapes are servable fails the tools check", () => {
   const r = withTools(
-    "    inputSchemaId: urn:factory:tools:EvidenceReadInput:1\n    outputSchemaId: urn:factory:tools:EvidenceView:1\n",
+    "    inputSchemaId: urn:factory:tools:KnowledgeSearchInput:1\n    outputSchemaId: urn:factory:tools:KnowledgeRefs:1\n",
     "    inputSchemaId: urn:factory:common:Text:1\n    outputSchemaId: urn:factory:tools:AssessmentOutcome:1\n",
   );
   assert.equal(r.code, 1);

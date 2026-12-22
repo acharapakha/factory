@@ -45,6 +45,9 @@ export const RULES = [
   "observation-origin",
   "context-labels-retained",
   "context-item-bound",
+  "entry-standing",
+  "transcript-expiry",
+  "evidence-read-mode",
   "keys-distinct",
   "quota-window",
   "spend-members",
@@ -75,6 +78,11 @@ export interface RuleContext {
    * Without it, every project ID in the value must equal the first one (in document order).
    */
   readonly projectId?: string;
+  /**
+   * The schema ID the root value was validated against, when known (such as an MCP tool input or a family fixture),
+   * so rules on shapes whose fields are all optional apply only to that schema.
+   */
+  readonly schemaId?: string;
   /**
    * Counts the steps the graph rules take (edge visits, onCap traversals, dominator hops), so a test can hold them
    * to a budget linear in the input. The rules only add to `steps`.
@@ -437,6 +445,109 @@ function contextItem(node: Readonly<Record<string, unknown>>, path: string): Rul
   ];
 }
 
+/**
+ * Standing consistency on read ledger entries and briefing entries: machine facts have no standing while
+ * every other entry kind carries one, and a user_confirmed or accepted briefing entry names its confirming
+ * entry in confirmedBy.
+ */
+function entryStanding(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const out: RuleViolation[] = [];
+  if (
+    isRef(node.ref) &&
+    isRecord(node.body) &&
+    typeof node.committedAt === "string" &&
+    typeof node.disputed === "boolean" &&
+    Array.isArray(node.followUps) &&
+    isRecord(node.labels)
+  ) {
+    if (node.body.variant === "fact" && node.standing !== undefined) {
+      out.push({ rule: "entry-standing", path, what: "a fact entry has no standing" });
+    } else if (node.body.variant !== "fact" && node.standing === undefined) {
+      out.push({ rule: "entry-standing", path, what: `a ${String(node.body.variant)} entry has no standing` });
+    }
+  }
+  if (isWorkContext(node) && Array.isArray(node.entries)) {
+    node.entries.forEach((entry: unknown, i) => {
+      if (!isRecord(entry) || typeof entry.kind !== "string") return;
+      const where = `${path}/entries/${i}`;
+      if (entry.kind === "fact" && entry.standing !== undefined) {
+        out.push({ rule: "entry-standing", path: where, what: "a fact brief entry has no standing" });
+      } else if (entry.kind !== "fact" && entry.standing === undefined) {
+        out.push({ rule: "entry-standing", path: where, what: `a ${entry.kind} brief entry has no standing` });
+      }
+      if ((entry.standing === "user_confirmed" || entry.standing === "accepted") && !isRecord(entry.confirmedBy)) {
+        out.push({
+          rule: "entry-standing",
+          path: where,
+          what: `a ${String(entry.standing)} brief entry has no confirmedBy`,
+        });
+      }
+    });
+  }
+  return out;
+}
+
+/** An expired transcript in a work context records expiredAt; non-expired transcripts carry none. */
+function transcriptExpiry(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!isWorkContext(node) || !Array.isArray(node.transcriptAvailability)) return [];
+  const out: RuleViolation[] = [];
+  node.transcriptAvailability.forEach((row: unknown, i) => {
+    if (!isRecord(row) || typeof row.status !== "string") return;
+    const where = `${path}/transcriptAvailability/${i}`;
+    if (row.status === "expired" && row.expiredAt === undefined) {
+      out.push({ rule: "transcript-expiry", path: where, what: "an expired transcript has no expiredAt" });
+    } else if (row.status !== "expired" && row.expiredAt !== undefined) {
+      out.push({ rule: "transcript-expiry", path: where, what: `a ${row.status} transcript carries expiredAt` });
+    }
+  });
+  return out;
+}
+
+const EVIDENCE_READ_SCHEMA = "urn:factory:tools:EvidenceReadInput:1";
+const EVIDENCE_READ_FILTERS = ["text", "itemId", "kinds", "standing"] as const;
+const EVIDENCE_READ_SEARCH = [...EVIDENCE_READ_FILTERS, "limit", "cursor"] as const;
+const EVIDENCE_READ_KEYS: ReadonlySet<string> = new Set(["ref", ...EVIDENCE_READ_SEARCH]);
+
+/** A caller-supplied InputRef: `kind` and `id` with no project or labels. */
+function isInputRef(node: unknown): boolean {
+  return (
+    isRecord(node) &&
+    typeof node.kind === "string" &&
+    typeof node.id === "string" &&
+    node.projectId === undefined &&
+    node.labels === undefined
+  );
+}
+
+/**
+ * EvidenceReadInput selects exactly one mode: direct lookup by `ref` alone, or search with at least one
+ * filter (`text`, `itemId`, `kinds` or `standing`) and optional `limit` and `cursor`.
+ */
+function evidenceReadMode(
+  node: Readonly<Record<string, unknown>>,
+  path: string,
+  schemaId: string | undefined,
+): RuleViolation[] {
+  if (path !== "") return [];
+  const keys = Object.keys(node);
+  const recognised =
+    schemaId === EVIDENCE_READ_SCHEMA || (isInputRef(node.ref) && keys.every((k) => EVIDENCE_READ_KEYS.has(k)));
+  if (!recognised) return [];
+  if (node.ref !== undefined) {
+    const mixed = EVIDENCE_READ_SEARCH.filter((k) => node[k] !== undefined);
+    if (mixed.length === 0) return [];
+    return [{ rule: "evidence-read-mode", path, what: `ref cannot be combined with ${mixed.join(", ")}` }];
+  }
+  if (EVIDENCE_READ_FILTERS.some((k) => node[k] !== undefined)) return [];
+  return [
+    {
+      rule: "evidence-read-mode",
+      path,
+      what: "evidence_read requires either ref or at least one of text, itemId, kinds, standing",
+    },
+  ];
+}
+
 /** A stored-object reference: `projectId`, `kind`, `id`, `schemaId` and `labels`. */
 function isRef(node: unknown): node is Readonly<Record<string, unknown>> {
   return (
@@ -469,7 +580,14 @@ function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
   if (node.rootItemId !== undefined && Array.isArray(node.byItem)) {
     specs.push(["byItem", ["itemId"]]);
   }
-  if (isWorkContext(node)) specs.push(["transcriptAvailability", ["sessionId"]]);
+  if (isWorkContext(node)) {
+    specs.push(
+      ["transcriptAvailability", ["sessionId"]],
+      ["entries", ["ref.projectId", "ref.kind", "ref.id", "ref.revision"]],
+      ["approvals", ["ref.projectId", "ref.kind", "ref.id", "ref.revision"]],
+      ["omitted", ["section"]],
+    );
+  }
   for (const [field, list] of Object.entries(node)) {
     // A list of references: one entry per stored object and revision, whatever labels each copy carries.
     if (Array.isArray(list) && list.length > 0 && list.every(isRef)) {
@@ -1251,6 +1369,9 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...observationOrigin(node, path),
       ...contextLabels(node, path),
       ...contextItem(node, path),
+      ...entryStanding(node, path),
+      ...transcriptExpiry(node, path),
+      ...evidenceReadMode(node, path, context.schemaId),
       ...keysDistinct(node, path),
       ...quotaWindows(node, path),
       ...spendMembers(node, path),

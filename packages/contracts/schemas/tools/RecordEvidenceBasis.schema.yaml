@@ -1,0 +1,20 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:RecordEvidenceBasis:1
+title: RecordEvidenceBasis
+description: >-
+  The basis an agent run may assert through record_evidence: only unverified or reported. Verified and owner
+  bases cannot be expressed on the agent input surface.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, verifyBy]
+    properties:
+      variant: { const: unverified }
+      verifyBy: { type: string, maxLength: 4000 }
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: reported }

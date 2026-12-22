@@ -1,1 +1,53 @@
-{ "major": 1, "tools": [] }
+{
+  "major": 1,
+  "tools": [
+    {
+      "name": "evidence_read",
+      "version": "1.0.0",
+      "inputSchemaId": "urn:factory:tools:EvidenceReadInput:1",
+      "outputSchemaId": "urn:factory:tools:EvidenceView:1",
+      "owner": "context",
+      "requiredScope": "evidence.read",
+      "actors": ["run"],
+      "audience": "run",
+      "idempotency": ["R"],
+      "labels": ["D"],
+      "reach": ["local"],
+      "effects": [],
+      "failures": ["access_denied", "attempt_superseded", "POLICY_STORE_UNAVAILABLE"],
+      "outageSafe": false
+    },
+    {
+      "name": "get_work_context",
+      "version": "1.0.0",
+      "inputSchemaId": "urn:factory:tools:GetWorkContextInput:1",
+      "outputSchemaId": "urn:factory:evidence:WorkContext:1",
+      "owner": "context",
+      "requiredScope": "work.context.read",
+      "actors": ["run"],
+      "audience": "run",
+      "idempotency": ["R"],
+      "labels": ["D"],
+      "reach": ["local", "project_inert"],
+      "effects": [],
+      "failures": ["access_denied", "attempt_superseded", "POLICY_STORE_UNAVAILABLE"],
+      "outageSafe": false
+    },
+    {
+      "name": "record_evidence",
+      "version": "1.0.0",
+      "inputSchemaId": "urn:factory:tools:RecordEvidenceInput:1",
+      "outputSchemaId": "urn:factory:evidence:EvidenceAcceptance:1",
+      "owner": "context",
+      "requiredScope": "evidence.report",
+      "actors": ["run"],
+      "audience": "run",
+      "idempotency": ["H"],
+      "labels": ["L"],
+      "reach": ["local"],
+      "effects": [],
+      "failures": ["access_denied", "attempt_superseded", "stale_revision"],
+      "outageSafe": true
+    }
+  ]
+}

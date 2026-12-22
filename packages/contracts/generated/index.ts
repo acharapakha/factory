@@ -50,10 +50,17 @@ export type { Aggregate } from "./types/events/Aggregate.ts";
 export type { StreamCursor } from "./types/events/StreamCursor.ts";
 export type { StreamSnapshot } from "./types/events/StreamSnapshot.ts";
 export type { WakeMessage } from "./types/events/WakeMessage.ts";
+export type { Citation } from "./types/evidence/Citation.ts";
+export type { EntryStanding } from "./types/evidence/EntryStanding.ts";
 export type { EvidenceAcceptance } from "./types/evidence/EvidenceAcceptance.ts";
+export type { EvidenceBasis } from "./types/evidence/EvidenceBasis.ts";
 export type { EvidenceBody } from "./types/evidence/EvidenceBody.ts";
+export type { EvidenceFollows } from "./types/evidence/EvidenceFollows.ts";
+export type { EvidenceItem } from "./types/evidence/EvidenceItem.ts";
+export type { LedgerEntryView } from "./types/evidence/LedgerEntryView.ts";
 export type { Observation } from "./types/evidence/Observation.ts";
 export type { WorkContext } from "./types/evidence/WorkContext.ts";
+export type { WorkSummary } from "./types/evidence/WorkSummary.ts";
 export type { ApprovalRef } from "./types/human-desk/ApprovalRef.ts";
 export type { ExternalObservation } from "./types/human-desk/ExternalObservation.ts";
 export type { HumanReportRef } from "./types/human-desk/HumanReportRef.ts";
@@ -234,9 +241,15 @@ export type { GateAssessmentInput } from "./types/ship/GateAssessmentInput.ts";
 export type { GateVerdict } from "./types/ship/GateVerdict.ts";
 export type { AssessmentOutcome } from "./types/tools/AssessmentOutcome.ts";
 export type { CheckInReport } from "./types/tools/CheckInReport.ts";
+export type { EvidenceReadInput } from "./types/tools/EvidenceReadInput.ts";
+export type { EvidenceView } from "./types/tools/EvidenceView.ts";
+export type { GetWorkContextInput } from "./types/tools/GetWorkContextInput.ts";
 export type { LeaseDisposition } from "./types/tools/LeaseDisposition.ts";
 export type { LeaseRequest } from "./types/tools/LeaseRequest.ts";
 export type { ProposalReceipt } from "./types/tools/ProposalReceipt.ts";
+export type { RecordEvidenceBasis } from "./types/tools/RecordEvidenceBasis.ts";
+export type { RecordEvidenceInput } from "./types/tools/RecordEvidenceInput.ts";
+export type { RecordEvidenceItem } from "./types/tools/RecordEvidenceItem.ts";
 export type { StagedReportReceipt } from "./types/tools/StagedReportReceipt.ts";
 export type { ToolCatalogueEntry } from "./types/tools/ToolCatalogueEntry.ts";
 export type { MeasurementQuality } from "./types/usage/MeasurementQuality.ts";
@@ -317,10 +330,17 @@ export {
   validateWakeMessage,
 } from "./validators/events.js";
 export {
+  validateCitation,
+  validateEntryStanding,
   validateEvidenceAcceptance,
+  validateEvidenceBasis,
   validateEvidenceBody,
+  validateEvidenceFollows,
+  validateEvidenceItem,
+  validateLedgerEntryView,
   validateObservation,
   validateWorkContext,
+  validateWorkSummary,
 } from "./validators/evidence.js";
 export {
   validateApprovalRef,
@@ -530,9 +550,15 @@ export { validateGateAssessmentInput, validateGateVerdict } from "./validators/s
 export {
   validateAssessmentOutcome,
   validateCheckInReport,
+  validateEvidenceReadInput,
+  validateEvidenceView,
+  validateGetWorkContextInput,
   validateLeaseDisposition,
   validateLeaseRequest,
   validateProposalReceipt,
+  validateRecordEvidenceBasis,
+  validateRecordEvidenceInput,
+  validateRecordEvidenceItem,
   validateStagedReportReceipt,
   validateToolCatalogueEntry,
 } from "./validators/tools.js";
