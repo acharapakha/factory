@@ -984,6 +984,12 @@ test("real pack-core roles, policy presets and secret_incident flow match the ex
       to: { variant: "stage", stageId: "close" },
     },
     {
+      edgeId: "nothing_to_tombstone",
+      from: "tombstone_and_rebuild",
+      onOutcome: "nothing_to_tombstone",
+      to: { variant: "stage", stageId: "close" },
+    },
+    {
       edgeId: "tombstone_escalate",
       from: "tombstone_and_rebuild",
       onOutcome: "escalated",

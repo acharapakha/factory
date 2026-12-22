@@ -1253,7 +1253,7 @@
       "family": "remediation",
       "name": "RemediationDisposition",
       "major": 1,
-      "digest": "sha256:667a7c4fc202f6a66611a2416d591f5d1cc2357f9e4a81c4a7093889dae583ce"
+      "digest": "sha256:e0b5edf6688f8635c24b1c725703a041d7611b53b12a6eae8756f707091aecb5"
     },
     "urn:factory:remediation:RotationVerificationDisposition:1": {
       "family": "remediation",

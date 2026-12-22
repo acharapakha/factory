@@ -9,6 +9,7 @@ import {
   ledgerEntryVisibilityTransition,
   secretRemediationTransition,
 } from "@acharapakha/factory-domain-ledger";
+import { DIGEST_A, DIGEST_B, OTHER_PROJECT_ID, OWNER_ACTOR, PROJECT_ID, RUN_ACTOR } from "./fixtures.ts";
 
 // Why: entry_standing emits flag_dispute on every disputed self-loop and refuses non-owner
 // transitions out of user_confirmed and all transitions out of final states.
@@ -91,4 +92,68 @@ test("secretRemediationTransition enforces the remediation order", () => {
   const closed = secretRemediationTransition(rebuilt.value.state, { type: "close" });
   assert.ok(closed.ok);
   assert.equal(closed.value.state.tag, "closed");
+});
+
+const rotation = {
+  projectId: PROJECT_ID,
+  detectionId: "11111111-1111-4111-8111-111111111111",
+  rotationEvidenceDigest: DIGEST_A,
+};
+const verified = { tag: "rotated_verified", lockedCase: { ...rotation, affectedEntryIds: [] } } as const;
+const approval = {
+  ...rotation,
+  approvalId: "approval-1",
+  stepScopeDigest: DIGEST_B,
+  tag: "approved",
+  approver: OWNER_ACTOR,
+  riskTier: "T3",
+  stepUpVerified: true,
+  entryIds: [],
+} as const;
+const empty = { type: "nothing_to_tombstone", approval } as const;
+
+// Why: the owner spends one approval even when there is no entry to erase. Rebuild still gates closure.
+test("secretRemediationTransition consumes one empty-set approval and requires rebuild", () => {
+  const decision = secretRemediationTransition(verified, empty);
+  assert.ok(decision.ok);
+  assert.equal(decision.value.state.tag, "nothing_to_tombstone");
+  assert.deepEqual(decision.value.effects, [
+    { kind: "consume_invocation", invocation: { approvalId: approval.approvalId, stepScopeDigest: DIGEST_B } },
+  ]);
+  assert.equal(secretRemediationTransition(decision.value.state, empty).ok, false);
+  assert.equal(secretRemediationTransition(decision.value.state, { type: "close" }).ok, false);
+  const rebuilt = secretRemediationTransition(decision.value.state, { type: "rebuild_done" });
+  assert.ok(rebuilt.ok);
+  assert.equal(rebuilt.value.state.tag, "derived_rebuilt");
+  const closed = secretRemediationTransition(rebuilt.value.state, { type: "close" });
+  assert.ok(closed.ok);
+  assert.equal(closed.value.state.tag, "closed");
+});
+
+// Why: a new mark under the case lock invalidates an earlier empty selection.
+test("secretRemediationTransition refuses an empty decision with affected or unknown entries", () => {
+  const marked = { ...verified, lockedCase: { ...rotation, affectedEntryIds: ["entry-1"] } };
+  for (const state of [marked, { tag: "rotated_verified" }] as const) {
+    const decision = secretRemediationTransition(state, empty);
+    assert.equal(decision.ok, false);
+    assert.equal(decision.error.rejected, "invalid_transition");
+  }
+});
+
+// Why: a grant for another target, case or rotation cannot stand in for the owner's live step-up.
+test("secretRemediationTransition checks the approval authority and exact scope", () => {
+  for (const mismatch of [
+    { stepScopeDigest: "sha256:" },
+    { entryIds: ["entry-1"] },
+    { projectId: OTHER_PROJECT_ID },
+    { detectionId: "22222222-2222-4222-8222-222222222222" },
+    { rotationEvidenceDigest: DIGEST_B },
+    { approver: RUN_ACTOR },
+    { riskTier: "T2" },
+    { stepUpVerified: false },
+    { tag: "consumed" },
+  ] as const) {
+    const decision = secretRemediationTransition(verified, { ...empty, approval: { ...approval, ...mismatch } });
+    assert.equal(decision.ok, false, JSON.stringify(mismatch));
+  }
 });

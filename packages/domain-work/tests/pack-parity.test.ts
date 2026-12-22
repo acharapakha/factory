@@ -139,7 +139,7 @@ test("ticket shipping reworks a failed CI condition and updates the existing PR"
   flow.finish("close", "delivered", true);
 });
 
-function incidentAtClose() {
+function incidentAtRebuild() {
   const flow = incident();
   flow.advance("triage_quarantine", "contain");
   flow.advance("contain", "rotate");
@@ -150,6 +150,23 @@ function incidentAtClose() {
   flow.output("verify_rotation", "rotation_verification");
   flow.advance("verify_rotation", "tombstone_and_rebuild");
   flow.checkpoint("tombstone_and_rebuild", "tombstone_t3_approved");
+  return flow;
+}
+
+// The empty decision still needs the T3 checkpoint and rebuild record before closure.
+test("core closes an approved incident with nothing to tombstone after rebuild", () => {
+  const flow = incidentAtRebuild();
+  flow.output("tombstone_and_rebuild", "remediation_rebuild_record");
+  const rebuilt = flow.advance("tombstone_and_rebuild", "close", {
+    findings: [],
+    remediation: "nothing_to_tombstone",
+  });
+  assert.equal(rebuilt.edge.onOutcome, "nothing_to_tombstone");
+  flow.finish("close", "resolved", true, { findings: [], remediation: "closed" });
+});
+
+function incidentAtClose() {
+  const flow = incidentAtRebuild();
   flow.permits("tombstone");
   const tombstone = flow.binding("tombstone_and_rebuild");
   assert.deepEqual(tombstone.permittedEffectClasses, ["tombstone"]);

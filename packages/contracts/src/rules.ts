@@ -2590,6 +2590,7 @@ type RemediationState =
   | "contained"
   | "rotated_verified"
   | "tombstoned"
+  | "nothing_to_tombstone"
   | "derived_rebuilt"
   | "closed"
   | "cleared_false_positive";
@@ -2611,6 +2612,7 @@ const REMEDIATION_STATE_RULES: Readonly<
   contained: { allowVerified: false, allowStillActive: true, allowRemaining: true },
   rotated_verified: { allowVerified: true, allowStillActive: false, allowRemaining: true },
   tombstoned: { allowVerified: true, allowStillActive: false, allowRemaining: false },
+  nothing_to_tombstone: { allowVerified: true, allowStillActive: false, allowRemaining: false },
   derived_rebuilt: { allowVerified: true, allowStillActive: false, allowRemaining: false },
   closed: { allowVerified: true, allowStillActive: false, allowRemaining: false },
   cleared_false_positive: { allowVerified: false, allowStillActive: false, allowRemaining: false },

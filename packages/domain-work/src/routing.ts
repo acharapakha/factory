@@ -20,7 +20,7 @@ const findingDispositions = [
 export type FindingDisposition = (typeof findingDispositions)[number];
 
 export type ShipOperationDisposition = "complete" | "superseded_by_route" | "refused" | "abandoned" | "needs_owner";
-export type RemediationDisposition = "closed" | "cleared_false_positive" | "still_active";
+export type RemediationDisposition = "closed" | "cleared_false_positive" | "still_active" | "nothing_to_tombstone";
 
 export interface TraversalSignals {
   readonly findings: readonly { readonly findingId: Id; readonly kind: FindingDisposition }[];
@@ -28,7 +28,7 @@ export interface TraversalSignals {
   readonly remediation?: RemediationDisposition;
 }
 
-export type RoutingOutcome = FindingDisposition | "passed" | "escalated";
+export type RoutingOutcome = FindingDisposition | "passed" | "escalated" | "nothing_to_tombstone";
 
 export interface ResolvedRoutingOutcome {
   readonly outcome: RoutingOutcome;
@@ -83,6 +83,11 @@ export function resolveRoutingOutcome(
   switch (signals.remediation) {
     case "still_active":
       return { outcome: "still_active", reason: "still_active" };
+    // Only the remediation decision can attest to an approved empty set after rebuild.
+    case "nothing_to_tombstone":
+      return kinds.size > 0
+        ? conflictingFindings()
+        : { outcome: "nothing_to_tombstone", reason: "nothing_to_tombstone" };
     case "closed":
       return kinds.size > 0 ? conflictingFindings() : { outcome: "passed", reason: "remediation_closed" };
     case "cleared_false_positive":
