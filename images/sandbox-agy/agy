@@ -4,7 +4,7 @@
 # and runs commands unsandboxed. This wrapper trusts nothing agy or the agent can write, such
 # as agy's log; it asks the kernel:
 #   1. Before agy starts, it takes the same steps agy's sandbox takes for a command (new user,
-#      mount, PID and UTS namespaces, a new root, pivot_root, a hostname; measured with strace).
+#      mount, PID, UTS and network namespaces, a new root, pivot_root, a hostname; measured with strace).
 #      If the kernel refuses any step, agy is never started: nothing of the agent's can run.
 #   2. agy then runs under ./guard, which traces it and kills everything under it when a
 #      process is about to run a program and is not in a finished sandbox (see that file).
@@ -98,7 +98,7 @@ sub preflight {
   my ($zero, $uid, $gid) = (0, $<, (split / /, $()[0]);
   pipe(my $go_r, my $go_w) or return "pipe: $!";
   pipe(my $err_r, my $err_w) or return "pipe: $!";
-  my $flags = 0x34020000 | POSIX::SIGCHLD;    # CLONE_NEWNS|NEWUTS|NEWUSER|NEWPID
+  my $flags = 0x74020000 | POSIX::SIGCHLD;    # CLONE_NEWNS|NEWUTS|NEWUSER|NEWPID|NEWNET
   my $pid   = syscall($SYS_CLONE, $flags, $zero, $zero, $zero, $zero);
   return "clone: $!" if $pid < 0;
   if ($pid == 0) {

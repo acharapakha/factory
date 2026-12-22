@@ -4,7 +4,8 @@
 #                                         the kernel says about it before and after
 #   perl agy-sandbox.pl stand-in <step> <command...>
 #                                         the same setup made here, leaving out <step> ("none":
-#                                         nothing), then the command runs in it
+#                                         nothing; "old-root-gone": the container's root is also
+#                                         kept, at /old), then the command runs in it
 #   perl agy-sandbox.pl untraced <command...>
 #                                         the command runs in a child the kernel attaches no tracer to
 # The steps and their arguments are agy 1.6.1's, from strace.
@@ -18,7 +19,7 @@ my $AGY = '/opt/agy/antigravity';
 my %NR;
 @NR{qw(clone mount umount2 pivot_root prctl capset seccomp mount_setattr)} =
     (POSIX::uname())[4] eq 'aarch64' ? (220, 40, 39, 41, 167, 91, 277, 442) : (56, 165, 166, 155, 157, 126, 317, 442);
-my $NEW_NAMESPACES = 0x34020000;    # user, mount, PID and UTS: the only set the image's profile allows
+my $NEW_NAMESPACES = 0x74020000;    # user, mount, PID, UTS and network: the set of agy's sandbox for a command
 my $zero = 0;
 
 # Runs $child in the new namespaces, with this uid mapped to itself, as agy maps it.
@@ -68,6 +69,7 @@ sub stand_in {
         check("mount_setattr $target", syscall($NR{mount_setattr}, -100, $target, 0x8100, $rdonly, 32));
       }
       if (-d '/lib64') { mkdir "$root/lib64"; mnt('/lib64', "$root/lib64", undef, 0x45000) }
+      if ($without eq 'old-root-gone') { mkdir "$root/old"; mnt('/', "$root/old", undef, 0x45000) }
       mnt('none', $root, undef, 0x1021) if $do->('read-only');
       if ($do->('pivot')) {
         check('pivot_root', syscall($NR{pivot_root}, $root, $root));
@@ -98,7 +100,7 @@ sub facts {
   my ($name, $pid) = @_;
   my $say = sub { print "$name $_[0]: $_[1]\n" };
   $say->("own $_ namespace", (readlink "/proc/$pid/ns/$_") eq (readlink "/proc/self/ns/$_") ? 'no' : 'yes')
-      for qw(user mnt pid uts);
+      for qw(user mnt pid uts net);
   open my $fh, '<', "/proc/$pid/status" or die "status: $!";
   my $status = do { local $/; <$fh> };
   $say->($_, $status =~ /^$_:\s*(\S+)/m ? $1 : 'absent') for qw(CapInh CapPrm CapEff CapBnd CapAmb Seccomp_filters);
@@ -130,7 +132,7 @@ sub real {
   my $rules  = join ',', map { qq({"Path":"$_->[0]","Perm":$_->[1]}) } @rules;
   my $config = '{"Args":["/bin/true"],"Uid":' . $< . ',"Gid":' . (split / /, $()[0]
       . qq(,"Rules":[$rules],"Cert":null,"JavaTrustStore":null,"ExposeListeners":false,"Linux":)
-      . '{"namespaces":["user","mount","pid","uts"],"hostname":"sandbox","denySyscalls":['
+      . '{"namespaces":["user","mount","pid","uts","net"],"hostname":"sandbox","denySyscalls":['
       . join(',', map { qq("$_") } @deny) . ']}}';
   open my $file, '+>', '/tmp/agy-sandbox.json' or die "config: $!";
   syswrite $file, $config;
