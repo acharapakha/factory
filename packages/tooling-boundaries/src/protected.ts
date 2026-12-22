@@ -11,6 +11,7 @@ import { GENERATED_DIR } from "./generate.ts";
 export const PROTECTED_GLOBS = [
   "**/CHARTER.md",
   "packages/tooling-boundaries/**",
+  "packages/domain-policy/**",
   ".dependency-cruiser.cjs",
   "biome.json",
   "packages/contracts/schemas/**",
