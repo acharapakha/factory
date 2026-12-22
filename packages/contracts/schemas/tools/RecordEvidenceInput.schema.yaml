@@ -1,0 +1,90 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:RecordEvidenceInput:1
+title: RecordEvidenceInput
+description: >-
+  The input of the record_evidence MCP tool: a run's claim, decision, suggestion, interpretation or
+  correction, referencing stored project objects by InputRef and carrying zero authority fields. Agents may
+  assert only unverified or reported basis and never record machine facts; trusted checks and the owner raise
+  standing later.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, statement, evidence, basis]
+    properties:
+      variant: { const: claim }
+      statement: { type: string, minLength: 1, maxLength: 4000 }
+      basis: { $ref: "urn:factory:tools:RecordEvidenceBasis:1" }
+      follows: { $ref: "urn:factory:evidence:EvidenceFollows:1" }
+      evidence:
+        type: array
+        maxItems: 20
+        items: { $ref: "urn:factory:tools:RecordEvidenceItem:1" }
+      clientCallId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, statement, evidence, basis, rationale]
+    properties:
+      variant: { const: decision }
+      statement: { type: string, minLength: 1, maxLength: 4000 }
+      basis: { $ref: "urn:factory:tools:RecordEvidenceBasis:1" }
+      rationale: { type: string, minLength: 1, maxLength: 4000 }
+      alternatives:
+        type: array
+        maxItems: 20
+        items: { type: string, minLength: 1, maxLength: 4000 }
+      follows: { $ref: "urn:factory:evidence:EvidenceFollows:1" }
+      evidence:
+        type: array
+        maxItems: 20
+        items: { $ref: "urn:factory:tools:RecordEvidenceItem:1" }
+      clientCallId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, statement, evidence, reason]
+    properties:
+      variant: { const: suggestion }
+      statement: { type: string, minLength: 1, maxLength: 4000 }
+      reason: { type: string, minLength: 1, maxLength: 4000 }
+      follows: { $ref: "urn:factory:evidence:EvidenceFollows:1" }
+      evidence:
+        type: array
+        maxItems: 20
+        items: { $ref: "urn:factory:tools:RecordEvidenceItem:1" }
+      clientCallId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, statement, evidence, basis, citationId, quote]
+    properties:
+      variant: { const: interpretation }
+      statement: { type: string, minLength: 1, maxLength: 4000 }
+      basis: { $ref: "urn:factory:tools:RecordEvidenceBasis:1" }
+      citationId: { $ref: "urn:factory:common:Id:1" }
+      quote: { type: string, minLength: 1, maxLength: 2000 }
+      follows: { $ref: "urn:factory:evidence:EvidenceFollows:1" }
+      evidence:
+        type: array
+        maxItems: 20
+        items: { $ref: "urn:factory:tools:RecordEvidenceItem:1" }
+      clientCallId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, statement, evidence, basis, reason, follows]
+    properties:
+      variant: { const: correction }
+      statement: { type: string, minLength: 1, maxLength: 4000 }
+      basis: { $ref: "urn:factory:tools:RecordEvidenceBasis:1" }
+      reason: { type: string, minLength: 1, maxLength: 4000 }
+      follows:
+        type: object
+        additionalProperties: false
+        required: [entryId, relation]
+        properties:
+          entryId: { $ref: "urn:factory:common:Id:1" }
+          relation: { type: string, enum: [refutes, replaces] }
+      evidence:
+        type: array
+        maxItems: 20
+        items: { $ref: "urn:factory:tools:RecordEvidenceItem:1" }
+      clientCallId: { $ref: "urn:factory:common:Id:1" }

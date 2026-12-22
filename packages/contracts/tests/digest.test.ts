@@ -14,7 +14,12 @@ import {
   commandKey,
   digest,
   digestBytes,
+  EVIDENCE_NAMESPACE,
+  type EvidenceKey,
+  type EvidenceKeyInput,
   effectiveWorkDefinitionDigest,
+  evidenceKey,
+  InvalidEvidenceKey,
   InvalidReceiptKey,
   type JsonValue,
   packContentDigest,
@@ -197,6 +202,77 @@ test("commandKey matches the command-key vectors and refuses a partial or foreig
     keys.add(vector.commandKey);
   }
   assert.equal(keys.size, 7, "v01 and v05 share a key; every other vector has its own");
+});
+
+// Why: evidenceKey allocates the durable evidenceId and comparison digest for record_evidence before any
+// database read; retries with a later clock, a new attempt/generation after resume, or joined labels must
+// get the exact same evidenceId and digest, while changed words without clientCallId get a new identity and
+// changed words under a reused clientCallId keep evidenceId with a different digest so conflicts are caught.
+test("evidenceKey matches the frozen evidence-key vectors, ignores clock/attempt/labels, and rejects invalid inputs", () => {
+  type EvidenceVector = {
+    readonly description: string;
+    readonly input: EvidenceKeyInput;
+  } & (
+    | {
+        readonly keyCanonical: string;
+        readonly digestCanonical: string;
+        readonly evidenceId: string;
+        readonly digest: string;
+      }
+    | { readonly rejected: true }
+  );
+
+  assert.equal(EVIDENCE_NAMESPACE, "e5341b66-3dd0-5e09-9283-35a764db7134");
+
+  const dir = join(FIXTURES, "evidence-key");
+  const files = readdirSync(dir).sort();
+  assert.equal(files.length, 12);
+
+  const results = new Map<string, EvidenceKey>();
+  for (const file of files) {
+    const vector: EvidenceVector = JSON.parse(readFileSync(join(dir, file), "utf8"));
+    if ("rejected" in vector) {
+      assert.throws(() => evidenceKey(vector.input), InvalidEvidenceKey, file);
+      continue;
+    }
+    const got = evidenceKey(vector.input);
+    assert.equal(got.evidenceId, vector.evidenceId, `${file}: evidenceId`);
+    assert.equal(got.digest, vector.digest, `${file}: digest`);
+    results.set(file, got);
+  }
+
+  const base = results.get("v01-content-key.json");
+  assert.ok(base !== undefined);
+  for (const same of [
+    "v02-changed-clock.json",
+    "v03-changed-attempt.json",
+    "v04-changed-labels.json",
+    "v05-key-order-minimal.json",
+  ]) {
+    assert.deepEqual(results.get(same), base, same);
+  }
+  const changedWords = results.get("v06-changed-words.json");
+  assert.ok(changedWords !== undefined);
+  assert.notEqual(changedWords.evidenceId, base.evidenceId);
+  assert.notEqual(changedWords.digest, base.digest);
+
+  const clientCall = results.get("v07-client-call-id.json");
+  const clientConflict = results.get("v08-client-call-id-conflict.json");
+  assert.ok(clientCall !== undefined && clientConflict !== undefined);
+  assert.equal(clientConflict.evidenceId, clientCall.evidenceId);
+  assert.notEqual(clientConflict.digest, clientCall.digest);
+
+  const v01: EvidenceVector = JSON.parse(readFileSync(join(dir, "v01-content-key.json"), "utf8"));
+  const withExtra = { ...v01.input, extraField: "unexpected" };
+  assert.throws(() => evidenceKey(withExtra), InvalidEvidenceKey);
+  assert.throws(
+    () =>
+      evidenceKey({
+        ...v01.input,
+        labels: { untrusted: false, sensitive: true, uSources: [], sSources: [] },
+      }),
+    InvalidEvidenceKey,
+  );
 });
 
 function contentVector() {

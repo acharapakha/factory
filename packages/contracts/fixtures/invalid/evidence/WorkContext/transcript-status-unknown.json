@@ -3,7 +3,7 @@
     "projectId": "proj-1",
     "itemRef": "item-1",
     "asOfRevision": "rev-4",
-    "depth": 1,
+    "depth": "full",
     "status": "in_progress",
     "summaryRefs": [
       {
@@ -272,7 +272,8 @@
       },
       {
         "sessionId": "ses-2",
-        "status": "expired"
+        "status": "expired",
+        "expiredAt": "2026-12-22T09:00:00.000Z"
       },
       {
         "sessionId": "ses-3",
@@ -288,7 +289,10 @@
       "sensitive": true,
       "uSources": ["prov-9"],
       "sSources": ["src-1"]
-    }
+    },
+    "entries": [],
+    "approvals": [],
+    "omitted": []
   },
   "rejectedBy": "schema"
 }

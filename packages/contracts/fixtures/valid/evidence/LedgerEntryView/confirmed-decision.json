@@ -1,0 +1,62 @@
+{
+  "value": {
+    "ref": {
+      "projectId": "proj-1",
+      "kind": "ledger_entry",
+      "id": "ev-1",
+      "schemaId": "urn:factory:evidence:EvidenceBody:1",
+      "labels": {
+        "untrusted": false,
+        "sensitive": false,
+        "uSources": [],
+        "sSources": []
+      },
+      "provenanceRef": "prov-1"
+    },
+    "body": {
+      "variant": "decision",
+      "statement": "Fold entry standing over follow-up entries.",
+      "basis": {
+        "variant": "reported"
+      },
+      "rationale": "Preserves append-only history.",
+      "evidence": [
+        {
+          "variant": "citation",
+          "citationId": "cite-1",
+          "quote": "exact words"
+        }
+      ]
+    },
+    "producer": {
+      "instanceId": "inst-1",
+      "actorId": "run-1",
+      "kind": "run"
+    },
+    "observedAt": "2026-12-22T10:01:00.000Z",
+    "committedAt": "2026-12-22T10:01:02.000Z",
+    "standing": "user_confirmed",
+    "disputed": false,
+    "followUps": [
+      {
+        "entryId": "ev-2",
+        "relation": "confirms",
+        "authority": "owner",
+        "effective": true,
+        "producer": {
+          "instanceId": "inst-1",
+          "actorId": "owner-1",
+          "kind": "human"
+        },
+        "observedAt": "2026-12-22T10:03:00.000Z",
+        "citationId": "cite-1"
+      }
+    ],
+    "labels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    }
+  }
+}

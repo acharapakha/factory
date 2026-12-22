@@ -1,0 +1,27 @@
+{
+  "description": "Missing assignmentId: rejected before hashing",
+  "input": {
+    "projectId": "proj-1",
+    "logicalTurnSeq": 1,
+    "input": {
+      "variant": "claim",
+      "statement": "Unit tests pass on the task branch.",
+      "basis": {
+        "variant": "reported"
+      },
+      "evidence": [
+        {
+          "variant": "command",
+          "command": "pnpm test",
+          "exitCode": 0,
+          "excerpt": "12 passed",
+          "output": {
+            "kind": "artifact",
+            "id": "art-1"
+          }
+        }
+      ]
+    }
+  },
+  "rejected": true
+}

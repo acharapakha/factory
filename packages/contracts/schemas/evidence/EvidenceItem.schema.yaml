@@ -1,0 +1,57 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:evidence:EvidenceItem:1
+title: EvidenceItem
+description: >-
+  One piece of supporting evidence attached to a stored ledger entry: a citation, a retrieved URL, a pinned
+  file line range, a command excerpt, a test outcome, or a stored project object reference.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, citationId]
+    properties:
+      variant: { const: citation }
+      citationId: { $ref: "urn:factory:common:Id:1" }
+      quote: { type: string, minLength: 1, maxLength: 2000 }
+  - type: object
+    additionalProperties: false
+    required: [variant, url, retrievedAt]
+    properties:
+      variant: { const: url }
+      url: { type: string, format: uri, maxLength: 2048 }
+      retrievedAt: { $ref: "urn:factory:common:Instant:1" }
+      quote: { type: string, minLength: 1, maxLength: 2000 }
+  - type: object
+    additionalProperties: false
+    required: [variant, repo, commit, path, startLine, endLine]
+    properties:
+      variant: { const: file }
+      repo: { type: string, minLength: 1, maxLength: 512 }
+      commit: { type: string, minLength: 1, maxLength: 128 }
+      path: { type: string, minLength: 1, maxLength: 1024 }
+      startLine: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      endLine: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  - type: object
+    additionalProperties: false
+    required: [variant, command, exitCode, excerpt]
+    properties:
+      variant: { const: command }
+      command: { type: string, minLength: 1, maxLength: 4000 }
+      exitCode: { type: integer, minimum: -2147483648, maximum: 2147483647 }
+      excerpt: { type: string, maxLength: 4000 }
+      output: { $ref: "urn:factory:common:Ref:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, name, outcome]
+    properties:
+      variant: { const: test }
+      name: { type: string, minLength: 1, maxLength: 1024 }
+      outcome: { type: string, enum: [passed, failed] }
+      report: { $ref: "urn:factory:common:Ref:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, ref]
+    properties:
+      variant: { const: object }
+      ref: { $ref: "urn:factory:common:Ref:1" }
