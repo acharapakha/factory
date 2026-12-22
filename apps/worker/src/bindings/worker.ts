@@ -1,13 +1,12 @@
+import { fileURLToPath } from "node:url";
 import type { ImplementedActivity, ProjectId } from "@acharapakha/factory-contracts";
 import {
   assertNamespaceMode,
-  type CreateWorkersConfig,
-  createWorkers,
+  bundleWorkflows,
   NAMESPACE_MODE_PER_PROJECT,
   projectNamespace,
   type SupportedNamespaceMode,
-  type WorkerFactory,
-  type WorkerGroup,
+  type WorkerRegistration,
 } from "@acharapakha/factory-platform/temporal";
 
 export interface WorkerShellConfig {
@@ -37,26 +36,20 @@ export function parseWorkerConfig(env: Readonly<Record<string, string | undefine
   return { temporalAddress, namespaceMode, projectIds, ...(buildId !== undefined ? { buildId } : {}) };
 }
 
-export interface StartWorkerShellOptions {
-  readonly activities: readonly ImplementedActivity[];
-  readonly connection?: CreateWorkersConfig["connection"] | undefined;
-  readonly workerFactory?: WorkerFactory | undefined;
-}
-
-/** Creates one control worker per configured project on `CONTROL_QUEUE`. */
-export async function startWorkerShell(
+/**
+ * Bundles the feature workflows and registers one control worker per configured project. A build ID
+ * pins its workflows to this build; new items start on it once it is the deployment's current version.
+ */
+export async function controlRegistrations(
   config: WorkerShellConfig,
-  options: StartWorkerShellOptions,
-): Promise<WorkerGroup> {
-  return createWorkers({
-    connection: options.connection,
-    namespaceMode: config.namespaceMode,
-    workerFactory: options.workerFactory,
-    registrations: config.projectIds.map((projectId) => ({
-      role: "control" as const,
-      projectId,
-      activities: options.activities,
-      ...(config.buildId !== undefined ? { buildId: config.buildId } : {}),
-    })),
-  });
+  activities: readonly ImplementedActivity[],
+): Promise<WorkerRegistration[]> {
+  const workflowBundle = await bundleWorkflows(fileURLToPath(new URL("./workflows.ts", import.meta.url)));
+  return config.projectIds.map((projectId) => ({
+    role: "control",
+    projectId,
+    workflowBundle,
+    activities,
+    ...(config.buildId !== undefined ? { buildId: config.buildId } : {}),
+  }));
 }

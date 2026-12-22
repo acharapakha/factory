@@ -25,7 +25,7 @@ export const unverified = [
   "Feature query rights",
   "Project provisioning",
   "Live run-token lookup and fencing, checkpoint races and activity crash recovery",
-  "Temporal shared-mode routing, history and delivery, source binding and ingress replay",
+  "Temporal routing, history and delivery in both modes, source binding and ingress replay",
   "Sandbox mounts, runner logins and session visibility",
   "Scoped search and resource leasing, telemetry canaries and secret scanning",
   "Quarantine and rebuild visibility, remediation and restore before admission",

@@ -1,25 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 
 const P1 = "11111111-aaaa-4111-8111-111111111111";
-const FORBIDDEN_KEYS = [
-  "PGHOST",
-  "PGPORT",
-  "PGDATABASE",
-  "PGUSER",
-  "PGPASSWORD",
-  "DATABASE_URL",
-  "NATS_SERVERS",
-  "NATS_URL",
-  "NATS_CREDENTIALS",
-  "NATS_CREDS",
-  "NATS_PROVISIONING",
-  "TEMPORAL_API_KEY",
-  "TEMPORAL_ADMIN_CREDENTIALS",
-  "FACTORY_SECRETS_ROOT",
-] as const;
-
 function runRunner(env: Readonly<Record<string, string>>): { status: number | null; stdout: string; stderr: string } {
   const result = spawnSync(process.execPath, ["src/main.ts"], {
     cwd: new URL("../", import.meta.url),
@@ -30,20 +14,38 @@ function runRunner(env: Readonly<Record<string, string>>): { status: number | nu
 }
 
 describe("apps/runner process isolation and startup", () => {
-  // Why: the runner must never receive database, NATS, secret-store root, or general Temporal credentials.
-  test("refuses database, NATS, secrets-root, and general Temporal login env vars without leaking their values", () => {
-    const canary = "synthetic-forbidden-credential-value";
-    for (const key of FORBIDDEN_KEYS) {
-      const out = runRunner({
-        FACTORY_HOST_ID: "mac-1",
-        FACTORY_PROJECTS: P1,
-        [key]: canary,
-      });
-      assert.equal(out.status, 1, `expected runner to exit 1 when ${key} is set`);
-      assert.equal(out.stdout, "");
-      assert.ok(out.stderr.includes(key), `expected stderr to name ${key}: ${out.stderr}`);
-      assert.ok(!out.stderr.includes(canary), `stderr leaked credential value for ${key}`);
-    }
+  // Why: the runner must not reach the database, NATS or the secret store. The names are those the local deployment
+  // sets, and one nobody has thought of: only an allowlist refuses that.
+  test("refuses every variable that is not on the allowlist, without showing its value", () => {
+    const canary = "synthetic-credential-value";
+    const compose = readFileSync(new URL("../../../deploy/local/compose.yaml", import.meta.url), "utf8");
+    const deployed = [...compose.matchAll(/^\s+(\w*(?:PASSWORD|PWD|USER))\s*:/gm)].flatMap((match) => match[1] ?? []);
+    assert.ok(deployed.includes("FACTORY_APP_PASSWORD"));
+    const others = ["DATABASE_URL", "NATS_PROVISIONING", "FACTORY_SECRETS_ROOT", "TEMPORAL_API_KEY", "SOME_NEW_TOKEN"];
+    const names = [...new Set([...deployed, ...others])];
+    const out = runRunner({
+      FACTORY_HOST_ID: "mac-1",
+      FACTORY_PROJECTS: P1,
+      ...Object.fromEntries(names.map((name) => [name, canary])),
+    });
+    assert.equal(out.status, 1);
+    assert.equal(out.stdout, "");
+    for (const name of names) assert.match(out.stderr, new RegExp(`\\b${name}\\b`));
+    assert.ok(!out.stderr.includes(canary));
+  });
+
+  // Why: a runner without activities would look alive and do nothing.
+  test("refuses to start without host activities and names what is missing", () => {
+    const { PATH = "", HOME = "" } = process.env;
+    const out = runRunner({
+      PATH,
+      HOME,
+      FACTORY_HOST_ID: "mac-1",
+      FACTORY_PROJECTS: P1,
+      TEMPORAL_ADDRESS: "127.0.0.1:1",
+    });
+    assert.equal(out.status, 1);
+    assert.match(out.stderr, new RegExp(`no host activities are registered for proj-${P1} on queue "run.mac-1"`));
   });
 
   // Why: the runner must refuse shared namespace mode and missing or invalid host IDs before connecting.

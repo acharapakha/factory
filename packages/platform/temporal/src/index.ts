@@ -3,8 +3,7 @@ export {
   clientFor,
   type ProjectTemporalClient,
   type StartedWorkflow,
-  type TemporalClientAdapter,
-  temporalClientAdapter,
+  type UpdateOutcome,
 } from "./client.ts";
 export {
   DispatchContractError,
@@ -14,33 +13,30 @@ export {
   dispatchSink,
 } from "./dispatch.ts";
 export { type EnsureNamespaceOptions, ensureProjectNamespace } from "./namespace.ts";
+export { type ContractKind, type ContractPlaces, contractPlaces, type StartName } from "./places.ts";
 export {
   assertNamespaceMode,
   buildRoute,
-  DEPLOYMENT_NAME,
-  humanStepWorkflowId,
   NAMESPACE_MODE_PER_PROJECT,
-  parseWorkflowIdTarget,
   projectNamespace,
-  type RouteExpectation,
   RouteMismatchError,
   type RouteTarget,
-  reconcilerWorkflowId,
-  runWorkflowId,
   type SupportedNamespaceMode,
-  verifyPayloadIds,
   verifyRoute,
+  type WorkflowKind,
   type WorkflowRoute,
-  workItemWorkflowId,
+  type WorkflowTarget,
 } from "./routes.ts";
 export {
-  type ActivityContextInfo,
+  type ActivityContext,
   type ActivityGuardBinding,
+  bundleWorkflows,
   type CreateWorkersConfig,
-  connectWorker,
   createActivityGuardInterceptor,
   createWorkers,
+  DEPLOYMENT_NAME,
   type ManagedWorker,
+  runWorkers,
   type WorkerCreateParams,
   type WorkerDescriptor,
   type WorkerFactory,

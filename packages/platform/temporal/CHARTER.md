@@ -12,6 +12,7 @@ external:
       reason: Non-retryable ApplicationFailure mapping for contract and route refusals,
     }
   - { name: "@temporalio/worker", verdict: direct, reason: Create Temporal workers and activity interceptors }
+  - { name: "@temporalio/workflow", verdict: direct, dev: true, reason: Workflows of the live test }
 ---
 
 # platform-temporal (platform)
@@ -20,19 +21,26 @@ Owns per-project Temporal routing, namespace provisioning, scoped project client
 
 ## Boundary
 
-- **Owns:** route derivation (`proj-<projectId>`, local workflow IDs, `control` and `run.<hostId>` queues), route and payload identity verification, `ensureProjectNamespace`, `clientFor`, `dispatchSink`, `createWorkers`, and the activity route/contract guard interceptor.
+- **Owns:** route derivation (`proj-<projectId>`, canonical workflow IDs, the `control` and `run.<hostId>` queues), the declared places where each contract names its project and workflow, `ensureProjectNamespace`, `clientFor`, `dispatchSink`, `createWorkers`, `runWorkers`, and the guard that runs before every activity.
 - **Does not own:** workflow or activity implementations (features), outbox polling or retries (relay), database connections, or workflow bundle allowlists (boundaries tooling).
 - **May import:** `contracts` (including `./temporal`) and the official Temporal TypeScript SDK packages.
 
 ## Interface
 
 - `assertNamespaceMode(mode)`: accepts `"per_project"`, refuses `"shared"` and unknown values.
-- `projectNamespace(projectId)`, `workItemWorkflowId(itemId)`, `runWorkflowId(runId)`, `humanStepWorkflowId(stepId)`, `reconcilerWorkflowId(projectId)`.
-- `buildRoute(target)` and `verifyRoute(route, expected)`: derive and check immutable per-project routes with no fallback namespace.
+- `buildRoute(target)`: the one route of a work item, run, human step or reconciler. `verifyRoute(route)` derives a stored route again from its project and workflow ID, refuses any difference, and returns its target. All workflows use the `control` queue.
 - `ensureProjectNamespace(connection, projectId, options?)`: idempotently registers `proj-<projectId>` and verifies it is registered.
-- `clientFor(connection, projectId, options?)`: returns a project-scoped client that verifies route, queue, namespace and payload IDs on every `start`, `signal`, `signalWithStart`, `update`, `describe` and `result`.
-- `dispatchSink(resolveClient)`: dispatches only declared contracts (`signal`, `update`, `start`) after contract schema validation and route/ID verification; rejects undeclared contracts or invalid inputs with `DispatchContractError` before contacting Temporal.
-- `createWorkers(config)`: creates verified control (`control`) and host (`run.<hostId>`) workers using `registerActivities`, activity route/contract interceptors, checked workflow bundles, and optional pinned deployment versioning (`factory-worker`). Refuses `"shared"` mode and duplicate registrations.
+- `clientFor(connection, projectId, options?)`: a client that holds only its project's namespace. Before every call it checks the route, that the contract is declared for that workflow, and the IDs at the contract's declared places. An Update uses the command's `commandKey` as its Update ID. When no result comes before the deadline (`updateTimeoutMs`) the outcome is `uncertain`, and sending the same command again returns the result without applying it twice.
+- `dispatchSink(resolveClient)`: sends only declared contracts whose stored input is valid. An undeclared contract, an unknown intent kind or an invalid input is a `DispatchContractError` before Temporal is contacted.
+- `createWorkers(config)`: control and host workers. Refuses `"shared"` mode, duplicate queues, an empty activity list and an activity declared for the other role. Control workers can be pinned to a build (`factory-worker`); host workers are never versioned. When one worker fails, the group stops the others and `run` rejects with the first error.
+- `runWorkers(address, config)`: the life of a worker process, from the checks to the closed connection. `bundleWorkflows(path)` makes the workflow bundle.
+- The activity guard checks namespace, queue, calling workflow and the payload's IDs, and takes the SDK's client away from the activity.
+
+## Limits
+
+- Some contracts name no project, or name a run but not the item that receives it. The guard can compare only what the contract names; the namespace separates the projects.
+- Promotion workflows have no canonical ID yet, so contracts that only they use are refused.
+- The checks run in our own processes. A Temporal server without authorization lets any process that reaches it use every namespace.
 
 ## State
 

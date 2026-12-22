@@ -12,6 +12,8 @@
   },
   "dependencies": {
     "@acharapakha/factory-contracts": "workspace:*",
-    "@acharapakha/factory-platform": "workspace:*"
+    "@acharapakha/factory-features": "workspace:*",
+    "@acharapakha/factory-platform": "workspace:*",
+    "@temporalio/workflow": "^1.28.0"
   }
 }

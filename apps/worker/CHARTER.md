@@ -2,8 +2,9 @@
 kind: app
 name: worker
 purpose: Start control workers for project workflows and control activities.
-imports: [contracts, platform-temporal]
-external: []
+imports: [contracts, feature-human-desk, feature-pipeline, feature-session, platform-temporal]
+external:
+  - { name: "@temporalio/workflow", verdict: direct, reason: Temporal's bundler resolves it from the bundle's entry }
 ---
 
 # worker (app)
@@ -12,11 +13,14 @@ Purpose: Start control workers for project workflows and control activities.
 
 ## Boundary
 
-Owns control-worker process startup, environment parsing, and binding the registered control activities and workflow bundle onto per-project `control` queues. Later slices append feature workflows, control activities, database bindings and the outbox relay.
+Owns control-worker process startup, environment parsing, and binding the features' workflows and control activities onto per-project `control` queues. The workflows and activities themselves belong to the features.
 
 ## Interface
 
-`pnpm start` reads `TEMPORAL_ADDRESS` (default `127.0.0.1:7233`), `FACTORY_PROJECTS` (comma-separated project IDs), optional `FACTORY_NAMESPACE_MODE` (default `per_project`; `shared` is refused at start), and optional `FACTORY_WORKFLOW_BUILD`. Shuts down workers on `SIGINT` and `SIGTERM`.
+`pnpm start` reads `TEMPORAL_ADDRESS` (default `127.0.0.1:7233`), `FACTORY_PROJECTS` (comma-separated project IDs), optional `FACTORY_NAMESPACE_MODE` (default `per_project`; `shared` is refused at start), and optional `FACTORY_WORKFLOW_BUILD`, which pins workflows to that build. The process stops its workers on `SIGINT` and `SIGTERM`, and stops all of them when one fails.
+
+- `src/bindings/workflows.ts` lists the feature workflows and is the entry of the one workflow bundle.
+- `src/bindings/activities.ts` lists the control activities. A feature adds its own there. **The list is empty today, so the worker refuses to start** and names the missing registrations.
 
 ## State
 

@@ -1,53 +1,53 @@
 import type { ImplementedActivity, ProjectId } from "@acharapakha/factory-contracts";
 import {
   assertNamespaceMode,
-  type CreateWorkersConfig,
-  createWorkers,
   NAMESPACE_MODE_PER_PROJECT,
   projectNamespace,
   type SupportedNamespaceMode,
-  type WorkerFactory,
-  type WorkerGroup,
+  type WorkerRegistration,
 } from "@acharapakha/factory-platform/temporal";
 
-/**
- * Environment variables that a host runner must never receive: database credentials, NATS
- * broker access, service secret roots, or general/admin Temporal logins.
- */
-export const FORBIDDEN_RUNNER_ENV = [
-  "PGHOST",
-  "PGPORT",
-  "PGDATABASE",
-  "PGUSER",
-  "PGPASSWORD",
-  "DATABASE_URL",
-  "NATS_SERVERS",
-  "NATS_URL",
-  "NATS_CREDENTIALS",
-  "NATS_CREDS",
-  "NATS_PROVISIONING",
-  "TEMPORAL_API_KEY",
-  "TEMPORAL_ADMIN_CREDENTIALS",
-  "FACTORY_SECRETS_ROOT",
-] as const;
+/** The only variables a runner may be started with: its own settings and what a plain login shell sets. */
+const ALLOWED_ENV: ReadonlySet<string> = new Set([
+  "FACTORY_HOST_ID",
+  "FACTORY_NAMESPACE_MODE",
+  "FACTORY_PROJECTS",
+  "TEMPORAL_ADDRESS",
+  "HOME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "LOGNAME",
+  "OLDPWD",
+  "PATH",
+  "PWD",
+  "SHELL",
+  "SHLVL",
+  "TERM",
+  "TMPDIR",
+  "TZ",
+  "USER",
+  "_",
+  // macOS sets these on every process it starts.
+  "__CF_USER_TEXT_ENCODING",
+  "XPC_FLAGS",
+  "XPC_SERVICE_NAME",
+]);
 
 export interface RunnerShellConfig {
   readonly hostId: string;
   readonly temporalAddress: string;
   readonly namespaceMode: SupportedNamespaceMode;
   readonly projectIds: readonly ProjectId[];
-  readonly buildId?: string;
 }
 
 const HOST_ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
 
-/** Parses and validates host-runner config. Fails closed on forbidden credentials or `shared` mode. */
+/** Parses and validates host-runner config. Refuses any variable that isn't on the allowlist, by name only. */
 export function parseRunnerConfig(env: Readonly<Record<string, string | undefined>>): RunnerShellConfig {
-  for (const key of FORBIDDEN_RUNNER_ENV) {
-    const value = env[key];
-    if (value !== undefined && value.trim() !== "") {
-      throw new Error(`runner must not receive ${key}`);
-    }
+  const unexpected = Object.keys(env).filter((name) => !ALLOWED_ENV.has(name));
+  if (unexpected.length > 0) {
+    throw new Error(`runner must not receive ${unexpected.sort().join(", ")}; start it with a clean environment`);
   }
 
   const namespaceMode = assertNamespaceMode(env.FACTORY_NAMESPACE_MODE?.trim() || NAMESPACE_MODE_PER_PROJECT);
@@ -68,31 +68,13 @@ export function parseRunnerConfig(env: Readonly<Record<string, string | undefine
   for (const projectId of projectIds) {
     projectNamespace(projectId);
   }
-  const buildId = env.FACTORY_WORKFLOW_BUILD?.trim() || undefined;
-  return { hostId, temporalAddress, namespaceMode, projectIds, ...(buildId !== undefined ? { buildId } : {}) };
+  return { hostId, temporalAddress, namespaceMode, projectIds };
 }
 
-export interface StartRunnerShellOptions {
-  readonly activities: readonly ImplementedActivity[];
-  readonly connection?: CreateWorkersConfig["connection"] | undefined;
-  readonly workerFactory?: WorkerFactory | undefined;
-}
-
-/** Creates one host-activity worker per configured project on `run.<hostId>` with no workflows. */
-export async function startRunnerShell(
+/** One unversioned host worker per configured project on `run.<hostId>`, with no workflows. */
+export function hostRegistrations(
   config: RunnerShellConfig,
-  options: StartRunnerShellOptions,
-): Promise<WorkerGroup> {
-  return createWorkers({
-    connection: options.connection,
-    namespaceMode: config.namespaceMode,
-    workerFactory: options.workerFactory,
-    registrations: config.projectIds.map((projectId) => ({
-      role: "host" as const,
-      projectId,
-      hostId: config.hostId,
-      activities: options.activities,
-      ...(config.buildId !== undefined ? { buildId: config.buildId } : {}),
-    })),
-  });
+  activities: readonly ImplementedActivity[],
+): WorkerRegistration[] {
+  return config.projectIds.map((projectId) => ({ role: "host", projectId, hostId: config.hostId, activities }));
 }

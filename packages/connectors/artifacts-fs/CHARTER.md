@@ -10,7 +10,7 @@ external: []
 
 # connector-artifacts-fs (connector)
 
-Stores content-addressed project artifacts under `<root>/projects/<uuid>/artifacts/sha256/<hex>` with strict containment, private staging, and digest verification on both write and read.
+Stores content-addressed project artifacts under `<root>/projects/<uuid>/artifacts/sha256/<hex>` with private staging and digest verification on both write and read.
 
 ## Boundary
 
@@ -21,13 +21,19 @@ Stores content-addressed project artifacts under `<root>/projects/<uuid>/artifac
 ## Interface
 
 - `fsArtifactStore({ root, forbiddenRoots?, fs? }): ArtifactStore`.
-  - `root` must be an absolute, canonical path (no links) to an existing `0700` directory owned by the effective service user, outside any `forbiddenRoots` (such as sandbox-writable paths) and with safe ancestor permissions. A relative `root` throws.
-  - `forbiddenRoots` lists absolute directory roots that may never contain or equal `root` (such as sandbox-writable folders).
-  - `fs` is a test seam (`ArtifactFileSystem`, default `nodeArtifactFileSystem`) for fault and swap injection.
-- `put(projectId, bytes, expectedDigest?)` writes privately to a `0600` exclusive non-followed temporary file in the project's `sha256` folder, verifies the written bytes' SHA-256 digest and `nlink === 1`, re-verifies every parent folder's device/inode/mode/owner, publishes atomically via `rename`, and syncs the parent directory.
-- `get(projectId, digest)` opens without following links, verifies regular file, mode `0600`, `nlink === 1`, descriptor identity against `lstat`, unchanged parent chain, and SHA-256 digest before returning bytes.
-- `has(projectId, digest)` verifies the full parent chain and target file safety without following links.
-- Refuses traversal, absolute segments, sibling-prefix paths, symlinks, hard links, mid-call parent swaps, tampered bytes, and non-POSIX platforms.
+  - `root` must be an absolute, canonical path (no links) to an existing `0700` directory owned by the effective service user, outside any `forbiddenRoots` and below no directory that other users can write (unless it is sticky). A relative `root` throws.
+  - `forbiddenRoots` lists absolute directory roots that may never contain or equal `root` (such as sandbox-writable folders). One that can't be resolved, other than an absent one, makes the store unavailable.
+  - `fs` is a test seam (`ArtifactFileSystem`, default `nodeArtifactFileSystem`) for fault injection.
+- `put(projectId, bytes, expectedDigest?)` writes to a private `0600` staging file, syncs it, reads it back against the digest, publishes it with `rename`, and syncs every folder from the file up to the root. It succeeds only after all of that; a failed sync is an `io` error, and the caller puts again.
+- `get(projectId, digest)` opens without following links, checks the open file (regular, `0600`, own user, one link) and returns bytes only when they match the digest.
+- `has(projectId, digest)` checks the folders and the file, not the digest.
+- Refuses traversal, absolute segments, sibling-prefix paths, symlinks, hard links, tampered bytes, and non-POSIX platforms.
+
+## Limit
+
+The folder is private to the service user and is never mounted into a sandbox. A process that runs as that user can replace folders and files between two steps of a call: Node has no calls that work relative to an open folder, so the store does not claim to stop it. Even then `get` returns only bytes that match the digest.
+
+A crash can leave a `.tmp.*` staging file behind. It is never returned, and nothing removes it.
 
 ## State
 

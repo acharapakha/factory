@@ -2,14 +2,13 @@
 //
 // Layout: <root>/projects/<uuid>/artifacts/sha256/<hex>
 // Every directory from <root> down is 0700 and every artifact file is 0600, owned by the
-// process's effective uid. Writes stage privately (O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW),
-// verify SHA-256 and nlink === 1, re-check every parent folder's device/inode/mode/owner,
-// then publish atomically via rename and directory fsync. Reads open with O_NOFOLLOW, verify
-// descriptor identity, nlink === 1, unchanged parent chain, and SHA-256 before returning bytes.
+// process's effective uid. A write stages privately, reads the staged bytes back against the
+// digest, renames, and syncs every directory on the path. A read checks the file and the digest.
+// A process of the same user can change these folders at any time; see "Limit" in the charter.
 
 import { createHash, randomBytes } from "node:crypto";
 import { constants, promises } from "node:fs";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   ARTIFACT_DIGEST,
   ARTIFACT_PROJECT_ID,
@@ -23,8 +22,6 @@ import {
 
 /** Subset of fs.Stats read by the store. */
 export interface ArtifactFileStatus {
-  readonly dev: number;
-  readonly ino: number;
   readonly mode: number;
   readonly uid: number;
   readonly nlink: number;
@@ -38,17 +35,15 @@ export interface ArtifactOpenFile {
   stat(): Promise<ArtifactFileStatus>;
   readFile(): Promise<Uint8Array>;
   writeFile(data: Uint8Array): Promise<void>;
-  chmod(mode: number): Promise<void>;
   sync(): Promise<void>;
   close(): Promise<void>;
 }
 
-/** File-system operations seam; tests inject faults or mid-call folder swaps here. */
+/** File-system operations seam; tests inject faults here. */
 export interface ArtifactFileSystem {
   lstat(path: string): Promise<ArtifactFileStatus>;
   realpath(path: string): Promise<string>;
   mkdir(path: string, mode: number): Promise<void>;
-  chmod(path: string, mode: number): Promise<void>;
   open(path: string, flags: number, mode?: number): Promise<ArtifactOpenFile>;
   rename(from: string, to: string): Promise<void>;
   unlink(path: string): Promise<void>;
@@ -60,7 +55,6 @@ export const nodeArtifactFileSystem: ArtifactFileSystem = {
   mkdir: async (path, mode) => {
     await promises.mkdir(path, { mode });
   },
-  chmod: (path, mode) => promises.chmod(path, mode),
   open: (path, flags, mode) => promises.open(path, flags, mode),
   rename: (from, to) => promises.rename(from, to),
   unlink: (path) => promises.unlink(path),
@@ -71,7 +65,7 @@ export interface FsArtifactStoreOptions {
   readonly root: string;
   /** Absolute directory roots that may never contain or equal `root` (e.g. sandbox-writable paths). */
   readonly forbiddenRoots?: readonly string[];
-  /** Test seam for fault and swap injection. Default: {@link nodeArtifactFileSystem}. */
+  /** Test seam for fault injection. Default: {@link nodeArtifactFileSystem}. */
   readonly fs?: ArtifactFileSystem;
 }
 
@@ -79,8 +73,7 @@ const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 const MODE_BITS = 0o7777;
 const STICKY_BIT = 0o1000;
-const WORLD_WRITE = 0o002;
-const GROUP_WRITE = 0o020;
+const SHARED_WRITE = 0o022;
 
 const CAPABILITIES: ArtifactStoreCapabilities = {
   port: "artifact-store",
@@ -92,15 +85,6 @@ const CAPABILITIES: ArtifactStoreCapabilities = {
 type Outcome<T> = ArtifactStoreResult<T>;
 const ok = <T>(value: T): Outcome<T> => ({ ok: true, value });
 const fail = (error: ArtifactStoreError): Outcome<never> => ({ ok: false, error });
-
-interface DirSnapshot {
-  readonly path: string;
-  readonly rel: string;
-  readonly dev: number;
-  readonly ino: number;
-  readonly mode: number;
-  readonly uid: number;
-}
 
 function errnoCode(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null) return undefined;
@@ -121,10 +105,6 @@ function isWithin(candidate: string, parent: string): boolean {
   return normCandidate.startsWith(prefix);
 }
 
-function sameIdentity(a: { readonly dev: number; readonly ino: number }, b: ArtifactFileStatus): boolean {
-  return a.dev === b.dev && a.ino === b.ino;
-}
-
 /** Creates a local filesystem-backed {@link ArtifactStore}. */
 export function fsArtifactStore(options: FsArtifactStoreOptions): ArtifactStore {
   if (!isAbsolute(options.root)) {
@@ -132,20 +112,6 @@ export function fsArtifactStore(options: FsArtifactStoreOptions): ArtifactStore 
   }
   const root = resolve(options.root);
   const fs = options.fs ?? nodeArtifactFileSystem;
-  let putTail: Promise<void> = Promise.resolve();
-  const serializePut = async <T>(work: () => Promise<T>): Promise<T> => {
-    const prev = putTail;
-    let release!: () => void;
-    putTail = new Promise<void>((r) => {
-      release = r;
-    });
-    await prev;
-    try {
-      return await work();
-    } finally {
-      release();
-    }
-  };
   const forbiddenRoots = (options.forbiddenRoots ?? []).map((entry) => {
     if (!isAbsolute(entry)) throw new Error("forbidden artifact-store root must be an absolute path");
     return resolve(entry);
@@ -163,8 +129,15 @@ export function fsArtifactStore(options: FsArtifactStoreOptions): ArtifactStore 
       let canonicalForbidden = rawForbidden;
       try {
         canonicalForbidden = await fs.realpath(rawForbidden);
-      } catch {
-        // Keep resolved path when the forbidden folder does not exist yet.
+      } catch (error) {
+        // A folder that doesn't exist can't hold the root. Any other failure leaves that unknown.
+        if (errnoCode(error) !== "ENOENT") {
+          return fail({
+            kind: "insecure",
+            path: ".",
+            reason: `forbidden folder can't be resolved: ${errnoCode(error) ?? "io"}`,
+          });
+        }
       }
       if (isWithin(canonicalRoot, canonicalForbidden) || isWithin(root, rawForbidden)) {
         return fail({
@@ -193,11 +166,8 @@ export function fsArtifactStore(options: FsArtifactStoreOptions): ArtifactStore 
         return fail({ kind: "insecure", path: "..", reason: "ancestor above store root has untrusted owner" });
       }
       const mode = stat.mode & MODE_BITS;
-      if ((mode & WORLD_WRITE) !== 0 && (mode & STICKY_BIT) === 0) {
-        return fail({ kind: "insecure", path: "..", reason: "ancestor above store root is world-writable" });
-      }
-      if ((mode & GROUP_WRITE) !== 0 && stat.uid !== uid && stat.uid !== 0) {
-        return fail({ kind: "insecure", path: "..", reason: "ancestor above store root is group-writable" });
+      if ((mode & SHARED_WRITE) !== 0 && (mode & STICKY_BIT) === 0) {
+        return fail({ kind: "insecure", path: "..", reason: "ancestor above store root is writable by other users" });
       }
       const parent = dirname(current);
       if (parent === current) break;
@@ -206,7 +176,7 @@ export function fsArtifactStore(options: FsArtifactStoreOptions): ArtifactStore 
     return ok(undefined);
   }
 
-  async function checkRoot(uid: number): Promise<Outcome<DirSnapshot>> {
+  async function checkRoot(uid: number): Promise<Outcome<void>> {
     let stat: ArtifactFileStatus;
     try {
       stat = await fs.lstat(root);
@@ -233,68 +203,33 @@ export function fsArtifactStore(options: FsArtifactStoreOptions): ArtifactStore 
     }
     const forbiddenCheck = await checkForbiddenRoots(canonical);
     if (!forbiddenCheck.ok) return forbiddenCheck;
-    const ancestorCheck = await checkAncestors(uid);
-    if (!ancestorCheck.ok) return ancestorCheck;
-    return ok({ path: root, rel: ".", dev: stat.dev, ino: stat.ino, mode: stat.mode & MODE_BITS, uid: stat.uid });
+    return checkAncestors(uid);
   }
 
-  function validateProject(projectId: string): Outcome<void> {
-    if (!ARTIFACT_PROJECT_ID.test(projectId)) {
-      return fail({ kind: "invalid_project", projectId });
+  /** The project's artifact folders, from the root down. The project ID is a checked UUID, so none leaves the root. */
+  function projectDirs(projectId: string): readonly string[] {
+    const dirs = [root];
+    for (const segment of ["projects", projectId, "artifacts", "sha256"]) {
+      dirs.push(join(dirs[dirs.length - 1] ?? root, segment));
     }
-    return ok(undefined);
+    return dirs;
   }
 
-  function validateDigest(digest: string): Outcome<string> {
-    if (!ARTIFACT_DIGEST.test(digest)) {
-      return fail({ kind: "invalid_digest", digest });
-    }
-    return ok(digest.slice("sha256:".length));
-  }
-
-  function dirSegments(projectId: string): readonly string[] {
-    return ["projects", projectId, "artifacts", "sha256"];
-  }
-
-  /** Verifies every existing directory segment without following symlinks. */
-  async function verifyDirChain(
-    uid: number,
-    rootSnap: DirSnapshot,
-    segments: readonly string[],
-    createMissing: boolean,
-  ): Promise<Outcome<readonly DirSnapshot[] | null>> {
-    const chain: DirSnapshot[] = [rootSnap];
-    let current = root;
-    const relParts: string[] = [];
-    for (const seg of segments) {
-      current = join(current, seg);
-      relParts.push(seg);
-      const rel = relParts.join("/");
-      if (!isWithin(current, root)) {
-        return fail({ kind: "insecure", path: rel, reason: "path escapes store root" });
-      }
+  /** Checks every folder below the root without following links. A read stops at the first absent one. */
+  async function checkProjectDirs(uid: number, projectId: string, create: boolean): Promise<Outcome<void>> {
+    for (const dir of projectDirs(projectId).slice(1)) {
+      const rel = relative(root, dir);
       let stat: ArtifactFileStatus;
       try {
-        stat = await fs.lstat(current);
-      } catch (error) {
-        if (errnoCode(error) === "ENOENT") {
-          if (!createMissing) return ok(null);
-          try {
-            await fs.mkdir(current, DIR_MODE);
-            await fs.chmod(current, DIR_MODE);
-          } catch (mkdirError) {
-            if (errnoCode(mkdirError) !== "EEXIST") {
-              return fail({ kind: "io", message: `mkdir ${rel} failed: ${errnoCode(mkdirError) ?? "io"}` });
-            }
-          }
-          try {
-            stat = await fs.lstat(current);
-          } catch (retryError) {
-            return fail({ kind: "io", message: `lstat ${rel} failed: ${errnoCode(retryError) ?? "io"}` });
-          }
-        } else {
-          return fail({ kind: "io", message: `lstat ${rel} failed: ${errnoCode(error) ?? "io"}` });
+        if (create) {
+          await fs.mkdir(dir, DIR_MODE).catch((error: unknown) => {
+            if (errnoCode(error) !== "EEXIST") throw error;
+          });
         }
+        stat = await fs.lstat(dir);
+      } catch (error) {
+        if (!create && errnoCode(error) === "ENOENT") return ok(undefined);
+        return fail({ kind: "io", message: `folder ${rel} failed: ${errnoCode(error) ?? "io"}` });
       }
       if (stat.isSymbolicLink() || !stat.isDirectory()) {
         return fail({ kind: "insecure", path: rel, reason: "directory segment is a symlink or not a directory" });
@@ -305,67 +240,23 @@ export function fsArtifactStore(options: FsArtifactStoreOptions): ArtifactStore 
       if ((stat.mode & MODE_BITS) !== DIR_MODE) {
         return fail({ kind: "insecure", path: rel, reason: "directory segment must have mode 0700" });
       }
-      let real: string;
-      try {
-        real = await fs.realpath(current);
-      } catch (error) {
-        return fail({ kind: "insecure", path: rel, reason: `realpath failed: ${errnoCode(error) ?? "io"}` });
-      }
-      if (real !== current || !isWithin(real, root)) {
-        return fail({ kind: "insecure", path: rel, reason: "directory segment resolved outside canonical path" });
-      }
-      chain.push({ path: current, rel, dev: stat.dev, ino: stat.ino, mode: stat.mode & MODE_BITS, uid: stat.uid });
-    }
-    return ok(chain);
-  }
-
-  /** Re-verifies every directory in `chain` still has the exact same device, inode, mode and owner. */
-  async function reverifyDirChain(chain: readonly DirSnapshot[]): Promise<Outcome<void>> {
-    for (const snap of chain) {
-      let stat: ArtifactFileStatus;
-      try {
-        stat = await fs.lstat(snap.path);
-      } catch (error) {
-        return fail({ kind: "insecure", path: snap.rel, reason: `parent recheck failed: ${errnoCode(error) ?? "io"}` });
-      }
-      if (
-        stat.isSymbolicLink() ||
-        !stat.isDirectory() ||
-        !sameIdentity(snap, stat) ||
-        stat.uid !== snap.uid ||
-        (stat.mode & MODE_BITS) !== snap.mode
-      ) {
-        return fail({ kind: "insecure", path: snap.rel, reason: "parent folder changed during operation" });
-      }
     }
     return ok(undefined);
   }
 
-  async function syncDir(dirPath: string): Promise<void> {
-    const flags = constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0);
-    let handle: ArtifactOpenFile | undefined;
-    try {
-      handle = await fs.open(dirPath, flags);
-      await handle.sync();
-    } catch {
-      // Best effort on filesystems that disallow fsync on directory descriptors.
-    } finally {
-      await handle?.close().catch(() => {});
+  /** Makes the published name durable, and every folder name above it: this or an earlier put may have made them. */
+  async function syncDirs(projectId: string): Promise<void> {
+    for (const dir of [...projectDirs(projectId)].reverse()) {
+      const handle = await fs.open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      try {
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
     }
   }
 
-  async function inspectExistingTarget(
-    targetPath: string,
-    relPath: string,
-    uid: number,
-  ): Promise<Outcome<"missing" | ArtifactFileStatus>> {
-    let stat: ArtifactFileStatus;
-    try {
-      stat = await fs.lstat(targetPath);
-    } catch (error) {
-      if (errnoCode(error) === "ENOENT") return ok("missing");
-      return fail({ kind: "io", message: `lstat ${relPath} failed: ${errnoCode(error) ?? "io"}` });
-    }
+  function checkFile(stat: ArtifactFileStatus, relPath: string, uid: number): Outcome<void> {
     if (stat.isSymbolicLink() || !stat.isFile()) {
       return fail({ kind: "insecure", path: relPath, reason: "artifact path is a symlink or not a regular file" });
     }
@@ -378,7 +269,68 @@ export function fsArtifactStore(options: FsArtifactStoreOptions): ArtifactStore 
     if (stat.nlink !== 1) {
       return fail({ kind: "insecure", path: relPath, reason: "unexpected hard link on artifact file" });
     }
-    return ok(stat);
+    return ok(undefined);
+  }
+
+  /** Whether a safe file is at `path`. A link or a file with other rights is an error. */
+  async function filePresent(path: string, relPath: string, uid: number): Promise<Outcome<boolean>> {
+    let stat: ArtifactFileStatus;
+    try {
+      stat = await fs.lstat(path);
+    } catch (error) {
+      if (errnoCode(error) === "ENOENT") return ok(false);
+      return fail({ kind: "io", message: `lstat ${relPath} failed: ${errnoCode(error) ?? "io"}` });
+    }
+    const checked = checkFile(stat, relPath, uid);
+    return checked.ok ? ok(true) : checked;
+  }
+
+  /** Reads the file at `path` through one descriptor and checks its safety and its digest. `null`: absent. */
+  async function readChecked(
+    path: string,
+    relPath: string,
+    uid: number,
+    digest: string,
+  ): Promise<Outcome<Uint8Array | null>> {
+    let handle: ArtifactOpenFile | undefined;
+    try {
+      // O_NONBLOCK: opening a named pipe must fail the file check, not wait for a writer.
+      handle = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const checked = checkFile(await handle.stat(), relPath, uid);
+      if (!checked.ok) return checked;
+      const bytes = Uint8Array.from(await handle.readFile());
+      const actual = sha256Digest(bytes);
+      return actual === digest ? ok(bytes) : fail({ kind: "digest_mismatch", expected: digest, actual });
+    } catch (error) {
+      const code = errnoCode(error);
+      if (code === "ENOENT") return ok(null);
+      if (code === "ELOOP" || code === "EMLINK") {
+        return fail({ kind: "insecure", path: relPath, reason: "artifact path is a symlink" });
+      }
+      return fail({ kind: "io", message: `read ${relPath} failed: ${code ?? "io"}` });
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+  }
+
+  interface Located {
+    readonly uid: number;
+    readonly path: string;
+    readonly relPath: string;
+  }
+
+  /** Checks the input, the root and the project's folders, and names the artifact's file. */
+  async function locate(projectId: string, digest: string, create: boolean): Promise<Outcome<Located>> {
+    if (!ARTIFACT_PROJECT_ID.test(projectId)) return fail({ kind: "invalid_project", projectId });
+    if (!ARTIFACT_DIGEST.test(digest)) return fail({ kind: "invalid_digest", digest });
+    const uid = effectiveUid();
+    if (!uid.ok) return uid;
+    const rootCheck = await checkRoot(uid.value);
+    if (!rootCheck.ok) return rootCheck;
+    const dirs = await checkProjectDirs(uid.value, projectId, create);
+    if (!dirs.ok) return dirs;
+    const relPath = join("projects", projectId, "artifacts", "sha256", digest.slice("sha256:".length));
+    return ok({ uid: uid.value, path: join(root, relPath), relPath });
   }
 
   return {
@@ -396,213 +348,57 @@ export function fsArtifactStore(options: FsArtifactStoreOptions): ArtifactStore 
     },
 
     async put(projectId: string, bytes: Uint8Array, expectedDigest?: string): Promise<Outcome<ArtifactRef>> {
-      return serializePut(async () => {
-        const pCheck = validateProject(projectId);
-        if (!pCheck.ok) return pCheck;
-        if (expectedDigest !== undefined) {
-          const dCheck = validateDigest(expectedDigest);
-          if (!dCheck.ok) return dCheck;
-        }
-        const uid = effectiveUid();
-        if (!uid.ok) return uid;
-        const rootCheck = await checkRoot(uid.value);
-        if (!rootCheck.ok) return rootCheck;
+      const digest = sha256Digest(bytes);
+      const size = bytes.byteLength;
+      if (expectedDigest !== undefined && expectedDigest !== digest) {
+        if (!ARTIFACT_DIGEST.test(expectedDigest)) return fail({ kind: "invalid_digest", digest: expectedDigest });
+        return fail({ kind: "digest_mismatch", expected: expectedDigest, actual: digest });
+      }
+      const located = await locate(projectId, digest, true);
+      if (!located.ok) return located;
+      const { uid, path, relPath } = located.value;
+      const existing = await filePresent(path, relPath, uid);
+      if (!existing.ok) return existing;
 
-        const actualDigest = sha256Digest(bytes);
-        if (expectedDigest !== undefined && actualDigest !== expectedDigest) {
-          return fail({ kind: "digest_mismatch", expected: expectedDigest, actual: actualDigest });
-        }
-        const hex = actualDigest.slice("sha256:".length);
-        const segments = dirSegments(projectId);
-        const chainResult = await verifyDirChain(uid.value, rootCheck.value, segments, true);
-        if (!chainResult.ok) return chainResult;
-        const chain = chainResult.value;
-        if (chain === null) return fail({ kind: "io", message: "could not create project artifact directories" });
-
-        const shaDir = chain[chain.length - 1];
-        if (shaDir === undefined) return fail({ kind: "io", message: "missing sha256 directory snapshot" });
-        const targetPath = join(shaDir.path, hex);
-        const relPath = `projects/${projectId}/artifacts/sha256/${hex}`;
-
-        // Check existing target if any: refuse symlinks, hard links, or wrong permissions before staging.
-        const existing = await inspectExistingTarget(targetPath, relPath, uid.value);
-        if (!existing.ok) return existing;
-
-        // Stage privately with O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW and mode 0600.
-        const tmpName = `.tmp.${process.pid}.${randomBytes(12).toString("hex")}`;
-        const tmpPath = join(shaDir.path, tmpName);
-        const openFlags = constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | (constants.O_NOFOLLOW ?? 0);
-        let handle: ArtifactOpenFile | undefined;
-        let createdTmp = false;
+      const staged = join(dirname(path), `.tmp.${process.pid}.${randomBytes(12).toString("hex")}`);
+      try {
+        const handle = await fs.open(
+          staged,
+          constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
+          FILE_MODE,
+        );
         try {
-          try {
-            handle = await fs.open(tmpPath, openFlags, FILE_MODE);
-            createdTmp = true;
-          } catch (error) {
-            const code = errnoCode(error);
-            if (code === "ELOOP" || code === "EMLINK") {
-              return fail({ kind: "insecure", path: relPath, reason: "symlink encountered during private staging" });
-            }
-            return fail({ kind: "io", message: `open staging file failed: ${code ?? "io"}` });
-          }
-
-          await handle.chmod(FILE_MODE);
           await handle.writeFile(bytes);
           await handle.sync();
-
-          const fdStat = await handle.stat();
-          if (!fdStat.isFile() || fdStat.uid !== uid.value || (fdStat.mode & MODE_BITS) !== FILE_MODE) {
-            return fail({ kind: "insecure", path: relPath, reason: "staging file failed permission or owner check" });
-          }
-          if (fdStat.nlink !== 1) {
-            return fail({ kind: "insecure", path: relPath, reason: "unexpected hard link on staging file" });
-          }
-
-          // Re-check staging file identity against lstat and verify parent chain before publish.
-          const pathStat = await fs.lstat(tmpPath);
-          if (pathStat.isSymbolicLink() || !sameIdentity(fdStat, pathStat) || pathStat.nlink !== 1) {
-            return fail({ kind: "insecure", path: relPath, reason: "staging file identity changed before publish" });
-          }
-          const recheck = await reverifyDirChain(chain);
-          if (!recheck.ok) return recheck;
-
-          // Verify digest of the staged file before publishing.
-          await handle.close();
-          handle = undefined;
-          let verifyHandle: ArtifactOpenFile | undefined;
-          try {
-            verifyHandle = await fs.open(tmpPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-            const verifyStat = await verifyHandle.stat();
-            if (!sameIdentity(fdStat, verifyStat) || verifyStat.nlink !== 1) {
-              return fail({
-                kind: "insecure",
-                path: relPath,
-                reason: "staging file changed during digest verification",
-              });
-            }
-            const stagedBytes = await verifyHandle.readFile();
-            const stagedDigest = sha256Digest(stagedBytes);
-            if (stagedDigest !== actualDigest) {
-              return fail({ kind: "digest_mismatch", expected: actualDigest, actual: stagedDigest });
-            }
-          } finally {
-            await verifyHandle?.close().catch(() => {});
-          }
-
-          // Final re-check of parent chain and target safety immediately before atomic publish.
-          const finalRecheck = await reverifyDirChain(chain);
-          if (!finalRecheck.ok) return finalRecheck;
-          const targetBeforePublish = await inspectExistingTarget(targetPath, relPath, uid.value);
-          if (!targetBeforePublish.ok) return targetBeforePublish;
-
-          await fs.rename(tmpPath, targetPath);
-          createdTmp = false;
-          await syncDir(shaDir.path);
-          return ok({ projectId, digest: actualDigest, size: bytes.byteLength });
-        } catch (error) {
-          return fail({ kind: "io", message: `artifact put failed: ${errnoCode(error) ?? "io"}` });
         } finally {
-          await handle?.close().catch(() => {});
-          if (createdTmp) {
-            await fs.unlink(tmpPath).catch(() => {});
-          }
+          await handle.close();
         }
-      });
-    },
-
-    async get(projectId: string, digest: string): Promise<Outcome<Uint8Array>> {
-      const pCheck = validateProject(projectId);
-      if (!pCheck.ok) return pCheck;
-      const hexResult = validateDigest(digest);
-      if (!hexResult.ok) return hexResult;
-      const uid = effectiveUid();
-      if (!uid.ok) return uid;
-      const rootCheck = await checkRoot(uid.value);
-      if (!rootCheck.ok) return rootCheck;
-
-      const chainResult = await verifyDirChain(uid.value, rootCheck.value, dirSegments(projectId), false);
-      if (!chainResult.ok) return chainResult;
-      const chain = chainResult.value;
-      if (chain === null) return fail({ kind: "not_found", projectId, digest });
-
-      const shaDir = chain[chain.length - 1];
-      if (shaDir === undefined) return fail({ kind: "not_found", projectId, digest });
-      const targetPath = join(shaDir.path, hexResult.value);
-      const relPath = `projects/${projectId}/artifacts/sha256/${hexResult.value}`;
-
-      const preStat = await inspectExistingTarget(targetPath, relPath, uid.value);
-      if (!preStat.ok) return preStat;
-      if (preStat.value === "missing") return fail({ kind: "not_found", projectId, digest });
-
-      let handle: ArtifactOpenFile | undefined;
-      try {
-        try {
-          handle = await fs.open(targetPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-        } catch (error) {
-          const code = errnoCode(error);
-          if (code === "ENOENT") return fail({ kind: "not_found", projectId, digest });
-          if (code === "ELOOP" || code === "EMLINK") {
-            return fail({ kind: "insecure", path: relPath, reason: "artifact path is a symlink" });
-          }
-          return fail({ kind: "io", message: `open artifact failed: ${code ?? "io"}` });
-        }
-
-        const fdStat = await handle.stat();
-        if (!fdStat.isFile() || fdStat.uid !== uid.value || (fdStat.mode & MODE_BITS) !== FILE_MODE) {
-          return fail({ kind: "insecure", path: relPath, reason: "opened artifact failed permission or owner check" });
-        }
-        if (fdStat.nlink !== 1) {
-          return fail({ kind: "insecure", path: relPath, reason: "unexpected hard link on opened artifact" });
-        }
-
-        // Verify descriptor identity against lstat and re-verify parent chain after open.
-        const postStat = await inspectExistingTarget(targetPath, relPath, uid.value);
-        if (!postStat.ok) return postStat;
-        if (postStat.value === "missing" || !sameIdentity(fdStat, postStat.value)) {
-          return fail({ kind: "insecure", path: relPath, reason: "artifact changed during read" });
-        }
-        const recheck = await reverifyDirChain(chain);
-        if (!recheck.ok) return recheck;
-
-        const data = await handle.readFile();
-        const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
-        const actual = sha256Digest(bytes);
-        if (actual !== digest) {
-          return fail({ kind: "digest_mismatch", expected: digest, actual });
-        }
-        return ok(bytes);
+        const written = await readChecked(staged, relPath, uid, digest);
+        if (!written.ok) return written;
+        await fs.rename(staged, path);
+        await syncDirs(projectId);
+        return ok({ projectId, digest, size });
       } catch (error) {
-        return fail({ kind: "io", message: `read artifact failed: ${errnoCode(error) ?? "io"}` });
+        return fail({ kind: "io", message: `artifact put failed: ${errnoCode(error) ?? "io"}` });
       } finally {
-        await handle?.close().catch(() => {});
+        // Gone already when the rename succeeded.
+        await fs.unlink(staged).catch(() => {});
       }
     },
 
+    async get(projectId: string, digest: string): Promise<Outcome<Uint8Array>> {
+      const located = await locate(projectId, digest, false);
+      if (!located.ok) return located;
+      const { uid, path, relPath } = located.value;
+      const read = await readChecked(path, relPath, uid, digest);
+      if (!read.ok) return read;
+      return read.value === null ? fail({ kind: "not_found", projectId, digest }) : ok(read.value);
+    },
+
     async has(projectId: string, digest: string): Promise<Outcome<boolean>> {
-      const pCheck = validateProject(projectId);
-      if (!pCheck.ok) return pCheck;
-      const hexResult = validateDigest(digest);
-      if (!hexResult.ok) return hexResult;
-      const uid = effectiveUid();
-      if (!uid.ok) return uid;
-      const rootCheck = await checkRoot(uid.value);
-      if (!rootCheck.ok) return rootCheck;
-
-      const chainResult = await verifyDirChain(uid.value, rootCheck.value, dirSegments(projectId), false);
-      if (!chainResult.ok) return chainResult;
-      const chain = chainResult.value;
-      if (chain === null) return ok(false);
-
-      const shaDir = chain[chain.length - 1];
-      if (shaDir === undefined) return ok(false);
-      const targetPath = join(shaDir.path, hexResult.value);
-      const relPath = `projects/${projectId}/artifacts/sha256/${hexResult.value}`;
-
-      const stat = await inspectExistingTarget(targetPath, relPath, uid.value);
-      if (!stat.ok) return stat;
-      const recheck = await reverifyDirChain(chain);
-      if (!recheck.ok) return recheck;
-      return ok(stat.value !== "missing");
+      const located = await locate(projectId, digest, false);
+      if (!located.ok) return located;
+      return filePresent(located.value.path, located.value.relPath, located.value.uid);
     },
   };
 }

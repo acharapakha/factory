@@ -12,7 +12,7 @@ import {
   type UpdateName,
   updateNames,
 } from "@acharapakha/factory-contracts/temporal";
-import type { ProjectTemporalClient, StartedWorkflow } from "./client.ts";
+import type { ProjectTemporalClient, StartedWorkflow, UpdateOutcome } from "./client.ts";
 import { verifyRoute, type WorkflowRoute } from "./routes.ts";
 
 /** Raised when a dispatch intent names an undeclared contract or carries an invalid stored input. */
@@ -64,7 +64,7 @@ export type DispatchIntent =
 
 export type DispatchResult =
   | { readonly kind: "signal" }
-  | { readonly kind: "update"; readonly result: unknown }
+  | { readonly kind: "update"; readonly outcome: UpdateOutcome }
   | { readonly kind: "start"; readonly started: StartedWorkflow };
 
 export interface DispatchSink {
@@ -73,8 +73,8 @@ export interface DispatchSink {
 
 /**
  * Creates a typed dispatch sink that accepts only declared Temporal contracts and validates the
- * stored input against the contract schema and cross-field rules before verifying the route and
- * calling Temporal. Wrong or undeclared inputs are never sent.
+ * stored input against the contract schema and cross-field rules. The project's client then checks
+ * the receiver and the IDs. Wrong or undeclared inputs are never sent.
  */
 export function dispatchSink(resolveClient: (projectId: ProjectId) => ProjectTemporalClient): DispatchSink {
   return {
@@ -114,8 +114,8 @@ export function dispatchSink(resolveClient: (projectId: ProjectId) => ProjectTem
             const details = [...checked.schemaErrors, ...checked.violations.map((v) => `${v.rule}: ${v.what}`)];
             throw new DispatchContractError(intent.update, details);
           }
-          const result = await client.update(intent.route, intent.update, intent.payload);
-          return { kind: "update", result };
+          const outcome = await client.update(intent.route, intent.update, intent.payload);
+          return { kind: "update", outcome };
         }
 
         case "start": {
@@ -132,6 +132,12 @@ export function dispatchSink(resolveClient: (projectId: ProjectId) => ProjectTem
           }
           const started = await client.start(intent.route, intent.workflow, intent.input);
           return { kind: "start", started };
+        }
+
+        default: {
+          // Stored intents are data: a kind this build doesn't know must not pass as sent.
+          const kind = String(Reflect.get(intent, "kind"));
+          throw new DispatchContractError(kind, [`unknown intent kind "${kind}"`]);
         }
       }
     },

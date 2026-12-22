@@ -32,4 +32,12 @@ describe("apps/worker process startup", () => {
     assert.equal(badId.status, 1);
     assert.match(badId.stderr, /invalid projectId/i);
   });
+
+  // Why: without control activities a workflow would start and then wait forever for its first call. This message comes
+  // after the workflow bundle was built, so it also proves that every feature's workflows bundle together.
+  test("refuses to start without control activities and names what is missing", () => {
+    const out = runWorker({ FACTORY_PROJECTS: P1, TEMPORAL_ADDRESS: "127.0.0.1:1" });
+    assert.equal(out.status, 1);
+    assert.match(out.stderr, new RegExp(`no control activities are registered for proj-${P1} on queue "control"`));
+  });
 });

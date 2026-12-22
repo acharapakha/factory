@@ -1,120 +1,169 @@
-// Live Temporal integration test for per-project namespace isolation (I-06) and worker routing.
-// Requires a running Temporal server from deploy/local (use a separate Compose project name):
-//   COMPOSE_PROJECT_NAME=factory-4a-live deploy/local/stack.sh up
+// Live test against a Temporal server from deploy/local (use a separate Compose project name):
+//   COMPOSE_PROJECT_NAME=factory-temporal-live deploy/local/stack.sh up
 //   TEMPORAL_ADDRESS=127.0.0.1:7233 node --test packages/platform/temporal/tests/temporal.live.ts
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { implementActivity, type ProjectId } from "@acharapakha/factory-contracts";
+import { hostQueue } from "@acharapakha/factory-contracts/temporal";
+import { Context } from "@temporalio/activity";
 import { Connection } from "@temporalio/client";
-import { bundleWorkflowCode } from "@temporalio/worker";
+import { NativeConnection } from "@temporalio/worker";
 import {
   buildRoute,
+  bundleWorkflows,
   clientFor,
-  connectWorker,
   createWorkers,
+  DEPLOYMENT_NAME,
   ensureProjectNamespace,
-  RouteMismatchError,
+  runWorkers,
+  type WorkerRegistration,
 } from "../src/index.ts";
 
-const address = process.env.TEMPORAL_ADDRESS ?? `127.0.0.1:${process.env.TEMPORAL_PORT ?? "7233"}`;
+const address = process.env.TEMPORAL_ADDRESS ?? "127.0.0.1:7233";
+const WAIT_MS = 30_000;
 
-// Why: two projects using the exact same local item ID must run in isolated namespaces without cross-project access.
-test("two projects with the same item ID run in isolated namespaces without cross-project access", async (t) => {
-  const p1 = randomUUID() as ProjectId;
-  const p2 = randomUUID() as ProjectId;
-  const sharedItemId = "same-item-001";
-
-  const clientConn = await Connection.connect({ address });
-  t.after(() => clientConn.close());
-
-  const ns1 = await ensureProjectNamespace(clientConn, p1);
-  const ns2 = await ensureProjectNamespace(clientConn, p2);
-  assert.equal(ns1, `proj-${p1}`);
-  assert.equal(ns2, `proj-${p2}`);
-
-  const workflowBundle = await bundleWorkflowCode({
-    workflowsPath: fileURLToPath(new URL("./live-workflows.ts", import.meta.url)),
+/** Fails instead of waiting forever. The timer never outlives the work. */
+async function within<T>(what: string, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} took more than ${WAIT_MS} ms`)), WAIT_MS);
   });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
-  const workerConn = await connectWorker(address);
-  t.after(() => workerConn.close());
-
-  const group = await createWorkers({
-    connection: workerConn,
-    namespaceMode: "per_project",
-    registrations: [
-      { role: "control", projectId: p1, workflowBundle, activities: [] },
-      { role: "control", projectId: p2, workflowBundle, activities: [] },
-    ],
-  });
-
-  const runPromise = group.run();
-  t.after(async () => {
-    group.shutdown();
-    await runPromise;
-  });
-
-  const c1 = clientFor(clientConn, p1);
-  const c2 = clientFor(clientConn, p2);
-  const route1 = buildRoute({ kind: "work_item", projectId: p1, itemId: sharedItemId });
-  const route2 = buildRoute({ kind: "work_item", projectId: p2, itemId: sharedItemId });
-
-  // Cross-project route is refused locally before reaching Temporal.
-  await assert.rejects(() => c1.describe(route2), RouteMismatchError);
-  await assert.rejects(
-    () => c1.start(route2, "echoItemWorkflow", { projectId: p2, itemId: sharedItemId, canary: "cross" }),
-    RouteMismatchError,
-  );
-
-  // Both projects run the same local workflow ID (`wi/same-item-001`) with distinct canaries.
-  await c1.start(route1, "echoItemWorkflow", { projectId: p1, itemId: sharedItemId, canary: "canary-p1" });
-  await c2.start(route2, "echoItemWorkflow", { projectId: p2, itemId: sharedItemId, canary: "canary-p2" });
-
-  const out1 = await c1.result(route1);
-  const out2 = await c2.result(route2);
-  assert.deepEqual(out1, { projectId: p1, itemId: sharedItemId, canary: "canary-p1" });
-  assert.deepEqual(out2, { projectId: p2, itemId: sharedItemId, canary: "canary-p2" });
+const workflowBundle = await bundleWorkflows(fileURLToPath(new URL("./live-workflows.ts", import.meta.url)));
+const unused = implementActivity("pipeline.recordTransition.v1", async () => {
+  throw new Error("not called");
 });
 
-// Why: control and host workers must start cleanly on separate queues (`control` vs `run.<hostId>`) in the same project namespace.
-test("control worker and unversioned host runner poll separate queues in the same project namespace", async (t) => {
+/** Runs the workers until the test ends, then stops them before it closes what they use. */
+async function run(t: TestContext, registrations: readonly WorkerRegistration[]): Promise<Connection> {
+  const client = await within("connect", Connection.connect({ address }));
+  let worker: NativeConnection | undefined;
+  let stopWorkers = async () => {};
+  t.after(async () => {
+    try {
+      await within("stop workers", stopWorkers());
+    } finally {
+      if (worker !== undefined) await within("close worker connection", worker.close());
+      await within("close client", client.close());
+    }
+  });
+  for (const projectId of new Set(registrations.map((entry) => entry.projectId))) {
+    await within("namespace", ensureProjectNamespace(client, projectId));
+  }
+  worker = await within("connect worker", NativeConnection.connect({ address }));
+  const group = await within("create workers", createWorkers({ connection: worker, registrations }));
+  const running = group.run();
+  running.catch(() => {});
+  stopWorkers = async () => {
+    group.shutdown();
+    await running;
+  };
+  return client;
+}
+
+// Why: two projects can use the same local item ID, so only the namespace keeps their workflows apart.
+test("two projects with the same item ID run in separate namespaces", { timeout: 120_000 }, async (t) => {
+  const projects = [randomUUID() as ProjectId, randomUUID() as ProjectId];
+  const connection = await run(
+    t,
+    projects.map((projectId) => ({ role: "control", projectId, workflowBundle, activities: [unused] })),
+  );
+  const items = projects.map((projectId) => ({
+    client: clientFor(connection, projectId),
+    route: buildRoute({ kind: "work_item", projectId, itemId: "same-item" }),
+    input: { projectId, itemId: "same-item", canary: `canary of ${projectId}` },
+  }));
+  for (const { client, route, input } of items) await within("start", client.start(route, "WorkItemWorkflow", input));
+  for (const { client, route, input } of items) assert.deepEqual(await within("result", client.result(route)), input);
+});
+
+// Why: host workers are never versioned. If Temporal withheld a pinned workflow's activities from them, no run would start.
+test("an unversioned host worker runs an activity of a pinned workflow", { timeout: 120_000 }, async (t) => {
   const projectId = randomUUID() as ProjectId;
   const hostId = `host-${randomUUID().slice(0, 8)}`;
-
-  const clientConn = await Connection.connect({ address });
-  t.after(() => clientConn.close());
-  await ensureProjectNamespace(clientConn, projectId);
-
-  const workflowBundle = await bundleWorkflowCode({
-    workflowsPath: fileURLToPath(new URL("./live-workflows.ts", import.meta.url)),
+  const buildId = `build-${randomUUID().slice(0, 8)}`;
+  let clientSeen: unknown = "activity did not run";
+  const teardown = implementActivity("session.teardown.v1", async ({ sessionId }) => {
+    try {
+      clientSeen = Context.current().client;
+    } catch {
+      clientSeen = "refused";
+    }
+    return { sessionId, disposition: "removed" };
   });
+  const connection = await run(t, [
+    { role: "control", projectId, workflowBundle, activities: [unused], buildId },
+    { role: "host", projectId, hostId, activities: [teardown] },
+  ]);
+  const client = clientFor(connection, projectId);
 
-  const workerConn = await connectWorker(address);
-  t.after(() => workerConn.close());
+  // The server knows the version once its worker has polled.
+  const deadline = Date.now() + WAIT_MS;
+  for (;;) {
+    try {
+      await connection.withDeadline(Date.now() + 5_000, () =>
+        connection.workflowService.setWorkerDeploymentCurrentVersion({
+          namespace: client.namespace,
+          deploymentName: DEPLOYMENT_NAME,
+          buildId,
+          identity: "live-test",
+        }),
+      );
+      break;
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
 
-  const teardown = implementActivity("session.teardown.v1", async () => {
-    throw new Error("not invoked directly in queue poll check");
+  const route = buildRoute({ kind: "run", projectId, runId: "r1" });
+  const request = {
+    projectId,
+    runId: "r1",
+    assignmentId: "t1",
+    fence: { runId: "r1", attemptId: "a1", generation: 1 },
+    sessionId: "x1",
+  };
+  const input = { projectId, runId: "r1", queue: hostQueue(hostId), request };
+  await within("start", client.start(route, "session.RunWorkflow.v1", input));
+  assert.deepEqual(await within("result", client.result(route)), { sessionId: "x1", disposition: "removed" });
+  assert.equal(clientSeen, "refused");
+
+  const described = await within(
+    "describe",
+    connection.workflowService.describeWorkflowExecution({
+      namespace: client.namespace,
+      execution: { workflowId: route.workflowId },
+    }),
+  );
+  const versioning = described.workflowExecutionInfo?.versioningInfo;
+  assert.equal(versioning?.behavior, 1, "the workflow is pinned");
+  assert.equal(versioning?.deploymentVersion?.buildId, buildId);
+});
+
+// Why: this is what a worker process runs. It must serve work, stop on the signal a supervisor sends, and end.
+test("runWorkers serves its project until SIGTERM", { timeout: 120_000 }, async (t) => {
+  const projectId = randomUUID() as ProjectId;
+  const connection = await within("connect", Connection.connect({ address }));
+  t.after(() => within("close client", connection.close()));
+  await within("namespace", ensureProjectNamespace(connection, projectId));
+  const running = runWorkers(address, {
+    registrations: [{ role: "control", projectId, workflowBundle, activities: [unused] }],
   });
-
-  const group = await createWorkers({
-    connection: workerConn,
-    namespaceMode: "per_project",
-    registrations: [
-      { role: "control", projectId, workflowBundle, activities: [], buildId: "live-build-1" },
-      { role: "host", projectId, hostId, activities: [teardown] },
-    ],
-  });
-
-  const runPromise = group.run();
-  t.after(async () => {
-    group.shutdown();
-    await runPromise;
-  });
-
-  assert.equal(group.descriptors.length, 2);
-  assert.equal(group.descriptors[0]?.taskQueue, "control");
-  assert.equal(group.descriptors[1]?.taskQueue, `run.${hostId}`);
+  const client = clientFor(connection, projectId);
+  const route = buildRoute({ kind: "work_item", projectId, itemId: "i1" });
+  const input = { projectId, itemId: "i1", canary: "served" };
+  await within("start", client.start(route, "WorkItemWorkflow", input));
+  assert.deepEqual(await within("result", Promise.race([client.result(route), running])), input);
+  process.kill(process.pid, "SIGTERM");
+  await within("stop", running);
 });

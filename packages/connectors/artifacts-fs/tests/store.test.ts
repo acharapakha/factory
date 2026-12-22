@@ -1,8 +1,19 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  link,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import type { ArtifactStoreError, ArtifactStoreResult } from "@acharapakha/factory-ports/artifact-store";
 import { artifactStoreConformance } from "@acharapakha/factory-ports/artifact-store/conformance";
@@ -10,7 +21,6 @@ import { type ArtifactFileSystem, fsArtifactStore, nodeArtifactFileSystem } from
 
 const P1 = "11111111-1111-4111-8111-111111111111";
 const P2 = "22222222-2222-4222-8222-222222222222";
-const sha256 = (bytes: Uint8Array): string => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 const hexOf = (digest: string): string => digest.slice("sha256:".length);
 
 function okValue<T>(result: ArtifactStoreResult<T>): T {
@@ -172,71 +182,87 @@ describe("connector-artifacts-fs layout, integrity and isolation", () => {
     assert.equal(errValue(await badMode.put(P1, new Uint8Array([1]))).kind, "insecure");
   });
 
-  // Why: a parent folder swapped mid-call (TOCTOU) must be caught before returning bytes or publishing.
-  test("refuses a parent folder swapped during get and during put, leaving P2 unchanged", async () => {
+  /** The real file system with some calls replaced. */
+  const faulty = (root: string, fs: Partial<ArtifactFileSystem>) =>
+    fsArtifactStore({ root, fs: { ...nodeArtifactFileSystem, ...fs } });
+  const ioError = () => Object.assign(new Error("injected"), { code: "EIO" });
+
+  // Why: after a power loss a name that was never synced is gone, although put had reported success.
+  test("put reports a failed sync of any folder up to the root", async () => {
     const { root } = await setup();
-    const realStore = fsArtifactStore({ root });
-    const p1Bytes = new TextEncoder().encode("p1-bytes");
-    const p2Bytes = new TextEncoder().encode("p2-bytes");
-    const p1Ref = okValue(await realStore.put(P1, p1Bytes));
-    const p2Ref = okValue(await realStore.put(P2, p2Bytes));
-    const p1ShaDir = join(root, "projects", P1, "artifacts", "sha256");
+    const bytes = new TextEncoder().encode("durable");
+    const shaDir = join(root, "projects", P1, "artifacts", "sha256");
+    for (let dir = shaDir; dir.startsWith(root); dir = dirname(dir)) {
+      const store = faulty(root, {
+        async open(path, flags, mode) {
+          const handle = await nodeArtifactFileSystem.open(path, flags, mode);
+          if (path !== dir) return handle;
+          return {
+            stat: () => handle.stat(),
+            readFile: () => handle.readFile(),
+            writeFile: (data) => handle.writeFile(data),
+            sync: () => Promise.reject(ioError()),
+            close: () => handle.close(),
+          };
+        },
+      });
+      assert.equal(errValue(await store.put(P1, bytes)).kind, "io", dir);
+    }
+    assert.ok((await fsArtifactStore({ root }).put(P1, bytes)).ok);
+  });
 
-    // Swap on get: after open() succeeds, lstat() reports a different inode for p1ShaDir.
-    let openedOnce = false;
-    const swapOnGetFs: ArtifactFileSystem = {
-      ...nodeArtifactFileSystem,
+  // Why: the name of a published file is a promise about its bytes.
+  test("put publishes nothing when the staged bytes differ from the digest", async () => {
+    const { root } = await setup();
+    const bytes = new TextEncoder().encode("expected");
+    const store = faulty(root, {
       async open(path, flags, mode) {
         const handle = await nodeArtifactFileSystem.open(path, flags, mode);
-        openedOnce = true;
-        return handle;
+        return {
+          stat: () => handle.stat(),
+          readFile: () => handle.readFile(),
+          writeFile: (data) => handle.writeFile(data.subarray(1)),
+          sync: () => handle.sync(),
+          close: () => handle.close(),
+        };
       },
-      async lstat(path) {
-        const stat = await nodeArtifactFileSystem.lstat(path);
-        if (openedOnce && path === p1ShaDir) {
-          return {
-            ...stat,
-            ino: stat.ino + 99999,
-            isFile: () => stat.isFile(),
-            isDirectory: () => stat.isDirectory(),
-            isSymbolicLink: () => stat.isSymbolicLink(),
-          };
-        }
-        return stat;
-      },
-    };
-    const swapGetStore = fsArtifactStore({ root, fs: swapOnGetFs });
-    assert.equal(errValue(await swapGetStore.get(P1, p1Ref.digest)).kind, "insecure");
-    assert.deepEqual(okValue(await realStore.get(P2, p2Ref.digest)), p2Bytes);
+    });
+    assert.equal(errValue(await store.put(P1, bytes)).kind, "digest_mismatch");
+    assert.deepEqual(await readdir(join(root, "projects", P1, "artifacts", "sha256")), []);
+  });
 
-    // Swap on put: after private staging open() succeeds, lstat() reports a different inode for p1ShaDir before rename.
-    let stagedOnce = false;
-    const newBytes = new TextEncoder().encode("p1-new-swapped");
-    const newDigest = sha256(newBytes);
-    const swapOnPutFs: ArtifactFileSystem = {
+  // Why: changing rights by path follows a link, so a link in place of a new folder would open up what it points to.
+  test("a link in place of a new folder is refused and its target keeps its rights", async () => {
+    const { root, base } = await setup();
+    const outside = join(base, "outside");
+    await mkdir(outside);
+    await chmod(outside, 0o755);
+    const store = faulty(root, { mkdir: (path) => symlink(outside, path) });
+    assert.equal(errValue(await store.put(P1, new Uint8Array([1]))).kind, "insecure");
+    assert.equal((await lstat(outside)).mode & 0o777, 0o755);
+  });
+
+  // Why: when the store can't tell whether it sits in a sandbox folder, it must not serve.
+  test("is unavailable when a forbidden folder can't be resolved, but not when it is absent", async () => {
+    const { root, base } = await setup();
+    const forbidden = join(base, "sandbox");
+    assert.deepEqual(await fsArtifactStore({ root, forbiddenRoots: [forbidden] }).health(), { status: "ok" });
+    const fs: ArtifactFileSystem = {
       ...nodeArtifactFileSystem,
-      async open(path, flags, mode) {
-        const handle = await nodeArtifactFileSystem.open(path, flags, mode);
-        if (path.includes(".tmp.")) stagedOnce = true;
-        return handle;
-      },
-      async lstat(path) {
-        const stat = await nodeArtifactFileSystem.lstat(path);
-        if (stagedOnce && path === p1ShaDir) {
-          return {
-            ...stat,
-            ino: stat.ino + 88888,
-            isFile: () => stat.isFile(),
-            isDirectory: () => stat.isDirectory(),
-            isSymbolicLink: () => stat.isSymbolicLink(),
-          };
-        }
-        return stat;
-      },
+      realpath: (path) => (path === forbidden ? Promise.reject(ioError()) : nodeArtifactFileSystem.realpath(path)),
     };
-    const swapPutStore = fsArtifactStore({ root, fs: swapOnPutFs });
-    assert.equal(errValue(await swapPutStore.put(P1, newBytes)).kind, "insecure");
-    assert.equal(okValue(await realStore.has(P1, newDigest)), false);
-    assert.deepEqual(okValue(await realStore.get(P2, p2Ref.digest)), p2Bytes);
+    const store = fsArtifactStore({ root, forbiddenRoots: [forbidden], fs });
+    assert.equal((await store.health()).status, "unavailable");
+  });
+
+  // Why: whoever can write a folder above the root can replace the root.
+  test("refuses a folder above the root that other users can write", async () => {
+    const { root, base } = await setup();
+    for (const mode of [0o770, 0o707]) {
+      await chmod(base, mode);
+      assert.equal((await fsArtifactStore({ root }).health()).status, "unavailable", mode.toString(8));
+    }
+    await chmod(base, 0o700);
+    assert.deepEqual(await fsArtifactStore({ root }).health(), { status: "ok" });
   });
 });

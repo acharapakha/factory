@@ -20,7 +20,7 @@ export interface ArtifactRef {
  * - `invalid_digest`: `digest` is not `sha256:<64 lowercase hex>`; nothing was read or written.
  * - `digest_mismatch`: bytes did not match the expected or stored digest.
  * - `not_found`: no artifact with that digest exists in that project.
- * - `insecure`: storage containment or permissions failed (symlink, hard link, swap, unsafe root).
+ * - `insecure`: storage containment or permissions failed (symlink, hard link, unsafe root).
  * - `io`: underlying storage failure.
  * - `unsupported`: platform or operation is not supported by this connector.
  */
