@@ -12,7 +12,7 @@ machines: [authorization, approval]
 
 Evaluates an identity against a policy revision, assigns risk tiers, joins and propagates labels (untrusted, sensitive), computes reach, and runs the authorization and approval machines. Compiles a policy into the rules that enforcers load. It exists so every permission decision is made in one place and only enforced elsewhere.
 
-So far it holds the label rules and the presentation check; the rest of the interface arrives with the units that need it.
+So far it holds the label rules, the presentation check, the authorization and approval machines and step-scope matching; the rest of the interface arrives with the units that need it.
 
 ## Boundary
 
@@ -37,13 +37,22 @@ Entry `.` only. `Labels`, `Provenance`, `Destination` and `ReleaseReceipt` are t
   - The enforcer revokes, then commits the label event, then returns the content. If revoking or committing fails, it refuses the read.
   - Invariant: no `after` is untrusted, sensitive and holding discretionary egress at once. Egress is revoked only when that invariant needs it.
   - A released copy does not seed the sensitive sources its receipt covers (`receipt.sourceLabels.sSources`); any other sensitive source on the copy stays. This holds only when its payload digest is the receipt's, the receipt's audience is its destination's, and the delivery destination equals the receipt's in every field except when its facts were checked (`factsRevision`, `checkedAt`). Unknown consequences (`triggersExecutor: "unknown"`) on the receipt or the delivery never authorize a release. A field added to `Destination` fails typecheck until it is bound or named as unbound. A release never removes untrusted.
+- `authorize: Transition<AuthorizationState, AuthorizationEvent, AuthorizationEffect, "invalid_transition">`, started by `receiveRequest(step: StepFacts)`: the authorization of one proposed step. Guards read the event's facts:
+  - `request` carries the `IdentityCheck`; anything but `valid` is `rejected` (`attempt_superseded` for a stale fence, else `unauthenticated`).
+  - `evaluate` carries the ACL result and the current policy revision; a hard deny or ACL deny ends `denied` with no prompt.
+  - `decide` carries the `Requirement` (`need`, `floor`, `approverConfigured`). A floor always needs a human approval: it bars both automatic routes, and with no approver it is `no_approver`. A request no rule decides is denied.
+  - `approved` carries the step scope the broker matched; it allows only when that scope is exactly this step (`isScopeOf`), else `digest_changed` or `scope_mismatch`. The state then holds the invocation key (`approvalId`, `stepScopeDigest`).
+  - Effects: `rejected`, `denied` (typed `DenialReason`), `record_decision`, `run_deterministic_checks`, `open_approval`, `run_final_check`, `hand_to_receipt`, `void_approval` (reassessment), `release_invocation` (a dispatch that reserved and ended without effect), `consume_invocation` (an observed effect). A consumed or denied authorization accepts nothing; a retry is a new authorization.
+- `finalCheckEvent(check: FinalCheck)`: the one event a final check sends. `allowed` only when every check field holds; a denial whose only false field is `conditionsSatisfied` is `final_check_condition_unmet` (the approval stands); any other denial is `final_check_denied`.
+- `approval: Transition<ApprovalState, ApprovalEvent, ApprovalEffect, ApprovalRejection>`, started by `openApproval(scope: ApprovalScope)`. `approve` holds only when the approver saw this `scopeDigest`, is eligible and, at T3, has a verified step-up; otherwise it is refused as `digest_mismatch`, `ineligible_approver` or `step_up_required` and the approval stays pending. Only an action approval expires. `step_consumed` carries the approval's invocation rows and finalizes it only when every scope has its limit in `consumed` rows of this approval. An answer to a closed approval is a `late_answer`. Every transition into `approved`, `denied`, `expired` or `voided` notifies the waiting authorizations.
+- `matchStepScope(scope: ApprovalScope, step: StepFacts, rows: readonly InvocationRow[]): Result<ApprovalStepScope, "scope_mismatch" | "at_limit">`: the one entry that is exactly this step (operation, step, action, target including its revision, final representation digest), if its `reserved` and `consumed` rows under this approval are below its limit. Anything but exactly one matching entry is a mismatch. `approvalValid(state, step, rows)` is the final check's `approvalValid`: approved, and `matchStepScope` succeeds.
 - `causeOf(causes: readonly [UntrustedCause, ...UntrustedCause[]]): CauseClass`: `baseline_only`, `pinned_dependencies_only`, `accepted_history_only`, `third_party_content`, or `mixed`, for measuring what taint costs. The caller maps each untrusted source to its cause kind from the stored provenance.
-- Types: `ContextFacts` (`labels`, `discretionaryEgress`), `CapabilityId`, `TrustSources`, `TaintConfig` (`pinnedDependencies`, `publicSources`), `AuthorshipProof` (`proofRef`, `connectorInstanceId`, `sourceObjectId`, `sourceRevision`, `authorAccountId`), `AccessGrants` (`sensitive`), `ReleasedCopy` (`receipt`, `payloadDigest`, `destination`), `Presentation`, `UntrustedCause`, `CauseClass`.
+- Types: `StepFacts`, `InvocationRow`, `InvocationKey`, `IdentityCheck`, `Requirement`, `Approver`, `DenialReason`, `RejectionReason`, `VoidCause`, `ContextFacts` (`labels`, `discretionaryEgress`), `CapabilityId`, `TrustSources`, `TaintConfig` (`pinnedDependencies`, `publicSources`), `AuthorshipProof` (`proofRef`, `connectorInstanceId`, `sourceObjectId`, `sourceRevision`, `authorAccountId`), `AccessGrants` (`sensitive`), `ReleasedCopy` (`receipt`, `payloadDigest`, `destination`), `Presentation`, `UntrustedCause`, `CauseClass`.
 - Labels never clear. Unknown is treated as untrusted.
 
 ## State
 
-Machines `authorization` and `approval`: their files in `machines/` and the tables `sim gen` writes to `src/machines/*.generated.ts`. Their typed transitions are not exported yet; they arrive with the units that drive them.
+Machines `authorization` and `approval`: their files in `machines/` and the tables `sim gen` writes to `src/machines/*.generated.ts`. `authorize` and `approval` are the typed transitions over those tables; the guards and builders are hand-written here. The state is persisted by the features that drive them (the broker per step, the human desk per approval).
 
 ## Language
 

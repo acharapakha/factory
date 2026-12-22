@@ -1,0 +1,249 @@
+{
+  "id": "authorization-approval-rows",
+  "source": "policy-rows",
+  "title": "Every authorization and approval row the other scenarios do not reach",
+  "instances": {
+    "aDetPass": {
+      "m": "authorization",
+      "from": "evaluated"
+    },
+    "aDetReview": {
+      "m": "authorization",
+      "from": "evaluated"
+    },
+    "aDetFinal": {
+      "m": "authorization",
+      "from": "evaluated"
+    },
+    "aFloor": {
+      "m": "authorization",
+      "from": "evaluated"
+    },
+    "aNoRule": {
+      "m": "authorization",
+      "from": "evaluated"
+    },
+    "aChanged": {
+      "m": "authorization",
+      "from": "approval_pending"
+    },
+    "aRefused": {
+      "m": "authorization",
+      "from": "approval_pending"
+    },
+    "aLapsed": {
+      "m": "authorization",
+      "from": "approval_pending"
+    },
+    "aMoved": {
+      "m": "authorization",
+      "from": "rechecking"
+    },
+    "pDeny": {
+      "m": "approval",
+      "from": "pending"
+    },
+    "pDigest": {
+      "m": "approval",
+      "from": "pending"
+    },
+    "pPolicy": {
+      "m": "approval",
+      "from": "pending"
+    },
+    "pRevoked": {
+      "m": "approval",
+      "from": "pending"
+    },
+    "xTarget": {
+      "m": "approval",
+      "from": "approved"
+    },
+    "xCancel": {
+      "m": "approval",
+      "from": "approved"
+    },
+    "xPolicy": {
+      "m": "approval",
+      "from": "approved"
+    }
+  },
+  "steps": [
+    {
+      "note": "Authorization: the deterministic route, its three outcomes, and the two decide denials"
+    },
+    {
+      "i": "aDetPass",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": false,
+        "deterministic_eligible": true,
+        "floor_no_approver": false,
+        "approval_needed": false
+      },
+      "expect": "det_checking"
+    },
+    {
+      "i": "aDetPass",
+      "e": "checks_pass",
+      "expect": "allowed"
+    },
+    {
+      "i": "aDetReview",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": false,
+        "deterministic_eligible": true,
+        "floor_no_approver": false,
+        "approval_needed": false
+      },
+      "expect": "det_checking"
+    },
+    {
+      "i": "aDetReview",
+      "e": "checks_fail_reviewable",
+      "expect": "approval_pending",
+      "note": "a reviewable failure opens an approval"
+    },
+    {
+      "i": "aDetFinal",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": false,
+        "deterministic_eligible": true,
+        "floor_no_approver": false,
+        "approval_needed": false
+      },
+      "expect": "det_checking"
+    },
+    {
+      "i": "aDetFinal",
+      "e": "checks_fail_final",
+      "expect": "denied"
+    },
+    {
+      "i": "aFloor",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": false,
+        "deterministic_eligible": false,
+        "floor_no_approver": true,
+        "approval_needed": false
+      },
+      "expect": "denied",
+      "note": "a floor with no eligible approver is refused before any approval is opened"
+    },
+    {
+      "i": "aNoRule",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": false,
+        "deterministic_eligible": false,
+        "floor_no_approver": false,
+        "approval_needed": false
+      },
+      "expect": "denied",
+      "note": "no decision rule holds: fails closed"
+    },
+    {
+      "note": "Authorization: every way an approval wait ends in denial, and a reassessment at the final check"
+    },
+    {
+      "i": "aChanged",
+      "e": "approved",
+      "g": {
+        "digest_unchanged": false
+      },
+      "expect": "denied",
+      "note": "the approval covers another digest"
+    },
+    {
+      "i": "aRefused",
+      "e": "approval_denied",
+      "expect": "denied"
+    },
+    {
+      "i": "aLapsed",
+      "e": "approval_expired",
+      "expect": "denied"
+    },
+    {
+      "i": "aMoved",
+      "e": "final_check_reassessment_required",
+      "expect": "evaluated",
+      "note": "a fact changed: back to evaluation; any approval for the step is voided"
+    },
+    {
+      "note": "Approval: deny and every voiding event, from pending and from approved"
+    },
+    {
+      "i": "pDeny",
+      "e": "deny",
+      "expect": "denied"
+    },
+    {
+      "i": "pDigest",
+      "e": "digest_changed",
+      "expect": "voided"
+    },
+    {
+      "i": "pPolicy",
+      "e": "policy_tightened",
+      "expect": "voided"
+    },
+    {
+      "i": "pRevoked",
+      "e": "revoked",
+      "expect": "voided"
+    },
+    {
+      "i": "xTarget",
+      "e": "target_changed",
+      "expect": "voided"
+    },
+    {
+      "i": "xCancel",
+      "e": "item_cancelled",
+      "expect": "voided"
+    },
+    {
+      "i": "xPolicy",
+      "e": "policy_tightened",
+      "expect": "voided"
+    },
+    {
+      "i": "pDeny",
+      "e": "approve",
+      "reject": true,
+      "note": "an answer to a closed approval is a late answer, applied to nothing"
+    },
+    {
+      "i": "aRefused",
+      "e": "approved",
+      "reject": true,
+      "note": "a denied authorization is final"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "A floor never opens an approval nobody can answer",
+      "verdict": "holds",
+      "why": "aFloor: evaluated --decide[floor_no_approver]--> denied"
+    },
+    {
+      "text": "Undecidable requests fail closed",
+      "verdict": "holds",
+      "why": "aNoRule: evaluated --decide--> denied with every guard false"
+    },
+    {
+      "text": "An approval for another digest does not allow the step",
+      "verdict": "holds",
+      "why": "aChanged: approval_pending --approved[digest_unchanged=false]--> denied"
+    },
+    {
+      "text": "Closed approvals and denied authorizations accept nothing more",
+      "verdict": "holds",
+      "why": "late approve on pDeny and approved on aRefused are rejected"
+    }
+  ]
+}
