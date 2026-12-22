@@ -1,0 +1,36 @@
+import type { Id } from "@acharapakha/factory-contracts";
+import type { Instant } from "@acharapakha/factory-kernel";
+
+/** The logical key of an operation; independent of its input digest. */
+export type OperationKey = Id;
+/** A step's key, unique within its operation and stable across its attempts. */
+export type StepKey = Id;
+
+/** Which steps an operation that stopped short applied, did not apply, or cannot tell. */
+export interface PartialState {
+  readonly applied: readonly StepKey[];
+  readonly notApplied: readonly StepKey[];
+  readonly unresolved: readonly StepKey[];
+}
+
+/**
+ * What the caller must do after a transition. Data only: the workflow or the broker executes it,
+ * and its result comes back as an event.
+ */
+export type EffectsEffect =
+  /** Call the connector once for this attempt; one invocation of the step's approval scope is reserved with the fact. */
+  | { readonly type: "call_connector"; readonly stepKey: StepKey; readonly attempt: number }
+  /** Run the step's probe now. */
+  | { readonly type: "run_probe"; readonly stepKey: StepKey }
+  /** Run the step's probe at `at` (an absolute instant, so a restart keeps the deadline). */
+  | { readonly type: "schedule_probe"; readonly stepKey: StepKey; readonly at: Instant }
+  /** Record completion evidence and how it was established. */
+  | { readonly type: "record_completion"; readonly stepKey: StepKey; readonly how: "probe" | "owner_adopted" }
+  /** The reserved invocation was never used: the step's authorization returns to allowed. */
+  | { readonly type: "release_authority"; readonly stepKey: StepKey }
+  /** The invocation was consumed: the step needs a new authorization request, and a fresh approval where its scope is spent. */
+  | { readonly type: "request_authorization"; readonly stepKey: StepKey }
+  /** Ask the owner to decide, with the exact partial state. */
+  | { readonly type: "notify_owner"; readonly operationKey: OperationKey; readonly partial: PartialState }
+  /** Dispatch no further step of the operation. */
+  | { readonly type: "stop_dispatching"; readonly operationKey: OperationKey };

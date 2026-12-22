@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  DEFAULT_BUDGET,
+  reconcileBackoffMs,
+  type StepState,
+  stepTransition,
+} from "@acharapakha/factory-domain-effects";
+import { HOUR, instant, MINUTE, step, T0 } from "./support.ts";
+
+const fresh: StepState = { tag: "proposed", stepKey: "push", attempts: 0 };
+const failOnce = [
+  { type: "final_check_allowed" },
+  { type: "dispatch_started", at: T0 },
+  { type: "call_failed_definitely" },
+] as const;
+
+// Why: v1's retry budget is three dispatch attempts. A definite failure inside it must return the step to
+// a fresh final check; the third must go to the owner, or a rejected call is retried forever.
+test("a definite failure retries within three attempts and goes to the owner on the third", () => {
+  const second = step(fresh, [...failOnce, ...failOnce]);
+  assert.deepEqual(second.state, { tag: "proposed", stepKey: "push", attempts: 2 });
+  assert.equal(DEFAULT_BUDGET.dispatchAttempts, 3);
+  const third = step(second.state, failOnce);
+  assert.deepEqual(third.state, { tag: "needs_owner", stepKey: "push", attempts: 3, cause: "retry_budget_spent" });
+});
+
+const reconciling = step(fresh, [
+  { type: "final_check_allowed" },
+  { type: "dispatch_started", at: T0 },
+  { type: "call_ambiguous" },
+  { type: "reconcile_started" },
+]).state;
+
+// Why: a non-authoritative absence or an unavailable probe never leads to another dispatch: the step keeps
+// reconciling with a backoff of 30 s doubling to 10 min, so an eventually consistent read cannot publish twice.
+test("a non-authoritative absence keeps reconciling with a capped backoff, never redispatching", () => {
+  const probes = [1, 2, 3, 4, 5, 6, 7].map((n) => ({
+    type: "probe_absent_nonauth_or_unavailable" as const,
+    at: instant(T0 + n * MINUTE),
+  }));
+  const run = step(reconciling, probes);
+  assert.equal(run.state.tag, "reconciling");
+  const waits = run.effects.map((e, n) => (e.type === "schedule_probe" ? e.at - (T0 + (n + 1) * MINUTE) : e.type));
+  assert.deepEqual(waits, [30_000, 60_000, 120_000, 240_000, 480_000, 600_000, 600_000]);
+  assert.equal(reconcileBackoffMs(20), 600_000);
+});
+
+// Why: reconciliation is bounded at 2 h after the last dispatch: just inside it keeps probing, at the limit
+// the step goes to the owner with its cause, so an unresolved step is never left reconciling forever.
+test("reconciliation stops at two hours after the last dispatch", () => {
+  const inside = step(reconciling, [{ type: "probe_absent_nonauth_or_unavailable", at: instant(T0 + 2 * HOUR - 1) }]);
+  assert.equal(inside.state.tag, "reconciling");
+  const atLimit = step(reconciling, [{ type: "probe_absent_nonauth_or_unavailable", at: instant(T0 + 2 * HOUR) }]);
+  assert.deepEqual(atLimit.state, {
+    tag: "needs_owner",
+    stepKey: "push",
+    attempts: 1,
+    cause: "reconcile_budget_spent",
+  });
+});
+
+// Why: a target that exists but differs (a tag pointing at another commit) is never overwritten; the owner
+// decides, and adopting it records completion with the owner's decision as its evidence.
+test("a conflicting target goes to the owner, who may adopt it", () => {
+  const run = step(reconciling, [
+    { type: "probe_present_conflicting" },
+    { type: "owner_adopt", decisionRef: "decision-1" },
+  ]);
+  assert.deepEqual(run.state, {
+    tag: "verified",
+    how: "owner_adopted",
+    decisionRef: "decision-1",
+    stepKey: "push",
+    attempts: 1,
+  });
+  assert.deepEqual(run.effects.at(-1), { type: "record_completion", stepKey: "push", how: "owner_adopted" });
+});
+
+// Why: an event the state does not accept is a typed rejection that keeps the state and event, never a silent
+// no-op (the rejection path is shared by every transition, so one case covers it).
+test("an unaccepted event is rejected as invalid_transition with the state and event", () => {
+  const event = { type: "call_succeeded" } as const;
+  assert.deepEqual(stepTransition(fresh, event), {
+    ok: false,
+    error: { rejected: "invalid_transition", state: fresh, event },
+  });
+});
