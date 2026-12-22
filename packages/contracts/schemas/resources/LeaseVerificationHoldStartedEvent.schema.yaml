@@ -1,0 +1,22 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:resources:LeaseVerificationHoldStartedEvent:1
+title: LeaseVerificationHoldStartedEvent
+description: >-
+  Payload of factory.lease.verification_hold_started.v1: a run-held lease transferred to a workflow
+  verification hold bounded by holdDeadline.
+type: object
+additionalProperties: false
+required: [leaseId, resourceIds, leaseGeneration, itemId, assignmentId, verificationRef, holdDeadline]
+properties:
+  leaseId: { $ref: "urn:factory:common:Id:1" }
+  resourceIds:
+    type: array
+    minItems: 1
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  leaseGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  verificationRef: { $ref: "urn:factory:common:Id:1" }
+  holdDeadline: { $ref: "urn:factory:common:Instant:1" }

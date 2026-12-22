@@ -1,0 +1,7 @@
+{
+  "value": {
+    "leaseId": "lease-1",
+    "leaseGeneration": 1,
+    "reason": "owner inspected quarantined slot"
+  }
+}
