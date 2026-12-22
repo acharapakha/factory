@@ -3,7 +3,6 @@ import type {
   ExternalObservation,
   HumanReportRef,
   HumanStepStart,
-  OpenStepResult,
   StepNotificationRequest,
   VerifiedHumanOutcome,
 } from "@acharapakha/factory-contracts";
@@ -25,7 +24,7 @@ type Job = inputs.Signal | { observation: ExternalObservation; from: HumanStepSt
 type CancelReason = Extract<VerifiedHumanOutcome, { variant: "cancelled" }>["reason"];
 
 interface State {
-  schedule: OpenStepResult;
+  schedule: Awaited<ReturnType<typeof io.open>>;
   machine: HumanStepState;
   effectSeq: number;
   noticeSeq: number;
@@ -55,11 +54,9 @@ function inbox(start: HumanStepStart) {
 
 async function prepare(start: HumanStepStart): Promise<State> {
   const schedule = await io.open(start);
-  const [first, ...rest] = schedule.remindAfterMs;
-  if (first === undefined) return io.invalidReply();
   return {
     schedule,
-    machine: openStep({ stepId: start.stepId, remindAfterMs: [first, ...rest] }),
+    machine: openStep(schedule),
     effectSeq: 0,
     noticeSeq: 0,
     observationSeq: 0,
@@ -143,10 +140,10 @@ export async function HumanStepWorkflow(
     const disposition = result.ok ? "accepted" : "report_while_checking";
     const receipt = await io.judge({ projectId, stepId, reportId, disposition });
     if (receipt.reportSeq <= state.reportSeq) return;
+    if (receipt.reportSeq !== state.reportSeq + 1 || receipt.disposition !== disposition) io.invalidReply();
     await io.publish({ projectId, commandKey, intentRef, messageId });
     state.reportSeq = receipt.reportSeq;
-    if (receipt.disposition === "accepted") {
-      if (!result.ok) return invalidTransition();
+    if (result.ok) {
       state.machine = result.value.state;
       beginVerification("verify_started");
     }
@@ -242,7 +239,7 @@ export async function HumanStepWorkflow(
     const deadline = Math.min(nextCheckAt, nextReminderAt ?? nextCheckAt);
     if (deadline > at) {
       await condition(() => queue.length > 0, deadline - at);
-    } else if (deadline === nextCheckAt) {
+    } else if (nextCheckAt <= at) {
       if (machine.tag === "verifying" && state.checkIndex > 0 && move({ type: "recheck_due" }) !== "verify")
         invalidTransition();
       const observation = await io.observe({ ...start, observationSeq: ++state.observationSeq });

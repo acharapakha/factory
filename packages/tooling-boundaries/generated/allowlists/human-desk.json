@@ -13,5 +13,11 @@
     "long",
     "ms",
     "nexus-rpc"
+  ],
+  "files": [
+    "ajv/dist/runtime/equal.js",
+    "ajv/dist/runtime/ucs2length.js",
+    "canonicalize/lib/canonicalize.js",
+    "fast-deep-equal/index.js"
   ]
 }

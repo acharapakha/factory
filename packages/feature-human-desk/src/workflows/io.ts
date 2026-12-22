@@ -5,7 +5,6 @@ import type {
   HumanStepObservationRequest,
   HumanStepStart,
   HumanStepWithdrawnSignal,
-  OpenStepResult,
   PublishOwnerRequest,
   RecordReportReceipt,
   RecordReportRequest,
@@ -42,7 +41,7 @@ function schedule(value: unknown): value is [number, ...number[]] {
   return Array.isArray(value) && value.length > 0 && value.every(positive);
 }
 
-export async function open(start: HumanStepStart): Promise<OpenStepResult> {
+export async function open(start: HumanStepStart) {
   const result = await callActivity("humanDesk.openStep.v1", control, start);
   if (
     !object(result) ||
@@ -53,8 +52,8 @@ export async function open(start: HumanStepStart): Promise<OpenStepResult> {
     !positive(result.reconcileIntervalMs)
   )
     invalidReply();
-  const { instructionsRef, remindAfterMs, recheckAfterMs, reconcileIntervalMs } = result;
-  return { stepId: start.stepId, instructionsRef, remindAfterMs, recheckAfterMs, reconcileIntervalMs };
+  const { remindAfterMs, recheckAfterMs, reconcileIntervalMs } = result;
+  return { stepId: start.stepId, remindAfterMs, recheckAfterMs, reconcileIntervalMs };
 }
 
 // nextCheck performs the full domain validation before using an observation as evidence.
