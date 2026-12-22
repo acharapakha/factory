@@ -193,6 +193,8 @@ export function discover(root: string): Result<readonly Unit[], string> {
     for (const entry of readdirSync(areaPath, { withFileTypes: true })) {
       const manifestPath = join(areaPath, entry.name, "package.json");
       const dir = `${area}/${entry.name}`;
+      // Skipped as no folder, a linked unit would be seen by no check.
+      if (entry.isSymbolicLink()) return err(`${dir} is a symlink; a unit is a real folder. Move the unit there`);
       if (!entry.isDirectory()) continue;
       if (!existsSync(manifestPath)) {
         // Left by another branch, an install or a build, a folder is no unit; one with a charter is.

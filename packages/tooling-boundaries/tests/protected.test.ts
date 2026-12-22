@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -183,6 +183,12 @@ test("a workspace that hides a unit is refused, and pnpm-workspace.yaml is a pro
     git(dir, "checkout", "-q", base, "--", "pnpm-workspace.yaml");
     rmSync(join(dir, "apps/api/package.json"));
     refused("apps/api has a CHARTER.md but no package.json");
+
+    git(dir, "checkout", "-q", base, "--", "apps/api/package.json");
+    mkdirSync(join(dir, "other"));
+    renameSync(join(dir, "apps/api"), join(dir, "other/api"));
+    symlinkSync("../other/api", join(dir, "apps/api"));
+    refused("apps/api is a symlink");
   });
 });
 
@@ -194,5 +200,14 @@ test("the rules for a run by hand are refused while C1 fails", () => {
     const charter = join(dir, "apps/api/CHARTER.md");
     writeFileSync(charter, readFileSync(charter, "utf8").replace("kind: app", "kind: tooling"));
     assert.throws(() => depcruiseRules(dir), /apps\/api\/CHARTER\.md: declares tooling "api"/);
+  });
+});
+
+// Why: with no unit there is no charter to fail C1, and the rules built for none miss every per-unit rule.
+test("the rules for a run by hand are refused when no unit is found", () => {
+  withClean((dir) => {
+    rmSync(join(dir, "apps"), { recursive: true });
+    rmSync(join(dir, "packages"), { recursive: true });
+    assert.throws(() => depcruiseRules(dir), /no workspace packages under /);
   });
 });
