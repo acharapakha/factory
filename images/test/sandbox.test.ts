@@ -265,9 +265,15 @@ const runEnv = (image: ImageName, mode: Mode, values: Env): Env => ({
   ),
 });
 
+const expectedEnv = (image: ImageName, mode: Mode, values: Env): Env => ({
+  ...profile.environment.image["sandbox-base"],
+  ...profile.environment.image[image],
+  ...runEnv(image, mode, values),
+  ...profile.environment.runtime,
+});
+
 const PROBE_COMMAND = ["node", "--input-type=module", "-"] as const;
-// Only test instrumentation (the Node probe and the poisoned-home controls) needs a
-// non-provider process in these two images. Keep the same rewrite hook for those runs.
+// Use the runner's non-provider hook for fixed probes and controls in the two provider images.
 const REWRITE_ONLY = "/usr/local/bin/sandbox-rewrite";
 
 /**
@@ -871,8 +877,7 @@ for (const image of IMAGES) {
 
         // The observer is also the embedded resolver's upstream here: if the run network
         // forwarded DNS anywhere, the observer would see the query.
-        const imageEnv = { ...profile.environment.image["sandbox-base"], ...profile.environment.image[image] };
-        const expected = { ...imageEnv, ...runEnv(image, mode, values), ...profile.environment.runtime };
+        const expected = expectedEnv(image, mode, values);
         const probe = `const TARGETS = ${JSON.stringify(targets)};\nconst EXPECTED_ENV = ${JSON.stringify(expected)};\n${probeSource}`;
         const extra = ["--dns", targets.dnsObserver];
         if (image in profile.providerLaunch) extra.push("--entrypoint", REWRITE_ONLY);
@@ -1103,8 +1108,20 @@ for (const { image, cli, fixed, starts, overrides } of [
     starts: [
       ["-p", "hello world"],
       ["-p", "--resume", randomUUID()],
+      ["-p", "--", "--disallowedTools=x"],
+      ["-p", "-nproject", "--system-prompt", "--setting-sources=user", "--model=sonnet", "hello"],
+      ["-prsession", "--max-turns", "2", "--append-system-prompt=--disallowed-tools=x", "-"],
     ],
-    overrides: [["--disallowedTools", "Other"], ["--disallowed-tools=Other"], ["--setting-sources=user"]],
+    overrides: [
+      ["--disallowedTools", "Other"],
+      ["--disallowed-tools=Other"],
+      ["--setting-sources=user"],
+      ["-p", "--resume", "--disallowedTools=Other"],
+      // Claude consumes even "--" as a required value, so the following option is still active.
+      ["--system-prompt", "--", "--disallowedTools=Other"],
+      ["--allowedTools", "Read", "Write", "--setting-sources", "user"],
+      ["--model=sonnet", "--disallowedTools=Other"],
+    ],
   },
   {
     image: "sandbox-codex",
@@ -1113,12 +1130,20 @@ for (const { image, cli, fixed, starts, overrides } of [
     starts: [
       ["exec", "-s", "read-only", "--json", "hello world"],
       ["exec", "resume", randomUUID()],
+      ["exec", "--experimental-json", "--", "--search"],
+      ["exec", "-s", "read-only", "--", "- check the patch"],
+      ["-aon-request", "exec", "-C/workspace", "-sworkspace-write", "-o/tmp/out", "-mgpt-5-codex", "-ipic.png", "hi"],
+      ["-a", "never", "exec", "-C", "/workspace", "-o", "/tmp/out", "-m", "gpt-5-codex", "-i", "pic.png", "-"],
+      ["exec", "--model=gpt-5-codex", "--output-last-message", "/tmp/out", "--json", "check -c and --search"],
     ],
     overrides: [
       ["--search"],
       ["-c", "web_search=live"],
       ["-cweb_search=live"],
-      ["-qcweb_search=live"],
+      ["-hcweb_search=live"],
+      ["exec", "-C/workspace", "-pother"],
+      ["exec", "--json", "--config=web_search=live"],
+      ["--model=gpt-5-codex", "--search"],
       ["--config=web_search=cached"],
       ["exec", "resume", "--config", "web_search=live"],
       ["--enable", "web_search_request"],
@@ -1137,10 +1162,18 @@ for (const { image, cli, fixed, starts, overrides } of [
     }
   });
 
-  // Why: capture the actual argv at the vendor boundary on both launches, with no login or model.
-  test(`${image}: fresh and resumed starts always disable web tools`, () => {
+  // Why: a new option may change how subsequent arguments are parsed.
+  test(`the ${cli} wrapper refuses unknown options before exec`, () => {
+    for (const option of ["--unknown-option=value", "-z", "-qcweb_search=live"]) {
+      const run = spawnSync("sh", [join(imagesDir, image, cli), option], { encoding: "utf8", env: {} });
+      assert.equal(run.status, 2, option);
+      assert.match(run.stderr, /unknown option/);
+      assert.ok(!run.stderr.includes("=value"));
+    }
+  });
+
+  const prepareLaunch = (assignmentId: string) => {
     prepareContainers();
-    const assignmentId = `${image}-launch`;
     const values = {
       runId,
       runsRoot: root,
@@ -1153,21 +1186,65 @@ for (const { image, cli, fixed, starts, overrides } of [
     };
     dir(join(root, "runs", runId, "workspace"));
     const home = dir(join(values.harnessHomeRoot, image, assignmentId));
-    const bin = dir(join(root, assignmentId));
-    writeFileSync(join(bin, cli), '#!/bin/sh\nprintf "%s\\0" "$@"\n', { mode: 0o755 });
-    const target = cli === "claude" ? "/opt/claude-code" : "/opt/codex";
-    const bind = ["--mount", `type=bind,source=${bin},target=${target}/node_modules/.bin,readonly`];
+    return { home, values };
+  };
+
+  if (cli === "codex") {
+    // Why: a recorder cannot tell us whether the pinned CLI accepts the injected config.
+    test("sandbox-codex: the real CLI reports its version and exec help through sandbox-entry", () => {
+      const { values } = prepareLaunch("codex-real");
+      const launch = (...args: string[]) =>
+        docker(runArgs(image, "native_isolated", values, [profile.providerLaunch[image], ...args]));
+      const pin: { dependencies: { "@openai/codex": string } } = JSON.parse(
+        readFileSync(join(imagesDir, image, "package.json"), "utf8"),
+      );
+      assert.equal(launch("--version").trim(), `codex-cli ${pin.dependencies["@openai/codex"]}`);
+      assert.match(launch("exec", "--help"), /Usage: codex exec/);
+    });
+  }
+
+  // Why: observe the native executable's inputs. A shell recorder would add PWD itself.
+  test(`${image}: fresh and resumed starts always disable web tools and preserve the exact environment`, () => {
+    const { home, values } = prepareLaunch(`${image}-launch`);
+    const expected = expectedEnv(image, "native_isolated", values);
+    const bin = dir(join(root, `${cli}-recorder`));
+    writeFileSync(
+      join(bin, cli),
+      `#!/usr/local/bin/node
+const expected = ${JSON.stringify(expected)};
+const env = Object.fromEntries(Object.entries(process.env).map(([key, value]) =>
+  [key, expected[key] === "*" || expected[key] === value]));
+console.log(JSON.stringify({ argv: process.argv.slice(2), env }));
+`,
+      { mode: 0o755 },
+    );
+    // Intercept the binary itself so an npm launcher adding variables is visible too.
+    const vendorBin =
+      cli === "claude"
+        ? "/opt/claude-code/node_modules/.bin"
+        : docker(
+            runArgs(
+              image,
+              "native_isolated",
+              values,
+              ["-c", 'printf "%s" /opt/codex/node_modules/@openai/codex-linux-*/vendor/*/bin'],
+              ["--entrypoint", "/bin/sh"],
+            ),
+          );
+    const bind = ["--mount", `type=bind,source=${bin},target=${vendorBin},readonly`];
     const config = profile.configRewrite.files[image][0];
     assert.ok(config);
     dir(dirname(join(home, config)));
     for (const args of starts) {
       writeFileSync(join(home, config), "mutated by the agent\n");
-      const argv = docker(runArgs(image, "native_isolated", values, [profile.providerLaunch[image], ...args], bind));
-      assert.deepEqual(argv.split("\0"), [...fixed, ...args, ""]);
+      const output = docker(runArgs(image, "native_isolated", values, [profile.providerLaunch[image], ...args], bind));
+      const report: { argv: string[]; env: Record<string, boolean> } = JSON.parse(output);
+      assert.deepEqual(report.argv, [...fixed, ...args]);
+      assert.deepEqual(report.env, Object.fromEntries(Object.keys(expected).map((key) => [key, true])));
       assert.deepEqual(readFileSync(join(home, config)), readFileSync(join(imagesDir, image, "harness", config)));
       rmSync(join(home, config));
     }
-    for (const command of [[`${target}/node_modules/.bin/${cli}`], ["sh", "-c", "exit 0"]]) {
+    for (const command of [[`${vendorBin}/${cli}`], ["sh", "-c", "exit 0"], ["node", "-e", "process.exit(0)"]]) {
       const bypass = dockerRun(runArgs(image, "native_isolated", values, command, bind));
       assert.equal(bypass.status, 2);
       assert.match(bypass.stderr, /expected .* launcher/);

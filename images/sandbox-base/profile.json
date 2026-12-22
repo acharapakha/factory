@@ -46,7 +46,7 @@
     "config": {}
   },
   "configRewrite": {
-    "$comment": "sandbox-entry restores templates under $HOME before every start and resume. Files under immutable sit on the read-only root. Claude's managed MCP config is exclusive, hooks are off and the wrapper loads no user, project or local settings. For images in providerLaunch the named wrapper is the required command and fixes web tools off.",
+    "$comment": "On base and agy, sandbox-entry restores templates under $HOME, unsets PWD and executes the command. On Claude and Codex that same helper is /usr/local/bin/sandbox-rewrite. Their sandbox-entry accepts only the providerLaunch path or its basename and runs the helper with the absolute wrapper path. Use sandbox-entry for every CLI launch and resume. The wrapper fixes web tools off and unsets PWD again. For a runner-owned Node keeper only, select sandbox-rewrite as the container entrypoint and pass the fixed node -e command as Cmd. Prefix the fixed readiness exec with sandbox-rewrite too. Never let a caller supply these commands or select the helper. Files under immutable sit on the read-only root. Claude's managed MCP config is exclusive, hooks are off and the wrapper disables user, project and local settings sources.",
     "templates": "/etc/factory/harness",
     "files": {
       "sandbox-agy": [".gemini/config/mcp_config.json", ".gemini/antigravity-cli/settings.json"],
