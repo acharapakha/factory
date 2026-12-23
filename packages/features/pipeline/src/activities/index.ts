@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   type ActorRef,
   type Causation,
+  type ItemId,
   implementActivity,
   type Labels,
   registerActivities,
@@ -26,6 +27,8 @@ export interface PipelineOptions {
   /** The identity this worker writes under. */
   readonly producer: ActorRef;
   readonly servingBuild: string;
+  /** Closes the approvals an ended item left open. It runs after the end is stored, and again when that is repeated. */
+  readonly closeApprovals: (itemId: ItemId) => Promise<void>;
   /** Whether this revision is stored as accepted for the traversal. Without it no shipped stage passes. */
   readonly isAccepted?: (request: StageRequest & { readonly acceptedRevisionRef: string }) => Promise<boolean>;
 }
@@ -49,7 +52,9 @@ async function settle<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-export function pipelineActivities({ context, producer, servingBuild, isAccepted }: PipelineOptions) {
+const ENDED: readonly TransitionRecordRequest["toState"][] = ["delivered", "failed", "closed", "cancelled"];
+
+export function pipelineActivities({ context, producer, servingBuild, closeApprovals, isAccepted }: PipelineOptions) {
   /** The command whose delivery key the workflow was given. Its receipt is stored before it is delivered. */
   async function commandCause(commandKey: string): Promise<Causation> {
     const receipt = await readReceipt(context, { commandKey });
@@ -66,7 +71,7 @@ export function pipelineActivities({ context, producer, servingBuild, isAccepted
       .digest("hex")}`;
     const causation = commandKey === undefined ? request.causation : await commandCause(commandKey);
     if (!causation) return fail("invalid_request", "the transition names no cause");
-    return recordItemTransition(
+    const receipt = await recordItemTransition(
       context,
       request,
       { ...(manifest && { manifestId: manifest.manifestId }), ...(intake && { workType: intake.workType }) },
@@ -86,6 +91,9 @@ export function pipelineActivities({ context, producer, servingBuild, isAccepted
         causation,
       },
     );
+    // Not in one transaction: a failure here fails the activity, and its repeat finds the stored transition.
+    if (ENDED.includes(request.toState)) await closeApprovals(itemId);
+    return receipt;
   }
 
   async function judge(request: StageRequest): Promise<StageAssessment> {

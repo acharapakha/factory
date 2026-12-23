@@ -37,6 +37,8 @@ export interface StoredApproval {
   voidedAt: number | null;
   approver: ActorRef | null;
   bundle: ApprovalEvidenceBundle | null;
+  openedAt: number;
+  changedAt: number;
 }
 export function waiter(itemId: unknown, runId: unknown, assignmentId: unknown): Waiter {
   if (validateItemId(itemId)) {
@@ -107,31 +109,61 @@ function decode(r: Readonly<Record<string, unknown>>): StoredApproval {
     bindingDigest,
     approver,
     bundle,
+    openedAt: counter(r.opened_at),
+    changedAt: counter(r.changed_at),
   };
 }
-const lookup = `select a.*, (select approval_id from public.approvals where previous_approval_id=a.approval_id) as successor
+const ms = "floor(extract(epoch from clock_timestamp())*1000)::bigint";
+const columns = `a.*, (select approval_id from public.approvals where previous_approval_id=a.approval_id) as successor`;
+const lookup = `select ${columns}
  from public.approvals a where a.approval_id=$1`;
 export const read = declare<[string], StoredApproval>("callback", lookup, decode);
 export const lock = declare<[string], StoredApproval>("callback", `${lookup} for update of a`, decode);
+/**
+ * What an item waits for and its owner can read: a request without evidence has no card. Newest change first.
+ * The pair of the last row continues after it.
+ */
+export const list = declare<[boolean, number | null, string | null, number], StoredApproval>(
+  "callback",
+  `select ${columns} from public.approvals a
+ where a.run_id is null and a.bundle is not null and (not $1 or a.state='pending') and ($2::bigint is null or (a.changed_at,a.approval_id)<($2::bigint,$3::varchar))
+ order by a.changed_at desc,a.approval_id desc limit $4`,
+  decode,
+);
+/** Whether the item is over. Its row stays locked, so an item can't end while an approval opens for it. */
+export const itemEnded = declare<[string], boolean>(
+  "callback",
+  "select status in ('delivered','failed','closed','cancelled') as ended from public.items_projection where item_id=$1 for share",
+  ({ ended }) => ended === true,
+);
+/** Everything of an item that could still be answered or used, also what one of its runs waits for. */
+export const openOfItem = declare<[string], string>(
+  "callback",
+  "select approval_id from public.approvals where item_id=$1 and state in ('pending','approved') order by approval_id",
+  ({ approval_id }) => {
+    if (!validateId(approval_id)) throw new Error("Invalid stored approval");
+    return approval_id;
+  },
+);
 export const open = declare<
   [string, string, string, string | null, string | null, string | null, string, string, string | null],
   boolean
 >(
   "callback",
-  `insert into public.approvals(project_id,approval_id,item_id,run_id,assignment_id,previous_approval_id,scope,binding_digest,bundle,state)
- select $1,$2,$3,$4,$5,$6,$7,$8,$9,'pending'
+  `insert into public.approvals(project_id,approval_id,item_id,run_id,assignment_id,previous_approval_id,scope,binding_digest,bundle,state,opened_at,changed_at)
+ select $1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',${ms},${ms}
  where $6::varchar is null or exists(select from public.approvals where approval_id=$6 and item_id=$3::varchar and state='voided')
  on conflict do nothing returning true`,
   () => true,
 );
-export const update = declare<[string, string, string | null, string | null, string | null, string | null], boolean>(
+export const update = declare<[string, string, string | null, string | null, string | null, string | null], Waiter>(
   "callback",
-  `update public.approvals set state=$2,void_cause=$3,
- voided_at=case when $2::varchar='voided' then floor(extract(epoch from clock_timestamp())*1000)::bigint end,approver=coalesce(approver,$4),decision=coalesce(decision,$5),challenge_id=coalesce(challenge_id,$6)
+  `update public.approvals set changed_at=${ms},voided_at=case when $2::varchar='voided' then ${ms} end,
+ state=$2,void_cause=$3,approver=coalesce(approver,$4),decision=coalesce(decision,$5),challenge_id=coalesce(challenge_id,$6)
  where approval_id=$1 and ($2::varchar<>'consumed' or
  (select count(*) from public.step_invocations i where i.approval_id=$1 and i.state='consumed')=jsonb_array_length(scope->'steps'))
- returning true`,
-  () => true,
+ returning item_id,run_id,assignment_id`,
+  (r) => waiter(r.item_id, r.run_id, r.assignment_id),
 );
 export const release = declare<[string, string, string], void>(
   "callback",
@@ -161,6 +193,24 @@ export const challenge = declare<
  where challenge_id=$1 and owner_id=decode($2,'hex') and principal_scope=$3 and session_id=$4
  and subject=$5 and subject_digest=$6 and proof is null for update`,
   (r) => ({ issuedAt: counter(r.issued_at), expiresAt: counter(r.expires_at) }),
+);
+/** The last challenge issued to this owner in this session. */
+export const latestChallenge = declare<
+  [string, string, string, string],
+  { challengeId: string; expiresAt: number; state: "issued" | "verified" | "expired" }
+>(
+  "callback",
+  `select challenge_id,expires_at,proof is not null as verified,expires_at<=${ms} as expired from public.step_up_challenges
+ where approval_id=$1 and owner_id=decode($2,'hex') and principal_scope=$3 and session_id=$4
+ order by issued_at desc,challenge_id desc limit 1`,
+  (r) => {
+    if (!validateId(r.challenge_id)) throw new Error("Invalid stored challenge");
+    return {
+      challengeId: r.challenge_id,
+      expiresAt: counter(r.expires_at),
+      state: r.verified === true ? "verified" : r.expired === true ? "expired" : "issued",
+    };
+  },
 );
 export const spend = declare<[string, string, string, number], boolean>(
   "callback",

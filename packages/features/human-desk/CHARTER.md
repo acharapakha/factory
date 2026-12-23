@@ -1,7 +1,7 @@
 ---
 kind: feature
 name: human-desk
-purpose: Coordinate human-only steps, and decide desk conversations and what an interpretation may claim.
+purpose: Coordinate human-only steps, ask the owner for approvals, and decide desk conversations and what an interpretation may claim.
 owner: core
 imports: []
 tables:
@@ -18,9 +18,12 @@ external:
     verdict: direct
     dev: true
     reason: test worker and history replay
-entries: ["./activities", "./workflows"]
+entries: ["./activities", "./api", "./workflows"]
 activities:
-  imports: [contracts, domain-ledger, kernel, platform-db]
+  imports: [contracts, domain-ledger, domain-policy, kernel, platform-db]
+  implements: [approval.request.v1]
+api:
+  imports: [contracts, domain-ledger, domain-policy, kernel, platform-db, ports/step-up]
 workflow:
   imports: [kernel, contracts, domain-handover]
   types: [HumanStepWorkflow]
@@ -45,6 +48,8 @@ workflow:
 **Human steps.** One workflow coordinates every assignment waiting for the same human action, so shared steps
 stay open until verification succeeds or the step is cancelled.
 
+**Approvals.** A work item that reached its ship step asks the owner. The owner reads what would be pushed and merged and answers once, with a fresh code. The item hears the answer from the same transaction that stores it.
+
 **Desk conversations.** The desk captures citations with the ledger domain and verifies their channel against the authenticated session at storage. It decides how an admitted interpretation proceeds and what can be recovered from authorized facts.
 
 ## Boundary
@@ -53,6 +58,13 @@ stay open until verification succeeds or the step is cancelled.
 
 The workflow drives the handover domain. Activities own stored evidence, assignment checks,
 delivery and the closing transaction, including late reports and waiter notifications.
+
+### Approvals
+
+- **Owns:** the request, the card, the inbox page, the challenge and decision commands, and which stored refusal becomes which answer.
+- **Uses:** the approval and challenge machines of domain-policy, the step-up port for codes, and storage for the transaction that joins decision, receipt, fact and signal.
+- **Relies on:** the gate's stored assessment for what may be asked, and the broker's stored operation for what would be sent. The app names the one person who holds the authenticator.
+- **Left out:** an approval inside a run (`invalid_request`), a step added to an open approval (`invalid_request`), withdrawal by the owner (no operation is bound) and a notice after five wrong codes.
 
 ### Desk conversations
 
@@ -68,6 +80,16 @@ The `./workflows` entry exposes `humanDesk.HumanStepWorkflow.v1` for one `HumanS
 at `hs/<stepId>`. It returns the committed `VerifiedHumanOutcome`. Only a met external
 observation can prove completion. An owner decline or the final withdrawal cancels the step.
 
+### Approvals
+
+- `approvalActivities({ context, actor, servingBuild, clock })` from `./activities` implements `approval.request.v1`. A request that differs from the gate's stored assessment, or whose operation has moved on, is refused for good. A repeat returns the stored state.
+- `voidApproval(context, approvalId, cause)` from `./activities` withdraws an approval that no step has used up. The waiting item gets the signal.
+- `closeItemApprovals(context, itemId)` from `./activities` voids what an ended item left open, with `item_cancelled`. The app passes it to the pipeline's activities, which call it after they store an end. An approval request that arrives later is refused.
+- `approvalApi({ resolve, owner, stepUp, servingBuild })` from `./api` gives `get`, `inbox`, `issueChallenge`, `readChallenge` and `decide`. Each returns a value or a problem code. Unknown, foreign and forbidden approvals all give `access_denied`.
+  - The card is plain text with one fact per line. Text from outside is quoted and its control and direction characters are written out. When the operation, its digests or the complete file list can't be matched to the approval, the card offers no action and an approval is refused.
+  - A decision needs the digest that was shown. An approval also needs the challenge this session asked for and its code. A code is checked last, so a refusal for another reason doesn't spend it. A wrong code is `invalid_request`, a lock is `access_denied`. Both are counted by the step-up connector.
+  - A repeated command ID gets the first receipt. The inbox pages are read live: a snapshot ID or a damaged cursor gives `cursor_expired`.
+
 ### Desk conversations
 
 `./activities` exports `captureCitation(context, activity, input, provenance)`. It hashes the exact text, checks it with the ledger domain and returns the stored citation ID. Storage verifies the caller and owner channel.
@@ -77,6 +99,10 @@ observation can prove completion. An owner decline or the final withdrawal cance
 Summaries report each omission with its count and flag sections the ledger did not load at the requested depth. Unloaded lists are absent. Partial decisions and open human steps remain visible. Spend must be complete, directly measured and limited to the item. Known zero spend is a fact. A briefing with only unknowns and metadata is unavailable.
 
 ## State
+
+### Approvals
+
+Storage holds the approval, challenge and receipt. This code keeps nothing between calls.
 
 ### Human steps
 

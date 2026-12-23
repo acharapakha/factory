@@ -23,9 +23,6 @@ export type Handler = (
 ) => unknown;
 export type Binding = readonly [operationId: string, handler: Handler];
 
-/** Thrown by a handler when the command ID already names another command. */
-export class CommandConflict extends Error {}
-
 type BindClientAuth = (credential: string, signal: AbortSignal) => ClientAuth<ClientPrincipal>;
 type LoginFailure = "unauthenticated" | "login_unavailable";
 const titles = {
@@ -35,9 +32,22 @@ const titles = {
   access_denied: "Access denied",
   client_too_old: "Client too old",
   unsupported_version: "Unsupported version",
-  IDEMPOTENCY_CONFLICT: "The command ID is already used for other input.",
+  IDEMPOTENCY_CONFLICT: "The command ID was already used with other input",
+  stale_revision: "The target has changed",
+  cursor_expired: "The cursor has expired",
+  POLICY_STORE_UNAVAILABLE: "The service could not read or save its records",
 };
 type ProblemCode = keyof typeof titles;
+
+/** Thrown by a handler to answer with one of the operation's declared problems. It carries the code and nothing else. */
+export class OperationProblem extends Error {
+  readonly code: ProblemCode;
+  constructor(code: ProblemCode) {
+    super(code);
+    this.name = "OperationProblem";
+    this.code = code;
+  }
+}
 
 function problemBody(code: ProblemCode): BootstrapProblem {
   return {
@@ -45,7 +55,7 @@ function problemBody(code: ProblemCode): BootstrapProblem {
     title: titles[code],
     status: HTTP_STATUS[code],
     code,
-    retryable: code === "login_unavailable",
+    retryable: code === "login_unavailable" || code === "POLICY_STORE_UNAVAILABLE",
     correlationId: randomUUID(),
     ...(code === "client_too_old"
       ? { minimumSupportedMajor: 1, currentMajor: 1, upgradeHint: "Use a client that supports API major 1." }
@@ -259,22 +269,19 @@ export async function startHttp(
     const input = await readInput(route, params, query, request, response, bodyTimeout, security.stepUp);
     if (response.destroyed) return;
     if (!input) return problem(request, response, "invalid_request");
-    let result: unknown;
-    try {
-      result = security.stepUp
-        ? await route.handler(principal, input.value, params, security.stepUp)
-        : await route.handler(principal, input.value, params);
-    } catch (error) {
-      if (!(error instanceof CommandConflict)) throw error;
-      return problem(request, response, "IDEMPOTENCY_CONFLICT");
-    }
+    const result: unknown = security.stepUp
+      ? await route.handler(principal, input.value, params, security.stepUp)
+      : await route.handler(principal, input.value, params);
     if (result === undefined) return problem(request, response, "access_denied");
     sendJson(response, route.status, result);
   }
 
   function handle(request: IncomingMessage, response: ServerResponse) {
     request.on("error", () => response.destroy());
-    void dispatch(request, response).catch(() => response.destroy());
+    void dispatch(request, response).catch((error: unknown) => {
+      if (error instanceof OperationProblem && !response.headersSent) problem(request, response, error.code);
+      else response.destroy();
+    });
   }
   server.on("request", handle);
   server.on("checkContinue", handle);

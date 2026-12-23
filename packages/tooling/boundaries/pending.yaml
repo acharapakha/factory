@@ -6,7 +6,6 @@ context:
     - knowledge.recordAdr.v1
 human-desk:
   implementer:
-    - approval.request.v1
     - humanDesk.checkInQuestion.v1
     - humanDesk.notifyStep.v1
     - humanDesk.observeStep.v1

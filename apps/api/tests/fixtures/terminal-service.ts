@@ -39,6 +39,7 @@ export function terminalFixture(scenario: string) {
     stepUpRequired: true,
   } as const;
   const pending: Approval = { ...approval, state: "pending", actions: [action], title: "Changes\x1b[2J\nReview" };
+  pending.consequences = { approve: "Do these steps:\n1. Push\x1b[2J", deny: "Nothing is pushed." };
   delete pending.voidCause;
   delete pending.successorApprovalId;
   const writes: { operationName: string; payload: object; stepUp: unknown }[] = [];
@@ -162,6 +163,33 @@ export function terminalFixture(scenario: string) {
           default:
             return changed ? approval : pending;
         }
+      },
+    ],
+    [
+      "GetInbox",
+      () => {
+        const page = readFixture("human-desk/DeskPage/basic") as { value: Awaited<ReturnType<Client["getInbox"]>> };
+        const [entry] = page.value.entries;
+        if (!entry) throw new Error("The inbox fixture has no entry");
+        const { projectId, entryId, revision, labels, provenanceRef, disclosureScopeRef } = pending;
+        const waiting = (itemId: string): unknown => ({
+          ...entry,
+          projectId,
+          entryId,
+          revision,
+          thread: { itemId },
+          links: [],
+          actions: pending.actions,
+          body: {
+            schemaId: entry.body.schemaId,
+            value: { variant: "inline", data: { variant: "approval", view: pending } },
+            labels,
+            provenanceRef,
+            disclosureScopeRef,
+          },
+        });
+        if (scenario === "more-inbox") return { ...page.value, entries: [waiting("item-2")], next: "more" };
+        return { ...page.value, entries: [waiting(scenario === "other-item" ? "item-2" : "item-1")] };
       },
     ],
     ["GetCommand", (_principal, _input, params) => receipts.get(params.commandId ?? "")],

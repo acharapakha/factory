@@ -13,9 +13,29 @@ type Reason = Awaited<ReturnType<Client["getWorkReason"]>>;
 
 const stateLabel = (state: string) => (state === "unknown" ? "Unknown" : state);
 
+/** The approvals the item waits for now. Null when that can't be said for sure. */
+async function waitingApprovals(client: Client, itemId: string, call: Parameters<Client["getInbox"]>[1]) {
+  try {
+    const { entries, next } = await client.getInbox({ state: "open", limit: 100 }, call);
+    const ids = entries.flatMap(({ thread, body: { value } }) =>
+      thread?.itemId === itemId &&
+      value.variant === "inline" &&
+      value.data.variant === "approval" &&
+      value.data.view.state === "pending"
+        ? [value.data.view.scope.approvalId]
+        : [],
+    );
+    // More pages may hold more of them.
+    return ids.length === 0 && next !== undefined ? null : ids;
+  } catch (error) {
+    if (error instanceof ApiError) return null;
+    throw error;
+  }
+}
+
 const minute = (instant: string) => `${new Date(instant).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
-function workText(work: Work, reason: Partial<Reason>): string {
+function workText(work: Work, reason: Partial<Reason>, approvals: readonly string[] | null): string {
   const { itemId, status, stage, tasks, openSteers, spend } = work;
   const taskLines =
     tasks.variant === "unknown"
@@ -36,6 +56,7 @@ function workText(work: Work, reason: Partial<Reason>): string {
       : [`Waiting for CI to finish. The item ends without a merge at ${minute(reason.ciWaitUntil)}.`]),
     `Stage: ${stage ? `${stage.stageId} (${stateLabel(stage.state)}, traversal ${stage.traversalSeq})` : "Unknown"}`,
     ...taskLines,
+    `Waiting for your approval: ${approvals === null ? "Unknown" : approvals.join(", ") || "None"}`,
     `Open steers: ${openSteers.variant === "unknown" ? "Unknown" : openSteers.items.length + openSteers.omitted}`,
     `Spend: ${
       spend.variant === "unknown"
@@ -257,9 +278,14 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
           return { status: "usage", message: "use factory status <item>" };
         return commands.read(project, ["GetWorkStatus"], async ({ client, operations }, call) => {
           const work = await client.getWorkStatus(id, call);
+          const approvals = operations.includes("GetInbox") ? await waitingApprovals(client, id, call) : null;
           // A server from before this read says nothing about reasons.
           const reason = operations.includes("GetWorkReason") ? await client.getWorkReason(id, call) : {};
-          return { status: "ok", data: { ...work, ...reason }, text: workText(work, reason) };
+          return {
+            status: "ok",
+            data: { ...work, ...reason, waitingApprovals: approvals },
+            text: workText(work, reason, approvals),
+          };
         });
       },
     },

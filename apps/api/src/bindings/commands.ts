@@ -7,7 +7,7 @@ import {
   readReceipt,
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
-import { type Binding, CommandConflict } from "./http.ts";
+import { type Binding, OperationProblem } from "./http.ts";
 
 export type Repositories = Pick<ReturnType<typeof openRepositories>, "resolveScope">;
 
@@ -66,7 +66,8 @@ export async function storeCommand<T extends CommandReceipt | null>(work: Promis
   try {
     return await work;
   } catch (error) {
-    if (error instanceof StorageRefusal && error.code === "IDEMPOTENCY_CONFLICT") throw new CommandConflict();
+    if (error instanceof StorageRefusal && error.code === "IDEMPOTENCY_CONFLICT")
+      throw new OperationProblem("IDEMPOTENCY_CONFLICT");
     throw error;
   }
 }
