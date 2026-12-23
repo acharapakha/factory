@@ -35,7 +35,15 @@ test("the service stops and names the setting its tool server or its runner addr
       { FACTORY_MCP_PORT: undefined, FACTORY_SECRETS_ROOT: "/missing", PGHOST: "x" },
       "The database credential is not available",
     ],
-    [{ FACTORY_MCP_PORT: undefined, FACTORY_RUNNER_PORT: "0" }, "The runner's key is not available"],
+    [{ FACTORY_MCP_PORT: undefined, FACTORY_RUNNER_PORT: "0" }, "FACTORY_PROJECTS must name the runner's one project"],
+    [
+      {
+        FACTORY_MCP_PORT: undefined,
+        FACTORY_RUNNER_PORT: "0",
+        FACTORY_PROJECTS: "11111111-aaaa-4111-8111-111111111111",
+      },
+      "The runner's key is not available",
+    ],
   ] as const)
     assert.deepEqual(start({ ...env, ...change }), [1, "", `API stopped. ${cause}\n`]);
 });
