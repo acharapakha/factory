@@ -17,6 +17,9 @@ export const looks: Readonly<Record<State, { readonly word: string; readonly mar
   cancelled: { word: "Cancelled", mark: "–" },
 };
 
+/** `end`: all that can be done about it today is to end the item. `resume`: the stopped run can also go on. */
+export type Way = "end" | "resume";
+
 export interface Card {
   readonly itemId: string;
   readonly ticket: string;
@@ -24,8 +27,7 @@ export interface Card {
   readonly state: State;
   /** What happens now, in one sentence. Empty when the state says it all. */
   readonly says: string;
-  /** Whether all that the owner can do about it today is to end the item. */
-  readonly onlyEnd?: boolean;
+  readonly way?: Way;
   readonly startedAt: string;
   /** When the item last went a step on. An agent at work gives no sign in between. */
   readonly at?: string;
@@ -43,8 +45,8 @@ export interface View {
   readonly ended: readonly Card[];
 }
 
-/** The last part is true when all that the owner can do about it today is to end the item. */
-type Told = readonly [State, string, boolean?];
+/** The last part says what the owner can do about it in the terminal, when that is more than to look. */
+type Told = readonly [State, string, Way?];
 /** A worker that is off records nothing. After this long it is more likely off than busy. */
 const BEGINS_WITHIN_MS = 5 * 60_000;
 
@@ -61,6 +63,12 @@ function waitTold(
       break;
     case "run_slot":
       return ["waiting", "Waits for a free run slot."];
+    case "resume":
+      return [
+        "needs_you",
+        "The agent's run was stopped and doesn't go on by itself. Let it go on or end the item. If the agent hadn't finished this step, it starts again from its beginning, and its work so far is lost.",
+        "resume",
+      ];
     case "code_host":
       return ["waiting", "The code host can't be read at the moment. The factory asks again."];
     case "checks":
@@ -104,10 +112,8 @@ function agentTold({ status: { tasks, stage } }: Row): Told {
   if (tasks.variant === "unknown") return ["waiting", `An agent is to ${work}. None is recorded yet.`];
   const phases = tasks.items.flatMap(({ run }) => (run ? [run.phase] : []));
   const has = (...wanted: string[]) => phases.some((phase) => wanted.includes(phase));
-  if (has("awaiting_input")) return ["needs_you", `The agent has a question. ${NO_ANSWER}`, true];
-  if (has("awaiting_approval")) return ["needs_you", `The agent asks for permission. ${NO_ANSWER}`, true];
-  if (has("stopped"))
-    return ["needs_you", "The agent's run was stopped and doesn't go on by itself. Cancel the item.", true];
+  if (has("awaiting_input")) return ["needs_you", `The agent has a question. ${NO_ANSWER}`, "end"];
+  if (has("awaiting_approval")) return ["needs_you", `The agent asks for permission. ${NO_ANSWER}`, "end"];
   if (has("in_turn", "idle")) return ["working", `An agent ${works}.`];
   if (has("recovering")) return ["working", "The agent was interrupted. The factory tries to go on."];
   if (has("requested", "admitting", "provisioning", "attached"))
@@ -159,7 +165,7 @@ function told(row: Row, now: number, approvalsKnown: boolean): Told {
 
 function cardOf(row: Row, now: number, approvalsKnown: boolean): Card {
   const { ticket, status, progress } = row;
-  const [state, says, onlyEnd] = told(row, now, approvalsKnown);
+  const [state, says, way] = told(row, now, approvalsKnown);
   const { pullRequest: pull } = progress;
   return {
     itemId: status.itemId,
@@ -168,7 +174,7 @@ function cardOf(row: Row, now: number, approvalsKnown: boolean): Card {
     ...(ticket.title !== undefined && { title: ticket.title }),
     state,
     says,
-    ...(onlyEnd && { onlyEnd }),
+    ...(way && { way }),
     ...(status.lastTransitionAt !== undefined && { at: status.lastTransitionAt }),
     ...(pull.variant === "known" && {
       pullRequest: { label: `#${pull.number}`, ...(pull.url?.startsWith("https://") && { url: pull.url }) },
@@ -200,10 +206,10 @@ export function itemOf(board: Board, itemId: string, now: number): ItemView {
   const row = items.find(({ status }) => status.itemId === itemId);
   const open = waiting(board).filter((approval) => approval.itemId === itemId);
   if (!row) return { open };
-  const card = cardOf(row, now, approvals !== null && allApprovals);
+  const { way, ...card } = cardOf(row, now, approvals !== null && allApprovals);
   const { pullRequest: pull } = row.progress;
   return {
-    card: open.length > 0 ? { ...card, onlyEnd: false, state: "needs_you", says: "" } : card,
+    card: open.length > 0 ? { ...card, state: "needs_you", says: "" } : { ...card, ...(way && { way }) },
     ...(pull.variant === "known" && pull.mergeRevision !== undefined && { mergedAs: pull.mergeRevision }),
     open,
   };

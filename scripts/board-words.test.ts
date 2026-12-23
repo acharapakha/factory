@@ -155,6 +155,10 @@ test("the board has words of its own for every kind of wait that the factory giv
   const words: Readonly<Record<string, readonly [string, string]>> = {
     run_slot: ["waiting", "Waits for a free run slot."],
     checks: ["waiting", "Waits for the checks on the pull request."],
+    resume: [
+      "needs_you",
+      "The agent's run was stopped and doesn't go on by itself. Let it go on or end the item. If the agent hadn't finished this step, it starts again from its beginning, and its work so far is lost.",
+    ],
     code_host: ["waiting", "The code host can't be read at the moment. The factory asks again."],
   };
   // The contract's list is open, so the server can give one that the contract doesn't name.

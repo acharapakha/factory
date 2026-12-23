@@ -609,6 +609,23 @@ test("an item shows the exact change its approval is about, and no command once 
   await page.getByText("Whether this still waits is unknown at the moment").waitFor();
   assert.equal(await copy.count(), 0);
 
+  // A run that was stopped can go on. Both commands are there, but only as long as that is known.
+  await board.answers("stopped");
+  await page.goto(`${board.address}/#/items/item-2`);
+  await page.getByText("its work so far is lost.").waitFor();
+  const [resume, cancel] = ["resume", "cancel"].map((verb) =>
+    page.getByText(`node apps/cli/src/main.ts --project proj-1 ${verb} item-2`, { exact: true }),
+  );
+  await resume?.waitFor();
+  assert.equal(await cancel?.count(), 1);
+  await copy.press("Enter");
+  await page.getByText("Copied.").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await resume?.textContent());
+  await board.answers("revoked");
+  await page.getByText("The factory no longer accepts the board's login.").waitFor();
+  assert.equal(await page.getByText("its work so far is lost.").count(), 1);
+  assert.deepEqual([await resume?.count(), await cancel?.count()], [0, 0]);
+
   // A question can't be answered from here, so the page says that and how to end the item.
   await board.answers("usual");
   await page.goto(`${board.address}/#/items/item-4`);

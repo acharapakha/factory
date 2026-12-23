@@ -92,6 +92,12 @@ const ITEMS: readonly Told[] = [
   { title: "Try another font", minutes: 9000, status: "cancelled" },
 ];
 
+/** What some scenarios change about the second item. */
+const OF_THE_SECOND: Readonly<Record<string, Partial<Told>>> = {
+  stopping: { status: "stopping" },
+  stopped: { stage: "implement", phase: "stopped", waitsFor: { kind: "resume" } },
+};
+
 const digestOf = (bytes: Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 interface Asked {
   readonly number: number;
@@ -243,7 +249,7 @@ export function boardFixture() {
   };
   // After "decided" the first one no longer waits. Its item goes on.
   const waiting = () =>
-    ["empty", "all-ended"].includes(scenario) ? [] : scenario.startsWith("decided") ? ASKED.slice(1) : ASKED;
+    ["empty", "all-ended", "stopped"].includes(scenario) ? [] : scenario.startsWith("decided") ? ASKED.slice(1) : ASKED;
   const asked = (id: string | undefined) => ASKED.find(({ number }) => `appr-${number}` === id);
   type Binding = readonly [
     string,
@@ -258,7 +264,7 @@ export function boardFixture() {
           scenario === "empty"
             ? []
             : ITEMS.map((told, index) =>
-                row(index + 1, scenario === "stopping" && index === 1 ? { ...told, status: "stopping" } : told),
+                row(index + 1, { ...told, ...(index === 1 ? OF_THE_SECOND[scenario] : undefined) }),
               ).slice(scenario === "all-ended" ? 9 : 0),
         ...(["usual", "all-ended"].includes(scenario) && { next: "aXRlbS0x" }),
       }),

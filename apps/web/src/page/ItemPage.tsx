@@ -346,9 +346,19 @@ export function ItemPage({ itemId, board, fresh, now }: Props) {
         {card ? (
           <>
             {card.says && <p>{card.says}</p>}
-            {card.onlyEnd && fresh && (
+            {card.way === "resume" && fresh && (
               <>
-                <p>All you can do about it for now is to end the item. This does it at once and for good:</p>
+                <p>To let it go on, run this in the factory's repository:</p>
+                <Command command={commandFor(projectId, "resume", itemId)} label="Copy the command" />
+              </>
+            )}
+            {card.way && fresh && (
+              <>
+                <p>
+                  {card.way === "resume"
+                    ? "To end the item instead, at once and for good:"
+                    : "All you can do about it for now is to end the item. This does it at once and for good:"}
+                </p>
                 <Line command={commandFor(projectId, "cancel", itemId)} />
               </>
             )}
