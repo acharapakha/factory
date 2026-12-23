@@ -6,7 +6,7 @@ owner: core
 imports: []
 external:
   - { name: "@temporalio/activity", verdict: direct, reason: a retry at the end of a settle time }
-entries: ["./activities"]
+entries: ["./activities", "./api"]
 activities:
   imports: [contracts, kernel, domain-effects, domain-policy, platform-db, ports/code-host]
   implements:
@@ -14,6 +14,8 @@ activities:
     - effect.probe.v1
     - effect.propose.v1
     - effect.reconcile.v1
+api:
+  imports: [contracts, domain-effects, domain-policy, ports/code-host]
 ---
 
 # feature-broker (feature)
@@ -34,6 +36,8 @@ identifiers. It cannot supply a path, choose a login or assert a successful obse
 It returns the four validated activity handlers.
 `brokerStore(context, { resolve, access })` is the store on the project's database. Both functions read
 storage only through the `read` they receive. `publishedChange(texts, ticket, { title, body, branch })` lists where a change names its ticket, for the resolver's `published`, which the approval covers. `readShipment(body)` gives the ship gate the merge proof.
+`readChange(body)` from `./api` gives a reader the operation's pull request, its merge commit and what its last answer
+waits for. It reads the broker's own calls and probes, never the title or text of the change.
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
 - `effect.dispatch.v1` checks one approved step and commits its reservation before calling the host.

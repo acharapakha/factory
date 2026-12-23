@@ -130,9 +130,15 @@ export function terminalFixture(scenario: string) {
         // Its start is refused right after the first read. It never had a transition, so the revision stays.
         if (scenario === "refused-meanwhile")
           return { ...value, revision: "0", status: reads === 1 ? "received" : "failed" };
-        const end = { ended: "failed", "new-reason": "failed", cancelled: "cancelled", closed: "closed" }[scenario];
+        const end = {
+          ended: "failed",
+          "new-reason": "failed",
+          cancelled: "cancelled",
+          closed: "closed",
+          "no-merge": "closed",
+        }[scenario];
         if (end) return { ...value, status: end };
-        return scenario === "unknown"
+        return ["unknown", "quiet", "quiet-before-progress"].includes(scenario)
           ? { ...value, stage: undefined, tasks: { variant: "unknown" }, spend: { variant: "unknown" } }
           : value;
       },
@@ -144,9 +150,33 @@ export function terminalFixture(scenario: string) {
         itemId: "item-1",
         ...((scenario === "ended" || (scenario.endsWith("-meanwhile") && reads > 1)) && { endReason: "ci_failed" }),
         ...(scenario === "cancelled" && { endReason: "owner_cancelled" }),
-        ...(scenario === "ci-wait" && { ciWaitUntil: "2026-01-02T05:04:05.000Z" }),
+        ...(["ci-wait", "host-wait", "before-progress", "step-under-way"].includes(scenario) && {
+          ciWaitUntil: "2099-01-02T05:04:05.000Z",
+        }),
+        ...((scenario === "just-merged" || scenario.startsWith("wait-over")) && {
+          ciWaitUntil: "2026-01-02T05:04:05.000Z",
+        }),
         ...(scenario === "new-reason" && { endReason: "from_a_newer_server" }),
       }),
+    ],
+    [
+      "GetWorkProgress",
+      () => {
+        const pull = { variant: "known", repository: "example-org/example-repo", number: 12 };
+        const url = "https://github.com/example-org/example-repo/pull/12";
+        const mergeRevision = "4".repeat(40);
+        const known: Record<string, object> = {
+          "ci-wait": { pullRequest: { ...pull, url }, waitsFor: { kind: "checks", reason: "ci_never_started" } },
+          "host-wait": { pullRequest: { variant: "unknown" }, waitsFor: { kind: "code_host" } },
+          "slot-wait": { pullRequest: { variant: "none" }, waitsFor: { kind: "run_slot" } },
+          "no-address": { pullRequest: pull },
+          closed: { pullRequest: { ...pull, url, mergeRevision } },
+          "step-under-way": { pullRequest: { ...pull, url } },
+          "just-merged": { pullRequest: { ...pull, url, mergeRevision } },
+          ended: { pullRequest: { ...pull, url } },
+        };
+        return { projectId: "proj-1", itemId: "item-1", pullRequest: { variant: "none" }, ...known[scenario] };
+      },
     ],
     write("StopWork"),
     write("CancelWork"),
@@ -205,7 +235,10 @@ export function terminalFixture(scenario: string) {
           },
         });
         if (scenario === "more-inbox") return { ...page.value, entries: [waiting("item-2")], next: "more" };
-        return { ...page.value, entries: [waiting(scenario === "other-item" ? "item-2" : "item-1")] };
+        return {
+          ...page.value,
+          entries: [waiting(["other-item", "quiet", "quiet-before-progress"].includes(scenario) ? "item-2" : "item-1")],
+        };
       },
     ],
     ["GetCommand", (_principal, _input, params) => receipts.get(params.commandId ?? "")],
@@ -237,5 +270,8 @@ export function terminalFixture(scenario: string) {
       applied++;
     }),
   ];
-  return { options, bindings: scenario === "unbound" ? [] : bindings, observed: () => ({ writes, applied }) };
+  const served = scenario.endsWith("before-progress")
+    ? bindings.filter(([name]) => name !== "GetWorkProgress")
+    : bindings;
+  return { options, bindings: scenario === "unbound" ? [] : served, observed: () => ({ writes, applied }) };
 }

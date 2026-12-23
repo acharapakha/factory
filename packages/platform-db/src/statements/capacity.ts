@@ -129,6 +129,26 @@ export const holders = declare<[string, string | null], { requestId: string; run
   },
 );
 
+/**
+ * Whether the present attempt of a run asked for a slot, was given none and still wants one. A run is linked to its item
+ * only once its first session is assembled, after it has a slot. But before it asks for one it selects the runtime of
+ * its item's stage, and that answer is stored under the run's workflow and names the item's own pin. The app may not read
+ * the project of an answer. Row security keeps to the present one.
+ */
+export const waitsForSlot = declare<[string], boolean>(
+  "callback",
+  `select 1 from public.capacity_reservations c
+   join public.run_fences f using(project_id,run_id)
+   where (c.attempt_id,c.generation)=(f.attempt_id,f.generation)
+     and c.reservation_id is null and c.released_at is null
+     and f.run_state->>'tag' not in ('completed','failed','superseded','cancelled')
+     and exists(select from public.activity_results a
+      join public.stage_runtime_pins p on p.project_id=c.project_id and p.stage_runtime_ref=a.result->>'stageRuntimeRef'
+      where a.workflow_id='run/'||c.run_id and a.operation='releases.resolveRuntime.v1'
+       and p.item_id=$1) limit 1`,
+  () => true,
+);
+
 export const grantSlot = declare<[string, string, string, string], boolean>(
   "callback",
   `update public.capacity_reservations set reservation_id=$2,pool_id=$3,granted_at=$4

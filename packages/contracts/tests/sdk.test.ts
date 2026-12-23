@@ -135,6 +135,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "getSpend",
     "getVersions",
     "getWorkContext",
+    "getWorkProgress",
     "getWorkReason",
     "getWorkStatus",
     "humanReport",
