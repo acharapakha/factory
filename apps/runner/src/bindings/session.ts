@@ -94,7 +94,7 @@ export async function openSessionHost(
   async function unchanged(approved = checked) {
     if (checked && approved === checked && (await host.pins()).cliDigest === checked) return;
     report(
-      "The Claude program is not the one that this start or the project's release checked. Start the factory again",
+      "The Claude program is not the one that this start or the project's release checked. Start the factory again: it says how to go on",
     );
     throw new Refusal("program_changed");
   }

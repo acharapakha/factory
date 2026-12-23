@@ -18,7 +18,7 @@ export interface FileTicket {
   readonly state?: WorkflowStateCategory;
 }
 
-export function fileTicketSource(file: string, connectorInstanceId: string): Pick<WorkSource, "getIssue"> {
+export function fileTicketSource(file: string, connectorInstanceId: string): Pick<WorkSource, "getIssue" | "health"> {
   const written = (objectKind: "issue" | "comment", sourceObjectId: string): ObjectAuthorshipEvidence => ({
     connectorInstanceId,
     objectKind,
@@ -28,6 +28,7 @@ export function fileTicketSource(file: string, connectorInstanceId: string): Pic
     unattributedReason: "missing_actor",
   });
   return {
+    health: async () => ({ status: "ok", workspaceId: "organization", actorId: "owner", actorKind: "service" }),
     async getIssue(ref) {
       const tickets: readonly FileTicket[] = JSON.parse(readFileSync(file, "utf8"));
       const wanted = ref.kind === "id" ? ref.id : `ticket-${ref.identifier}`;

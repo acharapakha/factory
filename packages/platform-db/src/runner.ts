@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Client, Pool } from "pg";
 import { checkCatalog, checkRoles } from "./catalog.ts";
 import { type Service, type Steps, services } from "./schema.ts";
+import { OPEN_WORK } from "./statements/releases.ts";
 
 interface Connection {
   readonly host: string;
@@ -188,6 +189,26 @@ async function copy(client: Client, sequence: number, step: Steps[number]) {
   await client.query("commit");
 }
 
+/**
+ * The build that open tickets need, or undefined. It is asked before the schema changes: that build refuses a newer
+ * schema, so its tickets could never end.
+ */
+async function neededBuild(client: Client): Promise<string | undefined> {
+  const known = await client.query("select relkind from pg_class where oid=to_regclass('public.project_setups')");
+  if (!known.rows.length) return undefined;
+  const { rows } = await client.query("select id::text from public.projects order by id");
+  for (const { id } of rows) {
+    await client.query(`set local app.project_id=${client.escapeLiteral(String(id))}`);
+    const needed = await client.query(
+      `select c->>'version' as build from public.active_release a
+        join public.runtime_releases r on r.release_id=a.release_id, jsonb_array_elements(r.manifest->'components') c
+        where c->>'kind'='workflow_build' and exists(${OPEN_WORK})`,
+    );
+    if (needed.rows[0]) return String(needed.rows[0].build);
+  }
+  return undefined;
+}
+
 async function apply(client: Client, database: string, steps: Steps) {
   await client.connect();
   // A session lock spans committed checkpoints. Disconnect rolls back an unfinished
@@ -210,6 +231,8 @@ async function apply(client: Client, database: string, steps: Steps) {
     const step = steps[index];
     if (!step) return "stopped";
     if (action === "expand") {
+      const openTicketsNeed = await neededBuild(client);
+      if (openTicketsNeed !== undefined) return { openTicketsNeed };
       for (const sql of step.sql) await client.query({ text: sql, queryMode: "extended" });
       await client.query(
         "insert into public.schema_migrations(sequence,checksum,phase,reader_min,reader_max,status) values($1,decode($2,'hex'),$3,1,1,1)",

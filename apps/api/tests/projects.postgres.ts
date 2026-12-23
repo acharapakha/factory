@@ -43,6 +43,7 @@ import {
   recordSettingsLayer,
   revokeRuntimeRelease,
 } from "@acharapakha/factory-platform-db";
+import { migrationPlan } from "@acharapakha/factory-platform-db/migrate";
 import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { aFence, aLogicalTurn, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
@@ -62,7 +63,7 @@ const command = `
   import { mkdirSync } from "node:fs";
   import { once } from "node:events";
   import { projectCommand, setupMessage } from "./src/bindings/projects.ts";
-  const { args, fail, wait, live } = JSON.parse(process.argv[1]);
+  const { args, fail, wait, live, tracker } = JSON.parse(process.argv[1]);
   const pause = async () => {
     process.stdout.write("waiting\\n");
     process.stdin.resume();
@@ -76,6 +77,12 @@ const command = `
       if (repo.owner + "/" + repo.name + " " + branch !== "octo/widget main") return broken();
       mkdirSync(path, { recursive: true, mode: 0o700 });
     },
+    tracker: () => ({
+      health: async () => {
+        console.log("Linear was asked");
+        return tracker ? { status: "unavailable", reason: tracker } : { status: "ok" };
+      },
+    }),
     ...(fail === "namespace"
       ? { namespace: broken }
       : wait === "namespace"
@@ -93,6 +100,8 @@ const command = `
 interface Conditions {
   fail?: "copy" | "namespace";
   wait?: "copy" | "namespace";
+  /** Why the ticket tracker can't be used. */
+  tracker?: string;
   env?: Record<string, string>;
 }
 function start(args: string[], { env, ...conditions }: Conditions = {}) {
@@ -480,9 +489,6 @@ test("setup refuses other logins, closed identities, changed files and loosened 
 
   write();
   await run();
-  write("project.parallelism.max_sessions: 2");
-  assert.match(await refused(), /its file changed/);
-  write();
   await operator.query(
     "update public.project_grants set state=2,revision=revision+1 where target_project_id=$1 and grant_kind=2",
     [projectId],
@@ -498,6 +504,40 @@ test("setup refuses other logins, closed identities, changed files and loosened 
   assert.match(await foreign.refused(), /belongs to another login/);
   assert.equal(await lifecycle(foreign.projectId), undefined);
   await operator.query("delete from public.project_grants where principal_id=sha256('other')");
+});
+
+// A wrong organization or team would show only when the first ticket is started, and then the file was fixed for ever.
+test("the tracker is asked before the project opens, and a typo can be repaired until a ticket was started", async () => {
+  const { projectId, file, write, run, refused } = project("tracked");
+  const linear = (reference: string) =>
+    writeFileSync(
+      file,
+      readFileSync(file, "utf8").replace(
+        "connectors: [",
+        `connectors: [{port: work-source, connector: connector-linear, slot: main, requiredCapabilities: [], connectorInstanceId: "${reference}", enrollmentGeneration: 1, configDigest: "sha256:${"a".repeat(64)}"}, `,
+      ),
+    );
+  linear("linear:example");
+  assert.match(await refused(), /linear:agent:<organization ID>:<organization name>/);
+  assert.equal(await lifecycle(projectId), undefined);
+  write();
+  linear("linear:agent:0b1c:example");
+  assert.match(await refused({ tracker: "forbidden" }), /step ticket_tracker.*every team.*isn't open yet/);
+  assert.equal(await lifecycle(projectId), 5);
+  assert.match(await run(), /Linear was asked/);
+  assert.doesNotMatch(await run({ tracker: "forbidden" }), /Linear was asked/);
+
+  write();
+  linear("linear:agent:0b1c:renamed");
+  assert.match(await refused({ tracker: "scope_violation" }), /another organization.*isn't open yet/);
+  assert.equal(await lifecycle(projectId), 5);
+  await run();
+  assert.equal(await lifecycle(projectId), 2);
+  const { db, scope } = await open("worker", projectId);
+  assert.ok(scope.ok);
+  const stored = await readProjectSetup(scope.value);
+  await db.close();
+  assert.match(JSON.stringify(stored?.setup), /linear:agent:0b1c:renamed/);
 });
 
 // Nothing but this command prepares a project, so what it stores has to be enough for a first run.
@@ -672,9 +712,29 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     { scope: { ...stage, runId, sessionId: "session" }, applyPoint: "next_turn" },
   );
   assert.ok(values["policy.hard_deny"].includes("skill:owner-denied"));
-  // The open item keeps its release, so another model is refused before anything of it is stored.
+  // Claude updates itself. The owner must still see and cancel the open ticket, so setup says what changed and goes on.
   const kept = await rows(projectId);
+  const newer = join(root, "newer-claude");
+  writeFileSync(newer, "#!/bin/sh\necho '2.1.0 (Claude Code)'\n", { mode: 0o755 });
+  const env = {
+    FACTORY_CLAUDE_PROGRAM: newer,
+    FACTORY_SANDBOX_IMAGE: `example/sandbox@sha256:${"c".repeat(64)}`,
+  };
+  const said = await run({ env });
+  assert.match(said, /Claude is version 2\.1\.0, and they started with 2\.0\.0/);
+  assert.match(said, new RegExp(`FACTORY_SANDBOX_IMAGE=example/sandbox@sha256:${"b".repeat(64)}`));
+  assert.match(said, /status, approve, reject and cancel work/);
+  assert.match(await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } }), /git checkout build\b.*\n.*are stored/);
   write(undefined, undefined, "claude-test-3");
-  assert.match(await refused(), /runtime_release.*Open items/);
+  assert.match(await run(), /The model, its effort or the tools are different/);
+  write("project.parallelism.max_sessions: 2");
+  assert.match(await refused(), /new projectId/);
   assert.deepEqual(await rows(projectId), kept);
+
+  // A newer schema shuts out the build that the ticket needs. Without a newer one nothing is in the way.
+  const secretOf = (role: string) => ({ revealText: () => process.env[`${role.toUpperCase()}_PASSWORD`] ?? "" });
+  const database = { host: service.host, port: service.port, database: service.database, password: secretOf };
+  assert.equal(await migrationPlan().run(database), "ready");
+  const later = migrationPlan([{ tables: {}, sql: ["select 1"] }]);
+  assert.deepEqual(await later.run(database), { openTicketsNeed: "build-1" });
 });

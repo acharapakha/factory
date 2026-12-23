@@ -66,6 +66,8 @@ Owns the process of the control worker: its settings, its connections, and the b
 
 ## When something is gone
 
+Open tickets can only go on with the build they started on. For another build the worker ends with exit code 75, and a supervisor may let the rest run without it. A changed sandbox image is no reason to stop: the runner refuses turns that need the earlier one.
+
 A lost database is tried again. After a minute the worker ends with that reason. Delivery of stored requests pauses meanwhile.
 
 After a worker was killed, what it was doing is given to the next one a minute later, because nothing tells the server earlier. A write to the code host is then looked for. One that is proved never to have left is sent again about five minutes after its first dispatch, under the same approval. One that was answered as done is never sent again. **Limit:** the status doesn't show that wait.

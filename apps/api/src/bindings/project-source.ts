@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { linearAgentWorkSource } from "@acharapakha/factory-connectors/linear-agent";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { type ProjectContext, readProjectSetup } from "@acharapakha/factory-platform-db";
+import type { WorkSource } from "@acharapakha/factory-ports/work-source";
 import { StartError } from "./database.ts";
 import type { IntakeSource } from "./intake.ts";
 
@@ -13,8 +14,12 @@ export interface Tracker {
   readonly connectorInstanceId: string;
   readonly allowedTeamIds: readonly string[];
 }
+/** Reads a project's tickets and says whether its login can. */
+export type TicketReader = IntakeSource["reader"] & Pick<WorkSource, "health">;
 /** The reader of a project's tickets, or undefined when nothing on this machine can read them. */
-export type OpenTracker = (tracker: Tracker) => IntakeSource["reader"] | undefined;
+export type OpenTracker = (tracker: Tracker) => TicketReader | undefined;
+/** Whether this names an organization of Linear in the form that the reader needs. */
+export const namesLinear = (connectorInstanceId: string) => LINEAR.test(connectorInstanceId);
 
 /** The name of the plugin's Linear server, or undefined for a plugin without one. */
 function linearServer(folder: string) {

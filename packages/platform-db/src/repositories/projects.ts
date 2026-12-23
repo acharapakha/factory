@@ -34,7 +34,7 @@ export async function hasOpenItems(ctx: ProjectContext): Promise<boolean> {
  * - `lock_lost`: the connection that kept other setups out is gone, so this one stops.
  * - `not_owner`: the installation or the project belongs to another login.
  * - `identity_closed`: access of the owner or a service was closed. Setup never opens it again.
- * - `file_changed`: the project is active and was set up from another file.
+ * - `file_changed`: tickets were started with another file, so the project keeps that one.
  * - `not_available`: a reserved, suspended or archived project, or one that was made another way.
  * - `incomplete`: a stored result is missing, so the project can't become active.
  */
@@ -148,7 +148,8 @@ export function openDirectory(options: Options) {
     },
 
     /**
-     * Makes the project with its owner, or finds it. A repeated claim changes nothing. The services get their access
+     * Makes the project with its owner, or finds it. A repeated claim changes nothing. A changed file takes an active
+     * project back into provisioning as long as no ticket was ever started with the earlier one. The services get their access
      * only from a setup that finishes, but one that was closed is refused here.
      */
     async claim(input: ProjectClaim): Promise<ProjectPosition> {
@@ -161,10 +162,15 @@ export function openDirectory(options: Options) {
         if ((await run(sql.foreignOwner, ownerKey, projectId))[0]) throw new ProvisionError("not_owner");
         const [row] = await run(sql.projectRow, projectId);
         const [stored] = await run(sql.storedSetup);
+        let tag = row?.tag ?? "provisioning";
         if (row) {
           if (!row.standard || !stored || row.tag === "suspended" || row.tag === "archived")
             throw new ProvisionError("not_available");
-          if (row.tag === "active" && stored.digest !== digest) throw new ProvisionError("file_changed");
+          if (tag === "active" && stored.digest !== digest) {
+            if ((await run(sql.everStarted))[0]) throw new ProvisionError("file_changed");
+            tag = "provisioning";
+            await run(sql.moveProject, projectId, lifecycle[tag]);
+          }
         } else await run(sql.insertProject, projectId);
         await run(sql.addPrincipal, ownerKey);
         for (const project of [instanceProject, projectId]) await run(sql.addGrant, ownerKey, project, grantKind.owner);
@@ -173,7 +179,7 @@ export function openDirectory(options: Options) {
           if ((await run(sql.closedMember, member, projectId))[0]) throw new ProvisionError("identity_closed");
         if (stored?.digest !== digest) await run(sql.saveSetup, projectId, JSON.stringify(setup), digest.slice(7));
         const step = stored?.failedStep;
-        return { projectId, tag: row?.tag ?? "provisioning", ...(step === undefined ? {} : { step }) };
+        return { projectId, tag, ...(step === undefined ? {} : { step }) };
       });
     },
 

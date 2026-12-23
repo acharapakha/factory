@@ -24,7 +24,7 @@ Write the e-mail address of the account that `claude` is logged in with. The fac
 (umask 077; printf '%s\n' 'you@example.com' > ~/.factory/runner/account)
 ```
 
-It prints nothing.
+It prints nothing. If the file was there before, close it for others, too: `chmod 600 ~/.factory/runner/account`.
 
 ## 2. Set up your approval code
 
@@ -44,7 +44,9 @@ If you run it again, it warns you first. Going on replaces the entry in your aut
 cp deploy/local/project.example.yaml ~/.factory/project.yaml
 ```
 
-Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. The file holds no password.
+Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. The file holds no password. The first start asks Linear whether the organization and the teams are right.
+
+Until you start the first ticket you can correct the file as often as you like. After that the project keeps it.
 
 ## 4. Start
 
@@ -84,12 +86,15 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `Unset …`                                                                                 | Remove that variable from your shell. It is for tests.                               |
 | `An earlier start still runs …`                                                           | Run the `kill` command in the line.                                                  |
 | `The proxy's container of an earlier start is still there`                                | `docker rm -f factory-proxy`                                                         |
+| `… can't be used. Project file, line …`                                                   | Step 3. Correct that line.                                                           |
+| `The factory runs from its Git repository …`                                              | Clone the repository with Git. A download without `.git` doesn't work.               |
 | `Another program uses port …`                                                             | Stop that program, or see `FACTORY_PORT` below.                                      |
 
 Other messages before anything starts:
 
 - **`Another start of the factory runs …`** Use the terminal where it runs, or stop it there.
 - **`The local stack runs only in part …`** Run `pnpm stack:down`, then start again.
+- **`No login can be made in …`** Run the command in the line. It says what is wrong with that folder.
 - **`… differs from the local stack's own setting`** The stack's password was changed after the first start. Set it back.
 
 ## When it stops by itself
@@ -99,8 +104,21 @@ If one program ends, all of them stop. The last line names the program and its r
 - **`runner … Claude is not logged in …`** Run `claude`, enter `/login`, and start again.
 - **`runner … usage limit …`** `/usage` in `claude` shows when it ends.
 - **`runner … Install the version that last passed …`** Claude updated itself, and the new version is not safe to use here.
-- **`project setup …`** A value in `~/.factory/project.yaml` is wrong, or GitHub or Linear refused the login. The line says which.
-- **`api …` or `worker …` about the database** The database stopped. Look at it with `pnpm stack:logs`.
+- **`project setup … Setup failed at step …`** The line says what to check: the login of `gh` for `repository_copy`, Linear for `ticket_tracker`, `claude --version` for `runtime_release`.
+- **`project setup … The project file changed …`** Tickets were already started with the earlier file. Put the earlier values back. For new values, end the open tickets and give the file a new `projectId`.
+- **`database migration … only build … can end the open tickets`** You updated the factory while a ticket was open. Run the `git checkout` in the line, end the ticket, then update again.
+- **`API …` or `worker …` about the database** The database stopped. Look at it with `pnpm stack:logs`.
+
+## When something changed while a ticket is open
+
+A ticket keeps the versions it started with. Claude updates itself, so a start can find another one. The factory then starts anyway, and the line `Open tickets keep what they started with …` says what is different and how to go back.
+
+- **Claude, the sandbox image or the model changed:** `status`, `approve`, `reject` and `cancel` work. An agent's next turn is refused, and that ends its ticket.
+- **The factory itself changed:** it says `The factory runs without its worker`. `status` works. Your decisions are stored, and take effect when the earlier version runs again.
+
+Once no ticket is open, the next start takes what is installed.
+
+## After a crash
 
 After a crash of `pnpm factory:up` itself, the parts it started can live on. The next start names them and how to stop them. It stops nothing by itself.
 

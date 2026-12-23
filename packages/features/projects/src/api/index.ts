@@ -14,6 +14,7 @@ export {
   githubRepository,
   machineDefaults,
   type Packs,
+  type ReleaseChange,
   type RuntimeFacts,
   repositoryPath,
   SERVED_TOOLS,

@@ -3,29 +3,27 @@
 // Run with node --test scripts/first-ticket.live.ts after building sandbox-base:local. It needs Docker and python3.
 
 import assert from "node:assert/strict";
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
 import { seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
 import { type Machine, plan, prepare, readProject, readStack } from "../deploy/local/factory.ts";
 import { type Program, supervise } from "../deploy/local/supervisor.ts";
-import { ACCOUNT, emptyHome, inRepository, installClaude, ownerSteps, repository } from "./first-ticket-machine.ts";
+import {
+  ACCOUNT,
+  emptyHome,
+  inRepository,
+  installClaude,
+  ownerSteps,
+  ownersTerminal,
+  repository,
+  until,
+} from "./first-ticket-machine.ts";
 
 const run = promisify(execFile);
-
-/** Asks again until the answer is there. Another process gives it, so there is nothing to wait on. */
-async function until<T>(what: string, within: number, ask: () => Promise<T | undefined> | T | undefined): Promise<T> {
-  for (const end = Date.now() + within; Date.now() < end; await pause(250)) {
-    const answer = await ask();
-    if (answer !== undefined) return answer;
-  }
-  throw new Error(`${what} did not happen in ${within / 1000} s`);
-}
 
 /** The code that an authenticator shows for this secret now. */
 function codeOf(seed: Buffer): string {
@@ -135,7 +133,7 @@ test("a ticket is worked on, approved and merged once, though the runner and the
       programs,
       signal: stop.signal,
       report,
-      onReady: ready.resolve,
+      onReady: () => ready.resolve(),
       running: (all) => {
         for (const { name, pid } of all) {
           pids.set(name, pid);
@@ -163,28 +161,7 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   }
 
   const token = await login("desk");
-  const state = join(user, "terminal");
-  mkdirSync(state, { mode: 0o700 });
-  /** The owner's terminal program. A code is typed at a terminal that doesn't show it. */
-  async function factory(args: readonly string[], typed?: string) {
-    const program = [process.execPath, inRepository("apps/cli/src/main.ts"), ...args];
-    const [file = "", ...all] =
-      typed === undefined ? program : ["python3", inRepository("apps/cli/tests/approval-pty.py"), ...program];
-    const child = spawn(file, all, {
-      env: {
-        PATH: process.env.PATH,
-        FACTORY_API_URL: `http://127.0.0.1:${env.FACTORY_PORT}`,
-        FACTORY_TOKEN: token,
-        FACTORY_STATE_DIR: state,
-      },
-    });
-    const printed: string[] = [];
-    for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => printed.push(String(chunk)));
-    child.stdin.end(typed === undefined ? "" : `${typed}\n`);
-    const [code]: unknown[] = await once(child, "close");
-    output.push(...printed);
-    return { code, text: printed.join("") };
-  }
+  const factory = ownersTerminal(user, env.FACTORY_PORT, token, output);
   const writes = (): string[] => {
     const remote = join(outside, "remote.json");
     return existsSync(remote) ? JSON.parse(readFileSync(remote, "utf8")).writes : [];

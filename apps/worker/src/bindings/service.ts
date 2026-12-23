@@ -34,18 +34,19 @@ const github: Outside = {
   codeHost: ({ hostname, account, repo }) => githubCodeHost({ gh: { hostname, account, allowedRepos: [repo] } }),
 };
 
+/** The open tickets need another build. The rest of the factory goes on without this worker. */
+export class OtherBuild extends Error {}
+
 /** The project as it was set up, or why this worker can't serve it. */
-async function readSetup(context: ProjectContext, { projectId, hostId, buildId, image }: WorkerConfig) {
+async function readSetup(context: ProjectContext, { projectId, hostId, buildId }: WorkerConfig) {
   const [stored, release] = await Promise.all([readProjectSetup(context), readRuntimeRelease(context)]);
   if (!stored || !release) throw new Error(`Project ${projectId} is not set up`);
   const { profileId, configuration } = stored.setup;
   if ((await readCapacityPools(context, profileId, hostId)).length === 0)
     throw new Error(`Project ${projectId} was set up for another machine than ${hostId}. Runs would wait for ever`);
-  const pinned = (kind: string) => release.manifest.components.find((component) => component.kind === kind);
-  if (pinned("workflow_build")?.version !== buildId)
-    throw new Error(`Project ${projectId} was set up for another build than ${buildId}. Set it up again`);
-  if (!image.endsWith(`@${pinned("sandbox_image")?.digest}`))
-    throw new Error(`Project ${projectId} was set up for another sandbox image. Set it up again`);
+  const build = release.manifest.components.find(({ kind }) => kind === "workflow_build")?.version;
+  if (build !== buildId)
+    throw new OtherBuild(`Project ${projectId} needs a worker of build ${build}, and this one is ${buildId}`);
   const [repo, ...others] = configuration.repos;
   const place = repo && githubRepository(repo);
   if (!repo || !place || others.length > 0) throw new Error(`Project ${projectId} must name one repository on GitHub`);

@@ -183,6 +183,7 @@ export function plan(
         ...temporal,
         ...same,
         FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
+        FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
         FACTORY_LOGIN_ROOT: logins,
         FACTORY_TOKEN: token,
       },
@@ -245,6 +246,8 @@ export function plan(
       cwd,
       env: { ...plain, ...database, ...temporal, ...same },
       ready: /^Worker ready /,
+      // Open tickets of another build wait for that build. The owner can still see and cancel them.
+      maySitOut: true,
       // It first bundles the workflows.
       withinMs: 180_000,
     },
@@ -511,6 +514,16 @@ async function readBuild(env: NodeJS.ProcessEnv): Promise<string | undefined> {
   return `${head.slice(0, 12)}${changed}`;
 }
 
+/** Asks the setup command whether the file is well formed, so its rules are written once. */
+function checkProject({ file }: Project, env: NodeJS.ProcessEnv): Promise<string[]> {
+  const args = [join(REPOSITORY, "apps/api/src/main.ts"), "project", "check", file];
+  return new Promise((done) => {
+    execFile(process.execPath, args, { env: pick(env, PLAIN), timeout: 30_000 }, (error, _, said) =>
+      done(error ? [`${file} can't be used. ${said.trim() || "It could not be checked."}`] : []),
+    );
+  });
+}
+
 type Found = { readonly machine: Machine } | { readonly missing: string[] };
 
 /** What this machine has for the project, and in words that say what to do, everything that is missing. */
@@ -520,6 +533,7 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   if (account !== undefined) missing.push(account);
   const project = existsSync(projectFile(at)) ? readProject(at) : [];
   if (Array.isArray(project)) missing.push(...project);
+  else missing.push(...(await checkProject(project, env)));
 
   const inspect = ["image", "inspect", "sandbox-base:local", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"];
   const built = docker && !env.FACTORY_SANDBOX_IMAGE ? await ask("docker", inspect, forDocker(env)) : undefined;
@@ -602,7 +616,10 @@ function onlyStart({ home }: Places): DatabaseSync {
 async function ownerLogin({ logins }: Places, env: NodeJS.ProcessEnv): Promise<string> {
   const args = [join(REPOSITORY, "apps/api/src/main.ts"), "login", "create", "factory-up"];
   const token = await ask(process.execPath, args, { ...pick(env, PLAIN), FACTORY_LOGIN_ROOT: logins });
-  if (!token) throw new Error(`No login can be made in ${logins}. Look at it with: login list`);
+  if (!token)
+    throw new Error(
+      `No login can be made in ${logins}. Run this to see why: FACTORY_LOGIN_ROOT='${logins}' node apps/api/src/main.ts login list`,
+    );
   return token;
 }
 
@@ -649,7 +666,11 @@ export async function up(
       signal: stop.signal,
       report: say,
       running: save,
-      onReady: () => say(`\nThe factory runs. API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n`),
+      onReady: (without) =>
+        say(
+          `\n${without ? `The factory runs without its ${without}, for the reason above` : "The factory runs"}. ` +
+            `API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n`,
+        ),
     });
     say("The factory is stopped.");
   } finally {

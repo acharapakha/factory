@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { projectCommand, setupMessage } from "../apps/api/src/bindings/projects.ts";
 import { serve as serveApi } from "../apps/api/src/bindings/serve.ts";
 import { fileTicketSource } from "../apps/api/tests/stand-ins/ticket-source.ts";
-import { serve as serveWork } from "../apps/worker/src/bindings/service.ts";
+import { OtherBuild, serve as serveWork } from "../apps/worker/src/bindings/service.ts";
 import { parseWorkerConfig } from "../apps/worker/src/bindings/worker.ts";
 import { diskCodeHost } from "../apps/worker/tests/stand-ins/code-host.ts";
 import { places, up } from "../deploy/local/factory.ts";
@@ -59,15 +59,15 @@ const mortal: typeof host = {
   },
 };
 
+const tracker = ({ connectorInstanceId }: { connectorInstanceId: string }) =>
+  fileTicketSource(join(outside, "tickets.json"), connectorInstanceId);
+
 const [name, ...args] = process.argv.slice(2);
 try {
   if (name === "setup") {
-    const from = { copy: async (_: unknown, branch: string, path: string) => void copy(branch, path) };
+    const from = { copy: async (_: unknown, branch: string, path: string) => void copy(branch, path), tracker };
     console.log(await projectCommand(["setup", ...args], process.env, from));
-  } else if (name === "api")
-    await serveApi(process.env, {
-      tracker: ({ connectorInstanceId }) => fileTicketSource(join(outside, "tickets.json"), connectorInstanceId),
-    });
+  } else if (name === "api") await serveApi(process.env, { tracker });
   else if (name === "worker")
     await serveWork(parseWorkerConfig(process.env), console.error, {
       codeHost: () => ({
@@ -76,18 +76,26 @@ try {
       }),
     });
   else if (name === "up")
-    // The whole start as the owner runs it. Only the first copy of the repository doesn't come from GitHub.
-    await up(places(), process.env, (program) =>
-      program.name === "project setup"
-        ? {
+    // The whole start as the owner runs it. Only GitHub and Linear are not real, and the build can be another one.
+    await up(places(), process.env, (program) => {
+      const entries: Record<string, string[]> = {
+        "project setup": ["setup", ...program.command.slice(4)],
+        API: ["api"],
+        worker: ["worker"],
+      };
+      const build = process.env.FIRST_TICKET_BUILD;
+      const other = build && "FACTORY_WORKFLOW_BUILD" in program.env ? { FACTORY_WORKFLOW_BUILD: build } : {};
+      const args = entries[program.name];
+      return args === undefined
+        ? program
+        : {
             ...program,
-            command: [process.execPath, import.meta.filename, "setup", ...program.command.slice(4)],
-            env: { ...program.env, FIRST_TICKET_OUTSIDE: outside },
-          }
-        : program,
-    );
+            command: [process.execPath, import.meta.filename, ...args],
+            env: { ...program.env, ...other, FIRST_TICKET_OUTSIDE: outside },
+          };
+    });
   else throw new Error("Unknown program");
 } catch (error) {
   console.error(name === "setup" ? setupMessage(error) : error);
-  process.exit(1);
+  process.exit(error instanceof OtherBuild ? 75 : 1);
 }

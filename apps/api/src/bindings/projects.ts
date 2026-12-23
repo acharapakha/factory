@@ -8,6 +8,7 @@ import {
   githubRepository,
   machineDefaults,
   parseProjectFile,
+  type ReleaseChange,
   repositoryPath,
   SERVED_TOOLS,
   type SetupHost,
@@ -22,6 +23,7 @@ import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
 import { openDirectory, openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { Connection } from "@temporalio/client";
 import { clientAuth } from "./logins.ts";
+import { linearTracker, namesLinear, type OpenTracker } from "./project-source.ts";
 
 const MAX_FILE = 64 * 1024;
 
@@ -124,13 +126,47 @@ async function ensureNamespace(address: string, projectId: string) {
   }
 }
 
+const trackerReasons: Record<string, string> = {
+  scope_violation: "The login of the Linear plugin is for another organization than connectorInstanceId names.",
+  forbidden: "The login of the Linear plugin can't read every team in allowedTeamIds. Teams are named by their IDs.",
+  not_found: "Linear doesn't know every team in allowedTeamIds. Teams are named by their IDs.",
+};
+/** Only the kind of a refusal is known here. No text of Linear or Claude is ever shown. */
+async function askTracker(tracker: OpenTracker, connectorInstanceId: string, allowedTeamIds: readonly string[]) {
+  const reader = tracker({ connectorInstanceId, allowedTeamIds });
+  if (!reader) throw new SetupProblem("Set FACTORY_LINEAR_PLUGIN to the folder of the Claude plugin with Linear.");
+  const health = await reader.health();
+  if (health.status !== "ok")
+    throw new SetupProblem(trackerReasons[health.reason] ?? `Linear gave no usable answer (${health.reason}).`);
+}
+
+type Defaults = ReturnType<typeof machineDefaults>;
+/** Everything that the file alone can show to be wrong. */
+function readProject(text: string, defaults: Defaults) {
+  const parsed = parseProjectFile(text, defaults);
+  if (!parsed.ok) {
+    const { code, line } = parsed.error;
+    throw new SetupProblem(`Project file, line ${line}: ${code === "project_secrets" ? projectSecrets : code}`);
+  }
+  const { repos, connectors } = parsed.value.configuration;
+  for (const repo of repos) github(repo);
+  const tracker = connectors.find(({ port }) => port === "work-source");
+  if (tracker && !namesLinear(tracker.connectorInstanceId))
+    throw new SetupProblem(
+      "The work-source connector needs connectorInstanceId linear:agent:<organization ID>:<organization name>, " +
+        "with the name as it stands in Linear's addresses.",
+    );
+  return { project: parsed.value, tracker: tracker?.connectorInstanceId };
+}
+
 /** The outside world of the command. A test replaces the parts it can't reach. */
 export interface Outside {
   namespace: typeof ensureNamespace;
   copy: typeof copyFromGitHub;
+  tracker: OpenTracker;
 }
 
-async function setUp(file: string, env: Env, { namespace, copy }: Outside): Promise<string> {
+async function setUp(file: string, env: Env, { namespace, copy, tracker }: Outside) {
   const text = await readProjectFile(file);
   const owner = await ownerLogin(env);
   const folder = await dataRoot(env);
@@ -146,14 +182,8 @@ async function setUp(file: string, env: Env, { namespace, copy }: Outside): Prom
     throw new SetupProblem("FACTORY_WORKFLOW_BUILD must be a version of letters, digits, dots, plus, hyphens.");
   const { catalogue, presets, shippedPacks, ...packs } = await loadPacks();
   const defaults = machineDefaults({ image, dataRoot: folder }, { common: packs.common, presets });
-  const parsed = parseProjectFile(text, defaults);
-  if (!parsed.ok) {
-    const { code, line } = parsed.error;
-    throw new SetupProblem(`Project file, line ${line}: ${code === "project_secrets" ? projectSecrets : code}`);
-  }
-  const project = parsed.value;
+  const { project, tracker: linear } = readProject(text, defaults);
   const { model } = project;
-  for (const repo of project.configuration.repos) github(repo);
 
   const secrets = fileSecretStore({ root: setting(env, "FACTORY_SECRETS_ROOT") });
   const database = async (role: "factory_app" | "factory_migrator") => {
@@ -187,6 +217,9 @@ async function setUp(file: string, env: Env, { namespace, copy }: Outside): Prom
       },
       copyRepository: (projectId, repo) =>
         copy(github(repo), repo.baseRef, repositoryPath(folder, projectId, repo.repoId)),
+      async checkTracker() {
+        if (linear) await askTracker(tracker, linear, project.allowedTeamIds);
+      },
       runtimeFacts: async () => ({
         ...(await claudeFacts(program, model)),
         sandboxImageDigest,
@@ -195,8 +228,8 @@ async function setUp(file: string, env: Env, { namespace, copy }: Outside): Prom
       }),
       now: () => new Date().toISOString(),
     };
-    await setUpProject({ project, owner, instanceId, machineId, model, defaults, packs, catalogue }, host);
-    return project.projectId;
+    const input = { project, owner, instanceId, machineId, model, defaults, packs, catalogue };
+    return { projectId: project.projectId, kept: await setUpProject(input, host), image };
   } finally {
     for (const close of closing.reverse()) await close().catch(() => {});
   }
@@ -217,7 +250,10 @@ const provisions: Record<ProvisionError["code"], string> = {
   lock_lost: "Setup lost its lock with the database connection and stopped. Run the same command again.",
   not_owner: "This installation or project belongs to another login. Use the login of its owner.",
   identity_closed: "Access of the owner or a service was closed. Setup never opens it again.",
-  file_changed: "The project is active, and its file changed. Changing an active project isn't supported yet.",
+  file_changed:
+    "The project file changed, and tickets were already started with the earlier one, so the project keeps that. " +
+    "Put the earlier values back. To go on with the new ones, end the open tickets first and then give the file a new " +
+    "projectId: that makes a new project, and earlier tickets stay with the old one.",
   not_available: "This project is suspended, archived, reserved or was made another way. Setup can't use it.",
   incomplete: "A result of an earlier step is missing.",
 };
@@ -225,12 +261,40 @@ const steps: Partial<Record<SetupStepFailed["step"], string>> = {
   temporal_route: "Check TEMPORAL_ADDRESS and that Temporal runs.",
   storage_root: "Check FACTORY_DATA_ROOT.",
   repository_copy: "Check the repository, its branch and the login of gh.",
+  ticket_tracker: "Check the login of the Linear plugin, connectorInstanceId and allowedTeamIds.",
   settings: "The settings couldn't be resolved or stored.",
-  runtime_release:
-    "Check FACTORY_CLAUDE_PROGRAM. Open items keep the release they started with, and a revoked release is never used again.",
+  runtime_release: "Check that claude --version answers in your terminal. A revoked release is never used again.",
   capacity: "The project has another run slot, such as one for another FACTORY_HOST_ID.",
   access: "An identity, the settings or the release is missing.",
 };
+
+const listed = (text: string | undefined) => (text === undefined ? [] : [text]);
+
+/** What the owner can do about each part that open tickets need and this machine no longer has. */
+const goBack: Record<ReleaseChange["part"], (change: ReleaseChange, image: string) => string> = {
+  claude: ({ needed, installed }) =>
+    `Claude is version ${installed}, and they started with ${needed}. To let their agents go on, install that version.`,
+  sandbox_image: ({ needed }, image) =>
+    "The sandbox image is another one. To let their agents go on, set " +
+    `FACTORY_SANDBOX_IMAGE=${image.slice(0, image.indexOf("@"))}@${needed}, if Docker still has it.`,
+  session: () =>
+    "The model, its effort or the tools are different. To let their agents go on, put the earlier model and effort back.",
+  factory: ({ needed, installed }) =>
+    `The factory is build ${installed}, and only build ${needed} can go on with them. The worker doesn't start. To let ` +
+    `them go on, run: git checkout ${needed.split("-")[0]}${needed.includes("-") ? " (it also had changes of its own)" : ""}`,
+};
+/** Nothing is changed under an open ticket, so this says what works, what doesn't, and how to go on. */
+function keptMessage(kept: readonly ReleaseChange[], image: string): string {
+  const waits = kept.some(({ part }) => part === "factory");
+  return [
+    "Open tickets keep what they started with, and this machine has changed since:",
+    ...kept.map((change) => `- ${goBack[change.part](change, image)}`),
+    waits
+      ? "Until then status shows them, and cancel, approve and reject are stored and take effect when that build runs."
+      : "Until then status, approve, reject and cancel work, but an agent's next turn is refused and ends its ticket.",
+    "Once no ticket is open, stop the factory and start it again: it then takes what is installed.",
+  ].join("\n");
+}
 
 export function setupMessage(error: unknown): string {
   if (error instanceof SetupProblem || error instanceof DamagedPacks) return error.message;
@@ -239,7 +303,8 @@ export function setupMessage(error: unknown): string {
   if (error instanceof ProvisionError) return provisions[error.code];
   if (error instanceof SetupStepFailed)
     return [
-      `Setup failed at step ${error.step}. ${steps[error.step] ?? ""}`.trim(),
+      `Setup failed at step ${error.step}.`,
+      ...(error.cause instanceof SetupProblem ? [error.cause.message] : listed(steps[error.step])),
       error.active ? "The project stays active." : "The project isn't open yet.",
       "Run the same command again to repeat it.",
     ].join(" ");
@@ -254,11 +319,21 @@ export async function projectCommand(
   const [verb, file] = args;
   if (verb === "archive" || verb === "delete")
     throw new SetupProblem("Archiving or deleting a project isn't supported yet.");
-  if (verb !== "setup" || !file || args.length !== 2) throw new SetupProblem("Use: project setup <file>");
-  const projectId = await setUp(file, env, {
+  if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
+    throw new SetupProblem("Use: project setup <file>, or project check <file>");
+  if (verb === "check") {
+    const { common, presets } = await loadPacks();
+    // The machine's own values don't decide whether the file is well formed.
+    readProject(await readProjectFile(file), machineDefaults({ image: "none", dataRoot: "/" }, { common, presets }));
+    return "The project file is well formed.";
+  }
+  const { projectId, kept, image } = await setUp(file, env, {
     namespace: ensureNamespace,
     copy: copyFromGitHub,
+    // Built only when it is asked: a plugin without Linear is a reason of that step.
+    tracker: (named) => linearTracker(env)(named),
     ...outside,
   });
+  if (kept) return `Project ${projectId} is active. ${keptMessage(kept, image)}`;
   return `Project ${projectId} is active. A worker and a runner that already run must be started again: they read it only at their start.`;
 }

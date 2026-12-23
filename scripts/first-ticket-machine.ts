@@ -1,6 +1,7 @@
 // A machine as its owner leaves it before the first start: a temporary home, a stack of its own and stand-ins for the
 // programs and services outside. Shared by the live runs of the whole factory.
 
+import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -8,6 +9,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
 import { type Places, places } from "../deploy/local/factory.ts";
 
 export const repository = realpathSync(join(import.meta.dirname, ".."));
@@ -121,5 +123,45 @@ await import(process.argv[1]);
 `,
     { mode: 0o700 },
   );
-  return { claude, turns, tokens };
+  /** Claude updates itself. */
+  const update = (version: string) =>
+    writeFileSync(control, JSON.stringify({ version, scenario: "completed", leaks: [], work }));
+  return { claude, turns, tokens, update };
+}
+
+/** Asks again until the answer is there. Another process gives it, so there is nothing to wait on. */
+export async function until<T>(
+  what: string,
+  within: number,
+  ask: () => Promise<T | undefined> | T | undefined,
+): Promise<T> {
+  for (const end = Date.now() + within; Date.now() < end; await pause(250)) {
+    const answer = await ask();
+    if (answer !== undefined) return answer;
+  }
+  throw new Error(`${what} did not happen in ${within / 1000} s`);
+}
+
+/** The owner's terminal program. A code is typed at a terminal that doesn't show it. `output` gets what it prints. */
+export function ownersTerminal(user: string, port: string, token: string, output: string[]) {
+  const state = join(user, "terminal");
+  mkdirSync(state, { mode: 0o700 });
+  return async (args: readonly string[], typed?: string) => {
+    const program = [process.execPath, inRepository("apps/cli/src/main.ts"), ...args];
+    const [file = "", ...all] =
+      typed === undefined ? program : ["python3", inRepository("apps/cli/tests/approval-pty.py"), ...program];
+    const env = {
+      PATH: process.env.PATH,
+      FACTORY_API_URL: `http://127.0.0.1:${port}`,
+      FACTORY_TOKEN: token,
+      FACTORY_STATE_DIR: state,
+    };
+    const child = spawn(file, all, { env });
+    const printed: string[] = [];
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => printed.push(String(chunk)));
+    child.stdin.end(typed === undefined ? "" : `${typed}\n`);
+    const [code]: unknown[] = await once(child, "close");
+    output.push(...printed);
+    return { code, text: printed.join("") };
+  };
 }

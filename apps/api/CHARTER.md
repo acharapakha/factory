@@ -128,7 +128,16 @@ node apps/api/src/main.ts project setup project.yaml
 | `FACTORY_WORKFLOW_BUILD`                  | The same as the worker's. The release names this build.                                                            |
 | `FACTORY_CLAUDE_PROGRAM`                  | The installed program. It is asked for its version only.                                                           |
 | `FACTORY_SANDBOX_IMAGE`                   | `<name>@sha256:<digest>`.                                                                                          |
+| `FACTORY_LINEAR_PLUGIN`                   | The folder of the Claude plugin with Linear. Needed when the file names a `work-source` connector.                 |
 
 In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login, and only the remote Git calls receive it.
+
+A `work-source` connector has the `connectorInstanceId` `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. An active project isn't asked again.
+
+`project check <file>` says whether the file is well formed. It needs no login, no database and no network.
+
+While tickets are open, a project keeps the release they started with, also when Claude, the image or the factory changed. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
+
+A changed file is taken as long as no ticket was ever started. Afterwards it is refused, with the way to a new project.
 
 A failed step is named, and the same command repeats it. A second run changes nothing. The output holds fixed text, setting names, line numbers and the project ID. The command loads its parts only when it runs, so the service itself never holds the operator's functions or a Temporal client.

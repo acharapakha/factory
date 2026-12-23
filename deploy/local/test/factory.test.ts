@@ -112,6 +112,25 @@ test("programs start one after another and stop in the opposite order, with the 
   assert.deepEqual(noted, ["stack up", "start api", "start worker", "stop worker", "stop api", "stack down"]);
 });
 
+// Why: without the worker the owner can still see and cancel tickets. Ending everything would take that away, too.
+test("a program that has nothing to serve sits out, and only one that may do so", async (t) => {
+  let without: string | undefined;
+  const programs = (maySitOut: boolean) => (log: string) => [
+    lasting("api", log),
+    { ...lasting("worker", log, "process.exit(75)"), maySitOut },
+    lasting("runner", log),
+  ];
+  const stop = new AbortController();
+  const onReady = (name?: string) => {
+    without = name;
+    stop.abort();
+  };
+  const { result, noted } = await run(t, programs(true), { onReady, signal: stop.signal });
+  assert.deepEqual([result, without], ["stopped", "worker"]);
+  assert.deepEqual(noted, ["start api", "start worker", "stop api"]);
+  assert.equal((await run(t, programs(false))).result, "worker ended with exit code 75");
+});
+
 // Why: a program that is gone while its child holds the output open would count as running for as long as that child lives.
 test("a program that ends is noticed although something it started keeps its output open", {
   timeout: 20_000,

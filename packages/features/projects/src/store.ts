@@ -39,7 +39,14 @@ import {
   type SettingsLayerRevision,
 } from "@acharapakha/factory-platform-db";
 import type { parseProjectFile } from "./api/index.ts";
-import { type Packs, type RuntimeFacts, runtimeManifest, unservedEntries } from "./release.ts";
+import {
+  type Packs,
+  type ReleaseChange,
+  type RuntimeFacts,
+  releaseChanges,
+  runtimeManifest,
+  unservedEntries,
+} from "./release.ts";
 
 /**
  * The processes of one instance that act for themselves: the control worker and the server of the run's tools. Each
@@ -98,6 +105,8 @@ export interface SetupHost {
   ensureNamespace(projectId: string): Promise<unknown>;
   ensureFolders(projectId: string): Promise<unknown>;
   copyRepository(projectId: string, repo: ProjectSetup["configuration"]["repos"][number]): Promise<unknown>;
+  /** Asks the project's ticket tracker whether the login, the organization and every team are right. */
+  checkTracker(): Promise<unknown>;
   runtimeFacts(): Promise<RuntimeFacts>;
   now(): string;
 }
@@ -259,8 +268,13 @@ async function planRelease(input: SetupInput, host: SetupHost, ctx: ProjectConte
   if ((await readRuntimeRelease(ctx, manifest.manifestId))?.revoked) throw new Error("runtime_revoked");
   const active = await readActiveRelease(ctx);
   const current = active?.releaseId === manifest.manifestId;
-  if (active && !current && (await hasOpenItems(ctx))) throw new Error("Open items keep their release");
-  return { manifest, current, revision: active?.revision ?? 0 };
+  let kept: readonly ReleaseChange[] | undefined;
+  if (active && !current && (await hasOpenItems(ctx))) {
+    const release = await readRuntimeRelease(ctx);
+    if (!release) throw new Error("The active release is missing");
+    kept = releaseChanges(release.manifest, manifest);
+  }
+  return { manifest, current, revision: active?.revision ?? 0, kept };
 }
 
 async function recordRelease(
@@ -290,10 +304,13 @@ async function planSlot({ project, machineId: hostId }: SetupInput, ctx: Project
 /**
  * Sets up a project, or finishes a setup that stopped. Each step can be repeated, and a repeated setup with the same
  * file on the same host writes nothing. The project opens for its services only after the last step.
+ *
+ * An active project with open tickets keeps the release they started with, and everything else as it is. The answer
+ * says what this machine has now instead. It is undefined when the project has what is installed.
  */
-export async function setUpProject(input: SetupInput, host: SetupHost): Promise<void> {
+export async function setUpProject(input: SetupInput, host: SetupHost): Promise<readonly ReleaseChange[] | undefined> {
   const profile = check(input);
-  await host.directory.exclusively((held) => runSteps(input, profile, host, held));
+  return host.directory.exclusively((held) => runSteps(input, profile, host, held));
 }
 
 async function runSteps(
@@ -301,7 +318,7 @@ async function runSteps(
   profile: SettingsPatchFor<"user">,
   host: SetupHost,
   held: () => Promise<void>,
-) {
+): Promise<readonly ReleaseChange[] | undefined> {
   const { project, owner } = input;
   const { provider, profileId, workType, allowedTeamIds, configuration, projectId } = project;
   const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration };
@@ -335,9 +352,12 @@ async function runSteps(
   await step("repository_copy", async () => {
     for (const repo of configuration.repos) await host.copyRepository(projectId, repo);
   });
+  // It costs a call of the model, and an active project was asked once.
+  if (position.tag !== "active") await step("ticket_tracker", () => host.checkTracker());
   // Everything that can refuse comes before the first write, so an active project is never half updated.
   const release = await step("runtime_release", async () => planRelease(input, host, await open(projectId)));
   const slot = await step("capacity", async () => planSlot(input, await open(projectId)));
+  if (release.kept) return release.kept;
   const settings = await step("settings", async () => {
     const [ctx, instance] = [await open(projectId), await open("_instance")];
     return recordSettings(input, await planSettings(input, profile, ctx, instance), ctx, instance, host.now());
@@ -348,4 +368,5 @@ async function runSteps(
       await recordCapacityPool(await open(projectId), { ...slot, updatedAt: host.now() });
     });
   await step("access", () => directory.move(identities, advance({ type: "all_scopes_self_checked" }), settings));
+  return undefined;
 }

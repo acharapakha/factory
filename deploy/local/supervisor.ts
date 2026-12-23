@@ -15,6 +15,11 @@ export interface Program {
    * before the next starts.
    */
   readonly ready?: RegExp;
+  /**
+   * Whether it may end with exit code 75 before it is ready, to say that it has nothing it can serve. What runs
+   * already goes on then, and the programs after it don't start.
+   */
+  readonly maySitOut?: boolean;
   /** What takes a step back when everything stops. It also runs when the step failed half-way. */
   readonly undo?: readonly [file: string, ...args: string[]];
   /** How long it may take to be ready, or done. Default: a minute. */
@@ -28,7 +33,8 @@ export interface Supervision {
   readonly report: (line: string) => void;
   /** Called with everything that runs, as soon as a program is started. The next step waits for its answer. */
   readonly running?: (programs: readonly { readonly name: string; readonly pid: number }[]) => void | Promise<void>;
-  readonly onReady?: () => void;
+  /** With the name of the program that sits out, if one does. */
+  readonly onReady?: (without?: string) => void;
   readonly stopWithinMs?: number;
 }
 
@@ -37,8 +43,10 @@ interface Running {
   readonly child: ChildProcess;
   readonly ended: Promise<string>;
 }
+type Stopped = Error | "stop" | "sits out";
 
 const done = "ended with exit code 0";
+const SITS_OUT = 75;
 /** For the last lines of a program that has ended. */
 const DRAIN_MS = 2_000;
 
@@ -117,7 +125,7 @@ export async function supervise(options: Supervision): Promise<void> {
   };
 
   /** Starts one program and waits until it is ready, or done. Gives the reason when everything has to stop instead. */
-  const bring = async (program: Program): Promise<Error | "stop" | undefined> => {
+  const bring = async (program: Program): Promise<Stopped | undefined> => {
     if (program.undo !== undefined) undo.push(program);
     const { name, withinMs = 60_000 } = program;
     const started = start(program);
@@ -140,6 +148,7 @@ export async function supervise(options: Supervision): Promise<void> {
       return undefined;
     }
     await end(started);
+    if (program.maySitOut && started.child.exitCode === SITS_OUT) return "sits out";
     if (typeof first !== "string" || first === "stop") return first;
     return new Error(`${name} ${first === "late" ? `was not ready in ${withinMs / 1000} s` : first}`);
   };
@@ -148,6 +157,10 @@ export async function supervise(options: Supervision): Promise<void> {
     for (const program of programs) {
       report(`Starting ${program.name}`);
       const stopped = await bring(program);
+      if (stopped === "sits out") {
+        options.onReady?.(program.name);
+        return over.promise;
+      }
       if (stopped !== undefined) return stopped;
     }
     options.onReady?.();

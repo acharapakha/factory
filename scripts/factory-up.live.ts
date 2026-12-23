@@ -1,6 +1,6 @@
 // `pnpm factory:up` in an empty home, from the list of what is missing to a running factory and back.
 // Run with node --test scripts/factory-up.live.ts after building sandbox-base:local. It needs Docker. Claude, GitHub
-// and Linear are stand-ins, and no ticket is started.
+// and Linear are stand-ins.
 
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -11,14 +11,23 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
-import { ACCOUNT, emptyHome, inRepository, installClaude, ownerSteps, repository } from "./first-ticket-machine.ts";
+import {
+  ACCOUNT,
+  emptyHome,
+  inRepository,
+  installClaude,
+  ownerSteps,
+  ownersTerminal,
+  repository,
+  until,
+} from "./first-ticket-machine.ts";
 
 const run = promisify(execFile);
 
 // Why: this is all that the owner sees of the start. A step that nothing asks for, or a message that comes only after
 // the step before it is done, costs them a round each, and what a stop leaves behind is in the way of the next start.
 test("an empty home is told everything it lacks, and once it has it the factory starts, stops and starts again", {
-  timeout: 900_000,
+  timeout: 1_500_000,
 }, async (t) => {
   const { user, env, outside, at } = await emptyHome(t);
   const stack = (command: string) =>
@@ -53,7 +62,7 @@ test("an empty home is told everything it lacks, and once it has it the factory 
   const project = /Write the project file/;
   const linear = /No Claude plugin brings Linear/;
   const steps = ownerSteps(at);
-  installClaude(user);
+  const { turns, update } = installClaude(user);
   writeFileSync(join(user, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
   says(await refused(), folder, folder, folder, folder, folder, account, code, project, linear);
 
@@ -78,10 +87,10 @@ test("an empty home is told everything it lacks, and once it has it the factory 
 
   const said: string[] = [];
   /** Starts the factory and gives it once it says that it runs. */
-  async function started() {
+  async function started(build = "") {
     const child = spawn(process.execPath, ["scripts/first-ticket-program.ts", "up"], {
       cwd: repository,
-      env: { ...env, FIRST_TICKET_OUTSIDE: outside },
+      env: { ...env, FIRST_TICKET_OUTSIDE: outside, FIRST_TICKET_BUILD: build },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const closed = once(child, "close");
@@ -94,7 +103,7 @@ test("an empty home is told everything it lacks, and once it has it the factory 
       createInterface({ input: stream }).on("line", (line) => {
         said.push(line);
         if (process.env.FIRST_TICKET_LOG) console.error(line);
-        if (line.startsWith("The factory runs. ")) ready.resolve();
+        if (line.startsWith("The factory runs")) ready.resolve();
       });
     const early = await Promise.race([ready.promise, closed]);
     assert.equal(early, undefined, said.slice(-40).join("\n"));
@@ -127,6 +136,46 @@ test("an empty home is told everything it lacks, and once it has it the factory 
   const stopAgain = await started();
   await stopAgain();
   assert.notEqual(running(), "", "the factory stopped a stack that it did not start");
+
+  // Claude updates itself, and the owner updates the factory, while a ticket waits for them.
+  const create = ["apps/api/src/main.ts", "login", "create", "desk"];
+  const login = { cwd: repository, env: { ...env, FACTORY_LOGIN_ROOT: at.logins } };
+  const token = (await run(process.execPath, create, login)).stdout.trim();
+  const factory = ownersTerminal(user, env.FACTORY_PORT, token, said);
+  const ticket = { identifier: "EX-1", teamId: "team-1", title: "Greet the world", description: "Say hello to all." };
+  writeFileSync(join(outside, "tickets.json"), JSON.stringify([ticket]));
+  writeFileSync(turns, "no turn waits here\n");
+  const stopWaiting = await started();
+  const intake = await factory(["start", "EX-1", "--json"]);
+  const itemId = /item-[0-9a-f]{64}/.exec(intake.text)?.[0] ?? assert.fail(intake.text);
+  const status = async (is: RegExp) => {
+    const { code, text } = await factory(["status", itemId, "--json"]);
+    return code === 0 && is.test(text) ? true : undefined;
+  };
+  const waits = /"waitingApprovals":\["/;
+  await until("the approval request", 300_000, () => status(waits));
+  await stopWaiting();
+
+  update("2.1.357");
+  const mark = said.length;
+  const stopUpdated = await started();
+  assert.match(said.slice(mark).join("\n"), /Claude is version 2\.1\.357, and they started with 2\.1\.356/);
+  assert.ok(await status(waits), "the ticket is gone");
+  await stopUpdated();
+
+  const stopOther = await started("another-build");
+  assert.match(said.join("\n"), /The factory runs without its worker/);
+  assert.ok(await status(waits), "the ticket can't be seen without the worker");
+  await factory(["cancel", itemId]);
+  await stopOther();
+
+  const stopEnded = await started();
+  await until("the cancel", 120_000, () => status(/"status":"cancelled"/));
+  await stopEnded();
+  const last = said.length;
+  const stopLast = await started();
+  assert.doesNotMatch(said.slice(last).join("\n"), /Open tickets keep/);
+  await stopLast();
 
   const all = said.join("\n");
   assert.ok(!all.includes(ACCOUNT) && !all.includes(steps.secret.toString("hex")), "a program printed a secret");

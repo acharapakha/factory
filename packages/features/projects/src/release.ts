@@ -129,6 +129,26 @@ export function runtimeManifest(
   return manifest;
 }
 
+/** One part of the release that open tickets started with and this machine no longer has. */
+export interface ReleaseChange {
+  readonly part: "claude" | "sandbox_image" | "session" | "factory";
+  /** What the open tickets need: a version, an image's digest or a build. */
+  readonly needed: string;
+  readonly installed: string;
+}
+const parts = { cli: "claude", sandbox_image: "sandbox_image", adapter: "session", workflow_build: "factory" } as const;
+const named = (kind: string): kind is keyof typeof parts => Object.hasOwn(parts, kind);
+
+/** What differs between two releases. Tools and packs come with the factory's build. */
+export function releaseChanges(needed: RuntimeManifest, installed: RuntimeManifest): ReleaseChange[] {
+  return needed.components.flatMap(({ kind, version, digest: bytes }) => {
+    const now = installed.components.find((component) => component.kind === kind);
+    if (!named(kind) || !now || (now.version === version && now.digest === bytes)) return [];
+    const image = kind === "sandbox_image";
+    return [{ part: parts[kind], needed: image ? bytes : version, installed: image ? now.digest : now.version }];
+  });
+}
+
 /**
  * What this machine sets below every stored layer. Setup and the worker resolve with the same values, so a run gets
  * what setup has checked.
