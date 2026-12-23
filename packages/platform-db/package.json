@@ -7,6 +7,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./live-run": "./tests/live-run.ts",
     "./migrate": "./src/migrate.ts",
     "./provision": "./src/provision.ts"
   },

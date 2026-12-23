@@ -11,3 +11,5 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - "@acharapakha/statechart@0.1.0"
   - marked@18.4.4
+# Two packages that need each other can be neither built nor moved alone.
+disallowWorkspaceCycles: true

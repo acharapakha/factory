@@ -10,9 +10,9 @@ import {
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { recordActivity, recordItemText } from "@acharapakha/factory-platform-db";
+import { clean, openProject, startRun, untrusted } from "@acharapakha/factory-platform-db/live-run";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { aFence } from "@acharapakha/factory-testkit";
-import { clean, openProject, startRun, untrusted } from "@acharapakha/factory-testkit/live-run";
 import { contentReaders } from "../src/activities/host/index.ts";
 import { messagingActivities } from "../src/activities/index.ts";
 
