@@ -276,6 +276,8 @@ export function plan(
         FACTORY_SCANNER: machine.scanner,
       },
       ready: /^Runner ready /,
+      // While a ticket is open and Claude can't be used, the owner can still see, decide and cancel.
+      maySitOut: true,
       // It first checks the Claude program, which can take three minutes.
       withinMs: 300_000,
     },

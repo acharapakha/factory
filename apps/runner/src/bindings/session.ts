@@ -23,6 +23,9 @@ import type { HostSettings } from "./runner.ts";
 const ACCOUNT = "host-login";
 const SERVED_TOOLS = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
 
+/** Claude can't be used while a ticket is open. The rest of the factory can go on without the runner. */
+export class NoAgent extends Error {}
+
 /** Reads one short line that only this user may read. The error names the place and never the content. */
 async function privateText(path: string, missing: string): Promise<string> {
   const info = await lstat(path).catch(() => undefined);
@@ -180,12 +183,16 @@ export async function openSessionHost(
   });
 
   // The pass lives in this process and in the connector, so each start checks again, also with the same program.
-  const refused = (outcome: string) =>
-    new Error(
-      `The Claude program did not pass the check of its closed settings: ${outcome}. ${advice.join(" ")}`.trim(),
+  async function refused(outcome: string) {
+    const why = `The Claude program did not pass the check of its closed settings: ${outcome}. ${advice.join(" ")}`;
+    // Without an answer the API is of no use either, so then everything may stop.
+    if (!(await answers.open({ projectId }).catch(() => false))) return new Error(why.trim());
+    return new NoAgent(
+      `${why.trim()} No agent runs until the factory starts again and Claude passes. You can still see and cancel the open ticket`,
     );
-  const pins = await host.pins().catch(() => {
-    throw refused("unusable");
+  }
+  const pins = await host.pins().catch(async () => {
+    throw await refused("unusable");
   });
   const result = await registerActivities(host.activities)["session.probe.v1"]({
     ...pins,
@@ -195,7 +202,7 @@ export async function openSessionHost(
     probeGeneration: 1,
     trigger: "probe_started",
   });
-  if (result.outcome !== "isolated") throw refused(result.outcome);
+  if (result.outcome !== "isolated") throw await refused(result.outcome);
   checked = pins;
 
   // A failure only leaves copies of the repository on the disk until the next round.

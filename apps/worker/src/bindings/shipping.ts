@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { publishedTexts } from "@acharapakha/factory-connectors/github";
 import type { ActorRef, ChangeSummary, ProjectId, WorkTypePackEntry } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import type { BrokerResolver } from "@acharapakha/factory-features/broker/activities";
+import { type BrokerResolver, publishedChange } from "@acharapakha/factory-features/broker/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
 import type { ShipResolver } from "@acharapakha/factory-features/ship/activities";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
@@ -61,9 +62,19 @@ export function shipping({
       const journalId = await read.runResult(run.runId);
       if (summary?.baseRevision !== intake.baseRevision || !journalId) return null;
       const path = join(dataRoot, projectId, "host", `${journalId}.git`);
-      return { item, itemId, summary, headRevision, baseRevision: intake.baseRevision, mirrorPath: path };
+      const { ticket, record } = intake;
+      const named = { identifier: ticket.identifier, id: record.sourceObject.sourceObjectId };
+      const { baseRevision } = intake;
+      return { item, itemId, ticket: named, summary, headRevision, baseRevision, mirrorPath: path };
     }
     return null;
+  }
+  type Change = NonNullable<Awaited<ReturnType<typeof changeOf>>>;
+  /** Read again each time, so the approval covers what is pushed. A failed read is no answer, and is tried again. */
+  async function publishedOf({ itemId, ticket, headRevision, baseRevision, mirrorPath }: Change) {
+    const texts = await publishedTexts({ mirrorPath, baseSha: baseRevision, headSha: headRevision });
+    if (!texts.ok) throw new Error("The commits of the finished change can't be read now");
+    return publishedChange(texts.value, ticket, { title: titleOf(itemId), body: BODY, branch: branchOf(itemId) });
   }
   async function settingsNow(read: Reads) {
     const settings = await read.settingsSnapshot(machineId);
@@ -144,6 +155,7 @@ export function shipping({
       const change = await changeOf(itemId, traversalId, read);
       if (!change) throw new StorageRefusal("stale_revision", "the item has no finished change");
       const { headRevision, baseRevision, summary, mirrorPath } = change;
+      const onHost = existsSync(mirrorPath);
       return {
         repo,
         // The project's own repository. What it may receive is decided by its visibility and its readers.
@@ -160,7 +172,8 @@ export function shipping({
         labels: summary.labels,
         provenanceDigest: summary.diffDigest,
         openPr: null,
-        mirror: existsSync(mirrorPath) ? { path: mirrorPath, headSha: headRevision } : null,
+        ...(onHost && { published: await publishedOf(change) }),
+        mirror: onHost ? { path: mirrorPath, headSha: headRevision } : null,
       };
     },
     async access({ scope: { itemId } }, _decision, read) {

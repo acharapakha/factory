@@ -250,6 +250,11 @@ test("the runner gets no secret, every address is loopback and no port is used t
     programs.map(({ name }) => name),
     ["local stack", "database migration", "project setup", "API", "proxy", "worker", "runner"],
   );
+  // Without these two the API still shows and cancels open tickets. Without anything else nothing works.
+  assert.deepEqual(
+    programs.flatMap(({ name, maySitOut }) => (maySitOut ? [name] : [])),
+    ["worker", "runner"],
+  );
   // The stack itself is started as by hand, with the caller's variables. No other program gets one of them.
   for (const { name, env, command } of programs.slice(1)) {
     const values = JSON.stringify([env, command]);

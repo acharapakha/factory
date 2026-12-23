@@ -1,6 +1,6 @@
 import { runWorkers } from "@acharapakha/factory-platform/temporal";
 import { hostRegistrations, parseHostSettings, parseRunnerConfig } from "./bindings/runner.ts";
-import { openSessionHost } from "./bindings/session.ts";
+import { NoAgent, openSessionHost } from "./bindings/session.ts";
 
 try {
   const config = parseRunnerConfig(process.env);
@@ -15,5 +15,5 @@ try {
   );
 } catch (error) {
   process.stderr.write(`Runner stopped: ${error instanceof Error ? error.message : String(error)}\n`);
-  process.exitCode = 1;
+  process.exitCode = error instanceof NoAgent ? 75 : 1;
 }

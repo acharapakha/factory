@@ -17,7 +17,7 @@ import { authFailed, fail, invalid, isTimeout, ok, unavailable, validRepo } from
 import { WRITE_WITHIN_MS } from "./limits.ts";
 
 // Only the caller's own object store may be visible to Git, including loose objects and packs.
-async function objectStore(mirrorPath: string) {
+export async function objectStore(mirrorPath: string) {
   try {
     const path = resolve(mirrorPath);
     if (!lstatSync(path).isDirectory()) return;
