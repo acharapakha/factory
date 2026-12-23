@@ -1,0 +1,61 @@
+type TransactionCode = "not_found" | "unavailable" | "conflict" | "rejected" | "uncertain";
+
+/** Refusals that the caller's own request or the stored state decides. The same call gets the same answer. */
+export type RefusalCode =
+  | "invalid_request"
+  | "attempt_superseded"
+  | "stale_revision"
+  | "IDEMPOTENCY_CONFLICT"
+  | "operation_already_started"
+  | "scope_mismatch"
+  | "invocation_conflict"
+  | "unknown_approval"
+  | "approval_conflict"
+  | "approval_incomplete"
+  | "lock_order"
+  | "late_answer"
+  | "digest_mismatch"
+  | "ineligible_approver"
+  | "step_up_required"
+  | "invalid_transition"
+  | "challenge_closed"
+  | "challenge_expired"
+  | "invalid_input"
+  | "invalid_code"
+  | "unavailable";
+
+/** What storage throws. `final` means that repeating the call cannot help. Otherwise repeat it with the same identity. */
+export abstract class StorageError extends Error {
+  abstract readonly code: string;
+  abstract readonly final: boolean;
+}
+
+/** `detail` is fixed text for a log. It never quotes a stored value. */
+export class StorageRefusal extends StorageError {
+  readonly code: RefusalCode;
+  readonly final = true;
+  constructor(code: RefusalCode, detail?: string) {
+    super(detail ? `${code}: ${detail}` : code);
+    this.name = "StorageRefusal";
+    this.code = code;
+  }
+}
+
+/**
+ * - `not_found`: the target is missing or the caller may not open it.
+ * - `unavailable`: no verified connection, a check before the callback failed or the connection was lost before
+ *   COMMIT. Nothing was committed.
+ * - `conflict`: a lock timeout, deadlock or serialization failure. Retry the whole call.
+ * - `rejected`: a statement or a transaction rule failed. Everything rolled back.
+ * - `uncertain`: the reply to COMMIT was lost. Retry with the same identity.
+ */
+export class TransactionError extends StorageError {
+  readonly code: TransactionCode;
+  readonly final: boolean;
+  constructor(code: TransactionCode) {
+    super(`Transaction ${code}`);
+    this.name = "TransactionError";
+    this.code = code;
+    this.final = code === "not_found" || code === "rejected";
+  }
+}

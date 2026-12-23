@@ -20,7 +20,7 @@ interface Identity {
   workflowId: string;
   effectSeq: number;
 }
-interface Source {
+export interface Source {
   layer: Layer;
   subjectId: string;
 }
@@ -30,6 +30,8 @@ export interface SettingsLayerRevision extends Source {
   hash: C.Digest;
 }
 const bytes = (hash: C.Digest) => Buffer.from(hash.slice(7), "hex");
+export const snapshotId = ({ projectId, machineId, revision }: C.SettingsSnapshot) =>
+  digest({ project: projectId, machine: machineId, revision });
 const machineKey = (id: string) => bytes(digestBytes(Buffer.from(id)));
 
 function checkLayer(layer: Layer, values: unknown): asserts values is Partial<C.SettingsValues> {
@@ -45,7 +47,7 @@ function checkLayer(layer: Layer, values: unknown): asserts values is Partial<C.
     throw new Error("Invalid settings layer");
 }
 
-async function latest(
+export async function latest(
   tx: Tx,
   project: string,
   { layer, subjectId }: Source,
@@ -133,7 +135,7 @@ const activity = recordActivityWith((tx, project) => ({
       resolvedAt,
     };
     if (!C.validateSettingsSnapshot(snapshot)) throw new Error("Invalid settings snapshot");
-    const id = digest({ project, machine, revision });
+    const id = snapshotId(snapshot);
     await tx.query(
       sql.insertSnapshot,
       project,
