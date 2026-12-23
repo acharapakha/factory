@@ -444,6 +444,18 @@ export class Item {
     return this.#handle.query<T>(name);
   }
 
+  /**
+   * Waits for the item's call number `times` of an activity, without asking the item. The test server can lose events
+   * and stop skipping time when a query arrives while a run continues as new, so wait here for a call of the next run.
+   */
+  async called(name: ActivityName, times = 1): Promise<void> {
+    for (let tries = 0; tries < 2000; tries += 1) {
+      if (this.inputs(name).length >= times) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.fail(`the item never called ${name} ${times} times`);
+  }
+
   /** Waits in real time, so no timer of the workflow fires, until its state is as `ready` says. */
   async until(what: string, ready: (state: WorkItemSnapshot) => boolean): Promise<WorkItemSnapshot> {
     for (let tries = 0; tries < 400; tries += 1) {
@@ -546,13 +558,18 @@ export class Item {
     return this.#env.currentTimeMs();
   }
 
-  /** Runs the item's first continue-as-new once more, with its state changed by `change`. */
-  async continueAgain(change: (state: Record<string, unknown>) => void): Promise<WorkItemResult> {
+  /**
+   * Starts the item's first continue-as-new once more, with its state changed by `change`. Ask for the result only
+   * when nothing is left to send: the server skips time while somebody waits for one.
+   */
+  async continueAgain(
+    change: (state: Record<string, unknown>) => void,
+  ): Promise<{ result(): Promise<WorkItemResult> }> {
     const { client } = this.#env;
     const { workflowId } = this.#handle;
-    const input = await continuedInput(client.workflow, workflowId, this.firstRunId);
+    const input = continuedInput(await client.workflow.getHandle(workflowId, this.firstRunId).fetchHistory());
     change(input.state);
-    return client.workflow.execute("WorkItemWorkflow", { workflowId, taskQueue: this.itemId, args: [input] });
+    return client.workflow.start("WorkItemWorkflow", { workflowId, taskQueue: this.itemId, args: [input] });
   }
 
   result(): Promise<WorkItemResult> {

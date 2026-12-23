@@ -78,23 +78,11 @@ export function sentSignals(history: History): Sent[] {
   );
 }
 
-/**
- * What the first run handed on when it continued as new, read from the start of the run after it: the test server can
- * lose the first run's closing event when a query arrives at that moment.
- */
-export async function continuedInput(
-  client: TestWorkflowEnvironment["client"]["workflow"],
-  workflowId: string,
-  firstRunId: string,
-): Promise<{ state: Record<string, unknown> }> {
-  let runId: string | undefined;
-  for (;;) {
-    const history: History = await client.getHandle(workflowId, runId).fetchHistory();
-    const start = history.events?.[0]?.workflowExecutionStartedEventAttributes;
-    assert.ok(start?.continuedExecutionRunId, "the run did not continue as new");
-    if (start.continuedExecutionRunId === firstRunId) return first(start.input) as { state: Record<string, unknown> };
-    runId = start.continuedExecutionRunId;
-  }
+/** What the run handed on when it continued as new. */
+export function continuedInput(history: History): { state: Record<string, unknown> } {
+  const next = (history.events ?? []).find((event) => event.workflowExecutionContinuedAsNewEventAttributes);
+  assert.ok(next, "the run did not continue as new");
+  return first(next.workflowExecutionContinuedAsNewEventAttributes?.input) as { state: Record<string, unknown> };
 }
 
 export function childStarts(history: History, type: string): unknown[] {
