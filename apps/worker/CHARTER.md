@@ -68,6 +68,8 @@ Owns the process of the control worker: its settings, its connections, and the b
 
 A lost database is tried again. After a minute the worker ends with that reason. Delivery of stored requests pauses meanwhile.
 
+After a worker was killed, what it was doing is given to the next one a minute later, because nothing tells the server earlier. A write to the code host is then looked for and never sent again. One that never left is looked for with growing pauses for two hours, and then the item ends for its owner to look at. **Limit:** the status doesn't show that wait.
+
 ## Limits of this version
 
 - One project with one repository on GitHub, through the installed `gh`.

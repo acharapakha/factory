@@ -22,18 +22,33 @@ import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
 const LOOPBACK = "127.0.0.1";
-/** Not 8080: the local stack has its Temporal page there. */
-const API_PORT = 8090;
-/** The factory's tools for agents, and the answers for the runner. */
-const TOOLS_PORT = 8091;
-const RUNNER_PORT = 8092;
-/** Nobody calls this one. Whoever holds it is the only start. */
-const START_PORT = 8093;
-/** Scheduling and the runner must name this machine alike, or a run waits for a host that never answers. */
-const HOST_ID = "local";
-const INSTANCE_ID = "local";
 const SELF = "factory:up";
-const PROXY = "factory-proxy";
+
+/**
+ * The factory's four ports and the names that go with them. `FACTORY_PORT` is the first of the ports, for a machine
+ * where another program has one. Two factories side by side also need names of their own: a runner removes the
+ * containers that its machine's name left behind.
+ */
+export function addresses(env: NodeJS.ProcessEnv) {
+  // Not 8080: the local stack has its Temporal page there.
+  const { FACTORY_PORT: first = "8090" } = env;
+  const api = /^\d{4,5}$/.test(first) ? Number(first) : 0;
+  if (api < 1024 || api > 65532) throw new Error("FACTORY_PORT must be a port from 1024 to 65532");
+  const own = api === 8090 ? "" : `-${api}`;
+  return {
+    api,
+    /** The factory's tools for agents. */
+    tools: api + 1,
+    /** The answers for the runner. */
+    runner: api + 2,
+    /** Nobody calls this one. Whoever holds it is the only start. */
+    start: api + 3,
+    /** Scheduling and the runner must name this machine alike, or a run waits for a host that never answers. */
+    host: `local${own}`,
+    proxy: `factory-proxy${own}`,
+  };
+}
+const INSTANCE_ID = "local";
 const PROXY_IMAGE = "node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e";
 
 type Env = Readonly<Record<string, string>>;
@@ -127,11 +142,12 @@ export function plan(
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
   const { projectId, profileId, model, effort } = machine.project;
+  const own = addresses(env);
   const temporal = { TEMPORAL_ADDRESS: `${LOOPBACK}:${stack.temporalPort}`, FACTORY_PROJECTS: projectId };
   // Setup records these, and every other program must be started with the same ones.
   const same = {
     FACTORY_INSTANCE_ID: INSTANCE_ID,
-    FACTORY_HOST_ID: HOST_ID,
+    FACTORY_HOST_ID: own.host,
     FACTORY_WORKFLOW_BUILD: machine.build,
     FACTORY_SANDBOX_IMAGE: machine.image,
     FACTORY_DATA_ROOT: data,
@@ -180,13 +196,13 @@ export function plan(
       env: {
         ...plain,
         FACTORY_API_HOST: LOOPBACK,
-        FACTORY_API_PORT: String(API_PORT),
+        FACTORY_API_PORT: String(own.api),
         FACTORY_LOGIN_ROOT: logins,
         ...database,
         FACTORY_INSTANCE_ID: INSTANCE_ID,
         FACTORY_PROJECTS: projectId,
-        FACTORY_MCP_PORT: String(TOOLS_PORT),
-        FACTORY_RUNNER_PORT: String(RUNNER_PORT),
+        FACTORY_MCP_PORT: String(own.tools),
+        FACTORY_RUNNER_PORT: String(own.runner),
         FACTORY_SCANNER: machine.scanner,
         FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
         FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
@@ -202,7 +218,7 @@ export function plan(
           "run",
           "--rm",
           "--name",
-          PROXY,
+          own.proxy,
           "--cidfile",
           proxyIdFile(at),
           "--user",
@@ -239,18 +255,18 @@ export function plan(
         ...plain,
         ...temporal,
         ...pick(env, ["FACTORY_ALLOWED_HOSTS"]),
-        FACTORY_HOST_ID: HOST_ID,
+        FACTORY_HOST_ID: own.host,
         FACTORY_PROFILE_ID: profileId,
         FACTORY_CLAUDE_MODEL: model,
         FACTORY_CLAUDE_EFFORT: effort,
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_DATA_ROOT: data,
         FACTORY_DOCKER_SOCKET: machine.dockerSocket,
-        FACTORY_MCP_URL: `http://${LOOPBACK}:${TOOLS_PORT}/mcp/v1`,
+        FACTORY_MCP_URL: `http://${LOOPBACK}:${own.tools}/mcp/v1`,
         FACTORY_PROXY_ID_FILE: proxyIdFile(at),
         FACTORY_PROXY_SETTINGS: join(proxy, "settings.json"),
         FACTORY_RUNNER_KEY_FILE: join(runner, "key"),
-        FACTORY_RUNNER_URL: `http://${LOOPBACK}:${RUNNER_PORT}`,
+        FACTORY_RUNNER_URL: `http://${LOOPBACK}:${own.runner}`,
         FACTORY_SANDBOX_IMAGE: machine.image,
         FACTORY_SCANNER: machine.scanner,
       },
@@ -530,6 +546,7 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Pr
     const problem = folderProblem(path);
     if (problem !== undefined) found.push(problem);
   }
+  const own = addresses(env);
   const old = await leftOver(at);
   if (old.length > 0) {
     // The first of them stops the others in order, if it still runs.
@@ -539,21 +556,22 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Pr
         `Stop it with: kill ${(first.length > 0 ? first : old).map(({ pid }) => pid).join(" ")}`,
     );
   }
-  for (const port of old.length > 0 ? [] : [API_PORT, TOOLS_PORT, RUNNER_PORT])
-    if (!(await portFree(port))) found.push(`Another program uses port ${port}, which the API needs.`);
-  if (docker && (await ask("docker", ["ps", "-aq", "--filter", `name=^${PROXY}$`], forDocker(env))))
-    found.push(`The proxy's container of an earlier start is still there. Remove it with: docker rm -f ${PROXY}`);
+  for (const port of old.length > 0 ? [] : [own.api, own.tools, own.runner])
+    if (!(await portFree(port)))
+      found.push(`Another program uses port ${port}, which the API needs. Stop it, or set FACTORY_PORT.`);
+  if (docker && (await ask("docker", ["ps", "-aq", "--filter", `name=^${own.proxy}$`], forDocker(env))))
+    found.push(`The proxy's container of an earlier start is still there. Remove it with: docker rm -f ${own.proxy}`);
   return found;
 }
 
 /** Holds a port for the life of this process, so two starts can't get past this line together. */
-async function onlyStart(): Promise<void> {
+async function onlyStart(port: number): Promise<void> {
   const server = createServer();
   const held = await new Promise<boolean>((done) => {
     server.once("error", () => done(false));
-    server.listen(START_PORT, LOOPBACK, () => done(true));
+    server.listen(port, LOOPBACK, () => done(true));
   });
-  if (!held) throw new Error(`Another start of the factory runs, or another program uses port ${START_PORT}`);
+  if (!held) throw new Error(`Another start of the factory runs, or another program uses port ${port}`);
   server.unref();
 }
 
@@ -572,7 +590,8 @@ export async function up(
   rehearse: (program: Program) => Program = (program) => program,
 ): Promise<void> {
   const say = (line: string) => console.log(line);
-  await onlyStart();
+  const own = addresses(env);
+  await onlyStart(own.start);
   const docker = (await ask("docker", ["info", "--format", "{{.ServerVersion}}"], forDocker(env))) !== undefined;
   const found = await lookAtMachine(at, env, docker);
   const missing = [...(await problems(at, env, docker)), ...("missing" in found ? found.missing : [])];
@@ -601,7 +620,7 @@ export async function up(
       signal: stop.signal,
       report: say,
       running: save,
-      onReady: () => say(`\nThe factory runs. API: http://${LOOPBACK}:${API_PORT}. Stop it with Ctrl-C.\n`),
+      onReady: () => say(`\nThe factory runs. API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n`),
     });
     say("The factory is stopped.");
   } finally {

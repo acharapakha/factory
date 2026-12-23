@@ -85,8 +85,9 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   const output: string[] = [];
   const report = (line: string) => {
     output.push(line);
-    if (process.env.FIRST_TICKET_LOG) console.error(line);
+    if (process.env.FIRST_TICKET_LOG) console.error(`${new Date().toISOString()} ${line}`);
   };
+  const started = new Set<string>();
   const [local, ...rest] = plan(at, stack, facts, env, { stackRuns: false, token: "" });
   assert.ok(local);
   const shell = async (program: Program, command: readonly string[]) => {
@@ -133,7 +134,10 @@ test("a ticket is worked on, approved and merged once, though the runner and the
       report,
       onReady: ready.resolve,
       running: (all) => {
-        for (const { name, pid } of all) pids.set(name, pid);
+        for (const { name, pid } of all) {
+          pids.set(name, pid);
+          started.add(name);
+        }
       },
     }).then(
       () => "stopped",
@@ -166,7 +170,7 @@ test("a ticket is worked on, approved and merged once, though the runner and the
     const child = spawn(file, all, {
       env: {
         PATH: process.env.PATH,
-        FACTORY_API_URL: "http://127.0.0.1:8090",
+        FACTORY_API_URL: `http://127.0.0.1:${env.FACTORY_PORT}`,
         FACTORY_TOKEN: token,
         FACTORY_STATE_DIR: state,
       },
@@ -184,9 +188,9 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   };
 
   const first = await start();
-  const started = await factory(["start", "EX-1", "--json"]);
-  const itemId = /item-[0-9a-f]{64}/.exec(started.text)?.[0];
-  assert.ok(itemId, started.text);
+  const intake = await factory(["start", "EX-1", "--json"]);
+  const itemId = /item-[0-9a-f]{64}/.exec(intake.text)?.[0];
+  assert.ok(itemId, intake.text);
   const statusNow = async () => {
     const { code, text } = await factory(["status", itemId, "--json"]);
     return code === 0 ? JSON.parse(text) : undefined;
@@ -194,6 +198,7 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   /** Waits for a state of the item, and gives up at once when the item or the factory has ended. */
   const item = (what: string, within: number, factoryEnds: Promise<string>, is: (text: string) => boolean) => {
     let over: string | undefined;
+    let last = "";
     void factoryEnds.then((why) => {
       over = why;
     });
@@ -201,9 +206,16 @@ test("a ticket is worked on, approved and merged once, though the runner and the
       if (over !== undefined) throw new Error(`the factory ended: ${over}`);
       const status = await statusNow();
       const text = JSON.stringify(status);
+      if (text !== last) report(`status: ${text}`);
+      last = text;
       if (status && is(text)) return status;
       if (/"(failed|cancelled)"/.test(text)) throw new Error(`the item ended: ${text}`);
       return undefined;
+    }).catch((error: Error) => {
+      // What each program said last, since the reason is seldom in the one that waits.
+      const said = [...started].flatMap((name) => output.filter((line) => line.startsWith(`[${name}]`)).slice(-5));
+      error.message += `\nstatus: ${last}\nwrites: ${writes().join(", ") || "none"}\n${said.join("\n")}`;
+      throw error;
     });
   };
 
@@ -221,11 +233,13 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   const wrong = await factory(["approve", approvalId], codeOf(randomBytes(20)));
   assert.notEqual(wrong.code, 0, wrong.text);
   assert.deepEqual(writes(), []);
+  // After the push is the hardest moment: it went out, and nothing here knows.
+  const dying = join(outside, "worker-dies");
+  writeFileSync(dying, process.env.FIRST_TICKET_WORKER_DIES ?? "after the push");
   const approved = await factory(["approve", approvalId], codeOf(secret));
   assert.equal(approved.code, 0, approved.text);
-  await until("the push", 120_000, () => (writes().length > 0 ? true : undefined));
-  second.kill("worker");
   assert.match(await second.ended, /^worker was stopped by SIGKILL/);
+  assert.equal(existsSync(dying), false, "the worker did not die where it should");
 
   const third = await start();
   await item("the merge", 300_000, third.ended, (text) => /"status":"closed"/.test(text));

@@ -110,7 +110,7 @@ test("an empty home is told everything it lacks, and once it has it the factory 
     }).trim();
 
   const stop = await started();
-  const versions = await fetch("http://127.0.0.1:8090/versions");
+  const versions = await fetch(`http://127.0.0.1:${env.FACTORY_PORT}/versions`);
   assert.equal(versions.status, 200);
   const second = await run(process.execPath, ["deploy/local/factory.ts", "up"], { cwd: repository, env }).then(
     () => "started",

@@ -3,7 +3,7 @@
 //   node scripts/first-ticket-program.ts setup <project file> | api | worker | up
 
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { projectCommand, setupMessage } from "../apps/api/src/bindings/projects.ts";
 import { serve as serveApi } from "../apps/api/src/bindings/serve.ts";
@@ -31,6 +31,30 @@ function copy(branch: string, path: string): string {
   return git("-C", path, "rev-parse", `refs/heads/${branch}`);
 }
 
+/**
+ * Kills this process once, right before or right after a call to the code host, as the file `worker-dies` says. A test
+ * that kills from outside hits another moment each time, and the moments differ in what is known afterwards.
+ */
+function dies(moment: string): void {
+  const file = join(outside, "worker-dies");
+  if (!existsSync(file) || readFileSync(file, "utf8") !== moment) return;
+  rmSync(file);
+  process.kill(process.pid, "SIGKILL");
+}
+const mortal: typeof host = {
+  ...host,
+  async pushBranch(request) {
+    dies("before the push");
+    const sent = await host.pushBranch(request);
+    dies("after the push");
+    return sent;
+  },
+  async probeRef(request) {
+    dies("before the proof");
+    return host.probeRef(request);
+  },
+};
+
 const [name, ...args] = process.argv.slice(2);
 try {
   if (name === "setup") {
@@ -43,7 +67,7 @@ try {
   else if (name === "worker")
     await serveWork(parseWorkerConfig(process.env), console.error, {
       codeHost: () => ({
-        ...host,
+        ...mortal,
         mirrorRepository: async ({ branch, path }) => ({ ok: true, value: { revision: copy(branch, path) } }),
       }),
     });

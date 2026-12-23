@@ -24,6 +24,21 @@ async function freePort(): Promise<string> {
   return String(address.port);
 }
 
+/** The first of four free ports. */
+async function freePorts(): Promise<string> {
+  for (;;) {
+    const first = Number(await freePort());
+    const free = await Promise.all([1, 2, 3].map((next) => isFree(first + next)));
+    if (first <= 65_532 && free.every(Boolean)) return String(first);
+  }
+}
+const isFree = (port: number) =>
+  new Promise<boolean>((done) => {
+    const server = createServer();
+    server.once("error", () => done(false));
+    server.listen(port, "127.0.0.1", () => server.close(() => done(true)));
+  });
+
 /** An empty home, and variables that keep the local stack apart from every other one. */
 export async function emptyHome(t: TestContext) {
   const user = realpathSync(mkdtempSync(join(tmpdir(), "first-ticket-")));
@@ -39,6 +54,7 @@ export async function emptyHome(t: TestContext) {
     PATH: `${user}:${process.env.PATH}`,
     COMPOSE_PROJECT_NAME: `first-ticket-${randomBytes(4).toString("hex")}`,
     COMPOSE_ENV_FILES: "/dev/null",
+    FACTORY_PORT: await freePorts(),
   };
   const outside = join(user, "outside");
   mkdirSync(outside);

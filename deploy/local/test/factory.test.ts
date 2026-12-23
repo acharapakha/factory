@@ -241,6 +241,30 @@ test("the runner gets no secret, every address is loopback and no port is used t
   assert.equal(runner.FACTORY_RUNNER_URL, `http://127.0.0.1:${api.FACTORY_RUNNER_PORT}`);
 });
 
+// Why: two factories on one machine with the same names would remove each other's containers.
+test("another first port moves every address and gives the machine and the proxy names of their own", () => {
+  const made = (env: Record<string, string>) =>
+    plan(places("/home/x/.factory"), readStack(config), machine, env, { stackRuns: false, token: "" });
+  const values = (env: Record<string, string>) => {
+    const programs = made(env);
+    const of = (name: string) => programs.find((program) => program.name === name);
+    const [api, runner] = [of("API")?.env ?? {}, of("runner")?.env ?? {}];
+    return [
+      api.FACTORY_API_PORT,
+      api.FACTORY_MCP_PORT,
+      api.FACTORY_RUNNER_PORT,
+      runner.FACTORY_MCP_URL,
+      runner.FACTORY_RUNNER_URL,
+      runner.FACTORY_HOST_ID,
+      of("proxy")?.command.find((word) => word.startsWith("factory-proxy")),
+    ];
+  };
+  const [usual, moved] = [values({}), values({ FACTORY_PORT: "18090" })];
+  assert.deepEqual(moved.slice(0, 3), ["18090", "18091", "18092"]);
+  assert.ok(usual.every((value, index) => value !== undefined && value !== moved[index]));
+  for (const FACTORY_PORT of ["", "80", "65533", "8090x"]) assert.throws(() => made({ FACTORY_PORT }), /FACTORY_PORT/);
+});
+
 // Why: the login decides what is set up in the owner's name, and a worker, a setup and a runner that name the machine,
 // the build or the image differently leave every run waiting.
 test("only the setup gets the owner's login, and the programs agree on what the setup records", () => {
