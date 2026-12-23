@@ -19,9 +19,15 @@ import {
   type ClaudeValues,
   claudeRuntime,
 } from "@acharapakha/factory-connectors/runtime-claude";
-import type { SessionProbeRequest, SessionProbeResult } from "@acharapakha/factory-contracts";
+import type {
+  AssignmentId,
+  AttemptId,
+  ProjectId,
+  RunId,
+  SessionProbeRequest,
+  SessionProbeResult,
+} from "@acharapakha/factory-contracts";
 import type { SessionSpec, TurnInput } from "@acharapakha/factory-ports/worker-runtime";
-import { aFence, aLogicalTurn } from "@acharapakha/factory-testkit";
 
 export interface Control {
   version: string;
@@ -132,10 +138,10 @@ export function install(): Installed {
       ...options,
     });
   const runtime = open();
-  const turn = aLogicalTurn();
+  const projectId = "project-1" as ProjectId;
   const request: Installed["request"] = async (change) => ({
     requestId: "request-1",
-    projectId: turn.projectId,
+    projectId,
     profileId: "profile-1",
     probeGeneration: 1,
     trigger: "probe_started",
@@ -158,9 +164,9 @@ export function install(): Installed {
     launches: () => allLaunches().filter((launch) => !launch.checking),
     children: () => lines(`${file}.children`).map(Number),
     spec: {
-      project: turn.projectId,
-      assignment: turn.assignmentId,
-      fence: aFence(),
+      project: projectId,
+      assignment: "assignment-1" as AssignmentId,
+      fence: { runId: "run-1" as RunId, attemptId: "attempt-1" as AttemptId, generation: 1 },
       assembly: "assembly-1",
       workspace: { kind: "clone", path: "/workspace" },
       runDir: join(root, "runs", "run-1"),

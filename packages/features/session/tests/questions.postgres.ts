@@ -4,8 +4,8 @@ import { type BoundBatch, validateLogicalTurn } from "@acharapakha/factory-contr
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { deliveryTransition } from "@acharapakha/factory-domain/channel";
 import { bindBatch, recordSettingsLayer, reserveTurn } from "@acharapakha/factory-platform-db";
+import { now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, testRunRules } from "@acharapakha/factory-testkit";
-import { now, openProject, startRun } from "@acharapakha/factory-testkit/live-run";
 import { hostStore } from "../src/api/index.ts";
 
 const objective = digestBytes(Buffer.from("objective"));

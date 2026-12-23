@@ -11,9 +11,15 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { after, test } from "node:test";
 import { type ClaudeValues, claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
-import { checkRules, checkSessionProbeResult } from "@acharapakha/factory-contracts";
+import {
+  type AssignmentId,
+  type AttemptId,
+  checkRules,
+  checkSessionProbeResult,
+  type ProjectId,
+  type RunId,
+} from "@acharapakha/factory-contracts";
 import type { RuntimeEvent, SessionHandle, SessionSpec, TurnInput } from "@acharapakha/factory-ports/worker-runtime";
-import { aFence, aLogicalTurn } from "@acharapakha/factory-testkit";
 
 const TOKEN = randomBytes(32).toString("base64url");
 const profile = { model: "claude-haiku-5-5", effort: "low" };
@@ -82,11 +88,11 @@ test("the installed program passes the check, works through a tool server, resum
     checkFolder: join(root, "checks"),
     runToken: async () => token,
   });
-  const turn = aLogicalTurn();
+  const projectId = "project-1" as ProjectId;
   const spec: SessionSpec<ClaudeValues> = {
-    project: turn.projectId,
-    assignment: turn.assignmentId,
-    fence: aFence(),
+    project: projectId,
+    assignment: "assignment-1" as AssignmentId,
+    fence: { runId: "run-1" as RunId, attemptId: "attempt-1" as AttemptId, generation: 1 },
     assembly: "assembly-1",
     workspace: { kind: "clone", path: "/workspace" },
     runDir: join(root, "runs", "one"),
@@ -114,7 +120,7 @@ test("the installed program passes the check, works through a tool server, resum
 
   const request = {
     requestId: "live-1",
-    projectId: turn.projectId,
+    projectId,
     profileId: "live",
     probeGeneration: 1,
     trigger: "probe_started" as const,
