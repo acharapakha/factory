@@ -74,9 +74,10 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
   return {
     name,
     summary: reject ? 'Reject <approval> "<reason>".' : "Review and approve <approval> at a terminal.",
-    options: { "command-id": { type: "string" } },
+    options: { "command-id": { type: "string" }, full: { type: "boolean" } },
     async run({ args, options, project, show, requireHiddenInput, askHidden, ask }) {
       const [id, note] = args;
+      const full = options.full === true;
       const commandId = options["command-id"] ?? randomUUID();
       if (
         args.length !== (reject ? 2 : 1) ||
@@ -89,8 +90,8 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
         return {
           status: "usage",
           message: reject
-            ? 'use factory reject <approval> "<reason>" [--command-id <id>]'
-            : "use factory approve <approval> [--command-id <id>]",
+            ? 'use factory reject <approval> "<reason>" [--full] [--command-id <id>]'
+            : "use factory approve <approval> [--full] [--command-id <id>]",
         };
 
       return commands.read(project, ["GetApproval", operation, "GetCommand"], async (scope, call) => {
@@ -103,7 +104,7 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
           throw error;
         }
         const expectedDigest = view.scope.scopeDigest;
-        show(approvalCard(view));
+        show(approvalCard(view, full));
         if (view.state !== "pending") return { status: "refused", code: "approval_closed" };
         if (!view.actions.some(({ operationId }) => operationId === operation))
           return { status: "refused", code: "approval_unavailable" };
@@ -116,7 +117,7 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
             return outcome;
           try {
             const updated = await scope.client.getApproval(id, call);
-            show(["Approval changed. Current state:", ...approvalCard(updated)]);
+            show(["Approval changed. Current state:", ...approvalCard(updated, full)]);
           } catch {
             show(["Approval changed. The current request is unavailable."]);
           }
@@ -185,8 +186,11 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
         if (stepUp && (outcome.status === "declined" || outcome.status === "refused")) {
           if (["invalid_request", "invalid_code"].includes(outcome.code))
             return { ...outcome, code: "approval_code_refused" };
-          if (["access_denied", "step_up_unavailable"].includes(outcome.code))
-            return { ...outcome, code: "approval_challenge_unavailable" };
+          if (["access_denied", "step_up_unavailable"].includes(outcome.code)) {
+            const now = await scope.client.getApprovalChallenge(id, call).catch(() => undefined);
+            const over = now?.state === "expired" || (now && now.challengeId !== stepUp.challengeId);
+            return { ...outcome, code: over ? "approval_challenge_expired" : "approval_challenge_unavailable" };
+          }
         }
         return refresh(outcome);
       });

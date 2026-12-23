@@ -80,10 +80,13 @@ const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
 const CREDENTIAL =
   /token|bearer|secret|password|passwd|passphrase|pwd|credential|(api|access|private|auth)[-_]?key|^(key|code|otp)$/i;
 
-/** Shows every control and bidirectional code instead of sending it; a block of text keeps its newlines and tabs. */
+/** Shows every control and invisible format code instead of sending it; a block of text keeps its newlines and tabs. */
 function escaped(text: string, block: boolean): string {
-  return text.replace(/\p{Cc}|\p{Bidi_Control}|[\u2028\u2029]/gu, (code) =>
-    block && (code === "\n" || code === "\t") ? code : `\\u${code.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  return text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (code) =>
+    block && (code === "\n" || code === "\t")
+      ? code
+      : // Each half of a pair on its own, which is also how JSON writes it.
+        code.replace(/./gs, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`),
   );
 }
 

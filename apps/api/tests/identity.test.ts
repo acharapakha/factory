@@ -180,7 +180,7 @@ test("slow and oversized bodies are refused and the connection closes", { timeou
     const closed = once(socket, "close");
     await once(socket, "connect");
     socket.write(
-      `POST ${route} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer synthetic-alice\r\nContent-Type: application/json\r\n${framing}`,
+      `POST ${route} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer synthetic-alice\r\nContent-Type: application/json\r\n${framing}`,
     );
     await closed;
     assert.match(response, /^HTTP\/1\.1 400 /);

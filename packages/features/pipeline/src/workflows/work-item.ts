@@ -17,6 +17,7 @@ import { type ValidWorkType, validateWorkType } from "@acharapakha/factory-domai
 import { ApplicationFailure, allHandlersFinished, defineQuery, setHandler, workflowInfo } from "@temporalio/workflow";
 import {
   commandRefusal,
+  hasEnded,
   intakeEvaluation,
   migrationTarget,
   planProblem,
@@ -85,13 +86,18 @@ function initialState(start: WorkItemStart, initialStage: string): WorkItemState
 
 export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemResult> {
   const config = input.kind === "start" ? input : input.state;
-  const def = validWorkType(config.workDefinition);
-  const problem = planProblem(def, config.stagePlans);
-  if (problem !== null) throw ApplicationFailure.nonRetryable(problem, "invalid_request");
-
   const state =
-    input.kind === "start" ? initialState(input, def.definition.initialStage) : { ...added(), ...input.state };
+    input.kind === "start" ? initialState(input, config.workDefinition.initialStage) : { ...added(), ...input.state };
   const run = new ItemRun(state);
+  let def: ValidWorkType;
+  try {
+    def = validWorkType(config.workDefinition);
+    const problem = planProblem(def, config.stagePlans);
+    if (problem !== null) throw ApplicationFailure.nonRetryable(problem, "invalid_request");
+  } catch (error) {
+    await recordFailure(run);
+    throw error;
+  }
 
   setHandler(receiveSignal("pipeline.intakeReceived.v1"), (raw) => {
     const signal = raw as BoundIntakeSignal;
@@ -180,9 +186,7 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
         () => null,
         (cleanup: Error) => cleanup.message,
       );
-      // Without a stored end the item would look at work for ever. The first error is the one to report.
-      if (state.item.tag === "running")
-        await run.item({ type: "pipeline_stopped", reasonRef: "workflow_failed" }).catch(() => {});
+      await recordFailure(run);
       if (left !== null && error instanceof Error) {
         throw ApplicationFailure.create({
           message: `${reasonOf(error)}; ${left}`,
@@ -207,6 +211,15 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   await run.settle(() => run.openRuns().length === 0 && !run.asksForSetup() && allHandlersFinished());
   const { item, effectSeq, edgeCounters, continuedRuns, lastEscalation } = state;
   return { intake: state.intake, item, effectSeq, edgeCounters, continuedRuns, lastEscalation };
+}
+
+/**
+ * Stores that this workflow failed, whatever the item was doing. Without a stored end the item would look at work for
+ * ever, and no other could start. The error that brought it here is the one to report, so one of its own is dropped.
+ */
+async function recordFailure(run: ItemRun): Promise<void> {
+  if (hasEnded(run.state.item)) return;
+  await run.item({ type: "pipeline_stopped", reasonRef: "workflow_failed" }).catch(() => {});
 }
 
 /** Why a cancelled item left something behind in its repository, or null. */

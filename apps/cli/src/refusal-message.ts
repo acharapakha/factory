@@ -1,7 +1,10 @@
 const MESSAGES = new Map<string, string>([
   ["unauthenticated", "Sign in again to continue."],
   ["invalid_request", "The request is invalid."],
-  ["IDEMPOTENCY_CONFLICT", "This command ID is already bound to different input."],
+  [
+    "IDEMPOTENCY_CONFLICT",
+    "This command ID was already used for something else. Run the command again with a new --command-id, or without one.",
+  ],
   ["stale_revision", "The target revision has changed."],
   ["attempt_superseded", "A later attempt superseded this one."],
   ["access_denied", "The requested resource is unavailable to this login."],
@@ -16,7 +19,10 @@ const MESSAGES = new Map<string, string>([
   ["AUTH_ISOLATION_UNSUPPORTED", "The required credential isolation is unavailable."],
   ["quarantined", "The target is quarantined."],
   ["redacted", "The requested material is redacted."],
-  ["POLICY_STORE_UNAVAILABLE", "The policy store is unavailable."],
+  [
+    "POLICY_STORE_UNAVAILABLE",
+    "The service could not read or save its records, or the same command is still being handled. Try again with the same command ID.",
+  ],
   ["FORBIDDEN_AGENT_CONFIG_WRITE", "This agent may not change configuration."],
   ["INVARIANT_FLOOR_VIOLATION", "The change violates a required constraint."],
   ["PRIVILEGED_KEY_UNCITED", "The privileged setting requires a citation."],
@@ -34,6 +40,10 @@ const MESSAGES = new Map<string, string>([
   [
     "approval_code_refused",
     "The code was refused. Wait for the next code, then run factory approve again with a new command ID.",
+  ],
+  [
+    "approval_challenge_expired",
+    "The request for a code has expired after five minutes, or a newer one replaced it. Nothing was approved. Run factory approve again.",
   ],
   [
     "approval_challenge_unavailable",

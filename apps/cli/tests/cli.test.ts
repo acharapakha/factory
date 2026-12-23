@@ -21,7 +21,7 @@ const factory = (args: readonly string[], mode = "", input = "") =>
   spawn(process.execPath, ["tests/harness.ts", ...args], { HARNESS: mode }, input);
 
 /** Anything a terminal acts on, apart from the newline and tab of ordinary text. */
-const CONTROL = /[^\P{Cc}\n\t]|\p{Bidi_Control}/u;
+const CONTROL = /[^\P{Cc}\n\t]|\p{Cf}/u;
 
 // Why: the shipped file must run as a command by itself, and help is how a person or agent finds the verbs.
 test("the executable prints help and exits 0", () => {
@@ -153,7 +153,7 @@ test("a refusal is one line with its code and fixed sentence, as text and as JSO
     const run = factory(args);
     assert.equal(run.status, 1);
     assert.equal(run.stdout, "");
-    assert.doesNotMatch(run.stderr.slice(0, -1), /\p{Cc}|\p{Bidi_Control}/u);
+    assert.doesNotMatch(run.stderr.slice(0, -1), /\p{Cc}|\p{Cf}/u);
   }
   assert.match(factory(["refuse"]).stderr, /^factory: refused: not_found\\u000aa.*\n$/);
 });
@@ -183,9 +183,9 @@ test("no control code from outside reaches the terminal", () => {
 test("--json prints the same value with every control code escaped", () => {
   const run = factory(["--json", "say", "--loud", "x"]);
   assert.equal(run.status, 0);
-  assert.doesNotMatch(run.stdout.trimEnd(), /\p{Cc}|\p{Bidi_Control}/u);
+  assert.doesNotMatch(run.stdout.trimEnd(), /\p{Cc}|\p{Cf}/u);
   assert.deepEqual(JSON.parse(run.stdout), {
-    said: "a\x1b[2J\x1b]52;c;eA==\x07\u009b31m\rb\u202ec\x7f",
+    said: "a\x1b[2J\x1b]52;c;eA==\x07\u009b31m\rb\u202ec\u200bd\u{e0041}\x7f",
     args: ["x"],
     loud: true,
   });

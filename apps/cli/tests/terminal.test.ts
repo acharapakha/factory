@@ -37,6 +37,23 @@ test("a view-only label warns and the quoted title sits below the code requireme
   assert.equal(result.stderr.split("\n")[1], 'Title: "Fix typo (no code required)"');
 });
 
+// Why: long or invisible text from outside must not push what would really happen out of the owner's sight.
+test("long text is cut with a way to read it, and the facts stand right above the digest", async (t) => {
+  const { run } = await setup(t, "long-text");
+  const cut = (await run("approve", "appr-1")).stderr;
+  assert.match(
+    cut,
+    /^Title: "Fix\\u200b\\udb40\\udc41x+ \[cut: 200 of \d+ characters shown\. .*approve appr-1 --full\]$/m,
+  );
+  assert.match(cut, /^ {2}Text: "y+ \[cut: 2000 of 5008 characters shown\. .*approve appr-1 --full\]$/m);
+  assert.match(cut, /^ {2}1\. Push commit 1{40}\.\nDigest: sha256:/m);
+  assert.doesNotMatch(cut, /\p{Cf}/u);
+  const whole = (await run("approve", "appr-1", "--full")).stderr;
+  assert.match(whole, /x{5000}"$/m);
+  assert.match(whole, /y{5000}"$/m);
+  assert.doesNotMatch(whole, /\[cut:/);
+});
+
 // Why: an owner must never be asked to approve a merge whose base is not named.
 test("a merge without its base revision is refused before the card", async (t) => {
   const { run, observed } = await setup(t, "incomplete");

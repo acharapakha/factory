@@ -75,7 +75,7 @@ test("shuts down with idle and active connections and handles a repeated signal"
   const active = await openConnection(t, baseUrl);
   const idleClosed = once(idle, "close");
   const activeClosed = once(active, "close");
-  idle.write("GET /versions HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  idle.write(`GET /versions HTTP/1.1\r\nHost: ${new URL(baseUrl).host}\r\n\r\n`);
   await once(idle, "data");
   active.write("GET /versions HTTP/1.1\r\n");
   child.kill("SIGTERM");
@@ -137,23 +137,45 @@ test("publishes only bound families and refuses protected requests", { timeout: 
 
 test("rejects announced and streaming bodies without waiting for them", { timeout: 5000 }, async (t) => {
   const { baseUrl } = await listening(t);
+  const { host } = new URL(baseUrl);
   for (const input of [
     "Content-Length: 1\r\n\r\n",
     "Transfer-Encoding: chunked\r\n\r\n1\r\n{\r\n",
     "Expect: 100-continue\r\nContent-Length: 1\r\n\r\n",
   ]) {
-    const response = await exchange(t, baseUrl, `GET /versions HTTP/1.1\r\nHost: localhost\r\n${input}`);
+    const response = await exchange(t, baseUrl, `GET /versions HTTP/1.1\r\nHost: ${host}\r\n${input}`);
     assert.match(response, /^HTTP\/1\.1 400 /);
     assert.match(response, /"code":"invalid_request"/);
   }
   for (const input of [
-    "POST /versions HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\n",
-    "GET /elsewhere HTTP/1.1\r\nHost: localhost\r\nExpect: example\r\n\r\n",
+    `POST /versions HTTP/1.1\r\nHost: ${host}\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\n`,
+    `GET /elsewhere HTTP/1.1\r\nHost: ${host}\r\nExpect: example\r\n\r\n`,
     "CONNECT localhost:8080 HTTP/1.1\r\nHost: localhost:8080\r\n\r\n",
   ]) {
     const response = await exchange(t, baseUrl, input);
     assert.match(response, /^HTTP\/1\.1 401 /);
     assert.match(response, /"code":"unauthenticated"/);
+  }
+});
+
+// Why: a web page can point a name of its own at this port. Its browser then names that page, and must get nothing.
+test("answers only a program that calls the bound address", { timeout: 5000 }, async (t) => {
+  const { baseUrl } = await listening(t);
+  const { host, port } = new URL(baseUrl);
+  const ask = (headers: string) =>
+    exchange(t, baseUrl, `GET /versions HTTP/1.1\r\nConnection: close\r\n${headers}\r\n\r\n`);
+  assert.match(await ask(`Host: ${host}`), /^HTTP\/1\.1 200 /);
+  for (const headers of [
+    `Host: rebound.example:${port}`,
+    `Host: localhost:${port}`,
+    "Host: 127.0.0.1",
+    "Host: 127.0.0.1:1",
+    `Host: ${host}\r\nOrigin: http://${host}`,
+    `Host: ${host}\r\nOrigin: null`,
+  ]) {
+    const response = await ask(headers);
+    assert.match(response, /^HTTP\/1\.1 400 /, headers);
+    assert.match(response, /"code":"invalid_request"/);
   }
 });
 

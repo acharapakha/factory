@@ -256,8 +256,8 @@ export function approvalApi(deps: ApprovalApiDeps) {
     );
   }
 
-  /** Keeps the owner's reason word for word, before the decision that names it. */
-  async function capture(ctx: ProjectContext, principal: ClientPrincipal, itemId: ItemId, text: string) {
+  /** The owner's reason word for word, checked. `store` keeps it before the decision that names it. Null when it can't be kept. */
+  function reason(ctx: ProjectContext, principal: ClientPrincipal, itemId: ItemId, text: string) {
     if (!principal.verifiedOwnerChannel) throw new Error("Not an owner channel");
     const { actor, channel } = principal;
     const citationId = randomUUID();
@@ -277,14 +277,16 @@ export function approvalApi(deps: ApprovalApiDeps) {
       provenanceRef: citationId,
     });
     if (!citation.ok) return null;
-    return recordCitation(ctx, { workflowId: `approval-note/${citationId}`, effectSeq: 0 }, citation.value, {
-      provenanceId: citationId,
-      sourceKind: "owner_verbatim",
-      producer: actor,
-      parentRefs: [],
-      observedAt: receivedAt,
-      labels: PLAIN,
-    });
+    const store = () =>
+      recordCitation(ctx, { workflowId: `approval-note/${citationId}`, effectSeq: 0 }, citation.value, {
+        provenanceId: citationId,
+        sourceKind: "owner_verbatim",
+        producer: actor,
+        parentRefs: [],
+        observedAt: receivedAt,
+        labels: PLAIN,
+      });
+    return { store };
   }
 
   return {
@@ -353,7 +355,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const stepUp = await deps.stepUp(owner);
         if (!stepUp) return err("access_denied");
         const { expectedDigest } = command.payload;
-        const challenge = await stepUp.challenge(approvalId, expectedDigest);
+        const challenge = await stepUp.challenge(approvalId, expectedDigest, caller.principal.sessionId);
         if (!challenge.ok)
           return err(challenge.error.kind === "unavailable" ? "POLICY_STORE_UNAVAILABLE" : "access_denied");
         let receipt: CommandReceipt | undefined;
@@ -404,9 +406,19 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const { expectedDigest, decision, note } = payload;
         const { request, identity, resultingRef } = commandOf(caller, DECIDE, approvalId, command);
         // A repeated command gets its first answer and spends no second code.
+        const itemId = itemOf(stored);
+        // First of all, so words that can't be kept don't cost a code.
+        const said = note?.trim() ? reason(ctx, principal, itemId, note) : undefined;
+        if (said === null) return err("invalid_request");
         const earlier = await replayCommand(ctx, request);
         if (earlier) return ok(earlier);
         if (stale(stored, command)) return err("stale_revision");
+
+        // The same command may have won since the look above. Then this copy gets that receipt.
+        const unless = async (problem: ApprovalProblem) => {
+          const winner = await replayCommand(ctx, request);
+          return winner ? ok(winner) : err(problem);
+        };
 
         let evidence: Awaited<ReturnType<StepUp["verify"]>> | undefined;
         if (decision === "approve") {
@@ -414,7 +426,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
           if (!(await card(ctx, stored)).shown) return err("stale_revision");
           // Checked before the code, so a code typed for another session's challenge isn't spent.
           const issued = await readApprovalChallenge(ctx, approvalId, principal);
-          if (issued?.state !== "issued" || issued.challengeId !== code.challengeId) return err("access_denied");
+          if (issued?.state !== "issued" || issued.challengeId !== code.challengeId) return unless("access_denied");
           const stepUp = await deps.stepUp(owner);
           if (!stepUp) return err("access_denied");
           evidence = await stepUp.verify(issued.challengeId, code.proof, expectedDigest);
@@ -422,15 +434,12 @@ export function approvalApi(deps: ApprovalApiDeps) {
             const { kind } = evidence.error;
             if (kind === "invalid_code" || kind === "invalid_input") return err("invalid_request");
             if (kind === "unavailable") return err("POLICY_STORE_UNAVAILABLE");
-            // The same command may have won while this copy waited for the check.
-            const winner = await replayCommand(ctx, request);
-            return winner ? ok(winner) : err("access_denied");
+            // Another copy has just spent it and its decision isn't stored yet, so a repeat will find the answer.
+            return unless(kind === "challenge_closed" ? "POLICY_STORE_UNAVAILABLE" : "access_denied");
           }
         } else if (code) return err("invalid_request");
 
-        const itemId = itemOf(stored);
-        const citationRef = note?.trim() ? await capture(ctx, principal, itemId, note) : undefined;
-        if (citationRef === null) return err("invalid_request");
+        const citationRef = await said?.store();
         const proof = evidence?.ok ? evidence.value : undefined;
         let receipt: CommandReceipt | undefined;
         await recordApproval(

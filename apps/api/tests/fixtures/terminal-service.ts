@@ -40,11 +40,16 @@ export function terminalFixture(scenario: string) {
   } as const;
   const pending: Approval = { ...approval, state: "pending", actions: [action], title: "Changes\x1b[2J\nReview" };
   pending.consequences = { approve: "Do these steps:\n1. Push\x1b[2J", deny: "Nothing is pushed." };
+  if (scenario === "long-text") {
+    pending.title = `Fix\u200b\u{e0041}${"x".repeat(5000)}`;
+    pending.consequences.approve = `push a change.\nText: "${"y".repeat(5000)}"\n1. Push commit ${"1".repeat(40)}.`;
+  }
   delete pending.voidCause;
   delete pending.successorApprovalId;
   const writes: { operationName: string; payload: object; stepUp: unknown }[] = [];
   let applied = 0;
   let changed = false;
+  let answered = false;
   const receipts = new Map<string, object>();
   type Binding = readonly [
     string,
@@ -199,10 +204,10 @@ export function terminalFixture(scenario: string) {
       () => ({
         projectId: "proj-1",
         approvalId: "appr-1",
-        challengeId: "challenge-private",
+        challengeId: answered && scenario === "replaced" ? "challenge-newer" : "challenge-private",
         method: "totp",
         expiresAt: "2099-01-02T03:04:05.000Z",
-        state: "issued",
+        state: answered && scenario === "expired" ? "expired" : "issued",
       }),
     ],
     write("IssueApprovalChallenge", () => (scenario === "setup" ? "access_denied" : undefined)),
@@ -211,7 +216,10 @@ export function terminalFixture(scenario: string) {
         changed = true;
         return "stale_revision";
       }
+      answered = true;
       if (scenario === "wrong") return "invalid_request";
+      if (scenario === "expired" || scenario === "replaced") return "access_denied";
+      if (scenario === "store-down") return "POLICY_STORE_UNAVAILABLE";
       if (stepUp && JSON.stringify(stepUp) !== JSON.stringify({ challengeId: "challenge-private", proof: "937581" }))
         return "invalid_request";
       applied++;

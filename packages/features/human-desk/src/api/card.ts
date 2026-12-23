@@ -94,17 +94,19 @@ function describe(op: Operation, summary: ChangeSummary, checks: StepScopeFacts[
     ({ path, status, additions, deletions, binary }) =>
       `  ${status} ${quoted(path)}${binary ? " (binary)" : ` +${additions} -${deletions}`}`,
   );
+  // Text from outside comes first. However long it is, it can't push what would really happen out of sight.
   return [
+    "push a change and merge it. First what the change says about itself, then what would be done.",
+    `Pull request title: ${quoted(op.title)}`,
+    `Pull request text: ${quoted(op.body)}`,
+    `Files changed: ${files.length}`,
+    ...files,
     "Do these steps, each at most once:",
     `1. Push commit ${op.headRevision} to the branch ${quoted(op.branch)} of ${op.repository}.`,
     openPr === null
       ? `2. Open a pull request into ${quoted(op.baseBranch)}.`
       : `2. Update pull request #${openPr} into ${quoted(op.baseBranch)}.`,
     `3. Merge it into ${quoted(op.baseBranch)} at ${op.baseRevision} (method: ${op.mergeMethod}).`,
-    `Pull request title: ${quoted(op.title)}`,
-    `Pull request text: ${quoted(op.body)}`,
-    `Files changed: ${files.length}`,
-    ...files,
     `Checks before the merge: ${names.length ? `these must pass: ${names.map(quoted).join(", ")}` : "every check on the commit must pass"}.`,
     `Checks now: ${checks ? CHECKS[checks.status] : "unknown"}.`,
     // No work type with a validating agent can reach this gate yet.
