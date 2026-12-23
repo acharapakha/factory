@@ -35,7 +35,14 @@ import {
   taskTransition,
   type WorkEffect,
 } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, condition, ParentClosePolicy, uuid4, WorkflowIdReusePolicy } from "@temporalio/workflow";
+import {
+  ApplicationFailure,
+  condition,
+  ParentClosePolicy,
+  patched,
+  uuid4,
+  WorkflowIdReusePolicy,
+} from "@temporalio/workflow";
 import { commandRefusal, isOver, leaseRelease, runEnded } from "./decisions.ts";
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
@@ -418,11 +425,20 @@ export class ItemRun {
       this.state.unfinishable = "protected_value_shown";
       return;
     }
-    // Every new run would meet the same line. The name of the line tells what the factory has to learn.
-    const line = endedBy(error, "unknown_frame")?.details?.[0];
-    if (task && "runId" in task && task.runId === runId && typeof line === "string") {
-      this.state.unfinishable = `unknown_frame:${line}`;
-      return;
+    // Every new run would meet the same thing. The detail tells the owner, or the factory's makers, what was seen.
+    for (const type of ["unknown_frame", "program_mismatch"] as const) {
+      const detail = endedBy(error, type)?.details?.[0];
+      if (task && "runId" in task && task.runId === runId && typeof detail === "string") {
+        this.state.unfinishable = `${type}:${detail}`;
+        return;
+      }
+    }
+    // Only a resumed run fails like this. The agent did nothing wrong, so the reason must not blame it.
+    for (const type of ["provision_failed", "auth_isolation_unsupported"] as const) {
+      if (task && "runId" in task && task.runId === runId && endedBy(error, type)) {
+        this.state.unfinishable = `run_not_resumed:${type}`;
+        return;
+      }
     }
     // A run that ended while its task waits is succeeded when the wait ends.
     if (task?.tag === "running" && task.runId === runId) await this.task(task.assignmentId, runEnded(outcome));
@@ -620,7 +636,11 @@ export class ItemRun {
     if ("runId" in command && command.runId !== undefined) {
       this.#notStopped(command.runId);
       if (command.variant === "stop") state.stoppedRuns = [...state.stoppedRuns, command.runId];
-      return this.commandRun(command.runId, command.variant, cause);
+      await this.commandRun(command.runId, command.variant, cause);
+      // A resume names the revision it was decided on, so one from before this stop must not undo it.
+      if (command.variant === "stop" && patched("stop-raises-revision"))
+        await this.#record(state.item, { commandKey: command.commandKey });
+      return;
     }
     switch (command.variant) {
       case "pause":

@@ -128,7 +128,9 @@ export function commandRefusal(
     if (!Object.hasOwn(now.runs, command.runId)) return refuse(`the item has no open run ${command.runId}`);
     // The run would leave the command out without a word.
     const goesOn = !now.runsStopped && !now.stoppedRuns.includes(command.runId);
-    return command.variant === "resume" && goesOn ? refuse(`run ${command.runId} is not stopped`) : null;
+    if (command.variant !== "resume") return null;
+    if (isOver(now.item)) return notNow;
+    return goesOn ? refuse(`run ${command.runId} is not stopped`) : null;
   }
   switch (command.variant) {
     case "pause":

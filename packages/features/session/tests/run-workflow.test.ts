@@ -650,11 +650,38 @@ test("a run stopped during a limit resumes in a new session with a new turn", as
   assert.equal(new Set(sessions).size, 2);
 });
 
-// Why: a stop removes the sandbox with its files. An agent that went on in the old session would count on them.
-for (const host of ["host", "other"])
-  test(`a run stopped during a turn resumes in a new session on ${host}`, async () => {
+/** The first turn works until the host has ended it, which its journal then tells. `begun` runs while it works. */
+function endTurnByStop(f: Fixture, begun: () => Promise<void>, loss = "stopped") {
+  const ended = Promise.withResolvers<void>();
+  f.fakes["session.runTurn.v1"] = async (i) => {
+    f.executions.push(i);
+    if (f.executions.length > 1) return completion(i);
+    await begun();
+    await ended.promise;
+    throw ApplicationFailure.nonRetryable("the turn was stopped", "CANCELLED");
+  };
+  f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
+    const [first] = f.executions;
+    assert.ok(first);
+    ended.resolve();
+    const { journalRef: journalId, journalDigest: digest } = completion(first);
+    const { fence, batchId } = first;
+    return {
+      ...{ variant: "found", projectId, runId, logicalTurn, fence, batchId, journalId, digest, phase: "lost" },
+      loss: { kind: "runtime_error", errorClass: "fatal", submissionPhase: "unknown", reason: loss },
+    } as const;
+  };
+  return ended;
+}
+
+// Why: a stop removes the sandbox with its files. An agent that went on in the old session would count on them. A resume
+// can also come before the run is stopped. Lost then, it would leave a run that waits for ever and refuses another one.
+for (const [when, host] of [
+  ["at once", "host"],
+  ["once it is stopped", "other"],
+] as const)
+  test(`a run stopped during a turn and resumed ${when} takes a new turn in a new session on ${host}`, async () => {
     const f = fixture();
-    keepWorking(f);
     const assemblies: { sessionId: string; resumeFromDigest?: string }[] = [];
     const assembly = f.fakes["session.recordAssembly.v1"];
     const grant = f.fakes["scheduling.admit.v1"];
@@ -663,23 +690,112 @@ for (const host of ["host", "other"])
       assemblies.push(i);
       return assembly(i);
     };
-    let stopped = false;
     f.fakes["scheduling.admit.v1"] = async (i) => {
       const answer = await grant(i);
-      return stopped && answer.variant === "granted" ? { ...answer, hostId: host } : answer;
+      return f.executions.length && answer.variant === "granted" ? { ...answer, hostId: host } : answer;
     };
+    endTurnByStop(f, async () => {
+      await command(f, "stop");
+      if (when === "at once") await command(f, "resume");
+    });
     f.hooks.transition = async (i) => {
-      if (i.toState === "in_turn") await command(f, stopped ? "cancel" : "stop");
-      if (i.toState === "stopped") {
-        stopped = true;
-        await command(f, "resume");
-      }
+      if (i.toState === "stopped" && when !== "at once") await command(f, "resume");
     };
-    assert.equal((await lab.run(f, undefined, host === "host" ? undefined : host)).result.variant, "cancelled");
+    assert.equal((await lab.run(f, undefined, host === "host" ? undefined : host)).result.variant, "completed");
+    const [first, second] = f.executions;
+    assert.equal(f.executions.length, 2);
+    assert.notEqual(second?.fence.attemptId, first?.fence.attemptId);
+    assert.equal(second?.possiblySeen, true);
     assert.equal(assemblies.length, 2);
     assert.notEqual(assemblies[1]?.sessionId, assemblies[0]?.sessionId);
     assert.equal(assemblies[1]?.resumeFromDigest, undefined);
   });
+
+// Why: the agent has the value. After a stop the host reports only the stop, so a resume would show the value again.
+test("a protected value that only the stopped turn's journal tells ends the run in spite of a resume", async () => {
+  const f = fixture();
+  endTurnByStop(
+    f,
+    async () => {
+      await command(f, "stop");
+      await command(f, "resume");
+    },
+    "protected_value_shown",
+  );
+  await assert.rejects(lab.run(f), endedWith("protected_value_shown", /protected value/));
+  assert.equal(f.executions.length, 1);
+  assert.equal(f.abandonments.length, 1);
+  assert.ok(!states(f).slice(states(f).indexOf("stopping")).includes("idle"));
+});
+
+// Why: a host on which the turn never ends must not keep the owner from a run that is stopped, or cancelled at once.
+for (const then of ["resume", "cancel"] as const)
+  test(`a stop waits for a host that never answers only up to a limit, then ${then}`, async () => {
+    const f = fixture();
+    const asked = Promise.withResolvers<void>();
+    const ended = endTurnByStop(f, () => command(f, "stop"));
+    f.fakes["session.readJournal.v1"] = async () => {
+      ended.resolve();
+      asked.resolve();
+      // The test server skips time only while no activity runs, so the silence lies between two tries.
+      throw ApplicationFailure.create({ message: "silent", nextRetryDelay: "1 day" });
+    };
+    const { result } = await lab.run(f, async () => {
+      await asked.promise;
+      assert.equal(await lab.handle(f).query("runState"), "stopping");
+      const since = await lab.env.currentTimeMs();
+      if (then === "resume") {
+        await lab.env.sleep("3 minutes");
+        assert.equal(await lab.handle(f).query("runState"), "stopped");
+      }
+      await command(f, then);
+      await lab.handle(f).result();
+      if (then === "cancel") assert.ok((await lab.env.currentTimeMs()) - since < 60_000, "the cancel waited");
+    });
+    assert.equal(result.variant, then === "resume" ? "completed" : "cancelled");
+    assert.equal(f.executions.length, then === "resume" ? 2 : 1);
+  });
+
+// Why: the step is done. A sandbox that can't be set up, for example without the runner, must not cost its result.
+test("a run stopped after its result hands the result in and sets nothing up", async () => {
+  const f = fixture();
+  let sessions = 0;
+  const assembly = f.fakes["session.recordAssembly.v1"];
+  assert.ok(assembly);
+  f.fakes["session.recordAssembly.v1"] = async (i) => {
+    assert.equal(++sessions, 1, "a session was set up for finished work");
+    return assembly(i);
+  };
+  f.hooks.transition = async (i) => {
+    if (i.fromState === "in_turn" && i.toState === "idle") await command(f, "stop");
+    if (i.toState === "stopped") await command(f, "resume");
+  };
+  assert.deepEqual((await lab.run(f)).result, { variant: "completed", runId: f.start.runId, resultRef: "result" });
+  assert.deepEqual(states(f).slice(-3), ["stopped", "idle", "completed"]);
+  assert.equal(f.executions.length, 1);
+});
+
+// Why: a slot can take hours. In that time nobody has to act, so the run must not be stored as stopped any more.
+test("a resumed run is no longer stopped while it waits for its slot", async () => {
+  const f = fixture();
+  const grant = f.fakes["scheduling.admit.v1"];
+  assert.ok(grant);
+  const waited: (string | undefined)[] = [];
+  f.fakes["scheduling.admit.v1"] = async (i) => {
+    if (states(f).includes("stopped")) waited.push(states(f).at(-1));
+    return grant(i);
+  };
+  let stopped = false;
+  f.hooks.transition = async (i) => {
+    if (i.toState === "idle" && !stopped) await command(f, "stop");
+    if (i.toState === "stopped") {
+      stopped = true;
+      await command(f, "resume");
+    }
+  };
+  assert.equal((await lab.run(f)).result.variant, "completed");
+  assert.equal(waited[0], "idle");
+});
 
 // Why: even a structurally valid but inconsistent presentation must release capacity without execution.
 test("a changed objective fails closed and returns the slot", async () => {
@@ -994,14 +1110,11 @@ test("ignores an early successor before provider failover", async () => {
         successorRunId: "early",
       });
   };
-  f.fakes["session.runTurn.v1"] = async () => {
-    throw ApplicationFailure.nonRetryable("lost", "turn_lost", {
-      kind: "protocol_mismatch",
-      errorClass: "adapter_incompatible",
-      submissionPhase: "before_input",
-      reason: "lost",
-    });
-  };
+  loseTurn(f);
+  nonNative(f);
+  winner(f);
+  f.fakes["scheduling.chooseProfile.v1"] = async ({ fence }) =>
+    fence.generation === 1 ? { ...selected, skipped: [] } : { variant: "no_eligible_profile", skipped: [] };
   assert.deepEqual((await lab.run(f)).result, {
     variant: "superseded",
     cause: "failover_decided",

@@ -114,6 +114,11 @@ describe("commandRefusal", () => {
     ["a type confirmation", { ...base, variant: "confirm_type", typeId: "feature" }, "invalid_request"],
     ["an operation decision", { ...base, variant: "resolve_operation", operationId: "opn-1" }, "invalid_request"],
   ];
+  test("resume of a stopped run whose item is being cancelled", () => {
+    const item = { ...running.item, tag: "stopping" } as const;
+    const resume = { ...base, variant: "resume", runId: "run-2" as RunId } as const;
+    assert.equal(decisions.commandRefusal(resume, { ...running, item })?.code, "invalid_request");
+  });
   for (const [name, command, code] of cases) {
     test(name, () => assert.equal(decisions.commandRefusal(command, running)?.code ?? null, code));
   }
