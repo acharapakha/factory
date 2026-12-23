@@ -7107,13 +7107,6 @@
               }
             }
           },
-          "unavailable": {
-            "description": "The fields of this object that nothing provides yet. Such a field is empty or absent because it is not known, not because there is nothing. A field not named here was read.",
-            "type": "array",
-            "uniqueItems": true,
-            "x-factory-set": true,
-            "items": { "type": "string", "pattern": "^[a-z][A-Za-z0-9_]{0,63}$" }
-          },
           "summaryRefs": {
             "type": "array",
             "uniqueItems": true,

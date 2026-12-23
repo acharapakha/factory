@@ -54,7 +54,14 @@ export type ItemTransitionId =
   | "running.checkin_stop.paused"
   | "paused.human_resume.running"
   | "running.pipeline_completed.delivered"
+  | "received.pipeline_stopped.failed"
+  | "triaging.pipeline_stopped.failed"
+  | "awaiting_type.pipeline_stopped.failed"
+  | "ready.pipeline_stopped.failed"
   | "running.pipeline_stopped.failed"
+  | "paused.pipeline_stopped.failed"
+  | "parked_migration.pipeline_stopped.failed"
+  | "parked_runtime.pipeline_stopped.failed"
   | "delivered.observe_window_elapsed.closed"
   | "received.human_cancel.cancelled"
   | "triaging.human_cancel.cancelled"
@@ -96,6 +103,9 @@ export function itemStep(
       if (type === "triage_started") {
         return { id: "received.triage_started.triaging", to: "triaging" };
       }
+      if (type === "pipeline_stopped") {
+        return { id: "received.pipeline_stopped.failed", to: "failed" };
+      }
       if (type === "human_cancel") {
         return { id: "received.human_cancel.cancelled", to: "cancelled" };
       }
@@ -105,6 +115,9 @@ export function itemStep(
         if (guard("confident")) return { id: "triaging.type_proposed.ready", to: "ready" };
         return { id: "triaging.type_proposed.awaiting_type", to: "awaiting_type" };
       }
+      if (type === "pipeline_stopped") {
+        return { id: "triaging.pipeline_stopped.failed", to: "failed" };
+      }
       if (type === "human_cancel") {
         return { id: "triaging.human_cancel.cancelled", to: "cancelled" };
       }
@@ -113,6 +126,9 @@ export function itemStep(
       if (type === "type_confirmed") {
         return { id: "awaiting_type.type_confirmed.ready", to: "ready" };
       }
+      if (type === "pipeline_stopped") {
+        return { id: "awaiting_type.pipeline_stopped.failed", to: "failed" };
+      }
       if (type === "human_cancel") {
         return { id: "awaiting_type.human_cancel.cancelled", to: "cancelled" };
       }
@@ -120,6 +136,9 @@ export function itemStep(
     case "ready":
       if (type === "pipeline_started") {
         return { id: "ready.pipeline_started.running", to: "running" };
+      }
+      if (type === "pipeline_stopped") {
+        return { id: "ready.pipeline_stopped.failed", to: "failed" };
       }
       if (type === "human_cancel") {
         return { id: "ready.human_cancel.cancelled", to: "cancelled" };
@@ -153,16 +172,17 @@ export function itemStep(
       if (type === "human_resume") {
         return { id: "paused.human_resume.running", to: "running" };
       }
+      if (type === "pipeline_stopped") {
+        return { id: "paused.pipeline_stopped.failed", to: "failed" };
+      }
       if (type === "human_cancel") {
         return { id: "paused.human_cancel.cancelled", to: "cancelled" };
       }
       return null;
-    case "delivered":
-      if (type === "observe_window_elapsed") {
-        return { id: "delivered.observe_window_elapsed.closed", to: "closed" };
-      }
-      return null;
     case "parked_migration":
+      if (type === "pipeline_stopped") {
+        return { id: "parked_migration.pipeline_stopped.failed", to: "failed" };
+      }
       if (type === "migration_completed") {
         return { id: "parked_migration.migration_completed.running", to: "running" };
       }
@@ -171,11 +191,19 @@ export function itemStep(
       }
       return null;
     case "parked_runtime":
+      if (type === "pipeline_stopped") {
+        return { id: "parked_runtime.pipeline_stopped.failed", to: "failed" };
+      }
       if (type === "runtime_available") {
         return { id: "parked_runtime.runtime_available.running", to: "running" };
       }
       if (type === "human_cancel") {
         return { id: "parked_runtime.human_cancel.cancelled", to: "cancelled" };
+      }
+      return null;
+    case "delivered":
+      if (type === "observe_window_elapsed") {
+        return { id: "delivered.observe_window_elapsed.closed", to: "closed" };
       }
       return null;
     default:

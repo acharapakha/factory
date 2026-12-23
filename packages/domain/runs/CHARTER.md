@@ -5,7 +5,8 @@ purpose: The rules of one agent run, its attempts and its turns, independent of 
 owner: core
 imports: [kernel, contracts]
 external: []
-machines: [run, run_fence, logical_turn, turn_execution, attach_session, credential_probe, provider_health]
+machines:
+  [session_preparation, run, run_fence, logical_turn, turn_execution, attach_session, credential_probe, provider_health]
 ---
 
 # domain-runs (domain)
@@ -42,7 +43,9 @@ Entry `.` only.
 
 ## State
 
-Machines `run`, `run_fence`, `logical_turn`, `turn_execution`, `attach_session`, `credential_probe`, `provider_health` (files in `machines/`, tables generated into `src/machines/`).
+`sessionPreparationStep` orders materialization, token binding, turn execution and cleanup for one host attempt.
+
+Machines `session_preparation`, `run`, `run_fence`, `logical_turn`, `turn_execution`, `attach_session`, `credential_probe`, `provider_health` (files in `machines/`, tables generated into `src/machines/`).
 
 ## Language
 

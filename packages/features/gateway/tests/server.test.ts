@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { validateProblem, validateProjectId, validateToolOutput } from "@acharapakha/factory-contracts";
+import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { briefing, claim, connect, entry, listen, names, options, run, token } from "./fixture.ts";
 
@@ -78,6 +79,7 @@ test("argument validation and exact scanning precede dispatch", async (t) => {
     [{ text: "private", ref: { kind: "entry", id: "entry" } }, "invalid_request"],
     [{ limit: 51, text: "private" }, "invalid_request"],
     [{ text: Buffer.from(token).toString("base64") }, "quarantined"],
+    [{ text: digestBytes(Buffer.from(token)).slice(7) }, "quarantined"],
   ] satisfies [Record<string, unknown>, string][]) {
     const result = await client.callTool({ name: "evidence_read", arguments: args });
     assert.ok(validateProblem(result.structuredContent));
@@ -106,6 +108,7 @@ test("contract, labels, size and token checks block output before the scanner", 
     { ...briefing, status: "private status" },
     { ...briefing, labels: { ...briefing.labels, untrusted: true } },
     { ...briefing, asOfRevision: Buffer.from(token).toString("hex") },
+    { ...briefing, asOfRevision: digestBytes(Buffer.from(token)).slice(7) },
     large,
   ]) {
     const client = await connect(t, {

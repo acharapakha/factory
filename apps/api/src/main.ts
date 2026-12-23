@@ -1,3 +1,4 @@
+import { StartError } from "./bindings/database.ts";
 import { startHttp } from "./bindings/http.ts";
 import { openItems } from "./bindings/items.ts";
 import { clientAuth, operator, operatorError } from "./bindings/logins.ts";
@@ -8,9 +9,10 @@ async function listen() {
   const port = process.env.FACTORY_API_PORT ?? "8080";
   if (!host.trim() || !/^\d+$/.test(port) || Number(port) > 65535) throw new Error("Invalid HTTP address");
 
-  const tools = await startMcp(process.env);
   const items = await openItems(process.env);
   const server = await startHttp({ host, port: Number(port), clientAuth }, items?.bindings ?? []);
+  // The tool server comes last, so none answers agents when something before it fails.
+  const tools = await startMcp(process.env);
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("No TCP listener");
   const boundHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
@@ -33,7 +35,8 @@ try {
   if (args.length) await operator(args);
   else await listen();
 } catch (error) {
-  process.stderr.write(args.length ? `${operatorError(error)}\n` : "API stopped.\n");
+  const cause = error instanceof StartError ? ` ${error.message}` : "";
+  process.stderr.write(args.length ? `${operatorError(error)}\n` : `API stopped.${cause}\n`);
   // Not by exit code alone: what was opened before the failure would keep the process alive.
   process.exit(1);
 }

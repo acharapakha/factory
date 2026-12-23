@@ -131,6 +131,11 @@ function cancel(s: Open, e: Extract<ItemEvent, { type: "human_cancel" }>) {
   return { state: { tag: "cancelled", itemId: s.itemId }, effects } as const;
 }
 
+/** Nothing works on the item any more. That can happen before its pipeline starts, and while it is paused or parked. */
+function stop(s: Open, e: Extract<ItemEvent, { type: "pipeline_stopped" }>) {
+  return { state: { tag: "failed", itemId: s.itemId, reasonRef: e.reasonRef }, effects: unresolved(s) } as const;
+}
+
 const toRunning = (s: Typed): Step<Extract<ItemState, { tag: "running" }>, WorkEffect> => ({
   state: { tag: "running", ...typed(s) },
   effects: [],
@@ -161,10 +166,14 @@ const build: Builders<ItemState, ItemEvent, WorkEffect, ItemTransitionId> = {
     state: { tag: "delivered", itemId: s.itemId, workType: s.workType },
     effects: [...delivered(s, e.dispositions), { kind: "start_observe_window", itemId: s.itemId }],
   }),
-  "running.pipeline_stopped.failed": (s, e) => ({
-    state: { tag: "failed", itemId: s.itemId, reasonRef: e.reasonRef },
-    effects: unresolved(s),
-  }),
+  "received.pipeline_stopped.failed": stop,
+  "triaging.pipeline_stopped.failed": stop,
+  "awaiting_type.pipeline_stopped.failed": stop,
+  "ready.pipeline_stopped.failed": stop,
+  "running.pipeline_stopped.failed": stop,
+  "paused.pipeline_stopped.failed": stop,
+  "parked_migration.pipeline_stopped.failed": stop,
+  "parked_runtime.pipeline_stopped.failed": stop,
   "delivered.observe_window_elapsed.closed": (s) => ({ state: { tag: "closed", itemId: s.itemId }, effects: [] }),
   "received.human_cancel.cancelled": cancel,
   "triaging.human_cancel.cancelled": cancel,

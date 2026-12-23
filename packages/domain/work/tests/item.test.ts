@@ -116,6 +116,25 @@ test("a stopped pipeline fails the item and leaves its waiter unresolved", () =>
   assert.deepEqual(next.effects, [{ kind: "signal_waiter", waiter, source: item, signal: "linked_ended_unresolved" }]);
 });
 
+// Why: an item can lose what works on it at any point. One left open would block the next ticket for ever.
+test("a stop fails an item in every state before its outcome", () => {
+  const { itemId, waiters } = running;
+  const open: ItemState[] = [
+    { tag: "received", itemId, waiters },
+    { tag: "triaging", itemId, waiters },
+    { tag: "awaiting_type", itemId, waiters, proposed: bugFix },
+    { ...running, tag: "ready" },
+    { ...running, tag: "paused", by: "human" },
+    { ...running, tag: "parked_migration" },
+    { ...running, tag: "parked_runtime" },
+  ];
+  for (const state of open)
+    assert.deepEqual(step(state, { type: "pipeline_stopped", reasonRef: "stop-1" }), {
+      state: { tag: "failed", itemId: item, reasonRef: "stop-1" },
+      effects: [{ kind: "signal_waiter", waiter, source: item, signal: "linked_ended_unresolved" }],
+    });
+});
+
 // Why: a pause records who paused, so status can tell an owner pause from a check-in stop.
 test("a check-in stop pauses the item with its cause, and resume runs it again", () => {
   const paused = step(running, { type: "checkin_stop" }).state;
