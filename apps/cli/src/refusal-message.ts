@@ -39,17 +39,17 @@ const MESSAGES = new Map<string, string>([
   ["approval_cancelled", "Approval cancelled."],
   [
     "approval_code_refused",
-    "The code was refused. Wait for the next code, then run factory approve again with a new command ID.",
+    "The code was refused. Nothing was approved. Wait for the next code, then approve again. If you gave a --command-id, use a new one.",
   ],
   [
     "approval_challenge_expired",
-    "The request for a code has expired after five minutes, or a newer one replaced it. Nothing was approved. Run factory approve again.",
+    "The request for a code has expired after five minutes, or a newer one replaced it. Nothing was approved. Run the same approve command again.",
   ],
   [
     "approval_challenge_unavailable",
     "The approval challenge is unavailable. After several wrong codes, wait 15 minutes. Otherwise ask the operator to configure a one-time approval code for your login. Then try again.",
   ],
-  ["no_open_run", "The item has no such open run. See factory status."],
+  ["no_open_run", "The item has no such open run. The status command lists its runs."],
   ["request_failed", "The API request failed."],
 ]);
 

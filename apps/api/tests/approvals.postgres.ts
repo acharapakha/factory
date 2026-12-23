@@ -761,6 +761,7 @@ test("the terminal program finds, approves and rejects through the API", async (
   assert.equal(approved.status, 0, approved.text);
   assert.match(approved.text, /Push commit 1{40} to the branch "work\/topic"/);
   assert.match(approved.text, /No second agent checked this change/);
+  assert.match(approved.text, new RegExp(`Approved\\. .* status ${wanted.itemId}\\s*$`));
   assert.equal(await state(wanted), "approved");
 
   const found = await terminal(["command", `typed-${wanted.id}`]);

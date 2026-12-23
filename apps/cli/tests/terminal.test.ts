@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { readdir } from "node:fs/promises";
 import { snapshot, type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -104,12 +104,21 @@ test("status writes unknown when facts are unavailable", async (t) => {
 // Why: the owner must learn why work ended, or that it waits and for how long, without reading logs.
 test("status says why an item ended and until when it waits for CI", async (t) => {
   for (const [scenario, line] of [
-    ["ended", "Why it ended: CI failed. Nothing was merged. (ci_failed)"],
-    ["new-reason", "Why it ended: from_a_newer_server"],
-    ["ci-wait", "Waiting for CI to finish. The item ends without a merge at 2026-01-02 05:04 UTC."],
+    [
+      "ended",
+      "Item item-1: failed\nWhy it ended: CI failed. Nothing was merged. (ci_failed)\nSpend: 1.25 USD (measured)\n",
+    ],
+    ["new-reason", "Item item-1: failed\nWhy it ended: from_a_newer_server\n"],
+    ["cancelled", "Item item-1: cancelled\nWhy it ended: You cancelled it. (owner_cancelled)\n"],
+    ["closed", "Item item-1: delivered\nThe change is merged. The work on this ticket is done.\n"],
+    [
+      "ci-wait",
+      "Item item-1: running\nShipping: waiting for the checks until 2026-01-02 05:04 UTC. The change is merged when they are green.",
+    ],
   ] as const) {
     const { run } = await setup(t, scenario);
-    assert.equal((await run("status", "item-1")).stdout.split("\n")[1], line);
+    const { stdout } = await run("status", "item-1");
+    assert.ok(stdout.startsWith(line), stdout);
   }
   const { run } = await setup(t, "ended");
   assert.equal(JSON.parse((await run("status", "item-1", "--json")).stdout).endReason, "ci_failed");
@@ -212,6 +221,23 @@ test("reject sends only the reviewed decision and note", async (t) => {
   assert.deepEqual(writes[0], writes[1]);
   assert.deepEqual(writes[0]?.payload, { expectedDigest: shown, decision: "deny", note: "Fix the retry" });
   assert.doesNotMatch(JSON.stringify(writes), /challenge|proof/);
+});
+
+// Why: a command in a message is copied into a terminal. It must run from the repository's folder and name the project.
+test("reject says what happens now, and its command works as printed", async (t) => {
+  const { run, baseUrl, stateDir } = await setup(t);
+  const { stdout } = await run("reject", "appr-1", "Fix the retry", "--project", "proj-1");
+  assert.match(stdout, /Rejected\. Nothing of this change is pushed or merged/);
+  const command = /: (node .*)\n$/.exec(stdout)?.[1] ?? "";
+  assert.match(command, / --project proj-1 status item-1$/);
+  const [, ...args] = command.split(" ");
+  const status = spawnSync(process.execPath, args, {
+    cwd: new URL("../../../", import.meta.url),
+    env: { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir, FACTORY_TOKEN: "synthetic-alice" },
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  assert.match(status.stdout, /^Item item-1: running\n/, status.stderr);
 });
 
 test("approve cannot prompt or issue a challenge through a pipe", async (t) => {
