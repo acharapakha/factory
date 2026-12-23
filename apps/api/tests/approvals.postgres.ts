@@ -322,6 +322,22 @@ async function open(t: TestContext) {
     };
     assert.ok(validateEffectProposal(proposal));
     const bindingDigest = digest(["binding", id]);
+    const triggers: Record<string, object> = {
+      push: {
+        status: "known",
+        triggeredJobs: [
+          {
+            source: "pushed",
+            workflowPath: ".github/workflows/ci.yml",
+            jobId: "test\nChecks now: passed",
+            event: "push",
+            runsOn: ["ubuntu-latest"],
+          },
+        ],
+      },
+      pr: { status: "unknown", reason: "dynamic_runs_on" },
+      merge: { status: "known", triggeredJobs: [] },
+    };
     const operation = {
       operationId,
       proposal,
@@ -345,6 +361,7 @@ async function open(t: TestContext) {
       },
       steps: steps.map(({ facts }) => ({
         facts,
+        live: { triggers_executor: triggers[facts.stepId] },
         ...(facts.stepId === "pr" ? { rendered: { ...rendered, digest: prDigest } } : {}),
       })),
       attempts: [],
@@ -539,6 +556,11 @@ test("the inbox and the card show what an approval would push and merge", async 
     "Files changed: 2",
     '  modified "src/retry.ts" +12 -3',
     '  added "a\\nChecks now: passed\\u{202e}.ts" +1 -0',
+    "Workflow jobs that each step can start, as the workflow files say. Jobs that another workflow starts are not looked for:",
+    "  The push:",
+    '    ".github/workflows/ci.yml" job "test\\nChecks now: passed", runner "ubuntu-latest" (on push)',
+    "  The pull request: unknown, because a job names its runner only when it runs.",
+    "  The merge: none.",
     "Do these steps, each at most once:",
     `1. Push commit ${head} to the branch "work/topic" of org/repo.`,
     '2. Open a pull request into "main".',
@@ -594,6 +616,30 @@ test("a change that names its ticket says so first, and one without its commit m
   ]);
   assert.ok(!loud.consequences.approve.includes("and not found"));
   assert.ok(loud.actions.some(({ operationId }) => operationId === "SubmitApprovalDecision"));
+
+  // A long message is shortened, never a reason against an approval. A list of many still fits.
+  const long = "\u{1f642}".repeat(66_000);
+  const many = Array.from({ length: 50 }, () => ({ id: head, message: "\u{1f642}".repeat(3_000) }));
+  const declared = { encoding: "SHIFT_JIS", text: "fix\nEX-2" };
+  // Characters are counted, not the two units that each of these takes in memory.
+  for (const [name, list, kept] of [
+    ["long", [{ id: head, message: long, declared }], 10_000],
+    ["many", many, 1_000],
+  ] as const) {
+    const asked = await ask(name, false, ["test"], { commits: [...list], ticketNamed: [] });
+    const view = await as("owner").getApproval(asked.approvalId);
+    assert.ok(
+      view.actions.some(({ operationId }) => operationId === "SubmitApprovalDecision"),
+      name,
+    );
+    const cut = view.consequences.approve.matchAll(/"(\u{1f642}+)" \[cut: (\d+) of (?:66|3)000 characters shown\]$/gmu);
+    assert.deepEqual(
+      Array.from(cut, ([, text = "", said]) => [[...text].length, Number(said)]),
+      list.map(() => [kept, kept]),
+      name,
+    );
+    if (name === "long") assert.ok(view.consequences.approve.includes('    declared as "SHIFT_JIS": "fix\\nEX-2"'));
+  }
 
   const unread = await as("owner").getApproval((await ask("unread", false, ["test"], null)).approvalId);
   assert.deepEqual(unread.actions, []);

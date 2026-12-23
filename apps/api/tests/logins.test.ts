@@ -21,6 +21,7 @@ import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
+import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
 const cwd = new URL("../", import.meta.url);
 
@@ -33,7 +34,7 @@ function setup(t: TestContext) {
       cwd,
       env,
       encoding: "utf8",
-      timeout: 3000,
+      timeout: PROGRAM_LIMIT_MS,
     });
   }
   function run(...args: string[]) {
@@ -51,7 +52,12 @@ function setup(t: TestContext) {
 }
 
 async function serve(t: TestContext, env: Record<string, string>) {
-  const child = spawn(process.execPath, ["src/main.ts"], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["src/main.ts"], {
+    cwd,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: PROGRAM_LIMIT_MS,
+  });
   const closed = once(child, "close");
   t.after(async () => {
     child.kill();

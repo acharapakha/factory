@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { connect } from "node:net";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
+import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
 const cwd = new URL("../", import.meta.url);
 
@@ -63,25 +64,27 @@ function withBindings(code: string): string[] {
 }
 
 // The process must bind a real listener and release it on termination.
-test("starts and shuts down cleanly", { timeout: 5000 }, async (t) => {
+test("starts and shuts down cleanly", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { child, closed, baseUrl } = await listening(t);
   await stop(child, closed);
   await assert.rejects(fetch(`${baseUrl}/versions`));
 });
 
 // Why: the public address already answers when a later part fails. Left open, it would look like a working service.
-test("a start that fails half-way ends the process and frees its address", { timeout: 10_000 }, () => {
+test("a start that fails half-way ends the process and frees its address", () => {
   const { status, stderr } = spawnSync(process.execPath, ["src/main.ts"], {
     cwd,
     env: { FACTORY_API_PORT: "0", FACTORY_MCP_PORT: "0" },
     encoding: "utf8",
-    timeout: 5_000,
+    timeout: PROGRAM_LIMIT_MS,
   });
   assert.equal(status, 1, stderr);
   assert.match(stderr, /^API stopped\. /);
 });
 
-test("shuts down with idle and active connections and handles a repeated signal", { timeout: 5000 }, async (t) => {
+test("shuts down with idle and active connections and handles a repeated signal", {
+  timeout: PROGRAM_LIMIT_MS,
+}, async (t) => {
   const { child, closed, baseUrl } = await listening(t);
   const idle = await openConnection(t, baseUrl);
   const active = await openConnection(t, baseUrl);
@@ -98,7 +101,7 @@ test("shuts down with idle and active connections and handles a repeated signal"
 });
 
 // Discovery stays public and advertises only versions with a registered handler.
-test("serves the public discovery family on an empty shell", { timeout: 5000 }, async (t) => {
+test("serves the public discovery family on an empty shell", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { baseUrl } = await listening(t);
   const versions = await fetch(`${baseUrl}/versions`);
   assert.equal(versions.status, 200);
@@ -111,7 +114,7 @@ test("serves the public discovery family on an empty shell", { timeout: 5000 }, 
 });
 
 // A registered protected route rejects the request before reaching its handler.
-test("publishes only bound families and refuses protected requests", { timeout: 5000 }, async (t) => {
+test("publishes only bound families and refuses protected requests", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { baseUrl } = await listening(
     t,
     withBindings(`
@@ -147,7 +150,7 @@ test("publishes only bound families and refuses protected requests", { timeout: 
   }
 });
 
-test("rejects announced and streaming bodies without waiting for them", { timeout: 5000 }, async (t) => {
+test("rejects announced and streaming bodies without waiting for them", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { baseUrl } = await listening(t);
   const { host } = new URL(baseUrl);
   for (const input of [
@@ -171,7 +174,7 @@ test("rejects announced and streaming bodies without waiting for them", { timeou
 });
 
 // Why: a web page can point a name of its own at this port. Its browser then names that page, and must get nothing.
-test("answers only a program that calls the bound address", { timeout: 5000 }, async (t) => {
+test("answers only a program that calls the bound address", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { baseUrl } = await listening(t);
   const { host, port } = new URL(baseUrl);
   const ask = (headers: string) =>
@@ -191,7 +194,7 @@ test("answers only a program that calls the bound address", { timeout: 5000 }, a
   }
 });
 
-test("rejects a query on the bootstrap route", { timeout: 5000 }, async (t) => {
+test("rejects a query on the bootstrap route", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { baseUrl } = await listening(t);
   for (const query of ["?", "?x=1"]) {
     const response = await fetch(`${baseUrl}/versions${query}`);
@@ -200,7 +203,7 @@ test("rejects a query on the bootstrap route", { timeout: 5000 }, async (t) => {
   }
 });
 
-test("times out an incomplete header", { timeout: 2000 }, async (t) => {
+test("times out an incomplete header", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { baseUrl } = await listening(
     t,
     withBindings(`
@@ -226,7 +229,7 @@ test("matches decoded segments once and rejects invalid paths", () => {
         assert.equal(match("GET", "/objects/" + segment), undefined, segment);
       }
     `),
-    { cwd, env: {}, encoding: "utf8", timeout: 3000 },
+    { cwd, env: {}, encoding: "utf8", timeout: PROGRAM_LIMIT_MS },
   );
   assert.equal(result.status, 0, result.stderr);
 });
@@ -244,7 +247,7 @@ test("prefers literals at the first differing segment in either registration ord
         assert.equal(match("GET", "/objects/other/literal"), right);
       }
     `),
-    { cwd, env: {}, encoding: "utf8", timeout: 3000 },
+    { cwd, env: {}, encoding: "utf8", timeout: PROGRAM_LIMIT_MS },
   );
   assert.equal(result.status, 0, result.stderr);
 });
@@ -259,7 +262,7 @@ test("stops startup on duplicate registration", () => {
       ["GetMachineCommand", () => {}],
     ]);
   `),
-    { cwd, env: {}, encoding: "utf8", timeout: 3000 },
+    { cwd, env: {}, encoding: "utf8", timeout: PROGRAM_LIMIT_MS },
   );
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Duplicate HTTP operation/);

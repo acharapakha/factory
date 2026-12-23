@@ -65,6 +65,7 @@ function liveFacts(): CodeHostLiveFacts {
     triggers_executor: unknown,
     integrations: unknown,
     ref_state: { status: "known", state: "absent" },
+    base_ref: { status: "known", state: "present", sha: base },
     branch_protection: unknown,
     pr_state: { status: "not_applicable" },
     checks_on_head: { status: "known", checks: { headSha: head, overall: "none", entries: [] } },
@@ -187,6 +188,7 @@ export async function fixture(overrides: Partial<ShipSource> = {}) {
   store.live = {
     ...store.live,
     headIncludesBase: { status: "known", headSha: head, baseBranch: "main", baseSha: baseRevision, includesBase: true },
+    base_ref: { status: "known", state: "present", sha: baseRevision },
     ref_state:
       expectedOldRevision === null
         ? { status: "known", state: "absent" }

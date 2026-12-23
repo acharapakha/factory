@@ -497,6 +497,33 @@ describe("the ship stage", () => {
       });
     }
 
+    // Why: neither a wait nor another approval can help then, and "a step was refused" would tell the owner nothing.
+    for (const [step, before] of [
+      ["push", 0],
+      ["pr", 1],
+      ["merge", 2],
+    ] as const) {
+      test(`a target branch that moved before ${step} ends it with that reason`, async () => {
+        const { host, fakes } = codeHost(["green"]);
+        const { "effect.dispatch.v1": dispatch } = fakes;
+        assert.ok(dispatch);
+        const moved: Fakes = {
+          ...fakes,
+          "effect.dispatch.v1": async (request) => {
+            if (request.stepId !== step) return dispatch(request);
+            const { operationId, stepId } = request;
+            return { operationId, stepId, receiptState: "denied", recoveryRef: "base_moved", observationRefs: [] };
+          },
+        };
+        await lab.item(given, moved, async (item) => {
+          await approve(item, "appr-1");
+          await endsWith(item, "base_moved");
+          assert.equal(host.sent.length, before);
+          assert.equal(item.inputs("approval.request.v1").length, 1);
+        });
+      });
+    }
+
     test("without a commit no approval is asked for", async () => {
       const none = () => Promise.reject(ApplicationFailure.create({ message: "no head", type: "stale_revision" }));
       await lab.item(given, { "gate.planShip.v1": none }, async (item) => {

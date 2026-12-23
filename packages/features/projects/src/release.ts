@@ -55,13 +55,17 @@ export function unservedEntries(
   ];
 }
 
-/** What is installed on this host, as its connectors read it. */
-export interface RuntimeFacts {
+export interface ClaudeFacts {
   readonly adapterVersion: string;
   /** Covers model, effort and tools, so another model gives another release. */
   readonly configDigest: Digest;
   readonly cliVersion: string;
   readonly cliDigest: Digest;
+}
+/** What is installed on this host, as its connectors read it. */
+export interface RuntimeFacts {
+  /** Null when the installed program doesn't say what it is. */
+  readonly claude: ClaudeFacts | null;
   readonly sandboxImageDigest: Digest;
   /** The build the control worker runs. Its ID stands for its bytes. */
   readonly workflowBuild: string;
@@ -72,7 +76,7 @@ export interface RuntimeFacts {
 /** The same facts give the same release ID. */
 export function runtimeManifest(
   profileId: string,
-  facts: RuntimeFacts,
+  facts: RuntimeFacts & { readonly claude: ClaudeFacts },
   catalogue: readonly ToolCatalogueEntry[],
 ): RuntimeManifest {
   const component = (kind: string, family: string, version: string, bytes: Digest, contractRefs: string[] = []) =>
@@ -97,8 +101,8 @@ export function runtimeManifest(
     facts.sandboxImageDigest.slice(7, 19),
     facts.sandboxImageDigest,
   );
-  const adapter = component("adapter", "runtime-claude", facts.adapterVersion, facts.configDigest);
-  const cli = component("cli", "claude", facts.cliVersion, facts.cliDigest);
+  const adapter = component("adapter", "runtime-claude", facts.claude.adapterVersion, facts.claude.configDigest);
+  const cli = component("cli", "claude", facts.claude.cliVersion, facts.claude.cliDigest);
   const { workflowBuild: build } = facts;
   const workflowBuild = component("workflow_build", "worker", build, digest(["workflow_build", build]));
   const packs = facts.packs.map((pack) => component("work_type_pack", pack.packId, pack.version, pack.digest));
@@ -134,10 +138,23 @@ export interface ReleaseChange {
   readonly part: "claude" | "sandbox_image" | "session" | "factory";
   /** What the open tickets need: a version, an image's digest or a build. */
   readonly needed: string;
-  readonly installed: string;
+  /** Null when the installed Claude program doesn't tell its version. */
+  readonly installed: string | null;
 }
 const parts = { cli: "claude", sandbox_image: "sandbox_image", adapter: "session", workflow_build: "factory" } as const;
 const named = (kind: string): kind is keyof typeof parts => Object.hasOwn(parts, kind);
+
+/** The Claude program that a release names. */
+export function claudeOf({ profiles: [profile] }: RuntimeManifest): ClaudeFacts {
+  if (!profile) throw new Error("The release has no profile");
+  const { adapter, cli } = profile;
+  return {
+    adapterVersion: adapter.version,
+    configDigest: adapter.digest,
+    cliVersion: cli.version,
+    cliDigest: cli.digest,
+  };
+}
 
 /** What differs between two releases. Tools and packs come with the factory's build. */
 export function releaseChanges(needed: RuntimeManifest, installed: RuntimeManifest): ReleaseChange[] {

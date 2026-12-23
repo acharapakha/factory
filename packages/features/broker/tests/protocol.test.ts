@@ -67,6 +67,32 @@ test("widening reach voids an approval on dispatch or proposal refresh", async (
   }
 });
 
+// The owner was shown the jobs. Another one can start although the target branch and the reach are as before, for example
+// from the default branch. A read that failed just now says nothing about the jobs.
+test("an approval that named the jobs falls when another one can start", async () => {
+  const job = (jobId: string) => ({
+    workflowPath: ".github/workflows/ci.yml",
+    jobId,
+    event: "push",
+    source: "base" as const,
+    runsOn: ["linux"],
+  });
+  const known = (...ids: string[]) => ({ status: "known" as const, triggeredJobs: ids.map(job) });
+  for (const [now, state, approval] of [
+    [known("ci", "other"), "denied", "voided"],
+    [{ status: "unknown", reason: "dynamic_runs_on" }, "denied", "voided"],
+    [{ status: "unknown", reason: "timeout" }, "proposed", "approved"],
+    [known(), "observed", "approved"],
+  ] as const) {
+    const f = fixture();
+    f.remote.facts.triggers_executor = known("ci");
+    await f.ready();
+    f.remote.facts.triggers_executor = now;
+    assert.equal((await f.dispatch(f.request())).receiptState, state);
+    assert.equal(f.store.grant?.state.tag, approval);
+  }
+});
+
 // The gate reviews steps in the order they can run, even for an unordered proposal.
 test("stored proposal and scope facts follow dependency order on first plan and replay", async () => {
   const f = fixture();

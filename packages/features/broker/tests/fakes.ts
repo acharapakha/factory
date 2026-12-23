@@ -116,6 +116,8 @@ export class Memory implements BrokerStore {
   private queue = Promise.resolve();
   private commands = new Map<string, string>();
   failCommit = false;
+  /** What reading the change fails with. */
+  unreadable?: Error;
   afterCommit?: () => Promise<void>;
 
   async transaction<T>(id: string, work: (tx: BrokerTransaction) => Promise<T>) {
@@ -132,7 +134,10 @@ export class Memory implements BrokerStore {
           if (commands.has(commandId) && commands.get(commandId) !== id) throw new Error("idempotency_conflict");
           commands.set(commandId, id);
         },
-        resolve: async () => structuredClone(this.source),
+        resolve: async () => {
+          if (this.unreadable) throw this.unreadable;
+          return structuredClone(this.source);
+        },
         lockApproval: async (approvalId) => (grant?.state.scope.approvalId === approvalId ? grant : null),
         access: async () => this.access,
       };
@@ -267,6 +272,7 @@ export function fixture(existing = false) {
           ref_state: remote.ref
             ? { status: "known", state: "present", sha: remote.ref }
             : { status: "known", state: "absent" },
+          base_ref: { status: "known", state: "present", sha: base },
           branch_protection: { status: "unknown", reason: "missing_permission" },
           headIncludesBase: { status: "known", headSha: head, baseSha: base, baseBranch: "main", includesBase: true },
           checks_on_head: {

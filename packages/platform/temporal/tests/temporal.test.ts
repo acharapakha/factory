@@ -769,7 +769,7 @@ test("reconciliation reads the recorded Update and never interprets a lookup fai
 });
 
 // A missing predecessor could contain the answer. Only a complete history can prove refusal.
-test("a gap leaves delivery uncertain while a confirmed closed target declines a new Update", async () => {
+test("a gap leaves delivery uncertain while a confirmed closed target has no receiver for a new Update", async () => {
   const row = {
     ...intake(P1),
     contract: "urn:factory:pipeline:OwnerCommand:1",
@@ -792,10 +792,7 @@ test("a gap leaves delivery uncertain while a confirmed closed target declines a
   await assert.rejects(outboxSink(clientFor(gap.connection, P1)).check(row), /history unavailable/);
   const complete = recordingConnection(() => closed());
   const relay = outboxSink(clientFor(complete.connection, P1));
-  assert.deepEqual(await relay.check(row), {
-    variant: "declined",
-    decline: { code: "unroutable", recovery: { variant: "none" } },
-  });
+  assert.equal(await relay.check(row), "target_not_found");
   assert.equal(await relay.check({ ...row, target: "wrong" }), "route_mismatch");
   assert.equal(complete.calls.length, 1);
 });
@@ -850,9 +847,123 @@ test("a missing receiver rejects a signal, infrastructure errors stay uncertain"
     });
     const sink = outboxSink(clientFor(connection, P1));
     if (code === 14) await assert.rejects(sink.dispatch(row), /failure/);
-    else assert.equal(await sink.dispatch(row), "target_rejected");
+    else assert.equal(await sink.dispatch(row), code === 5 ? "target_not_found" : "target_rejected");
     if (code === 5) assert.equal(await sink.check(row), "absent");
   }
+});
+
+/** What the server's SDK throws for these: the namespace's own error names itself in its details. */
+const notFound = (details: readonly unknown[] = []) =>
+  Object.assign(new Error("not found"), {
+    code: 5,
+    details: "not found",
+    metadata: { get: () => details },
+  });
+/** One length-delimited protobuf field. */
+const field = (number: number, value: string | Buffer) =>
+  Buffer.concat([Buffer.from([number * 8 + 2, Buffer.byteLength(value)]), Buffer.from(value)]);
+const missingNamespace = () => {
+  const type = "type.googleapis.com/temporal.api.errordetails.v1.NamespaceNotFoundFailure";
+  return notFound([field(3, Buffer.concat([field(1, type), field(2, field(1, "gone"))]))]);
+};
+const failing = (code: number) =>
+  Object.assign(new Error("failure"), { code, details: "", metadata: { get: () => [] } });
+
+// Why: a missing receiver is the only refusal that may end an item, so no other one may look like it.
+test("a command to a missing workflow has its own answer, apart from every other refusal", async () => {
+  const row = {
+    ...intake(P1),
+    contract: "urn:factory:pipeline:OwnerCommand:1",
+    payload: COMMAND,
+    dedupeKey: COMMAND.commandKey,
+  };
+  const answers = [];
+  for (const error of [notFound(), missingNamespace(), failing(3), failing(7), failing(16)]) {
+    const { connection } = recordingConnection(() => {
+      throw error;
+    });
+    answers.push(await outboxSink(clientFor(connection, P1)).dispatch(row));
+  }
+  assert.deepEqual(answers, ["target_not_found", ...Array(4).fill("target_rejected")]);
+});
+
+// Why: a missing namespace has the same code as a missing workflow, and only its details tell them apart.
+test("a signal to a missing namespace does not say that its workflow is missing", async () => {
+  const row = {
+    ...intake(P1),
+    target: "s1",
+    contract: "urn:factory:human-desk:HumanStepCancelledSignal:1",
+    payload: cancelled(P1, "s1"),
+  };
+  const answers = [];
+  for (const error of [notFound(), missingNamespace()]) {
+    const { connection } = recordingConnection(() => {
+      throw error;
+    });
+    answers.push(await outboxSink(clientFor(connection, P1)).dispatch(row));
+  }
+  assert.deepEqual(answers, ["target_not_found", "target_rejected"]);
+});
+
+const described = (status: number) => ({
+  workflowExecutionInfo: {
+    execution: { workflowId: "wi/i1", runId: "last" },
+    type: { name: "WorkItemWorkflow" },
+    status,
+    historyLength: { toNumber: () => 1 },
+    startTime: {},
+  },
+});
+
+// Why: an item is ended on this answer. A workflow that still runs, or one nobody could ask about, must not look gone.
+test("only a closed or a missing workflow is confirmed as gone", async () => {
+  const ask = (answer: () => unknown) =>
+    outboxSink(
+      clientFor(
+        recordingConnection(({ method }) =>
+          method === "describeWorkflowExecution"
+            ? answer()
+            : { history: { events: [{ workflowExecutionStartedEventAttributes: {} }] } },
+        ).connection,
+        P1,
+      ),
+    ).inspect({ kind: "work_item", itemId: "i1" });
+  const states = [];
+  for (const status of [0, 1, 2, 3, 4, 5, 6, 7, 99]) states.push((await ask(() => described(status))).state);
+  assert.deepEqual(states, ["open", "open", "closed", "closed", "closed", "closed", "open", "closed", "open"]);
+  const failed = (error: Error) => () => {
+    throw error;
+  };
+  assert.deepEqual(await ask(failed(notFound())), { state: "missing" });
+  for (const error of [missingNamespace(), failing(3), failing(7), failing(14), failing(16)])
+    await assert.rejects(ask(failed(error)));
+});
+
+// Why: a run that was started a moment ago is in no table yet, and it goes on when its item's workflow is terminated.
+test("a closed item names every run that it started, also before it continued as new", async () => {
+  const started = (workflowId: string) => ({
+    childWorkflowExecutionStartedEventAttributes: { workflowExecution: { workflowId } },
+  });
+  const { connection } = recordingConnection(({ method, request }) => {
+    if (method === "describeWorkflowExecution") return described(5);
+    const execution = JSON.stringify(request.execution);
+    if (execution.includes("oldest")) throw notFound();
+    const first = execution.includes("earlier");
+    return {
+      history: {
+        events: [
+          { workflowExecutionStartedEventAttributes: { continuedExecutionRunId: first ? "oldest" : "earlier" } },
+          started(first ? "run/one" : "run/two"),
+          started("hs/one"),
+        ],
+      },
+    };
+  });
+  // The oldest part has passed its retention, so what it started was recorded long ago.
+  assert.deepEqual(await outboxSink(clientFor(connection, P1)).inspect({ kind: "work_item", itemId: "i1" }), {
+    state: "closed",
+    runs: ["two", "one"],
+  });
 });
 
 // All RPCs for one attempt share its remaining time, including reconciliation.

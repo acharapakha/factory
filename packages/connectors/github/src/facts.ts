@@ -37,6 +37,7 @@ import { rejected, renewOnce } from "./access.ts";
 import { checkMirrorAncestry } from "./git.ts";
 import type { gitRunner } from "./git-runner.ts";
 import { invalid, isTimeout, ok, type Reply, record, validRepo } from "./http.ts";
+import { mirrorWorkflows } from "./mirror-workflows.ts";
 import { splitOperation } from "./operation.ts";
 import { normalizePrText, prRepresentationDigest } from "./render.ts";
 import { analyzeWorkflowTriggers } from "./workflows.ts";
@@ -571,20 +572,31 @@ async function fetchTriggersExecutor(
   session: ReadSession,
   target: CodeHostLiveFactsTarget,
   baseBranch: string | undefined,
-  defaultBranch: string | undefined,
+  visibility: RepoVisibilityFact,
   refState: RefStateFact,
   lookup: (branch: string) => Promise<RefLookupResult>,
+  runner: ReturnType<typeof gitRunner>,
 ): Promise<TriggersExecutorFact> {
   if (!session.canQuery("contents")) return unknownFact("missing_permission");
   const { owner, name } = target.repo;
+  // Without the default branch nobody can say which files count. That can be over a moment later.
+  if (visibility.status === "unknown") return unknownFact(visibility.reason);
+  const { defaultBranch } = visibility;
   if (baseBranch === undefined) return unknownFact("base_workflows_unverified");
   if (!target.headSha) return unknownFact("pushed_workflows_unverified");
   const snapshot = target.pushedCommitTree;
-  let pushedFiles = snapshot?.commitSha === target.headSha ? snapshot.workflowFiles : undefined;
+  const local = snapshot?.commitSha === target.headSha ? snapshot : undefined;
+  let pushedFiles = local?.workflowFiles;
   if (!pushedFiles) {
-    const fetched = await fetchWorkflowFilesAtCommit(session, target.headSha, "pushed_workflows_unverified");
-    if (!fetched.ok) return unknownFact(fetched.reason);
-    pushedFiles = fetched.files;
+    // The local copy comes first: it has the commit before the push, and gives the same answer after it.
+    const copied = local?.mirrorPath ? await mirrorWorkflows(runner, local.mirrorPath, target.headSha) : undefined;
+    if (copied) pushedFiles = copied;
+    else {
+      const fetched = await fetchWorkflowFilesAtCommit(session, target.headSha, "pushed_workflows_unverified");
+      // When the copy only couldn't be read just now, that GitHub doesn't have the commit is no lasting answer.
+      if (!fetched.ok) return unknownFact(copied === null ? "upstream_error" : fetched.reason);
+      pushedFiles = fetched.files;
+    }
   }
 
   const prBases = new Set<string>();
@@ -1262,19 +1274,25 @@ async function readFacts(
   const baseBranch = target.baseBranch ?? defaultBranch;
   let baseRefLookup: RefLookupResult | null = null;
   let ref_state: RefStateFact;
+  let base_ref: RefStateFact = unknownFact(
+    repo_visibility.status === "unknown" ? repo_visibility.reason : "upstream_error",
+  );
   if (!session.canQuery("contents")) {
     ref_state = unknownFact("missing_permission");
+    base_ref = ref_state;
   } else {
     const defaultRef = defaultBranch ? await lookup(defaultBranch) : null;
-    const branchRef = await lookup(target.branch);
-    if (branchRef.state === "present" && branchRef.sha !== undefined) {
-      ref_state = { status: "known", state: "present", sha: branchRef.sha };
-    } else if (branchRef.state === "absent_404" && defaultRef?.state === "present") {
-      ref_state = { status: "known", state: "absent" };
-    } else {
-      ref_state = unknownFact(branchRef.error ? mapErrorReason(branchRef.error) : "upstream_error");
+    // An absence counts only when the same login can read another branch.
+    const stateOf = ({ state, sha, error }: RefLookupResult): RefStateFact => {
+      if (state === "present" && sha !== undefined) return { status: "known", state, sha };
+      if (state === "absent_404" && defaultRef?.state === "present") return { status: "known", state: "absent" };
+      return unknownFact(error ? mapErrorReason(error) : "upstream_error");
+    };
+    ref_state = stateOf(await lookup(target.branch));
+    if (baseBranch) {
+      baseRefLookup = await lookup(baseBranch);
+      base_ref = stateOf(baseRefLookup);
     }
-    if (baseBranch) baseRefLookup = await lookup(baseBranch);
   }
 
   // Resolve the subject once for workflows, checks and ancestry. A push replaces the current ref.
@@ -1297,7 +1315,7 @@ async function readFacts(
     await Promise.all([
       fetchAudience(session, repo_visibility, orgInstallations),
       fetchIntegrations(session, owner, repo_visibility, orgInstallations),
-      fetchTriggersExecutor(session, subject, baseBranch, defaultBranch, ref_state, lookup),
+      fetchTriggersExecutor(session, subject, baseBranch, repo_visibility, ref_state, lookup, runner),
       fetchBranchProtection(session, owner, name, protectionBranch, repo_visibility, ref_state),
       fetchChecksOnHead(session, baseBranch === undefined ? subject : { ...subject, baseBranch }),
       fetchPrState(session, target),
@@ -1311,6 +1329,7 @@ async function readFacts(
     triggers_executor,
     integrations,
     ref_state,
+    base_ref,
     branch_protection,
     checks_on_head,
     pr_state,

@@ -4,6 +4,8 @@ import {
   Client,
   type Connection,
   defaultPayloadConverter,
+  type WorkflowHandle,
+  WorkflowNotFoundError,
   WorkflowUpdateRPCTimeoutOrCancelledError,
 } from "@temporalio/client";
 
@@ -71,14 +73,29 @@ export interface ProjectTemporalClient {
     updateId?: string,
     limit?: DeliveryLimit,
   ): Promise<"absent" | "duplicate" | "closed" | UpdateOutcome>;
+  /**
+   * Whether the workflow can still work. An answer that proves neither, and a server that can't be asked, reject: they
+   * must never pass for an end. `missing` proves less than `closed`, because an emptied or another server says it too.
+   */
+  inspect(route: WorkflowRoute, limit?: DeliveryLimit): Promise<WorkflowPresence>;
   describe(route: WorkflowRoute): Promise<unknown>;
   result(route: WorkflowRoute): Promise<unknown>;
 }
+
+export type WorkflowPresence =
+  | { readonly state: "open" | "missing" }
+  /** With the IDs of the workflows it started. Those of a part that has passed its retention are left out. */
+  | { readonly state: "closed"; readonly started: readonly string[] };
 
 export interface ClientForOptions {
   /** How long an Update may take before its outcome is reported as uncertain. Default: 30 seconds. */
   readonly updateTimeoutMs?: number;
 }
+
+const CLOSED: ReadonlySet<string> = new Set(["COMPLETED", "FAILED", "CANCELLED", "TERMINATED", "TIMED_OUT"]);
+
+const isMissing = (error: unknown) =>
+  typeof error === "object" && error !== null && "code" in error && error.code === 5;
 
 const deliveryIdentity = (id: string) => `outbox/${id}`;
 const DEFAULT_UPDATE_TIMEOUT_MS = 30_000;
@@ -217,8 +234,7 @@ export function clientFor(
             const handle = client.workflow.getHandle(route.workflowId, runId);
             const history = await handle.fetchHistory().catch((error: unknown) => {
               // A missing predecessor is a gap in history. It cannot prove absence.
-              if (!runId && typeof error === "object" && error !== null && "code" in error && error.code === 5)
-                return null;
+              if (!runId && isMissing(error)) return null;
               throw error;
             });
             if (!history) return "absent";
@@ -256,6 +272,45 @@ export function clientFor(
             runId = start.continuedExecutionRunId || undefined;
           } while (runId);
           return closed ? "closed" : "absent";
+        },
+        updateTimeoutMs,
+      );
+    },
+
+    async inspect(route, limit) {
+      checkRoute(route);
+      return rpc(
+        limit,
+        async (): Promise<WorkflowPresence> => {
+          const latest = await client.workflow
+            .getHandle(route.workflowId)
+            .describe()
+            .catch((error: unknown) => {
+              // A missing namespace has an error of its own, which says nothing about the workflow.
+              if (error instanceof WorkflowNotFoundError) return null;
+              throw error;
+            });
+          if (!latest) return { state: "missing" };
+          if (!CLOSED.has(latest.status.name)) return { state: "open" };
+          const started: string[] = [];
+          for (let runId: string | undefined = latest.runId; runId; ) {
+            const isLatest: boolean = runId === latest.runId;
+            const handle: WorkflowHandle = client.workflow.getHandle(route.workflowId, runId);
+            const history = await handle.fetchHistory().catch((error: unknown) => {
+              if (!isLatest && isMissing(error)) return null;
+              throw error;
+            });
+            if (!history) break;
+            const events = history.events ?? [];
+            const start = events[0]?.workflowExecutionStartedEventAttributes;
+            if (!start) throw new Error("Missing workflow start");
+            for (const event of events) {
+              const child = event.childWorkflowExecutionStartedEventAttributes?.workflowExecution?.workflowId;
+              if (child) started.push(child);
+            }
+            runId = start.continuedExecutionRunId || undefined;
+          }
+          return { state: "closed", started };
         },
         updateTimeoutMs,
       );
