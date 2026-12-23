@@ -186,8 +186,15 @@ export class FakeLinear {
     return id;
   }
 
+  #stateOf(issue: Issue | undefined) {
+    return [...this.states.values()].flat().find(({ id }) => id === issue?.stateId);
+  }
   #issueEntity(issue: Issue): Obj {
-    const state = [...this.states.values()].flat().find(({ id }) => id === issue.stateId);
+    const state = this.#stateOf(issue);
+    const related = (id: string): Json => {
+      const other = this.issues.get(id);
+      return { id, identifier: other?.identifier ?? "?", statusType: this.#stateOf(other)?.stateType ?? null };
+    };
     return {
       id: issue.id,
       identifier: issue.identifier,
@@ -202,6 +209,7 @@ export class FakeLinear {
       stateHistory: [
         { state: { ...(state ?? { id: "?", name: "?", stateType: "?" }) }, startedAt: iso(issue.createdAt) },
       ],
+      statusType: state?.stateType ?? "?",
       priority: PRIORITIES[issue.priority] ?? "?",
       labels: issue.labelIds.map((id) => ({ id })),
       archivedAt: issue.archived ? iso(issue.updatedAt) : null,
@@ -209,9 +217,9 @@ export class FakeLinear {
       updatedAt: iso(issue.updatedAt),
       comments: issue.comments,
       relations: this.relations.flatMap(({ source, target, type }): Json[] => {
-        if (source === issue.id) return [{ relationType: type, direction: "outbound", issue: { id: target } }];
+        if (source === issue.id) return [{ relationType: type, direction: "outbound", issue: related(target) }];
         if (target !== issue.id) return [];
-        return [{ relationType: type === "blocks" ? "blockedBy" : type, direction: "inbound", issue: { id: source } }];
+        return [{ relationType: type === "blocks" ? "blockedBy" : type, direction: "inbound", issue: related(source) }];
       }),
     };
   }
@@ -257,7 +265,9 @@ export class FakeLinear {
         const teams = arr(obj(filter.team).$is);
         const after = filter.updatedAt === undefined ? 0 : Date.parse(text(obj(filter.updatedAt).$after));
         const contains = filter.description === undefined ? "" : text(obj(filter.description).$contains);
+        const wanted = filter.statusType === undefined ? undefined : arr(obj(filter.statusType).$is);
         const all = [...this.issues.values()]
+          .filter((issue) => wanted === undefined || wanted.includes(this.#stateOf(issue)?.stateType ?? ""))
           .filter((issue) => (this.ignoreTeams || teams.includes(issue.teamId)) && issue.updatedAt >= after)
           .filter((issue) => issue.description.toLowerCase().includes(contains.toLowerCase()))
           .filter((issue) => args.archiveMode === "all" || !issue.archived)

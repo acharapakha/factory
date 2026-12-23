@@ -226,6 +226,7 @@ export function linearWorkSource(options: LinearWorkSourceOptions): WorkSource {
     liveFacts: async () => unsupported("liveFacts"),
     getIssue: async () => unsupported("getIssue"),
     listIssues: async () => unsupported("listIssues"),
+    listQueue: async () => unsupported("listQueue"),
     listWorkflowStates: async () => unsupported("listWorkflowStates"),
     authenticateWebhook: async () => unsupported("authenticateWebhook"),
     resolveWebhookScope: async () => unsupported("resolveWebhookScope"),

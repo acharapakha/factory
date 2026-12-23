@@ -47,6 +47,7 @@ async function setup(t: TestContext) {
     import { commandBindings } from "./src/bindings/commands.ts";
     import { startHttp } from "./src/bindings/http.ts";
     import { intakeBindings } from "./src/bindings/intake.ts";
+    import { ticketBindings } from "./src/bindings/tickets.ts";
     import { workBindings } from "./src/bindings/work.ts";
     import { clientAuth, itemSource } from "./tests/fixtures/items-service.ts";
     const { FACTORY_APP_PASSWORD, POSTGRES_PORT, PROJECT } = process.env;
@@ -59,6 +60,7 @@ async function setup(t: TestContext) {
       ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
       ...workBindings(db, "test"),
       ...commandBindings(db),
+      ...ticketBindings(db, async () => source),
     ]);
     console.log(server.address().port);
   `;
@@ -125,6 +127,14 @@ test("a ticket starts once, and only its project sees it", async (t) => {
     () => owner.getWorkStatus("item-none"),
   ])
     await assert.rejects(hidden, problem("access_denied"));
+});
+
+// Why: titles in a tracker can be private, so only those who may see the project get them. The workspace stays unnamed.
+test("a member sees the tracker's tickets, and a stranger does not", async (t) => {
+  const { member, stranger } = await setup(t);
+  const { source, answer } = await member.getTicketQueue();
+  assert.deepEqual([source, answer?.list.tickets.map(({ key }) => key)], ["tracker", ["EX-1"]]);
+  await assert.rejects(stranger.getTicketQueue({ refresh: "now" }), problem("access_denied"));
 });
 
 // Why: the exact end and the wait for CI are what the owner acts on, and a cancel must reach the workflow as asked.

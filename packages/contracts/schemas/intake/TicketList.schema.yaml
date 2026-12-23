@@ -1,0 +1,56 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:TicketList:1
+title: TicketList
+description: >-
+  One answer of a project's tracker about its open tickets. complete says whether tickets holds all of them. Neither
+  the order nor ready says which ticket is started next: a person starts each one.
+type: object
+additionalProperties: false
+required: [tickets, complete, backlog]
+properties:
+  tickets:
+    description: Ordered by priority, those without one last, and then by age with the oldest first.
+    type: array
+    maxItems: 500
+    items:
+      type: object
+      additionalProperties: false
+      required: [key, title, url, state, priority, createdAt, ready, dependsOn]
+      properties:
+        key: { $ref: "urn:factory:common:Id:1" }
+        title:
+          description: Untrusted text from the tracker. A longer title ends with an ellipsis.
+          type: string
+          maxLength: 500
+        url: { type: string, format: uri, maxLength: 2048, pattern: "^https://" }
+        state:
+          description: unstarted is marked as to do, and started is being worked on by anyone.
+          type: string
+          enum: [unstarted, started]
+        priority: { type: string, enum: [urgent, high, medium, low, none] }
+        createdAt: { $ref: "urn:factory:common:Instant:1" }
+        ready:
+          description: Whether every ticket in dependsOn is closed. A cancelled or unknown one is not.
+          type: boolean
+        dependsOn:
+          description: >-
+            The tickets that must be closed first. cancelled means that the work never happened, so a person has to
+            decide whether it is still needed.
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, state]
+            properties:
+              key: { $ref: "urn:factory:common:Id:1" }
+              state: { type: string, enum: [open, closed, cancelled, unknown] }
+  complete: { type: boolean }
+  backlog:
+    description: Open tickets that nobody has marked as to do. There can be more than count unless complete is true.
+    type: object
+    additionalProperties: false
+    required: [count, complete]
+    properties:
+      count: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      complete: { type: boolean }

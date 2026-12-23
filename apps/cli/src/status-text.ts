@@ -27,7 +27,7 @@ type Told = readonly [now: string, next: string];
 const minute = (instant: string) => `${new Date(instant).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
 /** How long ago it was. The clocks of two machines can differ, so a moment that is still to come counts as now. */
-function age(instant: string): string {
+export function age(instant: string): string {
   const minutes = Math.floor((Date.now() - Date.parse(instant)) / 60_000);
   const hours = Math.floor(minutes / 60);
   if (minutes < 1) return "less than a minute";
