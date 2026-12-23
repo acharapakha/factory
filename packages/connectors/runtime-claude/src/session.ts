@@ -97,6 +97,8 @@ function verdict(result: Result): Event {
   // The program names no reset time here. Which limit was reached has not been observed, so it is not guessed.
   if (result.status === 429) return { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" };
   if (result.status !== undefined && result.status >= 500) return failure("transient", "provider_unavailable");
+  // Seen when the conversation was full and could not be shortened. A new session starts with an empty one.
+  if (result.terminalReason === "blocking_limit") return failure("transient", "conversation_too_long");
   if (result.failed || result.subtype !== "success") return failure("transient", "turn_failed");
   if (result.stopReason !== "end_turn" || result.terminalReason !== "completed")
     return failure("fatal", "stop_reason_unsupported");

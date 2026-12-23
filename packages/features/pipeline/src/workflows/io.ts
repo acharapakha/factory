@@ -13,6 +13,10 @@ export const NOTHING_TO_SHIP = "stale_revision";
 export const HOST_UNREADABLE = "host_unreadable";
 /** Why the broker denied a step: the target branch is no longer where the change began. */
 export const BASE_MOVED = "base_moved";
+/** The broker's other reasons. A denial without any was the code host's. */
+export const ACCESS_WITHDRAWN = "access_withdrawn";
+export const POLICY_CHANGED = "policy_changed";
+export const APPROVAL_OUTDATED = "approval_outdated";
 /** Answers that another attempt cannot change. */
 const FINAL = [
   "invalid_request",

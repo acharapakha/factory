@@ -65,10 +65,13 @@ type Parsed = Extract<ReturnType<typeof parseProjectFile>, { ok: true }>["value"
 export class SetupRefused extends Error {
   readonly code: "owner_proof" | "unknown_work_type" | "needs_validator" | "repository_ids" | "model_profile";
   readonly line: number | undefined;
-  constructor(code: SetupRefused["code"], line?: number) {
+  /** The work types that a project can have, if the file names another one. */
+  readonly workTypes: readonly string[];
+  constructor(code: SetupRefused["code"], line?: number, workTypes: readonly string[] = []) {
     super(`Project setup refused: ${code}`);
     this.code = code;
     this.line = line;
+    this.workTypes = workTypes;
   }
 }
 
@@ -142,15 +145,24 @@ function profileFor({ profileId }: Parsed, { model, effort }: SetupInput["model"
   return values;
 }
 
+type WorkTypes = Pick<Packs, "workTypes">["workTypes"];
+// A session can't be assembled for a validator yet, so a run of such a type would never finish.
+const needsValidator = ({ stageBindings }: WorkTypes[number]) =>
+  stageBindings.some(({ primaryRole }) => primaryRole === "validator");
+
+/** Refuses a work type that no pack has or that can't run yet. */
+export function checkWorkType(name: string, workTypes: WorkTypes): void {
+  const found = workTypes.find(({ definition }) => definition.typeId === name);
+  if (found && !needsValidator(found)) return;
+  const usable = workTypes.filter((entry) => !needsValidator(entry)).map(({ definition }) => definition.typeId);
+  throw new SetupRefused(found ? "needs_validator" : "unknown_work_type", undefined, usable);
+}
+
 function check({ project, packs, model }: SetupInput) {
   // The first configuration is the one thing a new project may choose without a separate proof.
   const gated = project.ownerProof.find(({ key }) => key !== "project.configuration");
   if (gated) throw new SetupRefused("owner_proof", gated.line);
-  const workType = packs.workTypes.find(({ definition }) => definition.typeId === project.workType);
-  if (!workType) throw new SetupRefused("unknown_work_type");
-  // A session can't be assembled for a validator yet, so a run of such a type would never finish.
-  if (workType.stageBindings.some(({ primaryRole }) => primaryRole === "validator"))
-    throw new SetupRefused("needs_validator");
+  checkWorkType(project.workType, packs.workTypes);
   // The disk may not tell upper from lower case, and two repositories must not share one copy.
   const { repos } = project.configuration;
   if (new Set(repos.map(({ repoId }) => repoId.toLowerCase())).size !== repos.length)
@@ -341,11 +353,12 @@ async function runSteps(
   const { provider, profileId, workType, allowedTeamIds, configuration, projectId } = project;
   const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration };
   const identities = { projectId, owner, services: Object.values(serviceIdentities(input.instanceId)) };
-  const claim = { ...identities, setup, digest: digest(json({ setup, settings: project.settings })) };
   const { directory } = host;
   // The owner must always reach an open ticket. So what is new here is only judged once none is open.
   const profile = (await hasOpenWork(input, host)) ? undefined : check(input);
-  let position = await directory.claim(claim);
+  const file = digest(json({ setup, settings: project.settings }));
+  const claimed = await directory.claim({ ...identities, setup, digest: file, checked: profile !== undefined });
+  let position: ProjectPosition = claimed;
   if (position.tag === "provisioning_failed")
     position = await directory.move(identities, advance({ type: "provision_retried" }));
 
@@ -376,9 +389,9 @@ async function runSteps(
   }
   const opened = position.tag === "active";
   await step("repository_copy", async () => {
-    for (const repo of configuration.repos) await host.copyRepository(projectId, repo, opened);
+    for (const repo of configuration.repos) await host.copyRepository(projectId, repo, opened || claimed.used);
   });
-  // It costs a call of the model, and an active project was asked once.
+  // It costs a call of the model. An active project was asked with the same file.
   if (!opened) await step("ticket_tracker", () => host.checkTracker());
   // Everything that can refuse comes before the first write, so an active project is never half updated.
   const release = await step("runtime_release", async () => planRelease(input, host, await open(projectId)));

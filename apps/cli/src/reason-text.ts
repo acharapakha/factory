@@ -1,3 +1,11 @@
+const STARTED_OTHERWISE =
+  "The agent's program started with something this factory switches off, such as a hook, a skill, a tool, a tool server " +
+  "or another permission mode. Settings that an organization manages can do that. Run `claude` and enter /status: the " +
+  'line "Setting sources" names them. If there are none, update the factory. Then start the ticket again.';
+const NOT_AS_CHECKED =
+  "The agent's program is not as the factory's check found it, or it doesn't tell its version. Start the factory " +
+  "again: it checks the program and says how to go on. Then start the ticket again.";
+
 /** What a stored reason means for the owner. The code itself is always shown with it. */
 const REASONS = new Map<string, string>([
   // Why an item ended.
@@ -14,7 +22,19 @@ const REASONS = new Map<string, string>([
   ],
   [
     "merge_refused",
-    "The merge was refused, and no failed check or moved branch was found that explains it. Check the repository's merge rules.",
+    "The code host refused the merge, and no failed check or moved branch was found that explains it. Check the repository's merge rules and the rights of the login that the factory uses there.",
+  ],
+  [
+    "access_withdrawn",
+    "The item no longer had the right to merge, for example because it was paused just before. Nothing was merged. Start the ticket again.",
+  ],
+  [
+    "policy_changed",
+    "The project's settings changed after you approved, so your approval no longer counted. Nothing was merged. Start the ticket again and approve the new request.",
+  ],
+  [
+    "approval_outdated",
+    "The change, its pull request or the approval was no longer as you approved it, so the factory stopped. Look at the pull request before you start the ticket again.",
   ],
   ["ci_failed", "CI failed. Nothing was merged."],
   [
@@ -72,6 +92,23 @@ const REASONS = new Map<string, string>([
   ["still_active", "The problem still exists."],
   ["cleared_false_positive", "The problem turned out to be none."],
   ["run_needs_another_provider", "The run had to change its provider, which is not supported yet."],
+  [
+    "unknown_frame",
+    "The agent's program printed something this factory doesn't know. Update the factory, then start the ticket again.",
+  ],
+  [
+    "program_mismatch",
+    "The agent's program worked in a way this factory doesn't know. Update the factory, then start the ticket again.",
+  ],
+  ["program_mismatch:hook_ran", STARTED_OTHERWISE],
+  ["program_mismatch:commands_or_skills_loaded", STARTED_OTHERWISE],
+  ["program_mismatch:permission_mode_mismatch", STARTED_OTHERWISE],
+  ["program_mismatch:tool_server_mismatch", STARTED_OTHERWISE],
+  ["program_mismatch:tool_list_mismatch", STARTED_OTHERWISE],
+  ["program_mismatch:program_version_mismatch", NOT_AS_CHECKED],
+  ["program_mismatch:program_version_unknown", NOT_AS_CHECKED],
+  ["program_mismatch:host_tool_answered", NOT_AS_CHECKED],
+  ["program_mismatch:subagent_started", NOT_AS_CHECKED],
   ["workflow_failed", "The factory failed while it worked on this item."],
   ["owner_cancelled", "You cancelled it."],
   ["cancelled_with_ship_operation_in_progress", "You cancelled it while it was shipping. Check the repository."],
@@ -94,6 +131,7 @@ const REASONS = new Map<string, string>([
   ["ticket_not_stored", "The text of the ticket could not be stored. Check the factory's file folder."],
   ["start_not_delivered", "The start could not be delivered. Start the ticket again."],
   ["open_item", "Another ticket of this project is still at work. Wait for its end or cancel it."],
+  ["project_changed", "The project got another file while the ticket was read. Start the ticket again."],
   ["project_not_set_up", "This project is not set up for tickets."],
   ["closed_ticket", "The ticket is closed or archived."],
   ["outside_project", "The ticket belongs to a team outside this project."],
@@ -113,7 +151,10 @@ const FAMILIES = [
 ] as const;
 
 export function reasonText(code: string): string {
-  // What a reason names, such as an item, follows its code after a colon.
-  const text = REASONS.get(code.split(":")[0] ?? code) ?? FAMILIES.find(([start]) => code.startsWith(start))?.[1];
+  // What a reason names, such as an item, follows its code after a colon. Some of these have words of their own.
+  const text =
+    REASONS.get(code) ??
+    REASONS.get(code.split(":")[0] ?? code) ??
+    FAMILIES.find(([start]) => code.startsWith(start))?.[1];
   return text === undefined ? code : `${text} (${code})`;
 }

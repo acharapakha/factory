@@ -5723,8 +5723,10 @@ test("a project is set up by the operator alone and opens for its services only 
       configuration: { configId: "config", repos: [], connectors: [], profileImports: [] },
     },
     digest: digest(file),
+    checked: true,
   });
-  const refused = (expected: string) => (error: unknown) => error instanceof ProvisionError && error.code === expected;
+  const refused = (expected: string, subject?: string) => (error: unknown) =>
+    error instanceof ProvisionError && error.code === expected && error.subject === subject;
   const a = project();
   const b = project();
   const absent = project();
@@ -5793,18 +5795,49 @@ test("a project is set up by the operator alone and opens for its services only 
   await enrol(raw, worker, [[a, "member"]]);
   assert.ok((await db.resolveScope(worker, a)).ok);
   assert.equal((await db.resolveScope(worker, instance)).ok, false);
-  // Until a ticket was started the file can change. The project is closed until its setup has finished again.
+  // While no ticket is open the file can change. The project is closed until its setup has finished again.
   assert.equal((await directory.claim(claim(a, "changed"))).tag, "provisioning");
   assert.equal((await db.resolveScope(worker, a)).ok, false);
   await raw.query("update public.projects set lifecycle=2 where id=$1", [a]);
   await raw.query("begin");
   await raw.query(`set local app.project_id='${a}'`);
   await raw.query(
-    `insert into public.items_projection values ($1,'ticket','task','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+    `insert into public.items_projection values ($1,'ticket','task','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
     [a],
   );
   await raw.query("commit");
-  await assert.rejects(directory.claim(claim(a)), refused("file_changed"));
+  await assert.rejects(directory.claim(claim(a)), refused("ticket_open"));
+  const same = await directory.claim({ ...claim(a, "changed"), checked: false });
+  assert.deepEqual([same.tag, same.used], ["active", true]);
+  await raw.query("begin");
+  await raw.query(`set local app.project_id='${a}'`);
+  await raw.query("update public.items_projection set status='closed'");
+  await raw.query("commit");
+  // The caller found the ticket open and didn't look at the new file.
+  await assert.rejects(directory.claim({ ...claim(a), checked: false }), refused("ticket_open"));
+  // What finished tickets point to stays, also in a project whose last setup stopped.
+  const setupOf = claim(a).setup;
+  const repo = { repoId: "other", codeHostInstanceId: "host", externalRepoId: "remote", baseRef: "main" };
+  const reader = {
+    port: "work-source" as const,
+    connector: "connector-linear" as const,
+    slot: "main",
+    requiredCapabilities: [],
+    connectorInstanceId: "linear",
+    enrollmentGeneration: 1,
+    configDigest: digest("config"),
+  };
+  for (const lifecycle of [2, 1]) {
+    await raw.query("update public.projects set lifecycle=$2 where id=$1", [a, lifecycle]);
+    for (const [part, changed] of Object.entries({
+      "configuration.repos": { ...setupOf, configuration: { ...setupOf.configuration, repos: [repo] } },
+      "configuration.connectors": { ...setupOf, configuration: { ...setupOf.configuration, connectors: [reader] } },
+      profileId: { ...setupOf, profileId: "other" },
+    }))
+      await assert.rejects(directory.claim({ ...claim(a, part), setup: changed }), refused("fixed_part", part));
+  }
+  await raw.query("update public.projects set lifecycle=2 where id=$1", [a]);
+  assert.equal((await directory.claim(claim(a))).tag, "provisioning");
   await directory.claim(claim(a, "changed"));
   await raw.query(
     "update public.project_grants set state=2,revision=revision+1 where target_project_id=$1 and grant_kind=2",
@@ -5813,6 +5846,79 @@ test("a project is set up by the operator alone and opens for its services only 
   await assert.rejects(directory.claim(claim(a, "changed")), refused("identity_closed"));
   await raw.query("update public.projects set lifecycle=3 where id=$1", [a]);
   await assert.rejects(directory.claim(claim(a)), refused("not_available"));
+
+  // A start and a changed file at the same moment: whichever holds the project first wins, and the other one is refused.
+  await raw.query("update public.projects set lifecycle=2 where id=$1", [b]);
+  const { instanceId, actorId } = owner;
+  const client = {
+    kind: "client",
+    actor: { instanceId, actorId, kind: "human" },
+    principalScopeId: "desk",
+    accountId: "desk",
+    clientId: "desk",
+    sessionId: "session",
+    verifiedOwnerChannel: false,
+    origin: "human",
+  } as const;
+  const opened = await db.resolveScope(client, b);
+  assert.ok(opened.ok);
+  const start = (commandId: string, file = "file") =>
+    submitIntake(
+      opened.value,
+      {
+        commandId,
+        operationName: "SubmitIntake",
+        target: "EX-1",
+        preconditions: {},
+        payload: { ticketRef: "EX-1" },
+        originalSchemaId: "urn:factory:intake:SubmitIntake:1",
+        causation: observation.causation,
+        servingBuild: "test",
+      },
+      {
+        connectorInstanceId: "tracker",
+        sourceObjectId: "id-1",
+        ticket: { identifier: "EX-1", objective: { text: "text", labels: clear } },
+        workType: "ticket",
+        setupDigest: digest(file),
+      },
+      (tryNumber) => ({ ok: true, value: { itemId: `item-race-${tryNumber}`, kind: "start" } }),
+      (reason) => ({ code: "invalid_request", recovery: { variant: "ref", recoveryRef: reason } }),
+    );
+  /** Until this many sessions wait, one behind the other, for the transaction that is open here. */
+  const waiting = async (count: number) => {
+    const text = `with recursive behind(pid) as (select pg_backend_pid() union
+      select l.pid from pg_locks l join behind b on b.pid=any(pg_blocking_pids(l.pid)) where not l.granted)
+      select count(*)::int-1 as n from behind`;
+    for (let i = 0; (await raw.query(text)).rows[0]?.n !== count; i++) {
+      assert.ok(i < 400, "The sessions did not wait for each other");
+      await setTimeout(10);
+    }
+  };
+  // The file comes first: it has moved the project and stops before its commit.
+  await raw.query("begin");
+  await raw.query("lock table public.principals in share mode");
+  const changing = directory.claim(claim(b, "changed"));
+  await waiting(1);
+  const refusedStart = assert.rejects(start("late"), code("not_found"));
+  await waiting(2);
+  await raw.query("commit");
+  assert.equal((await changing).tag, "provisioning");
+  await refusedStart;
+  await raw.query("update public.projects set lifecycle=2 where id=$1", [b]);
+  // A start that was made from the earlier file comes after the whole setup.
+  assert.deepEqual((await start("stale")).decline?.recovery, { variant: "ref", recoveryRef: "project_changed" });
+  // The start comes first: it holds the project and stops before it has stored anything.
+  await raw.query("begin");
+  await raw.query("select pg_advisory_xact_lock(hashtextextended($1, 3))", [b]);
+  const starting = start("first", "changed");
+  await waiting(1);
+  const refusedFile = assert.rejects(directory.claim(claim(b)), refused("ticket_open", "EX-1"));
+  await waiting(2);
+  await raw.query("commit");
+  assert.equal((await starting).disposition, "applied");
+  await refusedFile;
+  assert.equal((await directory.claim(claim(b, "changed"))).tag, "active");
   await raw.query("insert into public.projects values ($1,2,1,1)", [absent]);
   await assert.rejects(directory.claim({ ...claim(a), projectId: absent }), refused("not_available"));
   await raw.query("delete from public.projects where id=$1", [absent]);
