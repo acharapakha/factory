@@ -102,6 +102,9 @@ Other messages before anything starts:
 If one program ends, all of them stop. The last line names the program and its reason. These are the likely ones:
 
 - **`runner … Claude is not logged in …`** Run `claude`, enter `/login`, and start again.
+- **`runner … Claude's service didn't answer …`** Check the network, then start again.
+- **`runner … The Claude program was not found, or it doesn't tell its version …`** Run `claude --version`. Install or update Claude if it fails.
+- **`runner … The check failed for a reason that is not known here …`** Start again. If it fails again, run `claude` yourself and see what it says.
 - **`runner … usage limit …`** `/usage` in `claude` shows when it ends.
 - **`runner … Install the version that last passed …`** Claude updated itself, and the new version is not safe to use here.
 - **`project setup … Setup failed at step …`** The line says what to check: the login of `gh` for `repository_copy`, Linear for `ticket_tracker`, `claude --version` for `runtime_release`.

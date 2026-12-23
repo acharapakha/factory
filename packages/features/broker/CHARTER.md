@@ -61,8 +61,11 @@ proof, the host refuses the second one, and the probe adopts the approved commit
 or its approval voided by then, the branch with the approved commit stays on the host. Nothing removes it.
 The broker alone judges that and passes the judgment on as `authoritative`. The step is then `proposed`
 again, and a new attempt goes through the whole check.
-A merge needs a passed check. While a check runs, or none is registered yet, the answer is `proposed` and
-nothing is reserved. With none registered, `recoveryRef` is `ci_never_started`, so the end of the wait can be explained.
+A merge needs a passed check. While a check runs, none is registered yet, or one that the project or the
+target branch requires is not there, the answer is `proposed` and nothing is reserved. `recoveryRef` then says
+`ci_never_started` or names the check (`ci_check_missing:<name>`), so the end of the wait can be explained.
+If the host refuses the merge itself, the checks are read once more. The approval stays for another attempt only
+if they are awaited now, within the step's three attempts. Any other refusal is final.
 A call may leave within one minute of its record,
 so a sender that was held up cannot act after the settle time. If the settle time ends before the next
 probe is due, the probe activity asks for a retry at that moment.

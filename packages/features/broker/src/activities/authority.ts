@@ -113,8 +113,32 @@ function targetMatches(op: BrokerOperation, planned: Snapshot, current: Snapshot
   return !pr.draft && pr.prNumber === op.verifiedPrNumber && pr.representationDigest === planned.rendered?.digest;
 }
 
-/** Why a merge waits while its commit has no check at all. The workflow gets it as the `recoveryRef` of the answer. */
-export const CI_NOT_STARTED = "ci_never_started";
+const CI_PENDING = "ci_pending";
+
+/**
+ * Why a merge waits for its checks, or null if there is nothing to wait for. An answer that names more than
+ * `ci_pending` goes to the workflow as `recoveryRef`, so the end of the wait can be explained.
+ */
+export function awaitedChecks({ source }: BrokerOperation, { facts, live }: Snapshot): string | null {
+  const fact = live?.checks_on_head;
+  if (facts.action !== "merge" || !facts.checks || fact?.status !== "known") return null;
+  const { overall, entries, missingRequired = [] } = fact.checks;
+  // A new pull request has no check for some seconds. That is no result, neither a good nor a bad one.
+  if (overall === "none") return "ci_never_started";
+  if (facts.checks.status !== "running" && facts.checks.status !== "missing") return null;
+  // While others still run, a check that isn't there yet is nothing special.
+  const missing =
+    overall === "green"
+      ? source.requiredChecks.filter((name) => !entries.some((e) => e.name === name))
+      : missingRequired;
+  // The name comes from outside, and the reason has to be a plain identifier.
+  if (missing[0] !== undefined)
+    return `ci_check_missing:${missing[0].replace(/[^A-Za-z0-9._:~-]+/g, "_")}`.slice(0, 128);
+  return facts.checks.status === "running" ? CI_PENDING : null;
+}
+
+/** The answer to an attempt that waits: nothing is reserved, and the workflow asks again. */
+export const waitRef = (reason: string) => (reason === CI_PENDING ? {} : { recoveryRef: reason });
 
 /** Gate approval is compulsory even where the per-effect minimum is lower. */
 export function check(
@@ -186,10 +210,8 @@ export function check(
   const event = finalCheckEvent(auth, final);
   // The workflow waits for running checks before making another attempt.
   if (event.type === "final_check_condition_unmet") {
-    if (current.facts.checks?.status === "running") return "ci_pending";
-    // A new pull request has no check for some seconds. That is no result, neither a good nor a bad one.
-    const checks = current.live?.checks_on_head;
-    if (current.facts.checks && checks?.status === "known" && checks.checks.overall === "none") return CI_NOT_STARTED;
+    const awaited = awaitedChecks(op, current);
+    if (awaited) return awaited;
   }
   attempt.authorization = advance(auth, event);
   move(op, stepId, { type: event.type });

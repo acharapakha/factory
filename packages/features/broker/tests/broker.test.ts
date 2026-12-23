@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import type { ChecksSummary } from "@acharapakha/factory-ports/code-host";
 import { brokerActivities } from "../src/activities/index.ts";
 import { base, fixture, head, old } from "./fakes.ts";
 
@@ -290,6 +291,92 @@ test("a merge waits while no check is registered and says so", async () => {
   f.remote.ci = "green";
   assert.deepEqual(await f.dispatch(request), waiting);
   await f.send("merge");
+});
+
+const passedCheck = (name: string) =>
+  ({ name, kind: "check_run", status: "completed", conclusion: "success" }) as const;
+const checksOf = (checks: Partial<ChecksSummary>) => ({
+  status: "known" as const,
+  checks: { headSha: head, overall: "green" as const, entries: [passedCheck("test")], ...checks },
+});
+async function atMerge(requiredChecks = ["test"]) {
+  const f = fixture();
+  f.store.source.requiredChecks = requiredChecks;
+  await f.ready();
+  await f.send("push");
+  await f.send("pr");
+  return f;
+}
+
+// A required check can register after all others are done. The owner must learn which one never came.
+test("a merge waits for a required check that is not there yet and names it", async () => {
+  for (const [checks, recoveryRef] of [
+    [{ entries: [passedCheck("lint")] }, "ci_check_missing:test"],
+    [{ overall: "pending", missingRequired: ["ci-ok"] }, "ci_check_missing:ci-ok"],
+    [{ overall: "pending", missingRequired: ["Build / Größe"] }, "ci_check_missing:Build_Gr_e"],
+    [{ overall: "pending" }, undefined],
+  ] as const) {
+    const f = await atMerge();
+    f.remote.facts.checks_on_head = checksOf(checks);
+    const waiting = await f.dispatch(f.request("merge"));
+    assert.equal(waiting.receiptState, "proposed");
+    assert.equal(waiting.recoveryRef, recoveryRef);
+    assert.equal(f.sends.length, 2);
+    delete f.remote.facts.checks_on_head;
+    await f.send("merge");
+  }
+});
+
+// Waiting for one check is pointless when another has already said no.
+test("a failed required check refuses the merge although another one is missing", async () => {
+  const f = await atMerge(["test", "late"]);
+  f.remote.facts.checks_on_head = checksOf({ entries: [{ ...passedCheck("test"), conclusion: "skipped" }] });
+  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
+});
+
+// Between the final check and the merge a check can register. The host refuses then without saying why.
+test("a refused merge keeps its approval only while the checks are awaited", async () => {
+  for (const [after, kind, state] of [
+    [{ overall: "pending", missingRequired: ["ci-ok"] }, "precondition_failed", "proposed"],
+    [{ overall: "pending" }, "precondition_failed", "proposed"],
+    [{}, "precondition_failed", "denied"],
+    [{ overall: "failed" }, "precondition_failed", "denied"],
+    [{ overall: "pending" }, "conflict", "denied"],
+  ] as const) {
+    const f = await atMerge();
+    const { mergePr } = f.host;
+    f.host.mergePr = async () => {
+      f.remote.facts.checks_on_head = checksOf(after);
+      return kind === "conflict"
+        ? { ok: false, error: { kind, resource: "merge", reason: "changed" } }
+        : { ok: false, error: { kind, reason: "github_refused_write", expected: "a", actual: "b" } };
+    };
+    const request = f.request("merge");
+    const answer = await f.dispatch(request);
+    assert.equal(answer.receiptState, state);
+    assert.deepEqual(await f.dispatch(request), answer);
+    assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
+    f.host.mergePr = mergePr;
+    delete f.remote.facts.checks_on_head;
+    if (state === "proposed") await f.send("merge");
+    else assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
+    assert.equal(f.sends.length, state === "proposed" ? 3 : 2);
+  }
+});
+
+// Each refused call costs one of the step's attempts, so refusals can't go on without end.
+test("a merge refused too often goes to the owner", async () => {
+  const f = await atMerge();
+  f.host.mergePr = async () => {
+    f.remote.facts.checks_on_head = checksOf({ overall: "pending" });
+    return { ok: false, error: { kind: "precondition_failed", reason: "refused", expected: "a", actual: "b" } };
+  };
+  const answers: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    delete f.remote.facts.checks_on_head;
+    answers.push((await f.dispatch(f.request("merge"))).receiptState);
+  }
+  assert.deepEqual(answers, ["proposed", "proposed", "denied"]);
 });
 
 // Only pending checks on the approved head justify waiting.

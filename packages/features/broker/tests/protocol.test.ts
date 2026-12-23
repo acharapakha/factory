@@ -65,8 +65,9 @@ test("widening reach voids an approval on dispatch or proposal refresh", async (
 test("green requires completed success for every required entry", async () => {
   const pass: CheckEntry = { name: "test", kind: "check_run", status: "completed", conclusion: "success" };
   for (const [entries, expected] of [
-    [[], "denied"],
-    [[{ ...pass, name: "lint" }], "denied"],
+    [[], "proposed"],
+    [[{ ...pass, name: "lint" }], "proposed"],
+    [[{ ...pass, conclusion: "skipped" }], "denied"],
     [[pass, { ...pass, conclusion: "failure" }], "denied"],
     [[pass, { ...pass, conclusion: "skipped" }], "denied"],
     [[pass, { ...pass, status: "queued", conclusion: null }], "proposed"],
