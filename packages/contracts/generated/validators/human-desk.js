@@ -17503,7 +17503,10 @@ const schema189 = {
   },
 };
 const pattern158 = new RegExp("^[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+$", "u");
-const pattern160 = new RegExp("^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$", "u");
+const pattern160 = new RegExp(
+  "^(?:[A-Za-z0-9+/][A-Za-z0-9+/][A-Za-z0-9+/][A-Za-z0-9+/])*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+  "u",
+);
 function validate80(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},

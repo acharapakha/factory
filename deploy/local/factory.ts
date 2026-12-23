@@ -202,6 +202,7 @@ export function plan(
         FACTORY_API_HOST: LOOPBACK,
         FACTORY_API_PORT: String(own.api),
         FACTORY_APPROVAL_CODE: String(approvalCode),
+        FACTORY_DATA_ROOT: data,
         FACTORY_LOGIN_ROOT: logins,
         ...database,
         FACTORY_INSTANCE_ID: INSTANCE_ID,

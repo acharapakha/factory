@@ -351,6 +351,8 @@ test("only the setup gets the owner's login, and the programs agree on what the 
   const env = (name: string) => programs.find((program) => program.name === name)?.env ?? {};
   for (const name of ["FACTORY_HOST_ID", "FACTORY_SANDBOX_IMAGE", "FACTORY_DATA_ROOT"])
     assert.equal(new Set(["project setup", "worker", "runner"].map((program) => env(program)[name])).size, 1, name);
+  // The runner stores there what the API shows before an approval.
+  assert.equal(env("API").FACTORY_DATA_ROOT, env("runner").FACTORY_DATA_ROOT);
   assert.equal(env("worker").FACTORY_WORKFLOW_BUILD, "build-1");
   assert.equal(env("project setup").FACTORY_WORKFLOW_BUILD, "build-1");
   assert.equal(env("runner").FACTORY_CLAUDE_MODEL, "a-model");

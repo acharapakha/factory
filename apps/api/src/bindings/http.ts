@@ -201,9 +201,14 @@ function register(bindings: readonly Binding[], visibleProjects: VisibleProjects
   return { versions, match: segmentMatcher(protectedRoutes) };
 }
 
-function sendJson(response: ServerResponse, status: number, value: unknown) {
+function sendJson(response: ServerResponse, status: number, value: unknown, attachment = false) {
   const body = JSON.stringify(value);
-  response.writeHead(status, { "content-type": "application/json" }).end(body);
+  response
+    .writeHead(status, {
+      "content-type": "application/json",
+      ...(attachment && { "content-disposition": "attachment" }),
+    })
+    .end(body);
 }
 
 export async function startHttp(
@@ -275,7 +280,8 @@ export async function startHttp(
       ? await route.handler(principal, input.value, params, security.stepUp)
       : await route.handler(principal, input.value, params);
     if (result === undefined) return problem(request, response, "access_denied");
-    sendJson(response, route.status, result);
+    // The contract asks for this header, so that no browser shows evidence as a page.
+    sendJson(response, route.status, result, route.operationId === "GetEntryEvidence");
   }
 
   function handle(request: IncomingMessage, response: ServerResponse) {

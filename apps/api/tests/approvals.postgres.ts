@@ -5,11 +5,12 @@ import { spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { realpathSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import {
@@ -26,7 +27,7 @@ import {
   validateItemId,
   validateProjectId,
 } from "@acharapakha/factory-contracts";
-import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { approvalScopeDigest, digest, digestBytes, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import {
@@ -111,13 +112,14 @@ const env = (name: string) => {
 
 /** The service in its own process, so its output can be searched too. A fault only closes the connection: print it. */
 const SERVICE = `
+  import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
   import { openRepositories } from "@acharapakha/factory-platform-db";
   import { approvalBindings } from "./src/bindings/approvals.ts";
   import { commandBindings } from "./src/bindings/commands.ts";
   import { OperationProblem, startHttp } from "./src/bindings/http.ts";
   import { workBindings } from "./src/bindings/work.ts";
   import { clientAuth as fileLogins } from "./src/bindings/logins.ts";
-  process.once("message", async ({ address, password, people, owner, approvalCode, seed, recoveryHashes, projectId }) => {
+  process.once("message", async ({ address, password, people, owner, approvalCode, seed, recoveryHashes, projectId, fileRoot }) => {
     const repositories = openRepositories({
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     });
@@ -126,6 +128,7 @@ const SERVICE = `
       owner,
       approvalCode,
       credentials: async () => approvalCode && ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
+      files: fsArtifactStore({ root: fileRoot }),
       servingBuild: "build",
     }), ...commandBindings(repositories), ...workBindings(repositories, "build")].map(([id, handler]) => [id, async (...call) => {
       try {
@@ -176,6 +179,9 @@ async function open(t: TestContext, { approvalCode = true } = {}) {
   const loginRoot = realpathSync(await mkdtemp(join(tmpdir(), "factory-logins-")));
   t.after(() => rm(loginRoot, { recursive: true, force: true }));
   await deviceLogins(loginRoot, fileSecretStore).create("terminal");
+  const fileRoot = realpathSync(await mkdtemp(join(tmpdir(), "factory-artifacts-")));
+  t.after(() => rm(fileRoot, { recursive: true, force: true }));
+  const files = fsArtifactStore({ root: fileRoot });
   const child = spawn(process.execPath, ["--input-type=module", "--eval", SERVICE], {
     cwd: new URL("../", import.meta.url),
     env: { FACTORY_LOGIN_ROOT: loginRoot },
@@ -194,6 +200,7 @@ async function open(t: TestContext, { approvalCode = true } = {}) {
     owner: owner.actor,
     approvalCode,
     projectId: p1,
+    fileRoot,
     seed: seed.toString("hex"),
     recoveryHashes: recovery.map((text) => createHash("sha256").update(text).digest("hex")),
   });
@@ -237,6 +244,7 @@ async function open(t: TestContext, { approvalCode = true } = {}) {
       commits: [{ id: head, message: "Fix the retry\n\nChecks now: passed" }],
       ticketNamed: [],
     },
+    change?: Uint8Array,
   ) {
     const id = `${name}-${run}`;
     const itemId: string = `item-${id}`;
@@ -246,7 +254,7 @@ async function open(t: TestContext, { approvalCode = true } = {}) {
     const approvalId = `approval-${id}`;
     const assessmentId = `assessment-${id}`;
     const at = new Date().toISOString();
-    const diffDigest = digest(["diff", id]);
+    const diffDigest = change ? digestBytes(change) : digest(["diff", id]);
     await admin.query("insert into public.items_projection values ($1,$2,'ticket','running',0,$3,null,'[]',1,'fact')", [
       p1,
       itemId,
@@ -548,7 +556,23 @@ async function open(t: TestContext, { approvalCode = true } = {}) {
     assert.equal(rows.length, 1);
     return /, (confirmed by .*)$/.exec(String(rows[0]?.text))?.[1];
   };
-  return { admin, ctx, as, ask, challenge, decide, state, signals, recorded, seen, output, activity, terminal };
+  return {
+    admin,
+    ctx,
+    as,
+    ask,
+    challenge,
+    decide,
+    state,
+    signals,
+    recorded,
+    seen,
+    output,
+    activity,
+    terminal,
+    files,
+    fileRoot,
+  };
 }
 
 const refused = (expected: string) => (error: unknown) => {
@@ -624,6 +648,45 @@ test("the inbox and the card show what an approval would push and merge", async 
 });
 
 // Why: a push can't be taken back, so the owner must read first that it names the ticket. The owner still decides.
+// Why: the owner must be able to read what they approve before it is pushed, and nobody else gets the code that way.
+test("the exact change of an approval is read by the owner alone, and whole or not at all", async (t) => {
+  const { as, ask, terminal, files, fileRoot, challenge, decide } = await open(t);
+  const change = Buffer.from("diff --git a/src/retry.ts b/src/retry.ts\n-old\n+new\u202e\n");
+  const asked = await ask("change", false, undefined, undefined, change);
+  const member = `diff-${asked.id}`;
+  const read = (token = "owner", project: string = p1, id = member) =>
+    as(token, project).getEntryEvidence(asked.approvalId, id);
+  await assert.rejects(read(), refused("POLICY_STORE_UNAVAILABLE"));
+
+  const stored = await files.put(p1, change);
+  assert.ok(stored.ok);
+  const sent = await read();
+  assert.deepEqual(Buffer.from(sent.bytes, "base64"), change);
+  assert.equal(sent.digest, stored.value.digest);
+  for (const token of ["colleague-login", "delegate"]) await assert.rejects(read(token), refused("access_denied"));
+  await assert.rejects(read("owner", p2), refused("access_denied"));
+  // The gate's record is evidence too, but no file.
+  await assert.rejects(read("owner", p1, `review-${asked.id}`), refused("access_denied"));
+
+  const card = await terminal(["approve", asked.approvalId]);
+  assert.match(card.text, new RegExp(`^Read the exact change with: .* diff ${asked.approvalId}$`, "m"));
+  const shown = await terminal(["diff", asked.approvalId]);
+  assert.equal(shown.status, 0, shown.text);
+  assert.match(shown.text, /^\+new\\u\{202e\}$/m);
+  assert.ok(shown.text.includes(`Commit: ${head}\n`) && shown.text.includes(asked.scopeDigest));
+
+  // It stays readable after the decision.
+  await decide(asked, { stepUp: { challengeId: await challenge(asked), proof: recoveryCode() } });
+  assert.equal((await read()).digest, stored.value.digest);
+
+  const path = join(fileRoot, "projects", p1, "artifacts", "sha256", stored.value.digest.slice("sha256:".length));
+  await writeFile(path, "+something else\n");
+  await assert.rejects(read(), refused("POLICY_STORE_UNAVAILABLE"));
+  const damaged = await terminal(["diff", asked.approvalId]);
+  assert.equal(damaged.status, 1);
+  assert.match(damaged.text, /change_unreadable\. .*Nothing of it is shown/);
+});
+
 test("a change that names its ticket says so first, and one without its commit messages can't be approved", async (t) => {
   const { as, ask } = await open(t);
   const commits = [{ id: head, message: "EX-1: fix the retry" }];

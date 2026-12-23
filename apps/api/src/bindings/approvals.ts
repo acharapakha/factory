@@ -13,6 +13,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { type ApprovalApiDeps, type ApprovalProblem, approvalApi } from "@acharapakha/factory-features/human-desk/api";
 import { type openRepositories, stepUpStore } from "@acharapakha/factory-platform-db";
+import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { type Binding, OperationProblem } from "./http.ts";
 import type { StepUpCredentials } from "./step-up.ts";
 
@@ -24,6 +25,8 @@ export interface ApprovalOptions {
   readonly approvalCode: boolean;
   /** Read for each check, so a new setup counts at once. Null while nothing is set up. */
   credentials(): Promise<StepUpCredentials | null>;
+  /** Where the exact changes are kept. Without it nobody can read them here, and that operation is not bound. */
+  readonly files?: Pick<ArtifactStore, "get"> | undefined;
   readonly servingBuild: string;
 }
 
@@ -58,6 +61,7 @@ export function approvalBindings({
   owner,
   approvalCode,
   credentials,
+  files,
   servingBuild,
 }: ApprovalOptions): readonly Binding[] {
   const deps: ApprovalApiDeps = {
@@ -70,6 +74,7 @@ export function approvalBindings({
       const secret = await credentials();
       return secret && localStepUp({ ...secret, ...own });
     },
+    files,
     servingBuild,
   };
   const api = approvalApi(deps);
@@ -79,6 +84,15 @@ export function approvalBindings({
   };
   return [
     ["GetApproval", (principal, _input, params) => send(api.get(caller(principal, params), params.id ?? ""))],
+    ...(files
+      ? [
+          [
+            "GetEntryEvidence",
+            (principal, _input, params) =>
+              send(api.readChange(caller(principal, params), params.entryId ?? "", params.id ?? "")),
+          ] satisfies Binding,
+        ]
+      : []),
     [
       "GetInbox",
       (principal, input, params) => {

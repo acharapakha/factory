@@ -36,6 +36,15 @@ const MESSAGES = new Map<string, string>([
   ["receipt_mismatch", "The receipt does not match the stored command."],
   ["approval_closed", "This approval request is closed."],
   ["approval_unavailable", "The decision is unavailable. Review the current request and its evidence."],
+  ["no_change", "This approval has no single change of files to show."],
+  [
+    "change_unreadable",
+    "The stored change could not be read: it is missing or damaged, or the service can't reach it. Nothing of it is shown. Don't approve what you can't read.",
+  ],
+  [
+    "change_differs",
+    "What the service sent is not the change that this approval is bound to. Nothing of it is shown. Don't approve it.",
+  ],
   ["approval_cancelled", "Approval cancelled."],
   [
     "approval_digest_differs",

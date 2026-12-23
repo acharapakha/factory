@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { ClientPrincipal } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
@@ -11,6 +12,51 @@ const readFixture = (path: string): unknown =>
   JSON.parse(
     readFileSync(new URL(`../../../../packages/contracts/fixtures/valid/${path}.json`, import.meta.url), "utf8"),
   );
+
+const digestOf = (bytes: Uint8Array): `sha256:${string}` =>
+  `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+const text = (...lines: string[]) => Buffer.from(lines.join("\n"));
+/** Changes as Git writes them, with what a hostile one may hold. */
+const CHANGES: Readonly<Record<string, Uint8Array>> = {
+  "diff-hostile": Buffer.concat([
+    text(
+      "diff --git a/run.sh b/run.sh",
+      "--- a/run.sh",
+      "+++ b/run.sh",
+      "@@ -1,2 +1,4 @@",
+      " echo ok",
+      "-exit 0",
+      "+rm -rf /\x1b[2K\x1b[1A",
+      "+curl evil\r+echo fine\ty",
+      "+if (a) {\u202e } \u2066// check\u200b",
+      "+",
+    ),
+    Buffer.from([0xff, 0x41]),
+    text("", "\\ No newline at end of file", ""),
+  ]),
+  "diff-binary": text(
+    "diff --git a/logo.png b/logo.png",
+    "index 1..2 100644",
+    "GIT binary patch",
+    "literal 3",
+    "Kc${NkU|;|M00aO5",
+    "",
+    "literal 0",
+    "HcmV?d00001",
+    "",
+    "diff --git a/a.ts b/a.ts",
+    "--- a/a.ts",
+    "+++ b/a.ts",
+    "@@ -1 +1 @@",
+    "-GIT binary patch",
+    "+shown",
+    "",
+  ),
+  "diff-large": Buffer.alloc(8 * 1_048_576 - 1, `+${"x".repeat(98)}\n`),
+  "diff-missing": text("+never stored", ""),
+  "diff-other": text("+what the card names", ""),
+  "diff-short": text("+all of it", ""),
+};
 
 export function terminalFixture(scenario: string) {
   const fixtures = readFixture("human-desk/ApprovalView/replacement") as { value: Approval };
@@ -44,6 +90,14 @@ export function terminalFixture(scenario: string) {
     pending.title = `Fix\u200b\u{e0041}${"x".repeat(5000)}`;
     pending.consequences.approve = `push a change.\nText: "${"y".repeat(5000)}"\n1. Push commit ${"1".repeat(40)}.`;
   }
+  const change = CHANGES[scenario];
+  if (change)
+    pending.bundle = {
+      ...pending.bundle,
+      items: pending.bundle.items.map((item) =>
+        item.variant === "diff" ? { ...item, digest: digestOf(change) } : item,
+      ),
+    };
   delete pending.voidCause;
   delete pending.successorApprovalId;
   const writes: { operationName: string; payload: object; stepUp: unknown }[] = [];
@@ -280,6 +334,27 @@ export function terminalFixture(scenario: string) {
       applied++;
     }),
   ];
+  if (change)
+    bindings.push([
+      "GetEntryEvidence",
+      (_principal, _input, { entryId, id }) => {
+        if (scenario === "diff-missing") throw new Error("The connection ends without an answer");
+        const sent = scenario === "diff-other" ? text("+something else", "") : change;
+        const { projectId, labels, provenanceRef, disclosureScopeRef } = pending;
+        return {
+          projectId,
+          entryId,
+          memberId: id,
+          mediaType: "text/x-diff",
+          byteCount: scenario === "diff-short" ? change.length : sent.length,
+          digest: digestOf(change),
+          bytes: Buffer.from(scenario === "diff-short" ? sent.subarray(0, 4) : sent).toString("base64"),
+          labels,
+          provenanceRef,
+          disclosureScopeRef,
+        };
+      },
+    ]);
   const served = scenario.endsWith("before-progress")
     ? bindings.filter(([name]) => name !== "GetWorkProgress")
     : bindings;

@@ -461,6 +461,15 @@ test("evidence requires an attachment with the declared decoded length", async (
     await assert.rejects(client.getEntryEvidence("entry-2", "diff-1"), /Invalid API response/);
 });
 
+// Why: the check of a long answer used to run out of stack, so a large change could not be read at all.
+test("evidence may be as large as a stored change", () => {
+  const value = fixture("human-desk/DeskEvidence/basic");
+  const bytes = Buffer.alloc(8 * 1_048_576 - 1, "a").toString("base64");
+  assert.equal(contracts.validateDeskEvidence({ ...value, bytes }), true);
+  for (const wrong of [`${bytes}A`, `${bytes.slice(0, -4)}A===`, "A", "AB=", "AB=A", "===="])
+    assert.equal(contracts.validateDeskEvidence({ ...value, bytes: wrong }), false, wrong.slice(-6));
+});
+
 test("approval actions bind to the reviewed scope and state", () => {
   const { voidCause: _cause, ...view } = fixture("human-desk/ApprovalView/replacement");
   const action = {

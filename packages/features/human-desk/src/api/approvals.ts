@@ -12,6 +12,7 @@ import {
   type CommandReceipt,
   type DeskAction,
   type DeskEntry,
+  type DeskEvidence,
   type DeskPage,
   type InboxInput,
   type IssueApprovalChallenge,
@@ -35,9 +36,11 @@ import {
   replayCommand,
   StorageError,
 } from "@acharapakha/factory-platform-db";
+import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import type { StepUp } from "@acharapakha/factory-ports/step-up";
 import { approvalFact, approvalPolicy, requestFactId } from "../approval-record.ts";
 import { type Card, card, type StoredApproval } from "./card.ts";
+import { changeOf } from "./change.ts";
 
 export type ApprovalProblem =
   | "invalid_request"
@@ -57,6 +60,8 @@ export interface ApprovalApiDeps {
   readonly approvalCode: boolean;
   /** The check of that person's answers, on their own scope. Null while a code is needed and none is set up. */
   stepUp(owner: ProjectContext, method: ApprovalQuestion["method"]): Promise<StepUp | null>;
+  /** Holds the exact change of each approval, by its digest. Without it no change can be read. */
+  readonly files?: Pick<ArtifactStore, "get"> | undefined;
   readonly servingBuild: string;
 }
 
@@ -318,6 +323,14 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const found = await open(caller, approvalId);
         if (!found) return err("access_denied");
         return ok(viewOf(caller.projectId, found.stored, await card(found.ctx, found.stored), true));
+      }),
+
+    readChange: (caller: Caller, approvalId: string, memberId: string): Answer<DeskEvidence> =>
+      answered(async () => {
+        const found = await open(caller, approvalId);
+        if (!found) return err("access_denied");
+        if (!deps.files) return err("POLICY_STORE_UNAVAILABLE");
+        return changeOf(deps.files, caller.projectId, found.stored, memberId);
       }),
 
     inbox: ({ principal, projectId }: Caller, input: InboxInput): Answer<DeskPage> =>
