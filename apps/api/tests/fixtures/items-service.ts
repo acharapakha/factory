@@ -36,8 +36,15 @@ export function itemSource(projectId: string) {
   };
   const reader: Parameters<typeof readTicket>[0] & Parameters<typeof readQueue>[0] = {
     async listQueue() {
-      const ticket = { key: "EX-1", title: "Title", url: "https://tracker.example/EX-1", priority: 0, createdAtMs: 1 };
-      const tickets = [{ ...ticket, category: "unstarted" as const, dependsOn: [] }];
+      const tickets = ["EX-1", "EX-2"].map((key, index) => ({
+        key,
+        title: "Title",
+        url: `https://tracker.example/${key}`,
+        priority: 0,
+        createdAtMs: index,
+        category: "unstarted" as const,
+        dependsOn: [],
+      }));
       return { ok: true, value: { tickets, complete: true, backlog: { count: 0, complete: true } } };
     },
     async getIssue(ref) {

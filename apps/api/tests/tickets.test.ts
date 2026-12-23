@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { type TestContext, test } from "node:test";
-import { createClient } from "@acharapakha/factory-contracts/sdk";
+import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 
 const MINUTE = 60_000;
 /** How many tickets the tracker has in its backlog, or no answer. */
-type Reply = number | "timeout";
+type Reply = number | "timeout" | "one-ticket";
 
 /** The service with a tracker whose answers the test gives, one for each question, and a clock that the test moves. */
 async function setup(t: TestContext, patienceMs = 10_000) {
@@ -39,7 +39,13 @@ async function setup(t: TestContext, patienceMs = 10_000) {
       if (changed) reader = open();
       if (reply !== undefined) questions.at(-1).resolve(reply === "timeout"
         ? { ok: false, error: { kind: "timeout", operation: "listQueue", timeoutMs: 1 } }
-        : { ok: true, value: { tickets: [], complete: true, backlog: { count: reply, complete: true } } });
+        : { ok: true, value: {
+            tickets: reply === "one-ticket"
+              ? [{ key: "EX-1", title: "Title", url: "https://tracker.example/EX-1", category: "unstarted",
+                  priority: 0, createdAtMs: 1, dependsOn: [] }]
+              : [],
+            complete: true, backlog: { count: Number(reply) || 0, complete: true },
+          } });
       process.send({ callers, asked: questions.length });
     });
     process.send(server.address().port);
@@ -163,6 +169,15 @@ test(
     assert.deepEqual([count(later), later.asking, await asked()], [1, false, 1]);
   },
 );
+
+// Why: a ticket that the factory works on would look ready, and a person would start it again.
+test("without knowing its own work the factory names no ticket", limit, async (t) => {
+  const { askedLook } = await setup(t);
+  // This service has no database behind it, so the look at its own work fails.
+  await assert.rejects(askedLook("one-ticket"), (error) => {
+    return error instanceof ApiError && error.problem.code === "POLICY_STORE_UNAVAILABLE";
+  });
+});
 
 // Why: one project's tickets must never be shown in another.
 test("each project has its own answer, and one without a tracker says so", limit, async (t) => {
