@@ -47,9 +47,17 @@ export type Outcome =
       readonly code: string;
       readonly commandId?: string;
       readonly projects?: readonly string[] | undefined;
+      /** Scheme, host and port of the API, for `api_unreachable`. */
+      readonly origin?: string;
     }
   | { readonly status: "usage"; readonly message: string }
-  | { readonly status: "pending" | "unknown"; readonly commandId: string };
+  | { readonly status: "pending"; readonly commandId: string }
+  | {
+      readonly status: "unknown";
+      readonly commandId: string;
+      /** This computer has no record of sending the command to this API. */
+      readonly unsent?: boolean;
+    };
 
 export interface Verb {
   readonly name: string;
@@ -96,6 +104,9 @@ function escaped(text: string, block: boolean): string {
         code.replace(/./gs, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`),
   );
 }
+
+const unreachableMessage = (origin: string): string =>
+  `Nothing answers at ${origin}. If the factory is stopped, start it with "pnpm factory:up" in the repository's folder. If it runs, check FACTORY_API_URL.`;
 
 // These two are the only ways to the terminal.
 const writeLine = (stream: Writable, text: string): void => void stream.write(`${escaped(text, false)}\n`);
@@ -255,12 +266,14 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             break;
           }
           case "unknown": {
-            const { status, commandId } = outcome;
+            const { status, commandId, unsent } = outcome;
             writeLine(
               io.out,
               json
                 ? JSON.stringify({ status, commandId })
-                : `the outcome is unknown, the command may not have arrived; check with "${commandLine(undefined, "command", commandId)}", or send the same command again with the same ID.`,
+                : unsent
+                  ? `No command with ID ${commandId} was sent from this computer to this API. Check the ID, FACTORY_API_URL and FACTORY_STATE_DIR.`
+                  : `the outcome is unknown, the command may not have arrived; check with "${commandLine(undefined, "command", commandId)}", or send the same command again with the same ID.`,
             );
             break;
           }
@@ -269,7 +282,9 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             const { status, code, commandId } = outcome;
             const projects = status === "refused" ? outcome.projects : undefined;
             const reason = status === "declined" ? outcome.reason : undefined;
-            const message = reason === undefined ? refusalMessage(code) : reasonText(reason);
+            const origin = status === "refused" ? outcome.origin : undefined;
+            const refusal = origin === undefined ? refusalMessage(code) : unreachableMessage(origin);
+            const message = reason === undefined ? refusal : reasonText(reason);
             const details = [commandId && `Command ${commandId}.`, projects && `Projects: ${projects.join(", ")}.`];
             writeLine(
               io.err,

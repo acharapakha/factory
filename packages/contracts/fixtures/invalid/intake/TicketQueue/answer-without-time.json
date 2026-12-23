@@ -1,0 +1,38 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "source": "linear",
+    "asking": false,
+    "answer": {
+      "list": {
+        "tickets": [
+          {
+            "key": "EX-2",
+            "title": "Greet by name",
+            "url": "https://tracker.example/EX-2",
+            "state": "unstarted",
+            "priority": "high",
+            "createdAt": "2026-01-02T03:04:05.000Z",
+            "ready": false,
+            "dependsOn": [
+              {
+                "key": "EX-1",
+                "state": "closed"
+              },
+              {
+                "key": "EX-9",
+                "state": "unknown"
+              }
+            ]
+          }
+        ],
+        "complete": true,
+        "backlog": {
+          "count": 50,
+          "complete": false
+        }
+      }
+    }
+  },
+  "rejectedBy": "schema"
+}

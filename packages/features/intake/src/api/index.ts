@@ -14,6 +14,8 @@ import { err, ok, type ProjectId } from "@acharapakha/factory-contracts/kernel";
 import { validateWorkType } from "@acharapakha/factory-domain/work";
 import type { ObjectAuthorshipEvidence, WorkSource } from "@acharapakha/factory-ports/work-source";
 
+export { readQueue } from "./queue.ts";
+
 interface Scope {
   projectId: ProjectId;
   connectorInstanceId: string;
