@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { type TestContext, test } from "node:test";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { readItemIntake, readWork, submitIntake } from "@acharapakha/factory-platform-db";
-import { openProject, untrusted } from "@acharapakha/factory-testkit/live-run";
+import { openProject, untrusted } from "@acharapakha/factory-platform-db/live-run";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { type IntakeOptions, intakeActivities } from "../src/activities/index.ts";
 

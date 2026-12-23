@@ -16,8 +16,8 @@ import {
   relayOnce,
   submitIntake,
 } from "@acharapakha/factory-platform-db";
+import { clean, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, testRunRules } from "@acharapakha/factory-testkit";
-import { clean, openProject, startRun } from "@acharapakha/factory-testkit/live-run";
 import { type PipelineOptions, pipelineActivities, readInterruption } from "../src/activities/index.ts";
 
 async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {

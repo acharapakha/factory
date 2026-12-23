@@ -8,8 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./isolation-manifest": "./src/isolation-manifest.ts",
-    "./postgres": "./src/postgres.ts",
-    "./live-run": "./src/live-run.ts"
+    "./postgres": "./src/postgres.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
@@ -20,7 +19,6 @@
     "@acharapakha/factory-contracts": "workspace:*",
     "@acharapakha/factory-domain": "workspace:*",
     "@acharapakha/factory-platform": "workspace:*",
-    "@acharapakha/factory-platform-db": "workspace:*",
     "@acharapakha/factory-ports": "workspace:*",
     "pg": "8.23.1"
   }

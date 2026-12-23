@@ -11,7 +11,7 @@ import {
 } from "@opentelemetry/sdk-metrics";
 import { allowed } from "./attributes.ts";
 import type { MetricExporterConfig } from "./config.ts";
-import type { pipeline } from "./export.ts";
+import { type pipeline, TRANSPORT } from "./export.ts";
 import { DROPPED_REASONS, METRICS, type MetricAttrsMap, type MetricName, PREVENTED_REASONS } from "./names.ts";
 import { holdsToken } from "./tokens.ts";
 
@@ -76,7 +76,7 @@ export function instruments(config: MetricExporterConfig, resource: Resource, ch
   const reader = new Reader({ aggregationTemporalitySelector: () => AggregationTemporality.DELTA });
   const provider = new MeterProvider({ resource, readers: [reader] });
   const meter = provider.getMeter("factory");
-  const sink = new OTLPMetricExporter({ url: config.url, timeoutMillis: 5000 });
+  const sink = new OTLPMetricExporter({ url: config.url, ...TRANSPORT });
   // Keep the project on each queued point. A scan can then reject one series without
   // discarding the other series collected in the same interval.
   const scope = { name: "factory" };

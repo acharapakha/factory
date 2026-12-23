@@ -2,7 +2,9 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { trace } from "@opentelemetry/api";
 import { initTelemetry, withSpan } from "../src/index.ts";
+import { collect } from "./support/collector.ts";
 import { config, PROJECT } from "./support/telemetry.ts";
 
 describe("initTelemetry refuses a configuration that could leak or mislabel", () => {
@@ -32,13 +34,17 @@ describe("initTelemetry refuses a configuration that could leak or mislabel", ()
 describe("one telemetry per process", () => {
   // Why: a second set of providers would export records twice and bypass the first one's breaker.
   test("a second init while one is running is refused, and allowed again after shutdown", async () => {
+    const { spans } = collect();
     const first = initTelemetry(config());
     assert.ok(first.ok);
     assert.deepEqual(initTelemetry(config()), { ok: false, error: { kind: "already-initialized" } });
     await first.value.shutdown();
     const again = initTelemetry(config());
     assert.ok(again.ok);
+    // The SDK refuses a second registration without an error. Its spans would go to the first one.
+    trace.getTracer("sdk").startSpan("RunActivity:a").end();
     await again.value.shutdown();
+    assert.equal(spans.length, 1);
   });
 
   // Why: business code must run the same whether or not telemetry was started.
