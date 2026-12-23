@@ -16,6 +16,7 @@ import {
   StateWord,
   useItemId,
 } from "./parts.tsx";
+import { Queue } from "./Queue.tsx";
 import { SignIn } from "./SignIn.tsx";
 import { type ApprovalCard, age, type Card, clock, sameDay, viewOf, waiting } from "./view.ts";
 
@@ -216,6 +217,7 @@ function BoardPage({ board, fresh, now }: { board: Board; fresh: boolean; now: n
         </>
       )}
       {unknown.length > 0 && <Group title="State unknown" none="" count="" cards={unknown} now={now} />}
+      <Queue board={board} fresh={fresh} now={now} />
       <Ended cards={ended} among={board.older ? board.items.length : undefined} now={now} />
       {board.older && (
         <section>

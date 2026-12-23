@@ -228,8 +228,15 @@ function viewOf({ number, hits }: Asked, scenario: string): Approval {
   } as Approval;
 }
 
+type Answer = (scenario: string, input: { readonly refresh?: string }) => unknown;
+/** A project without a tracker. */
+const noQueue: Answer = () => ({ projectId: "proj-1", asking: false });
+
+/** The scenarios in which every item has ended. */
+const NONE_OPEN = ["all-ended", "all-read", "one-waits", "old", "just-failed", "queue-away"];
+
 /** The factory as the board sees it. A message with a scenario's name changes what it answers from then on. */
-export function boardFixture() {
+export function boardFixture(queue = noQueue) {
   let scenario = "usual";
   process.on("message", (message) => {
     scenario = String(message);
@@ -256,18 +263,25 @@ export function boardFixture() {
     (caller: ClientPrincipal, input: unknown, params: Readonly<Record<string, string>>) => unknown,
   ];
   const bindings: Binding[] = [
+    ["GetTicketQueue", (_caller, input) => queue(scenario, input as { refresh?: string })],
     [
       "ListWork",
-      () => ({
-        projectId: "proj-1",
-        items:
-          scenario === "empty"
-            ? []
-            : ITEMS.map((told, index) =>
-                row(index + 1, { ...told, ...(index === 1 ? OF_THE_SECOND[scenario] : undefined) }),
-              ).slice(scenario === "all-ended" ? 9 : 0),
-        ...(["usual", "all-ended"].includes(scenario) && { next: "aXRlbS0x" }),
-      }),
+      () => {
+        if (scenario === "no-work-list") throw new Error("The list of work is away");
+        const rows = ITEMS.map((told, index) =>
+          row(index + 1, { ...told, ...(index === 1 ? OF_THE_SECOND[scenario] : undefined) }),
+        );
+        return {
+          projectId: "proj-1",
+          items:
+            scenario === "empty"
+              ? []
+              : rows.filter(
+                  (_, index) => index >= 9 || (scenario === "one-open" ? index === 0 : !NONE_OPEN.includes(scenario)),
+                ),
+          ...(["usual", "all-ended"].includes(scenario) && { next: "aXRlbS0x" }),
+        };
+      },
     ],
     [
       "GetInbox",
