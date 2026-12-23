@@ -33,6 +33,7 @@ Owns control-worker process startup, environment parsing, and binding the featur
 
 - `src/bindings/workflows.ts` lists the feature workflows and is the entry of the one workflow bundle.
 - `tests/ship-storage/` proves the ship gate and the broker together on PostgreSQL. `packages/platform-db/tests/postgres.sh` runs it on the database it has just migrated.
+- `tests/item-start.live.ts` takes one item from its stored start to a cancel, through the relay and a real Temporal server. The same script runs it when `TEMPORAL_ADDRESS` names one.
 - `src/bindings/activities.ts` lists the control activities. A feature adds its own there. **The list is empty today, so the worker refuses to start** and names the missing registrations.
 
 ## State

@@ -129,6 +129,8 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 - **Output** passes `scan` whole, with a margin around each cut, before it leaves the host. Anything but a clean scan withholds it. It is framed as untrusted under a random number. The caller's `scan` also starts containment. The margin is 256 KiB, which covers every encoding the scan undoes, with one exception: a value in base64 lines with so much indentation that it is longer than the margin. Across a cut, a part of it can be shown.
 - Not offered: more than one call at a time, processes that outlive their command, images and other binary files.
 
+`removeMirrors(root, journalIds)` deletes the Git mirrors that the turns of an ended item left at `<root>/<journalId>.git`. Call it on the host after the item's workflow has closed, because a push can read a mirror until then. It can be repeated, and it refuses a name that could lead out of the folder.
+
 `emptyRunFolders(runtime, sandbox)` empties a run's home, and its workspace if the agent could write there, as the sandbox user in a new container. Call it after the run's own container is removed and before its network and folders are.
 
 ## State

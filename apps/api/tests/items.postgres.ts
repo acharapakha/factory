@@ -1,127 +1,64 @@
 // Items over HTTP on PostgreSQL. Run by packages/platform-db/tests/postgres.sh.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 import {
-  type ClientPrincipal,
   type TransitionRecordRequest,
   validateCommandId,
   validateItemId,
   validateRunId,
-  validateWorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { recordItemTransition } from "@acharapakha/factory-platform-db";
 import { clean, now, openProject } from "@acharapakha/factory-testkit/live-run";
-import { parse } from "yaml";
-import { commandBindings } from "../src/bindings/commands.ts";
-import { startHttp } from "../src/bindings/http.ts";
-import { type IntakeSource, intakeBindings } from "../src/bindings/intake.ts";
-import { workBindings } from "../src/bindings/work.ts";
 import { principal } from "./fixtures/client-sessions.ts";
-
-const file = new URL("../../../packages/packs/pack-ticket/work-types/ticket-first.yaml", import.meta.url);
-const workType: unknown = parse(readFileSync(file, "utf8"));
-
-async function grant(
-  asOwner: Awaited<ReturnType<typeof openProject>>["asOwner"],
-  projectId: string,
-  { actor: { instanceId, kind, actorId } }: ClientPrincipal,
-) {
-  const key = digest({ instanceId, kind, actorId }).slice(7);
-  await asOwner("insert into public.principals values (decode($1,'hex'),1,1)", [key]);
-  await asOwner("insert into public.project_grants values (decode($1,'hex'),$2,2,1,1)", [key, projectId]);
-}
 
 async function setup(t: TestContext) {
   const project = await openProject(t);
-  const { db, projectId, asOwner } = project;
-  assert.ok(validateWorkTypePackEntry(workType));
-  const people = new Map<string, ClientPrincipal>(
-    ["owner", "stranger"].map((id) => [`token-${id}`, principal(`${id}-${projectId}`)]),
-  );
-  await grant(asOwner, projectId, principal(`owner-${projectId}`));
+  const { projectId, asOwner } = project;
+  const { instanceId, kind, actorId } = principal(`owner-${projectId}`).actor;
+  const key = digest({ instanceId, kind, actorId }).slice(7);
+  await asOwner("insert into public.principals values (decode($1,'hex'),1,1)", [key]);
+  await asOwner("insert into public.project_grants values (decode($1,'hex'),$2,2,1,1)", [key, projectId]);
 
-  const tracker = { asked: 0, closed: new Set<string>() };
-  const connectorInstanceId = "tracker";
-  const source: IntakeSource = {
-    workType,
-    project: {
-      projectId,
-      connectorInstanceId,
-      allowedTeamIds: ["team-1"],
-      provider: "claude",
-      profileId: "profile-1",
-      workType: workType.definition.typeId,
-      riskRef: "risk-1",
-      confidenceThreshold: 1,
-      observeWindowMs: 1000,
-      values: { "item.history_soft_limit": 10_000 },
-    },
-    reader: {
-      async getIssue(ref) {
-        tracker.asked += 1;
-        assert.ok(ref.kind === "identifier");
-        const { identifier } = ref;
-        const id = `id-${identifier}`;
-        return {
-          ok: true,
-          value: {
-            id,
-            identifier,
-            teamId: "team-1",
-            title: "Title",
-            description: "Body",
-            state: {
-              id: "state",
-              teamId: "team-1",
-              name: "State",
-              category: tracker.closed.has(identifier) ? "completed" : "unstarted",
-            },
-            labelIds: [],
-            priority: 0,
-            archived: false,
-            createdAtMs: 1,
-            updatedAtMs: 1,
-            sourceRevision: "rev-1",
-            authorship: {
-              connectorInstanceId,
-              sourceObjectId: id,
-              sourceRevision: "rev-1",
-              objectKind: "issue",
-              verdict: "unattributed",
-            },
-            comments: [],
-            relations: [],
-          },
-        };
-      },
-    },
-  };
-  const server = await startHttp(
-    {
-      host: "127.0.0.1",
-      port: 0,
-      clientAuth: (credential) => ({
-        async authenticate() {
-          const value = people.get(credential);
-          return value ? { ok: true, value } : { ok: false, error: "unauthenticated" };
-        },
-      }),
-    },
-    [
+  // The operations are the app's own, so they run as in the service: in their own process.
+  const code = `
+    import { openRepositories } from "@acharapakha/factory-platform-db";
+    import { commandBindings } from "./src/bindings/commands.ts";
+    import { startHttp } from "./src/bindings/http.ts";
+    import { intakeBindings } from "./src/bindings/intake.ts";
+    import { workBindings } from "./src/bindings/work.ts";
+    import { clientAuth, itemSource } from "./tests/fixtures/items-service.ts";
+    const { FACTORY_APP_PASSWORD, POSTGRES_PORT, PROJECT } = process.env;
+    const db = openRepositories({
+      host: "127.0.0.1", port: Number(POSTGRES_PORT), database: "factory", max: 4,
+      password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
+    });
+    const source = itemSource(PROJECT);
+    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT) }, [
       ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
       ...workBindings(db, "test"),
       ...commandBindings(db),
-    ],
-  );
-  t.after(() => server.close());
-  const address = server.address();
-  assert.ok(address && typeof address === "object");
+    ]);
+    console.log(server.address().port);
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", code], {
+    cwd: new URL("../", import.meta.url),
+    env: { ...process.env, PROJECT: projectId },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = once(child, "close");
+  t.after(async () => {
+    child.kill("SIGKILL");
+    await closed;
+  });
+  const [port]: unknown[] = await Promise.race([once(createInterface({ input: child.stdout }), "line"), closed]);
   const client = (who: string) =>
     createClient({
-      baseUrl: `http://127.0.0.1:${address.port}`,
+      baseUrl: `http://127.0.0.1:${port}`,
       token: `token-${who}`,
       projectId,
       onDeprecation: () => {},
@@ -134,26 +71,24 @@ async function setup(t: TestContext) {
       payload: { ticketRef },
     });
   };
-  return { ...project, tracker, owner: client("owner"), stranger: client("stranger"), start };
+  return { ...project, owner: client("owner"), stranger: client("stranger"), start };
 }
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
 
 // Why: this is all the owner sees of a start. Two items for one ticket, or another tenant's item, must not come of it.
 test("a ticket starts once, and only its owner sees it", async (t) => {
-  const { start, owner, stranger, tracker } = await setup(t);
+  const { start, owner, stranger } = await setup(t);
   const [one, two] = await Promise.all([start("one"), start("two")]);
   const id = one.resultingRef?.id ?? "";
   assert.match(id, /^item-/);
   assert.equal(two.resultingRef?.id, id);
   assert.deepEqual([one, two].map(({ resultingRef }) => resultingRef?.kind).sort(), ["item", "running_item"]);
 
-  const asked = tracker.asked;
+  // The tracker would fail a third read of the ticket.
   assert.deepEqual(await start("one"), one);
-  assert.equal(tracker.asked, asked);
   await assert.rejects(start("one", "EX-2"), problem("IDEMPOTENCY_CONFLICT"));
   assert.deepEqual(await owner.getCommand("one"), one);
 
-  tracker.closed.add("EX-3");
   assert.deepEqual((await start("three", "EX-3")).decline?.recovery, { variant: "ref", recoveryRef: "closed_ticket" });
   assert.deepEqual((await start("four", "EX-2")).decline?.recovery, { variant: "ref", recoveryRef: `open_item:${id}` });
 

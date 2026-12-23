@@ -30,7 +30,6 @@ human-desk:
 intake:
   implementer:
     - intake.admitLinked.v1
-    - intake.prepareAdmission.v1
     - publication.plan.v1
     - publication.readBack.v1
   caller:
@@ -41,7 +40,6 @@ messaging:
     - session.mailboxReady.v1
 pipeline:
   implementer:
-    - pipeline.assessStage.v1
     - pipeline.checkInAdviceAccepted.v1
     - pipeline.checkInAnswered.v1
     - pipeline.checkInTurnClosed.v1
@@ -49,7 +47,6 @@ pipeline:
     - pipeline.leaseGranted.v1
     - pipeline.linkedOutcome.v1
     - pipeline.readOperationDecision.v1
-    - pipeline.recordTransition.v1
     - pipeline.runWait.v1
     - pipeline.snapshotActivated.v1
     - pipeline.spawnRequested.v1

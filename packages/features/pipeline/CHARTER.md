@@ -8,6 +8,9 @@ machines: [ship_stage]
 tables:
   owns: [item_links, items_projection, edge_counter_projection, stage_outputs]
 external:
+  - name: "@temporalio/activity"
+    verdict: direct
+    reason: final activity failures
   - name: "@temporalio/workflow"
     verdict: direct
     reason: the workflow SDK its generated calls.ts uses
@@ -24,7 +27,13 @@ external:
     dev: true
     reason: reads the shipped work types in tests
 entries:
+  - ./activities
   - ./workflows
+activities:
+  imports: [contracts, platform-db]
+  implements:
+    - pipeline.assessStage.v1
+    - pipeline.recordTransition.v1
 workflow:
   imports:
     - kernel
@@ -81,9 +90,9 @@ workflow:
 
 ## Boundary
 
-- **Owns:** the workflow and its state, the owner-command Update, the task runs and human-step waits of a stage, the ship stage, and continue-as-new at a stage boundary.
-- **Does not own:** transition rules (`domain-work`, `domain-effects`), any activity, the run and human-step workflows, or API command dispatch.
-- **May import:** `kernel`, `contracts`, `domain-work`, `domain-effects` and `@temporalio/workflow` at runtime; `@temporalio/testing` and `@temporalio/worker` in tests.
+- **Owns:** the workflow and its state, the owner-command Update, the task runs and human-step waits of a stage, the ship stage, continue-as-new at a stage boundary, and the two activities that store what the workflow decided and check what a stage left behind.
+- **Does not own:** transition rules (`domain-work`, `domain-effects`), any other activity, the run and human-step workflows, or API command dispatch.
+- **May import:** `kernel`, `contracts`, `domain-work`, `domain-effects` and `@temporalio/workflow` in the workflow; `contracts`, `platform-db` and `@temporalio/activity` in the activities; `@temporalio/testing` and `@temporalio/worker` in tests.
 
 ## Files
 
@@ -101,6 +110,9 @@ workflow:
 ## Interface
 
 - `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` for tests.
+- `./activities` exports `pipelineActivities({ context, producer, servingBuild, isAccepted? })` for one project's control worker.
+  - `pipeline.recordTransition.v1` stores a transition once and answers with its number. A repeat gets the same number. An owner command is named by its delivery key and must be stored.
+  - `pipeline.assessStage.v1` passes a stage of agents when each assignment has a completed run whose change summary is stored. Otherwise it answers with the finding `no_change_summary`. A shipped stage passes when `isAccepted` finds the stored acceptance. Without that function, or without the acceptance, it goes to a person.
 - Update `pipeline.ownerCommand.v1`: pause, resume, stop, cancel and request_migration; stop, cancel and resume may name one run. A key runs once, also for concurrent Updates. approve is refused: an approval counts only as the desk's signal. steer, extend, confirm_type and resolve_operation are refused until this workflow carries them out.
 - Signals: intake received, approval resolved, human step requested and closed, runtime revoked, migration required, check-in due, successor requested.
 - Queries: `pipeline.cursor.v1` (`{ effectSeq, awaitingEvidenceIds }`) and `pipeline.state.v1` (the whole state and the held turn slots).
@@ -117,7 +129,8 @@ workflow:
 - **What was sent is proved.** A cancel sends nothing more, but the item closes only once the last sent step is proved or its time for that is over, and a merge that happened is recorded.
 - **An item asks for at most 20 approvals**, so approvals that are revoked again and again cannot grow its history without end.
 - **A run gets an answer to what it waits for.** No accepted stage has a check-in gate, so a due check-in is released and recorded in `releasedCheckIns`: nobody looked. This workflow starts no successor on another provider, so a run that needs one ends the item with `run_needs_another_provider`.
-- **An item ends with the exact reason**, such as `ci_failed`, not with the name of the outcome. It is in the state query and in the result; the transition record has no field for it.
+- **An item ends with the exact reason**, such as `ci_failed`, not with the name of the outcome. It is stored with the end, and it is in the state query and in the result. A workflow that fails while its item runs stores `workflow_failed`. A cancel that leaves a ship operation behind adds that to its stored end.
+- **What the owner should see is recorded when it changes:** the stage the item enters, and until when it waits for CI.
 - **A stage passes only on its assessment.** A stage whose tasks and ship operation succeeded is assessed by `pipeline.assessStage.v1`; pending evidence is asked for again, a finding is routed, and the delivery is recorded with the evidence of the last pass.
 - **A setup step is owed by the task, not its run.** It is asked for until a human ended the step or the desk refused it, also for a run that replaces a revoked one, and no result counts before.
 - **A wait that is over stays over.** A late request for a step already closed or withdrawn for that assignment starts none.

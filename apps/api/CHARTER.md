@@ -31,6 +31,17 @@ Owns process startup, configuration, HTTP registration, authentication binding, 
 
 The HTTP binding accepts an injected request-bound client authenticator. Without one, protected requests answer unauthenticated. The binding checks login before version, route and input. Credentials stay in the authentication binding and verifier. Protected handlers receive the validated client principal, parsed input and path parameters. A handler returns no value for either missing or forbidden targets, which produces the same access problem. Request bodies are limited to 64 KiB and a five-second read deadline, with the connection closed on refusal.
 
+### Items
+
+Set `PGHOST` to serve items. Then `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_SECRETS_ROOT` must name a working database, as for the factory tools, or the process does not start. Without `PGHOST` these operations are refused.
+
+- `SubmitIntake` reads the ticket and stores its start with the receipt. A repeat of the command answers from storage. Until something supplies a project's setup, each start is declined with `project_not_set_up`.
+- `GetWorkStatus` answers what is stored and says `unknown` for the rest. `GetWorkReason` has why the item ended and until when it waits for CI.
+- `StopWork` and `CancelWork` store the command for the item's workflow, which decides. `GetCommand` shows the answer. Only a person can give a command.
+- Every other command on an item is not registered, so clients report that it is not available.
+
+A decline has no field for a reason. Its code is in `recovery.recoveryRef`, such as `closed_ticket` or `open_item:<itemId>`.
+
 ### Factory tools
 
 Set `FACTORY_MCP_PORT` to serve the factory tools of running agents at `http://127.0.0.1:<port>/mcp/v1`. Without it there is no tool server. With it the process starts only when all of this works:
