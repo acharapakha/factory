@@ -1,0 +1,196 @@
+// A stage whose agent only reads the finished change, between the work and its shipping. In a file and so a process of its
+// own, because the SDK keeps memory for every worker.
+
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+import type { WorkItemSnapshot } from "../src/workflows/index.ts";
+import type { Fakes } from "./contract-checks.ts";
+import { type Item, Lab, PROJECT, shippedType, stage, task } from "./harness.ts";
+
+const approvalPending = (state: WorkItemSnapshot) => state.approval?.state === "pending";
+const reviewRuns = (state: WorkItemSnapshot) =>
+  state.stage?.traversal.stageId === "review" && state.heldTurnSlots === 1;
+
+// Why: the change is finished when its review begins, so no end of that review may lose it. Only a protected value
+// still ends the item, because the owner has to find out how the agent got it.
+describe("the shipped type with a review", () => {
+  let lab: Lab;
+  before(async () => {
+    lab = await Lab.open();
+  });
+  after(() => lab.env.teardown());
+
+  const { entry, stagePlans } = shippedType("ticket-with-review");
+  const reviewed = (profile: string, plan = {}) => ({
+    stagePlans: { ...stagePlans, review: { ...stage(task("review-1", profile)), ...plan } },
+    workDefinition: entry.definition,
+  });
+  const delivers = async (item: Item) => {
+    await item.until("approval pending", approvalPending);
+    await item.resolveApproval("approved");
+    assert.equal((await item.result()).item.tag, "closed");
+    assert.equal((await item.runStarts()).length, 2);
+  };
+
+  for (const profile of ["default", "gives_up", "moves", "puzzles", "misfits"])
+    test(`a review that ends as "${profile}" leads to the owner`, async () => {
+      await lab.item(reviewed(profile), {}, delivers);
+    });
+
+  test("a review without the evidence of its stage leads to the owner", async () => {
+    const finding: Fakes = {
+      "pipeline.assessStage.v1": async ({ requestId, ...stageOf }) =>
+        stageOf.stageId === "review"
+          ? { variant: "finding", findingId: requestId, kind: "local_fix", reasonRef: "no_change_summary" }
+          : { variant: "passed", evidence: { ...stageOf, assessmentRef: requestId, outputs: [], checkpoints: [] } },
+    };
+    await lab.item(reviewed("default"), finding, delivers);
+  });
+
+  test("a review that shows a protected value ends the item", async () => {
+    await lab.item(reviewed("shows"), {}, async (item) => {
+      assert.partialDeepStrictEqual((await item.result()).item, {
+        tag: "failed",
+        reasonRef: "protected_value_shown",
+      });
+    });
+  });
+
+  test("a review whose provider is gone is ended, and the owner is asked", async () => {
+    await lab.item(reviewed("held"), {}, async (item) => {
+      const { runs } = await item.until("the review runs", reviewRuns);
+      const [runId = ""] = Object.keys(runs);
+      const ask = { projectId: PROJECT, assignmentId: "review-1", runId, commandKey: crypto.randomUUID() };
+      await item.signal("pipeline.successorRequested.v1", ask);
+      await delivers(item);
+      assert.equal(await item.child(`run/${runId}`), "COMPLETED");
+    });
+  });
+
+  const limited = (profile: string) => reviewed(profile, { timeLimitMs: 30 * 60_000 });
+  const cancels = async (item: Item) =>
+    (await item.sent()).filter(({ payload }) => JSON.stringify(payload).includes("stage_time_over"));
+
+  // Why: at the provider's limit a run waits until the limit resets, which can take days.
+  test("a review is ended after 30 minutes, not before and not later, and the owner is asked", async () => {
+    await lab.item(limited("held"), {}, async (item) => {
+      const { runs } = await item.until("the review runs", reviewRuns);
+      const [runId = ""] = Object.keys(runs);
+      await item.sleep("29 minutes");
+      assert.deepEqual((await item.state()).runs, runs);
+      assert.deepEqual(await item.sent(), []);
+      await item.sleep("2 minutes");
+      assert.deepEqual(await item.sent(), [
+        {
+          to: `run/${runId}`,
+          name: "session.runCommand.v1",
+          payload: { projectId: PROJECT, kind: "cancel", causeRef: "stage_time_over" },
+        },
+      ]);
+      await delivers(item);
+    });
+  });
+
+  // Why: the time bounds how long an agent may work on the change, and a pause must not hand it more.
+  test("a pause doesn't lengthen the time of a review", async () => {
+    await lab.item(limited("held"), {}, async (item) => {
+      await item.until("the review runs", reviewRuns);
+      await item.command({ variant: "pause" });
+      await item.sleep("29 minutes");
+      assert.equal((await cancels(item)).length, 0);
+      await item.sleep("2 minutes");
+      assert.equal((await cancels(item)).length, 1);
+      const { item: paused, stage: at } = await item.until("the run ended", ({ runs }) => !Object.keys(runs).length);
+      assert.equal(paused.tag, "paused");
+      assert.equal(at?.traversal.stageId, "review");
+      await item.command({ variant: "resume" });
+      await delivers(item);
+    });
+  });
+
+  // Why: nothing of the review may still work when the change ships. A run returns a result after its cancel only if it
+  // had completed before, so throwing that away would lose a review that was in time, also one that says no.
+  for (const profile of ["lingers", "held"])
+    test(`the item waits for the end of a review that is over, and ${profile === "lingers" ? "counts the result of one that had completed" : "has none of one that was cancelled"}`, async () => {
+      const assessed: string[] = [];
+      const counting: Fakes = {
+        "pipeline.assessStage.v1": async ({ requestId, ...stageOf }) => {
+          assessed.push(stageOf.stageId);
+          return {
+            variant: "passed",
+            evidence: { ...stageOf, assessmentRef: requestId, outputs: [], checkpoints: [] },
+          };
+        },
+      };
+      await lab.item(limited(profile), counting, async (item) => {
+        await item.until("the review runs", reviewRuns);
+        await item.sleep("29 minutes");
+        await item.sleep("2 minutes");
+        assert.equal((await cancels(item)).length, 1);
+        if (profile === "lingers") {
+          assert.equal((await item.state()).stage?.traversal.stageId, "review");
+          await item.finishRun("review-1");
+        }
+        await delivers(item);
+        assert.ok(assessed.includes("implement"));
+        assert.equal(assessed.includes("review"), profile === "lingers");
+      });
+    });
+
+  // Why: nobody can list every way in which a run can fail. Only its own word lets the item go on without it.
+  for (const profile of ["breaks", "unproven_gives_up", "unproven_moves", "unproven_puzzles", "unproven_misfits"])
+    test(`a review that ends as "${profile}" ends the item`, async () => {
+      await lab.item(reviewed(profile), {}, async (item) => {
+        assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "run_end_unproven" });
+      });
+    });
+
+  for (const [profile, reasonRef] of [
+    ["shows_late", "protected_value_shown"],
+    ["unproven_held", "run_end_unproven"],
+  ] as const)
+    test(`a review that is over and then ends with ${reasonRef} ends the item`, async () => {
+      await lab.item(limited(profile), {}, async (item) => {
+        await item.until("the review runs", reviewRuns);
+        await item.sleep("29 minutes");
+        assert.equal((await item.state()).item.tag, "running");
+        await item.sleep("2 minutes");
+        assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef });
+      });
+    });
+
+  // Why: the owner cancelled for another reason, and would never learn that an agent saw a login.
+  test("a review that shows a protected value while the item is cancelled is the reason of its end", async () => {
+    await lab.item(limited("shows_late"), {}, async (item) => {
+      await item.until("the review runs", reviewRuns);
+      await item.command({ variant: "cancel", reasonRef: "owner_cancelled" });
+      const { item: ended, lastEscalation } = await item.result();
+      assert.deepEqual([ended.tag, lastEscalation], ["cancelled", "protected_value_shown"]);
+    });
+  });
+
+  // Why: a run that has to leave its provider can wait for a person at that moment. Once the step is done, its task
+  // would start again, with the provider that is gone.
+  for (const ending of ["the provider is gone", "the time is over"] as const)
+    test(`a step that the review asked for is withdrawn when ${ending}, and the review doesn't start again`, async () => {
+      await lab.item(limited("held"), {}, async (item) => {
+        const { runs } = await item.until("the review runs", reviewRuns);
+        const [runId = ""] = Object.keys(runs);
+        const stepId = `hs_${ending.replaceAll(" ", "_")}`;
+        await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId, assignmentId: "review-1" });
+        await item.until("the review waits", ({ tasks }) =>
+          Object.values(tasks).some(({ tag }) => tag === "waiting_human_step"),
+        );
+        if (ending === "the time is over") {
+          await item.sleep("29 minutes");
+          await item.sleep("2 minutes");
+        } else {
+          const ask = { projectId: PROJECT, assignmentId: "review-1", runId, commandKey: crypto.randomUUID() };
+          await item.signal("pipeline.successorRequested.v1", ask);
+        }
+        await item.withdrawn(stepId);
+        await item.closeStep(stepId, "review-1");
+        await delivers(item);
+      });
+    });
+});

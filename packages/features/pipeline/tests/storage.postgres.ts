@@ -158,7 +158,7 @@ test("only a stored command for this run or its own item interrupts it", async (
   while (await relayOnce(context, targets));
   assert.deepEqual([await why(cancel), await why(cancel, early)], [undefined, undefined]);
 
-  for (const causeRef of ["unfinishable", "workflow_failed", itemId, `task-${name}-1`])
+  for (const causeRef of ["stage_time_over", "unfinishable", "workflow_failed", itemId, `task-${name}-1`])
     assert.equal(await why({ causeRef }), "run_cancelled", causeRef);
   const absent = "0".repeat(64);
   for (const causeRef of [`item-${absent}`, `task-${absent}-1`, `${itemId}x`, "successor"])
@@ -352,6 +352,20 @@ test("a stage passes only when the last run of each assignment ended with a stor
   await isFinding();
   await summarize(second);
   assert.equal((await ask()).variant, "passed");
+});
+
+// Why: a review commits nothing, so asking it for a change would send every one of them back.
+test("a stage that writes nothing passes once its run is completed", async (t) => {
+  const project = await setup(t, { writes: (_workType, stageId) => stageId !== "build" });
+  const { asOwner, assess, projectId } = project;
+  const { runId, itemId } = await startRun(project, "one");
+  const request = { projectId, itemId, traversalId: "traversal-one", stageId: "build" };
+  assert.equal((await assess({ ...request, requestId: "req-1" })).variant, "finding");
+  await asOwner(
+    "update public.run_fences set run_state=jsonb_build_object('runId',run_id,'tag','completed') where run_id=$1",
+    [runId],
+  );
+  assert.equal((await assess({ ...request, requestId: "req-2" })).variant, "passed");
 });
 
 test("a shipped stage passes on its stored acceptance", async (t) => {

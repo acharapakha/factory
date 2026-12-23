@@ -34,6 +34,8 @@ export interface PipelineOptions {
   readonly closeApprovals: (itemId: ItemId) => Promise<void>;
   /** Whether this revision is stored as accepted for the traversal. Without it no shipped stage passes. */
   readonly isAccepted?: (request: StageRequest & { readonly acceptedRevisionRef: string }) => Promise<boolean>;
+  /** Whether the agents of this stage change the repository. Those of a review don't. Default: they do. */
+  readonly writes?: (workType: string | null | undefined, stageId: string) => boolean;
 }
 
 /** The stage's agents ended without a stored change to go on with. */
@@ -58,7 +60,14 @@ async function settle<T>(work: Promise<T>): Promise<T> {
 /** Nothing new may be sent for the item from here on. */
 const OVER: readonly TransitionRecordRequest["toState"][] = ["stopping", "delivered", "failed", "closed", "cancelled"];
 
-export function pipelineActivities({ context, producer, servingBuild, closeApprovals, isAccepted }: PipelineOptions) {
+export function pipelineActivities({
+  context,
+  producer,
+  servingBuild,
+  closeApprovals,
+  isAccepted,
+  writes = () => true,
+}: PipelineOptions) {
   /** The command whose delivery key the workflow was given. Its receipt is stored before it is delivered. */
   async function commandCause(commandKey: string): Promise<Causation> {
     const receipt = await readReceipt(context, { commandKey });
@@ -122,7 +131,8 @@ export function pipelineActivities({ context, producer, servingBuild, closeAppro
         : { variant: "escalated", findingId: requestId };
     // Only the run that began last counts: what an earlier one stored is not the result the workflow accepted.
     const last = [...new Map(work.runs.map((run) => [run.assignmentId, run])).values()];
-    return last.length > 0 && last.every((run) => run.phase === "completed" && run.headRevision !== null)
+    const changes = writes(work.item?.workType, stageId);
+    return last.length > 0 && last.every((run) => run.phase === "completed" && (!changes || run.headRevision !== null))
       ? { variant: "passed", evidence }
       : { variant: "finding", findingId: requestId, kind: "local_fix", reasonRef: NO_CHANGE_SUMMARY };
   }

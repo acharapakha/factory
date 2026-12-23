@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { validateAssemblyReceipt, validateJournalRequest } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
@@ -375,6 +376,60 @@ test("a journal read during a turn that still ends waits for how it ends", async
   assert.deepEqual([found.phase, found.loss?.reason], ["lost", "protected_value_shown"]);
   await Promise.all([run, ended]);
 });
+
+// Why: clearing a sandbox away can take longer than a run waits for the journal, and the turn has ended well before.
+test("a sealed journal is read while its turn is still cleared away", async (t) => {
+  const f = fixtureHost(t);
+  const clearing = Promise.withResolvers<void>();
+  const cleared = Promise.withResolvers<void>();
+  const { remove } = f.options.containers;
+  f.options.containers.remove = async (id, ...rest) => {
+    if (id === "sandbox") {
+      clearing.resolve();
+      await Promise.race([cleared.promise, setTimeout(3_000, undefined, { ref: false })]);
+    }
+    return remove(id, ...rest);
+  };
+  const a = await f.open();
+  await a.ready();
+  let over = false;
+  const run = a.run(execution).finally(() => {
+    over = true;
+  });
+  await clearing.promise;
+  const found = await a.read();
+  assert.ok(found.variant === "found");
+  assert.deepEqual([found.phase, over], ["completed", false]);
+  cleared.resolve();
+  await run;
+});
+
+// Why: the cancel of the activity comes with a heartbeat, so many seconds late. Until then the agent would work on. A
+// recovery reads under a new attempt, and may still take over a turn that finishes.
+for (const reader of ["stop", "recovery"] as const)
+  test(`a journal read for a ${reader} ${reader === "stop" ? "ends" : "leaves"} the turn that still works`, async (t) => {
+    const f = fixtureHost(t);
+    const interrupted = Promise.withResolvers<void>();
+    f.state.interrupted = interrupted.resolve;
+    const a = await f.open();
+    const read = () =>
+      reader === "stop" ? a.calls["session.readJournal.v1"]({ ...lookup, fence: execution.fence }) : a.read();
+    let reading: ReturnType<typeof read> | undefined;
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      reading = read();
+      // Without the end that is tested here, the turn completes and the test fails.
+      if (reader === "stop") await Promise.race([interrupted.promise, setTimeout(3_000, undefined, { ref: false })]);
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    await a.ready();
+    const run = a.run(execution);
+    if (reader === "stop") await assert.rejects(run, CancelledFailure);
+    else assert.equal((await run).variant, "completed");
+    const found = await reading;
+    assert.ok(found?.variant === "found");
+    assert.equal(found.phase, reader === "stop" ? "lost" : "completed");
+  });
 
 // A quota poll is independent of both a run and a login, while a provider limit is a normal result.
 test("quota unavailable never starts Claude, rate limit keeps its own disposition", async (t) => {

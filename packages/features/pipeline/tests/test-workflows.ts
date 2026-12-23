@@ -19,9 +19,17 @@ const finish = defineSignal("test.finish");
 /**
  * `profileId` picks the behaviour: `held` runs until told, `checks_in` until its check-in is released, `gives_up` and
  * `breaks` fail, `lingers` runs until told even when it is cancelled, `moves` needs another provider, `shows` met a
- * protected value, any other completes.
+ * protected value, `shows_late` says so only when it is cancelled, any other completes. With `unproven_` before it, a
+ * profile does the same but can't show that work may go on without the run.
  */
-async function run({ runId, profileId, assignmentId }: RunStart): Promise<RunOutcome> {
+async function run(start: RunStart): Promise<RunOutcome> {
+  const profileId = start.profileId.replace(/^unproven_/, "");
+  if (profileId === start.profileId) return ends(start, profileId, { safe: true });
+  const outcome = await ends(start, profileId, {});
+  throw ApplicationFailure.nonRetryable("not shown", "run_end_unproven", outcome);
+}
+
+async function ends({ runId, assignmentId }: RunStart, profileId: string, proof: object): Promise<RunOutcome> {
   let told: "finish" | "cancel" | null = null;
   setHandler(defineSignal<[RunCommandSignal]>("session.runCommand.v1"), ({ kind }) => {
     if (kind === "cancel") told = "cancel";
@@ -37,11 +45,16 @@ async function run({ runId, profileId, assignmentId }: RunStart): Promise<RunOut
   if (profileId === "moves") return { variant: "superseded", runId, cause: "failover_decided" };
   if (profileId === "breaks") throw ApplicationFailure.nonRetryable("the run broke");
   if (profileId === "shows") throw ApplicationFailure.nonRetryable("shown", "protected_value_shown");
-  if (profileId === "puzzles") throw ApplicationFailure.nonRetryable("unknown", "unknown_frame", "system_mystery");
-  if (profileId === "misfits") throw ApplicationFailure.nonRetryable("unfit", "program_mismatch", "hook_ran");
+  if (profileId === "puzzles")
+    throw ApplicationFailure.nonRetryable("unknown", "unknown_frame", "system_mystery", proof);
+  if (profileId === "misfits") throw ApplicationFailure.nonRetryable("unfit", "program_mismatch", "hook_ran", proof);
   if (profileId === "gives_up") return { variant: "failed", runId, cause: "recovery_exhausted" };
   if (profileId === "held") await condition(() => told !== null);
   if (profileId === "lingers") await condition(() => told === "finish");
+  if (profileId === "shows_late") {
+    await condition(() => told === "cancel");
+    throw ApplicationFailure.nonRetryable("shown", "protected_value_shown");
+  }
   if (told === "cancel") return { variant: "cancelled", runId };
   return { variant: "completed", runId, resultRef: `res_${assignmentId}` };
 }
