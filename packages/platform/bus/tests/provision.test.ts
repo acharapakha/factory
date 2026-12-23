@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { inspect } from "node:util";
-import { aProjectPair } from "@acharapakha/factory-testkit";
+import type { ProjectId } from "@acharapakha/factory-contracts";
 import { parseCreds } from "@nats-io/jwt";
 import { createAccount, issueCredentials, pushAccount, rotateAccount } from "../src/provision.ts";
 
-const keys = createAccount(aProjectPair()[0].turn.projectId);
+const keys = createAccount("10000000-0000-4000-8000-000000000001" as ProjectId);
 
 // A logged or attached provisioning result must not hand over an account.
 test("printing a provisioning result never shows a seed", async () => {
