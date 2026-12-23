@@ -35,6 +35,7 @@ import type { OpenWriter } from "./write.ts";
 
 /** For a stand-in of this host, which has to judge its checks in the same way. */
 export { judgeChecks } from "@acharapakha/factory-ports/code-host";
+export { type ChangedFile, changedFiles } from "./changed-files.ts";
 export type { MergeRule } from "./facts.ts";
 export type { GhExec, GhLogin } from "./gh.ts";
 export type { GitExec } from "./git-runner.ts";

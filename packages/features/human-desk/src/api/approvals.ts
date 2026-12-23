@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   type ActorRef,
   type ApprovalChallenge,
+  type ApprovalMark,
   type ApprovalQuestion,
   type ApprovalView,
   type Causation,
@@ -12,6 +13,7 @@ import {
   type CommandReceipt,
   type DeskAction,
   type DeskEntry,
+  type DeskEvidence,
   type DeskPage,
   type InboxInput,
   type IssueApprovalChallenge,
@@ -30,14 +32,18 @@ import {
   type ProjectContext,
   readApproval,
   readApprovalChallenge,
+  readTogether,
   recordApproval,
   recordCitation,
   replayCommand,
   StorageError,
 } from "@acharapakha/factory-platform-db";
+import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import type { StepUp } from "@acharapakha/factory-ports/step-up";
 import { approvalFact, approvalPolicy, requestFactId } from "../approval-record.ts";
 import { type Card, card, type StoredApproval } from "./card.ts";
+import { changeOf } from "./change.ts";
+import { markOf } from "./mark.ts";
 
 export type ApprovalProblem =
   | "invalid_request"
@@ -57,6 +63,8 @@ export interface ApprovalApiDeps {
   readonly approvalCode: boolean;
   /** The check of that person's answers, on their own scope. Null while a code is needed and none is set up. */
   stepUp(owner: ProjectContext, method: ApprovalQuestion["method"]): Promise<StepUp | null>;
+  /** Holds the exact change of each approval, by its digest. Without it no change can be read. */
+  readonly files?: Pick<ArtifactStore, "get"> | undefined;
   readonly servingBuild: string;
 }
 
@@ -320,6 +328,14 @@ export function approvalApi(deps: ApprovalApiDeps) {
         return ok(viewOf(caller.projectId, found.stored, await card(found.ctx, found.stored), true));
       }),
 
+    readChange: (caller: Caller, approvalId: string, memberId: string): Answer<DeskEvidence> =>
+      answered(async () => {
+        const found = await open(caller, approvalId);
+        if (!found) return err("access_denied");
+        if (!deps.files) return err("POLICY_STORE_UNAVAILABLE");
+        return changeOf(deps.files, caller.projectId, found.stored, memberId);
+      }),
+
     inbox: ({ principal, projectId }: Caller, input: InboxInput): Answer<DeskPage> =>
       answered(async () => {
         const project = await deps.resolve(principal, projectId);
@@ -408,6 +424,15 @@ export function approvalApi(deps: ApprovalApiDeps) {
       answered(async () => {
         const asked = await question(caller, approvalId);
         return asked ? ok(asked) : err("access_denied");
+      }),
+
+    readMark: (caller: Caller, approvalId: string): Answer<ApprovalMark> =>
+      answered(async () => {
+        const found = await open(caller, approvalId);
+        if (!found) return err("access_denied");
+        const { ctx, stored } = found;
+        const mark = await readTogether(ctx, (read) => markOf(read, stored));
+        return ok({ projectId: caller.projectId, approvalId, scopeDigest: stored.state.scope.scopeDigest, ...mark });
       }),
 
     decide: (

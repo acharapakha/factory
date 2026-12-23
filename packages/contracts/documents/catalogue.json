@@ -517,6 +517,12 @@
       "major": 1,
       "digest": "sha256:3f6387775b64024396bd09fb5a161aa0b59a873c7677e56ad0619e253452652d"
     },
+    "urn:factory:human-desk:ApprovalMark:1": {
+      "family": "human-desk",
+      "name": "ApprovalMark",
+      "major": 1,
+      "digest": "sha256:5710bdd9361edd38b7bd39aeaf221b45138dd5a614b78f0bd87b471a8f870368"
+    },
     "urn:factory:human-desk:ApprovalQuestion:1": {
       "family": "human-desk",
       "name": "ApprovalQuestion",
@@ -1325,7 +1331,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:c449f88483dad5e1d989c7e9e67332f8d5424085e5b309a4685b942a4e69066f"
+      "digest": "sha256:3bd5227103f13637477dc524db04fd88da93cb40a0909dee403b26874f2724a4"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2448,6 +2454,12 @@
       "name": "ChangeSummary",
       "major": 1,
       "digest": "sha256:49f43ad6ff5f4fee1ab869095e44349dcee46f3812fbc4bb0c3521c922951941"
+    },
+    "urn:factory:ship:CriticalMark:1": {
+      "family": "ship",
+      "name": "CriticalMark",
+      "major": 1,
+      "digest": "sha256:68607e226a2280b5dd19c653614de203f3a0924b6a62e9d7728e855ea6a4461b"
     },
     "urn:factory:ship:GateAssessment:1": {
       "family": "ship",
@@ -5975,6 +5987,27 @@
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:ApprovalChallenge:1",
       "outputDigest": "sha256:3f6387775b64024396bd09fb5a161aa0b59a873c7677e56ad0619e253452652d"
+    },
+    {
+      "operationId": "GetApprovalMark",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/approvals/{id}/mark",
+      "actors": ["eligible_approver"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:human-desk:ApprovalMark:1",
+      "outputDigest": "sha256:5710bdd9361edd38b7bd39aeaf221b45138dd5a614b78f0bd87b471a8f870368"
     },
     {
       "operationId": "GetApprovalQuestion",

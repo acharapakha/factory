@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { publishedTexts } from "@acharapakha/factory-connectors/github";
+import { changedFiles, publishedTexts } from "@acharapakha/factory-connectors/github";
 import type { ActorRef, ChangeSummary, ProjectId, WorkTypePackEntry } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import {
@@ -10,7 +10,7 @@ import {
   pullRequestText,
 } from "@acharapakha/factory-features/broker/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
-import type { ShipResolver } from "@acharapakha/factory-features/ship/activities";
+import { contentMatters, type ShipResolver } from "@acharapakha/factory-features/ship/activities";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
 
 export interface ShippingOptions {
@@ -26,6 +26,8 @@ export interface ShippingOptions {
   };
   readonly workTypes: readonly WorkTypePackEntry[];
   readonly service: ActorRef;
+  /** Paths of the repository whose change always waits for the owner, as the project file names them. */
+  readonly criticalPaths: readonly string[];
 }
 
 /**
@@ -51,6 +53,7 @@ export function shipping({
   repository,
   workTypes,
   service,
+  criticalPaths,
 }: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts"> {
   const { repoId, baseRef, connectorInstanceId, place } = repository;
   const repo = { ...place.repo, defaultBranch: baseRef };
@@ -73,8 +76,9 @@ export function shipping({
       const path = join(dataRoot, projectId, "host", `${journalId}.git`);
       const { ticket, record } = intake;
       const named = { identifier: ticket.identifier, id: record.sourceObject.sourceObjectId };
+      const { uSources: ownSources } = ticket.objective.labels;
       const { baseRevision } = intake;
-      return { item, itemId, ticket: named, summary, headRevision, baseRevision, mirrorPath: path };
+      return { item, itemId, ticket: named, ownSources, summary, headRevision, baseRevision, mirrorPath: path };
     }
     return null;
   }
@@ -89,6 +93,11 @@ export function shipping({
     if (!texts.ok) throw new host_unreadable("The commits of the finished change can't be read now");
     const { title, body } = recorded ?? pullRequestText(texts.value.commits);
     return { title, body, published: publishedChange(texts.value, ticket, { title, body, branch: branchOf(itemId) }) };
+  }
+  async function filesOf({ headRevision, baseRevision, mirrorPath }: Change) {
+    const files = await changedFiles({ mirrorPath, baseSha: baseRevision, headSha: headRevision }, contentMatters);
+    if (!files.ok) throw new host_unreadable("The files of the finished change can't be read now");
+    return files.value;
   }
   async function settingsNow(read: Reads) {
     const settings = await read.settingsSnapshot(machineId);
@@ -162,6 +171,11 @@ export function shipping({
         amendments: [],
         justifications: [],
         actor: service,
+        critical: current && {
+          files: await filesOf(current),
+          paths: criticalPaths,
+          ownSources: current.ownSources,
+        },
         evidence: current ? [evidenceOf(current.summary)] : [],
       };
     },

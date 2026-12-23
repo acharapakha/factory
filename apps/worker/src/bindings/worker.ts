@@ -29,10 +29,22 @@ export interface WorkerConfig {
   /** The runner's data folder on this machine. The worker reads it and writes only to the file store in it. */
   readonly dataRoot: string;
   readonly image: string;
+  /** Paths whose change always waits for the owner. They can only add to the rules. */
+  readonly criticalPaths: readonly string[];
   readonly database: DatabasePlace;
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
+
+function pathList(text = "[]"): string[] {
+  try {
+    const paths: unknown = JSON.parse(text);
+    if (Array.isArray(paths) && paths.every((path) => typeof path === "string" && path !== "")) return paths;
+  } catch {
+    // Refused below, like every other wrong value.
+  }
+  throw new Error("FACTORY_CRITICAL_PATHS must be a JSON list of paths");
+}
 
 /** Parses and validates the worker's environment. Refuses `shared` mode and anything but one project. */
 export function parseWorkerConfig(env: Env): WorkerConfig {
@@ -67,6 +79,7 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     hostId: named("FACTORY_HOST_ID"),
     dataRoot: folder("FACTORY_DATA_ROOT"),
     image: setting("FACTORY_SANDBOX_IMAGE"),
+    criticalPaths: pathList(env.FACTORY_CRITICAL_PATHS),
     database: {
       host: setting("PGHOST"),
       port,

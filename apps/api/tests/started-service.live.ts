@@ -112,7 +112,7 @@ test("the owner starts, sees and cancels work through the terminal program", asy
     () => ({ ok: true, value: { itemId } }),
     () => ({ code: "invalid_request", recovery: { variant: "none" } }),
   );
-  assert.match((await factory("status", itemId)).output, /^Item item-started: received\n/);
+  assert.match((await factory("status", itemId)).output, /^The ticket is accepted\. [\s\S]*^Item: item-started\n/m);
   const pending = { code: 3, output: "Pending: cancel-1\n" };
   assert.deepEqual(await factory("cancel", itemId, "not needed", "--command-id", "cancel-1"), pending);
   assert.deepEqual(await factory("command", "cancel-1"), pending);

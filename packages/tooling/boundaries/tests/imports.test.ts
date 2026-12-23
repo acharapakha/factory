@@ -110,8 +110,10 @@ test("a package that only the root lists is not declared, tests included", () =>
     mkdirSync(tests);
     writeFileSync(join(tests, "clock.ts"), 'import type {} from "@fixture/testkit";\n');
     const check = () => boundaries("check", "--only", "C3", "--root", dir);
+    const refused = check();
+    assert.equal(refused.status, 1);
     assert.equal(
-      check().stdout,
+      refused.stdout,
       [
         "C3 undeclared-import packages/platform/clock/tests/clock.ts: imports @fixture/testkit, which packages/platform/package.json does not list. Add it there, or move the code",
         "boundaries failed: C3 failed",

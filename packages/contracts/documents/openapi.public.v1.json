@@ -2806,6 +2806,117 @@
         ]
       }
     },
+    "/v1/projects/{projectId}/approvals/{id}/mark": {
+      "get": {
+        "operationId": "GetApprovalMark",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApprovalMark_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["eligible_approver"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "login_unavailable"
+        ]
+      }
+    },
     "/v1/projects/{projectId}/approvals/{id}/question": {
       "get": {
         "operationId": "GetApprovalQuestion",
@@ -7469,6 +7580,20 @@
           "state": { "type": "string", "enum": ["issued", "verified", "locked", "expired", "cancelled"] }
         }
       },
+      "ApprovalMark_v1": {
+        "title": "ApprovalMark",
+        "description": "Whether the change behind an approval is critical, from the mark that the approval's own digest covers. `critical` has at least one hit in `mark`. `unknown` means that no such mark is stored, and has none. It is never a second judgment.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "approvalId", "scopeDigest", "state"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "approvalId": { "$ref": "#/components/schemas/Id_v1" },
+          "scopeDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+          "state": { "type": "string", "enum": ["critical", "not_critical", "unknown"] },
+          "mark": { "$ref": "#/components/schemas/CriticalMark_v1" }
+        }
+      },
       "ApprovalQuestion_v1": {
         "title": "ApprovalQuestion",
         "description": "The open challenge of this approval and session, and how the server wants it answered. `totp` takes a code from the owner's authenticator or a recovery code. `yes` takes the word yes. The answer is never returned.",
@@ -8654,6 +8779,7 @@
           "ForceReleaseLease",
           "GetApproval",
           "GetApprovalChallenge",
+          "GetApprovalMark",
           "GetApprovalQuestion",
           "GetAttachInstructions",
           "GetCommand",
@@ -8949,6 +9075,35 @@
         "required": ["expectedDigest"],
         "properties": {
           "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+        }
+      },
+      "CriticalMark_v1": {
+        "title": "CriticalMark",
+        "$comment": "lifecycle: draft.",
+        "description": "Why a change must wait for its owner, by fixed rules over its commits. Without a hit no rule found a reason. The gate stores the mark with its assessment, and the approval's evidence digest covers it.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["hits"],
+        "properties": {
+          "hits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["rule", "reason", "subjects", "subjectCount"],
+              "properties": {
+                "rule": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+                "reason": { "type": "string", "minLength": 1, "maxLength": 1000 },
+                "subjects": {
+                  "description": "First 50 affected subjects, for example paths. They come from the change and are untrusted.",
+                  "type": "array",
+                  "maxItems": 50,
+                  "items": { "type": "string", "minLength": 1 }
+                },
+                "subjectCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+              }
+            }
+          }
         }
       },
       "LeaseAcquireInput_v1": {
