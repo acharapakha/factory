@@ -127,7 +127,7 @@ Other messages before anything starts:
 
 ## When it stops by itself
 
-If one program ends, all of them stop. The last line names the program and its reason. These are the likely ones:
+If one program ends, all of them stop, except for the board: see "See the board". The last line names the program and its reason. These are the likely ones:
 
 While a ticket is open, a problem with Claude stops only the runner: see the next section.
 
@@ -182,7 +182,7 @@ The first time, a browser needs a one-time code. Run this in a second terminal a
 pnpm factory:board
 ```
 
-The browser stays signed in for 30 days, also after a restart. To sign out every browser, remove `~/.factory/board/sessions.json`. The board has a login of its own. This ends it until the next start:
+The browser stays signed in for 30 days, also after a restart. If the board ends or can't start, the rest of the factory goes on. The board is started again up to three times, after 5 seconds, 30 seconds and 2 minutes. If it then stays off, a line in the factory's terminal says why and how to get it back. To sign out every browser, remove `~/.factory/board/sessions.json`. The board has a login of its own. This ends it until the next start:
 
 ```sh
 FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login revoke web

@@ -239,6 +239,8 @@ export function plan(
         FACTORY_TOKEN: boardToken,
       },
       ready: /^Board ready: /,
+      // It only shows things, so it may never end a ticket.
+      aside: `To get it back, stop the factory and start it again. If another program uses port ${own.board}, stop that first, and enter no code at the board's address until then.`,
     },
     {
       name: "proxy",
@@ -671,9 +673,9 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Pr
         `Stop it with: kill ${(first.length > 0 ? first : old).map(({ pid }) => pid).join(" ")}`,
     );
   }
-  // The board listens on both addresses, because a browser may try either one first.
-  for (const port of old.length > 0 ? [] : [own.api, own.tools, own.runner, own.board])
-    if (!(await portFree(port)) || (port === own.board && !(await portFree(port, "::1"))))
+  // Not the board's port: without it only the board is off, and that is said when it can't start.
+  for (const port of old.length > 0 ? [] : [own.api, own.tools, own.runner])
+    if (!(await portFree(port)))
       found.push(`Another program uses port ${port}, which the factory needs. Stop it, or set FACTORY_PORT.`);
   if (docker && (await ask("docker", ["ps", "-aq", "--filter", `name=^${own.proxy}$`], forDocker(env))))
     found.push(`The proxy's container of an earlier start is still there. Remove it with: docker rm -f ${own.proxy}`);
@@ -750,11 +752,13 @@ export async function up(
       signal: stop.signal,
       report: say,
       running: save,
-      onReady: (without) =>
+      onReady: (without, off) =>
         say(
           `\n${without ? `The factory runs without its ${without}, for the reason above` : "The factory runs"}. ` +
             `API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n` +
-            `Board: ${boardAddress(own)}. A new browser needs a code. Get one with: pnpm factory:board\n`,
+            (off.includes("board")
+              ? "The board is off, for the reason above.\n"
+              : `Board: ${boardAddress(own)}. A new browser needs a code. Get one with: pnpm factory:board\n`),
         ),
     });
     say("The factory is stopped.");
