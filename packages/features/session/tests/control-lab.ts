@@ -42,11 +42,13 @@ export async function openDatabase() {
 }
 type Database = Awaited<ReturnType<typeof openDatabase>>;
 
+type Completed = Omit<Extract<wire.TurnExecutionResult, { variant: "completed" }>, "variant" | "logicalTurn" | "fence">;
+
 /** The host's journal folder: what it seals at the end of a turn, in its own format. */
 export function hostFiles() {
   const journals = new Map<string, string>();
   const summaries = new Map<string, wire.ChangeSummary>();
-  function seal(execution: wire.TurnExecution, fields: Partial<ReturnType<typeof completion>> & { wipCommit?: string }) {
+  function seal(execution: wire.TurnExecution, fields: Partial<Completed>) {
     const { logicalTurn, fence, batchId } = execution;
     const { projectId } = logicalTurn;
     const { runId, attemptId } = fence;

@@ -3,10 +3,11 @@ import type { RunEvent, RunState, TurnOutcome } from "@acharapakha/factory-domai
 
 /** What a command, a cancel or a fence asked of the run. */
 export type Interruption =
-  Extract<RunEvent, { type: "stop_authorized" | "run_cancelled" | "run_fenced" }> | { readonly type: "resume_explicit" };
+  | Extract<RunEvent, { type: "stop_authorized" | "run_cancelled" | "run_fenced" }>
+  | { readonly type: "resume_explicit" };
 export interface TransitionFacts {
   /** The run's reserved turn and the fence that holds it. */
-  reserved?: { turn: LogicalTurn; fence: Fence } | undefined;
+  reserved: { logicalTurn: LogicalTurn; fence: Fence } | null;
   /** The outcome of the checkpoint that the request names. */
   committed?: TurnOutcome | undefined;
   interruption?: Interruption | undefined;
@@ -23,7 +24,7 @@ export function interrupts({ fromState, toState }: Pick<RunTransitionRequest, "f
  * The machine event behind a change of state. The request names only the two states and a cause, so stored facts
  * supply the rest. The run machine then decides whether the event leads to the requested state.
  */
-export function eventOf(from: RunState, toState: string, facts: TransitionFacts): RunEvent | undefined {
+export function eventFor(from: RunState, toState: string, facts: TransitionFacts): RunEvent | undefined {
   const { reserved, committed, interruption } = facts;
   if (interrupts({ fromState: from.tag, toState }))
     return interruption?.type === "resume_explicit"
@@ -41,14 +42,18 @@ export function eventOf(from: RunState, toState: string, facts: TransitionFacts)
     case "in_turn":
       // A turn that was committed before its attempt was lost is no longer reserved. The run still holds it.
       if (from.tag === "recovering")
-        return { type: "attempt_started", turn: reserved?.turn ?? from.turn, providerEligible: true };
-      return reserved && { type: "turn_reserved", turn: reserved.turn };
+        return { type: "attempt_started", turn: reserved?.logicalTurn ?? from.turn, providerEligible: true };
+      return reserved ? { type: "turn_reserved", turn: reserved.logicalTurn } : undefined;
     case "recovering":
       return { type: "turn_lost" };
     case "suspended":
       if (from.tag === "in_turn") return { type: "turn_limit" };
       if (from.tag !== "recovering") return { type: "binding_exhausted" };
-      return reserved && { type: "turn_limit", handoff: { tag: "suspended_handoff", journalLimit: true, ...reserved } };
+      if (!reserved) return undefined;
+      return {
+        type: "turn_limit",
+        handoff: { tag: "suspended_handoff", journalLimit: true, turn: reserved.logicalTurn, fence: reserved.fence },
+      };
     case "completed":
       return { type: "task_result_submitted" };
     case "superseded":

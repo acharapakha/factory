@@ -30,7 +30,7 @@ external:
   - { name: pg, verdict: direct, dev: true, reason: Seed projects for the control proof }
 entries: ["./activities", "./activities/host", "./workflows"]
 activities:
-  imports: [contracts, domain-channel, domain-runs, platform-db]
+  imports: [contracts, domain-channel, domain-policy, domain-runs, platform-db]
   implements:
     - session.abandonTurn.v1
     - session.bindRunToken.v1
@@ -121,13 +121,13 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 
 ### Control activities
 
-`./activities` exports `sessionActivities(options)`. It takes every dependency as an argument and returns the validated handlers of one project. Each write calls one stored function in one transaction, except that a commit stores the change summary first. The runs and channel domains hold the rules.
+`./activities` exports `sessionActivities(options)`. It takes every dependency as an argument and returns the validated handlers of one project. Each write calls one stored function in one transaction. The runs and channel domains hold the rules.
 
 - `context` is the project's resolved storage scope. `service` names the worker and build recorded with each fact.
 - `files.readJournal(journalId)` returns the journal file as the host wrote it. `files.readSummary(journalId, digest)` returns the change summary stored under the digest in the seal. Return `undefined` when a file is not there, and the call is repeated. Worker and host must share these files.
 - `tokenLifetimeMs` bounds a run token. A new attempt gets a new token.
 - `interruption(request)` answers what the stored command, cancel or fence named by the request asked for: a stop, a cancel, a fence with its reason or a resume. The request itself doesn't say. Without an answer the transition is refused with `invalid_request`.
-- `session.prepareCommit.v1` checks the live reservation, the batch and the seal, and derives the command from the journal. The checkpoint ID depends only on the turn. `session.commitTurn.v1` reads the seal again.
+- `session.prepareCommit.v1` checks the live reservation, the batch and the seal, stores the change summary, and derives the command from the journal. The checkpoint ID depends only on the turn. `session.commitTurn.v1` reads the seal again.
 - A turn that waits, asks for approval or posts messages is refused before anything is written.
 - A new attempt commits a journal that the lost one sealed, under the same turn number. Nothing runs again.
 

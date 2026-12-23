@@ -66,7 +66,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
     ),
   ).value;
   assert.ok(wire.validateSettingsSnapshotResult(snapshot));
-  snapshot.snapshotRef.projectId = start.projectId;
+  for (const ref of [snapshot.snapshotRef, ...snapshot.layerRevisionRefs]) ref.projectId = start.projectId;
   snapshot.effectiveScope.projectId = start.projectId;
   const transitions: wire.RunTransitionRequest[] = [];
   const releases: wire.SlotRelease[] = [];

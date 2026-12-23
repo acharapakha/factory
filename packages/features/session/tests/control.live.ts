@@ -6,7 +6,7 @@ import type { AllActivities } from "@acharapakha/factory-contracts/temporal";
 import * as db from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
 import { head, lost, openDatabase, type Project, project, untrusted } from "./control-lab.ts";
-import { Lab } from "./harness.ts";
+import { completion, Lab } from "./harness.ts";
 
 const races = Number(process.env.CONTROL_RACES ?? 50);
 const lab = new Lab();
@@ -21,7 +21,8 @@ after(async () => {
 });
 
 const refused = (type: string) => (error: unknown) =>
-  (error instanceof ApplicationFailure && error.type === type && error.nonRetryable === true) || assert.fail(`${error}`);
+  (error instanceof ApplicationFailure && error.type === type && error.nonRetryable === true) ||
+  assert.fail(`${error}`);
 const turnsOf = ({ rows }: Project) =>
   rows("select logical_turn_seq::int as seq, generation::int, reserved, checkpoint_id from public.turns order by 1");
 function answer<N extends keyof AllActivities>({ answers }: Project, name: N) {
@@ -29,9 +30,11 @@ function answer<N extends keyof AllActivities>({ answers }: Project, name: N) {
   assert.ok(inputs.length, `${name} was not called`);
   return inputs.map((a) => a.input as Parameters<AllActivities[N]>[0]);
 }
-async function events({ rows }: Project) {
-  const facts = await rows("select body from public.ledger_entries order by recorded_at");
-  return facts.map(({ body }) => JSON.parse(body.statement).type);
+async function events({ context, f }: Project) {
+  const page = await db.readLedger(context, 0, 100);
+  return page.flatMap(({ aggregate, body }) =>
+    aggregate.id === f.start.runId && "statement" in body ? [JSON.parse(body.statement).type] : [],
+  );
 }
 
 // Why: this is the only path that turns the agent's commit into a stored result, and every answer may be lost once.
@@ -154,15 +157,21 @@ test("an attempt that comes late is refused everywhere and changes nothing", asy
 // Why: the request doesn't say which command came, and a guess would record a stop as a cancel.
 test("a cancel during a turn is recorded as what the stored command says", async () => {
   const commandKey = crypto.randomUUID();
+  const cancelled = Promise.withResolvers<void>();
   const p = await project(database, {
-    interruption: async (request) => (request.commandKey === commandKey ? { type: "run_cancelled" } : undefined),
+    interruption: async (request) => {
+      cancelled.resolve();
+      return request.commandKey === commandKey ? { type: "run_cancelled" } : undefined;
+    },
   });
   const { projectId } = p.f.start;
   p.f.fakes["session.runTurn.v1"] = async (execution) => {
     p.f.executions.push(execution);
     await p.readTicket();
     await lab.handle(p.f).signal("session.runCommand.v1", { projectId, kind: "cancel", commandKey });
-    return lost();
+    // Like a real host, it ends only once the workflow has asked it to.
+    await cancelled.promise;
+    return completion(execution);
   };
   const { result } = await lab.run(p.f);
   assert.equal(result.variant, "cancelled");
@@ -192,7 +201,12 @@ function steps(p: Project) {
       ...{ roleMode: "default", purpose: "standard" },
     });
   }
-  async function sealed(current: Fence, fields: Parameters<typeof host.seal>[1] = { wipCommit: head }) {
+  async function sealed(
+    current: Fence,
+    { publicationSlot, ...fields }: Parameters<typeof host.seal>[1] & { publicationSlot?: number } = {
+      wipCommit: head,
+    },
+  ) {
     const reservation = { requestId: crypto.randomUUID(), projectId, assignmentId, fence: current };
     const logicalTurn = await control["session.reserveTurn.v1"](reservation);
     const bind = f.fakes["messaging.bindBatch.v1"];
@@ -200,7 +214,13 @@ function steps(p: Project) {
     assert.ok(batch && batch.variant !== "empty");
     const { batchId, objectiveRef } = batch;
     const execution = { logicalTurn, fence: current, batchId, objectiveRef, deliveryIds: [], possiblySeen: false };
-    const { result } = host.seal({ ...execution, turnContentDigest: `sha256:${"b".repeat(64)}` }, fields);
+    const { result } = host.seal(
+      { ...execution, turnContentDigest: `sha256:${"b".repeat(64)}` },
+      {
+        ...fields,
+        ...(publicationSlot !== undefined && { stagedRequests: [{ logicalTurn, publicationSlot }] }),
+      },
+    );
     assert.ok(result.variant === "completed");
     const { journalRef, journalDigest } = result;
     return { logicalTurn, fence: current, batchId, journalRef, journalDigest };
@@ -210,12 +230,12 @@ function steps(p: Project) {
 
 // Why: a commit under a lost seal, for another batch or with an open question would be believed for ever.
 test("a journal that isn't the sealed one, or that asks something, is refused before anything is written", async () => {
-  for (const turnOutcome of ["waiting_for", "approval_requested"] as const) {
+  for (const asks of ["waiting_for", "approval_requested", "message"] as const) {
     const asking = await project(database);
     const { fence, assemble, sealed } = steps(asking);
     const current = await fence();
     await assemble(current);
-    const request = await sealed(current, { turnOutcome });
+    const request = await sealed(current, asks === "message" ? { publicationSlot: 0 } : { turnOutcome: asks });
     await assert.rejects(asking.control["session.prepareCommit.v1"](request), refused("invalid_request"));
   }
   const p = await project(database);
@@ -224,27 +244,32 @@ test("a journal that isn't the sealed one, or that asks something, is refused be
   await assemble(current);
   const request = await sealed(current);
   const prepare = p.control["session.prepareCommit.v1"];
-  const command = await prepare(request);
   const { journalRef } = request;
   const raw = p.host.journals.get(journalRef);
   const summary = p.host.summaries.get(journalRef);
   assert.ok(raw && summary);
+  const changed = raw.replace('"stopReason":"end"', '"stopReason":"max_steps"');
   const other = refused("IDEMPOTENCY_CONFLICT");
   await assert.rejects(prepare({ ...request, batchId: "other" }), other);
   await assert.rejects(prepare({ ...request, journalDigest: `sha256:${"0".repeat(64)}` }), other);
-  await assert.rejects(p.control["session.commitTurn.v1"]({ ...command, checkpointId: "other" }), other);
-  p.host.journals.set(journalRef, raw.replace('"stopReason":"end"', '"stopReason":"max_steps"'));
+  p.host.journals.set(journalRef, changed);
   await assert.rejects(prepare(request), other);
-  await assert.rejects(p.control["session.commitTurn.v1"](command), other);
   p.host.journals.set(journalRef, raw);
   p.host.summaries.set(journalRef, { ...summary, commitCount: 2 });
-  await assert.rejects(p.control["session.commitTurn.v1"](command), other);
+  await assert.rejects(prepare(request), other);
   // A file store that is away for a while is no refusal: the workflow repeats the call.
   p.host.summaries.delete(journalRef);
   await assert.rejects(prepare(request), { message: "summary_not_found" });
+  assert.deepEqual(await p.rows("select from public.change_summaries"), []);
+
+  p.host.summaries.set(journalRef, summary);
+  const command = await prepare(request);
+  const commit = p.control["session.commitTurn.v1"];
+  await assert.rejects(commit({ ...command, checkpointId: "other" }), other);
+  p.host.journals.set(journalRef, changed);
+  await assert.rejects(commit(command), other);
   const [row] = await turnsOf(p);
   assert.deepEqual([row?.reserved, row?.checkpoint_id], [true, null]);
-  assert.deepEqual(await p.rows("select from public.change_summaries"), []);
 });
 
 // Why: two workers can hold the same commit after a timeout, and a new attempt can start in between.

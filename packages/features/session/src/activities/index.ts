@@ -3,6 +3,7 @@ import { logicalTurnTransition, runFenceTransition } from "@acharapakha/factory-
 import * as db from "@acharapakha/factory-platform-db";
 import { commitTurn, prepareCommit } from "./checkpoint.ts";
 import { bindRunToken, type ControlOptions, recordTransition, reserveTurn } from "./control.ts";
+import { final } from "./failures.ts";
 
 export type { ControlOptions } from "./control.ts";
 export type { JournalFiles } from "./journal.ts";
@@ -12,13 +13,17 @@ export type { Interruption } from "./transitions.ts";
 export function sessionActivities(options: ControlOptions) {
   const { context } = options;
   return registerActivities([
-    implementActivity("session.fenceAttempt.v1", (input) => db.fenceAttempt(context, input, { runFenceTransition })),
-    implementActivity("session.reserveTurn.v1", (input) => reserveTurn(options, input)),
-    implementActivity("session.abandonTurn.v1", (input) => db.abandonTurn(context, input, { logicalTurnTransition })),
-    implementActivity("session.bindRunToken.v1", (input) => bindRunToken(options, input)),
-    implementActivity("session.recordTransition.v1", (input) => recordTransition(options, input)),
-    implementActivity("session.readTurn.v1", (input) => db.readTurn(context, input)),
-    implementActivity("session.prepareCommit.v1", (input) => prepareCommit(options, input)),
-    implementActivity("session.commitTurn.v1", (input) => commitTurn(options, input)),
+    implementActivity("session.fenceAttempt.v1", (input) =>
+      final(db.fenceAttempt(context, input, { runFenceTransition })),
+    ),
+    implementActivity("session.reserveTurn.v1", (input) => final(reserveTurn(options, input))),
+    implementActivity("session.abandonTurn.v1", (input) =>
+      final(db.abandonTurn(context, input, { logicalTurnTransition })),
+    ),
+    implementActivity("session.bindRunToken.v1", (input) => final(bindRunToken(options, input))),
+    implementActivity("session.recordTransition.v1", (input) => final(recordTransition(options, input))),
+    implementActivity("session.readTurn.v1", (input) => final(db.readTurn(context, input))),
+    implementActivity("session.prepareCommit.v1", (input) => final(prepareCommit(options, input))),
+    implementActivity("session.commitTurn.v1", (input) => final(commitTurn(options, input))),
   ]);
 }
