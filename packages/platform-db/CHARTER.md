@@ -33,7 +33,7 @@ No entry exports these, and `tests/entries.test.ts` fails when one does. The liv
 
 `src/statements/` holds every statement a transaction can send. A callback runs one with `tx.query(statement, ...values)`. The runner recognises the declared object itself, so a copy, other text or a statement built at run time is refused before anything is sent. Opening the first pool ends declaration.
 
-Add an area's expansion to `src/migrations/index.ts` and its table owners and readers to the registry. Declare column rights in the expansion. A later expansion can add a scoped index, column grant, deferred insert trigger or routine and replace a routine by schema, name and argument types. Include its SQL and catalog facts. Under `src/statements/`, only core, delivery, evidence, settings, items, citations, ledger, releases and capacity may call `declare`. Declare one reviewed SQL command per top-level constant with parameter types and a row decoder. `declareForLiveProofOnly` is for `tests/postgres.ts`, and no other file may use it. Export the repository's functions, never the transaction. Review that each text is one command, does not control the transaction and does not write the directory, a grant or the audit. Statements that do are declared `private` there. Only the check at the start of a transaction and the operator audit run them, and a callback cannot.
+Add an area's expansion to `src/migrations/index.ts` and its table owners and readers to the registry. Declare column rights in the expansion. A later expansion can add a scoped index, column grant, deferred insert trigger or routine and replace a routine by schema, name and argument types. Include its SQL and catalog facts. Under `src/statements/`, only core, delivery, evidence, settings, items, citations, ledger, releases, capacity and run-evidence may call `declare`. Declare one reviewed SQL command per top-level constant with parameter types and a row decoder. `declareForLiveProofOnly` is for `tests/postgres.ts`, and no other file may use it. Export the repository's functions, never the transaction. Review that each text is one command, does not control the transaction and does not write the directory, a grant or the audit. Statements that do are declared `private` there. Only the check at the start of a transaction and the operator audit run them, and a callback cannot.
 
 Inside `src/repositories/`, bind an area's operations once with `recordActivityWith((tx, projectId) => operations)` from `activity.ts`. Export the returned function. Its arguments are `(context, request, write)`, as for `recordActivity`. The callback receives the frozen operations under `ops.area`, alongside `consume`, `labelCursor`, `raiseContextLabels` and `readLedger(after, limit)`. Only the binder receives the transaction. For example, `export const recordItem = recordActivityWith((tx, projectId) => ({ save: (item: Item) => saveItem(tx, projectId, item) }))`. The area write and its returned facts commit or roll back together. The binder and callback run only for a new activity.
 
@@ -164,6 +164,18 @@ After the scope check, claim the activity identity where used. A bump takes a tr
 5. Checkpoint locks the project label head, updates the turn, staged requests and deliveries, then inserts messages and recipient deliveries in slot order. Append evidence and outbox intents. Lock aggregate counters by kind and ID, then the project feed head last.
 
 Transactions use the five-second lock timeout. Retry the whole activity on a lock conflict.
+
+### Run evidence
+
+`item_evidence(text, integer)` returns the entries and artifacts of one item in the open project, with bodies and labels. An item holds 5,000 of them, including citations. Past that a read gets a final `invalid_request`. Ticket text, findings and turn content are refused before they pass the limit. An agent's records stop at 4,500, so that the item's own facts and its next turns still fit.
+
+- `readRunEvidence(ctx, fence, select)` gives the feature everything stored for the run's own item. It raises the run's labels to those `select` returns and answers after the commit.
+- `recordRunEvidence(ctx, fence, input, servingBuild, derive)` appends an agent's record to its open turn. The key comes from the turn and the call. A repeat gets the stored answer and other content gets `conflict`.
+- `recordItemText(ctx, identity, text)` registers the ticket text (`ticket_objective`) or the reason a stage was sent back (`stage_finding`, with the assignment as `provenance.sourceObjectId`). The text must carry the `untrusted` label. Put its bytes in the project's file store first.
+- `readTurnSources`, `recordTurnObjective` and `presentObjective` serve the messaging feature. The last one raises the run's labels in the transaction that names the content digest.
+- `countUnreadMail(ctx, fence)` counts the mail of the run's assignment that no turn was shown.
+
+These take the fence, then the turn, then the project label lock.
 
 ### Releases and capacity
 
