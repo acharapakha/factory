@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { request } from "node:http";
+import { createServer as createHttpServer, request, type ServerResponse } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -70,8 +70,10 @@ async function setup(t: TestContext) {
     FACTORY_BOARD_PORT: String(port),
     FACTORY_BOARD_ROOT: join(folder, "board"),
   };
-  const start = async () => {
-    const child = lives(spawn(process.execPath, [MAIN], { env, stdio: ["ignore", "pipe", "inherit"] }));
+  const start = async (more: Record<string, string> = {}) => {
+    const child = lives(
+      spawn(process.execPath, [MAIN], { env: { ...env, ...more }, stdio: ["ignore", "pipe", "inherit"] }),
+    );
     await firstLine(child, "Board ready: ");
     return child;
   };
@@ -188,6 +190,36 @@ test("only the page itself, opened with a one-time code, gets the project's data
   assert.deepEqual(await closed, [0, null]);
   await board.start();
   assert.equal((await read(signedIn)).status, 200);
+});
+
+// Why: a slow factory would get slower with every open tab, if each of them started a question of its own.
+test("all tabs share one question for as long as the factory takes", { timeout: 60_000 }, async (t) => {
+  const { port, address, start, newCode } = await setup(t);
+  const asked: ServerResponse[] = [];
+  const slow = createHttpServer((_, response) => {
+    asked.push(response);
+    slow.emit("asked");
+  }).listen(0, "127.0.0.1");
+  t.after(() => slow.close());
+  await once(slow, "listening");
+  const at = slow.address();
+  assert.ok(at && typeof at === "object");
+  await start({ FACTORY_API_URL: `http://127.0.0.1:${at.port}` });
+  const own = { Host: `factory.localhost:${port}`, "Sec-Fetch-Site": "same-origin" };
+  const login = { ...own, Origin: address, "Content-Type": "application/json" };
+  const entered = await send(port, "POST", "/login", login, JSON.stringify({ code: newCode() }));
+  const Cookie = entered.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+  const read = () => send(port, "GET", "/data/board", { ...own, Cookie, "X-Board-Key": JSON.parse(entered.body).key });
+  const first = read();
+  await once(slow, "asked");
+  // Longer than a finished answer is kept.
+  await setTimeout(4_500);
+  const second = read();
+  await setTimeout(500);
+  assert.equal(asked.length, 1);
+  asked[0]?.writeHead(500).end();
+  for (const { status, body } of await Promise.all([first, second]))
+    assert.deepEqual([status, JSON.parse(body)], [502, { problem: "no_answer" }]);
 });
 
 const sidewaysScroll = (page: Page) =>
