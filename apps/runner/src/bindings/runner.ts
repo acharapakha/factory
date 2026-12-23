@@ -77,6 +77,21 @@ export interface HostSettings {
   readonly proxy?: { readonly hosts: readonly string[]; readonly idFile: string; readonly settingsFile: string };
 }
 
+/** The proxy's rule, `isHostName` in `apps/proxy/src/bindings/settings.ts`. Change both together. */
+const isHostName = (name: string): boolean =>
+  name.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name);
+
+/** The proxy refuses all its settings for one wrong name, so the start refuses it first, without showing it. */
+function allowedHosts(list: string): readonly string[] {
+  const hosts = list.split(",").flatMap((host) => host.trim() || []);
+  const wrong = hosts.findIndex((host) => !isHostName(host));
+  if (wrong >= 0)
+    throw new Error(
+      `FACTORY_ALLOWED_HOSTS: entry ${wrong + 1} is not a host name. Write plain names in lower case, such as registry.npmjs.org, without https://, port, path or *.`,
+    );
+  return hosts;
+}
+
 /** The installed Claude program. Another one is only for tests, which have to say so. */
 function claudeProgram(env: Readonly<Record<string, string | undefined>>): string {
   const other = env.FACTORY_CLAUDE_PROGRAM?.trim();
@@ -106,7 +121,7 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
   const image = setting("FACTORY_SANDBOX_IMAGE");
   if (!/^[\w./:-]+@sha256:[a-f0-9]{64}$/.test(image))
     throw new Error("FACTORY_SANDBOX_IMAGE must name the image by digest: <name>@sha256:<digest>");
-  const hosts = (env.FACTORY_ALLOWED_HOSTS ?? "").split(",").flatMap((host) => host.trim() || []);
+  const hosts = allowedHosts(env.FACTORY_ALLOWED_HOSTS ?? "");
   return {
     dataRoot: path("FACTORY_DATA_ROOT"),
     dockerSocket: path("FACTORY_DOCKER_SOCKET"),
