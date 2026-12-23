@@ -17,7 +17,7 @@ export function clientAuth(projectId: string) {
   });
 }
 
-/** The tracker answers twice for each ticket, so a third read fails its test. `EX-3` is closed. */
+/** The tracker answers twice for each ticket, so a third read fails its test. `EX-3` is closed, and `EX-4` times out at first. */
 export function itemSource(projectId: string) {
   const workType: unknown = parse(readFileSync(file, "utf8"));
   assert.ok(validateWorkTypePackEntry(workType) && validateProjectId(projectId));
@@ -41,6 +41,8 @@ export function itemSource(projectId: string) {
       const times = (asked.get(identifier) ?? 0) + 1;
       asked.set(identifier, times);
       assert.ok(times <= 2, "the ticket was read again");
+      if (identifier === "EX-4" && times === 1)
+        return { ok: false, error: { kind: "timeout", operation: "getIssue", timeoutMs: 1 } };
       const id = `id-${identifier}`;
       return {
         ok: true,

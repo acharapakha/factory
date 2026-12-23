@@ -8,7 +8,7 @@ import {
 import { buildWorkItemStart, readTicket } from "@acharapakha/factory-features/intake/api";
 import { declineCommand, type ProjectContext, replayCommand, submitIntake } from "@acharapakha/factory-platform-db";
 import { commandRequest, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
-import type { Binding } from "./http.ts";
+import { type Binding, OperationProblem } from "./http.ts";
 
 export interface IntakeSource {
   /** Reads this project's tracker, and no other. */
@@ -23,6 +23,9 @@ interface Options {
   /** What was set up for this project, or undefined while nothing is. */
   readonly source: (context: ProjectContext) => Promise<IntakeSource | undefined>;
 }
+
+/** The tracker gave no answer about the ticket. Storing that would refuse this command for good. */
+const NO_ANSWER = ["rate_limited", "timeout", "unavailable", "ambiguous_uncertain"];
 
 /** A refusal's reason may carry words after its code. The receipt has room for the code, or for the open item's ID. */
 function refusal(reason: string, code: ProblemCode = "invalid_request"): NonNullable<CommandReceipt["decline"]> {
@@ -55,7 +58,10 @@ export function intakeBindings({ db, servingBuild, source }: Options): readonly 
         const { reader, project } = setup;
         if (workType !== undefined && workType !== project.workType) return decline("work_type_mismatch");
         const ticket = await readTicket(reader, project, ticketRef);
-        if (!ticket.ok) return decline(ticket.error);
+        if (!ticket.ok) {
+          if (NO_ANSWER.includes(ticket.error)) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
+          return decline(ticket.error);
+        }
         const { connectorInstanceId, id, identifier, objective } = ticket.value;
         return storeCommand(
           submitIntake(

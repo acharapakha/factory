@@ -1,7 +1,8 @@
 // The item's stored transitions and stage checks on PostgreSQL. Run by packages/platform-db/tests/postgres.sh.
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
-import { type TransitionRecordRequest, validateItemId } from "@acharapakha/factory-contracts";
+import { type TransitionRecordRequest, validateChangeSummary, validateItemId } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import { acceptCommand, readWork, submitIntake } from "@acharapakha/factory-platform-db";
 import { clean, openProject, startRun } from "@acharapakha/factory-testkit/live-run";
 import { type PipelineOptions, pipelineActivities } from "../src/activities/index.ts";
@@ -141,34 +142,84 @@ test("a cancel is recorded with its command, and an unknown key is refused", asy
 });
 
 // Why: a stage without stored work must never go on to shipping, whatever its run reports.
-test("a stage passes only when each assignment ended with a stored change", async (t) => {
+test("a stage passes only when the last run of each assignment ended with a stored change", async (t) => {
   const project = await setup(t);
   const { projectId, asOwner, assess } = project;
-  const run = await startRun(project, "one");
-  const { itemId } = run;
-  const request = { projectId, itemId, traversalId: "traversal-one", stageId: "build", requestId: "req-1" };
-  const finding = { variant: "finding", findingId: "req-1", kind: "local_fix", reasonRef: "no_change_summary" };
-  const end = (tag: string) =>
+  const one = await startRun(project, "one");
+  const { itemId } = one;
+  let asked = 0;
+  const ask = (change: { traversalId?: string; acceptedRevisionRef?: string } = {}) => {
+    asked += 1;
+    return assess({
+      projectId,
+      itemId,
+      traversalId: "traversal-one",
+      stageId: "build",
+      requestId: `req-${asked}`,
+      ...change,
+    });
+  };
+  const isFinding = async () =>
+    assert.deepEqual(await ask(), {
+      variant: "finding",
+      findingId: `req-${asked}`,
+      kind: "local_fix",
+      reasonRef: "no_change_summary",
+    });
+  const end = (runId: string, tag: string) =>
     asOwner(
       "update public.run_fences set run_state=jsonb_build_object('runId',run_id,'tag',$2::text) where run_id=$1",
-      [run.runId, tag],
+      [runId, tag],
     );
-  await end("completed");
-  assert.deepEqual(await assess(request), finding);
+  const setHead = (runId: string, head: string) =>
+    asOwner("update public.runs set head_revision=$2 where run_id=$1", [runId, head]);
+  const summarize = (headRevision: string) => {
+    const summary = {
+      repository: "repo",
+      baseRevision: "b".repeat(40),
+      headRevision,
+      truncated: false,
+      files: [{ path: "a.ts", status: "modified", additions: 1, deletions: 0, binary: false }],
+      diffRef: `diff-${headRevision}`,
+      diffDigest: digest(["diff", headRevision]),
+      commitCount: 1,
+      labels: clean,
+    };
+    const hash = digest({ ...summary, labels: { ...clean } });
+    assert.ok(validateChangeSummary(summary));
+    return asOwner("insert into public.change_summaries values ($1,$2,$3,decode($4,'hex'),$5)", [
+      projectId,
+      itemId,
+      headRevision,
+      hash.slice(7),
+      JSON.stringify(summary),
+    ]);
+  };
+  const [first, second] = ["1".repeat(40), "2".repeat(40)];
+  await end(one.runId, "completed");
+  await isFinding();
   // A head without its summary is no evidence either.
-  await asOwner("update public.runs set head_revision='head' where run_id=$1", [run.runId]);
-  assert.deepEqual(await assess(request), finding);
-  await asOwner("insert into public.change_summaries values ($1,$2,'head',decode(repeat('ab',32),'hex'),'{}')", [
-    projectId,
-    itemId,
-  ]);
-  await end("failed");
-  assert.deepEqual(await assess(request), finding);
-  await end("completed");
-  assert.equal((await assess(request)).variant, "passed");
-  await assert.rejects(assess({ ...request, traversalId: "traversal-old" }), final("stale_revision"));
+  await setHead(one.runId, first);
+  await isFinding();
+  await summarize(first);
+  await end(one.runId, "failed");
+  await isFinding();
+  await end(one.runId, "completed");
+  assert.equal((await ask()).variant, "passed");
+  await assert.rejects(ask({ traversalId: "traversal-old" }), final("stale_revision"));
   // Nothing here can prove an acceptance, so a shipped stage goes to a person.
-  assert.equal((await assess({ ...request, acceptedRevisionRef: "rev-1" })).variant, "escalated");
+  assert.equal((await ask({ acceptedRevisionRef: "rev-1" })).variant, "escalated");
+
+  // A later run did the work again. What the first one stored says nothing about its result. Its ID sorts first.
+  await asOwner("update public.turns set reserved=false where run_id=$1", [one.runId]);
+  const later = await startRun(project, "late", { assignment: "one", item: "one", traversal: "one" });
+  assert.ok(later.runId < one.runId);
+  await end(later.runId, "completed");
+  await isFinding();
+  await setHead(later.runId, second);
+  await isFinding();
+  await summarize(second);
+  assert.equal((await ask()).variant, "passed");
 });
 
 test("a shipped stage passes on its stored acceptance", async (t) => {
