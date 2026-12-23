@@ -20,9 +20,12 @@ import {
   recordCapacityPool,
   recordItemManifest,
   recordItemTransition,
+  recordRunTransition,
   recordRuntimeRelease,
   recordStageRuntime,
+  recordTurnUsage,
   relayOnce,
+  reserveTurn,
 } from "@acharapakha/factory-platform-db";
 import { clean, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
@@ -47,6 +50,7 @@ async function setup(t: TestContext) {
     import { commandBindings } from "./src/bindings/commands.ts";
     import { startHttp } from "./src/bindings/http.ts";
     import { intakeBindings } from "./src/bindings/intake.ts";
+    import { spendBindings } from "./src/bindings/spend.ts";
     import { workBindings } from "./src/bindings/work.ts";
     import { clientAuth, itemSource } from "./tests/fixtures/items-service.ts";
     const { FACTORY_APP_PASSWORD, POSTGRES_PORT, PROJECT } = process.env;
@@ -58,6 +62,7 @@ async function setup(t: TestContext) {
     const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth(PROJECT) }, [
       ...intakeBindings({ db, servingBuild: "test", source: async () => source }),
       ...workBindings(db, "test"),
+      ...spendBindings(db),
       ...commandBindings(db),
     ]);
     console.log(server.address().port);
@@ -460,6 +465,94 @@ test("a missing workflow ends its item only after the server's retention", async
   assert.equal((await relay(missing))?.state, "delivered");
   assert.equal((await owner.getWorkReason(id)).endReason, "workflow_gone");
   assert.equal((await readRunState(context, runId))?.state.tag, "cancelled");
+});
+
+// Why: time and tokens are what the owner pays with. Another item's, a member's look or a wait must not get in.
+test("the owner sees agent time and tokens of an item, and how many turns have none", async (t) => {
+  const project = await setup(t);
+  const { owner, member, context, asOwner, projectId } = project;
+  const one = await startRun(project, "one", { item: "used" });
+  const again = await one.replace();
+  await one.resume(again);
+  const adoption = { variant: "adopt_native_resume", turn: one.logicalTurn, priorFence: one.fence } as const;
+  const { assignmentId } = one;
+  await reserveTurn(context, { projectId, assignmentId, fence: again, requestId: "adopt", adoption }, testRunRules);
+  // The next run moves the item on, so the first one is continued before it.
+  const silent = await startRun(project, "silent", { item: "used" });
+  const other = await startRun(project, "other");
+  const count = (run: typeof one, generation: number, outputTokens: number) =>
+    recordTurnUsage(context, {
+      runId: run.runId,
+      generation,
+      turn: run.logicalTurn.logicalTurnSeq,
+      newInputTokens: 15,
+      cachedInputTokens: 1000,
+      outputTokens,
+    });
+  await count(one, one.fence.generation, 20);
+  await count(one, again.generation, 7);
+  await count(other, other.fence.generation, 500);
+
+  await recordCapacityPool(context, {
+    poolId: "pool",
+    hostId: "host",
+    profileId: "profile",
+    provider: "local",
+    providerAccountRef: "account",
+    totalSlots: 9,
+    updatedAt: now,
+  });
+  const slot = (id: string, run: typeof one, granted: string | null, released: string | null, reason: string | null) =>
+    asOwner(
+      `insert into public.capacity_reservations(project_id,request_id,run_id,attempt_id,generation,reservation_id,pool_id,granted_at,released_at,release_reason)
+       values ($1,$2,$3,$4,$5,$2,'pool',now()-$6::interval,now()-$7::interval,$8)`,
+      [projectId, id, run.runId, run.fence.attemptId, run.fence.generation, granted, released, reason],
+    );
+  await slot("done", one, "3 hours", "2 hours", "ended");
+  await slot("waits", one, null, null, null);
+  await slot("held", silent, "10 minutes", null, null);
+  await slot("other", other, "9 hours", "1 hour", "ended");
+
+  const spend = await owner.getSpend(one.itemId, "own");
+  const quantity = (name: string) => spend.quantitiesByUnit.find(({ unit }) => unit === name)?.quantity;
+  const seconds = quantity("agent_seconds") ?? 0;
+  assert.ok(seconds >= 4200 && seconds < 4260, String(seconds));
+  assert.deepEqual(
+    ["turns", "turns_without_tokens", "new_input_tokens", "cached_input_tokens", "output_tokens"].map(quantity),
+    [2, 1, 30, 2000, 27],
+  );
+  // No cost is recorded. That must never look like a cost of zero.
+  assert.deepEqual([spend.totalsByCurrency, spend.completeness, spend.gaps], [[], "incomplete", ["unavailable_cost"]]);
+  assert.equal(spend.unavailableComponents.length, 2);
+
+  // The runner of a run that was killed gave no slot back. The run's last fact is its end, not the moment of this look.
+  const causation = { variant: "root", correlationId: "root" } as const;
+  const end = { projectId, runId: silent.runId, workflowId: `run/${silent.runId}`, effectSeq: 1, causation } as const;
+  await recordRunTransition(
+    context,
+    { ...end, fromState: "requested", toState: "cancelled" },
+    () => ({ event: { type: "run_cancelled" } as const }),
+    testRunRules,
+    {
+      eventId: "silent-ends",
+      contexts: [{ kind: "run", id: silent.runId }],
+      labels: clean,
+      provenance: project.provenance("silent-ends", clean),
+      causation,
+      servingBuild: "test",
+    },
+  );
+  await asOwner(
+    "update public.fact_feed set committed_at=now()-interval '5 minutes' where project_id=$1 and aggregate_id=$2",
+    [projectId, silent.runId],
+  );
+  const after = await owner.getSpend(one.itemId, "own");
+  const ended = after.quantitiesByUnit.find(({ unit }) => unit === "agent_seconds")?.quantity ?? 0;
+  assert.ok(ended >= 3900 && ended < 3960, String(ended));
+
+  await assert.rejects(member.getSpend(one.itemId, "own"), problem("access_denied"));
+  await assert.rejects(owner.getSpend("item-none", "own"), problem("access_denied"));
+  await assert.rejects(owner.getSpend(one.itemId, "chain"), problem("invalid_request"));
 });
 
 // Why: a member may look. What spends the owner's money or ends the owner's work is the owner's to decide.

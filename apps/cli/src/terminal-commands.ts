@@ -7,7 +7,7 @@ import type { Outcome, Verb } from "./index.ts";
 import { startVerb } from "./intake.ts";
 import { commandLine, PROGRAM } from "./program.ts";
 import { digest, ID } from "./receipt-store.ts";
-import { type OpenApproval, type Progress, type Reason, workText } from "./status-text.ts";
+import { type OpenApproval, type Progress, type Reason, type Usage, workText } from "./status-text.ts";
 
 type Commands = ReturnType<typeof createCommands>;
 
@@ -32,6 +32,15 @@ async function waitingApprovals(
   } catch (error) {
     if (error instanceof ApiError) return null;
     throw error;
+  }
+}
+
+/** What the item has used. Only the owner may see it. Whatever goes wrong here, the rest of the status stands. */
+async function usageOf(client: Client, itemId: string, call: Parameters<Client["getSpend"]>[2]): Promise<Usage | null> {
+  try {
+    return await client.getSpend(itemId, "own", call);
+  } catch {
+    return null;
   }
 }
 
@@ -348,6 +357,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
             }
           }
           const approvals = operations.includes("GetInbox") ? await waitingApprovals(client, id, call) : null;
+          const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
           return {
             status: "ok",
             data: {
@@ -355,8 +365,17 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
               ...reason,
               ...progress,
               waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
+              usage,
             },
-            text: workText({ work, reason, progress, approvals, readable: operations.includes(READ_CHANGE), project }),
+            text: workText({
+              work,
+              reason,
+              progress,
+              approvals,
+              usage,
+              readable: operations.includes(READ_CHANGE),
+              project,
+            }),
           };
         });
       },

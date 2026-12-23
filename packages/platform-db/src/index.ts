@@ -115,6 +115,7 @@ export {
   readTurnOrigin,
   readTurnSeal,
   recordRunTransition,
+  recordTurnUsage,
   reserveTurn,
 } from "./repositories/runs.ts";
 export {
