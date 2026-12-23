@@ -63,7 +63,10 @@ function tasksOf({ runs }: Work): WorkStatus["tasks"] {
 async function statusOf(context: ProjectContext, itemId: WorkStatus["itemId"]): Promise<WorkStatus | undefined> {
   const work = await readWork(context, itemId);
   if (!work) return undefined;
-  const { item, intake, traversal } = work;
+  const { item, movedAt, intake, traversal } = work;
+  // Before its first transition the item is where its start put it, so the start's time counts.
+  const begins = !item && neverBegan(work) === undefined ? intake?.record.sourceEvent.observedAt : undefined;
+  const lastTransitionAt = movedAt?.toISOString() ?? begins;
   const workTypeId = item?.workType ?? intake?.workType;
   return {
     projectId: context.projectId,
@@ -71,6 +74,7 @@ async function statusOf(context: ProjectContext, itemId: WorkStatus["itemId"]): 
     revision: String(item?.revision ?? 0),
     status: item?.status ?? (neverBegan(work) === undefined ? "received" : "failed"),
     ...(workTypeId !== undefined && { workTypeId }),
+    ...(lastTransitionAt !== undefined && { lastTransitionAt }),
     ...(traversal?.traversalSeq !== undefined && {
       stage: { stageId: traversal.stageId, traversalSeq: traversal.traversalSeq, state: "unknown" },
     }),

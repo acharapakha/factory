@@ -115,6 +115,9 @@ test("a ticket starts once, and only its project sees it", async (t) => {
 
   const status = await owner.getWorkStatus(id);
   assert.deepEqual([status.status, status.revision, status.tasks.variant], ["received", "0", "unknown"]);
+  // Without a time nobody could tell a start of a moment ago from one that no worker takes up.
+  const waited = Date.now() - Date.parse(status.lastTransitionAt ?? "");
+  assert.ok(waited >= 0 && waited < 60_000, status.lastTransitionAt);
   for (const hidden of [
     () => stranger.getWorkStatus(id),
     () => stranger.getCommand("one"),
@@ -171,6 +174,13 @@ test("status and reason follow the stored item, and stop, resume and cancel are 
   });
   const work = await owner.getWorkStatus(id);
   assert.deepEqual([work.status, work.revision, work.stage?.stageId], ["running", "2", "ship"]);
+  // The owner sees since when: the time of the last move, not of one before it.
+  const [last] = await asOwner(
+    "select committed_at as at from public.fact_feed where project_id=$1 and event_id='move-2'",
+    [projectId],
+  );
+  assert.ok(last?.at instanceof Date);
+  assert.equal(work.lastTransitionAt, last.at.toISOString());
   assert.deepEqual(await owner.getWorkReason(id), { projectId, itemId: id, ciWaitUntil });
 
   const [stopId, resumeId, cancelId, runId]: unknown[] = ["stop-1", "resume-1", "cancel-1", "run-1"];

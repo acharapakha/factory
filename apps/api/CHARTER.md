@@ -3,6 +3,7 @@ kind: app
 name: api
 purpose: Start the HTTP service and bind operations to feature handlers.
 imports:
+  - connector-artifacts-fs
   - connector-client-auth-file
   - connector-github
   - connector-linear-agent
@@ -48,7 +49,7 @@ The HTTP binding accepts an injected request-bound client authenticator. Without
 Set `PGHOST` to serve items. Then `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_SECRETS_ROOT` must name a working database, as for the factory tools, or the process does not start. Without `PGHOST` these operations are refused.
 
 - `SubmitIntake` reads the ticket and stores its start with the receipt. A repeat of the command answers from storage. While the tracker gives no answer (a limit, a timeout, an outage), nothing is stored and the caller can repeat the command. Until something supplies a project's setup, each start is declined with `project_not_set_up`.
-- `GetWorkStatus` answers what is stored and says `unknown` for the rest. `GetWorkReason` has why the item ended and until when it waits for CI. `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks or the code host, or (`resume`) for a person who lets its stopped run go on. It reads what the broker and the slots recorded, and asks the code host nothing.
+- `GetWorkStatus` answers what is stored and says `unknown` for the rest. `lastTransitionAt` is the time of the last transition, or of the start while there is none. `GetWorkReason` has why the item ended and until when it waits for CI. `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks or the code host, or (`resume`) for a person who lets its stopped run go on. It reads what the broker and the slots recorded, and asks the code host nothing.
 - `StopWork`, `ResumeWork` and `CancelWork` store the command for the item's workflow, which decides. `GetCommand` shows the answer. Only a person who owns the project can start, stop, resume or cancel. A member can read.
 - `GetCapabilities` lists the projects the client has a grant on. A project has no stored name yet, so it is called `project-<projectId>`.
 - Every other command on an item is not registered, so clients report that it is not available.
@@ -93,7 +94,9 @@ If a command crashes, first confirm that no login command is running. Then remov
 
 ### Approvals
 
-`approvalBindings({ repositories, owner, approvalCode, credentials, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge`, `GetApprovalQuestion` and `SubmitApprovalDecision`. `owner` is the person with the first login. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
+`approvalBindings({ repositories, owner, approvalCode, credentials, files, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge`, `GetApprovalMark`, `GetApprovalQuestion` and `SubmitApprovalDecision`. `owner` is the person with the first login. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
+
+`FACTORY_DATA_ROOT` names the folder where the runner keeps the exact changes. With it the service also binds `GetEntryEvidence`, which gives the owner the change an approval is bound to before anything is pushed. Without it that operation is not offered. The service only reads there.
 
 `FACTORY_APPROVAL_CODE` says whether approving a merge needs a code. The local launcher takes it from the project file.
 

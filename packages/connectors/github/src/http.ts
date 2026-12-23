@@ -25,6 +25,17 @@ export function isTimeout(error: CodeHostError): boolean {
   return error.kind === "unavailable" && error.statusCode === null && error.reason === "GitHub request timed out";
 }
 
+const NO_COMMIT = "GitHub has no such commit";
+
+/** Whether the host said that it doesn't have the very commit whose checks were asked for. */
+export function isNoCommit(error: CodeHostError): boolean {
+  return error.kind === "unavailable" && error.statusCode === 422 && error.reason === NO_COMMIT;
+}
+
+/** The commit of a read of its check runs or check suites. */
+const checkedCommit = (url: string) =>
+  /\/commits\/([0-9a-f]{40}|[0-9a-f]{64})\/check-(?:runs|suites)(?:\?|$)/.exec(url)?.[1];
+
 export function apiBase(value: string): CodeHostResult<string> {
   try {
     const url = new URL(value);
@@ -110,6 +121,13 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
             (typeof value.message === "string" && /\bpull request already exists\b/i.test(value.message)));
         if (duplicate(error) || (record(error) && Array.isArray(error.errors) && error.errors.some(duplicate)))
           return fail({ kind: "ambiguous", operation: "open_pr", reason: "pr_already_exists_reconcile" });
+        return rejected(response, now());
+      }
+      const commit = method === "GET" && response.status === 422 ? checkedCommit(url) : undefined;
+      if (commit !== undefined) {
+        // GitHub answers 422 to other things too. Only the message tells them apart.
+        const error: unknown = await response.json().catch(() => null);
+        if (record(error) && error.message === `No commit found for SHA: ${commit}`) return unavailable(NO_COMMIT, 422);
         return rejected(response, now());
       }
       if (!response.ok) {

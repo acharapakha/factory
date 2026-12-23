@@ -72,6 +72,8 @@ test("desk links and actions name exactly the published desk reads and writes", 
       !path.startsWith(base) ||
       // Read only between a session's own challenge and its answer, so no entry links to it.
       path.endsWith("/approvals/{id}/question") ||
+      // Says more about an approval that an entry already links to.
+      path.endsWith("/approvals/{id}/mark") ||
       !/^(inbox|approvals|human-steps|pipelines\/\{id\}\/answers|work\/\{id\}\/(conversation|drafts|commands))(\/|$)/.test(
         path.slice(base.length),
       )
@@ -161,6 +163,7 @@ test("scoped reads reject unrelated or indirect results", async (t) => {
       fixture("human-desk/ApprovalView/replacement"),
       fixture("human-desk/ApprovalChallenge/basic"),
       fixture("human-desk/ApprovalQuestion/basic"),
+      fixture("human-desk/ApprovalMark/basic"),
     ].map((v) => (v === evidence ? attachmentResponse(v) : Response.json(v))),
   );
   const runId = "other";
@@ -174,6 +177,7 @@ test("scoped reads reject unrelated or indirect results", async (t) => {
   await assert.rejects(client.getApproval("appr-0"), /Invalid response target/);
   await assert.rejects(client.getApprovalChallenge("other"), /Invalid response target/);
   await assert.rejects(client.getApprovalQuestion("other"), /Invalid response target/);
+  await assert.rejects(client.getApprovalMark("other"), /Invalid response target/);
 });
 
 // Why: losing the reviewed revision would authorize stale writes across clients.
@@ -459,6 +463,15 @@ test("evidence requires an attachment with the declared decoded length", async (
   );
   for (let i = 0; i < 3; i++)
     await assert.rejects(client.getEntryEvidence("entry-2", "diff-1"), /Invalid API response/);
+});
+
+// Why: the check of a long answer used to run out of stack, so a large change could not be read at all.
+test("evidence may be as large as a stored change", () => {
+  const value = fixture("human-desk/DeskEvidence/basic");
+  const bytes = Buffer.alloc(8 * 1_048_576 - 1, "a").toString("base64");
+  assert.equal(contracts.validateDeskEvidence({ ...value, bytes }), true);
+  for (const wrong of [`${bytes}A`, `${bytes.slice(0, -4)}A===`, "A", "AB=", "AB=A", "===="])
+    assert.equal(contracts.validateDeskEvidence({ ...value, bytes: wrong }), false, wrong.slice(-6));
 });
 
 test("approval actions bind to the reviewed scope and state", () => {

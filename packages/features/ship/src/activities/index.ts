@@ -5,8 +5,10 @@ import type { GateHost } from "./bind.ts";
 import { planShip } from "./plan.ts";
 import type { ShipStore } from "./types.ts";
 
+/** Tells the app which changed files need their texts in the gate's facts. */
+export { contentMatters } from "@acharapakha/factory-domain/policy";
 export type { GateHost } from "./bind.ts";
-export { acceptedLookup, type ShipResolver, shipStore } from "./store.ts";
+export { acceptedLookup, type ShipResolver, shipStore, takenBack } from "./store.ts";
 export type { AssessmentRecord, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
 export function shipActivities(store: ShipStore, host: GateHost) {

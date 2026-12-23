@@ -34,7 +34,7 @@ cp deploy/local/project.example.yaml ~/.factory/project.yaml
 
 Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. Linear doesn't show the organization's ID. Write `linear:agent:unknown:unknown`: the first start then stops at step `ticket_tracker` and names the right value. Put it into the file and start again. The file holds no password. The first start asks Linear whether the organization and the teams are right.
 
-Until you start the first ticket you can correct the file as often as you like. After that the project keeps it, except for the line `approvalCode`.
+Until you start the first ticket you can correct the file as often as you like. After that the project keeps it, except for the lines `approvalCode` and `criticalPaths`.
 
 ## 3. Start
 
@@ -72,6 +72,20 @@ If you run it again, it warns you first. Going on replaces the entry in your aut
 You can change the line whenever you like, also while a ticket is open. It counts from the next start. Without the line the factory asks for a code. If the code should be there and its file is missing or damaged, the factory doesn't start. It never goes on without the code by itself.
 
 With `approvalCode: false`, don't open the API's port to other machines, for example with a tunnel. The factory can't see one, and whoever has your login could then approve from there.
+
+## Critical changes
+
+Some changes can't be taken back. The card then begins with `MAKE A CRITICAL CHANGE` and says why. Fixed rules decide that: they look for changes to stored data, removed or changed parts of a published contract, a package version to publish, workflow jobs that can act outside the repository, local actions, private text, and questions that are still open. A change to these rules counts too. No rule judges whether a change is right. An install script in a `package.json` counts as ordinary code, because the tests of a change can run any code as well: look at it in the review.
+
+`approve <approval> --yes <digest> --unless-critical` approves only a change that no rule calls critical. This is a promise of the program that asks: whoever has your login can leave the option out.
+
+To add files of your own, write one line into `~/.factory/project.yaml`. It counts from the next start and for changes that are checked after it:
+
+```yaml
+criticalPaths: ["infra/**", "src/billing/**"]
+```
+
+For a pull request that the factory didn't make, `node scripts/critical-changes.ts <base> <head>` applies the same rules to two commits. Run it from a checkout of the target branch. Exit code 0 means not critical, 1 critical, and 2 unknown.
 
 ## When something is missing
 
@@ -155,7 +169,7 @@ export FACTORY_TOKEN="$(FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api
 node apps/cli/src/main.ts --project <projectId> start <ticket>
 ```
 
-`status <item>` tells how far it is, and at the end whether it was delivered, failed (and why) or cancelled. `approve <approval>` shows the change and asks for your yes, or for your code if you want one. Nothing is merged before that. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. After it the change is shipped: it is merged when the checks are green. If a check fails, the item waits up to 30 minutes for a new run of it: `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. The whole wait ends after two hours. A merge that is already being sent then can still land up to two minutes later, and `status` says so. `stop <item>` ends what the agent does now, and the item then waits for you. `resume <item>` lets it go on: the agent starts its step again from the beginning, without the files and commits from before the stop. If it had finished the step, its result counts. Resume only while the runner runs, because a step that finds none fails after a minute. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
+`status <item>` says what happens now and since when, then what comes next and whether somebody has to act. At the end it says whether the ticket was delivered, failed (and why) or cancelled. `diff <approval>` prints the exact change before anything is pushed. `approve <approval>` shows what would be done and asks for your yes, or for your code if you want one. Nothing is merged before that. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. For an agent that answers for you, add `--unless-critical`: see "Critical changes". After the approval the change is shipped: it is merged when the checks are green. If a check fails, the item waits up to 30 minutes for a new run of it: `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. The whole wait ends after two hours. A merge that is already being sent then can still land up to two minutes later, and `status` says so. `stop <item>` ends what the agent does now, and the item then waits for you. `resume <item>` lets it go on: the agent starts its step again from the beginning, without the files and commits from before the stop. If it had finished the step, its result counts. Resume only while the runner runs, because a step that finds none fails after a minute. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
 
 ## Good to know
 

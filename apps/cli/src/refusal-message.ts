@@ -36,10 +36,27 @@ const MESSAGES = new Map<string, string>([
   ["receipt_mismatch", "The receipt does not match the stored command."],
   ["approval_closed", "This approval request is closed."],
   ["approval_unavailable", "The decision is unavailable. Review the current request and its evidence."],
+  ["no_change", "This approval has no single change of files to show."],
+  [
+    "change_unreadable",
+    "The stored change could not be read: it is missing or damaged, or the service can't reach it. Nothing of it is shown. Don't approve what you can't read.",
+  ],
+  [
+    "change_differs",
+    "What the service sent is not the change that this approval is bound to. Nothing of it is shown. Don't approve it.",
+  ],
   ["approval_cancelled", "Approval cancelled."],
   [
     "approval_digest_differs",
     "The digest after --yes is not the digest of this request. Nothing was approved. Read the card above first.",
+  ],
+  [
+    "approval_critical",
+    "This change is critical, for the reasons at the top of the card. Nothing was approved. Only the owner should decide it, without --unless-critical.",
+  ],
+  [
+    "approval_critical_unknown",
+    "Nobody can say whether this change is critical. Nothing was approved. Only the owner should decide it, without --unless-critical.",
   ],
   [
     "approval_code_required",
@@ -60,7 +77,7 @@ const MESSAGES = new Map<string, string>([
   ["no_open_run", "The item has no such open run. The status command lists its runs."],
   [
     "no_stopped_run",
-    "The item has no such stopped run, so there is nothing to let go on. The status command lists its runs.",
+    "The item has no such stopped run, so there is nothing to let go on. The status command says what happens now.",
   ],
   ["request_failed", "The API request failed."],
 ]);
