@@ -218,6 +218,16 @@ describe("the ship stage", () => {
     });
   });
 
+  // Why: the database can be gone for a while just when the merge is done. The item must not end before GitHub is asked.
+  test("a merge whose answers get lost for an hour is still found", async () => {
+    const { host, fakes } = codeHost(["green"], { merge: 60 });
+    await lab.item({ stagePlans }, fakes, async (item) => {
+      await approve(item, "appr-1");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.deepEqual(host.sent, MERGED);
+    });
+  });
+
   // Why: an unclear step is settled only by evidence. A probe answer that got lost must not make the next one useless,
   // so the reconciliation names the evidence that did arrive.
   test("an unclear step is reconciled with the evidence that arrived, after lost and empty probes", async () => {
@@ -962,7 +972,7 @@ describe("the ship stage", () => {
         // A step nobody knows to be sent is not probed, and its request keeps its attempt ID.
         if (reason.startsWith("dispatch_")) assert.equal(item.inputs("effect.probe.v1").length, 0);
         const asks = item.inputs("effect.dispatch.v1");
-        if (reason === "dispatch_unanswered") assert.deepEqual(asks, Array(5).fill(asks[0]));
+        if (reason === "dispatch_unanswered") assert.deepEqual(asks, Array(125).fill(asks[0]));
         if (reason === "dispatch_access_denied") assert.equal(asks.length, 1);
       });
     });

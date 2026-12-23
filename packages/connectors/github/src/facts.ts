@@ -766,24 +766,34 @@ export interface MergeRule {
   readonly requiresUpToDate: boolean | null;
 }
 
-/** An administrator may still be allowed to bypass the rule. */
+/**
+ * An administrator may still be allowed to bypass the rule. Unlike before a merge, a source that may not be read isn't
+ * taken for one that asks for nothing.
+ */
 export async function fetchMergeRule(session: ReadSession, branch: string): Promise<MergeRule | CodeHostUnknownFact> {
+  const path = encodeRefPath(branch);
+  const [rules, classic] = await Promise.all([
+    session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`),
+    session.get(`${session.repoUrl}/branches/${path}`),
+  ]);
   const required = await fetchRequiredChecks(session, branch);
   if ("reason" in required) return required;
-  if (required.length === 0) return { requiresChecks: false, requiresUpToDate: false };
-  const path = encodeRefPath(branch);
-  const rules = await session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`);
-  const asked = (rules.ok ? rules.value.flat() : []).filter(
-    (rule) => record(rule) && rule.type === "required_status_checks",
-  );
+  const requiresChecks = required.length > 0;
   const strict = (rule: unknown) =>
-    record(rule) && record(rule.parameters) && rule.parameters.strict_required_status_checks_policy === true;
-  if (asked.some(strict)) return { requiresChecks: true, requiresUpToDate: true };
-  const classic = await session.get(`${session.repoUrl}/branches/${path}/protection/required_status_checks`);
-  if (classic.ok)
-    return { requiresChecks: true, requiresUpToDate: record(classic.value.body) && classic.value.body.strict === true };
-  // Without a classic protection the answer is the same 404 as without the right to see it.
-  return { requiresChecks: true, requiresUpToDate: asked.length > 0 && is404(classic.error) ? false : null };
+    record(rule) &&
+    rule.type === "required_status_checks" &&
+    record(rule.parameters) &&
+    rule.parameters.strict_required_status_checks_policy === true;
+  if (requiresChecks && rules.ok && rules.value.flat().some(strict)) return { requiresChecks, requiresUpToDate: true };
+  if (!rules.ok) return unknownFact(mapErrorReason(rules.error));
+  if (!classic.ok) return unknownFact(mapErrorReason(classic.error));
+  const { body } = classic.value;
+  const own = record(body) && record(body.protection) ? body.protection.required_status_checks : undefined;
+  if (own == null || (record(own) && own.enforcement_level === "off"))
+    return { requiresChecks, requiresUpToDate: false };
+  const detail = await session.get(`${session.repoUrl}/branches/${path}/protection/required_status_checks`);
+  if (!detail.ok) return { requiresChecks, requiresUpToDate: null };
+  return { requiresChecks, requiresUpToDate: record(detail.value.body) && detail.value.body.strict === true };
 }
 
 async function fetchBranchProtection(

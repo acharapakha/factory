@@ -22,6 +22,7 @@ import {
   check,
   covers,
   failedChecks,
+  hasMerged,
   invalidate,
   noteFailure,
   reservation,
@@ -131,7 +132,7 @@ async function reserve(
   deps: BrokerDependencies,
   tx: BrokerTransaction,
   request: StepDispatchRequest,
-): Promise<StepDisposition | { send: Send; startedAt: Instant }> {
+): Promise<StepDisposition | { send: Send; startedAt: Instant; merged: boolean }> {
   const op = operation(tx, request);
   const { stepId, dispatchAttemptId, approval: key } = request;
   const prior = op.attempts.find((a) => a.request.dispatchAttemptId === dispatchAttemptId);
@@ -201,6 +202,7 @@ async function reserve(
     const recoveryRef = moved ? BASE_MOVED : failed;
     return Object.assign(refuse(reason), recoveryRef === undefined ? {} : { recoveryRef });
   }
+  const merged = hasMerged(op, planned, attempt.snapshot);
   const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path);
   // A step has one use. The released one of an earlier attempt is taken again.
   const others = grant.rows.filter((r) => r.stepScopeDigest !== key.stepScopeDigest || r.state !== "released");
@@ -208,7 +210,7 @@ async function reserve(
   op.approvalId = key.approvalId;
   const startedAt = deps.clock.now();
   move(op, stepId, { type: "dispatch_started", at: startedAt });
-  return { send, startedAt };
+  return { send, startedAt, merged };
 }
 
 // Every other response may follow a mutation, including a rate limit.
@@ -304,7 +306,9 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
   const { operationId, stepId } = request;
   const reserved = await deps.store.transaction(operationId, (tx) => reserve(deps, tx, request));
   if (!("send" in reserved)) return reserved;
-  const { send, startedAt } = reserved;
+  const { send, startedAt, merged } = reserved;
+  let until: string | null = null;
+  const isOver = () => until !== null && deps.clock.now() >= Date.parse(until);
 
   const key = required(request.approval, "missing_approval");
   const stopped = await deps.store.transaction(operationId, async (tx) => {
@@ -317,9 +321,9 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       return rejectWrite(op, attempt, grant, "approval_not_usable");
     // The answer to an earlier attempt came after its use was released. This use stands for that write.
     if (answered(op, stepId)) return succeed(op, attempt, grant);
-    // An ask can lie in the queue until the time that the owner was told is over.
-    const until = await tx.waitsUntil(request.scope);
-    if (until !== null && deps.clock.now() >= Date.parse(until)) {
+    // An ask can lie in the queue until the time that the owner was told is over. That says nothing about a merge that is done.
+    until = merged ? null : await tx.waitsUntil(request.scope);
+    if (isOver()) {
       settleInvocation(grant, attempt, false);
       move(op, stepId, { type: "call_never_left" });
       return wait(attempt, CI_PENDING);
@@ -330,7 +334,7 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
 
   let result: CodeHostResult<WriteReceipt> | undefined;
   // A sender that was held up must not act once its absence may count as proof.
-  const late = deps.clock.now() - startedAt > CALL_LEAVES_WITHIN_MS;
+  const late = deps.clock.now() - startedAt > CALL_LEAVES_WITHIN_MS || isOver();
   try {
     if (!late) result = await send();
   } catch {
@@ -371,7 +375,7 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       if (receipt(op, stepId).tag === "proposed") return wait(attempt, awaited);
       // Past the limit of attempts the step is with the owner.
       attempt.reason = kind;
-      attempt.answer = answer(request, "denied");
+      attempt.answer = { ...answer(request, "denied"), ...(failed !== undefined && { recoveryRef: failed }) };
       return attempt.answer;
     }
     return succeed(op, attempt, grant);

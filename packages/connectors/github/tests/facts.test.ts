@@ -979,6 +979,26 @@ describe("connector-github liveFacts", () => {
       rule(true, null),
     ],
     ["what can't be read", { ...bare, [rulesPath]: json({}, 502) }, { status: "unknown", reason: "upstream_error" }],
+    [
+      "rulesets that may not be read",
+      { ...bare, [rulesPath]: json({}, 403) },
+      { status: "unknown", reason: "missing_permission" },
+    ],
+    [
+      "a branch that may not be read next to a ruleset with only checks",
+      { [rulesPath]: json([checksRule(false)]), [classicPath]: json({}, 403) },
+      { status: "unknown", reason: "missing_permission" },
+    ],
+    [
+      "a ruleset that asks for everything next to a branch that may not be read",
+      { [rulesPath]: json([checksRule(true)]), [classicPath]: json({}, 403) },
+      rule(true, true),
+    ],
+    [
+      "a ruleset with only checks next to a classic protection that only an administrator sees",
+      { [rulesPath]: json([checksRule(false)]), [classicPath]: classic, [strictPath]: json({}, 404) },
+      rule(true, null),
+    ],
   ] as const) {
     test(`merge rule: ${label}`, async () => {
       const { host, repo } = createFactsHost(fullOrgRoutes(routes));
