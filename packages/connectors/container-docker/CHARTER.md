@@ -29,6 +29,7 @@ The host also removes those directories; the connector never does. On Linux the 
 - `dockerRuntime(options)` returns the port's `ContainerRuntime`, or an error if the sandbox profile or an option is invalid.
   - `proxyContainerId` names the only container outside this connector that may join a sandbox network.
   - `LogOptions.since` is in Unix seconds.
+  - A read may take 10 seconds. Creating, starting, connecting, killing and removing may take 60, because a busy machine can be that slow and a failed preparation ends a run. `timeoutMs` replaces both. A new sandbox has 30 seconds to become ready.
   - `reconcileContainer` compares a container with the request this instance last sent. After a restart it answers `conflict` until the caller repeats its create.
   - `logs` returns a resource's own output unscanned, since the port gives it no scanner.
 - `dockerProfile(options)` turns a checked specification into Docker request bodies. It creates nothing.

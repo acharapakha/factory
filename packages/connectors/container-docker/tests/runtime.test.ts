@@ -61,6 +61,8 @@ class Daemon {
   readonly networks = new Map<string, Json>();
   readonly on = new Map<string, (request: EngineRequest) => [status: number, body?: unknown]>();
   info: Json = { ID: "engine", SecurityOptions: ["name=seccomp"] };
+  /** Holds an answer back. */
+  delay: (call: string) => Promise<void> | undefined = () => undefined;
   /** Changes what a container inspection reports. */
   tamper: (container: Json) => void = () => {};
   /** The exit code and output of an exec. The readiness check runs as an exec too. */
@@ -74,6 +76,7 @@ class Daemon {
     const { method, path } = request;
     this.calls.push(`${method} ${path}`);
     const known = [...this.on].find(([prefix]) => `${method} ${path}`.startsWith(prefix));
+    await this.delay(`${method} ${path}`);
     const [statusCode, body] = known ? known[1](request) : this.#answer(request);
     const stream = isJson(body) && Symbol.asyncIterator in body;
     return {
@@ -311,6 +314,33 @@ test("a skill changed after the create stops the start", async (t) => {
   const refused = error(await runtime.start(id, scope));
   assert.ok(refused.kind === "policy_violation" && refused.rule === "skills");
   assert.ok(!daemon.did(`POST /containers/${id}/start`));
+});
+
+// Why: a run whose container can't be prepared fails for good, and a busy machine can take longer than any read does.
+test("creating and starting may take 15 seconds, reading may not", async (t) => {
+  const { daemon, runtime } = setup(t, { keeperReadyTimeoutMs: 5000 });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const held: string[] = [];
+  const slow = (calls: RegExp) => {
+    daemon.delay = (call) => {
+      if (!calls.test(call)) return undefined;
+      held.push(call.replace(/[0-9a-f]{64}/, "id").replace(/\?.*/, ""));
+      const answer = new Promise<void>((resolve) => setTimeout(resolve, 15_000));
+      queueMicrotask(() => t.mock.timers.tick(15_000));
+      return answer;
+    };
+  };
+  slow(/^POST/);
+  const { id } = value((await sandbox(runtime)).box);
+  value(await runtime.start(id, scope));
+  for (const call of ["POST /networks/create", "POST /containers/create", "POST /containers/id/start"])
+    assert.ok(held.includes(call), call);
+  slow(/^GET \/containers/);
+  assert.deepEqual(error(await runtime.inspect(id, scope)), {
+    kind: "timeout",
+    operation: "inspectContainer",
+    timeoutMs: 10_000,
+  });
 });
 
 // Why: an ID alone must not reach another owner's object, whatever its own labels say.

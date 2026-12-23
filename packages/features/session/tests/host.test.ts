@@ -548,28 +548,71 @@ test("a lost tool command forces removal and reports the failed close", async (t
   assert.deepEqual(f.steps.slice(-6), ["remove-sandbox", "empty", "remove-empty", "network", "workspace", "view"]);
 });
 
+/** The command `print` writes this text. */
+function printing(f: ReturnType<typeof fixtureHost>, text: () => string) {
+  const { exec } = f.options.containers;
+  f.options.containers.exec = async (id, owner, command, ...rest) => {
+    const done = await exec(id, owner, command, ...rest);
+    if (!done.ok || !command.argv.includes("print")) return done;
+    const stdout = (async function* () {
+      yield Buffer.from(text());
+    })();
+    return { ok: true, value: { ...done.value, stdout } };
+  };
+}
+
+// Why: the program can end while the host still checks what a command wrote. A turn that is sealed then would keep
+// its result although it showed a protected value, and one that failed would be repeated.
+for (const end of ["waits", "fails"])
+  test(`a turn that ${end} during a check of an answer ends by what the check finds`, async (t) => {
+    const f = fixtureHost(t);
+    printing(f, () => email);
+    const checking = Promise.withResolvers<void>();
+    const gone = Promise.withResolvers<void>();
+    const { output } = f.options;
+    let contained = 0;
+    f.options.output = (receipt) => ({
+      ...output(receipt),
+      // The first call is for the answer. A failed turn also withholds its transcript.
+      contain: async () => {
+        if (contained++ > 0) return;
+        checking.resolve();
+        await gone.promise;
+      },
+    });
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      void callTool(f, "print")
+        .finally(gone.resolve)
+        .catch(() => {});
+      await checking.promise;
+      yield end === "waits"
+        ? { type: "turn.completed", stopReason: "waiting" }
+        : { type: "error", errorClass: "transient", detail: "output_cut_off" };
+    };
+    const a = await f.open();
+    await a.ready();
+    await assert.rejects(a.run(execution).finally(gone.resolve), lost("protected_value_shown"));
+    const found = await a.read();
+    assert.ok(found.variant === "found" && found.loss?.reason === "protected_value_shown");
+    await a.end();
+  });
+
 // Why: whoever printed a protected value has it in the container and could write it into a commit in another form. The
 // login of the run's own proxy is in the container's environment, so listing that must not cost the whole turn.
 test("an answer with a protected value ends the turn, and the proxy's login is only withheld", async (t) => {
   for (const [printed, ends] of [
     [() => email, true],
     [(env: Record<string, string>) => JSON.stringify(env), false],
+    // The middle is dropped, so the two ends are checked one by one.
+    [(env: Record<string, string>) => `${JSON.stringify(env)}${"x ".repeat(500_000)}${email}`, true],
   ] as const) {
     const f = fixtureHost(t);
     f.options.proxy = { containerId: "proxy", settingsFile: join(f.root, "settings.json") };
     f.options.repository = async () => ({ path: f.workspace, hosts: ["registry.npmjs.org"] });
     f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
     f.state.head = "1".repeat(40);
-    const { exec } = f.options.containers;
-    f.options.containers.exec = async (id, owner, command, ...rest) => {
-      const done = await exec(id, owner, command, ...rest);
-      if (!done.ok || !command.argv.includes("print")) return done;
-      const text = printed({ ...f.sandboxes[0]?.env });
-      const stdout = (async function* () {
-        yield Buffer.from(text);
-      })();
-      return { ok: true, value: { ...done.value, stdout } };
-    };
+    printing(f, () => printed({ ...f.sandboxes[0]?.env }));
     let answer = "";
     f.state.turn = async function* () {
       yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };

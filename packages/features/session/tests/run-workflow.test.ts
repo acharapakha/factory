@@ -987,6 +987,38 @@ test("ignores an early successor before provider failover", async () => {
   });
 });
 
+// Why: the agent has the value, so trying again would show it again. The owner has to learn that this was the reason.
+for (const told of ["by the turn", "by its journal only"])
+  test(`a protected value in an output ends the run at once, told ${told}`, async () => {
+    const f = fixture();
+    const loss = {
+      kind: "runtime_error",
+      errorClass: "fatal",
+      submissionPhase: "unknown",
+      reason: "protected_value_shown",
+    } as const;
+    f.fakes["session.runTurn.v1"] = async (i) => {
+      f.executions.push(i);
+      const reported = told === "by the turn" ? loss : { ...loss, errorClass: "transient", reason: "lost" };
+      throw ApplicationFailure.nonRetryable("lost", "turn_lost", reported);
+    };
+    f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
+      const [lost] = f.executions;
+      assert.ok(lost && told === "by its journal only");
+      const { journalRef: journalId, journalDigest: digest } = completion(lost);
+      const { fence, batchId } = lost;
+      return {
+        ...{ variant: "found", projectId, runId, logicalTurn, fence, batchId, journalId, digest },
+        ...{ phase: "lost", loss },
+      } as const;
+    };
+    await assert.rejects(lab.run(f), endedWith("protected_value_shown", /protected value/));
+    assert.equal(f.executions.length, 1);
+    assert.equal(states(f).at(-1), "failed");
+    assert.equal(f.abandonments.length, 1);
+    assert.ok(f.releases.length);
+  });
+
 // Why: control owns the deadline decision even when its clock lags behind workflow time.
 test("backs off when a deadline check still returns open", async () => {
   const f = fixture();

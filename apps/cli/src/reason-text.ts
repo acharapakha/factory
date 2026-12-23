@@ -19,6 +19,10 @@ const REASONS = new Map<string, string>([
   ["acceptance_not_recorded", "The change was merged, but this could not be recorded. Check the repository."],
   ["stage_assessment_escalated", "The result of a stage could not be confirmed. Check the repository."],
   ["task_failed_after_retries", "The agent failed too often."],
+  [
+    "protected_value_shown",
+    "The agent met a value that must stay secret, such as a login or the address of your account. The output was withheld, and the work was stopped. Find out how the value got into the repository or the commands before you start the ticket again.",
+  ],
   ["run_needs_another_provider", "The run had to change its provider, which is not supported yet."],
   ["workflow_failed", "The factory failed while it worked on this item."],
   ["owner_cancelled", "You cancelled it."],
