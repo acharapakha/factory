@@ -281,10 +281,20 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
         if (args.length !== 1 || id === undefined || !ID.test(id))
           return { status: "usage", message: "use factory status <item>" };
         return commands.read(project, ["GetWorkStatus"], async ({ client, operations }, call) => {
-          const work = await client.getWorkStatus(id, call);
-          const approvals = operations.includes("GetInbox") ? await waitingApprovals(client, id, call) : null;
+          let work = await client.getWorkStatus(id, call);
+          let reason: Partial<Reason> = {};
           // A server from before this read says nothing about reasons.
-          const reason = operations.includes("GetWorkReason") ? await client.getWorkReason(id, call) : {};
+          if (operations.includes("GetWorkReason")) {
+            // The reason names no revision. It belongs to the status only when the item did not move around it.
+            for (let tries = 1; ; tries += 1) {
+              const before = work.revision;
+              reason = await client.getWorkReason(id, call);
+              work = await client.getWorkStatus(id, call);
+              if (work.revision === before) break;
+              if (tries === 3) return { status: "refused", code: "request_failed" };
+            }
+          }
+          const approvals = operations.includes("GetInbox") ? await waitingApprovals(client, id, call) : null;
           return {
             status: "ok",
             data: { ...work, ...reason, waitingApprovals: approvals },

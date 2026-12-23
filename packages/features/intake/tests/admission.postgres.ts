@@ -80,6 +80,16 @@ test("an admission stores the ticket text and the fetched base once", async (t) 
   assert.equal(Buffer.from(files.get(digest) ?? []).toString(), text);
 });
 
+// Why: a store that can never keep the text would otherwise be asked again without an end, and the project stays taken.
+test("a ticket text that can't be stored refuses the start and keeps the reason", async (t) => {
+  const { context, admission } = await setup(t);
+  const put = async () => ({ ok: false, error: { kind: "unsupported", message: "no atomic rename" } }) as const;
+  const refused = { variant: "dismissed", reasonRef: "ticket_not_stored" };
+  assert.deepEqual(await admission({ files: { put } })(), refused);
+  assert.deepEqual(await admission({})(), refused);
+  assert.equal((await readItemIntake(context, "item-1"))?.record.rejectionRef, "ticket_not_stored");
+});
+
 // Why: work on an old state of the repository would conflict or undo others' work, and nobody would know why.
 test("a failed fetch refuses the start and keeps the reason", async (t) => {
   const { context, admission, texts } = await setup(t);

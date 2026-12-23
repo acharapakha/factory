@@ -15,7 +15,7 @@ import {
   readReceipt,
   readWork,
   recordItemTransition,
-  StorageRefusal,
+  StorageError,
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
 
@@ -43,12 +43,12 @@ function fail(code: "invalid_request" | "stale_revision", message: string): neve
   throw ApplicationFailure.nonRetryable(message, code);
 }
 
-/** A stored refusal is final. Anything else, such as a database outage, can be tried again. */
+/** What storage refuses for good fails for good. Anything else, such as a database outage, can be tried again. */
 async function settle<T>(work: Promise<T>): Promise<T> {
   try {
     return await work;
   } catch (error) {
-    if (error instanceof StorageRefusal) throw ApplicationFailure.nonRetryable(error.message, error.code);
+    if (error instanceof StorageError && error.final) throw ApplicationFailure.nonRetryable(error.message, error.code);
     throw error;
   }
 }
@@ -118,11 +118,9 @@ export function pipelineActivities({ context, producer, servingBuild, closeAppro
       return (await isAccepted?.({ ...request, acceptedRevisionRef }))
         ? { variant: "passed", evidence: { ...evidence, acceptedRevisionRef } }
         : { variant: "escalated", findingId: requestId };
-    const { runs } = work;
-    const finished = new Set(
-      runs.filter((run) => run.phase === "completed" && run.headRevision !== null).map((run) => run.assignmentId),
-    );
-    return runs.length > 0 && runs.every((run) => finished.has(run.assignmentId))
+    // Only the run that worked last counts: what an earlier one stored is not the result the workflow accepted.
+    const last = [...new Map(work.runs.map((run) => [run.assignmentId, run])).values()];
+    return last.length > 0 && last.every((run) => run.phase === "completed" && run.headRevision !== null)
       ? { variant: "passed", evidence }
       : { variant: "finding", findingId: requestId, kind: "local_fix", reasonRef: NO_CHANGE_SUMMARY };
   }

@@ -24,6 +24,7 @@ const REASONS = new Map<string, string>([
   ["cancelled_after_merge", "You cancelled it after the change was merged."],
   // Why a start was refused.
   ["source_update_failed", "The repository could not be updated, so the work had no current state to start from."],
+  ["ticket_not_stored", "The text of the ticket could not be stored. Check the factory's file folder."],
   ["start_not_delivered", "The start could not be delivered. Start the ticket again."],
   ["open_item", "Another ticket of this project is still at work. Wait for its end or cancel it."],
   ["project_not_set_up", "This project is not set up for tickets."],

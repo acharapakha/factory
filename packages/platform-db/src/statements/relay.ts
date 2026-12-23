@@ -19,12 +19,17 @@ interface Claim {
   intent: ({ kind: "dispatch" } & Dispatch) | { kind: "wake"; topic: string; eventId: string };
 }
 
+/** A command waits for the start of its item. Sent before it, the command would find no workflow and be refused for good. */
 export const claim = declare<[string, number, number | null], Claim>(
   "callback",
   `with due as (
-    select project_id,id from public.outbox
+    select project_id,id from public.outbox c
     where project_id=$1 and state=1 and ($3::smallint is null or kind=$3) and next_try<=statement_timestamp()
       and (claim_until is null or claim_until<=statement_timestamp())
+      and (contract is distinct from 'urn:factory:pipeline:OwnerCommand:1' or not exists (
+        select from public.outbox s where s.project_id=c.project_id and s.target_ref=c.target_ref and s.state=1
+        and s.contract='urn:factory:pipeline:BoundIntakeSignal:1'
+      ))
     order by next_try,id limit 1 for update skip locked
   )
   update public.outbox o set claim_id=gen_random_uuid(),

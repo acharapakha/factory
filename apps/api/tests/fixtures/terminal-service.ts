@@ -117,11 +117,16 @@ export function terminalFixture(scenario: string) {
     }),
     visibleProjects: () => [{ projectId: approval.projectId, name: "one" }],
   };
+  let reads = 0;
   const bindings: Binding[] = [
     [
       "GetWorkStatus",
       () => {
         const { value } = readFixture("work/WorkStatus/waiting") as { value: object };
+        reads += 1;
+        // The item ends right after the first read.
+        if (scenario === "ends-meanwhile")
+          return { ...value, revision: reads === 1 ? "1" : "2", status: reads === 1 ? "running" : "failed" };
         return scenario === "unknown"
           ? { ...value, stage: undefined, tasks: { variant: "unknown" }, spend: { variant: "unknown" } }
           : value;
@@ -132,7 +137,7 @@ export function terminalFixture(scenario: string) {
       () => ({
         projectId: "proj-1",
         itemId: "item-1",
-        ...(scenario === "ended" && { endReason: "ci_failed" }),
+        ...((scenario === "ended" || (scenario === "ends-meanwhile" && reads > 1)) && { endReason: "ci_failed" }),
         ...(scenario === "ci-wait" && { ciWaitUntil: "2026-01-02T05:04:05.000Z" }),
         ...(scenario === "new-reason" && { endReason: "from_a_newer_server" }),
       }),

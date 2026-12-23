@@ -12,7 +12,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
-import { recordItemTransition } from "@acharapakha/factory-platform-db";
+import { recordItemTransition, relayOnce } from "@acharapakha/factory-platform-db";
 import { clean, now, openProject } from "@acharapakha/factory-testkit/live-run";
 import { principal } from "./fixtures/client-sessions.ts";
 
@@ -83,6 +83,8 @@ const problem = (code: string) => (error: unknown) => error instanceof ApiError 
 // Why: this is all the owner sees of a start. Two items for one ticket, or another tenant's item, must not come of it.
 test("a ticket starts once, and only its project sees it", async (t) => {
   const { start, owner, stranger } = await setup(t);
+  // The tracker gave no answer. That must not settle the command, so its repeat gets one.
+  await assert.rejects(start("slow", "EX-4"), problem("POLICY_STORE_UNAVAILABLE"));
   const [one, two] = await Promise.all([start("one"), start("two")]);
   const id = one.resultingRef?.id ?? "";
   assert.match(id, /^item-/);
@@ -96,6 +98,8 @@ test("a ticket starts once, and only its project sees it", async (t) => {
 
   assert.deepEqual((await start("three", "EX-3")).decline?.recovery, { variant: "ref", recoveryRef: "closed_ticket" });
   assert.deepEqual((await start("four", "EX-2")).decline?.recovery, { variant: "ref", recoveryRef: `open_item:${id}` });
+
+  assert.deepEqual((await start("slow", "EX-4")).decline?.recovery, { variant: "ref", recoveryRef: `open_item:${id}` });
 
   const status = await owner.getWorkStatus(id);
   assert.deepEqual([status.status, status.revision, status.tasks.variant], ["received", "0", "unknown"]);
@@ -187,9 +191,38 @@ test("status and reason follow the stored item, and stop and cancel are handed t
   });
   assert.deepEqual(sent("cancel")?.preconditions, { expectedRevision: "2", reason: "not needed any more" });
 
+  // Before its start has arrived, an item has no workflow, and a command would be refused for good.
+  const relay = async () => {
+    let sent: string | undefined;
+    const targets = {
+      check: async () => "absent" as const,
+      dispatch: async ({ contract }: { contract: string }) => {
+        sent = contract;
+        return contract.includes("OwnerCommand") ? ("uncertain" as const) : ("delivered" as const);
+      },
+      publishWake: async () => {},
+    };
+    await relayOnce(context, targets, undefined, "dispatch");
+    return sent;
+  };
+  const retryStart = (wait: string) =>
+    asOwner(
+      "update public.outbox set next_try=now()+$2::interval where project_id=$1 and contract='urn:factory:pipeline:BoundIntakeSignal:1'",
+      [projectId, wait],
+    );
+  await retryStart("1 hour");
+  assert.equal(await relay(), undefined);
+  await retryStart("0");
+  assert.equal(await relay(), "urn:factory:pipeline:BoundIntakeSignal:1");
+  assert.equal(await relay(), "urn:factory:pipeline:OwnerCommand:1");
+
   await move({ fromState: "running", toState: "failed", reasonRef: "ci_wait_exhausted" });
   assert.equal((await owner.getWorkStatus(id)).status, "failed");
-  assert.deepEqual(await owner.getWorkReason(id), { projectId, itemId: id, endReason: "ci_wait_exhausted" });
+  assert.deepEqual(await owner.getWorkReason(id), {
+    projectId,
+    itemId: id,
+    endReason: "ci_wait_exhausted",
+  });
 });
 
 // Why: a member may look. What spends the owner's money or ends the owner's work is the owner's to decide.
