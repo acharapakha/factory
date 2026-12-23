@@ -36,7 +36,7 @@ import {
   type WorkEffect,
 } from "@acharapakha/factory-domain/work";
 import { ApplicationFailure, condition, ParentClosePolicy, uuid4, WorkflowIdReusePolicy } from "@temporalio/workflow";
-import { commandRefusal, isOver, leaseRelease, runEnded } from "./decisions.ts";
+import { commandRefusal, failureLeadsOn, isOver, leaseRelease, runEnded } from "./decisions.ts";
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
 import type { EndReason } from "./reasons.ts";
@@ -413,9 +413,11 @@ export class ItemRun {
       return;
     }
     // The owner has to find out how the value got there, so the item says it.
-    if (task && "runId" in task && task.runId === runId && endedBy(error, "protected_value_shown")) {
-      this.state.unfinishable = "protected_value_shown";
-      return;
+    for (const type of ["protected_value_shown", "protected_value_unchecked"] as const) {
+      if (task && "runId" in task && task.runId === runId && endedBy(error, type)) {
+        this.state.unfinishable = type;
+        return;
+      }
     }
     // Every new run would meet the same thing. The detail tells the owner, or the factory's makers, what was seen.
     for (const type of ["unknown_frame", "program_mismatch"] as const) {
@@ -432,12 +434,10 @@ export class ItemRun {
   /** The work type goes on to another stage when this one fails, so no run's failure ends the item. */
   #mayFail(): boolean {
     const stageId = this.state.stage?.traversal.stageId;
-    return this.state.workDefinition.edges.some(
-      ({ from, onOutcome, to }) => from === stageId && onOutcome === "escalated" && to.variant === "stage",
-    );
+    return stageId !== undefined && failureLeadsOn(this.state.workDefinition, stageId) !== undefined;
   }
 
-  /** Ends the runs of a stage whose time is over. Each task then fails with its run. */
+  /** Ends the runs of a stage whose time is over. Each run sees to it that it ends within minutes. */
   async endRuns(causeRef: Id): Promise<void> {
     for (const [runId] of this.openRuns()) await this.commandRun(runId, "cancel", { causeRef });
   }

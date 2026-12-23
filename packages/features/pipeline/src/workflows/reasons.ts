@@ -46,6 +46,7 @@ const REASONS = [
   "no_change_summary",
   "run_needs_another_provider",
   "protected_value_shown",
+  "protected_value_unchecked",
   "stage_assessment_escalated",
   "route_needs_a_choice",
   "successful_end_without_a_pass",

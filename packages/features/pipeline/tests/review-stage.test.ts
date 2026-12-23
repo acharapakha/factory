@@ -67,15 +67,19 @@ describe("the shipped type with a review", () => {
     });
   });
 
+  const limited = (profile: string) => reviewed(profile, { timeLimitMs: 30 * 60_000 });
+  const cancels = async (item: Item) =>
+    (await item.sent()).filter(({ payload }) => JSON.stringify(payload).includes("stage_time_over"));
+
   // Why: at the provider's limit a run waits until the limit resets, which can take days.
-  test("a review is ended when its time is over, not before, and the owner is asked", async () => {
-    await lab.item(reviewed("held", { timeLimitMs: 30 * 60_000 }), {}, async (item) => {
+  test("a review is ended after 30 minutes, not before and not later, and the owner is asked", async () => {
+    await lab.item(limited("held"), {}, async (item) => {
       const { runs } = await item.until("the review runs", reviewRuns);
       const [runId = ""] = Object.keys(runs);
-      await item.sleep("10 minutes");
+      await item.sleep("29 minutes");
       assert.deepEqual((await item.state()).runs, runs);
-      await item.sleep("3 hours");
-      await delivers(item);
+      assert.deepEqual(await item.sent(), []);
+      await item.sleep("2 minutes");
       assert.deepEqual(await item.sent(), [
         {
           to: `run/${runId}`,
@@ -83,6 +87,59 @@ describe("the shipped type with a review", () => {
           payload: { projectId: PROJECT, kind: "cancel", causeRef: "stage_time_over" },
         },
       ]);
+      await delivers(item);
     });
   });
+
+  // Why: the time bounds how long an agent may work on the change, and a pause must not hand it more.
+  test("a pause doesn't lengthen the time of a review", async () => {
+    await lab.item(limited("held"), {}, async (item) => {
+      await item.until("the review runs", reviewRuns);
+      await item.command({ variant: "pause" });
+      await item.sleep("29 minutes");
+      assert.equal((await cancels(item)).length, 0);
+      await item.sleep("2 minutes");
+      assert.equal((await cancels(item)).length, 1);
+      const { item: paused, stage: at } = await item.until("the run ended", ({ runs }) => !Object.keys(runs).length);
+      assert.equal(paused.tag, "paused");
+      assert.equal(at?.traversal.stageId, "review");
+      await item.command({ variant: "resume" });
+      await delivers(item);
+    });
+  });
+
+  // Why: nothing of the review may still work when the change ships, and what it says after its time is not a review.
+  test("the item waits for the end of a review that is over, and doesn't count its late result", async () => {
+    const assessed: string[] = [];
+    const counting: Fakes = {
+      "pipeline.assessStage.v1": async ({ requestId, ...stageOf }) => {
+        assessed.push(stageOf.stageId);
+        return { variant: "passed", evidence: { ...stageOf, assessmentRef: requestId, outputs: [], checkpoints: [] } };
+      },
+    };
+    await lab.item(limited("lingers"), counting, async (item) => {
+      await item.until("the review runs", reviewRuns);
+      await item.sleep("29 minutes");
+      await item.sleep("2 minutes");
+      assert.equal((await cancels(item)).length, 1);
+      assert.equal((await item.state()).stage?.traversal.stageId, "review");
+      await item.finishRun("review-1");
+      await delivers(item);
+      assert.ok(assessed.includes("implement"));
+      assert.ok(!assessed.includes("review"));
+    });
+  });
+
+  for (const [profile, reasonRef] of [
+    ["shows_late", "protected_value_shown"],
+    ["unchecked", "protected_value_unchecked"],
+  ] as const)
+    test(`a review that is over and then ends with ${reasonRef} ends the item`, async () => {
+      await lab.item(limited(profile), {}, async (item) => {
+        await item.until("the review runs", reviewRuns);
+        await item.sleep("29 minutes");
+        await item.sleep("2 minutes");
+        assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef });
+      });
+    });
 });

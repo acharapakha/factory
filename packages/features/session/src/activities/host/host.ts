@@ -186,15 +186,19 @@ export async function createSessionHost(options: SessionHostOptions) {
     implementActivity("session.provision.v1", (request) => serial(() => provision(request))),
     implementActivity("session.runTurn.v1", (request) => serial(() => runTurn(request))),
     // Control can give a turn up while it still ends here. Only its end shows whether another try is allowed.
-    implementActivity("session.readJournal.v1", (request) =>
-      serial(async () => {
+    implementActivity("session.readJournal.v1", (request) => {
+      const { runId, fence, originalAttemptId } = request;
+      // Only a stop asks under the turn's own attempt. The activity's cancel comes with a heartbeat, so it can be late.
+      if (active?.receipt.runId === runId && fence.attemptId === originalAttemptId && isCurrent(active.receipt, fence))
+        executing?.abort();
+      return serial(async () => {
         try {
           return await readJournal(host, request);
         } catch {
           throw failure("journal_unavailable");
         }
-      }),
-    ),
+      });
+    }),
     implementActivity("session.teardown.v1", async (request) => {
       const { sessionId, projectId, assignmentId, runId, fence } = request;
       const matches = (p: Prepared) =>

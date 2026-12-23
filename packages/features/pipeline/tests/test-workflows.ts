@@ -19,7 +19,7 @@ const finish = defineSignal("test.finish");
 /**
  * `profileId` picks the behaviour: `held` runs until told, `checks_in` until its check-in is released, `gives_up` and
  * `breaks` fail, `lingers` runs until told even when it is cancelled, `moves` needs another provider, `shows` met a
- * protected value, any other completes.
+ * protected value, `shows_late` and `unchecked` say so only when they are cancelled, any other completes.
  */
 async function run({ runId, profileId, assignmentId }: RunStart): Promise<RunOutcome> {
   let told: "finish" | "cancel" | null = null;
@@ -42,6 +42,13 @@ async function run({ runId, profileId, assignmentId }: RunStart): Promise<RunOut
   if (profileId === "gives_up") return { variant: "failed", runId, cause: "recovery_exhausted" };
   if (profileId === "held") await condition(() => told !== null);
   if (profileId === "lingers") await condition(() => told === "finish");
+  if (profileId === "shows_late" || profileId === "unchecked") {
+    await condition(() => told === "cancel");
+    throw ApplicationFailure.nonRetryable(
+      "ended",
+      profileId === "unchecked" ? "protected_value_unchecked" : "protected_value_shown",
+    );
+  }
   if (told === "cancel") return { variant: "cancelled", runId };
   return { variant: "completed", runId, resultRef: `res_${assignmentId}` };
 }

@@ -42,7 +42,7 @@ import {
 import type { loadPacks } from "@acharapakha/factory-platform/packs";
 import { type ProjectContext, readItemIntake, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
-import { type ShippingOptions, shipping } from "./shipping.ts";
+import { type ShippingOptions, shipping, writesIn } from "./shipping.ts";
 
 type Handlers = { readonly [N in ActivityName]?: ActivityHandler<N> };
 type Packs = Awaited<ReturnType<typeof loadPacks>>;
@@ -125,11 +125,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
   const { catalogue, common, roles, workTypes, shippedPacks } = packs;
   const settings = { context, machineId, workTypes, defaults };
   const snapshot: AssemblyHost["snapshot"] = (identity, request) => takeSnapshot(settings, identity, request);
-  const writes = (workType: string | null | undefined, stageId: string) => {
-    const type = workTypes.find(({ definition }) => definition.typeId === workType);
-    const role = type?.stageBindings.find((binding) => binding.stageId === stageId)?.primaryRole;
-    return roles.find(({ roleId }) => roleId === role)?.writeAccess !== "none";
-  };
+  const writes = writesIn(workTypes, roles);
   const resolver = shipping({ ...options, workTypes, writes });
   return [
     assessCheckInActivity,
