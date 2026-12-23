@@ -1,18 +1,11 @@
-import { runWorkers } from "@acharapakha/factory-platform/temporal";
-import { calledActivities, controlActivities } from "./bindings/activities.ts";
-import { controlRegistrations, parseWorkerConfig } from "./bindings/worker.ts";
+import { serve } from "./bindings/service.ts";
+import { parseWorkerConfig } from "./bindings/worker.ts";
 
+const report = (line: string) => process.stderr.write(`${line}\n`);
 try {
-  const config = parseWorkerConfig(process.env);
-  await runWorkers(
-    config.temporalAddress,
-    {
-      namespaceMode: config.namespaceMode,
-      registrations: await controlRegistrations(config, controlActivities, calledActivities),
-    },
-    () => process.stdout.write(`Worker ready for ${config.projectIds.join(", ")}\n`),
-  );
+  await serve(parseWorkerConfig(process.env), report);
 } catch (error) {
-  process.stderr.write(`Worker stopped: ${error instanceof Error ? error.message : String(error)}\n`);
-  process.exitCode = 1;
+  report(`Worker stopped: ${error instanceof Error ? error.message : String(error)}`);
+  // Not by exit code alone: a call that still waits for something that is gone would keep the process alive.
+  process.exit(1);
 }

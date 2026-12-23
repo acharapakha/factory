@@ -227,6 +227,17 @@ export const committedTurn = declare<[string, string], C.CommittedTurn>(
     return outcome;
   },
 );
+/** What the run's result turn left behind: the ID of its journal on the host. */
+export const runResult = declare<[string], string>(
+  "callback",
+  `select checkpoint->'outcome'->>'resultRef' as result from public.turns
+ where run_id=$1 and checkpoint->'outcome'->>'turnOutcome'='result' and checkpoint->'outcome'->>'resultRef' is not null
+ order by logical_turn_seq desc limit 1`,
+  ({ result }) => {
+    if (!C.validateId(result)) throw new Error("Invalid checkpoint");
+    return result;
+  },
+);
 export const endTokens = declare<[string], void>("callback", "select public.end_run_tokens($1)", () => {});
 export const adopt = declare<[string, number, number, string, string, Buffer | null], boolean>(
   "callback",

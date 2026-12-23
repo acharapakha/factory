@@ -5,10 +5,12 @@ import { read as approval } from "../statements/approvals.ts";
 import { summary } from "../statements/assemblies.ts";
 import { read as effect } from "../statements/effects.ts";
 import * as items from "../statements/items.ts";
+import { runResult } from "../statements/runs.ts";
 import { lastSnapshot } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
+import { intakeOf } from "./intakes.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
 
@@ -23,6 +25,12 @@ export function reads(tx: Tx, projectId: string) {
   };
   return Object.freeze({
     item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
+    /** The ticket of an item and where its work starts from. */
+    intake: async (itemId: string) => (await intakeOf(tx, known(itemId))) ?? null,
+    traversalRuns: (itemId: string, traversalId: string) =>
+      tx.query(items.traversalRuns, known(itemId), known(traversalId)),
+    /** The journal of the turn that gave the run's result. */
+    runResult: async (runId: string) => (await tx.query(runResult, known(runId)))[0] ?? null,
     stageOutputs: (itemId: string) => tx.query(items.outputs, known(itemId)),
     settingsLayer: async (source: Source) => (await latest(tx, projectId, source)) ?? null,
     /** The settings last resolved for the project on this machine. */

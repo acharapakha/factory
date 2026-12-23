@@ -3,6 +3,7 @@ import type {
   CommonPackDefaults,
   ComponentRef,
   Digest,
+  ProjectConfiguration,
   RoleDefinition,
   RuntimeManifest,
   SettingsValues,
@@ -11,6 +12,9 @@ import type {
 } from "@acharapakha/factory-contracts";
 import { checkRules, validateRuntimeManifest } from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
+
+type Repository = Pick<ProjectConfiguration["repos"][number], "codeHostInstanceId" | "externalRepoId">;
 
 /** The factory tools a run can call. Every other tool the packs name is denied to the project. */
 export const SERVED_TOOLS: readonly string[] = [
@@ -123,6 +127,36 @@ export function runtimeManifest(
   const manifest: unknown = { manifestId, ...content, digest: digest({ manifestId, ...content }) };
   if (!validateRuntimeManifest(manifest) || checkRules(manifest).length > 0) throw new Error("Invalid runtime release");
   return manifest;
+}
+
+/**
+ * What this machine sets below every stored layer. Setup and the worker resolve with the same values, so a run gets
+ * what setup has checked.
+ */
+export const machineDefaults = (
+  { image, dataRoot }: { readonly image: string; readonly dataRoot: string },
+  pack: ResolutionInputs["pack"],
+): ResolutionInputs => ({
+  host: {
+    providers: {
+      claude: { adapter: "claude", image },
+      codex: { adapter: "disabled", image: "disabled" },
+      agy: { adapter: "disabled", image: "disabled" },
+    },
+    capabilities: [],
+    artifactsRoot: join(dataRoot, "artifacts"),
+    // No local model decides anything yet. The settings need a value all the same.
+    localDecisionEndpoint: "http://127.0.0.1:11434",
+    localDecisionModel: "none",
+  },
+  pack,
+});
+
+/** A repository on GitHub through the installed `gh`: `github:gh:<hostname>:<account>` and `<owner>:<name>`. */
+export function githubRepository({ codeHostInstanceId, externalRepoId }: Repository) {
+  const [, hostname, account] = /^github:gh:([^:]+):([^:]+)$/.exec(codeHostInstanceId) ?? [];
+  const [, owner, name] = /^([^:]+):([^:]+)$/.exec(externalRepoId) ?? [];
+  return hostname && account && owner && name ? { hostname, account, repo: { owner, name } } : undefined;
 }
 
 /** The host's bare copy of one repository. Two projects never share one, even with the same repository ID. */

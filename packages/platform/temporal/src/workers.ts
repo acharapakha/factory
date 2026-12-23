@@ -22,6 +22,7 @@ import {
   type WorkerOptions,
   type WorkflowBundleOption,
 } from "@temporalio/worker";
+import { DEPLOYMENT_NAME } from "./deployment.ts";
 import { verifyContract } from "./places.ts";
 import {
   assertNamespaceMode,
@@ -32,9 +33,6 @@ import {
   RouteMismatchError,
   WORKFLOW_TYPE,
 } from "./routes.ts";
-
-/** Worker deployment name used for pinned workflow builds. */
-export const DEPLOYMENT_NAME = "factory-worker" as const;
 
 /** The part of Temporal's activity context that the guard checks, and the client it takes away. */
 export interface ActivityContext {
@@ -318,20 +316,34 @@ export async function bundleWorkflows(workflowsPath: string): Promise<WorkflowBu
  * The life of a worker process: check the registrations, connect, run until a shutdown signal or
  * the first failure, then close the connection. The SDK stops the
  * workers on SIGINT and SIGTERM, also when the signal comes before they run. `onReady` is called once, when every
- * worker is connected and starts to take work.
+ * worker is connected and starts to take work. It may go on working beside them: when its promise rejects, the workers
+ * stop and that error is the reason.
  */
 export async function runWorkers(
   address: string,
   config: Omit<CreateWorkersConfig, "connection">,
-  onReady: () => void = () => {},
+  onReady: () => unknown = () => {},
 ): Promise<void> {
   planWorkers(config);
   const connection = await NativeConnection.connect({ address });
   try {
     const group = await createWorkers({ ...config, connection });
-    const stopped = group.run();
-    onReady();
-    await stopped;
+    let stopped = false;
+    const running = group.run().finally(() => {
+      stopped = true;
+    });
+    const failures: unknown[] = [];
+    const beside = (async () => onReady())().catch((error: unknown) => {
+      // Work that ends because the workers have stopped is no failure.
+      if (stopped) return;
+      failures.push(error);
+      group.shutdown();
+    });
+    await running;
+    if (failures.length > 0) {
+      await beside;
+      throw failures[0];
+    }
   } catch (error) {
     await connection.close().catch(() => {});
     throw error;

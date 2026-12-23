@@ -5,6 +5,8 @@ import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { type ActorRef, type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import {
+  githubRepository,
+  machineDefaults,
   parseProjectFile,
   repositoryPath,
   SERVED_TOOLS,
@@ -18,7 +20,6 @@ import { DamagedPacks, loadPacks } from "@acharapakha/factory-platform/packs";
 import { ensureProjectNamespace } from "@acharapakha/factory-platform/temporal";
 import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
 import { openDirectory, openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
-import type { CodeHostRepo } from "@acharapakha/factory-ports/code-host";
 import { Connection } from "@temporalio/client";
 import { clientAuth } from "./logins.ts";
 
@@ -70,22 +71,17 @@ async function ownerLogin(env: Env): Promise<ActorRef> {
   return actor;
 }
 
-/** GitHub through the installed `gh`: `github:gh:<hostname>:<account>`, with repositories as `<owner>:<name>`. */
-function githubRepo(host: string, external: string): { hostname: string; account: string; repo: CodeHostRepo } {
-  const [, hostname, account] = /^github:gh:([^:]+):([^:]+)$/.exec(host) ?? [];
-  const [, owner, name] = /^([^:]+):([^:]+)$/.exec(external) ?? [];
-  if (!hostname || !account || !owner || !name)
+type Repository = NonNullable<ReturnType<typeof githubRepository>>;
+function github(stored: Parameters<typeof githubRepository>[0]): Repository {
+  const found = githubRepository(stored);
+  if (!found)
     throw new SetupProblem(
       "A repository needs codeHostInstanceId github:gh:<hostname>:<account> and externalRepoId <owner>:<name>.",
     );
-  return { hostname, account, repo: { owner, name } };
+  return found;
 }
 
-async function copyFromGitHub(
-  { hostname, account, repo }: ReturnType<typeof githubRepo>,
-  branch: string,
-  path: string,
-) {
+async function copyFromGitHub({ hostname, account, repo }: Repository, branch: string, path: string) {
   const host = githubCodeHost({ gh: { hostname, account, allowedRepos: [repo] } });
   try {
     const copied = await host.mirrorRepository({ repo, branch, path });
@@ -150,28 +146,14 @@ async function setUp(file: string, env: Env, { namespace, copy }: Outside): Prom
   if (!/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/.test(workflowBuild))
     throw new SetupProblem("FACTORY_WORKFLOW_BUILD must be a version of letters, digits, dots, plus, hyphens.");
   const { catalogue, presets, shippedPacks, ...packs } = await loadPacks();
-  const defaults = {
-    host: {
-      providers: {
-        claude: { adapter: "claude", image },
-        codex: { adapter: "disabled", image: "disabled" },
-        agy: { adapter: "disabled", image: "disabled" },
-      },
-      capabilities: [],
-      artifactsRoot: join(folder, "artifacts"),
-      // No local model decides anything yet. The settings need a value all the same.
-      localDecisionEndpoint: setting(env, "FACTORY_DECISION_ENDPOINT", "http://127.0.0.1:11434"),
-      localDecisionModel: setting(env, "FACTORY_DECISION_MODEL", "none"),
-    },
-    pack: { common: packs.common, presets },
-  };
+  const defaults = machineDefaults({ image, dataRoot: folder }, { common: packs.common, presets });
   const parsed = parseProjectFile(text, defaults);
   if (!parsed.ok) {
     const { code, line } = parsed.error;
     throw new SetupProblem(`Project file, line ${line}: ${code === "project_secrets" ? projectSecrets : code}`);
   }
   const project = parsed.value;
-  for (const repo of project.configuration.repos) githubRepo(repo.codeHostInstanceId, repo.externalRepoId);
+  for (const repo of project.configuration.repos) github(repo);
 
   const secrets = fileSecretStore({ root: setting(env, "FACTORY_SECRETS_ROOT") });
   const database = async (role: "factory_app" | "factory_migrator") => {
@@ -204,11 +186,7 @@ async function setUp(file: string, env: Env, { namespace, copy }: Outside): Prom
           await mkdir(path, { recursive: true, mode: 0o700 });
       },
       copyRepository: (projectId, repo) =>
-        copy(
-          githubRepo(repo.codeHostInstanceId, repo.externalRepoId),
-          repo.baseRef,
-          repositoryPath(folder, projectId, repo.repoId),
-        ),
+        copy(github(repo), repo.baseRef, repositoryPath(folder, projectId, repo.repoId)),
       runtimeFacts: async () => ({
         ...(await claudeFacts(program, model)),
         sandboxImageDigest,

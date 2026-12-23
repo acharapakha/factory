@@ -1,6 +1,6 @@
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { validateActorRef } from "@acharapakha/factory-contracts";
-import { openRepositories, readiness } from "@acharapakha/factory-platform-db";
+import { keepReady, openRepositories, readiness } from "@acharapakha/factory-platform-db";
 
 /** Why the process can't start. The message names a setting and never its value. */
 export class StartError extends Error {}
@@ -37,14 +37,14 @@ export async function openDatabase(login: Awaited<ReturnType<typeof databaseLogi
   const ready = readiness("factory_app");
   if (!(await ready.selfCheck(login))) throw new StartError("The database is not ready");
   const db = openRepositories({ ...login, max, ready });
-  // The gate closes when its connection drops, and calls are refused. Open it again once the database is back.
-  const recheck = setInterval(() => {
-    if (!ready.open) ready.selfCheck(login).catch(() => {});
-  }, 5000).unref();
+  const stop = keepReady(ready, login, () => {
+    process.stderr.write("API stopped. The database did not come back\n");
+    process.exit(1);
+  });
   return {
     db,
     async close() {
-      clearInterval(recheck);
+      stop();
       await Promise.all([ready.close(), db.close()]);
     },
   };

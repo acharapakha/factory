@@ -10,7 +10,14 @@ import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { diff, type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
 import { isAlias, isMap, isNode, isScalar, LineCounter, parseDocument, visit } from "yaml";
 
-export { type Packs, type RuntimeFacts, repositoryPath, SERVED_TOOLS } from "../release.ts";
+export {
+  githubRepository,
+  machineDefaults,
+  type Packs,
+  type RuntimeFacts,
+  repositoryPath,
+  SERVED_TOOLS,
+} from "../release.ts";
 export {
   type SetupHost,
   type SetupInput,

@@ -125,7 +125,6 @@ node apps/api/src/main.ts project setup project.yaml
 | `FACTORY_WORKFLOW_BUILD`                                                  | The same as the worker's. The release names this build.                                                            |
 | `FACTORY_CLAUDE_PROGRAM`, `FACTORY_CLAUDE_MODEL`, `FACTORY_CLAUDE_EFFORT` | The installed program and the one model profile. The program is asked for its version only.                        |
 | `FACTORY_SANDBOX_IMAGE`                                                   | `<name>@sha256:<digest>`.                                                                                          |
-| `FACTORY_DECISION_ENDPOINT`, `FACTORY_DECISION_MODEL`                     | Optional. Nothing uses them yet.                                                                                   |
 
 In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login, and only the remote Git calls receive it.
 

@@ -3,7 +3,9 @@ kind: app
 name: worker
 purpose: Start control workers for project workflows and control activities.
 imports:
+  - connector-artifacts-fs
   - connector-github
+  - connector-secrets-file
   - contracts
   - feature-accounting
   - feature-check-in
@@ -11,14 +13,22 @@ imports:
   - feature-broker
   - feature-human-desk
   - feature-intake
+  - feature-messaging
   - feature-pipeline
+  - feature-projects
+  - feature-promotion
   - feature-recovery
   - feature-resources
+  - feature-scheduling
   - feature-session
+  - feature-settings
   - feature-ship
+  - kernel
   - platform-bus
   - platform-db
+  - platform-packs
   - platform-temporal
+  - ports/artifact-store
   - ports/code-host
 external:
   - { name: "@temporalio/workflow", verdict: direct, reason: Temporal's bundler resolves it from the bundle's entry }
@@ -32,22 +42,41 @@ Purpose: Start control workers for project workflows and control activities.
 
 ## Boundary
 
-Owns control-worker process startup, environment parsing, and binding the features' workflows and control activities onto per-project `control` queues. The workflows and activities themselves belong to the features.
+Owns the process of the control worker: its settings, its connections, and the binding of the features' workflows and control activities to one project's storage, files and code host. The workflows and activities themselves belong to the features. The worker runs on the same machine as the runner. It reads the runner's journals and mirrors there and writes only to the file store.
 
 ## Interface
 
-`pnpm start` reads `TEMPORAL_ADDRESS` (default `127.0.0.1:7233`), `FACTORY_PROJECTS` (comma-separated project IDs), optional `FACTORY_NAMESPACE_MODE` (default `per_project`; `shared` is refused at start), and optional `FACTORY_WORKFLOW_BUILD`, which pins workflows to that build. The process stops its workers on `SIGINT` and `SIGTERM`, and stops all of them when one fails.
+`pnpm start` serves the one project in `FACTORY_PROJECTS` until `SIGINT` or `SIGTERM`. It prints `Worker ready for <project ID>` when it takes work, and ends with exit code 1 and the reason when it can't go on.
 
+| Setting                                                                  | Meaning                                                                                    |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| `TEMPORAL_ADDRESS`                                                       | Default `127.0.0.1:7233`                                                                   |
+| `PGHOST`, `PGPORT`, `PGDATABASE`, `FACTORY_SECRETS_ROOT`                 | The database, and the folder with its password                                             |
+| `FACTORY_DATA_ROOT`                                                      | The runner's data folder                                                                   |
+| `FACTORY_HOST_ID`                                                        | This machine, as the runner names it. A project that was set up for another one is refused |
+| `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | As the project was set up. Another build or image is refused                               |
+
+- `src/bindings/service.ts` puts everything together. `serve(config, report, outside)` takes another code host for a test on this machine.
+- `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. **While a called activity has no entry, the worker refuses to start** and names it, because its caller would wait for ever. `tests/activities.test.ts` compares the list with the features' charters. Human steps and migrations are answered with a final refusal.
+- `src/bindings/shipping.ts` tells the ship gate and the broker about a change. All of it comes from storage, and from the mirror that the runner sealed.
+- `src/bindings/relay.ts` delivers what the other programs stored. Nobody listens for wakes: every reader asks again after a while.
 - `src/bindings/workflows.ts` lists the feature workflows and is the entry of the one workflow bundle.
 - `tests/ship-storage/` proves the ship gate and the broker together on PostgreSQL. `packages/platform-db/tests/postgres.sh` runs it on the database it has just migrated.
 - `tests/item-start.live.ts` takes one item from its stored start to a cancel, through the relay and a real Temporal server. The same script runs it when `TEMPORAL_ADDRESS` names one.
-- `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. A feature adds its own to the first list. **While a called activity has no entry, the worker refuses to start** and names each one, because its caller would wait for ever. Most are missing today; `tests/activities.test.ts` names them.
-- When every worker is connected, the process prints `Worker ready for <project IDs>`.
+
+## When something is gone
+
+A lost database is tried again. After a minute the worker ends with that reason. Delivery of stored requests pauses meanwhile.
+
+## Limits of this version
+
+- One project with one repository on GitHub, through the installed `gh`.
+- An item is shipped once. A branch `factory/<item ID>` that is already there stops it.
+- The pull request gets a plain title and text, because the repository may be public and the ticket is not. The agent's commits are pushed as they are.
+- No setting names the required checks. The merge needs every check to be green, and at least one.
+- Nobody says who belongs to the project or which runners are closed, so the broker takes neither as safe.
+- An open item stays with the build it started on.
 
 ## State
 
 none
-
-## Project delivery
-
-`src/bindings/relay.ts` exports `runRelay({ context, client, busFor, signal, report })` for worker composition. Supply a resolved service context, its project client, a bus resolver keyed by project, an abort signal and a result reporter. Four independent pollers check the database every second when idle. Report dead dispatches and stale rows to the operator. Abort stops new polls and waits for active deliveries. The startup shell does not supply these bindings yet.
