@@ -2,10 +2,11 @@
 kind: testkit
 name: testkit
 purpose: "Test support: named fault points for crash fixtures and builders for lifecycle values."
-imports: [contracts, domain-releases, domain-settings, domain-work, platform-fault-hook, ports]
-domains: [domain-runs, domain-channel]
-external: []
-entries: [".", "./isolation-manifest"]
+imports: [contracts, domain-releases, domain-settings, domain-work, platform-db, platform-fault-hook, ports]
+domains: [domain-runs, domain-channel, domain-policy]
+external:
+  - { name: pg, verdict: direct, reason: Seed a project for the live storage proofs of a feature }
+entries: [".", "./isolation-manifest", "./live-run", "./postgres"]
 ---
 
 # testkit (testkit)
@@ -28,6 +29,8 @@ Test support for the run lifecycle: arming one fault point of `platform-fault-ho
   - `resolveTestSettings(layers)` uses the settings resolver with a supervised preset and disabled host providers.
   - `aProjectPair()` builds turns with matching local IDs, distinct project IDs, and distinct canaries for isolation tests.
   - `FakeResourceProvider` keeps test targets and live handles in memory. A test registers project targets, probes a live handle with `use()`, and can lose the reply to revocation or reset on either side of the effect.
+- `./postgres` exports `liveProject(name, options?)`. It adds a project and a service identity to the database of the live proofs and returns both with the options for `openRepositories`. Run it only after the migrations.
+- `./live-run` exports `openProject(t)` and `startRun(project, name, options?)`. They add a project and a run with an assembly, a bound token and an open turn to the database of the live proofs.
 - `./isolation-manifest` exports `required`, the registered top-level PostgreSQL and NATS proof names, and `unverified`, the isolation cases still awaiting proof.
   - `FakeClientAuth(login, now)` binds a synthetic login to a request. Pass `undefined` for a missing login, `revoked: true` on a revoked record or `"unavailable"` for a store outage. The fake validates the stored client principal, uses millisecond expiry and reports a throwing or non-finite clock as `unavailable`.
 

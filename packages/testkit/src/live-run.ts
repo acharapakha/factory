@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import type { TestContext } from "node:test";
+import {
+  type AssemblyRequest,
+  type Labels,
+  type LaunchContent,
+  type Provenance,
+  type SessionAssembly,
+  toolCatalogue,
+  validateItemId,
+} from "@acharapakha/factory-contracts";
+import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
+import {
+  bindRunToken,
+  fenceAttempt,
+  openRepositories,
+  type ProjectContext,
+  recordAssembly,
+  recordSnapshot,
+  reserveTurn,
+} from "@acharapakha/factory-platform-db";
+import { aFence, aLogicalTurn, resolveTestSettings, testRunRules } from "./index.ts";
+import { liveProject } from "./postgres.ts";
+
+export const now = "2026-01-01T00:00:00.000Z";
+export const served = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
+export const clean: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+export const later = () => new Date(Date.now() + 3_600_000).toISOString();
+
+export const untrusted = (source: string): Labels => ({ ...clean, untrusted: true, uSources: [source] });
+
+export async function openProject(t: TestContext) {
+  const project = await liveProject("tools");
+  const ready = { open: true };
+  const db = openRepositories({ ...project.options, ready });
+  t.after(() => db.close());
+  const scope = await db.resolveScope(project.actor, project.projectId);
+  assert.ok(scope.ok);
+  const provenance = (provenanceId: string, labels: Labels, sourceObjectId = "ticket"): Provenance => ({
+    provenanceId,
+    sourceKind: "tracker",
+    sourceObjectId,
+    producer: project.actor,
+    parentRefs: [],
+    observedAt: now,
+    labels,
+  });
+  /** The label sources a run has received so far. */
+  const received = async (runId: string): Promise<string[]> =>
+    (
+      await project.asOwner(
+        "select distinct jsonb_array_elements_text(labels->'uSources') as source from public.context_label_events where aggregate_kind='run' and aggregate_id=$1 order by 1",
+        [runId],
+      )
+    ).map((row) => String(row.source));
+  return { ...project, db, ready, context: scope.value, provenance, received };
+}
+export type LiveProject = Awaited<ReturnType<typeof openProject>>;
+
+/** One item with a run that has a bound token and an open turn. */
+export async function startRun(
+  { projectId, context, asOwner }: Pick<LiveProject, "projectId" | "context" | "asOwner">,
+  name: string,
+  { assignment = name, item = name, traversal = name, expiresAt = later() } = {},
+) {
+  const itemId = `item-${item}`;
+  assert.ok(validateItemId(itemId));
+  const traversalId = `traversal-${traversal}`;
+  await asOwner(
+    `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}','manifest',$3,1,'origin')
+     on conflict (project_id,item_id) do update set route=excluded.route`,
+    [projectId, itemId, JSON.stringify([{ stageId: "build", traversalId }])],
+  );
+  const { assignmentId } = aLogicalTurn({ assignmentId: assignment });
+  const { runId, attemptId } = aFence({ runId: `run-${name}`, attemptId: `${name}-first` });
+  const start = { projectId, runId, variant: "new_attempt" } as const;
+  const fence = await fenceAttempt(context, { ...start, attemptId, requestId: `${name}-first` }, testRunRules);
+  const machineId = `machine-${name}`;
+  const { snapshotRef } = await snapshot(context, name, machineId);
+  const selectors = {
+    projectId,
+    itemId,
+    assignmentId,
+    traversalId,
+    sessionId: `session-${name}`,
+    provider: "local",
+    profileId: "profile",
+    runtimeManifestRef: "runtime",
+  };
+  const component = (kind: string, family: string, version: string) => ({
+    kind,
+    family,
+    version,
+    digest: digest([kind, family]),
+    sourceRevision: "source",
+    provenanceRef: "provenance",
+    contractRefs: [],
+  });
+  const tools = toolCatalogue.filter((entry) => served.includes(entry.name));
+  const assembly: SessionAssembly = {
+    ...selectors,
+    runId,
+    attemptId,
+    machineId,
+    itemManifestRef: "manifest",
+    resolvedComponents: [
+      ...["sandbox_image", "cli", "adapter"].map((kind) => component(kind, kind, "1")),
+      ...tools.map((entry) => component("tool", entry.name, entry.version)),
+    ],
+    toolSchemaRefs: tools.flatMap((entry) => [entry.inputSchemaId, entry.outputSchemaId]).sort(),
+    toolDigests: tools.map((entry) => digest(["tool", entry.name])).sort(),
+    skillDigests: [],
+    sandboxImageDigest: digest(["sandbox_image", "sandbox_image"]),
+    cliDigest: digest(["cli", "cli"]),
+    adapterDigest: digest(["adapter", "adapter"]),
+    contractVersions: {},
+    policyRevision: "policy",
+    authorityCeilingRef: "ceiling",
+    credentialProbeRef: "probe",
+    credentialIsolationEvidenceRef: "isolated",
+  };
+  const content: LaunchContent = {
+    model: "model",
+    effort: "high",
+    sandboxImageDigest: assembly.sandboxImageDigest,
+    skills: [],
+    rules: "rules",
+  };
+  const request: AssemblyRequest = {
+    ...selectors,
+    fence,
+    selectionRevision: 1,
+    roleMode: "default",
+    purpose: "standard",
+  };
+  const data = { assembly, content, snapshotId: snapshotRef.id };
+  const receipt = await recordAssembly(context, request, data);
+  assert.ok(!("refused" in receipt));
+  const { assemblyDigest } = receipt;
+  const issue = async (current = fence, expiry = later()) => {
+    const token = randomBytes(32).toString("base64url");
+    const tokenHash = digestBytes(Buffer.from(token));
+    await bindRunToken(context, { projectId, fence: current, assemblyDigest, tokenHash }, expiry);
+    return token;
+  };
+  const token = await issue(fence, expiresAt);
+  const logicalTurn = await reserveTurn(
+    context,
+    { projectId, assignmentId, fence, requestId: `turn-${name}` },
+    testRunRules,
+  );
+  const replace = () => {
+    const next = aFence({ attemptId: `${name}-${randomUUID()}` }).attemptId;
+    return fenceAttempt(context, { ...start, attemptId: next, requestId: next }, testRunRules);
+  };
+  const resume = (current: typeof fence) =>
+    recordAssembly(context, { ...request, fence: current, resumeFromDigest: assemblyDigest }, data);
+  return { itemId, assignmentId, runId, fence, receipt, assembly, content, token, issue, logicalTurn, replace, resume };
+}
+
+function snapshot(context: ProjectContext, name: string, machineId: string) {
+  return recordSnapshot(
+    context,
+    {
+      workflowId: `settings-${name}`,
+      effectSeq: 0,
+      machineId,
+      resolvedAt: now,
+      labels: clean,
+      provenanceRef: "settings",
+    },
+    { scope: { projectId: context.projectId }, applyPoint: "next_session" },
+    resolveTestSettings,
+  );
+}

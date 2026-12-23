@@ -1,0 +1,128 @@
+import { type BatchRequest, implementActivity, registerActivities } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
+import { deliveryTransition, stagedMessageTransition } from "@acharapakha/factory-domain/channel";
+import { presentationCheck } from "@acharapakha/factory-domain/policy";
+import {
+  bindBatch,
+  type ProjectContext,
+  presentObjective,
+  readTurnSources,
+  recordTurnObjective,
+  StorageRefusal,
+  scanMailbox,
+} from "@acharapakha/factory-platform-db";
+import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
+import { ApplicationFailure } from "@temporalio/activity";
+import { objectiveContent, objectiveDerivation, objectiveSources } from "../objective.ts";
+
+export interface MessagingOptions {
+  /** The one project this worker serves. */
+  readonly context: ProjectContext;
+  readonly files: Pick<ArtifactStore, "put" | "get">;
+}
+
+/** Ends the call for good. The workflow doesn't repeat it. */
+function refuse(code: "invalid_request" | "access_denied", message: string): never {
+  throw ApplicationFailure.nonRetryable(message, code);
+}
+
+/** A stored refusal is final. Anything else, such as a database outage, can be tried again. */
+async function settle<T>(work: Promise<T>): Promise<T> {
+  try {
+    return await work;
+  } catch (error) {
+    if (error instanceof StorageRefusal) throw ApplicationFailure.nonRetryable(error.message, error.code);
+    throw error;
+  }
+}
+
+/** The mailbox side of a turn. A turn gets its objective and no message; every other delivery is refused. */
+export function messagingActivities({ context, files }: MessagingOptions) {
+  const { projectId } = context;
+
+  async function text(hash: string) {
+    const found = await files.get(projectId, hash);
+    if (!found.ok) {
+      if (found.error.kind === "io") throw new Error("The file store is not available");
+      return refuse("invalid_request", `Stored text is not readable: ${found.error.kind}`);
+    }
+    return new TextDecoder("utf-8", { fatal: true }).decode(found.value);
+  }
+
+  async function bind(request: BatchRequest) {
+    const { logicalTurn, objectiveRef } = request;
+    const found = await readTurnSources(context, request);
+    if (found.bound) {
+      const { batch, objectiveDigest } = found.bound;
+      // This checks a requested objective against the stored one and returns the first answer.
+      return bindBatch(context, request, batch, { deliveryTransition }, objectiveDigest ?? undefined);
+    }
+    // Nothing here stores an objective of another kind, such as an answer to a check-in.
+    if (objectiveRef !== undefined) refuse("invalid_request", "The requested objective is not stored");
+    const sources = objectiveSources(found.evidence, logicalTurn.assignmentId);
+    if (!sources) return refuse("invalid_request", "No ticket text is stored for this item");
+    const { ticket, finding, findings } = sources;
+    // Each time a stage starts again, the reason must have been stored. An older reason would mislead.
+    if (findings < found.earlierPasses)
+      refuse("invalid_request", "This stage started again, but nothing says why it was sent back");
+    const content = objectiveContent(await text(ticket.digest), finding && (await text(finding.digest)));
+    // The bytes come first, so a stored digest always has its content.
+    const put = await files.put(projectId, content.bytes, content.digest);
+    if (!put.ok) throw new Error(`The file store refused the turn content: ${put.error.kind}`);
+    const used = finding ? [ticket, finding] : [ticket];
+    const stored = await recordTurnObjective(context, request, content, (now) => objectiveDerivation(now.labels, used));
+    return bindBatch(
+      context,
+      request,
+      {
+        variant: "objective_only",
+        batchId: `batch-${digest({ ...logicalTurn }).slice(7)}`,
+        logicalTurn,
+        objectiveRef: stored.objectiveRef,
+        possiblySeen: false,
+        refused: [],
+      },
+      { deliveryTransition },
+      stored.digest,
+    );
+  }
+
+  return registerActivities([
+    implementActivity("messaging.scanMailbox.v1", async (input) => {
+      const scan = await settle(scanMailbox(context, input, { deliveryTransition, stagedMessageTransition }));
+      // No turn can be given a message yet. Say so instead of leaving one unread.
+      if (scan.pendingDeliveryIds.length) refuse("invalid_request", "Delivering messages is not supported yet");
+      return scan;
+    }),
+    implementActivity("messaging.bindBatch.v1", (input) => settle(bind(input))),
+    implementActivity("messaging.present.v1", async (input) => {
+      const shown = await settle(
+        presentObjective(
+          context,
+          input,
+          (labels, content) =>
+            presentationCheck({ labels, discretionaryEgress: [] }, content, undefined, { sensitive: [] }).after.labels,
+        ),
+      );
+      await text(shown.digest);
+      return {
+        variant: "objective_only",
+        batchId: input.batchId,
+        turnContentDigest: shown.digest,
+        objectiveRef: shown.objectiveRef,
+        possiblySeen: shown.possiblySeen,
+        stripped: false,
+        refused: [],
+      };
+    }),
+    implementActivity("messaging.resolveWait.v1", async () =>
+      refuse("invalid_request", "Waiting for messages is not supported yet"),
+    ),
+    implementActivity("messaging.redirect.v1", async () =>
+      refuse("invalid_request", "Redirecting messages is not supported yet"),
+    ),
+    implementActivity("messaging.publishOwner.v1", async () =>
+      refuse("invalid_request", "Publishing owner messages is not supported yet"),
+    ),
+  ]);
+}
