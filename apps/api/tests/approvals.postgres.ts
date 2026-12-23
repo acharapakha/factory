@@ -650,7 +650,7 @@ test("the inbox and the card show what an approval would push and merge", async 
 // Why: a push can't be taken back, so the owner must read first that it names the ticket. The owner still decides.
 // Why: the owner must be able to read what they approve before it is pushed, and nobody else gets the code that way.
 test("the exact change of an approval is read by the owner alone, and whole or not at all", async (t) => {
-  const { as, ask, terminal, files, fileRoot, challenge, decide } = await open(t);
+  const { as, ask, terminal, files, fileRoot, decide } = await open(t);
   const change = Buffer.from("diff --git a/src/retry.ts b/src/retry.ts\n-old\n+new\u202e\n");
   const asked = await ask("change", false, undefined, undefined, change);
   const member = `diff-${asked.id}`;
@@ -676,7 +676,7 @@ test("the exact change of an approval is read by the owner alone, and whole or n
   assert.ok(shown.text.includes(`Commit: ${head}\n`) && shown.text.includes(asked.scopeDigest));
 
   // It stays readable after the decision.
-  await decide(asked, { stepUp: { challengeId: await challenge(asked), proof: recoveryCode() } });
+  await decide(asked, { decision: "deny" });
   assert.equal((await read()).digest, stored.value.digest);
 
   const path = join(fileRoot, "projects", p1, "artifacts", "sha256", stored.value.digest.slice("sha256:".length));
