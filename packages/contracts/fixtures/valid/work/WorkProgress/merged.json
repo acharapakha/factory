@@ -1,0 +1,13 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "pullRequest": {
+      "variant": "known",
+      "repository": "example-org/example-repo",
+      "number": 12,
+      "url": "https://github.com/example-org/example-repo/pull/12",
+      "mergeRevision": "4444444444444444444444444444444444444444"
+    }
+  }
+}

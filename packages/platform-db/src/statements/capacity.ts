@@ -129,6 +129,22 @@ export const holders = declare<[string, string | null], { requestId: string; run
   },
 );
 
+/**
+ * Whether the present attempt of a run asked for a slot, was given none and still wants one. A run is linked to its item
+ * only once its first session is assembled, after it has a slot. A project has one open item, so an unfinished run
+ * without an item counts for that one. Ask for an open item only.
+ */
+export const waitsForSlot = declare<[string], boolean>(
+  "callback",
+  `select 1 from public.capacity_reservations c
+   join public.run_fences f using(project_id,run_id)
+   left join public.runs r using(project_id,run_id)
+   where (r.item_id=$1 or r.item_id is null) and (c.attempt_id,c.generation)=(f.attempt_id,f.generation)
+     and c.reservation_id is null and c.released_at is null
+     and f.run_state->>'tag' not in ('completed','failed','superseded','cancelled') limit 1`,
+  () => true,
+);
+
 export const grantSlot = declare<[string, string, string, string], boolean>(
   "callback",
   `update public.capacity_reservations set reservation_id=$2,pool_id=$3,granted_at=$4

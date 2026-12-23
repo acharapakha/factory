@@ -1,14 +1,23 @@
+import { pullRequestUrl } from "@acharapakha/factory-connectors/github";
 import {
   type OwnerCommand,
   type RunId,
   validateCancelWork,
   validateItemId,
   validateStopWork,
+  type WorkProgress,
   type WorkReason,
   type WorkStatus,
 } from "@acharapakha/factory-contracts";
 import type { JsonValue } from "@acharapakha/factory-contracts/digest";
-import { acceptCommand, readWork, START_NOT_DELIVERED } from "@acharapakha/factory-platform-db";
+import { readChange, type StoredWait } from "@acharapakha/factory-features/broker/api";
+import {
+  acceptCommand,
+  type ProjectContext,
+  readTogether,
+  readWork,
+  START_NOT_DELIVERED,
+} from "@acharapakha/factory-platform-db";
 import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import type { Binding, Handler } from "./http.ts";
 
@@ -73,6 +82,52 @@ function reasonOf(projectId: WorkReason["projectId"], itemId: WorkReason["itemId
   return { projectId, itemId, ...(endReason && { endReason }), ...(ciWaitUntil && { ciWaitUntil }) };
 }
 
+/** The states of an item in which it waits for nothing any more. */
+const OVER = ["delivered", "failed", "closed", "cancelled"];
+
+/** One look at the item, its operation and its slot, so the answer never mixes two moments. */
+const progressOf = (context: ProjectContext, itemId: WorkProgress["itemId"]): Promise<WorkProgress | undefined> =>
+  readTogether(context, async (read) => {
+    const item = await read.item(itemId);
+    if (!item && !(await read.intake(itemId))) return undefined;
+    const effect = await read.itemEffect(itemId);
+    const { pullRequest, wait } = effect ? readChange(effect.body) : { pullRequest: { variant: "none" } as const };
+    const waitsFor =
+      !item || OVER.includes(item.status)
+        ? undefined
+        : (await read.waitsForSlot(itemId))
+          ? { kind: "run_slot" }
+          : wait && waitsNow(wait, item)
+            ? { kind: wait.kind, ...(wait.reason !== undefined && { reason: wait.reason }) }
+            : undefined;
+    return {
+      projectId: context.projectId,
+      itemId,
+      pullRequest: pullRequest.variant === "known" ? shown(pullRequest) : { variant: pullRequest.variant },
+      ...(waitsFor && { waitsFor }),
+    };
+  });
+
+/** The answer to a step stays stored when the item has gone on. It counts while the item itself says that it waits. */
+const waitsNow = ({ step }: StoredWait, { status, ciWaitUntil }: { status: string; ciWaitUntil: string | null }) =>
+  step === "sent" || (status === "running" && ciWaitUntil !== null);
+
+function shown({
+  connectorInstanceId,
+  repo,
+  number,
+  mergeRevision,
+}: Extract<ReturnType<typeof readChange>["pullRequest"], { variant: "known" }>): WorkProgress["pullRequest"] {
+  const url = pullRequestUrl(connectorInstanceId, repo, number);
+  return {
+    variant: "known",
+    repository: `${repo.owner}/${repo.name}`,
+    number,
+    ...(url !== undefined && { url }),
+    ...(mergeRevision !== undefined && { mergeRevision }),
+  };
+}
+
 /** Reads items, stops a run and cancels work. Every other command on an item stays unregistered, so clients say so. */
 export function workBindings(db: Repositories, servingBuild: string): readonly Binding[] {
   const read =
@@ -129,6 +184,13 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
   return [
     ["GetWorkStatus", read(statusOf)],
     ["GetWorkReason", read(reasonOf)],
+    [
+      "GetWorkProgress",
+      async (caller, _input, { projectId, id }) => {
+        const context = await open(db, caller, projectId);
+        return context && validateItemId(id) ? progressOf(context, id) : undefined;
+      },
+    ],
     ["StopWork", control("StopWork", "stop")],
     ["CancelWork", control("CancelWork", "cancel")],
   ];

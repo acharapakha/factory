@@ -3,7 +3,8 @@ import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
 import { read as approval } from "../statements/approvals.ts";
 import { summary } from "../statements/assemblies.ts";
-import { read as effect } from "../statements/effects.ts";
+import { waitsForSlot } from "../statements/capacity.ts";
+import { bodyOfItem, read as effect } from "../statements/effects.ts";
 import * as items from "../statements/items.ts";
 import { runResult } from "../statements/runs.ts";
 import { lastSnapshot } from "../statements/settings.ts";
@@ -50,6 +51,10 @@ export function reads(tx: Tx, projectId: string) {
       if (saved && saved.proposal.scope.projectId !== projectId) throw new StorageRefusal("scope_mismatch");
       return saved ?? null;
     },
+    /** The broker's record of the operation that the item last asked its owner about. Only the broker can read it. */
+    itemEffect: async (itemId: string) => (await tx.query(bodyOfItem, known(itemId)))[0] ?? null,
+    /** Ask for an open item only: a run without an item yet counts for the one open item of the project. */
+    waitsForSlot: async (itemId: string) => (await tx.query(waitsForSlot, known(itemId)))[0] ?? false,
     /** The bodies stored under a record ID. */
     shipRecord: async (kind: ship.ShipRecordKind, id: string) => (await tx.query(ship.read, kind, id))[0] ?? null,
     /** The bodies stored for a subject: plans by operation key, assessments by approval ID, acceptances by revision. */

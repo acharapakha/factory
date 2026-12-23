@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readChange } from "../src/api/index.ts";
+import { fixture, head } from "./fakes.ts";
+
+type Fixture = ReturnType<typeof fixture>;
+const seen = (f: Fixture) => readChange(structuredClone(f.store.op));
+const opened = { variant: "known", connectorInstanceId: "connector", repo: { owner: "org", name: "repo" }, number: 7 };
+
+// Why: the owner follows the change from the first moment it is public until the commit that the merge made.
+test("the pull request is known from its opening on, and its commit from the merge on", async () => {
+  const f = fixture();
+  await f.ready();
+  assert.deepEqual(seen(f), { pullRequest: { variant: "none" } });
+  await f.send("push");
+  assert.deepEqual(seen(f), { pullRequest: { variant: "none" } });
+  // Known from the host's answer on, before a probe has confirmed it.
+  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "observed");
+  assert.deepEqual(seen(f), { pullRequest: opened });
+  await f.probe("pr");
+  assert.deepEqual(seen(f), { pullRequest: opened });
+  const proof = await f.send("merge");
+  const { pullRequest } = seen(f);
+  const mergeRevision = f.store.op.observations.at(-1)?.observation?.evidence.mergeCommitSha;
+  assert.ok(proof && mergeRevision && mergeRevision !== head);
+  assert.deepEqual(pullRequest, { ...opened, mergeRevision });
+});
+
+// Why: a pull request that was open before this change is the one that the owner looks for.
+test("the pull request of an earlier pass is known before anything is sent", async () => {
+  const f = fixture(true);
+  await f.ready();
+  assert.deepEqual(seen(f).pullRequest, opened);
+});
+
+// Why: "none" would be a lie when the answer to the call was lost. Only a probe can tell.
+test("a pull request whose opening was not answered is unknown until a probe has found it", async () => {
+  const f = fixture();
+  await f.ready();
+  await f.send("push");
+  const { openPr } = f.host;
+  let underWay: unknown;
+  f.host.openPr = async (input) => {
+    await openPr(input);
+    underWay = seen(f).pullRequest;
+    throw new Error("disconnected");
+  };
+  await f.dispatch(f.request("pr"));
+  assert.deepEqual(underWay, { variant: "unknown" });
+  assert.deepEqual(seen(f).pullRequest, { variant: "unknown" });
+  const proof = await f.probe("pr", "reconciling");
+  await f.api["effect.reconcile.v1"]({
+    operationId: f.store.op.operationId,
+    stepId: "pr",
+    scope: f.proposal.scope,
+    variant: "probe",
+    probeEvidenceRef: "evidenceRef" in proof ? proof.evidenceRef : "",
+    reconcileAttempt: 1,
+  });
+  assert.deepEqual(seen(f).pullRequest, opened);
+  for (const body of [null, {}, { ...f.store.op, attempts: undefined }])
+    assert.deepEqual(readChange(body), { pullRequest: { variant: "unknown" } });
+});
+
+// Why: a merge whose answer was lost is proved by a probe. The owner needs its commit all the same.
+test("the merge commit is read from the probe when the answer to the merge was lost", async () => {
+  const f = fixture();
+  await f.ready();
+  await f.send("push");
+  await f.send("pr");
+  const { mergePr } = f.host;
+  f.host.mergePr = async (input) => {
+    await mergePr(input);
+    throw new Error("disconnected");
+  };
+  await f.dispatch(f.request("merge"));
+  assert.deepEqual(seen(f).pullRequest, opened);
+  const proof = await f.probe("merge", "reconciling");
+  assert.ok("variant" in proof && proof.variant === "present_matching");
+  const { pullRequest } = seen(f);
+  assert.ok(pullRequest.variant === "known" && pullRequest.mergeRevision);
+});
+
+// Why: an owner who waits must know whether to look at the checks or at the code host.
+test("a wait names the checks or the code host, and ends with the step", async () => {
+  const f = fixture();
+  await f.ready();
+  await f.send("push");
+  await f.send("pr");
+  f.remote.ci = "pending";
+  await f.dispatch(f.request("merge"));
+  assert.deepEqual(seen(f).wait, { step: "proposed", kind: "checks" });
+  f.remote.ci = "none";
+  await f.dispatch(f.request("merge"));
+  assert.deepEqual(seen(f).wait, { step: "proposed", kind: "checks", reason: "ci_never_started" });
+  const { liveFacts, probeMerge } = f.host;
+  f.host.liveFacts = async () => ({ ok: false, error: { kind: "rate_limited", retryAfterMs: 1000 } });
+  await f.dispatch(f.request("merge"));
+  assert.deepEqual(seen(f).wait, { step: "proposed", kind: "code_host" });
+  f.host.liveFacts = liveFacts;
+  f.remote.ci = "green";
+  await f.dispatch(f.request("merge"));
+  assert.equal(seen(f).wait, undefined);
+  // The merge went out, and the host can't be asked what became of it.
+  f.host.probeMerge = () => Promise.reject(new Error("offline"));
+  await f.probe("merge");
+  assert.deepEqual(seen(f).wait, { step: "sent", kind: "code_host" });
+  // The question itself was refused. Asking again wouldn't help.
+  f.host.probeMerge = async () => ({
+    ok: false,
+    failure: { code: "invalid_spec", retryable: false, reason: "other target" },
+  });
+  await f.probe("merge");
+  assert.equal(seen(f).wait, undefined);
+  f.host.probeMerge = probeMerge;
+  await f.probe("merge");
+  assert.equal(seen(f).wait, undefined);
+});

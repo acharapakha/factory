@@ -4931,6 +4931,21 @@
           }
         }
       }
+    },
+    "/schemas/work/WorkProgress/v1": {
+      "post": {
+        "operationId": "WorkProgress_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkProgress_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkProgress_v1" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -12565,6 +12580,76 @@
             "additionalProperties": false,
             "required": ["maximumDepth"],
             "properties": { "maximumDepth": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 } }
+          }
+        }
+      },
+      "WorkProgress_v1": {
+        "title": "WorkProgress",
+        "description": "Where the change of an item stands on the code host, and what an item that has not ended waits for. All of it is read from the factory's own records, never from text that an agent wrote.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "itemId", "pullRequest"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "pullRequest": {
+            "description": "none means that the factory has opened no pull request for the item and knows of none. unknown means that its records can't tell, such as after a call whose answer was lost. mergeRevision is the commit that the merge made. It is absent while no merge is recorded.",
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant"],
+                "properties": { "variant": { "const": "none" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant"],
+                "properties": { "variant": { "const": "unknown" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "repository", "number"],
+                "properties": {
+                  "variant": { "const": "known" },
+                  "repository": {
+                    "description": "The owner and the name of the repository.",
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 256,
+                    "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"
+                  },
+                  "number": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "url": {
+                    "description": "Absent when the address of the code host is not known.",
+                    "type": "string",
+                    "format": "uri",
+                    "maxLength": 2048,
+                    "pattern": "^https://"
+                  },
+                  "mergeRevision": { "$ref": "#/components/schemas/Id_v1" }
+                }
+              }
+            ]
+          },
+          "waitsFor": {
+            "description": "What the item waits for, when that is recorded. Absence does not mean that it waits for nothing. An approval that waits for its owner is in the inbox. reason is a code such as ci_never_started. It says what is missing when that is more than a check that still runs. Show an unknown code as it is.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "properties": {
+              "kind": {
+                "description": "run_slot is a free slot for the next run, checks are those on the pull request, and code_host is a host that can't be read at the moment.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                "x-factory-open": true,
+                "x-extensible-enum": ["run_slot", "checks", "code_host"]
+              },
+              "reason": { "$ref": "#/components/schemas/Id_v1" }
+            }
           }
         }
       },

@@ -13,13 +13,15 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import {
+  admitCapacitySlot,
   fenceAttempt,
   type RelayTargets,
   readRunState,
+  recordCapacityPool,
   recordItemTransition,
   relayOnce,
 } from "@acharapakha/factory-platform-db";
-import { aFence, testRunRules } from "@acharapakha/factory-testkit";
+import { aFence, aLogicalTurn, testRunRules } from "@acharapakha/factory-testkit";
 import { clean, now, openProject, startRun } from "@acharapakha/factory-testkit/live-run";
 import { principal } from "./fixtures/client-sessions.ts";
 
@@ -231,6 +233,50 @@ test("status and reason follow the stored item, and stop and cancel are handed t
     itemId: id,
     endReason: "ci_wait_exhausted",
   });
+});
+
+// Why: a run that waits for its first slot isn't linked to its item yet. The owner would see an item that does nothing.
+test("the progress of an item says that its next run waits for a slot, until it has one or ends", async (t) => {
+  const { start, owner, member, stranger, context, projectId, asOwner } = await setup(t);
+  const id = (await start("one")).resultingRef?.id;
+  assert.ok(validateItemId(id));
+  const nothing = { projectId, itemId: id, pullRequest: { variant: "none" } };
+  assert.deepEqual(await owner.getWorkProgress(id), nothing);
+  const waits = { ...nothing, waitsFor: { kind: "run_slot" } };
+  const ask = async (generation: number) => {
+    const { runId, attemptId } = aFence({ runId: "run-slot", attemptId: `slot-${generation}` });
+    const attempt = { projectId, runId, variant: "new_attempt", attemptId, requestId: attemptId } as const;
+    const fence = await fenceAttempt(context, attempt, testRunRules);
+    const { assignmentId } = aLogicalTurn();
+    const request = { projectId, requestId: attemptId, runId, assignmentId, fence, profileId: "profile" };
+    const admit = () => admitCapacitySlot(context, request, { reservationId: attemptId, grantedAt: now });
+    assert.equal((await admit()).variant, "unavailable");
+    return admit;
+  };
+  await ask(1);
+  // The item's own state comes with its first transition.
+  await asOwner(
+    `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+    [projectId, id],
+  );
+  assert.deepEqual(await owner.getWorkProgress(id), waits);
+  assert.deepEqual(await member.getWorkProgress(id), waits);
+  const admit = await ask(2);
+  assert.deepEqual(await owner.getWorkProgress(id), waits);
+  await recordCapacityPool(context, {
+    poolId: "pool",
+    hostId: "host",
+    profileId: "profile",
+    provider: "local",
+    providerAccountRef: "account",
+    totalSlots: 1,
+    updatedAt: now,
+  });
+  assert.equal((await admit()).variant, "granted");
+  // The request of the first attempt is still stored. Nobody waits for it any more.
+  assert.deepEqual(await owner.getWorkProgress(id), nothing);
+  for (const hidden of [stranger.getWorkProgress(id), owner.getWorkProgress("item-none")])
+    await assert.rejects(hidden, problem("access_denied"));
 });
 
 /** One item whose workflow no longer answers, and the owner's cancels of it. */
