@@ -39,8 +39,8 @@ NATS_ANONYMOUS_PORT="${address##*:}"
 address="$("${compose[@]}" port nats 4222)"
 export NATS_PORT="${address##*:}"
 node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db/tests/postgres.ts packages/platform/bus/tests/nats.ts
-# The proofs above install the schema. Each feature, the API and the worker then add projects of their own.
-node --test packages/features/*/tests/*.postgres.ts apps/api/tests/{items,approvals}.postgres.ts apps/worker/tests/interruption.postgres.ts
+# The proofs above install the schema. Each feature and the API then add projects of their own.
+node --test packages/features/*/tests/*.postgres.ts apps/api/tests/{items,approvals}.postgres.ts
 # The session's control activities, on the database the proofs above migrated.
 node --test packages/features/session/tests/control.live.ts
 # A Temporal server from deploy/local, when one is named, takes the starts that the relay delivers.

@@ -111,6 +111,7 @@ workflow:
 
 - `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` for tests.
 - `./activities` exports `pipelineActivities({ context, producer, servingBuild, isAccepted? })` for one project's control worker.
+- `readInterruption(context, { commandKey, causeRef })` of `./activities` says whether a run was stopped or cancelled: by the owner's stored command, or by an item of this project that gave it up. Any other cause gets no answer, and the session refuses it.
   - `pipeline.recordTransition.v1` stores a transition once and answers with its number. A repeat gets the same number. An owner command is named by its delivery key and must be stored. That the stored command is of this item and of this kind is not checked: the workflow is trusted.
   - `pipeline.assessStage.v1` passes a stage of agents when the run that worked last in each assignment is completed and committed a change with its summary. An earlier run doesn't count. Otherwise it answers with the finding `no_change_summary`. A shipped stage passes when `isAccepted` finds the stored acceptance. Without that function, or without the acceptance, it goes to a person.
 - Update `pipeline.ownerCommand.v1`: pause, resume, stop, cancel and request_migration; stop, cancel and resume may name one run. A key runs once, also for concurrent Updates. approve is refused: an approval counts only as the desk's signal. steer, extend, confirm_type and resolve_operation are refused until this workflow carries them out.

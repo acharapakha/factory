@@ -5,7 +5,6 @@ import {
   type ActivityHandler,
   type ImplementedActivity,
   implementActivity,
-  type RunTransitionRequest,
 } from "@acharapakha/factory-contracts";
 import type { Clock, Instant } from "@acharapakha/factory-contracts/kernel";
 import { type ActivityName, activityNames } from "@acharapakha/factory-contracts/temporal";
@@ -21,7 +20,7 @@ import { recordSummaryActivity } from "@acharapakha/factory-features/context/act
 import { approvalActivities, closeItemApprovals } from "@acharapakha/factory-features/human-desk/activities";
 import { type IntakeOptions, intakeActivities } from "@acharapakha/factory-features/intake/activities";
 import { messagingActivities } from "@acharapakha/factory-features/messaging/activities";
-import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
+import { pipelineActivities, readInterruption } from "@acharapakha/factory-features/pipeline/activities";
 import { SERVED_TOOLS } from "@acharapakha/factory-features/projects/api";
 import { promotionActivities } from "@acharapakha/factory-features/promotion/activities";
 import { ingestJournalActivity } from "@acharapakha/factory-features/recovery/activities";
@@ -29,7 +28,6 @@ import { releaseLeasesActivity } from "@acharapakha/factory-features/resources/a
 import { schedulingActivities } from "@acharapakha/factory-features/scheduling/activities";
 import {
   type AssemblyHost,
-  type Interruption,
   type JournalFiles,
   recordAssembly,
   sessionActivities,
@@ -96,31 +94,6 @@ function journalFiles({ dataRoot, projectId, files }: ControlOptions): JournalFi
   };
 }
 
-/** Why an item ends its runs without a command: its workflow failed, or its stage can't be finished. */
-const ITEM_REASONS: readonly string[] = ["unfinishable", "workflow_failed"];
-/** An item and its tasks share this part of their names. */
-const ITEM_OR_TASK = /^(?:item-([0-9a-f]{64})|task-([0-9a-f]{64})-\d+)$/;
-
-/**
- * What the owner's stored command asked for, or that an item of this project gave its run up. Nothing in this version
- * revokes a release or starts a successor, so a run that names another cause is refused.
- */
-export async function interruption(
-  context: ProjectContext,
-  { commandKey, causeRef }: Pick<RunTransitionRequest, "commandKey" | "causeRef">,
-): Promise<Interruption | undefined> {
-  if (commandKey !== undefined) {
-    const operation = (await readReceipt(context, { commandKey }))?.operationName;
-    if (operation === "StopWork") return { type: "stop_authorized" };
-    return operation === "CancelWork" ? { type: "run_cancelled" } : undefined;
-  }
-  if (causeRef === undefined) return undefined;
-  if (ITEM_REASONS.includes(causeRef)) return { type: "run_cancelled" };
-  const [, item, ofTask] = ITEM_OR_TASK.exec(causeRef) ?? [];
-  const id = item ?? ofTask;
-  return id && (await readItemIntake(context, `item-${id}`)) ? { type: "run_cancelled" } : undefined;
-}
-
 /** Nothing in this version does these. A caller gets a final answer instead of waiting for ever. */
 const UNSUPPORTED = [
   "humanDesk.notifyStep.v1",
@@ -182,7 +155,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         files: journalFiles(options),
         tokenLifetimeMs: TOKEN_LIFETIME_MS,
         service: { instanceId: service.instanceId, actorId: service.actorId, build },
-        interruption: (request) => interruption(context, request),
+        interruption: (request) => readInterruption(context, request),
       }),
     ),
     ...listed(messagingActivities({ context, files })),

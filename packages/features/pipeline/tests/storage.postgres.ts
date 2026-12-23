@@ -5,7 +5,7 @@ import { type TransitionRecordRequest, validateChangeSummary, validateItemId } f
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { acceptCommand, readWork, submitIntake } from "@acharapakha/factory-platform-db";
 import { clean, openProject, startRun } from "@acharapakha/factory-testkit/live-run";
-import { type PipelineOptions, pipelineActivities } from "../src/activities/index.ts";
+import { type PipelineOptions, pipelineActivities, readInterruption } from "../src/activities/index.ts";
 
 async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
   const project = await openProject(t);
@@ -66,6 +66,62 @@ test("a transition is stored once and its number is the answer", async (t) => {
   await assert.rejects(store(unnumbered), final("invalid_request"));
   const facts = await asOwner("select count(*)::int as n from public.fact_feed where project_id=$1", [projectId]);
   assert.deepEqual(facts, [{ n: 2 }]);
+});
+
+const command = (commandId: string, operationName: string, target: string) => ({
+  commandId,
+  operationName,
+  target,
+  preconditions: {},
+  payload: {},
+  originalSchemaId: `urn:factory:work:${operationName}:1`,
+  causation: { variant: "root" as const, correlationId: commandId },
+  servingBuild: "test",
+});
+
+// Why: this decides which event ends a run. A stop taken for a cancel ends work that the owner only wanted to pause, and
+// a cause that nobody stored would let a workflow's mistake end a run.
+test("only a stored command or an item of this project interrupts a run", async (t) => {
+  const { openAsClient, context, projectId } = await setup(t);
+  const owner = await openAsClient();
+  const name = "a".repeat(64);
+  const itemId = `item-${name}`;
+  await submitIntake(
+    owner,
+    command("start-1", "SubmitIntake", "EX-1"),
+    {
+      connectorInstanceId: "tracker",
+      sourceObjectId: "id-1",
+      ticket: { identifier: "EX-1", objective: { text: "Title", labels: clean } },
+      workType: "ticket-first",
+    },
+    () => ({ ok: true, value: { itemId } }),
+    () => ({ code: "invalid_request", recovery: { variant: "none" } }),
+  );
+  const why = async (named: Parameters<typeof readInterruption>[1]) => (await readInterruption(context, named))?.type;
+  for (const [operation, event] of [
+    ["StopWork", "stop_authorized"],
+    ["CancelWork", "run_cancelled"],
+    ["RetryWork", undefined],
+  ] as const) {
+    let stored = "";
+    await acceptCommand(owner, command(operation, operation, itemId), (commandKey) => {
+      stored = commandKey;
+      return {
+        contract: "urn:factory:pipeline:OwnerCommand:1",
+        payload: { variant: "cancel", commandKey, projectId, itemId, reasonRef: "owner_cancelled" },
+      };
+    });
+    assert.equal(await why({ commandKey: stored }), event, operation);
+  }
+  assert.equal(await why({ commandKey: "00000000-0000-4000-8000-000000000001" }), undefined);
+
+  for (const causeRef of ["unfinishable", "workflow_failed", itemId, `task-${name}-1`])
+    assert.equal(await why({ causeRef }), "run_cancelled", causeRef);
+  const other = "0".repeat(64);
+  for (const causeRef of [`item-${other}`, `task-${other}-1`, `${itemId}x`, "successor"])
+    assert.equal(await why({ causeRef }), undefined, causeRef);
+  assert.equal(await why({}), undefined);
 });
 
 // Why: a record is repeated word for word. What storage learned about the item since must not turn it into another one.

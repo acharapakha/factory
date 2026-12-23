@@ -19,6 +19,8 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
 
+export { readInterruption } from "./interruption.ts";
+
 export interface PipelineOptions {
   /** The one project this worker serves. */
   readonly context: ProjectContext;
