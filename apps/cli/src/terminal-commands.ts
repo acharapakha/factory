@@ -287,10 +287,11 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
           if (operations.includes("GetWorkReason")) {
             // The reason names no revision. It belongs to the status only when the item did not move around it.
             for (let tries = 1; ; tries += 1) {
-              const before = work.revision;
+              const before = work;
               reason = await client.getWorkReason(id, call);
               work = await client.getWorkStatus(id, call);
-              if (work.revision === before) break;
+              // A start that is refused has no transition, so its revision stays and only the status changes.
+              if (work.revision === before.revision && work.status === before.status) break;
               if (tries === 3) return { status: "refused", code: "request_failed" };
             }
           }
