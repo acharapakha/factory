@@ -37,7 +37,7 @@ knowledge_links: []
 
 - The published contracts still have the old names, because a published version never changes. The setting `auth.allow_token_in_sandbox.<provider>` is still accepted and has no effect. `SessionAssembly:1` still has the optional `authException`. The factory never writes it, and a stored assembly that has it can be read but not resumed. Both go with the next major version of their schemas.
 - The rules of ADR-0026 for that setting's compensations have no subject any more.
-- The machines for the credential probe and for provider health still know a readable result and the owner's exception. Nothing calls them yet. They must lose both before something does.
+- The machines for the credential probe and for provider health have no readable result and no exception by the owner. Whoever reports a login that an agent can read reports a failed probe.
 - A container made by an earlier version has other labels. The new version can stop and remove it, but not go on with it. So no run may be in progress during the update.
 
 ## Seam or foundational
