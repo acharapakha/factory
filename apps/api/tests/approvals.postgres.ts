@@ -749,7 +749,10 @@ test("the card of a joined change says why it is asked again and names both stat
   const previousBase = "7".repeat(40);
   const cardOf = async (name: string, result: object, joined?: object) => {
     const { id, itemId, approvalId } = await ask(name);
-    await keepShipRecord(ctx, "joined", `join.1.${id}`, async () => ({ body: { result, joined }, subjectId: itemId }));
+    await keepShipRecord(ctx, "joined", `join.1.${id}`, async () => ({
+      body: { result, ...(joined && { joined }) },
+      subjectId: itemId,
+    }));
     return (await as("owner").getApproval(approvalId)).consequences.approve.split("\n");
   };
   const result = { variant: "joined", headRevision: head, baseRevision: base };
