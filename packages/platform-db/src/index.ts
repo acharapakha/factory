@@ -7,7 +7,13 @@ export function readiness(role: Service) {
 
 export type { ProjectContext } from "./bindings.ts";
 export { listPositions, openRepositories, readLedger, recordActivity } from "./repositories/activity.ts";
-export { readApproval, readReleaseReceipt, recordApproval } from "./repositories/approvals.ts";
+export {
+  listApprovals,
+  readApproval,
+  readApprovalChallenge,
+  readReleaseReceipt,
+  recordApproval,
+} from "./repositories/approvals.ts";
 export {
   bindRunToken,
   readChangeSummary,
@@ -30,7 +36,7 @@ export { effectTransaction, readEffect } from "./repositories/effects.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
 export { readItem, readStageOutputs, recordItemTransition } from "./repositories/items.ts";
 export type { Intent } from "./repositories/outbox.ts";
-export { acceptCommand } from "./repositories/receipts.ts";
+export { acceptCommand, findReceipt, readReceipt } from "./repositories/receipts.ts";
 export { listRelayProblems, pollRelay, type RelayAnswer, type RelayTargets, relayOnce } from "./repositories/relay.ts";
 export {
   type RuntimeProfile,

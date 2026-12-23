@@ -39,3 +39,5 @@ NATS_ANONYMOUS_PORT="${address##*:}"
 address="$("${compose[@]}" port nats 4222)"
 export NATS_PORT="${address##*:}"
 node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db/tests/postgres.ts packages/platform/bus/tests/nats.ts
+# The approval proof needs the migrated database that the first run leaves behind.
+node --test apps/api/tests/live/approvals.ts

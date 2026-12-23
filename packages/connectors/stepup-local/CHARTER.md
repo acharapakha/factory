@@ -17,7 +17,7 @@ Verifies one-time codes locally for approvals bound to a digest. It implements t
 - Owns the code check, replay protection, failure count and lockout.
 - The caller authenticates the owner, checks the approval is open and acts on the result. The challenge machine belongs to domain-policy.
 - Imports only its own port and Node built-ins.
-- Database persistence and the human-desk route including owner notices are still to come. The human-only setup command is in the API app.
+- Persistence is in platform-db and the decision route in the human desk. The owner notice after a lock is still to come. The human-only setup command is in the API app.
 
 ## Interface
 

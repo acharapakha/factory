@@ -27,7 +27,9 @@ export function approvalCard(view: Approval): string[] {
   }
   lines.push("Why approval is required");
   if (scope.kind === "gate") lines.push("  Assessment findings unavailable in this view");
-  lines.push(`  Approval would: ${view.consequences.approve}`);
+  // The service writes one fact per line and quotes everything that comes from outside.
+  const [first, ...more] = view.consequences.approve.split("\n");
+  lines.push(`  Approval would: ${first}`, ...more.map((line) => `    ${line}`));
   if (scope.kind === "gate") {
     lines.push(
       "Can it be undone? Not judged in this view",

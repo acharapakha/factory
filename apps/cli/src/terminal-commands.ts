@@ -11,7 +11,27 @@ type Work = Awaited<ReturnType<Client["getWorkStatus"]>>;
 
 const stateLabel = (state: string) => (state === "unknown" ? "Unknown" : state);
 
-function workText(work: Work): string {
+/** The approvals the item waits for now. Null when that can't be said for sure. */
+async function waitingApprovals(client: Client, itemId: string, call: Parameters<Client["getInbox"]>[1]) {
+  try {
+    const { entries, next } = await client.getInbox({ state: "open", limit: 100 }, call);
+    const ids = entries.flatMap(({ thread, body: { value } }) =>
+      thread?.itemId === itemId &&
+      value.variant === "inline" &&
+      value.data.variant === "approval" &&
+      value.data.view.state === "pending"
+        ? [value.data.view.scope.approvalId]
+        : [],
+    );
+    // More pages may hold more of them.
+    return ids.length === 0 && next !== undefined ? null : ids;
+  } catch (error) {
+    if (error instanceof ApiError) return null;
+    throw error;
+  }
+}
+
+function workText(work: Work, approvals: readonly string[] | null): string {
   const { itemId, status, stage, tasks, openSteers, spend } = work;
   const taskLines =
     tasks.variant === "unknown"
@@ -28,6 +48,7 @@ function workText(work: Work): string {
     `Item ${itemId}: ${stateLabel(status)}`,
     `Stage: ${stage ? `${stage.stageId} (${stateLabel(stage.state)}, traversal ${stage.traversalSeq})` : "Unknown"}`,
     ...taskLines,
+    `Waiting for your approval: ${approvals === null ? "Unknown" : approvals.join(", ") || "None"}`,
     `Open steers: ${openSteers.variant === "unknown" ? "Unknown" : openSteers.items.length + openSteers.omitted}`,
     `Spend: ${
       spend.variant === "unknown"
@@ -175,9 +196,10 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
         const [id] = args;
         if (args.length !== 1 || id === undefined || !ID.test(id))
           return { status: "usage", message: "use factory status <item>" };
-        return commands.read(project, ["GetWorkStatus"], async ({ client }, call) => {
-          const data = await client.getWorkStatus(id, call);
-          return { status: "ok", data, text: workText(data) };
+        return commands.read(project, ["GetWorkStatus"], async ({ client, operations }, call) => {
+          const work = await client.getWorkStatus(id, call);
+          const approvals = operations.includes("GetInbox") ? await waitingApprovals(client, id, call) : null;
+          return { status: "ok", data: { ...work, waitingApprovals: approvals }, text: workText(work, approvals) };
         });
       },
     },

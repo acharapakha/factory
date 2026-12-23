@@ -2,8 +2,18 @@
 kind: app
 name: api
 purpose: Start the HTTP service and bind operations to feature handlers.
-imports: [connector-client-auth-file, connector-secrets-file, contracts, ports]
-external: []
+imports:
+  [
+    connector-client-auth-file,
+    connector-secrets-file,
+    connector-stepup-local,
+    contracts,
+    feature-human-desk,
+    platform-db,
+    ports,
+  ]
+external:
+  - { name: pg, verdict: direct, dev: true, reason: the live approval proof arranges and reads the database }
 ---
 
 # api (app)
@@ -18,7 +28,7 @@ Owns process startup, configuration, HTTP registration, authentication binding, 
 
 `pnpm start` listens on `FACTORY_API_HOST` (default `127.0.0.1`) and `FACTORY_API_PORT` (default `8080`). The process closes the listener on SIGINT or SIGTERM. Public `GET /versions` reports the HTTP families served by registered operations.
 
-The HTTP binding accepts an injected request-bound client authenticator. Without one, protected requests answer unauthenticated. The binding checks login before version, route and input. Credentials stay in the authentication binding and verifier. Protected handlers receive the validated client principal, parsed input and path parameters. A handler returns no value for either missing or forbidden targets, which produces the same access problem. Request bodies are limited to 64 KiB and a five-second read deadline, with the connection closed on refusal.
+The HTTP binding accepts an injected request-bound client authenticator. Without one, protected requests answer unauthenticated. The binding checks login before version, route and input. Credentials stay in the authentication binding and verifier. Protected handlers receive the validated client principal, parsed input and path parameters. A handler returns no value for either missing or forbidden targets, which produces the same access problem. It throws `OperationProblem` with a declared code for any other refusal. Any other error closes the connection without an answer. Request bodies are limited to 64 KiB and a five-second read deadline, with the connection closed on refusal.
 
 ### Local device logins
 
@@ -37,6 +47,10 @@ For a delegated client, use `login create bot --via bridge` with the intermediar
 The first creation initializes the store. A presented credential gets `login_unavailable` when the service cannot check the store within one second, including when the root or file is missing or unsafe. If the file goes missing after setup, restore it before issuing more logins.
 
 If a command crashes, first confirm that no login command is running. Then remove the empty lock folder with `rmdir "$FACTORY_LOGIN_ROOT/.writer"` and retry the command. If creation stopped before printing the credential, create the same device again to replace it.
+
+### Approvals
+
+`approvalBindings({ repositories, owner, credentials, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge` and `SubmitApprovalDecision`. `owner` is the person who set up the authenticator. The service doesn't start them yet: the terminal reports the operations as unavailable. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL with a secret made for the test.
 
 ## State
 

@@ -212,9 +212,22 @@ importers:
       '@acharapakha/factory-contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@acharapakha/factory-features':
+        specifier: workspace:*
+        version: link:../../packages/features
+      '@acharapakha/factory-platform-db':
+        specifier: workspace:*
+        version: link:../../packages/platform-db
       '@acharapakha/factory-ports':
         specifier: workspace:*
         version: link:../../packages/ports
+    devDependencies:
+      '@acharapakha/factory-testkit':
+        specifier: workspace:*
+        version: link:../../packages/testkit
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
 
   apps/cli:
     dependencies:

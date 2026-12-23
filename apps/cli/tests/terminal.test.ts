@@ -63,6 +63,20 @@ test("status renders work progress", async (t) => {
   assert.match(result.stdout, /1\.25 USD/);
 });
 
+// Why: the ID is what the owner needs to approve. Another item's approval or a cut list must never pass for "none".
+for (const [scenario, line] of [
+  ["empty", "appr-1"],
+  ["other-item", "None"],
+  ["more-inbox", "Unknown"],
+] as const) {
+  test(`status names the waiting approval: ${line}`, async (t) => {
+    const { run } = await setup(t, scenario);
+    const result = await run("status", "item-1");
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, new RegExp(`^Waiting for your approval: ${line}$`, "m"));
+  });
+}
+
 test("status writes unknown when facts are unavailable", async (t) => {
   const { run } = await setup(t, "unknown");
   const result = await run("status", "item-1");

@@ -16,7 +16,8 @@ Step merge: vcs.pull_request.merge
   Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
-  Approval would: Apply changes
+  Approval would: Do these steps:
+    1. Push\\u001b[2J
 Can it be undone? Not judged in this view
 Is it risky? Not judged in this view
 Behind a toggle? Not judged in this view
@@ -54,7 +55,8 @@ Step merge: vcs.pull_request.merge
   Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
-  Approval would: Apply changes
+  Approval would: Do these steps:
+    1. Push\\u001b[2J
 Can it be undone? Not judged in this view
 Is it risky? Not judged in this view
 Behind a toggle? Not judged in this view
@@ -118,7 +120,8 @@ Step merge: vcs.pull_request.merge
   Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
-  Approval would: Apply changes
+  Approval would: Do these steps:
+    1. Push\\u001b[2J
 Can it be undone? Not judged in this view
 Is it risky? Not judged in this view
 Behind a toggle? Not judged in this view
@@ -151,7 +154,8 @@ Step merge: vcs.pull_request.merge
   Pull request: https://github.com/example-org/example-repo/pull/42
 Why approval is required
   Assessment findings unavailable in this view
-  Approval would: Apply changes
+  Approval would: Do these steps:
+    1. Push\\u001b[2J
 Can it be undone? Not judged in this view
 Is it risky? Not judged in this view
 Behind a toggle? Not judged in this view
