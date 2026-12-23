@@ -10,7 +10,9 @@ export { lastingFailure } from "./failures.ts";
 export { listPositions, openRepositories, readLedger, recordActivity } from "./repositories/activity.ts";
 export {
   bindRunToken,
+  checkRunTokenBinding,
   readChangeSummary,
+  readLaunchBinding,
   readLaunchContent,
   recordAssembly,
   recordChangeSummary,
@@ -28,8 +30,11 @@ export { bindBatch, commitTurn, readBinding, stageMessage } from "./repositories
 export { listCitations, recordCitation } from "./repositories/citations.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
 export { readItem, readStageOutputs, recordItemTransition } from "./repositories/items.ts";
+export { readMailbox, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export type { Intent } from "./repositories/outbox.ts";
 export { acceptCommand } from "./repositories/receipts.ts";
+export { StorageRefusal } from "./repositories/refusal.ts";
+export { listRelayProblems, pollRelay, type RelayAnswer, type RelayTargets, relayOnce } from "./repositories/relay.ts";
 export {
   type RuntimeProfile,
   type RuntimeReleaseInput,
@@ -44,7 +49,14 @@ export {
   revokeRuntimeRelease,
   type StageRuntimePinOptions,
 } from "./repositories/releases.ts";
-export { abandonTurn, fenceAttempt, readTurn, recordRunTransition, reserveTurn } from "./repositories/runs.ts";
+export {
+  abandonTurn,
+  fenceAttempt,
+  readRunState,
+  readTurn,
+  recordRunTransition,
+  reserveTurn,
+} from "./repositories/runs.ts";
 export {
   readSettingsLayer,
   recordSettingsLayer,
@@ -53,3 +65,5 @@ export {
   type SnapshotLayers,
   type SnapshotPlacement,
 } from "./repositories/settings.ts";
+export type { RunToken } from "./statements/assemblies.ts";
+export type { ReservedTurn, StoredRunState } from "./statements/runs.ts";

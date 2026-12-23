@@ -5,6 +5,8 @@ import type {
   SandboxCreateSpec,
 } from "@acharapakha/factory-ports/container-runtime";
 
+/** Names the container that empties the folders, so that a killed worker's one is found again. */
+export const EMPTY_FOLDERS = "empty-folders";
 const limitMs = 5 * 60_000;
 // Folders first get their owner's access back, since the agent can take away its own.
 const script = `chmod -R u+rwX "$@" 2>/dev/null
@@ -22,7 +24,7 @@ export async function emptyRunFolders(
   const { scope, provider, profileClass, image, networkId } = sandbox;
   const writable = sandbox.workspace === "isolated_clone";
   const made = await runtime.createSandbox({
-    operationId: "empty-folders",
+    operationId: EMPTY_FOLDERS,
     scope,
     provider,
     profileClass,

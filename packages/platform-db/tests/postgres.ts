@@ -2502,6 +2502,452 @@ test("owner citations require the authenticated channel and list only local rows
   await assert.rejects(app.query("select count(*) from public.citations"), { code: "42501" });
 });
 
+// A locked row, slow receiver or lost wake must leave other work claimable only in its own project.
+test("relay skips locks, polls missed wakes and fences expired claims", { timeout: 30000 }, async (t) => {
+  const { relayOnce } = await import("../src/index.ts");
+  const { owner, db } = await repositories(t);
+  const local = "40000000-0000-4000-8000-000000000001";
+  const foreign = "40000000-0000-4000-8000-000000000002";
+  const who = actor("relay", "service");
+  await owner.query("insert into public.projects values ($1,1,2,1),($2,1,2,1)", [local, foreign]);
+  await enrol(owner, who, [
+    [local, "member"],
+    [foreign, "member"],
+  ]);
+  const scope = await db.resolveScope(who, local);
+  const other = await db.resolveScope(who, foreign);
+  assert.ok(scope.ok && other.ok);
+  const ctx = scope.value;
+  const wake = { kind: "wake", topic: "work.ready", eventId: "later" } as const;
+  const dispatch = {
+    kind: "dispatch",
+    target: "step",
+    contract: "urn:factory:human-desk:HumanStepCancelledSignal:1",
+    dedupeKey: "cancel",
+    payload: { projectId: ctx.projectId, stepId: "step", reason: "owner_cancelled" },
+  } as const;
+  await recordActivity(ctx, activity, async () => ({ result: 1, intents: [dispatch, wake] }));
+  await recordActivity(other.value, activity, async () => ({ result: 1, intents: [wake] }));
+  await owner.query(`set app.project_id='${local}'`);
+  await owner.query("update public.outbox set next_try=now()-interval '1 minute' where kind=1");
+  const calls: string[] = [];
+  const targets = {
+    async check() {
+      calls.push("check");
+      return "duplicate" as const;
+    },
+    async dispatch() {
+      calls.push("dispatch");
+      return "delivered" as const;
+    },
+    async publishWake(topic: string, event: string) {
+      calls.push(topic, event);
+    },
+  };
+  await assert.rejects(relayOnce({ ...ctx }, targets), code("not_found"));
+  await assert.rejects(relayOnce(ctx, targets, 0), /Invalid relay lease/);
+  await owner.query("begin");
+  try {
+    await owner.query("select id from public.outbox where kind=1 for update");
+    const result = await relayOnce(ctx, {
+      ...targets,
+      async publishWake() {
+        throw new Error("offline");
+      },
+    });
+    assert.equal(result?.kind, "wake");
+    assert.equal(result?.state, "pending");
+    const [pending] = (
+      await owner.query("select published_at,next_try>now() as deferred from public.outbox where kind=2")
+    ).rows;
+    assert.deepEqual(pending, { published_at: null, deferred: true });
+    await owner.query("update public.outbox set next_try=now() where kind=2");
+    await owner.query("commit");
+  } finally {
+    if (owner.getTransactionStatus() !== "I") await owner.query("rollback");
+  }
+
+  const entered = Promise.withResolvers<string>();
+  const release = Promise.withResolvers<void>();
+  const sending = relayOnce(ctx, {
+    ...targets,
+    async dispatch(intent) {
+      calls.push(intent.dedupeKey);
+      entered.resolve(intent.id);
+      await release.promise;
+      return "delivered";
+    },
+  });
+  try {
+    const id = await Promise.race([
+      entered.promise,
+      sending.then(() => {
+        throw new Error("Dispatch skipped");
+      }),
+    ]);
+    // The target holds no SQL locks. Competing pollers cannot claim a live lease.
+    assert.equal(await relayOnce(ctx, targets, 60000, "dispatch"), null);
+    assert.equal((await relayOnce(ctx, targets, 60000, "wake"))?.state, "published");
+    assert.equal(await relayOnce(ctx, targets), null);
+    assert.deepEqual(calls, ["cancel", "work.ready", "later"]);
+    await owner.query("update public.outbox set claim_until=now()-interval '1 second' where id=$1", [id]);
+    const replacement = await relayOnce(ctx, {
+      ...targets,
+      async check(row) {
+        calls.push(`checked:${row.id}`);
+        // The old answer arrives during a new, unexpired lease.
+        release.resolve();
+        const old = await sending;
+        calls.push(old?.state ?? "none");
+        return "duplicate";
+      },
+    });
+    assert.equal(replacement?.state, "delivered");
+    assert.equal(replacement?.attempt, 2);
+    assert.deepEqual(calls, ["cancel", "work.ready", "later", `checked:${id}`, "lost_claim"]);
+    assert.equal(await relayOnce(ctx, targets), null);
+    assert.equal((await relayOnce(other.value, targets))?.state, "published");
+  } finally {
+    release.resolve();
+    await sending;
+  }
+});
+
+// A poisoned dispatch must leave the poll set, and only a positive absence check allows a new send.
+test("relay isolates dead contracts and requires evidence before retrying", async (t) => {
+  const { relayOnce, listRelayProblems } = await import("../src/index.ts");
+  const { owner, db } = await repositories(t);
+  const local = "40000000-0000-4000-8000-000000000003";
+  const who = actor("relayContracts", "service");
+  await owner.query("insert into public.projects values ($1,1,2,1)", [local]);
+  await enrol(owner, who, [
+    [local, "member"],
+    [p2, "member"],
+  ]);
+  const scope = await db.resolveScope(who, local);
+  const other = await db.resolveScope(who, p2);
+  assert.ok(scope.ok && other.ok);
+  const ctx = scope.value;
+  await owner.query(`set app.project_id='${local}'`);
+  const dispatch = {
+    kind: "dispatch",
+    target: "step",
+    contract: "urn:factory:human-desk:HumanStepCancelledSignal:1",
+    dedupeKey: "bad",
+    payload: { projectId: ctx.projectId, stepId: "step", reason: "owner_cancelled" },
+  } as const;
+  await recordActivity(ctx, activity, async () => ({ result: 1, intents: [dispatch] }));
+  await owner.query("update public.outbox set contract='unknown'");
+  const calls: string[] = [];
+  const targets = {
+    async check() {
+      calls.push("check");
+      return "absent" as const;
+    },
+    async dispatch() {
+      calls.push("send");
+      return "delivered" as const;
+    },
+    async publishWake() {
+      calls.push("wake");
+    },
+  };
+  const failed = await relayOnce(ctx, targets);
+  assert.equal(failed?.state, "dead");
+  assert.deepEqual(await listRelayProblems(ctx), [
+    {
+      id: failed.id,
+      kind: "dispatch",
+      state: "dead",
+      outcome: "invalid_dispatch_contract",
+      code: "invalid_dispatch_contract",
+    },
+  ]);
+  assert.deepEqual(await listRelayProblems(other.value), []);
+  assert.equal(await relayOnce(ctx, targets), null);
+  assert.deepEqual(calls, []);
+  await recordActivity(ctx, { ...activity, effectSeq: 2 }, async () => ({
+    result: 1,
+    intents: [{ ...dispatch, dedupeKey: "lost" }],
+  }));
+  const due = () =>
+    owner.query("update public.outbox set next_try=now(),created_at=now()-interval '2 minutes' where state=1");
+  assert.equal(
+    (
+      await relayOnce(ctx, {
+        ...targets,
+        async dispatch() {
+          throw new Error("unavailable");
+        },
+      })
+    )?.state,
+    "pending",
+  );
+  await due();
+  const unknown = await relayOnce(ctx, {
+    ...targets,
+    async check() {
+      throw new Error("lookup failed");
+    },
+  });
+  assert.equal(unknown?.state, "pending");
+  assert.equal(unknown?.stale, true);
+  assert.ok(
+    (await listRelayProblems(ctx)).some((r) => r.id === unknown.id && r.state === "pending" && r.code === "uncertain"),
+  );
+  assert.deepEqual(calls, []);
+  await due();
+  assert.equal((await relayOnce(ctx, targets))?.state, "delivered");
+  assert.deepEqual(calls, ["check", "send"]);
+  await recordActivity(ctx, { ...activity, effectSeq: 3 }, async () => ({
+    result: 1,
+    intents: [{ ...dispatch, dedupeKey: "expired" }],
+  }));
+  const expired = await relayOnce(ctx, {
+    ...targets,
+    async dispatch() {
+      await owner.query("update public.outbox set claim_until=now()-interval '1 second' where state=1");
+      return "delivered";
+    },
+  });
+  assert.equal(expired?.state, "lost_claim");
+  assert.equal(
+    (
+      await relayOnce(ctx, {
+        ...targets,
+        async check() {
+          return "route_mismatch";
+        },
+      })
+    )?.state,
+    "dead",
+  );
+  assert.equal((await listRelayProblems(ctx)).length, 2);
+  // The item already ended but Temporal may still be running its closing handlers.
+  await owner.query(
+    `insert into public.items_projection
+    (project_id,item_id,status,depth,cohort,route,revision,fact_ref)
+    values ($1,'item','delivered',0,'{"variant":"stable"}','[]',1,'fact')`,
+    [local],
+  );
+  const intake = {
+    kind: "dispatch",
+    target: "item",
+    dedupeKey: "late",
+    contract: "urn:factory:pipeline:BoundIntakeSignal:1",
+    payload: {
+      projectId: ctx.projectId,
+      intakeId: "late",
+      bindingRef: "binding",
+      sourceEvent: {
+        connectorInstanceId: "connector",
+        sourceEventId: "one",
+        observedAt: "2026-01-01T00:00:00.000Z",
+        provenanceRef: "prov",
+      },
+    },
+    preconditions: {
+      start: {
+        kind: "start",
+        projectId: ctx.projectId,
+        itemId: "item",
+        intake: { projectId: ctx.projectId, sourceConnectorId: "connector", sourceObjectId: "ticket" },
+      },
+    },
+  } as const;
+  await recordActivity(ctx, { ...activity, effectSeq: 4 }, async () => ({ result: 1, intents: [intake] }));
+  calls.length = 0;
+  const closed = await relayOnce(ctx, targets);
+  assert.deepEqual(calls, ["check"]);
+  assert.equal(closed?.state, "dead");
+  assert.equal(closed.outcome, "target_rejected");
+  assert.equal(closed.code, "target_rejected");
+  assert.ok(
+    (await listRelayProblems(ctx)).some(
+      (r) => r.id === closed.id && r.code === closed.code && r.outcome === closed.outcome,
+    ),
+  );
+});
+
+// A lost Update answer or a crash after the consumer commits must preserve its one result and receipt.
+test("relay recovers consumer results and commits receipts with delivery", async (t) => {
+  const { relayOnce } = await import("../src/index.ts");
+  const { commandKey } = await import("@acharapakha/factory-contracts/digest");
+  const { validateCommandId } = await import("@acharapakha/factory-contracts");
+  const { owner, db } = await repositories(t);
+  const local = "40000000-0000-4000-8000-000000000004";
+  const who = { ...actor("relayOwner"), kind: "human" } as const;
+  await owner.query("insert into public.projects values ($1,1,2,1)", [local]);
+  await enrol(owner, who, [[local, "member"]]);
+  const principalScopeId = "relayOwner";
+  const scope = await db.resolveScope(
+    {
+      kind: "client",
+      actor: who,
+      principalScopeId,
+      accountId: "account",
+      sessionId: "session",
+      clientId: "cli",
+      origin: "human",
+      verifiedOwnerChannel: false,
+    },
+    local,
+  );
+  assert.ok(scope.ok);
+  const ctx = scope.value;
+  await owner.query(`set app.project_id='${local}'`);
+  const projectId = ctx.projectId;
+  const request = (commandId: string) => {
+    assert.ok(validateCommandId(commandId));
+    const key = commandKey({ variant: "project", projectId, instanceId: who.instanceId, principalScopeId, commandId });
+    return {
+      commandId,
+      operationName: "pipeline.ownerCommand.v1",
+      target: "item",
+      preconditions: {},
+      originalSchemaId: "urn:factory:pipeline:OwnerCommand:1",
+      causation: observation.causation,
+      servingBuild: "test",
+      payload: { variant: "pause", commandKey: key, projectId, itemId: "item" },
+    };
+  };
+  const targets = {
+    async check() {
+      return "absent" as const;
+    },
+    async dispatch() {
+      return "delivered" as const;
+    },
+    async publishWake() {},
+  };
+  const bad = request("wrong");
+  const malformed = { ...bad, payload: request("different").payload };
+  await acceptCommand(ctx, malformed);
+  const dead = await relayOnce(ctx, targets);
+  assert.equal(dead?.state, "dead");
+  assert.equal(dead.code, "invalid_request");
+  assert.equal((await acceptCommand(ctx, malformed)).decline?.code, dead.code);
+  const aged = request("aged");
+  await acceptCommand(ctx, aged);
+  await owner.query("update public.outbox set created_at=now()-interval '1 day',attempt_count=2 where state=1");
+  const expired = await relayOnce(ctx, targets);
+  assert.equal(expired?.outcome, "retry_exhausted");
+  assert.equal(expired.code, "unroutable");
+  assert.equal((await acceptCommand(ctx, aged)).decline?.code, expired.code);
+  const accepted = request("accepted");
+  const replay = () => acceptCommand(ctx, accepted);
+  const original = await replay();
+  assert.equal(original.disposition, "accepted");
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await app.query(`set app.project_id='${local}'`);
+  await assert.rejects(app.query("update public.command_receipts set receipt='{}'"), { code: "42501" });
+  const settle = (state: string) =>
+    app.query("select public.settle_receipt($1,$2,$3) as receipt", [
+      accepted.payload.commandKey,
+      state,
+      { code: "unroutable", recovery: { variant: "none" } },
+    ]);
+  assert.equal((await settle("replayed")).rows[0]?.receipt, null);
+  let effects = 0;
+  const lost = await relayOnce(ctx, {
+    ...targets,
+    async dispatch() {
+      effects++;
+      return "uncertain";
+    },
+  });
+  assert.equal(lost?.state, "pending");
+  assert.equal((await replay()).disposition, "accepted");
+  await owner.query("update public.outbox set next_try=now() where state=1");
+  const recovered = await relayOnce(ctx, {
+    ...targets,
+    async check(row) {
+      return { variant: "applied", operationRef: row.dedupeKey };
+    },
+    async dispatch() {
+      effects++;
+      return "uncertain";
+    },
+  });
+  assert.equal(recovered?.state, "delivered");
+  assert.equal(effects, 1);
+  const applied = await replay();
+  assert.equal(applied.disposition, "applied");
+  assert.equal(applied.resultingRef?.id, accepted.payload.commandKey);
+  assert.deepEqual(applied, { ...original, disposition: "applied", resultingRef: applied.resultingRef });
+  assert.equal((await settle("declined")).rows[0]?.receipt, null);
+  assert.deepEqual(await replay(), applied);
+  const rejected = request("rejected");
+  const decline = { code: "stale_revision", recovery: { variant: "none" } } as const;
+  await acceptCommand(ctx, rejected);
+  // Lose the entire completion transaction after the target has answered.
+  const admin = await login("factory");
+  t.after(() => admin.end());
+  await admin.query("revoke execute on function public.settle_receipt(uuid,text,jsonb) from factory_app");
+  try {
+    await assert.rejects(
+      relayOnce(ctx, {
+        ...targets,
+        async dispatch() {
+          effects++;
+          return { variant: "declined", decline };
+        },
+      }),
+      code("rejected"),
+    );
+    assert.equal((await acceptCommand(ctx, rejected)).disposition, "accepted");
+    assert.equal((await owner.query("select from public.outbox where state=1 and claim_id is not null")).rowCount, 1);
+  } finally {
+    await owner.query("grant execute on function public.settle_receipt(uuid,text,jsonb) to factory_app");
+  }
+  await owner.query("update public.outbox set claim_until=now()-interval '1 second' where state=1");
+  const retry = await relayOnce(ctx, {
+    ...targets,
+    async check() {
+      return { variant: "declined", decline };
+    },
+    async dispatch() {
+      effects++;
+      return "uncertain";
+    },
+  });
+  assert.equal(retry?.state, "delivered");
+  assert.equal(effects, 2);
+  assert.deepEqual((await acceptCommand(ctx, rejected)).decline, decline);
+  // A transport duplicate is not an authoritative command disposition.
+  const duplicate = request("duplicate");
+  await acceptCommand(ctx, duplicate);
+  const acknowledged = await relayOnce(ctx, {
+    ...targets,
+    async dispatch() {
+      return "duplicate";
+    },
+  });
+  assert.equal(acknowledged?.state, "pending");
+  assert.equal((await acceptCommand(ctx, duplicate)).disposition, "accepted");
+  await owner.query("update public.outbox set next_try=now(),created_at=now()-interval '1 day' where state=1");
+  assert.equal((await relayOnce(ctx, targets))?.state, "dead");
+  assert.equal((await acceptCommand(ctx, duplicate)).decline?.code, "unroutable");
+  // A signal cannot settle a command with an invented Update result.
+  const wrongResult = request("wrongResult");
+  const signal = {
+    ...wrongResult,
+    originalSchemaId: "urn:factory:human-desk:HumanStepCancelledSignal:1",
+    payload: { projectId, stepId: "item", reason: "owner_cancelled" },
+  };
+  await acceptCommand(ctx, signal);
+  const invalid = await relayOnce(ctx, {
+    ...targets,
+    async dispatch() {
+      return { variant: "applied", operationRef: "fake" };
+    },
+  });
+  assert.equal(invalid?.state, "dead");
+  assert.equal((await acceptCommand(ctx, signal)).decline?.code, invalid.code);
+  assert.equal(await relayOnce(ctx, targets), null);
+});
+
 // Session and channel storage
 
 async function setupRun(t: TestContext, name: string, projectId = p1) {
@@ -2631,9 +3077,18 @@ function completion(c: TurnCommit) {
 
 // The first fence grants no launch authority. Every immutable selector and the active traversal must agree.
 test("assemblies pin run identity, launch content and per-head change summaries", async (t) => {
-  const { ctx, owner, request, data, receipt, bump, base } = await setupRun(t, "assembly");
+  const { ctx, owner, request, data, receipt, bump, base, reserve } = await setupRun(t, "assembly");
   assert.deepEqual(await session.recordAssembly(ctx, request, data), receipt);
   assert.deepEqual(await session.readLaunchContent(ctx, receipt), data.content);
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await app.query(`set app.project_id='${p1}'`);
+  for (const [table, column] of [
+    ["session_assemblies", "launch_content"],
+    ["messages", "body"],
+    ["change_summaries", "body"],
+  ])
+    await assert.rejects(app.query(`select ${column} from public.${table}`), { code: "42501" }, table);
   await assert.rejects(
     owner.query(
       "insert into public.run_fences select $1,run_id,generation,attempt_id,attempt_id,'new_attempt',false,run_state,0 from public.run_fences where run_id='assembly'",
@@ -2660,11 +3115,13 @@ test("assemblies pin run identity, launch content and per-head change summaries"
     commitCount: 1,
     labels: clear,
   };
-  await assert.rejects(session.recordChangeSummary(ctx, receipt, { ...summary, baseRevision: "stale" }), /STALE_BASE/);
-  const hash = await session.recordChangeSummary(ctx, receipt, summary);
-  assert.equal(await session.recordChangeSummary(ctx, receipt, summary), hash);
+  const logicalTurn = await reserve("summary");
+  const turn = { logicalTurn, fence: base.fence };
+  await assert.rejects(session.recordChangeSummary(ctx, turn, { ...summary, baseRevision: "stale" }), /STALE_BASE/);
+  const hash = await session.recordChangeSummary(ctx, turn, summary);
+  assert.equal(await session.recordChangeSummary(ctx, turn, summary), hash);
   await assert.rejects(
-    session.recordChangeSummary(ctx, receipt, { ...summary, diffDigest: digest("changed") }),
+    session.recordChangeSummary(ctx, turn, { ...summary, diffDigest: digest("changed") }),
     /IDEMPOTENCY_CONFLICT/,
   );
   assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
@@ -2760,7 +3217,26 @@ test("both token callers lose the binding on a fence bump or expiry", async (t) 
     assert.equal(await lookup(client), null);
     await client.query("reset app.project_id");
   }
+  const { db } = await repositories(t);
+  assert.deepEqual(await db.lookupRunToken(tokenHash), {
+    projectId: p1,
+    fence: base.fence,
+    assemblyDigest,
+    expiresAt: expiry,
+  });
+  assert.equal(await db.lookupRunToken(digest("unknown")), undefined);
+  assert.equal(await session.checkRunTokenBinding(ctx, token), "bound");
+  assert.equal(await session.checkRunTokenBinding(ctx, { ...token, tokenHash: digest("other") }), "unbound");
+  assert.equal(await session.checkRunTokenBinding(ctx, { ...token, assemblyDigest: digest("wrong") }), "unbound");
+  assert.equal(
+    await session.checkRunTokenBinding(second.ctx, { ...token, projectId: p2 }),
+    "unbound",
+    "another project's hash",
+  );
   const fence = await bump("again");
+  assert.equal(await db.lookupRunToken(tokenHash), undefined);
+  assert.equal(await session.checkRunTokenBinding(ctx, token), "attempt_superseded");
+  await assert.rejects(session.readLaunchBinding(ctx, fence), /invalid_request: the attempt has no assembly/);
   for (const client of roles) assert.equal(await lookup(client), null);
   await assert.rejects(session.bindRunToken(ctx, token, expiry), /attempt_superseded/);
   await assert.rejects(session.readLaunchContent(ctx, receipt), /attempt_superseded/);
@@ -2777,6 +3253,13 @@ test("both token callers lose the binding on a fence bump or expiry", async (t) 
   );
   const resume = await session.recordAssembly(ctx, { ...request, fence, resumeFromDigest: assemblyDigest }, data);
   assert.ok(!("refused" in resume));
+  // Callers compare the assembly with the live attempt, so a resumed one must name it.
+  assert.deepEqual(await session.readLaunchBinding(ctx, fence), {
+    receipt: resume,
+    assembly: { ...data.assembly, attemptId: fence.attemptId },
+    content: data.content,
+    request: { ...request, fence, resumeFromDigest: assemblyDigest },
+  });
   const another = digest("second binding");
   await session.bindRunToken(ctx, { ...token, fence, tokenHash: another }, expiry);
   await owner.query(
@@ -2809,7 +3292,7 @@ test("one reservation wins and native adoption and cleanup preserve its number",
   const winner = results.find((r) => r.status === "fulfilled");
   assert.ok(winner);
   assert.equal(
-    results.filter((r) => r.status === "rejected" && r.reason.message === "turn_already_reserved").length,
+    results.filter((r) => r.status === "rejected" && /turn_already_reserved/.test(r.reason.message)).length,
     1,
   );
   const turn = winner.value;
@@ -2855,7 +3338,7 @@ test("one reservation wins and native adoption and cleanup preserve its number",
   await session.recordAssembly(ctx, { ...request, fence, resumeFromDigest: receipt.assemblyDigest }, data);
   await assert.rejects(
     session.reserveTurn(ctx, { ...take, adoption: { ...adoption, priorFence: aFence() } }, runRules),
-    /Invalid reservation|attempt_superseded/,
+    /invalid_request|attempt_superseded/,
   );
   assert.deepEqual(await session.reserveTurn(ctx, take, runRules), turn);
   assert.deepEqual(await session.readBinding(ctx, { logicalTurn: turn, fence }), { batch, objectiveDigest: objective });
@@ -2882,6 +3365,12 @@ test("one reservation wins and native adoption and cleanup preserve its number",
     { variant: "stop", runId: fence.runId, requestId: "cleanup", projectId: p1 },
     runRules,
   );
+  // A recovery attempt and a stop can both pass before the workflow cleans up.
+  await session.fenceAttempt(
+    ctx,
+    { variant: "stop", runId: fence.runId, requestId: "cleanup-again", projectId: p1 },
+    runRules,
+  );
   await assert.rejects(session.abandonTurn(ctx, { ...abandon, logicalTurn: next }, runRules), /attempt_superseded/);
   assert.equal(
     (await session.abandonTurn(ctx, { logicalTurn: next, fence, event: "stop_or_cancel" }, runRules)).variant,
@@ -2895,16 +3384,16 @@ function commandForBatch({ logicalTurn, fence }: TurnCommit) {
 
 // A sealed completion can be adopted before replacement provisioning. A different seal cannot be substituted.
 test("a sealed checkpoint survives attempt replacement without a second launch", async (t) => {
-  const { ctx, owner, reserve, base, bump } = await setupRun(t, "sealed");
+  const { ctx, owner, reserve, base, bump, data, request } = await setupRun(t, "sealed");
   const turn = await reserve("original");
   const { command, batch } = turnInput(turn, base.fence);
   await session.bindBatch(ctx, commandForBatch(command), batch, channelRules, digest("objective"));
   const { completion: result } = completion(command);
-  const fence = await bump("recovered");
+  const second = await bump("recovered");
   const journal = {
     variant: "found",
     projectId: p1,
-    runId: fence.runId,
+    runId: second.runId,
     logicalTurn: turn,
     fence: base.fence,
     batchId: batch.batchId,
@@ -2915,20 +3404,45 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
   } as const;
   const take = {
     ...base,
-    fence,
+    fence: second,
     requestId: "sealed-take",
     adoption: { variant: "adopt_completed_journal", turn, priorFence: base.fence, journalDigest: journal.digest },
   } as const;
-  await assert.rejects(session.reserveTurn(ctx, take, runRules), /Invalid completion journal/);
+  await assert.rejects(session.reserveTurn(ctx, take, runRules), /invalid_request: completion journal/);
   await assert.rejects(
     session.reserveTurn(ctx, take, runRules, { ...journal, digest: digest("wrong") }),
-    /Invalid completion journal/,
+    /invalid_request: completion journal/,
   );
   await assert.rejects(
     session.reserveTurn(ctx, take, runRules, { ...journal, batchId: "foreign" }),
-    /Invalid completion journal/,
+    /invalid_request: completion journal/,
   );
   assert.deepEqual(await session.reserveTurn(ctx, take, runRules, journal), turn);
+  assert.equal((await session.readBinding(ctx, { logicalTurn: turn, fence: second }))?.batch.variant, "objective_only");
+  await assert.rejects(
+    session.stageMessage(ctx, { logicalTurn: turn, fence: second }, proposed("late"), channelRules),
+    /attempt_superseded/,
+  );
+  // The attempt that adopted the seal can end too. The next one takes the same result, and only that one.
+  const fence = await bump("recovered-again");
+  const again = { ...take, fence, requestId: "sealed-again", adoption: { ...take.adoption, priorFence: second } };
+  await assert.rejects(
+    session.reserveTurn(ctx, again, runRules, { ...journal, result: { ...result, usageRef: "changed" } }),
+    /invalid_request: completion journal/,
+  );
+  assert.deepEqual(await session.reserveTurn(ctx, again, runRules, journal), turn);
+  const summary = {
+    ...data.content.workspace,
+    headRevision: "c".repeat(40),
+    truncated: false,
+    files: [],
+    diffRef: "diff",
+    diffDigest: digest("diff"),
+    commitCount: 1,
+    labels: clear,
+  };
+  await session.recordChangeSummary(ctx, { logicalTurn: turn, fence }, summary);
+  assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
   const adopted = { ...command, fence };
   await assert.rejects(
     session.commitTurn(ctx, adopted, { labels: clear, completion: { ...result, usageRef: "changed" } }, channelRules),
@@ -2947,13 +3461,55 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
   await owner.query("select public.raise_labels($1)", [
     JSON.stringify({ kind: "run", id: fence.runId, labels: marked, source: "source" }),
   ]);
-  await assert.rejects(
-    session.commitTurn(ctx, adopted, { labels: clear, completion: result }, channelRules),
-    /Missing context labels/,
-  );
-  const stored = await session.commitTurn(ctx, adopted, { labels: marked, completion: result }, channelRules);
+  const stored = await session.commitTurn(ctx, adopted, { labels: clear, completion: result }, channelRules);
   assert.deepEqual(stored.committedFence, fence);
   assert.deepEqual(stored.labels, marked);
+});
+
+function publicationTo(
+  sender: string,
+  { assignmentId, runId }: Pick<LogicalTurn, "assignmentId"> & Pick<Fence, "runId">,
+  staged: readonly Awaited<ReturnType<typeof session.stageMessage>>[],
+) {
+  const pipelineId = "pipeline";
+  return {
+    pipelineId,
+    roster: [{ projectId: p1, assignmentId, runId, role: "reader", pipelineId, eligible: true }],
+    proposals: staged.map(({ requestIdentity, proposalRef }) => ({
+      proposalRef,
+      address: { variant: "run" as const, runId },
+      admittedAssignments: [assignmentId],
+      recipients: [{ assignmentId, deliveryId: proposalRef }],
+      message: {
+        projectId: p1,
+        messageId: proposalRef,
+        identity: { variant: "turn" as const, requestIdentity },
+        pipelineId,
+        from: { instanceId: "local", kind: "run" as const, actorId: sender },
+        address: "run" as const,
+        targetRef: runId,
+        kind: "status" as const,
+        body: {
+          schemaId: "urn:factory:messaging:TypedMessageBody:1" as const,
+          value: { variant: "inline" as const, data: { variant: "status" as const, text: "ready" } },
+          labels: clear,
+          provenanceRef: "source",
+          disclosureScopeRef: "local",
+        },
+        artifactRefs: [],
+        createdAt: now,
+      },
+    })),
+  };
+}
+async function raiseLabel(owner: Client, kind: string, id: string) {
+  await owner.query("select public.raise_labels($1)", [JSON.stringify({ kind, id, labels: marked, source: "source" })]);
+}
+const proposed = (proposalRef: string) => ({
+  tool: "pipeline_send",
+  inputDigest: digest(proposalRef),
+  admissionRef: "admitted",
+  proposalRef,
 });
 
 // A failed commit leaves no posted message or consumed delivery. Exact competitors observe one saved checkpoint.
@@ -2986,36 +3542,7 @@ test("checkpoint replay, publication and delivery acknowledgement are atomic", a
     assignmentId,
     fence: { runId },
   } = recipient.base;
-  const pipelineId = "pipeline";
-  const publication = {
-    pipelineId,
-    roster: [{ projectId: p1, assignmentId, runId, role: "reader", pipelineId, eligible: true }],
-    proposals: [first, last].map(({ requestIdentity, proposalRef }) => ({
-      proposalRef,
-      address: { variant: "run" as const, runId },
-      admittedAssignments: [assignmentId],
-      recipients: [{ assignmentId, deliveryId: proposalRef }],
-      message: {
-        projectId: p1,
-        messageId: proposalRef,
-        identity: { variant: "turn" as const, requestIdentity },
-        pipelineId,
-        from: { instanceId: "local", kind: "run" as const, actorId: base.fence.runId },
-        address: "run" as const,
-        targetRef: runId,
-        kind: "status" as const,
-        body: {
-          schemaId: "urn:factory:messaging:TypedMessageBody:1" as const,
-          value: { variant: "inline" as const, data: { variant: "status" as const, text: "ready" } },
-          labels: clear,
-          provenanceRef: "source",
-          disclosureScopeRef: "local",
-        },
-        artifactRefs: [],
-        createdAt: now,
-      },
-    })),
-  };
+  const publication = publicationTo(base.fence.runId, { assignmentId, runId }, [first, last]);
   const prepared = { ...completion(command), publication };
   const commit = (c = command) => session.commitTurn(ctx, c, prepared, channelRules);
   const status = async () =>
@@ -3058,7 +3585,10 @@ test("checkpoint replay, publication and delivery acknowledgement are atomic", a
   );
   assert.deepEqual(await status(), before);
   assert.equal((await owner.query("select from public.messages where pipeline_id='pipeline'")).rowCount, 0);
+  // A text received after the commit was prepared still marks what the turn publishes.
+  await raiseLabel(owner, "assignment", "sender");
   const [left, right] = await Promise.all([commit(), commit()]);
+  assert.deepEqual(left.labels, marked);
   assert.deepEqual(left, right);
   assert.deepEqual(left.postedMessageIds, ["first", "last"]);
   assert.deepEqual(await commit({ ...command, stagedRequestIds: [first.requestIdentity, last.requestIdentity] }), left);
@@ -3075,6 +3605,14 @@ test("checkpoint replay, publication and delivery acknowledgement are atomic", a
   });
   const inbox = turnInput(await recipient.reserve("two"), recipient.base.fence);
   const received = { ...inbox.batch, variant: "bound" as const, deliveryIds: ["last", "first"] };
+  const waiting = await session.readMailbox(recipient.ctx, commandForBatch(inbox.command));
+  assert.deepEqual(
+    waiting.pending.map(({ message }) => [message.messageId, message.body.labels]),
+    [
+      ["first", marked],
+      ["last", marked],
+    ],
+  );
   await session.bindBatch(recipient.ctx, commandForBatch(inbox.command), received, channelRules, objective);
   const consume = (id: string) => {
     const c = { ...inbox.command, consumedDeliveryIds: [id] };
@@ -3111,23 +3649,22 @@ test("run facts follow the machine and compare the prior state before assembly",
     toState: "provisioning",
     causation: observation.causation,
   };
-  const edge = {
-    from: { runId, tag: "requested" },
-    event: { type: "slots_granted" },
-    runTransition: runRules.runTransition,
-  } as const;
+  const decide = () => ({ event: { type: "slots_granted" } as const });
   const fact = { ...observation, eventId: "provisioning", contexts: [{ kind: "run", id: runId }] } satisfies Parameters<
     typeof session.recordRunTransition
-  >[3];
+  >[4];
   await assert.rejects(
-    session.recordRunTransition(ctx, { ...request, toState: "completed" }, edge, fact),
-    /Invalid run transition/,
+    session.recordRunTransition(ctx, { ...request, toState: "completed" }, decide, runRules, fact),
+    /invalid_request: run transition/,
   );
   const after = (await listPositions(ctx)).at(-1) ?? 0;
-  const saved = await session.recordRunTransition(ctx, request, edge, fact);
+  const saved = await session.recordRunTransition(ctx, request, decide, runRules, fact);
   assert.equal(saved.revision, 1);
-  assert.deepEqual(await session.recordRunTransition(ctx, request, edge, fact), saved);
-  await assert.rejects(session.recordRunTransition(ctx, { ...request, effectSeq: 2 }, edge, fact), /stale_revision/);
+  assert.deepEqual(await session.recordRunTransition(ctx, request, decide, runRules, fact), saved);
+  await assert.rejects(
+    session.recordRunTransition(ctx, { ...request, effectSeq: 2 }, decide, runRules, fact),
+    /stale_revision/,
+  );
   const page = await readLedger(ctx, after, 2);
   assert.deepEqual(
     page.map((row) => row.eventId),
@@ -3135,31 +3672,260 @@ test("run facts follow the machine and compare the prior state before assembly",
   );
 });
 
-// A bump either follows a complete checkpoint or prevents it, including a retry after the reply was lost.
+// A bump either follows a complete checkpoint or prevents it. Each order is held until the loser waits on the winner.
 test("a concurrent fence bump admits no partial or late checkpoint", async (t) => {
-  const { ctx, base, reserve, bump } = await setupRun(t, "bump-race");
-  const { batch, command } = turnInput(await reserve("initial"), base.fence);
-  const input = commandForBatch(command);
-  await session.bindBatch(ctx, input, batch, channelRules, digest("objective"));
-  const proposal = {
-    tool: "pipeline_send",
-    inputDigest: digest("pending"),
-    proposalRef: "pending",
-    admissionRef: "accepted",
-  };
-  await session.stageMessage(ctx, input, proposal, channelRules);
-  const commit = () => session.commitTurn(ctx, command, completion(command), channelRules);
-  const [checkpoint, replacement] = await Promise.allSettled([commit(), bump("replacement")]);
-  assert.equal(replacement.status, "fulfilled");
-  const read = () => session.readTurn(ctx, { logicalTurn: command.logicalTurn, checkpointId: command.checkpointId });
-  if (checkpoint.status === "fulfilled") assert.equal((await read()).checkpointId, command.checkpointId);
-  else {
-    assert.match(checkpoint.reason.message, /attempt_superseded/);
-    await assert.rejects(read(), /Checkpoint missing/);
+  for (const order of ["commit", "bump"] as const) {
+    const { ctx, owner, base, reserve, bump } = await setupRun(t, `${order}-first`);
+    const { batch, command } = turnInput(await reserve("initial"), base.fence);
+    const input = commandForBatch(command);
+    await session.bindBatch(ctx, input, batch, channelRules, digest("objective"));
+    const staged = await session.stageMessage(ctx, input, proposed(order), channelRules);
+    command.stagedRequestIds = [staged.requestIdentity];
+    const { assignmentId } = base;
+    const reader = (await setupRun(t, `${order}-reader`)).base;
+    const to = { assignmentId: reader.assignmentId, runId: reader.fence.runId };
+    const prepared = { ...completion(command), publication: publicationTo(base.fence.runId, to, [staged]) };
+    const commit = () => session.commitTurn(ctx, command, prepared, channelRules);
+    const settled = () =>
+      commit().then(
+        (value) => value,
+        (error: unknown) => error,
+      );
+    const rows = async () => ({
+      checkpoint: (
+        await owner.query("select from public.turns where assignment_id=$1 and checkpoint is not null", [assignmentId])
+      ).rowCount,
+      posted: (await owner.query("select from public.messages where assignment_id=$1", [assignmentId])).rowCount,
+      staged: (
+        await owner.query("select request->>'state' as state from public.staged_messages where assignment_id=$1", [
+          assignmentId,
+        ])
+      ).rows[0]?.state,
+    });
+    if (order === "commit") {
+      const [first] = await raceWrites(owner, "turns", settled, () => bump("replacement"));
+      assert.ok(first && typeof first === "object" && "checkpointId" in first, String(first));
+      assert.deepEqual(await rows(), { checkpoint: 1, posted: 1, staged: "posted" });
+    } else {
+      const [, late] = await raceWrites(owner, "attempts", () => bump("replacement"), settled);
+      assert.match(String(late), /attempt_superseded/);
+      assert.deepEqual(await rows(), { checkpoint: 0, posted: 0, staged: "staged" });
+    }
+    // The stored answer grants nothing to the replaced attempt.
+    await assert.rejects(commit(), /attempt_superseded/);
+    await assert.rejects(session.stageMessage(ctx, input, proposed(order), channelRules), /attempt_superseded/);
+    await assert.rejects(session.bindBatch(ctx, input, batch, channelRules, digest("objective")), /attempt_superseded/);
   }
-  await assert.rejects(commit(), /attempt_superseded/);
-  await assert.rejects(session.stageMessage(ctx, input, proposal, channelRules), /attempt_superseded/);
-  await assert.rejects(session.bindBatch(ctx, input, batch, channelRules, digest("objective")), /attempt_superseded/);
+});
+
+// The caller can't know whether a write whose reply was lost took place, so the same call must find it.
+test("a repeated turn write after a lost commit reply finds the first one", async (t) => {
+  const { owner, base, start } = await setupRun(t, "lost");
+  const { wire, at } = await relay(t);
+  const db = openRepositories({ ...at, max: 1, ready: { open: true } });
+  t.after(() => db.close());
+  const scope = await db.resolveScope(worker, p1);
+  assert.ok(scope.ok);
+  const ctx = scope.value;
+  const twice = async <T>(write: () => Promise<T>) => {
+    wire.commit = "lose";
+    await assert.rejects(write(), code("uncertain"));
+    wire.commit = "deliver";
+    return write();
+  };
+  const turn = await twice(() => session.reserveTurn(ctx, { ...base, requestId: "lost-turn" }, runRules));
+  assert.equal(turn.logicalTurnSeq, 1);
+  const { batch, command } = turnInput(turn, base.fence);
+  const input = commandForBatch(command);
+  await twice(() => session.bindBatch(ctx, input, batch, channelRules, digest("objective")));
+  const staged = await twice(() => session.stageMessage(ctx, input, proposed("lost-text"), channelRules));
+  assert.equal(staged.requestIdentity.publicationSlot, 1);
+  const saved = await twice(() => session.commitTurn(ctx, command, completion(command), channelRules));
+  assert.equal(saved.checkpointId, command.checkpointId);
+  const [turns] = (await owner.query("select count(*)::int as n from public.turns where assignment_id='lost'")).rows;
+  assert.equal(turns?.n, 1);
+  const attempt = { ...start, requestId: "lost-second", attemptId: aFence({ attemptId: "lost-second" }).attemptId };
+  assert.equal((await twice(() => session.fenceAttempt(ctx, attempt, runRules))).generation, 2);
+});
+
+// Mail bound to a turn that ends without a checkpoint would otherwise never reach the assignment again.
+test("an abandoned turn gives its mail back to the next one and ends its staged rows", async (t) => {
+  const sender = await setupRun(t, "mail-from");
+  const { ctx, base, reserve, bump, start, request, data, receipt } = await setupRun(t, "mail-to");
+  const outgoing = turnInput(await sender.reserve("send"), sender.base.fence);
+  const from = commandForBatch(outgoing.command);
+  await session.bindBatch(sender.ctx, from, outgoing.batch, channelRules, digest("objective"));
+  const mail = await session.stageMessage(sender.ctx, from, proposed("letter"), channelRules);
+  outgoing.command.stagedRequestIds = [mail.requestIdentity];
+  const to = { assignmentId: base.assignmentId, runId: base.fence.runId };
+  const publication = publicationTo(sender.base.fence.runId, to, [mail]);
+  await session.commitTurn(
+    sender.ctx,
+    outgoing.command,
+    { ...completion(outgoing.command), publication },
+    channelRules,
+  );
+
+  const bindLetter = async (suffix: string, fence: Fence) => {
+    const logicalTurn = await reserve(suffix, fence);
+    const input = { logicalTurn, fence };
+    const scan = () => session.scanMailbox(ctx, { variant: "turn_start", ...input }, channelRules);
+    const found = await scan();
+    assert.deepEqual(await scan(), found);
+    assert.deepEqual(found.pendingDeliveryIds, ["letter"]);
+    const { batch } = turnInput(logicalTurn, fence);
+    const bound = { ...batch, variant: "bound" as const, deliveryIds: ["letter"] };
+    await session.bindBatch(ctx, input, bound, channelRules, digest("objective"));
+    return { input, found };
+  };
+  const one = await bindLetter("one", base.fence);
+  assert.deepEqual(one.found.abandonedStagedRequests, []);
+  const reply = await session.stageMessage(ctx, one.input, proposed("reply"), channelRules);
+  const shown = await session.readMailbox(ctx, one.input);
+  assert.deepEqual(shown.pending, []);
+  assert.deepEqual(shown.staged, [reply]);
+  assert.deepEqual(
+    shown.bound.map(({ delivery, message }) => [delivery.possibly_seen, message.body.value]),
+    [[false, { variant: "inline", data: { variant: "status", text: "ready" } }]],
+  );
+  const fence = await bump("mail-next");
+  await session.abandonTurn(ctx, { ...one.input, event: "fresh_rehydration" }, runRules);
+  await session.recordAssembly(ctx, { ...request, fence, resumeFromDigest: receipt.assemblyDigest }, data);
+  const two = await bindLetter("two", fence);
+  assert.deepEqual(two.found.abandonedStagedRequests, [reply.requestIdentity]);
+  const ended = await sender.owner.query(
+    "select request->>'state' as state from public.staged_messages where assignment_id='mail-to'",
+  );
+  assert.deepEqual(
+    ended.rows.map((row) => row.state),
+    ["abandoned"],
+  );
+  const [again] = (await session.readMailbox(ctx, two.input)).bound;
+  assert.equal(again?.delivery.possibly_seen, true);
+
+  const dead = { variant: "dead_run", projectId: p1, runId: start.runId } as const;
+  await assert.rejects(session.scanMailbox(ctx, dead, channelRules), /invalid_request: the run has not ended/);
+  await session.fenceAttempt(
+    ctx,
+    { variant: "stop", runId: start.runId, requestId: "mail-stop", projectId: p1 },
+    runRules,
+  );
+  await session.abandonTurn(ctx, { ...two.input, event: "stop_or_cancel" }, runRules);
+  await endRun(ctx, start.runId);
+  assert.deepEqual((await session.scanMailbox(ctx, dead, channelRules)).pendingDeliveryIds, ["letter"]);
+  await assert.rejects(
+    session.redirectDelivery(ctx, { projectId: p1, deliveryId: "letter", deadRunId: start.runId }),
+    (error) => error instanceof session.StorageRefusal && error.code === "invalid_request",
+  );
+});
+const transition = (runId: Fence["runId"], effectSeq: number, fromState: string, toState: string) => ({
+  ...identity(`run/${runId}`, effectSeq),
+  runId,
+  projectId: p1,
+  fromState,
+  toState,
+  causation: observation.causation,
+});
+const runFact = (runId: string, eventId: string) => ({
+  ...observation,
+  eventId,
+  labels: clear,
+  provenance: { ...observation.provenance, sourceKind: "factory_session", provenanceId: eventId, labels: clear },
+  contexts: [{ kind: "run", id: runId }] satisfies LedgerEntry["contexts"],
+});
+const endRun = (ctx: ProjectContext, runId: Fence["runId"]) =>
+  session.recordRunTransition(
+    ctx,
+    transition(runId, 90, "requested", "cancelled"),
+    () => ({ event: { type: "run_cancelled" } as const }),
+    runRules,
+    runFact(runId, `${runId}-end`),
+  );
+
+// The workflow knows only state names, may lose a reply, and must be able to end a run whatever the run has read.
+test("a run transition is decided on the locked state, repeats by request and inherits raised labels", async (t) => {
+  const { owner, base, reserve } = await setupRun(t, "decided");
+  const { runId } = base.fence;
+  const { wire, at } = await relay(t);
+  const db = openRepositories({ ...at, max: 1, ready: { open: true } });
+  t.after(() => db.close());
+  const scope = await db.resolveScope(worker, p1);
+  assert.ok(scope.ok);
+  const ctx = scope.value;
+  const logicalTurn = await reserve("held");
+  const held = { logicalTurn, fence: base.fence };
+  const first = await session.readRunState(ctx, runId);
+  assert.ok(first);
+  assert.deepEqual(first.state, { runId, tag: "requested" });
+  assert.deepEqual([first.fence, first.reason, first.turn], [base.fence, "new_attempt", held]);
+
+  let calls = 0;
+  const grant = () =>
+    session.recordRunTransition(
+      ctx,
+      transition(runId, 1, "requested", "provisioning"),
+      (state, reserved) => {
+        calls++;
+        assert.deepEqual([state, reserved], [{ runId, tag: "requested" }, held]);
+        return { event: { type: "slots_granted" } as const };
+      },
+      runRules,
+      runFact(runId, `decided-${calls}`),
+    );
+  wire.commit = "lose";
+  await assert.rejects(grant(), code("uncertain"));
+  wire.commit = "deliver";
+  assert.equal((await grant()).revision, 1);
+  assert.equal(calls, 1);
+  await assert.rejects(
+    session.recordRunTransition(
+      ctx,
+      transition(runId, 1, "requested", "stopped"),
+      () => ({}),
+      runRules,
+      runFact(runId, "x"),
+    ),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  // A refused event with equal states is a fact without a change.
+  await session.recordRunTransition(
+    ctx,
+    transition(runId, 2, "provisioning", "provisioning"),
+    () => ({ event: { type: "quota_reset" } as const }),
+    runRules,
+    runFact(runId, "unchanged"),
+  );
+  await raiseLabel(owner, "run", runId);
+  await session.recordRunTransition(
+    ctx,
+    transition(runId, 3, "provisioning", "cancelled"),
+    () => ({ event: { type: "run_cancelled" } as const }),
+    runRules,
+    runFact(runId, "ended"),
+  );
+  assert.deepEqual((await session.readRunState(ctx, runId))?.state, { runId, tag: "cancelled" });
+  const facts = await owner.query(
+    "select id,labels from public.content_nodes where kind='ledger' and aggregate_kind='run' and aggregate_id=$1 order by id",
+    [runId],
+  );
+  assert.deepEqual(facts.rows, [
+    { id: "decided-0", labels: clear },
+    { id: "ended", labels: marked },
+    { id: "unchanged", labels: clear },
+  ]);
+
+  // A command can arrive before the first attempt. The late attempt must then find the end.
+  const early = aFence({ runId: "early", attemptId: "early-first" });
+  assert.equal(await session.readRunState(ctx, early.runId), undefined);
+  await endRun(ctx, early.runId);
+  await assert.rejects(
+    session.fenceAttempt(
+      ctx,
+      { variant: "new_attempt", requestId: "early", projectId: p1, runId: early.runId, attemptId: early.attemptId },
+      runRules,
+    ),
+    /attempt_superseded: the run has ended/,
+  );
 });
 
 // Each proof needs an empty project. A second project checks visibility under the same principal.
@@ -3182,7 +3948,14 @@ async function freshProjects(t: TestContext, name: string) {
 // Stop the first writer at its INSERT, then require the second to wait on that writer before letting either finish.
 async function raceWrites<A, B>(
   owner: Client,
-  table: "runtime_releases" | "items_projection" | "runtime_revocations" | "capacity_reservations" | "item_manifests",
+  table:
+    | "attempts"
+    | "turns"
+    | "runtime_releases"
+    | "items_projection"
+    | "runtime_revocations"
+    | "capacity_reservations"
+    | "item_manifests",
   firstWrite: () => Promise<A>,
   secondWrite: () => Promise<B>,
 ) {

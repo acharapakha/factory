@@ -1,0 +1,20 @@
+{
+  "description": "Host preparation and release of one fenced session",
+  "initial": "preparing",
+  "states": ["preparing", "materialized", "binding_token", "ready", "running", "cleaning", "removed"],
+  "final": ["removed"],
+  "events": ["materialize", "issue", "bound", "start", "finish", "cleanup", "remove"],
+  "transitions": [
+    { "from": "preparing", "event": "materialize", "to": "materialized" },
+    { "from": "materialized", "event": "issue", "to": "binding_token" },
+    { "from": "binding_token", "event": "bound", "to": "ready" },
+    { "from": "ready", "event": "start", "to": "running" },
+    { "from": "running", "event": "finish", "to": "ready" },
+    { "from": "preparing", "event": "cleanup", "to": "cleaning" },
+    { "from": "materialized", "event": "cleanup", "to": "cleaning" },
+    { "from": "binding_token", "event": "cleanup", "to": "cleaning" },
+    { "from": "ready", "event": "cleanup", "to": "cleaning" },
+    { "from": "running", "event": "cleanup", "to": "cleaning" },
+    { "from": "cleaning", "event": "remove", "to": "removed" }
+  ]
+}

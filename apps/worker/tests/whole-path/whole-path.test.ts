@@ -2,6 +2,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import { startFromTicket } from "./intake-start.ts";
 import { mergeOf } from "./item-stand-ins.ts";
 import { Lab, type Ticket } from "./lab.ts";
 import { TABLE } from "./table.ts";
@@ -41,6 +42,22 @@ describe("the whole path", () => {
       assert.equal(world.count("session.runTurn.v1"), 1);
       clean(ticket);
     });
+  });
+
+  // Why: the start that intake builds from a ticket, for the shipped work type, must be one the item workflow takes.
+  test("the start built from a ticket goes to a merged change", async () => {
+    await lab.ticket(
+      TABLE,
+      async (ticket) => {
+        await ticket.start();
+        await ticket.resolve(await ticket.asked(), "approved");
+        const { item, lastEscalation } = await ticket.end();
+        assert.deepEqual([item.tag, lastEscalation], ["closed", null]);
+        assert.equal(ticket.world.codeHost.main, mergeOf(commit("a")));
+        clean(ticket);
+      },
+      startFromTicket,
+    );
   });
 
   for (const [state, escalation] of [

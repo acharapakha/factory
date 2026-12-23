@@ -3,7 +3,7 @@ kind: testkit
 name: testkit
 purpose: "Test support: named fault points for crash fixtures and builders for lifecycle values."
 imports: [contracts, domain-releases, domain-settings, domain-work, platform-fault-hook, ports]
-domains: [domain-runs, domain-channel]
+domains: [domain-runs, domain-channel, domain-policy]
 external:
   - { name: pg, verdict: direct, reason: Seed a project for the live storage proofs of a feature }
 entries: [".", "./isolation-manifest", "./postgres"]

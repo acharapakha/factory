@@ -82,6 +82,7 @@ test("rejects declarations that lift the service role floors", () => {
     ["table", "public", "turns.project_id", "", "factory_app", "UPDATE"],
     ["schema_migrations.phase", "factory_app", "UPDATE"],
     ["table", "public", "schema_migrations", "", "factory_app", "INSERT"],
+    ["column", "public", "command_receipts", "receipt", "factory_app", "UPDATE"],
     ["column", "public", "schema_migrations", "phase", "factory_app", "UPDATE"],
     ["column", "public", "schema_migrations", "phase", "factory_app", "INSERT"],
     ["column", "public", "schema_migrations", "phase", "factory_app", "SELECT"],

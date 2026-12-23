@@ -17,7 +17,6 @@ const digest: wire.Digest = `sha256:${"a".repeat(64)}`;
 export const turnContentDigest: wire.Digest = `sha256:${"b".repeat(64)}`;
 const labels = { sensitive: false, untrusted: false, uSources: [], sSources: [] };
 export const projectId = "p-1";
-const scope = { projectId, itemId: "item", traversalId: "stage" };
 const account = { provider: "provider", providerAccountRef: "account" };
 export const selected = { variant: "selected", ...account, profileId: "profile", skipped: [] } as const;
 export const exhausted = { variant: "binding_exhausted", ...account, hostId: "host", skipped: [] } as const;
@@ -40,7 +39,8 @@ export function completion(
   } satisfies wire.TurnExecutionResult;
 }
 
-export function fixture(runId: string = crypto.randomUUID()) {
+export function fixture(runId: string = crypto.randomUUID(), project: string = projectId) {
+  const scope = { projectId: project, itemId: "item", traversalId: "stage" };
   const start = {
     ...scope,
     assignmentId: "assignment",
@@ -66,6 +66,8 @@ export function fixture(runId: string = crypto.randomUUID()) {
     ),
   ).value;
   assert.ok(wire.validateSettingsSnapshotResult(snapshot));
+  for (const ref of [snapshot.snapshotRef, ...snapshot.layerRevisionRefs]) ref.projectId = start.projectId;
+  snapshot.effectiveScope.projectId = start.projectId;
   const transitions: wire.RunTransitionRequest[] = [];
   const releases: wire.SlotRelease[] = [];
   const executions: wire.TurnExecution[] = [];

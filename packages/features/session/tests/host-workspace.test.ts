@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import type { ChangeSummary } from "@acharapakha/factory-contracts";
+import { execution, fixtureHost, hash } from "./host-fixture.ts";
+
+export function git(cwd: string, ...args: string[]) {
+  return execFileSync(
+    "git",
+    ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args],
+    {
+      cwd,
+      encoding: "utf8",
+      env: {
+        PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+      },
+    },
+  ).trim();
+}
+
+/** A run whose agent committed one change. */
+function changed(t: TestContext) {
+  const f = fixtureHost(t);
+  mkdirSync(f.workspace);
+  git(f.workspace, "init", "--template=", "--initial-branch=work");
+  function commit(body: string) {
+    writeFileSync(join(f.workspace, "file"), body);
+    git(f.workspace, "add", "file");
+    git(f.workspace, "commit", "-qm", "change");
+    return git(f.workspace, "rev-parse", "HEAD");
+  }
+  f.launch.workspace = { repository: "repo", baseRevision: commit("first") };
+  f.state.head = commit("second");
+  return f;
+}
+
+// Losing the clone must never lose a checked commit needed for shipping.
+test("freezes the sandbox, checks the commit, and keeps only the mirror after teardown", async (t) => {
+  const f = changed(t);
+  let saved: { mirror: string; summary: ChangeSummary; diff: Uint8Array } | undefined;
+  f.options.stage = async (_id, summary, diff, mirror) => {
+    saved = { mirror, summary, diff };
+    f.steps.push("stage");
+  };
+  const a = await f.open();
+  await a.ready();
+  const result = await a.run(execution);
+  assert.match(f.specs[0]?.prompt ?? "", /commit/i);
+  assert.ok(f.state.head);
+  assert.equal(result.wipCommit, f.state.head);
+  await a.end();
+  assert.ok(saved);
+  assert.equal(saved.summary.headRevision, f.state.head);
+  assert.equal(saved.summary.diffDigest, hash(Buffer.from(saved.diff).toString()));
+  assert.equal(git(saved.mirror, "cat-file", "-t", f.state.head), "commit");
+  assert.ok(!existsSync(f.workspace));
+  assert.deepEqual(f.steps.slice(-8), [
+    "stop",
+    "stage",
+    "remove-sandbox",
+    "empty",
+    "remove-empty",
+    "network",
+    "workspace",
+    "view",
+  ]);
+  assert.equal(f.sandboxes[1]?.workspace, "isolated_clone");
+});
+
+// A refused launch must also withdraw the network grant and preserve unrelated entries.
+for (const fails of [false, true])
+  test(`proxy entry is scoped to the run, start failure ${fails}`, async (t) => {
+    const f = fixtureHost(t);
+    const file = join(f.root, "settings.json");
+    const other = { tokenSha256: "1".repeat(64), proxyAddress: "172.20.0.2", hosts: ["example.org"] };
+    const initial = { version: 1, runs: [other] };
+    writeFileSync(file, JSON.stringify(initial));
+    const read = () => JSON.parse(readFileSync(file, "utf8"));
+    f.options.proxy = { containerId: "proxy", settingsFile: file };
+    f.options.repository = async () => ({ path: f.workspace, hosts: ["registry.npmjs.org"] });
+    f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+    if (fails)
+      f.options.containers.start = async () => {
+        throw new Error(f.root);
+      };
+    const a = await f.open();
+    const result = await a.calls["session.provision.v1"](f.receipt);
+    const env = f.sandboxes[0]?.env;
+    assert.ok(env?.HTTPS_PROXY);
+    const url = new URL(env.HTTPS_PROXY);
+    assert.equal(url.host, "172.19.0.2:8080");
+    assert.equal(env.HTTP_PROXY, url.href.slice(0, -1));
+    assert.equal(env.NO_PROXY, "");
+    if (!fails) {
+      assert.equal(result.variant, "ready");
+      assert.ok(hash(url.username) !== result.tokenHash);
+      assert.deepEqual(read().runs[1], {
+        tokenSha256: hash(url.username).slice(7),
+        hosts: ["registry.npmjs.org"],
+        proxyAddress: "172.19.0.2",
+      });
+      await a.end();
+    } else assert.equal(result.variant, "provision_failed");
+    assert.deepEqual(read(), initial);
+    assert.ok(f.steps.includes("disconnect"));
+  });
+
+// A remote address cannot become a host Git invocation.
+test("repository resolution accepts only a local path", async (t) => {
+  const f = fixtureHost(t);
+  f.options.repository = async () => ({ path: "https://example.org/repo", hosts: [] });
+  f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+  const a = await f.open();
+  const result = await a.calls["session.provision.v1"](f.receipt);
+  assert.equal(result.variant === "provision_failed" && result.failingCheck, "local_repository_required");
+  assert.deepEqual(f.steps, []);
+});
+
+// The cleanup container must inherit the original mount policy and leave a validator's clone read-only.
+test("read-only clone cannot claim a change and is emptied with its own mount policy", async (t) => {
+  const f = fixtureHost(t);
+  f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+  f.options.readLaunch = async () => ({ receipt: f.receipt, profileId: "profile", content: f.launch, validator: true });
+  const a = await f.open();
+  await a.ready();
+  f.state.head = "2".repeat(40);
+  await assert.rejects(a.run(execution), { type: "turn_lost" });
+  assert.deepEqual(
+    f.sandboxes.map((spec) => spec.workspace),
+    ["read_only_clone", "none"],
+  );
+  assert.ok(!f.steps.includes("stage"));
+});
+
+// Nobody would ever ask for the mirror of a turn that was not sealed, and it can hold unchecked content.
+for (const end of ["stopped", "killed"])
+  test(`a worker ${end} during the check leaves no mirror`, async (t) => {
+    const f = changed(t);
+    const checking = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    f.options.stage = () => {
+      checking.resolve();
+      return held.promise;
+    };
+    const a = await f.open();
+    await a.ready();
+    const lost = assert.rejects(a.run(execution));
+    await checking.promise;
+    async function stop() {
+      const ended = a.end();
+      held.resolve();
+      await Promise.all([lost, ended]);
+    }
+    if (end === "stopped") await stop();
+    else await f.open();
+    assert.deepEqual(
+      readdirSync(f.root, { recursive: true }).filter((name) => String(name).endsWith(".git") && name !== "work/.git"),
+      [],
+    );
+    if (end === "killed") await stop();
+  });

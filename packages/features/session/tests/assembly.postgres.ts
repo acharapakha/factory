@@ -29,7 +29,7 @@ import {
 import { aFence, aLogicalTurn, aRelease, resolveTestSettings, testRunRules } from "@acharapakha/factory-testkit";
 import { liveProject } from "@acharapakha/factory-testkit/postgres";
 import { parse } from "yaml";
-import { type AssemblyHost, recordAssembly } from "../src/activities/assembly.ts";
+import { type AssemblyHost, recordAssembly } from "../src/activities/index.ts";
 
 const now = "2026-01-01T00:00:00.000Z";
 const labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };

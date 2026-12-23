@@ -1,0 +1,555 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { validateAssemblyReceipt } from "@acharapakha/factory-contracts";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
+import { MockActivityEnvironment } from "@temporalio/testing";
+import { email, execution, fixtureHost, hash, lookup, raw, scope, teardown, turn } from "./host-fixture.ts";
+
+function lost(reason: string) {
+  return (error: unknown) =>
+    error instanceof ApplicationFailure &&
+    error.type === "turn_lost" &&
+    typeof error.details?.[0] === "object" &&
+    error.details[0] !== null &&
+    "reason" in error.details[0] &&
+    error.details[0].reason === reason;
+}
+
+// A verdict must cover exactly the current executable, settings and tool set.
+for (const field of ["cliDigest", "configDigest", "cliVersion", "expectedTools"] as const)
+  test(`a change to ${field} withdraws the pass`, async (t) => {
+    const f = fixtureHost(t);
+    const a = await f.open();
+    if (field === "expectedTools") f.pins.expectedTools.pop();
+    else if (field === "cliVersion") f.pins.cliVersion = "2.2";
+    else f.pins[field] = hash("new");
+    const answer = await a.calls["session.provision.v1"](f.receipt);
+    assert.equal(answer.variant, "provision_failed");
+    assert.equal(f.sandboxes.length, 0);
+    if (field !== "expectedTools") assert.equal((await a.check(2)).outcome, "isolated");
+  });
+
+// A failed or inconclusive check cannot leave a previous pass usable.
+for (const check of ["failed", "inconclusive", "timeout", "isolated"] as const)
+  test(`no evidence for ${check} blocks preparation`, async (t) => {
+    const f = fixtureHost(t);
+    const a = await f.open();
+    f.state.check = check;
+    assert.notEqual((await a.check(2)).outcome, "isolated");
+    assert.equal((await a.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
+  });
+
+// Authentication modes are refused before any local resource is made.
+for (const [kind, code] of [
+  ["google_cloud", "google_cloud_unsupported"],
+  ["api_key", "api_key_unsupported"],
+  ["unknown", "account_kind_unsupported"],
+  ["cli_login", "account_email_required"],
+] as const)
+  test(`closed start: ${code}`, async (t) => {
+    const f = fixtureHost(t);
+    f.options.accountKind = kind;
+    if (kind === "cli_login") f.options.accountEmail = "";
+    const a = await f.open(false);
+    const result = await a.calls["session.provision.v1"](f.receipt);
+    assert.equal(result.variant === "provision_failed" && result.failingCheck, code);
+    assert.deepEqual(f.steps, []);
+  });
+
+// The workflow cannot substitute any part of the authenticated receipt or its pinned content.
+test("receipt fields and launch bytes are all pinned", async (t) => {
+  const f = fixtureHost(t);
+  const a = await f.open();
+  for (const [field, value] of Object.entries(f.receipt)) {
+    const changed =
+      typeof value === "number" ? value + 1 : value.startsWith("sha256:") ? hash("replacement") : "changed";
+    assert.equal(
+      (await a.calls["session.provision.v1"]({ ...f.receipt, [field]: changed })).variant,
+      "provision_failed",
+      field,
+    );
+  }
+  f.launch.rules = "changed";
+  assert.equal((await a.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
+  assert.deepEqual(f.steps, []);
+});
+
+// Neither a stale attempt nor an uncommitted token may reach the program.
+test("binding, generation and presentation are checked before start", async (t) => {
+  for (const reason of ["token_unbound", "attempt_superseded", "turn_content_mismatch"]) {
+    const f = fixtureHost(t);
+    const a = await f.open();
+    const disposition = await a.ready();
+    assert.deepEqual(await a.calls["session.provision.v1"](f.receipt), disposition);
+    if (reason === "token_unbound") delete f.state.bound;
+
+    const request =
+      reason === "attempt_superseded"
+        ? { ...execution, fence: lookup.fence }
+        : reason === "turn_content_mismatch"
+          ? { ...execution, turnContentDigest: hash("foreign") }
+          : execution;
+    await assert.rejects(
+      a.run(request),
+      reason === "attempt_superseded" ? { type: "attempt_superseded" } : lost(reason),
+    );
+    assert.equal(f.specs.length, 0);
+    await a.end();
+  }
+});
+
+// Only a checked transcript is released. The journal and all workflow values remain content-free.
+test("fresh turn directories, native resume, sealed replay and cleanup", async (t) => {
+  const f = fixtureHost(t);
+  f.options.facts = async ({ logicalTurn }) => ({
+    waiting: logicalTurn.logicalTurnSeq === 1,
+    stagedRequests: [],
+    failureObservations: [],
+  });
+  const a = await f.open();
+  const prepared = await a.ready();
+  const result = await a.run(execution);
+  assert.equal(result.variant, "completed");
+  assert.equal(result.turnOutcome, "waiting_for");
+  assert.deepEqual(await a.run(execution), result);
+  assert.equal(f.specs.length, 1);
+  assert.ok(
+    f.state.token &&
+      Buffer.from(f.state.token, "base64url").length === 32 &&
+      hash(f.state.token) === prepared.tokenHash,
+  );
+  const found = await a.read();
+  assert.ok(found.variant === "found" && found.phase === "completed");
+  assert.deepEqual(found.result, result);
+  const next = await a.run({ ...execution, logicalTurn: turn(2) });
+  assert.equal(next.variant, "completed");
+  assert.ok(f.steps.includes("resume"));
+  assert.notEqual(f.specs[0]?.runDir, f.specs[1]?.runDir);
+  assert.deepEqual(f.released, [raw, raw]);
+  assert.deepEqual(f.sandboxes[0]?.env, {});
+  assert.deepEqual(f.steps.slice(-6), ["remove-sandbox", "empty", "remove-empty", "network", "workspace", "view"]);
+  assert.ok(!existsSync(join(f.root, "turns")));
+  for (const secret of [f.state.token, email, raw, f.root])
+    assert.ok(!JSON.stringify([prepared, found, next, f.errors]).includes(secret));
+  assert.equal((await a.end()).disposition, "absent");
+});
+
+// Wrong provenance, changed contents and interrupted replacement cannot be mistaken for a completion.
+test("journal reads check the seal, ignore partial files and refuse a different attempt", async (t) => {
+  const f = fixtureHost(t);
+  const a = await f.open();
+  assert.equal((await a.read()).variant, "missing");
+  await a.ready();
+  await a.run(execution);
+  const found = await a.read();
+  assert.ok(found.variant === "found");
+  const file = join(f.root, `${found.journalId}.json`);
+  writeFileSync(`${file}.partial`, "{");
+  assert.deepEqual(await a.read(), found);
+  await assert.rejects(a.calls["session.readJournal.v1"]({ ...lookup, originalAttemptId: lookup.fence.attemptId }), {
+    type: "journal_unavailable",
+  });
+  writeFileSync(file, readFileSync(file, "utf8").replace('"turnOutcome":"result"', '"turnOutcome":"continue"'));
+  await assert.rejects(a.read(), { type: "journal_unavailable" });
+  writeFileSync(file, "{");
+  await assert.rejects(a.read(), { type: "journal_unavailable" });
+});
+
+// The scanner still knows private settings and earlier bearers with no provider credentials.
+for (const secret of [email, "previous-bearer", "current"])
+  test(`withhold ${secret === email ? "account address" : secret}`, async (t) => {
+    const f = fixtureHost(t);
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      yield { type: "assistant.text", text: secret === "current" ? (f.state.token ?? "") : secret };
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const a = await f.open();
+    await a.ready();
+    await assert.rejects(a.run(execution), lost("output_withheld"));
+    assert.deepEqual(f.released, []);
+    assert.deepEqual(f.errors, ["exact_match"]);
+  });
+
+// A quota poll is independent of both a run and a login, while a provider limit is a normal result.
+test("quota unavailable never starts Claude, rate limit keeps its own disposition", async (t) => {
+  const f = fixtureHost(t);
+  f.state.turn = async function* () {
+    yield { type: "turn.limit", kind: "rate", resetsAt: null, detail: raw };
+  };
+  const a = await f.open();
+  const reading = await a.calls["session.pollQuota.v1"]({
+    projectId: scope.projectId,
+    provider: "claude",
+    providerAccountRef: "account",
+  });
+  assert.equal(reading.variant, "unavailable");
+  assert.equal(f.specs.length, 0);
+  await a.ready();
+  const result = await a.run(execution);
+  assert.equal(result.variant, "limit_hit");
+  assert.ok(!JSON.stringify(result).includes(raw));
+  await a.end();
+});
+
+// Cancellation and a deadline have different meanings to the workflow.
+test("stop interrupts the handle and a deadline reports timeout", async (t) => {
+  for (const deadline of [false, true]) {
+    const f = fixtureHost(t);
+    // The host keeps 15 seconds of the activity's time for the clean-up.
+    const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: deadline ? 15_200 : 60_000 });
+    const interrupted = Promise.withResolvers<void>();
+    f.state.interrupted = interrupted.resolve;
+    f.state.turn = async function* () {
+      if (!deadline) activity.cancel("CANCELLED");
+      await interrupted.promise;
+      yield { type: "error", errorClass: "fatal", detail: raw };
+    };
+    const a = await f.open();
+    await a.ready();
+    await assert.rejects(activity.run(a.run, execution), deadline ? lost("deadline") : CancelledFailure);
+    assert.ok(f.steps.includes("interrupt") && f.steps.includes("workspace"));
+  }
+});
+
+// Cleanup must keep going even after a thrown connector error and a failed Result.
+test("all failures are reported without exception details", async (t) => {
+  const f = fixtureHost(t);
+  const fail = async () => {
+    throw new Error(f.root + email + raw);
+  };
+  f.options.containers.remove = fail;
+  f.options.containers.wait = fail;
+  f.options.containers.removeNetwork = fail;
+  f.options.workspace.remove = async () => ({ ok: false, error: { kind: "not_emptied" } });
+  f.options.view.stop = fail;
+  const a = await f.open();
+  await a.ready();
+  await assert.rejects(
+    a.end(),
+    (e: unknown) =>
+      e instanceof ApplicationFailure &&
+      e.type === "cleanup_failed" &&
+      ![f.root, email, raw].some((s) => JSON.stringify(e).includes(s)),
+  );
+  assert.deepEqual(f.errors, [
+    "container_remove_failed",
+    "empty_folders_failed",
+    "network_remove_failed",
+    "workspace_remove_failed",
+    "view_stop_failed",
+  ]);
+});
+
+// Only the verified bytes and executable bit go into a skill mount.
+test("read-only skills in byte order, mismatches never reach Docker", async (t) => {
+  for (const changed of [true, false]) {
+    const f = fixtureHost(t);
+    f.launch.skills = [
+      { skillId: "sample", digest: hash(`${hash("a").slice(7)} - SKILL.md\n${hash("b").slice(7)} x bin/go\n`) },
+    ];
+    f.options.skill = async () => [
+      { path: "bin/go", bytes: Buffer.from("b"), executable: true },
+      { path: "SKILL.md", bytes: Buffer.from(changed ? "c" : "a"), executable: false },
+    ];
+    const a = await f.open();
+    const result = await a.calls["session.provision.v1"](f.receipt);
+    assert.equal(result.variant, changed ? "provision_failed" : "ready");
+    assert.equal(f.sandboxes.length, changed ? 0 : 1);
+    if (!changed) assert.equal(statSync(join(f.root, "skills/sample/bin/go")).mode & 0o777, 0o555);
+    await a.end();
+  }
+});
+
+// After process loss the new worker cannot turn an old provision into a fresh dispatch.
+test("restart removes stale folders and never guesses a token", async (t) => {
+  const f = fixtureHost(t);
+  const a = await f.open();
+  await a.ready();
+  const spec = f.sandboxes[0];
+  assert.ok(spec);
+  const item = { operationId: spec.operationId, name: "old", projectId: scope.projectId, labels: {}, createdAtMs: 0 };
+  f.options.containers.listManaged = async () => ({
+    ok: true,
+    value: {
+      containers: [{ ...item, id: "old", kind: "sandbox" }],
+      networks: [{ ...item, id: "old-network", kind: "sandbox-network" }],
+    },
+  });
+  writeFileSync(join(f.root, "turns", "old"), "orphan");
+  const b = await f.open();
+  assert.ok(!readdirSync(f.root).includes("turns"));
+  assert.ok(f.steps.includes("remove-old") && f.steps.includes("network"));
+  await assert.rejects(b.run(execution), lost("turn_lost"));
+  assert.equal((await b.calls["session.provision.v1"](f.receipt)).variant, "provision_failed");
+  await a.end();
+});
+
+// An updated executable or withdrawn binding between provisioning and dispatch must stop the turn.
+for (const reason of ["check_missing", "attempt_superseded"]) {
+  test(`dispatch rechecks ${reason}`, async (t) => {
+    const f = fixtureHost(t);
+    if (reason === "attempt_superseded") f.options.binding = async () => "attempt_superseded";
+    const a = await f.open();
+    await a.ready();
+    if (reason === "check_missing") f.pins.cliDigest = hash("update");
+    await assert.rejects(a.run(execution), reason === "check_missing" ? lost(reason) : { type: reason });
+    assert.equal(f.specs.length, 0);
+    assert.ok(f.steps.includes("remove-sandbox"));
+  });
+}
+
+// A failure contains neither an arbitrary provider diagnostic nor an exception from private storage.
+test("host exceptions and provider diagnostics stay out of activity failures and journals", async (t) => {
+  for (const source of ["runtime", "storage"]) {
+    const f = fixtureHost(t);
+    const privateText = () => [f.root, email, raw, f.state.token].join("/");
+    if (source === "runtime")
+      f.state.turn = async function* () {
+        yield { type: "error", errorClass: "auth", detail: privateText() };
+      };
+    else
+      f.options.facts = async () => {
+        throw new Error(privateText());
+      };
+    const a = await f.open();
+    await a.ready();
+    await assert.rejects(a.run(execution), (error: unknown) => {
+      const serialized = JSON.stringify(error);
+      return (
+        error instanceof ApplicationFailure &&
+        error.type === "turn_lost" &&
+        ![f.root, email, raw, f.state.token ?? ""].some((s) => serialized.includes(s) || error.stack?.includes(s))
+      );
+    });
+    const journal = await a.read();
+    assert.ok(journal.variant === "found" && journal.phase === "lost");
+    for (const value of [email, raw, f.root, f.state.token ?? ""])
+      assert.ok(!JSON.stringify([journal, f.errors]).includes(value));
+  }
+});
+
+// The trusted check, never the assistant's text, contributes failure observations and bounded evidence.
+for (const size of [65536, 65537]) {
+  test(`validator output bound ${size}`, async (t) => {
+    const f = fixtureHost(t);
+    const finding = {
+      logicalTurn: execution.logicalTurn,
+      checkId: "tests",
+      targetId: "target",
+      failureClass: "failed",
+      resultRef: "result",
+    };
+    f.options.facts = async () => ({
+      failureObservations: [finding],
+      stagedRequests: [],
+      validatorOutput: Buffer.alloc(size, 65),
+    });
+    const a = await f.open();
+    await a.ready();
+    if (size > 65536) {
+      await assert.rejects(a.run(execution), lost("validator_output_too_large"));
+      assert.equal(f.released.length, 1);
+    } else {
+      const result = await a.run(execution);
+      assert.equal(result.variant, "completed");
+      assert.deepEqual(result.failureObservations, [finding]);
+      assert.equal(f.released[1]?.length, size);
+      assert.deepEqual(await a.run(execution), result);
+      assert.equal(f.specs.length, 1);
+    }
+  });
+}
+
+// An unconfirmed stop from the tool server must lead to forced removal, even when the CLI ends normally.
+test("a lost tool command forces removal and reports the failed close", async (t) => {
+  const f = fixtureHost(t);
+  const broken = { ok: false, error: { kind: "io", statusCode: null, message: raw } } as const;
+  f.options.containers.exec = async () => broken;
+  f.options.containers.stop = async () => broken;
+  f.state.turn = async function* () {
+    yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+    const url = f.specs[0]?.workspaceToolsUrl;
+    assert.ok(url);
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${f.state.token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "run", arguments: { command: "true" } },
+      }),
+    });
+    await response.text();
+    yield { type: "turn.completed", stopReason: "end" };
+  };
+  const a = await f.open();
+  await a.ready();
+  await assert.rejects(a.run(execution), lost("tools_close_failed"));
+  assert.deepEqual(f.errors, ["tools_close_failed"]);
+  assert.deepEqual(f.steps.slice(-6), ["remove-sandbox", "empty", "remove-empty", "network", "workspace", "view"]);
+});
+
+// A new attempt on the same worker continues the session. A session the runtime no longer knows is never resumed:
+// a new one starts, and it is told that the messages may have been seen.
+for (const fault of [undefined, "session_unknown", "session_changed", "check_missing"])
+  test(`a new attempt after ${fault ?? "a known session"}`, async (t) => {
+    const f = fixtureHost(t);
+    const a = await f.open();
+    await a.ready();
+    await a.run(execution);
+    const next = { ...execution, logicalTurn: turn(2), fence: lookup.fence };
+    Object.assign(f.receipt, lookup.fence);
+    await a.ready();
+    if (fault) f.state.resumeFault = fault;
+    if (fault === "check_missing") return assert.rejects(a.run(next), lost(fault));
+    assert.equal((await a.run(next)).variant, "completed");
+    assert.equal(f.steps.includes("resume"), !fault);
+    assert.equal(f.inputs[1]?.possiblySeen, !!fault);
+  });
+
+// The turn is sealed and the workflow can commit it. What is left behind is reported and retried, never paid for
+// with finished work.
+test("a completed turn keeps its result when the clean-up fails", async (t) => {
+  const f = fixtureHost(t);
+  const { removeNetwork } = f.options.containers;
+  f.options.containers.removeNetwork = async (id) => err({ kind: "network_in_use", id });
+  const a = await f.open();
+  await a.ready();
+  const result = await a.run(execution);
+  assert.equal(result.variant, "completed");
+  assert.deepEqual(f.errors, ["network_remove_failed"]);
+  const operationId = f.sandboxes[0]?.operationId ?? "";
+  const network = { id: "network", name: "network", projectId: scope.projectId, labels: {}, createdAtMs: 0 };
+  f.options.containers.listManaged = async () =>
+    ok({ containers: [], networks: [{ ...network, kind: "sandbox-network", operationId }] });
+  await assert.rejects(a.end(), { type: "cleanup_failed" });
+  f.options.containers.removeNetwork = removeNetwork;
+  assert.equal((await a.end()).disposition, "absent");
+  assert.ok(!existsSync(join(f.root, "active.json")));
+});
+
+// A killed worker leaves half a clone. Without its removal every later attempt of the run would be refused.
+test("a worker killed while it cloned leaves no folder", async (t) => {
+  const f = fixtureHost(t);
+  const { prepare } = f.options.workspace;
+  const cloning = Promise.withResolvers<void>();
+  f.options.workspace.prepare = () => {
+    cloning.resolve();
+    return new Promise(() => {});
+  };
+  const a = await f.open();
+  void a.calls["session.provision.v1"](f.receipt);
+  await cloning.promise;
+  f.options.workspace.prepare = prepare;
+  await f.open();
+  assert.deepEqual(f.steps, ["workspace"]);
+});
+
+// Folders of a run that this worker did not make are not its own to delete.
+test("folders that were there before are refused and stay", async (t) => {
+  const f = fixtureHost(t);
+  f.options.workspace.prepare = async () => err({ kind: "already_prepared" });
+  const a = await f.open();
+  const result = await a.calls["session.provision.v1"](f.receipt);
+  assert.equal(result.variant === "provision_failed" && result.failingCheck, "already_prepared");
+  assert.deepEqual(f.steps, ["network"]);
+});
+
+// The container that empties the folders has the run's one name, so a left-over one would block every retry.
+test("a worker killed while it emptied the folders can clean up again", async (t) => {
+  const f = fixtureHost(t);
+  const a = await f.open();
+  await a.ready();
+  const item = { name: "old", projectId: scope.projectId, labels: {}, createdAtMs: 0 };
+  const operationId = f.sandboxes[0]?.operationId ?? "";
+  f.options.containers.listManaged = async () =>
+    ok({
+      containers: [{ ...item, id: "old", kind: "sandbox", operationId: "empty-folders" }],
+      networks: [{ ...item, id: "network", kind: "sandbox-network", operationId }],
+    });
+  f.steps.length = 0;
+  await f.open();
+  assert.deepEqual(f.steps, ["remove-old", "empty", "remove-empty", "network", "workspace"]);
+  await a.end();
+});
+
+// Only the host knows that the program was started, so it must not say that nothing was sent.
+test("a turn that was started before a restart may have been seen", async (t) => {
+  const f = fixtureHost(t);
+  const started = Promise.withResolvers<void>();
+  const interrupted = Promise.withResolvers<void>();
+  f.state.interrupted = interrupted.resolve;
+  f.state.turn = async function* () {
+    started.resolve();
+    await interrupted.promise;
+    yield { type: "error", errorClass: "transient", detail: "interrupted_stop" };
+  };
+  const a = await f.open();
+  await a.ready();
+  const running = assert.rejects(a.run(execution));
+  await started.promise;
+  const b = await f.open();
+  await assert.rejects(
+    b.run(execution),
+    (error: unknown) => lost("turn_lost")(error) && JSON.stringify(error).includes('"submissionPhase":"unknown"'),
+  );
+  await Promise.all([running, a.end()]);
+});
+
+// One host holds one run. Neither call may touch the session of the other run.
+test("another run is told that the host is busy, and its teardown finds nothing", async (t) => {
+  const f = fixtureHost(t);
+  const a = await f.open();
+  await a.ready();
+  const { runId } = { ...scope, runId: "run-2" };
+  const other = { ...f.receipt, runId };
+  assert.ok(validateAssemblyReceipt(other));
+  const refused = await a.calls["session.provision.v1"](other);
+  assert.equal(refused.variant === "provision_failed" && refused.failingCheck, "host_busy");
+  const gone = await a.calls["session.teardown.v1"]({
+    ...teardown,
+    runId: other.runId,
+    fence: { ...teardown.fence, runId: other.runId },
+  });
+  assert.equal(gone.disposition, "absent");
+  assert.equal((await a.run(execution)).variant, "completed");
+});
+
+// The connector's codes are fixed words. They name what the owner has to do, so they are passed on.
+test("a fixed code of the connector is the reason of the loss", async (t) => {
+  const f = fixtureHost(t);
+  f.state.turn = async function* () {
+    yield { type: "error", errorClass: "transient", detail: "tool_server_unavailable" };
+  };
+  const a = await f.open();
+  await a.ready();
+  await assert.rejects(a.run(execution), lost("tool_server_unavailable"));
+});
+
+// The result goes into the workflow's history, so what the checks report is scanned too.
+test("a private value in a failure observation withholds the result", async (t) => {
+  const f = fixtureHost(t);
+  const { logicalTurn } = execution;
+  const targetId = "previous-bearer";
+  f.options.facts = async () => ({
+    stagedRequests: [],
+    failureObservations: [{ logicalTurn, checkId: "tests", targetId, failureClass: "failed", resultRef: "result" }],
+  });
+  const a = await f.open();
+  await a.ready();
+  await assert.rejects(a.run(execution), lost("result_withheld"));
+});
+
+// A run folder holds the token. It goes at the start of the worker, even when no other trace of the run is left.
+test("a left-over run folder is removed before anything else", async (t) => {
+  const f = fixtureHost(t);
+  mkdirSync(join(f.root, "turns", "old"), { recursive: true });
+  writeFileSync(join(f.root, "turns", "old", "servers.json"), "token");
+  await f.open(false);
+  assert.ok(!existsSync(join(f.root, "turns")));
+});
