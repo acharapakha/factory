@@ -13,13 +13,18 @@ import {
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import {
+  admitCapacitySlot,
   fenceAttempt,
   type RelayTargets,
   readRunState,
+  recordCapacityPool,
+  recordItemManifest,
   recordItemTransition,
+  recordRuntimeRelease,
+  recordStageRuntime,
   relayOnce,
 } from "@acharapakha/factory-platform-db";
-import { aFence, testRunRules } from "@acharapakha/factory-testkit";
+import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { clean, now, openProject, startRun } from "@acharapakha/factory-testkit/live-run";
 import { principal } from "./fixtures/client-sessions.ts";
 
@@ -231,6 +236,118 @@ test("status and reason follow the stored item, and stop and cancel are handed t
     itemId: id,
     endReason: "ci_wait_exhausted",
   });
+});
+
+/** Items whose runs ask for a slot as a run does: it selects its item's runtime first. No slot is there at first. */
+async function slotProject(t: TestContext) {
+  const project = await setup(t);
+  const { context, projectId, asOwner, start } = project;
+  const release = aRelease({ profiles: ["profile"] });
+  await recordRuntimeRelease(context, { workflowId: "setup", effectSeq: 0 }, release);
+  const open = async (name: string, ticket: string) => {
+    const itemId = (await start(name, ticket)).resultingRef?.id;
+    assert.ok(validateItemId(itemId));
+    const component = release.manifest.sandboxImage;
+    await recordItemManifest(
+      context,
+      { projectId, itemId, admissionId: `admission-${name}`, workType: "ticket", riskRef: "risk" },
+      {
+        projectId,
+        itemId,
+        manifestId: `manifest-${name}`,
+        admittedReleaseRef: release.releaseId,
+        workflowBuild: { ...component, kind: "workflow_build" },
+        pack: { ...component, kind: "work_type_pack" },
+        effectiveWorkDefinitionRef: "work",
+        contractMajors: {},
+        cohort: { variant: "stable" },
+        followPolicyRef: "pinned",
+        admittedAt: now,
+      },
+    );
+    const ask = async (generation: number) => {
+      const { runId, attemptId } = aFence({ runId: `run-${name}`, attemptId: `${name}-${generation}` });
+      const attempt = { projectId, runId, variant: "new_attempt", attemptId, requestId: attemptId } as const;
+      const fence = await fenceAttempt(context, attempt, testRunRules);
+      const { assignmentId } = aLogicalTurn();
+      await recordStageRuntime(
+        context,
+        {
+          projectId,
+          itemId,
+          traversalId: "stage",
+          itemManifestRef: `manifest-${name}`,
+          workflowId: `run/${runId}`,
+          effectSeq: generation,
+          trigger: { variant: "provision_session", assignmentId, sessionId: attemptId },
+        },
+        { stageRuntimeRef: `stage-${name}`, settingsSnapshotRef: "settings", pinnedAt: now },
+      );
+      const request = { projectId, requestId: attemptId, runId, assignmentId, fence, profileId: "profile" };
+      const admit = () => admitCapacitySlot(context, request, { reservationId: attemptId, grantedAt: now });
+      assert.equal((await admit()).variant, "unavailable");
+      return admit;
+    };
+    /** Its own state comes with its first transition. */
+    const become = (status: string) =>
+      asOwner(
+        `insert into public.items_projection values ($1,$2,'task',$3,0,'{"variant":"stable"}','manifest','[]',1,'origin')
+         on conflict (project_id,item_id) do update set status=excluded.status`,
+        [projectId, itemId, status],
+      );
+    const nothing = { projectId, itemId, pullRequest: { variant: "none" } };
+    return { itemId, ask, become, nothing, waits: { ...nothing, waitsFor: { kind: "run_slot" } } };
+  };
+  return { ...project, open };
+}
+
+// Why: a run that waits for its first slot isn't linked to its item yet. The owner would see an item that does nothing.
+test("the progress of an item says that its next run waits for a slot, until it has one or ends", async (t) => {
+  const { open, owner, member, stranger, context } = await slotProject(t);
+  const { itemId: id, ask, become, nothing, waits } = await open("one", "EX-1");
+  assert.deepEqual(await owner.getWorkProgress(id), nothing);
+  await ask(1);
+  await become("running");
+  assert.deepEqual(await owner.getWorkProgress(id), waits);
+  assert.deepEqual(await member.getWorkProgress(id), waits);
+  const admit = await ask(2);
+  assert.deepEqual(await owner.getWorkProgress(id), waits);
+  await recordCapacityPool(context, {
+    poolId: "pool",
+    hostId: "host",
+    profileId: "profile",
+    provider: "local",
+    providerAccountRef: "account",
+    totalSlots: 1,
+    updatedAt: now,
+  });
+  assert.equal((await admit()).variant, "granted");
+  // The request of the first attempt is still stored. Nobody waits for it any more.
+  assert.deepEqual(await owner.getWorkProgress(id), nothing);
+  for (const hidden of [stranger.getWorkProgress(id), owner.getWorkProgress("item-none")])
+    await assert.rejects(hidden, problem("access_denied"));
+});
+
+// Why: a run that was killed keeps its request. The next item must not seem to wait because of it.
+test("a run that an ended item left behind doesn't count for the next item", async (t) => {
+  const { open, owner } = await slotProject(t);
+  const ended = await open("one", "EX-1");
+  await ended.ask(1);
+  await ended.become("failed");
+  const next = await open("two", "EX-2");
+  await next.become("running");
+  assert.deepEqual(await owner.getWorkProgress(next.itemId), next.nothing);
+  await next.ask(1);
+  assert.deepEqual(await owner.getWorkProgress(next.itemId), next.waits);
+});
+
+// Why: the run of a cancelled item takes its request back a moment later. Until then the item seemed to wait to start.
+test("a cancelled item waits for no slot", async (t) => {
+  const { open, owner } = await slotProject(t);
+  const item = await open("one", "EX-1");
+  await item.ask(1);
+  await item.become("stopping");
+  assert.deepEqual(await owner.getWorkProgress(item.itemId), item.nothing);
 });
 
 /** One item whose workflow no longer answers, and the owner's cancels of it. */

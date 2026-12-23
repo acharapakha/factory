@@ -273,7 +273,10 @@ async function open(t: TestContext) {
         operationKey,
         stepId,
         action,
-        targetRef: { system: "github", object: action === "git_push" ? "org/repo:work/topic" : "org/repo#7" },
+        targetRef: {
+          system: "github:gh:github.example.com:owner",
+          object: action === "git_push" ? "org/repo:work/topic" : "org/repo#7",
+        },
         audience: digest("readers"),
         finalRepresentationDigest: action === "git_push" ? digest(head) : prDigest,
         artifactRevision: head,
@@ -357,14 +360,19 @@ async function open(t: TestContext) {
         tag: "planned" as const,
         operationKey,
         inputDigest: proposal.inputDigest,
-        steps: steps.map(({ facts }) => ({ stepKey: facts.stepId, receipt: { tag: "proposed" as const } })),
+        steps: steps.map(({ facts }) => ({
+          stepKey: facts.stepId,
+          receipt: { tag: "proposed" as const, applied: "not_applied" as const },
+        })),
       },
       steps: steps.map(({ facts }) => ({
+        action: facts.action,
         facts,
         live: { triggers_executor: triggers[facts.stepId] },
         ...(facts.stepId === "pr" ? { rendered: { ...rendered, digest: prDigest } } : {}),
       })),
       attempts: [],
+      observations: [],
     };
     type Operation = typeof operation;
     const effect = <R>(work: Parameters<typeof effectTransaction<Operation, R>>[3]) =>
@@ -867,6 +875,82 @@ test("the terminal program finds, approves and rejects through the API", async (
   const rejected = await terminal(["reject", unwanted.approvalId, "Keep it", "--command-id", `no-${unwanted.id}`]);
   assert.equal(rejected.status, 0, rejected.text);
   assert.equal(await state(unwanted), "denied");
+});
+
+// Why: the owner follows the change by what the broker recorded, never by what an agent wrote about it.
+test("status links the pull request and names what the item waits for and the merge commit", async (t) => {
+  const { admin, ask, terminal } = await open(t);
+  const asked = await ask("followed");
+  const status = async () => (await terminal(["status", asked.itemId])).text;
+  /** As the broker stores it. */
+  const record = (fields: object) =>
+    admin.query("update public.operations set body=body||$3::jsonb where project_id=$1 and operation_id=$2", [
+      p1,
+      asked.operation.operationId,
+      JSON.stringify(fields),
+    ]);
+  const waiting = await status();
+  assert.match(waiting, /^Pull request: None yet$/m);
+  assert.match(waiting, new RegExp(`^Waiting for your approval: ${asked.approvalId}$`, "m"));
+
+  const attempt = (fields: object) => ({ request: { stepId: "merge" }, ...fields });
+  const unreadable = attempt({ reason: "host_unreadable", answer: { receiptState: "proposed" } });
+  await record({ verifiedPrNumber: 12, attempts: [unreadable] });
+  const link = /^Pull request: https:\/\/github\.example\.com\/org\/repo\/pull\/12$/m;
+  const before = await status();
+  assert.match(before, link);
+  // The item itself doesn't say yet that it waits.
+  assert.doesNotMatch(before, /code host/);
+  await admin.query(
+    "update public.items_projection set ci_wait_until=now()+'1 hour'::interval where project_id=$1 and item_id=$2",
+    [p1, asked.itemId],
+  );
+  assert.match(await status(), /^Waiting for the code host, which can't be read at the moment\./m);
+  await record({ attempts: [attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_never_started" } })] });
+  assert.match(await status(), /^Waiting for the checks on the pull request until .* No check has appeared/m);
+
+  // The step went out, so the deadline of the wait before it is no longer anybody's.
+  const sent = { steps: [{ stepKey: "merge", receipt: { tag: "observed", applied: "unknown" } }] };
+  const probe = {
+    stepId: "merge",
+    ref: "probe",
+    result: { code: "timeout", retryable: true, observationRef: "probe" },
+  };
+  const { plan } = asked.operation;
+  await record({ attempts: [attempt({})], plan: { ...plan, ...sent }, observations: [probe] });
+  assert.doesNotMatch(await status(), /asks again until/);
+  await record({ plan, observations: [] });
+
+  await record({ attempts: [attempt({ receipt: { mergeCommitSha: "4".repeat(40) } })] });
+  await admin.query(
+    "update public.items_projection set status='closed',ci_wait_until=null where project_id=$1 and item_id=$2",
+    [p1, asked.itemId],
+  );
+  const merged = await status();
+  assert.match(merged, link);
+  assert.match(merged, /^Merge commit: 4{40}$/m);
+  assert.doesNotMatch(merged, /^Waiting/m);
+});
+
+// Why: a worker that is off records nothing more, so a wait that is over would be shown for ever.
+test("a wait whose time is over is no wait any more", async (t) => {
+  const { admin, as, ask } = await open(t);
+  const { itemId, operation } = await ask("over");
+  const attempts = [{ request: { stepId: "merge" }, answer: { receiptState: "proposed" } }];
+  await admin.query("update public.operations set body=body||$3::jsonb where project_id=$1 and operation_id=$2", [
+    p1,
+    operation.operationId,
+    JSON.stringify({ attempts }),
+  ]);
+  const waits = async (left: string) => {
+    await admin.query(
+      "update public.items_projection set ci_wait_until=now()+$3::interval where project_id=$1 and item_id=$2",
+      [p1, itemId, left],
+    );
+    return (await as("owner").getWorkProgress(itemId)).waitsFor;
+  };
+  assert.deepEqual(await waits("1 hour"), { kind: "checks" });
+  assert.equal(await waits("-1 minute"), undefined);
 });
 
 // Why: a receipt says what a person decided, so only that person's login may read it.
