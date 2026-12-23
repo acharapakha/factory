@@ -237,9 +237,9 @@ try {
   limitSuite();
 
   // =========================================================================
-  // Suite 1: Idle expiry (60s TTL, self-tracing off), residual bytes & purge
+  // Suite 1: Idle expiry (30s TTL, self-tracing off), residual bytes & purge
   // =========================================================================
-  console.log("==> Suite 1: idle expiry (60s TTL), staggered spans, residual bytes, and purge");
+  console.log("==> Suite 1: idle expiry (30s TTL), staggered spans, residual bytes, and purge");
   compose([
     "-f",
     resolve(here, "jaeger-expiry.yaml"),
@@ -290,13 +290,13 @@ try {
   assert.equal((await fetch(`http://${jaegerUi}/api/traces/${t1}`, { method: "DELETE" })).status, 404);
   assert.equal((await fetch(`http://${jaegerUi}/api/v3/traces/${t1}`, { method: "DELETE" })).status, 404);
 
-  // Send a second span on t2 at ~30s so t2's two spans expire independently.
-  const waitHalf = Math.max(0, 30_000 - (Date.now() - t0));
+  // Send a second span on t2 at ~15s so t2's two spans expire independently.
+  const waitHalf = Math.max(0, 15_000 - (Date.now() - t0));
   if (waitHalf > 0) await sleep(waitHalf);
   assert.equal(await sendHttpSpan(otlpHttp, { serviceName: "expiry-test", traceId: t2 }), 200);
 
-  // Wait for t1 to expire (~60s from t0) with no intervening writes to t1 or tQuiet.
-  const waitT1 = Math.max(0, 63_000 - (Date.now() - t0));
+  // Wait for t1 to expire (~30s from t0) with no intervening writes to t1 or tQuiet.
+  const waitT1 = Math.max(0, 33_000 - (Date.now() - t0));
   if (waitT1 > 0) await sleep(waitT1);
 
   assert.equal((await fetch(`http://${jaegerUi}/api/traces/${t1}`)).status, 404, "t1 should return 404 after TTL");
@@ -316,8 +316,8 @@ try {
   const t2SpanCount = (t2Mid.data ?? []).reduce((sum, tr) => sum + tr.spans.length, 0);
   assert.equal(t2SpanCount, 1, "t2 should have 1 surviving span from the staggered write");
 
-  // Wait for t2's second span to expire too (~93s from t0).
-  const waitT2 = Math.max(0, 94_000 - (Date.now() - t0));
+  // Wait for t2's second span to expire too (~48s from t0).
+  const waitT2 = Math.max(0, 49_000 - (Date.now() - t0));
   if (waitT2 > 0) await sleep(waitT2);
   assert.equal(
     (await fetch(`http://${jaegerUi}/api/traces/${t2}`)).status,
