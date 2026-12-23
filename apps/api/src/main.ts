@@ -13,14 +13,21 @@ async function project(args: string[]) {
   }
 }
 
+/** What the owner may be told about a failed start. Other errors can carry secrets or paths. */
+function stopCause(error: unknown): string {
+  if (error instanceof StartError) return ` ${error.message}`;
+  if (!(error instanceof Error)) return "";
+  const { code, syscall, port } = error as NodeJS.ErrnoException & { port?: number };
+  return code === "EADDRINUSE" && syscall === "listen" ? ` Port ${port} is already in use.` : "";
+}
+
 const args = process.argv.slice(2);
 try {
   if (args[0] === "project") await project(args.slice(1));
   else if (args.length) await operator(args);
   else await serve(process.env);
 } catch (error) {
-  const cause = error instanceof StartError ? ` ${error.message}` : "";
-  process.stderr.write(args.length ? `${operatorError(error)}\n` : `API stopped.${cause}\n`);
+  process.stderr.write(args.length ? `${operatorError(error)}\n` : `API stopped.${stopCause(error)}\n`);
   // Not by exit code alone: what was opened before the failure would keep the process alive.
   process.exit(1);
 }

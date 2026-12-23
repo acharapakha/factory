@@ -14,7 +14,7 @@ import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { submitIntake } from "@acharapakha/factory-platform-db";
-import { clean, openProject } from "@acharapakha/factory-testkit/live-run";
+import { clean, openProject } from "@acharapakha/factory-platform-db/live-run";
 
 const file = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const run = promisify(execFile);

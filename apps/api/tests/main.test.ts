@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { connect } from "node:net";
+import { connect, createServer } from "node:net";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
@@ -80,6 +80,21 @@ test("a start that fails half-way ends the process and frees its address", () =>
   });
   assert.equal(status, 1, stderr);
   assert.match(stderr, /^API stopped\. /);
+});
+
+test("names the port that another program holds", async (t) => {
+  const other = createServer().listen(0, "127.0.0.1");
+  t.after(() => other.close());
+  await once(other, "listening");
+  const address = other.address();
+  assert.ok(address && typeof address === "object");
+  const { status, stderr } = spawnSync(process.execPath, ["src/main.ts"], {
+    cwd,
+    env: { FACTORY_API_PORT: String(address.port) },
+    encoding: "utf8",
+    timeout: PROGRAM_LIMIT_MS,
+  });
+  assert.deepEqual([status, stderr], [1, `API stopped. Port ${address.port} is already in use.\n`]);
 });
 
 test("shuts down with idle and active connections and handles a repeated signal", {
