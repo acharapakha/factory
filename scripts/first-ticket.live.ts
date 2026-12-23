@@ -9,7 +9,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { promisify } from "node:util";
-import { seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
+import { SETTLE_TIME_MS, seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
 import { type Machine, plan, prepare, readProject, readStack } from "../deploy/local/factory.ts";
 import { type Program, supervise } from "../deploy/local/supervisor.ts";
 import {
@@ -219,19 +219,35 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   assert.deepEqual(writes(), []);
   // After the push is the hardest moment: it went out, and nothing here knows. FIRST_TICKET_WORKER_DIES names another.
   const dying = join(outside, "worker-dies");
-  writeFileSync(dying, process.env.FIRST_TICKET_WORKER_DIES ?? "after the push");
+  const moment = process.env.FIRST_TICKET_WORKER_DIES ?? "after the push";
+  writeFileSync(dying, moment);
   const approved = await factory(["approve", approvalId], codeOf(secret));
   assert.equal(approved.code, 0, approved.text);
   assert.match(await second.ended, /^worker was stopped by SIGKILL/);
   assert.equal(existsSync(dying), false, "the worker did not die where it should");
 
   const third = await start();
-  // A write that never left is sent again only when it can't land any more, five minutes after its dispatch.
+  // A write that never left is sent again only when it can't land any more: once the code host's settle time is over.
   await item("the merge", 900_000, third.ended, (text) => /"status":"closed"/.test(text));
   assert.deepEqual(
     writes().map((line) => line.split(" ")[0]),
     ["push", "open", "merge"],
   );
+  // The write that died with its worker. An absence that is taken for a proof too soon would send it twice on a real host.
+  const lost = { "before the push": "push", "before the opening": "open" }[moment];
+  if (lost) {
+    const calls = readFileSync(join(outside, "calls"), "utf8").trim().split("\n");
+    const times = (what: string) =>
+      calls.filter((line) => line.replace(/^\d+ /, "") === what).map((line) => Number.parseInt(line, 10));
+    const [died = 0, again = 0, ...more] = times(lost);
+    // The settle time counts from the record just before the call, so a little less than all of it lies between the calls.
+    const unsettled = died + SETTLE_TIME_MS - 10_000;
+    assert.ok(again > unsettled && more.length === 0, `sent again too soon or too often:\n${calls.join("\n")}`);
+    assert.ok(
+      times(`no ${lost}`).some((at) => at > died && at < unsettled),
+      `nobody looked before the settle time was over:\n${calls.join("\n")}`,
+    );
+  }
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", join(outside, "repository.git"), ...args], { encoding: "utf8" });
   assert.equal(git("show", "main:greeting.txt"), "Hello, world\n");

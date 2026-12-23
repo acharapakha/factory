@@ -23,7 +23,7 @@ The host also removes those directories; the connector never does. On Linux the 
 
 - Every sandbox gets these mounts, derived from its scope below `<dataRoot>/projects/<projectId>/runs/<runId>`:
   - `workspace` at `/workspace`, read-only for `read_only_clone`, absent for `none`;
-  - `home/<assignmentId>` at `/home/sandbox`, a new and empty folder for each run. The mount list in the image profile still names the home the provider images were built for;
+  - `home/<assignmentId>` at `/home/sandbox`, a new and empty folder for each run;
   - `skills` at `/etc/factory/skills`, read-only, when the specification lists skills. Each skill must match its digest and hold no writable file or link, before the create, before the start and after it. Anything else is refused with the rule `skills`.
 - PID 1 collects every process that lost its parent, so ended commands don't fill the process limit.
 - `dockerRuntime(options)` returns the port's `ContainerRuntime`, or an error if the sandbox profile or an option is invalid.
@@ -33,13 +33,13 @@ The host also removes those directories; the connector never does. On Linux the 
   - `reconcileContainer` compares a container with the request this instance last sent. After a restart it answers `conflict` until the caller repeats its create.
   - `logs` returns a resource's own output unscanned, since the port gives it no scanner.
 - `dockerProfile(options)` turns a checked specification into Docker request bodies. It creates nothing.
-- `dockerEngine(options).health()` checks the engine version and live bridge isolation. It reports enforced AppArmor profiles or, if the policy folder is unreadable, tests `sandbox-agy` with a trusted local `probeImageId` containing `/bin/true`.
+- `dockerEngine(options).health()` checks the engine version and live bridge isolation. It reports whether the daemon enforces AppArmor and seccomp.
 - `dockerEngine(options).execStream` starts an already authorized exec once, delivers stdout and stderr to `onOutput` and returns the inspected exit code. The caller supplies `terminate` to confirm termination on abort or stream failure.
 - `daemonAnswer` maps transport responses to port results. `httpTransport` is the default transport. Tests wrap or replace it, and substitute `fs` to run without Docker.
 
-`pnpm run conformance` runs the port's conformance suite against a real engine. It needs the images from `images/build.sh`.
+`pnpm run conformance` runs the port's conformance suite against a real engine. It needs the image from `images/build.sh`.
 
-`pnpm run sandbox` checks the protections end to end on the same engine: all four images in both authentication modes, seen from inside and from the host. It needs internet access, to show that the sandbox is what blocks it. The AppArmor checks need a host that enforces it and fail on a Linux CI runner without it. The file permission check needs Linux. Elsewhere both are skipped by name.
+`pnpm run sandbox` checks the protections end to end on the same engine: a sandbox seen from inside and from the host, with a login in the environment of the process that starts it. It needs internet access, to show that the sandbox is what blocks it. The AppArmor checks need a host that enforces it and fail on a Linux CI runner without it. The file permission check needs Linux. Elsewhere both are skipped by name.
 
 ## Threat model
 
@@ -51,4 +51,4 @@ Text from the daemon can quote a request, so none of it is passed on: errors car
 
 ## State
 
-An engine remembers the last verified daemon identity and version and the exec IDs it has started. A runtime also remembers the request behind each container it created. Probe networks and containers are temporary. They carry a `factory.probe` label with the instance, and every health check removes those of its own instance that are older than five minutes. A probe is removed only by its ID, after its label and name were checked.
+An engine remembers the last verified daemon identity and version and the exec IDs it has started. A runtime also remembers the request behind each container it created. Probe networks are temporary. They carry a `factory.probe` label with the instance, and every health check removes those of its own instance that are older than five minutes. A probe is removed only by its ID, after its label and name were checked.

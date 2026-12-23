@@ -1,11 +1,15 @@
-// One item from its start to a cancel, through PostgreSQL, the relay and a Temporal server.
-//   COMPOSE_PROJECT_NAME=factory-item-live deploy/local/stack.sh up
-//   TEMPORAL_ADDRESS=127.0.0.1:7233 bash packages/platform-db/tests/postgres.sh
+// Items from their start to a cancel, through PostgreSQL, the relay and a Temporal server.
+// Run by packages/platform-db/tests/postgres.sh.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { type ImplementedActivity, implementActivity, validateItemId } from "@acharapakha/factory-contracts";
+import {
+  type ImplementedActivity,
+  type ItemId,
+  implementActivity,
+  validateItemId,
+} from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { activities, activityNames } from "@acharapakha/factory-contracts/temporal";
 import { intakeActivities } from "@acharapakha/factory-features/intake/activities";
@@ -33,12 +37,15 @@ import { ticketSource } from "./whole-path/intake-start.ts";
 import { resolveItemManifest } from "./whole-path/item-stand-ins.ts";
 import { World } from "./whole-path/world.ts";
 
-const address = process.env.TEMPORAL_ADDRESS ?? "127.0.0.1:7233";
+const address = process.env.TEMPORAL_ADDRESS ?? "";
 const base = "a".repeat(40);
 
 // Why: every part of a start is tested alone. This shows that what intake stores is what the server and the item's
-// workflow take, that the workflow's records are what the owner reads, and that a cancel comes back applied.
-test("a stored start runs on a Temporal server, and its cancel ends it", { timeout: 120_000 }, async (t) => {
+// workflow take, that the workflow's records are what the owner reads, and that a cancel comes back applied. Only a
+// real server shows what it says of a terminated workflow, and a lost item would keep every other out for good.
+test("a stored start runs on a Temporal server, and a cancel ends it, also when its workflow was terminated", {
+  timeout: 120_000,
+}, async (t) => {
   const { context, projectId, actor, openAsClient } = await openProject(t);
   const owner = await openAsClient();
   const server = await TestWorkflowEnvironment.createFromExistingServer({ address });
@@ -46,7 +53,7 @@ test("a stored start runs on a Temporal server, and its cancel ends it", { timeo
   const { connection, nativeConnection } = server;
   await ensureProjectNamespace(connection, projectId);
   const world = new World(projectId);
-  const working = Promise.withResolvers<void>();
+  let working = Promise.withResolvers<void>();
   const intake = intakeActivities({
     context,
     producer: actor,
@@ -131,19 +138,38 @@ test("a stored start runs on a Temporal server, and its cancel ends it", { timeo
   assert.deepEqual([work?.item?.status, work?.traversal?.stageId], ["running", "implement"]);
   assert.equal((await readItemIntake(context, itemId))?.baseRevision, base);
 
-  await acceptCommand(owner, request("cancel", "CancelWork", itemId), (commandKey) => ({
-    contract: "urn:factory:pipeline:OwnerCommand:1",
-    payload: { variant: "cancel", commandKey, projectId, itemId, reasonRef: "owner_cancelled" },
-  }));
-  assert.equal(await relay(), "delivered");
-  assert.equal((await readReceipt(owner, { commandId: "cancel" }))?.disposition, "applied");
+  const cancel = async (commandId: string, itemId: ItemId) => {
+    await acceptCommand(owner, request(commandId, "CancelWork", itemId), (commandKey) => ({
+      contract: "urn:factory:pipeline:OwnerCommand:1",
+      payload: { variant: "cancel", commandKey, projectId, itemId, reasonRef: "owner_cancelled" },
+    }));
+    assert.equal(await relay(), "delivered");
+    assert.equal((await readReceipt(owner, { commandId }))?.disposition, "applied");
+  };
+  const endOf = async (itemId: ItemId) => {
+    const { item } = (await readWork(context, itemId)) ?? {};
+    return [item?.status, item?.endReason];
+  };
+  await cancel("cancel", itemId);
   await ended;
-  const { item } = (await readWork(context, itemId)) ?? {};
-  assert.deepEqual([item?.status, item?.endReason], ["cancelled", "owner_cancelled"]);
+  assert.deepEqual(await endOf(itemId), ["cancelled", "owner_cancelled"]);
 
   // A new try is another item, so the server takes it though the first workflow has ended.
-  const again = (await start("three")).resultingRef;
-  assert.equal(again?.kind, "item");
-  assert.notEqual(again?.id, itemId);
-  assert.equal(await relay(), "delivered");
+  const next = async (commandId: string) => {
+    const ref = (await start(commandId)).resultingRef;
+    assert.ok(ref?.kind === "item" && validateItemId(ref.id));
+    assert.equal(await relay(), "delivered");
+    return ref.id;
+  };
+  working = Promise.withResolvers<void>();
+  const lost = await next("three");
+  assert.notEqual(lost, itemId);
+  await working.promise;
+
+  const { namespace, workflowId } = buildRoute({ kind: "work_item", projectId, itemId: lost });
+  await connection.workflowService.terminateWorkflowExecution({ namespace, workflowExecution: { workflowId } });
+  assert.equal((await endOf(lost))[0], "running");
+  await cancel("cancel-lost", lost);
+  assert.deepEqual(await endOf(lost), ["failed", "workflow_gone"]);
+  assert.notEqual(await next("four"), lost);
 });
