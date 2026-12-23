@@ -57,8 +57,8 @@ export async function emptyHome() {
   // At the end of the process, because a hook would come before the ones that stop the stack and the programs.
   process.once("exit", () => rmSync(user, { recursive: true, force: true }));
   const names = ["POSTGRES", "TEMPORAL", "TEMPORAL_UI", "NATS", "OTLP_GRPC", "OTLP_HTTP", "JAEGER_UI"];
-  // The factory uses three ports from its first one on.
-  const first = await freePorts(names.length + 3);
+  // The factory uses four ports from its first one on.
+  const first = await freePorts(names.length + 4);
   const ports = Object.fromEntries(names.map((name, index) => [`${name}_PORT`, String(first + index)]));
   const env = {
     ...process.env,

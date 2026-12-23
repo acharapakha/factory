@@ -1,0 +1,186 @@
+// What a card says. Pure, so that the words can be read and tested without a browser.
+import type { Board, OpenApproval } from "../reads.ts";
+
+type Row = Board["items"][number];
+
+export type State = "stuck" | "needs_you" | "waiting" | "working" | "unknown" | "delivered" | "failed" | "cancelled";
+/** Each state has a word and a shape, so that nobody has to tell colours apart. */
+export const looks: Readonly<Record<State, { readonly word: string; readonly mark: string }>> = {
+  stuck: { word: "Stuck", mark: "▲" },
+  needs_you: { word: "Needs you", mark: "◆" },
+  waiting: { word: "Waiting", mark: "◷" },
+  working: { word: "Working", mark: "●" },
+  unknown: { word: "State unknown", mark: "?" },
+  delivered: { word: "Delivered", mark: "✓" },
+  failed: { word: "Failed", mark: "×" },
+  cancelled: { word: "Cancelled", mark: "–" },
+};
+
+export interface Card {
+  readonly itemId: string;
+  readonly ticket: string;
+  readonly title?: string;
+  readonly state: State;
+  /** What happens now, in one sentence. Empty when the state says it all. */
+  readonly says: string;
+  /** When the item last changed. */
+  readonly at?: string;
+  readonly pullRequest?: { readonly label: string; readonly url?: string };
+}
+export interface ApprovalCard extends OpenApproval {
+  /** Absent for an item that is not in the list. */
+  readonly card?: Card;
+}
+export interface View {
+  readonly approvals: readonly ApprovalCard[];
+  readonly look: readonly Card[];
+  readonly underWay: readonly Card[];
+  readonly unknown: readonly Card[];
+  readonly ended: readonly Card[];
+}
+
+type Told = readonly [State, string];
+/** A worker that is off records nothing. After this long it is more likely off than busy. */
+const BEGINS_WITHIN_MS = 5 * 60_000;
+
+function waitTold(
+  { progress: { waitsFor, pullRequest }, reason: { ciWaitUntil } }: Row,
+  now: number,
+): Told | undefined {
+  if (pullRequest.variant === "known" && pullRequest.mergeRevision !== undefined)
+    return ["working", "The change is merged. The factory finishes the item."];
+  const [code, ...names] = waitsFor?.reason?.split(":") ?? [];
+  switch (waitsFor?.kind) {
+    case undefined:
+      break;
+    case "run_slot":
+      return ["waiting", "Waits for a free run slot."];
+    case "code_host":
+      return ["waiting", "The code host can't be read at the moment. The factory asks again."];
+    case "checks":
+      if (code === "ci_failed")
+        return [
+          "needs_you",
+          `A check failed${names.length ? `: ${names.join(", ")}` : ""}. Run it again at the code host.`,
+        ];
+      if (code === "ci_never_started") return ["waiting", "No check has appeared on the pull request yet."];
+      return ["waiting", "Waits for the checks on the pull request."];
+    default:
+      return ["unknown", `Waits for something this page doesn't know: ${waitsFor?.kind}.`];
+  }
+  return ciWaitUntil !== undefined && Date.parse(ciWaitUntil) <= now
+    ? ["stuck", "The time to wait for the checks is over, and nothing newer is recorded. Check that the worker runs."]
+    : undefined;
+}
+
+const WORK: Readonly<Record<string, string>> = { implement: "the change", validate: "the check of the change" };
+
+function agentTold({ status: { tasks, stage } }: Row): Told {
+  if (!stage) return ["unknown", "The work runs. Its present step is unknown."];
+  if (stage.stageId === "ship") return ["working", "The factory prepares or ships the change."];
+  const work = WORK[stage.stageId] ?? `the step "${stage.stageId}"`;
+  if (tasks.variant === "unknown") return ["waiting", `No agent is recorded at work on ${work} yet.`];
+  const phases = tasks.items.flatMap(({ run }) => (run ? [run.phase] : []));
+  const has = (...wanted: string[]) => phases.some((phase) => wanted.includes(phase));
+  if (has("awaiting_input")) return ["needs_you", "The agent has a question."];
+  if (has("awaiting_approval")) return ["needs_you", "The agent asks for permission."];
+  if (has("stopped")) return ["needs_you", "The agent's run was stopped and doesn't go on by itself. Cancel the item."];
+  if (has("in_turn", "idle")) return ["working", `An agent works on ${work}.`];
+  if (has("recovering")) return ["working", "The agent was interrupted. The factory tries to go on."];
+  if (has("requested", "admitting", "provisioning", "attached"))
+    return ["working", `An agent is made ready to work on ${work}.`];
+  if (phases.length > 0 && phases.every((phase) => ["completed", "cancelled", "failed", "superseded"].includes(phase)))
+    return ["waiting", `The last run on ${work} is over. The factory goes on by itself.`];
+  return ["unknown", `The step for ${work} is under way. What its agent does is unknown.`];
+}
+
+function told(row: Row, now: number, approvalsKnown: boolean): Told {
+  const { status, reason } = row;
+  const at = status.lastTransitionAt;
+  switch (status.status) {
+    case "received":
+    case "triaging":
+    case "ready":
+      return at !== undefined && now - Date.parse(at) >= BEGINS_WITHIN_MS
+        ? ["stuck", "The work has not begun. Check that the factory's worker runs."]
+        : ["waiting", "The ticket is accepted. The work has not begun yet."];
+    case "awaiting_type":
+      return ["needs_you", "Somebody has to choose the kind of work."];
+    case "running": {
+      const wait = waitTold(row, now);
+      if (wait) return wait;
+      if (status.stage?.stageId === "ship" && !approvalsKnown)
+        return ["unknown", "The change may wait for your approval. The inbox can't be read in full."];
+      return agentTold(row);
+    }
+    case "paused":
+      return ["needs_you", "The work is paused. Somebody has to let it go on."];
+    case "parked_migration":
+    case "parked_runtime":
+      return ["stuck", "A part of the factory that the work uses was withdrawn. It needs a replacement."];
+    case "stopping":
+      return ["waiting", "The item is being cancelled. Its runs come to their end."];
+    case "delivered":
+    case "closed":
+      return ["delivered", ""];
+    case "failed":
+      return ["failed", reason.endReason === undefined ? "The reason is unknown." : `Reason: ${reason.endReason}`];
+    case "cancelled":
+      return ["cancelled", ""];
+    case "unknown":
+      return ["unknown", "The factory can't tell the state of this item."];
+    default:
+      return ["unknown", `The item is in a state this page doesn't know: ${status.status}.`];
+  }
+}
+
+function cardOf(row: Row, now: number, approvalsKnown: boolean): Card {
+  const { ticket, status, progress } = row;
+  const [state, says] = told(row, now, approvalsKnown);
+  const { pullRequest: pull } = progress;
+  return {
+    itemId: status.itemId,
+    ticket: ticket.key,
+    ...(ticket.title !== undefined && { title: ticket.title }),
+    state,
+    says,
+    ...(status.lastTransitionAt !== undefined && { at: status.lastTransitionAt }),
+    ...(pull.variant === "known" && {
+      pullRequest: { label: `#${pull.number}`, ...(pull.url?.startsWith("https://") && { url: pull.url }) },
+    }),
+  };
+}
+
+/** What nobody has called harmless comes first, and then what waits longest. */
+const byNeed = (a: OpenApproval, b: OpenApproval) =>
+  Number(a.critical.state === "not_critical") - Number(b.critical.state === "not_critical") ||
+  a.createdAt.localeCompare(b.createdAt);
+
+/** Sorts what the factory said. An item whose approval is open stands on top and not a second time below. */
+export function viewOf({ items, approvals, allApprovals }: Board, now: number): View {
+  const cards = items.map((row) => cardOf(row, now, approvals !== null && allApprovals));
+  const open = (approvals ?? [])
+    .map((approval): ApprovalCard => {
+      const card = cards.find(({ itemId }) => itemId === approval.itemId);
+      return { ...approval, ...(card && { card }) };
+    })
+    .toSorted(byNeed);
+  const rest = cards.filter(({ itemId }) => !open.some((approval) => approval.itemId === itemId));
+  const of = (...states: State[]) => rest.filter(({ state }) => states.includes(state));
+  return {
+    approvals: open,
+    look: of("stuck", "needs_you"),
+    underWay: of("working", "waiting"),
+    unknown: of("unknown"),
+    ended: of("delivered", "failed", "cancelled"),
+  };
+}
+
+/** How long ago it was. A moment that is still to come counts as now: the clocks of two programs can differ. */
+export function age(instant: string, now: number): string {
+  const minutes = Math.floor((now - Date.parse(instant)) / 60_000);
+  const hours = Math.floor(minutes / 60);
+  if (minutes < 1) return "just now";
+  if (hours < 1) return `${minutes} min ago`;
+  return hours < 48 ? `${hours} h ${minutes % 60} min ago` : `${Math.floor(hours / 24)} days ago`;
+}
