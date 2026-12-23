@@ -104,18 +104,24 @@ export const openTries = declare<[], LatestTry>(
    and not (p.status is null and i.record->>'disposition'='dismissed') order by i.received_at,i.intake_id`,
   decodeTry,
 );
-export const tryOfItem = declare<[string], LatestTry>("callback", `${latest} i.item_id=$1`, decodeTry);
+export const triesOfItems = declare<[readonly string[]], LatestTry>(
+  "callback",
+  `${latest} i.item_id=any($1)`,
+  decodeTry,
+);
 
 /** The items that were started after the named one in the list, the newest start first. No row's place ever changes. */
-export const startedItems = declare<[string | null, number], { itemId: ItemId; ticket: IntakeTicket; startedAt: Date }>(
+export const startedItems = declare<[string | null, number], { itemId: ItemId; intake: LatestTry; startedAt: Date }>(
   "callback",
-  `select item_id,ticket,received_at from public.intakes where try_number is not null and ($1::varchar is null
-   or (received_at,intake_id)<(select received_at,intake_id from public.intakes where item_id=$1 and try_number is not null))
-  order by received_at desc,intake_id desc limit $2`,
-  ({ item_id: itemId, ticket, received_at: startedAt }) => {
-    if (!validateItemId(itemId) || !isTicket(ticket) || !(startedAt instanceof Date))
-      throw new Error("Invalid stored intake");
-    return { itemId, ticket, startedAt };
+  `${latest.replace("select ", "select i.received_at,")} i.intake_id in (
+   select intake_id from public.intakes where try_number is not null and ($1::varchar is null
+    or (received_at,intake_id)<(select received_at,intake_id from public.intakes where item_id=$1 and try_number is not null))
+   order by received_at desc,intake_id desc limit $2)
+  order by i.received_at desc,i.intake_id desc`,
+  (row) => {
+    const { item_id: itemId, received_at: startedAt } = row;
+    if (!validateItemId(itemId) || !(startedAt instanceof Date)) throw new Error("Invalid stored intake");
+    return { itemId, intake: decodeTry(row), startedAt };
   },
 );
 

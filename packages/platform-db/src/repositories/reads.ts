@@ -3,8 +3,8 @@ import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
 import { read as approval } from "../statements/approvals.ts";
 import { summary } from "../statements/assemblies.ts";
-import { waitsForSlot } from "../statements/capacity.ts";
-import { bodyOfItem, read as effect } from "../statements/effects.ts";
+import { waitingForSlot } from "../statements/capacity.ts";
+import { bodiesOfItems, read as effect } from "../statements/effects.ts";
 import { startedItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { runResult } from "../statements/runs.ts";
@@ -13,7 +13,7 @@ import * as ship from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { intakeOf } from "./intakes.ts";
-import { workOf } from "./items.ts";
+import { workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
 
@@ -32,11 +32,18 @@ export function reads(tx: Tx, projectId: string) {
     intake: async (itemId: string) => (await intakeOf(tx, known(itemId))) ?? null,
     /** What `readWork` gives. */
     work: async (itemId: string) => (await workOf(tx, known(itemId))) ?? null,
-    /** The items that tickets started, the newest start first, from the one that follows `after`. */
-    startedItems: (after: string | null, limit: number) =>
-      tx.query(startedItems, after === null ? null : known(after), limit),
+    /** The items that tickets started, each with its work, the newest start first, from the one that follows `after`. */
+    async startedWork(after: string | null, limit: number) {
+      const started = await tx.query(startedItems, after === null ? null : known(after), limit);
+      const works = await worksOf(tx, new Map(started.map(({ itemId, intake }) => [itemId, intake])));
+      return started.map(({ itemId, intake: { ticket }, startedAt }) => {
+        const work = works.get(itemId);
+        if (!work) throw new Error("A started item can't be read");
+        return { itemId, ticket, startedAt, work };
+      });
+    },
     traversalRuns: (itemId: string, traversalId: string) =>
-      tx.query(items.traversalRuns, known(itemId), known(traversalId)),
+      tx.query(items.traversalRuns, [known(itemId)], [known(traversalId)]),
     /** The journal of the turn that gave the run's result. */
     runResult: async (runId: string) => (await tx.query(runResult, known(runId)))[0] ?? null,
     stageOutputs: (itemId: string) => tx.query(items.outputs, known(itemId)),
@@ -58,9 +65,11 @@ export function reads(tx: Tx, projectId: string) {
       if (saved && saved.proposal.scope.projectId !== projectId) throw new StorageRefusal("scope_mismatch");
       return saved ?? null;
     },
-    /** The broker's record of the operation that the item last asked its owner about. Only the broker can read it. */
-    itemEffect: async (itemId: string) => (await tx.query(bodyOfItem, known(itemId)))[0] ?? null,
-    waitsForSlot: async (itemId: string) => (await tx.query(waitsForSlot, known(itemId)))[0] ?? false,
+    /** The broker's records of the operations that the items last asked their owner about. Only the broker can read them. */
+    itemEffects: async (itemIds: readonly string[]) =>
+      new Map((await tx.query(bodiesOfItems, itemIds.map(known))).map(({ itemId, body }) => [itemId, body])),
+    /** Those of the items whose next run waits for a slot. */
+    waitingForSlot: async (itemIds: readonly string[]) => new Set(await tx.query(waitingForSlot, itemIds.map(known))),
     /** The bodies stored under a record ID. */
     shipRecord: async (kind: ship.ShipRecordKind, id: string) => (await tx.query(ship.read, kind, id))[0] ?? null,
     /** The bodies stored for a subject: plans by operation key, assessments by approval ID, acceptances by revision. */

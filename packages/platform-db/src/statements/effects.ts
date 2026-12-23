@@ -54,14 +54,17 @@ export const read = declare<[string | null, string | null], Saved>(
     return { operationId, proposal, state, bindingDigest, steps, body };
   },
 );
-/** The broker's record of the operation that the item last asked its owner about. No other step reaches the host. */
-export const bodyOfItem = declare<[string], { body: unknown }>(
+/** The broker's record of the operation that each item last asked its owner about. No other step reaches the host. */
+export const bodiesOfItems = declare<[readonly string[]], { itemId: string; body: unknown }>(
   "callback",
-  `select o.body from public.approvals a
+  `select distinct on (a.item_id) a.item_id,o.body from public.approvals a
  cross join lateral jsonb_array_elements(a.scope->'steps') s
  join public.operations o on o.project_id=a.project_id and o.operation_key=s->>'operationKey'
- where a.item_id=$1 and a.run_id is null order by a.opened_at desc,a.approval_id desc limit 1`,
-  ({ body }) => ({ body }),
+ where a.item_id=any($1) and a.run_id is null order by a.item_id,a.opened_at desc,a.approval_id desc`,
+  ({ item_id: itemId, body }) => {
+    if (!validateId(itemId)) throw new Error("Invalid stored effect");
+    return { itemId, body };
+  },
 );
 export const lockSteps = declare<[string], void>(
   "callback",
