@@ -104,8 +104,11 @@ export interface SessionHostOptions {
   skill(id: string): Promise<readonly { path: string; bytes: Uint8Array; executable: boolean }[]>;
   readLaunch(receipt: AssemblyReceipt): Promise<LaunchBinding>;
   readTurn(execution: TurnExecution): Promise<{ execution: TurnExecution; content: unknown }>;
-  /** Verify the current fence and return the original reservation for this read. */
-  original(request: JournalRequest): Promise<TurnExecution>;
+  /**
+   * Verify that the request's fence is live and that `originalAttemptId` is the attempt that held the turn, then
+   * return what is stored about its presentation. `undefined`: the turn was never presented.
+   */
+  original(request: JournalRequest): Promise<Pick<TurnExecution, "batchId" | "turnContentDigest"> | undefined>;
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
   output(receipt: AssemblyReceipt): Omit<OutputHost, "activeValues" | "projectId" | "contain"> &
     Pick<PushHost, "scanner"> & {

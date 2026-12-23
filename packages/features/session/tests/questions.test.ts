@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { request } from "node:http";
+import { once } from "node:events";
+import { createServer, request } from "node:http";
 import { type TestContext, test } from "node:test";
 import { StorageRefusal } from "@acharapakha/factory-platform-db";
 import { liveAnswers } from "../src/activities/host/index.ts";
@@ -24,13 +25,14 @@ const journal = {
   originalAttemptId: fence.attemptId,
   fence,
 };
+const origin = { batchId: execution.batchId, turnContentDigest: execution.turnContentDigest };
 const policy = { protectedPaths: ["**/policy/**"], labels, branch: "factory/item" };
 
 async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerMs = 5_000) {
   const asked: string[] = [];
   const host: HostQuestions = {
     binding: async () => "bound",
-    original: async () => execution,
+    original: async () => origin,
     policy: async () => policy,
     staged: async () => [identity],
     ...change,
@@ -60,13 +62,14 @@ const post = (url: string, body: unknown, headers: Record<string, string> = {}) 
     method: "POST",
     headers: { authorization: `Bearer ${key}`, ...headers },
     body: typeof body === "string" ? body : JSON.stringify(body),
+    signal: AbortSignal.timeout(4_000),
   });
 
 // Why: the host's checks of the live run are only as good as the answers that reach it.
 test("the host gets the answers of the store", async (t) => {
   const { live } = await open(t);
   assert.equal(await live.binding(bind), "bound");
-  assert.deepEqual(await live.original(journal), execution);
+  assert.deepEqual(await live.original(journal), origin);
   assert.deepEqual(await live.policy(execution), policy);
   assert.deepEqual(await live.staged(execution), [identity]);
 });
@@ -121,12 +124,34 @@ test("a superseded attempt is told so, and any other failure is no answer", asyn
   assert.deepEqual([reply.status, await reply.text()], [503, ""]);
 });
 
+// Why: the host takes "never given a batch" as leave to run the turn. A refusal or a lost answer that looked the same
+// would run a finished turn again.
+test("only an explicit answer says that a turn was never given a batch", async (t) => {
+  const none = await open(t, { original: async () => undefined });
+  assert.equal(await none.live.original(journal), undefined);
+  const refused = await open(t, {
+    original: async () => {
+      throw new StorageRefusal("attempt_superseded");
+    },
+  });
+  await assert.rejects(refused.live.original(journal), { message: "attempt_superseded" });
+  const server = createServer((_request, reply) => reply.end("{}")).listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const { original } = liveAnswers({ url: `http://127.0.0.1:${address.port}`, key });
+  await assert.rejects(original(journal), { message: "no_live_answer" });
+});
+
 // Why: a host that went on without an answer could let a stopped agent work on.
 test("the host gets an error when nobody answers, the answer is late or it is not one", async (t) => {
   const gone = await open(t);
   await gone.close();
   await assert.rejects(gone.live.binding(bind), { message: "no_live_answer" });
   const slow = await open(t, { binding: () => new Promise(() => {}) }, 20);
+  // The address itself has to give up. The host would wait longer.
+  assert.equal((await post(`${slow.url}/host/v1/binding`, bind)).status, 503);
   await assert.rejects(slow.live.binding(bind), { message: "no_live_answer" });
   const empty = await open(t, { policy: async () => ({ ...policy, protectedPaths: [] }) });
   await assert.rejects(empty.live.policy(execution), { message: "no_live_answer" });

@@ -247,7 +247,9 @@ test("a folder swapped for a link during a write never leads outside", async (t)
     fs.renameSync("real","dir");fs.renameSync("dir","real");fs.renameSync("link","dir");fs.renameSync("dir","link")}`;
   value(await runtime.exec(id, scope, { argv: ["node", "-e", swap], workdir: "/" }));
   const answers = new Set<string>();
-  for (let i = 0; i < 60; i++)
+  // A slow machine can need many writes until one meets the swap.
+  const end = Date.now() + 30_000;
+  for (let i = 0; i < 60 || (answers.size < 2 && Date.now() < end); i++)
     answers.add((await call("write_file", { path: `dir/f${i}`, content: "x" })).text.slice(0, 40));
   assert.equal(await inside("ls /tmp/out"), "");
   assert.ok(answers.size > 1, `the swap was never met: ${[...answers].join()}`);

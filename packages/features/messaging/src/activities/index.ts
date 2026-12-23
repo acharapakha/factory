@@ -65,7 +65,11 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     // Each time a stage starts again, the reason must have been stored. An older reason would mislead.
     if (findings < found.earlierPasses)
       refuse("invalid_request", "This stage started again, but nothing says why it was sent back");
-    const content = objectiveContent(await text(ticket.digest), finding && (await text(finding.digest)));
+    const work = await text(ticket.digest);
+    const reason = finding && (await text(finding.digest));
+    if (!work.trim() || (reason !== undefined && !reason.trim()))
+      refuse("invalid_request", "The stored ticket text or finding is empty");
+    const content = objectiveContent(work, reason);
     // The bytes come first, so a stored digest always has its content.
     const put = await files.put(projectId, content.bytes, content.digest);
     if (!put.ok) throw new Error(`The file store refused the turn content: ${put.error.kind}`);

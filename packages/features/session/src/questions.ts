@@ -6,6 +6,7 @@ import {
   type TurnExecution,
   validateBindRunTokenRequest,
   validateContract,
+  validateDigest,
   validateJournalRequest,
   validateLabels,
   validateTurnExecution,
@@ -17,10 +18,12 @@ export interface StoredPolicy {
   readonly labels: Labels;
   readonly branch: string;
 }
+export type TurnOrigin = Pick<TurnExecution, "batchId" | "turnContentDigest">;
 /** What the session host may ask about a run that must still be the live one. */
 export interface HostQuestions {
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
-  original(request: JournalRequest): Promise<TurnExecution>;
+  /** What the named attempt was given to run, or `undefined` when it held the turn and was never given a batch. */
+  original(request: JournalRequest): Promise<TurnOrigin | undefined>;
   policy(execution: TurnExecution): Promise<StoredPolicy>;
   /** The messages the turn has staged. */
   staged(execution: TurnExecution): Promise<RequestIdentity[]>;
@@ -39,7 +42,14 @@ const isIdentity = (value: unknown): value is RequestIdentity =>
 export const answers = {
   binding: (value: unknown): value is "bound" | "unbound" | "attempt_superseded" =>
     value === "bound" || value === "unbound" || value === "attempt_superseded",
-  original: validateTurnExecution,
+  original: (value: unknown): value is TurnOrigin | null =>
+    value === null ||
+    (isObject(value) &&
+      "batchId" in value &&
+      typeof value.batchId === "string" &&
+      value.batchId !== "" &&
+      "turnContentDigest" in value &&
+      validateDigest(value.turnContentDigest)),
   policy: (value: unknown): value is StoredPolicy =>
     isObject(value) &&
     "protectedPaths" in value &&

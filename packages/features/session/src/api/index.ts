@@ -10,7 +10,7 @@ import {
   readRunEvidence,
   readRunSettings,
   readSettingsLayer,
-  readTurnExecution,
+  readTurnOrigin,
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
 import { ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_QUESTION_BYTES } from "../questions.ts";
@@ -35,7 +35,7 @@ export function hostStore({ db, principal }: HostStoreOptions): HostQuestions {
   }
   return {
     binding: async (request) => checkRunTokenBinding(await scopeOf(request.projectId), request),
-    original: async (request) => readTurnExecution(await scopeOf(request.projectId), request),
+    original: async (request) => readTurnOrigin(await scopeOf(request.projectId), request),
     async policy({ logicalTurn, fence }) {
       const { projectId } = logicalTurn;
       const context = await scopeOf(projectId);
@@ -102,7 +102,9 @@ export async function serveHostQuestions(host: HostQuestions, key: string, port 
     const late = Promise.withResolvers<never>();
     const timer = setTimeout(() => late.reject(new Error("The store did not answer in time")), limits.answer);
     try {
-      reply(200, { answer: await Promise.race([answer, late.promise]) });
+      // JSON has no `undefined`, so a turn without a batch is sent as `null`. A lost answer can't be mistaken for it.
+      const value = await Promise.race([answer, late.promise]);
+      reply(200, { answer: value ?? null });
     } catch (error) {
       if (error instanceof StorageRefusal) reply(409, { code: error.code });
       else reply(503);

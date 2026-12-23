@@ -181,7 +181,7 @@ export function deriveRecord(evidence: RunEvidence, projectId: ProjectId, input:
   return { labels: accepted.value.labels, inputs: [...inputs.values()], parentRefs: parents };
 }
 
-/** Nothing stores these yet. An agent must not take an empty field for an answer. Remove one when it is read. */
+/** Not read here yet, even where something is stored. An agent must not take an empty field for an answer. */
 const unavailable = [
   "adrRefs",
   "approvals",
@@ -197,7 +197,7 @@ const unavailable = [
   "transcriptAvailability",
 ] as const;
 
-/** The briefing of the run's item. It names every part that nothing stores yet. */
+/** The briefing of the run's item. It names every part that is not read yet. */
 export function selectContext(evidence: RunEvidence, projectId: ProjectId, input: GetWorkContextInput) {
   if (input.itemId !== evidence.run.itemId) throw new Refused("access_denied");
   const { entries } = resolved(evidence, projectId);

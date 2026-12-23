@@ -33,14 +33,14 @@ Intake stores the ticket text and the ship gate stores a finding, both with `rec
 
 `./activities` exports `messagingActivities({ context, files })` for one project's control worker.
 
-- `messaging.bindBatch.v1` gives a turn its objective and no message. The objective is the item's newest ticket text. When the same assignment was sent back, it also quotes the newest finding. The content goes to the project's file store first and is then registered with the labels of everything it was made from. A repeat keeps the first content. Without ticket text the call is refused. So is a stage that starts again without a stored finding for each earlier pass.
+- `messaging.bindBatch.v1` gives a turn its objective and no message. The objective is the item's newest ticket text. When the same assignment was sent back, it also quotes the newest finding. The content goes to the project's file store first and is then registered with the labels of everything it was made from. A repeat keeps the first content. Tickets and findings count as untrusted, whoever stored them. Without ticket text, or with an empty text, the call is refused. So is a stage that starts again without a stored finding for each earlier pass.
 - `messaging.present.v1` raises the run's labels in the transaction that confirms the live turn. Only then does it name the content digest.
 - `messaging.scanMailbox.v1` settles what an abandoned turn left and answers empty. It refuses if a message is waiting, because no turn can be given one yet.
 - `messaging.resolveWait.v1`, `messaging.redirect.v1` and `messaging.publishOwner.v1` refuse with `invalid_request`.
 
 A final refusal is not retried. A database or file store outage is.
 
-`./activities/host` exports `contentReaders(files)` for the host next to the sandbox. `readLaunch(receipt)` and `readTurn(execution)` read the project's file store by digest and return only content that matches the receipt or execution. They need no database. Session stores the launch content and the assembly as canonical JSON under the digests of the receipt. The assembly names the profile.
+`./activities/host` exports `contentReaders(files)` for the host next to the sandbox. `readLaunch(receipt)` and `readTurn(execution)` read the project's file store by digest and return only content that matches the receipt or execution. They need no database. Turn content does not name its run or turn, so the reader trusts the digest that the workflow puts in the execution. A wrong digest of the same project would open the content of another turn. Session stores the launch content and the assembly as canonical JSON under the digests of the receipt. The assembly names the profile.
 
 ## State
 

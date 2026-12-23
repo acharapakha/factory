@@ -25,6 +25,8 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
     possiblySeen: false,
     refused: [],
   } satisfies BoundBatch;
+  const lost = { projectId, runId: fence.runId, logicalTurn, originalAttemptId: fence.attemptId };
+  assert.equal(await host.original({ ...lost, fence }), undefined);
   await bindBatch(context, { logicalTurn, fence }, batch, { deliveryTransition }, objective);
   const execution = {
     logicalTurn,
@@ -66,28 +68,24 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
   assert.deepEqual(await host.staged(execution), []);
   assert.deepEqual(await raised(), before);
 
-  const lost = { projectId, runId: fence.runId, logicalTurn, originalAttemptId: fence.attemptId };
-  assert.deepEqual(await host.original({ ...lost, fence }), execution);
+  const origin = { batchId: "batch", turnContentDigest: objective };
+  assert.deepEqual(await host.original({ ...lost, fence }), origin);
   const next = await run.replace();
   await assert.rejects(host.original({ ...lost, fence }), { code: "attempt_superseded" });
   assert.equal(await host.binding(binding), "attempt_superseded");
   await assert.rejects(host.policy(execution), { code: "attempt_superseded" });
   await assert.rejects(host.staged(execution), { code: "attempt_superseded" });
   // The next attempt looks for the journal of the one before it, and later for its own.
-  assert.deepEqual(await host.original({ ...lost, fence: next }), execution);
+  assert.deepEqual(await host.original({ ...lost, fence: next }), origin);
   await run.resume(next);
   const adoption = { variant: "adopt_native_resume", turn: logicalTurn, priorFence: fence } as const;
   const { assignmentId } = run;
   await reserveTurn(context, { projectId, assignmentId, fence: next, requestId: "adopt", adoption }, testRunRules);
-  assert.deepEqual(await host.original({ ...lost, originalAttemptId: next.attemptId, fence: next }), {
-    ...execution,
-    fence: next,
-    possiblySeen: true,
-  });
+  assert.deepEqual(await host.original({ ...lost, originalAttemptId: next.attemptId, fence: next }), origin);
   await assert.rejects(
     host.original({ ...lost, originalAttemptId: aFence({ attemptId: "never" }).attemptId, fence: next }),
     {
-      code: "invalid_request",
+      code: "attempt_superseded",
     },
   );
 

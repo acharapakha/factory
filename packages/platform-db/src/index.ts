@@ -34,7 +34,7 @@ export { listCitations, recordCitation } from "./repositories/citations.ts";
 export { effectTransaction } from "./repositories/effects.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
 export { readItem, readStageOutputs, recordItemTransition } from "./repositories/items.ts";
-export { readMailbox, readTurnExecution, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
+export { readMailbox, readTurnOrigin, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export type { Intent } from "./repositories/outbox.ts";
 export { type Reads, readApproval, readEffect, readTogether } from "./repositories/reads.ts";
 export { acceptCommand } from "./repositories/receipts.ts";

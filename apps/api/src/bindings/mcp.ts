@@ -1,7 +1,7 @@
 import { toolCatalogue } from "@acharapakha/factory-contracts";
 import { gatewayStore, serveGateway } from "@acharapakha/factory-features/gateway/api";
 import { openScanner } from "@acharapakha/factory-platform/scan";
-import { openDatabase, optionalPort } from "./database.ts";
+import { databaseLogin, openDatabase, optionalPort, StartError } from "./database.ts";
 
 const build = "api";
 
@@ -10,13 +10,14 @@ const build = "api";
  * tool server. With it, every other setting must work, or the process does not start.
  */
 export async function startMcp(env: NodeJS.ProcessEnv) {
-  const port = optionalPort(env.FACTORY_MCP_PORT);
+  const port = optionalPort(env, "FACTORY_MCP_PORT");
   if (port === undefined) return undefined;
+  const access = await databaseLogin(env);
   const scanner = await openScanner({ binaryPath: env.FACTORY_SCANNER ?? "" });
-  if (!scanner.ok) throw new Error(`The scanner is not available: ${scanner.error.kind}`);
-  const { db, principal, close } = await openDatabase(env, 8);
+  if (!scanner.ok) throw new StartError(`The scanner is not available: ${scanner.error.kind}`);
+  const { db, close } = await openDatabase(access, 8);
   try {
-    const store = gatewayStore({ db, principal, servingBuild: build });
+    const store = gatewayStore({ db, principal: access.principal, servingBuild: build });
     const server = await serveGateway({ ...store, catalogue: toolCatalogue, scanner: scanner.value }, port);
     return {
       url: server.url,

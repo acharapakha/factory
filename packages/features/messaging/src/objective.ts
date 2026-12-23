@@ -25,10 +25,15 @@ export function objectiveContent(ticket: string, finding: string | undefined) {
   return { content, bytes, digest: digestBytes(bytes), size: bytes.length };
 }
 
-/** The content is never cleaner than the run it is for or the text it is made from. */
+/** Tickets and findings are outside text, whoever stored them. One without a mark is marked with its own origin. */
+function marked({ labels, provenanceRef }: Source): Labels {
+  return labels.untrusted ? labels : joinLabels(labels, { ...labels, untrusted: true, uSources: [provenanceRef] });
+}
+
+/** The content is never cleaner than the run it is for, and never clean. */
 export function objectiveDerivation(context: Labels, sources: readonly Source[]): Derivation {
   return {
-    labels: sources.map((s) => s.labels).reduce(joinLabels, context),
+    labels: sources.map(marked).reduce(joinLabels, context),
     inputs: sources.map(({ id, digest }) => ({ kind: "artifact", id, digest })),
     parentRefs: sources.map((s) => s.provenanceRef),
   };

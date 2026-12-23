@@ -21,7 +21,8 @@ import {
   validateItemId,
   validateLogicalTurn,
 } from "../packages/contracts/src/index.ts";
-import { serveHostQuestions } from "../packages/features/session/src/api/index.ts";
+import { type HostQuestions, serveHostQuestions } from "../packages/features/session/src/api/index.ts";
+import { StorageRefusal } from "../packages/platform-db/src/index.ts";
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 const socket =
@@ -30,7 +31,7 @@ const socket =
 const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
 
 /** One run with stored content and an API that says the run is live, on real containers. */
-async function run(t: TestContext, says: string) {
+async function run(t: TestContext, says: string, staged: HostQuestions["staged"] = async () => []) {
   const { env, data } = machine(t, { says });
   const image = docker("image", "inspect", "sandbox-base:local", "--format", "{{.Id}}");
   const source = join(data, "sources", env.FACTORY_PROJECTS ?? "", "sample");
@@ -120,13 +121,13 @@ async function run(t: TestContext, says: string) {
   const api = await serveHostQuestions(
     {
       binding: async () => "bound",
-      original: async () => execution,
+      original: async () => ({ batchId: execution.batchId, turnContentDigest: execution.turnContentDigest }),
       policy: async () => ({
         protectedPaths: [".github/**"],
         labels: { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] },
         branch: "factory/item",
       }),
-      staged: async () => [],
+      staged,
     },
     KEY,
   );
@@ -183,6 +184,18 @@ for (const [name, says] of [
     assert.deepEqual(list("outputs"), []);
     assert.deepEqual(reports, ["Output of run run-1 was withheld: exact_match"]);
   });
+
+// Why: the files can't tell whether the turn is still this attempt's, so the runner has to ask before it reads them.
+test("a turn that another attempt has taken over does not start", async (t) => {
+  let asked = 0;
+  const { calls, execution, list } = await run(t, '"finished"', async () => {
+    asked += 1;
+    if (asked === 1) throw new StorageRefusal("attempt_superseded");
+    return [];
+  });
+  await assert.rejects(calls["session.runTurn.v1"](execution));
+  assert.deepEqual([asked, list("outputs"), list("usage")], [1, [], []]);
+});
 
 // Why: a host that can't ask whether its run is the live one must not start the agent.
 test("no turn starts while the API does not answer", async (t) => {

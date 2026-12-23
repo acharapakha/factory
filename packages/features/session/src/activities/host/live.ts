@@ -36,7 +36,7 @@ export function liveAnswers(options: { url: string; key: string; timeoutMs?: num
   }
   return {
     binding: (request) => call("binding", request, answers.binding),
-    original: (request) => call("original", request, answers.original),
+    original: async (request) => (await call("original", request, answers.original)) ?? undefined,
     policy: (execution: TurnExecution) => call("policy", execution, answers.policy),
     staged: (execution: TurnExecution) => call("staged", execution, answers.staged),
   };
