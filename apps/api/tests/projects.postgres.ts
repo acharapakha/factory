@@ -472,7 +472,7 @@ test("setup refuses other logins, closed identities, changed files and loosened 
       `}, {port: secret-store, connector: connector-secrets-file, slot: main, requiredCapabilities: [], connectorInstanceId: files, enrollmentGeneration: 1, configDigest: "sha256:${"a".repeat(64)}"}]`,
     ),
   );
-  assert.match(await refused(), /line 13: configuration\.connectors.*secret-store/);
+  assert.match(await refused(), /line 15: configuration\.connectors.*secret-store/);
 
   write(undefined, "ticket");
   assert.match(await refused(), /needs a validator/);
