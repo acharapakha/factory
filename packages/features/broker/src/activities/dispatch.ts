@@ -14,6 +14,7 @@ import {
   HOST_REFUSED_MERGE,
   HOST_UNREADABLE,
   host_unreadable,
+  PR_CHANGED,
   PR_NOT_OPEN,
 } from "@acharapakha/factory-ports/code-host";
 import {
@@ -105,6 +106,27 @@ function answer(
   return { operationId, stepId, receiptState, authStateRef: dispatchAttemptId, observationRefs: [] };
 }
 
+/** Why the broker itself denied a step. The workflow takes a denial without a reason for the code host's. */
+const ACCESS_WITHDRAWN = "access_withdrawn";
+const POLICY_CHANGED = "policy_changed";
+/** The change, its target or its approval is no longer what was approved. */
+const APPROVAL_OUTDATED = "approval_outdated";
+
+/** What the final check says when the caller may no longer act for the item. */
+const NO_ACCESS: ReadonlySet<string> = new Set([
+  "unauthenticated",
+  "attempt_superseded",
+  "hard_deny",
+  "acl_deny",
+  "no_approver",
+  "final_check_denied",
+]);
+
+function denialOf(reason: string) {
+  if (NO_ACCESS.has(reason)) return ACCESS_WITHDRAWN;
+  return reason === POLICY_CHANGED ? POLICY_CHANGED : APPROVAL_OUTDATED;
+}
+
 /** Nothing is reserved. The workflow asks again under the same approval, and at the end of its time says why. */
 function wait(attempt: Attempt, reason: string) {
   attempt.reason = reason;
@@ -144,9 +166,9 @@ async function reserve(
   if (request.operationKey !== op.plan.operationKey) throw new Refusal("scope_mismatch");
   const attempt: Attempt = { request };
   op.attempts.push(attempt);
-  const refuse = (reason: string) => {
+  const refuse = (reason: string, recoveryRef = denialOf(reason)) => {
     attempt.reason = reason;
-    attempt.answer = answer(request, "denied");
+    attempt.answer = { ...answer(request, "denied"), recoveryRef };
     return attempt.answer;
   };
   const state = receipt(op, stepId);
@@ -199,8 +221,7 @@ async function reserve(
     const { live } = attempt.snapshot;
     const moved = reason === "final_check_reassessment_required" && live && baseMoved(live, op.source.baseRevision);
     const failed = reason === "final_check_condition_unmet" ? failedChecks(attempt.snapshot) : undefined;
-    const recoveryRef = moved ? BASE_MOVED : failed;
-    return Object.assign(refuse(reason), recoveryRef === undefined ? {} : { recoveryRef });
+    return refuse(reason, moved ? BASE_MOVED : failed);
   }
   const merged = hasMerged(op, planned, attempt.snapshot);
   const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path);
@@ -240,6 +261,12 @@ const reasonOf = (error: CodeHostError) => (error.kind === "precondition_failed"
 
 /** The connector's own reasons. They came before anything was sent, so such an attempt isn't counted. */
 const NOT_SENT: ReadonlySet<string> = new Set([HOST_UNREADABLE, CHECKS_NOT_GREEN, CHECKS_CHANGED]);
+
+/** Whether the connector itself refused, because the pull request or its target is no longer as approved. */
+function outdated(error: CodeHostError) {
+  const reason = reasonOf(error);
+  return reason !== undefined && (NOT_SENT.has(reason) || reason === PR_NOT_OPEN || reason === PR_CHANGED);
+}
 
 /** Something can fail to be read, or a check can register, between the final check and the write. So look once more. */
 async function readAgain(
@@ -318,7 +345,7 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
     required(reservation(grant, attempt), "missing_reservation");
     if (grant.state.tag !== "approved" || grant.bindingDigest !== op.bindingDigest || !covers(op, grant, attempt))
-      return rejectWrite(op, attempt, grant, "approval_not_usable");
+      return Object.assign(rejectWrite(op, attempt, grant, "approval_not_usable"), { recoveryRef: APPROVAL_OUTDATED });
     // The answer to an earlier attempt came after its use was released. This use stands for that write.
     if (answered(op, stepId)) return succeed(op, attempt, grant);
     // An ask can lie in the queue until the time that the owner was told is over. That says nothing about a merge that is done.
@@ -363,11 +390,10 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       if (result.error.kind === "precondition_failed" && result.error.checks)
         noteFailure(op, result.error.checks, new Date(deps.clock.now()).toISOString());
       const { awaited, failed } = await readAgain(deps, tx, op, stepId, result.error);
-      if (awaited === null)
-        return Object.assign(
-          rejectWrite(op, attempt, grant, kind),
-          failed === undefined ? {} : { recoveryRef: failed },
-        );
+      if (awaited === null) {
+        const recoveryRef = failed ?? (outdated(result.error) ? APPROVAL_OUTDATED : undefined);
+        return Object.assign(rejectWrite(op, attempt, grant, kind), recoveryRef === undefined ? {} : { recoveryRef });
+      }
       settleInvocation(grant, attempt, false);
       const reason = reasonOf(result.error);
       const sent = reason === undefined || !NOT_SENT.has(reason);

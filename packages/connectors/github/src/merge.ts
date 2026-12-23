@@ -5,6 +5,7 @@ import {
   type CodeHostResult,
   type MergePrRequest,
   type MergeReceipt,
+  PR_CHANGED,
   PR_NOT_OPEN,
 } from "@acharapakha/factory-ports/code-host";
 import {
@@ -73,7 +74,7 @@ export function prepareMerge(req: MergePrRequest, now: () => number) {
         pr.headRef !== headRef ||
         differences(pr, headSha, baseRef, representationDigest).length
       )
-        return precondition("pr_representation_changed");
+        return precondition(PR_CHANGED);
     };
     originalMarker ??= initial.value.marker;
     const refusal = validatePr(initial.value);

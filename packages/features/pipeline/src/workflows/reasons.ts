@@ -34,6 +34,9 @@ const REASONS = [
   "ci_wait_exhausted",
   "base_moved",
   "merge_refused",
+  "access_withdrawn",
+  "policy_changed",
+  "approval_outdated",
   "acceptance_not_recorded",
   // What the broker says a step waited for.
   "ci_never_started",

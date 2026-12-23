@@ -65,6 +65,8 @@ export const HOST_REFUSED_MERGE = "host_refused_merge";
 /** Reasons of a merge that was not sent. An earlier call that landed after all leaves the same traces. */
 export const BASE_SHA_MOVED = "base_sha_moved";
 export const PR_NOT_OPEN = "pr_not_open";
+/** Somebody changed the pull request after the approval. Nothing was sent. */
+export const PR_CHANGED = "pr_representation_changed";
 
 /** Target repository coordinates on the code host. */
 export interface CodeHostRepo {

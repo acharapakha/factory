@@ -389,24 +389,33 @@ describe("the ship stage", () => {
       });
     });
 
-    // The code of the assessment would tell the owner nothing about the refusal.
-    test("a denial nothing explains ends it as a refused merge", async () => {
-      const { host, fakes } = codeHost(["red"]);
-      const { "gate.assess.v1": assess } = fakes;
-      assert.ok(assess);
-      const blind: Fakes = {
-        ...fakes,
-        "gate.assess.v1": async (request) =>
-          host.sent.length === 0
-            ? assess(request)
-            : { variant: "failed", assessmentRef: "assess-2", reasonCode: "inputs_unbound" },
-      };
-      await lab.item(given, blind, async (item) => {
-        await approve(item, "appr-1");
-        await endsWith(item, "merge_refused");
-        assert.deepEqual(host.sent, PREPARED);
+    // Why: the owner has to change something else after each of them than after a refusal of the code host. The code of
+    // the assessment would tell nothing about either.
+    for (const reason of ["access_withdrawn", "policy_changed", "approval_outdated", undefined]) {
+      test(`a merge denied with ${reason ?? "no reason"} ends it as ${reason ?? "refused by the code host"}`, async () => {
+        const { host, fakes } = codeHost(["green"]);
+        const { "effect.dispatch.v1": dispatch, "gate.assess.v1": assess } = fakes;
+        assert.ok(dispatch && assess);
+        const denying: Fakes = {
+          ...fakes,
+          "effect.dispatch.v1": async (request) => {
+            if (request.stepId !== "merge") return dispatch(request);
+            const { operationId, stepId } = request;
+            const recoveryRef = reason === undefined ? {} : { recoveryRef: reason };
+            return { operationId, stepId, receiptState: "denied", ...recoveryRef, observationRefs: [] };
+          },
+          "gate.assess.v1": async (request) =>
+            host.sent.length === 0
+              ? assess(request)
+              : { variant: "failed", assessmentRef: "assess-2", reasonCode: "inputs_unbound" },
+        };
+        await lab.item(given, denying, async (item) => {
+          await approve(item, "appr-1");
+          await endsWith(item, reason ?? "merge_refused");
+          assert.deepEqual(host.sent, PREPARED);
+        });
       });
-    });
+    }
 
     // A busy host says nothing about the change. The step goes out as soon as the host answers again.
     for (const [step, before] of [
@@ -562,6 +571,41 @@ describe("the ship stage", () => {
         assert.equal(item.inputs("gate.planShip.v1").length, 1);
         assert.equal(item.inputs("approval.request.v1").length, 0);
       });
+    });
+  });
+
+  // Why: a cancel takes the right to merge away. The owner who cancelled must not read that the item failed for it.
+  test("a cancel that makes the broker deny the merge still ends as cancelled", async () => {
+    const { host, fakes } = codeHost(["green"]);
+    const { "effect.dispatch.v1": dispatch } = fakes;
+    assert.ok(dispatch);
+    const [asked, answered] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const denying: Fakes = {
+      ...fakes,
+      "effect.dispatch.v1": async (request) => {
+        if (request.stepId !== "merge") return dispatch(request);
+        asked.resolve();
+        await answered.promise;
+        const { operationId, stepId } = request;
+        return {
+          operationId,
+          stepId,
+          receiptState: "denied",
+          recoveryRef: "access_withdrawn",
+          observationRefs: [],
+        };
+      },
+    };
+    await lab.item({ stagePlans }, denying, async (item) => {
+      await approve(item, "appr-1");
+      await asked.promise;
+      const key = crypto.randomUUID();
+      const cancelled = item.command({ variant: "cancel" }, key);
+      await item.until("cancel accepted", ({ commands }) => Object.hasOwn(commands, key));
+      answered.resolve();
+      await cancelled;
+      assert.equal((await item.result()).item.tag, "cancelled");
+      assert.deepEqual(host.sent, PREPARED);
     });
   });
 

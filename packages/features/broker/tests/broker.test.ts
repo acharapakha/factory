@@ -367,7 +367,7 @@ test("a merge whose check failed waits under its approval and goes out once a ne
 test("a new run that is first seen after the wait counts only if the failure wasn't read again before", async () => {
   for (const [readAgain, answer] of [
     [false, ["proposed", undefined]],
-    [true, ["denied", undefined]],
+    [true, ["denied", "approval_outdated"]],
   ] as const) {
     const f = await atMerge();
     const ask = mergeAsker(f);
@@ -456,7 +456,7 @@ test("the time counts from the first failure, also after a restart and over othe
     // The checks say nothing against what the owner approved.
     assert.equal(f.store.grant?.state.tag, "approved");
     // A green run comes too late now.
-    assert.deepEqual(await ask(last + 1, "green"), ["denied", undefined]);
+    assert.deepEqual(await ask(last + 1, "green"), ["denied", "approval_outdated"]);
     assert.equal(f.sends.length, 2);
   }
 });
@@ -476,6 +476,33 @@ test("nothing else that stops a merge waits for a failed check", async () => {
     if (change === "withdrawn") f.store.access = { ...f.store.access, revocationClear: false };
     assert.equal((await ask(1, "failed"))[0], "denied", change);
     assert.equal(f.sends.length, 2);
+  }
+});
+
+// Why: without a reason, the owner is told that the code host refused, and looks for the cause in the wrong place.
+test("a merge that the broker denies itself says why", async () => {
+  type Fixture = Awaited<ReturnType<typeof atMerge>>;
+  const cases: Record<string, readonly [string, (f: Fixture) => void]> = {
+    paused: ["access_withdrawn", ({ store }) => Object.assign(store.access, { revocationClear: false })],
+    "a stale caller": ["access_withdrawn", ({ store }) => Object.assign(store.access, { identity: "fence_stale" })],
+    forbidden: ["access_withdrawn", ({ store }) => Object.assign(store.access, { access: "acl_deny" })],
+    "no approver": ["access_withdrawn", ({ store }) => Object.assign(store.access, { approverEligible: false })],
+    "new settings": ["policy_changed", ({ store }) => Object.assign(store.access, { policyRevision: "next" })],
+    "a withdrawn approval": [
+      "approval_outdated",
+      ({ store }) => {
+        assert.ok(store.grant);
+        store.grant.state = { tag: "voided", cause: "revoked", scope: store.grant.state.scope };
+      },
+    ],
+    "another text": ["approval_outdated", ({ store }) => Object.assign(store.source, { body: "Changed" })],
+  };
+  for (const [name, [reason, change]] of Object.entries(cases)) {
+    const f = await atMerge();
+    change(f);
+    const { receiptState, recoveryRef } = await f.dispatch(f.request("merge"));
+    assert.deepEqual([receiptState, recoveryRef], ["denied", reason], name);
+    assert.equal(f.sends.length, 2, name);
   }
 });
 
@@ -744,12 +771,14 @@ test("a refused merge keeps its approval only if the checks or a failed read exp
     ["ci_not_green_on_head", pending, undefined],
     ["ci_not_green_on_head", {}, undefined],
     ["ci_not_green_on_head", failed, "ci_failed"],
-    ["ci_not_green_on_head", { ...failed, ...moved }, "denied"],
+    ["ci_not_green_on_head", { ...failed, ...moved }, "approval_outdated"],
     ["ci_changed", {}, undefined],
     ["host_unreadable", {}, "host_unreadable"],
-    ["host_unreadable", moved, "denied"],
-    ["host_unreadable", { ...moved, checks_on_head: unknown }, "denied"],
+    ["host_unreadable", moved, "approval_outdated"],
+    ["host_unreadable", { ...moved, checks_on_head: unknown }, "approval_outdated"],
     ["head_sha_moved", pending, "denied"],
+    ["pr_not_open", {}, "approval_outdated"],
+    ["pr_representation_changed", {}, "approval_outdated"],
     ["github_refused_write", pending, "denied"],
     ["conflict", pending, "denied"],
   ] as const) {
@@ -763,9 +792,10 @@ test("a refused merge keeps its approval only if the checks or a failed read exp
     };
     const request = f.request("merge");
     const answer = await f.dispatch(request);
-    const again = expected !== "denied";
+    const again = expected !== "denied" && expected !== "approval_outdated";
     assert.equal(answer.receiptState, again ? "proposed" : "denied", reason);
-    assert.equal(answer.recoveryRef, again ? expected : undefined, reason);
+    // A denial without a reason is the code host's own.
+    assert.equal(answer.recoveryRef, expected === "denied" ? undefined : expected, reason);
     assert.deepEqual(await f.dispatch(request), answer);
     assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
     f.host.mergePr = mergePr;
