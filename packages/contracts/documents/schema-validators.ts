@@ -2166,7 +2166,6 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "type",
   "typeId",
   "uSources",
-  "unavailable",
   "unavailableComponents",
   "unit",
   "unread",
