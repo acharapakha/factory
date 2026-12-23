@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { BoundBatch } from "@acharapakha/factory-contracts";
+import { digestBytes } from "@acharapakha/factory-contracts/digest";
+import { deliveryTransition } from "@acharapakha/factory-domain/channel";
+import { bindBatch, recordSettingsLayer, reserveTurn } from "@acharapakha/factory-platform-db";
+import { aFence, testRunRules } from "@acharapakha/factory-testkit";
+import { now, openProject, startRun } from "@acharapakha/factory-testkit/live-run";
+import { hostStore } from "../src/api/index.ts";
+
+const objective = digestBytes(Buffer.from("objective"));
+
+// Why: these answers decide whether a turn starts, whether a lost turn counts as done and what a push may touch.
+test("the live attempt gets the stored facts of its own run, and a replaced one gets nothing", async (t) => {
+  const project = await openProject(t);
+  const { projectId, context, db, actor, asOwner } = project;
+  const run = await startRun(project, "one");
+  const { fence, logicalTurn, receipt, token, itemId } = run;
+  const host = hostStore({ db, principal: actor });
+  const batch = {
+    variant: "objective_only",
+    batchId: "batch",
+    logicalTurn,
+    objectiveRef: "objective",
+    possiblySeen: false,
+    refused: [],
+  } satisfies BoundBatch;
+  await bindBatch(context, { logicalTurn, fence }, batch, { deliveryTransition }, objective);
+  const execution = {
+    logicalTurn,
+    fence,
+    batchId: "batch",
+    objectiveRef: "objective",
+    deliveryIds: [],
+    turnContentDigest: objective,
+    possiblySeen: false,
+    abandonedStagedRequests: [],
+  };
+  const binding = {
+    projectId,
+    fence,
+    assemblyDigest: receipt.assemblyDigest,
+    tokenHash: digestBytes(Buffer.from(token)),
+  };
+  assert.equal(await host.binding(binding), "bound");
+  assert.equal(await host.binding({ ...binding, tokenHash: objective }), "unbound");
+
+  const raised = () =>
+    asOwner("select count(*)::int as n from public.context_label_events where project_id=$1", [projectId]);
+  const before = await raised();
+  const first = await host.policy(execution);
+  assert.equal(first.branch, `factory/${itemId}`);
+  assert.ok(first.protectedPaths.includes(".github/**") && !first.protectedPaths.includes("secret/**"));
+  await recordSettingsLayer(
+    context,
+    { workflowId: "protect", effectSeq: 0 },
+    {
+      layer: "project",
+      subjectId: projectId,
+      values: { "policy.protected_paths": ["secret/**"] },
+      expectedRevision: 0,
+      effectiveFrom: now,
+    },
+  );
+  assert.ok((await host.policy(execution)).protectedPaths.includes("secret/**"));
+  assert.deepEqual(await host.staged(execution), []);
+  assert.deepEqual(await raised(), before);
+
+  const lost = { projectId, runId: fence.runId, logicalTurn, originalAttemptId: fence.attemptId };
+  assert.deepEqual(await host.original({ ...lost, fence }), execution);
+  const next = await run.replace();
+  await assert.rejects(host.original({ ...lost, fence }), { code: "attempt_superseded" });
+  assert.equal(await host.binding(binding), "attempt_superseded");
+  await assert.rejects(host.policy(execution), { code: "attempt_superseded" });
+  await assert.rejects(host.staged(execution), { code: "attempt_superseded" });
+  // The next attempt looks for the journal of the one before it, and later for its own.
+  assert.deepEqual(await host.original({ ...lost, fence: next }), execution);
+  await run.resume(next);
+  const adoption = { variant: "adopt_native_resume", turn: logicalTurn, priorFence: fence } as const;
+  const { assignmentId } = run;
+  await reserveTurn(context, { projectId, assignmentId, fence: next, requestId: "adopt", adoption }, testRunRules);
+  assert.deepEqual(await host.original({ ...lost, originalAttemptId: next.attemptId, fence: next }), {
+    ...execution,
+    fence: next,
+    possiblySeen: true,
+  });
+  await assert.rejects(
+    host.original({ ...lost, originalAttemptId: aFence({ attemptId: "never" }).attemptId, fence: next }),
+    {
+      code: "invalid_request",
+    },
+  );
+
+  const other = await openProject(t);
+  await assert.rejects(hostStore({ db: other.db, principal: other.actor }).binding(binding), {
+    code: "scope_mismatch",
+  });
+});

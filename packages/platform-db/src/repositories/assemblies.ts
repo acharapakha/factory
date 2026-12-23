@@ -3,6 +3,7 @@ import * as C from "@acharapakha/factory-contracts";
 import { digest, sortSet, verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/assemblies.ts";
+import { runSnapshot } from "../statements/settings.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import { conflict, invalid, stale, superseded } from "./refusal.ts";
@@ -141,6 +142,17 @@ export async function readLaunchBinding(ctx: ProjectContext, input: C.Fence) {
     await assertFence(tx, fence);
     const found = (await stored(tx, fence)) ?? invalid("the attempt has no assembly");
     return { ...found, assembly: { ...found.assembly, attemptId: fence.attemptId } };
+  });
+}
+/** The item a live attempt works on and the settings its session was built with. */
+export async function readRunSettings(ctx: ProjectContext, input: C.Fence) {
+  const fence = structuredClone(input);
+  return repository(ctx).run(async (tx) => {
+    await assertFence(tx, fence);
+    const { assembly } = (await stored(tx, fence)) ?? invalid("the attempt has no assembly");
+    const [snapshot] = await tx.query(runSnapshot, assembly.sessionId);
+    if (!snapshot) throw new Error("Missing settings snapshot");
+    return { itemId: assembly.itemId, values: snapshot.values };
   });
 }
 export function readLaunchContent(ctx: ProjectContext, receipt: C.AssemblyReceipt) {

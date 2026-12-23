@@ -1,6 +1,7 @@
 import { startHttp } from "./bindings/http.ts";
 import { clientAuth, operator, operatorError } from "./bindings/logins.ts";
 import { startMcp } from "./bindings/mcp.ts";
+import { startRunnerAnswers } from "./bindings/runner.ts";
 
 async function listen() {
   const host = process.env.FACTORY_API_HOST ?? "127.0.0.1";
@@ -8,6 +9,7 @@ async function listen() {
   if (!host.trim() || !/^\d+$/.test(port) || Number(port) > 65535) throw new Error("Invalid HTTP address");
 
   const tools = await startMcp(process.env);
+  const answers = await startRunnerAnswers(process.env);
   const server = await startHttp({ host, port: Number(port), clientAuth }, []);
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("No TCP listener");
@@ -18,6 +20,7 @@ async function listen() {
     stopping = true;
     server.close();
     tools?.close().catch(() => {});
+    answers?.close().catch(() => {});
     server.closeIdleConnections();
     setTimeout(() => server.closeAllConnections(), 500).unref();
   };

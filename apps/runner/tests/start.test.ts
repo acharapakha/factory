@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { ACCOUNT, KEY, machine } from "./machine.ts";
+
+function start(env: Readonly<Record<string, string>>) {
+  const { status, stdout, stderr } = spawnSync(process.execPath, ["src/main.ts"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  assert.deepEqual([status, stdout], [1, ""], stderr);
+  assert.ok(!stderr.includes(ACCOUNT) && !stderr.includes(KEY));
+  return stderr;
+}
+
+// Why: only the connection is missing here, so everything before it passed: files, scanner, the check of the program
+// and an answer for every called activity. A runner that took work without the check would have to refuse each start.
+test("the runner checks the program before it connects", (t) => {
+  const { env } = machine(t);
+  assert.match(start(env), /^Runner stopped: .*(connect|transport)/i);
+  assert.match(start(machine(t, { leaks: ["extraTool"] }).env), /did not pass the check of its closed settings/);
+});
+
+// Why: without the address or the key the host could not find them in an output, or could not ask for the live run.
+test("a missing or readable private file stops the start and names its place", (t) => {
+  for (const name of ["account", "key"]) {
+    const { env, home } = machine(t);
+    const path = join(home, name);
+    chmodSync(path, 0o644);
+    assert.ok(start(env).includes(`chmod 600 '${path}'`));
+    rmSync(path);
+    assert.ok(start(env).includes(`(${path})`));
+  }
+  const { env, home } = machine(t);
+  writeFileSync(join(home, "account"), "not an address");
+  assert.match(start(env), /account must hold one e-mail address/);
+});
+
+// Why: each forgotten setting must be named at the start, not in the middle of the first run.
+test("every setting of the host is required, and a second project is refused", (t) => {
+  const { env } = machine(t);
+  for (const name of Object.keys(env).filter((key) => key.startsWith("FACTORY_"))) {
+    const { [name]: _, ...others } = env;
+    assert.match(start(others), new RegExp(`\\b${name}\\b`));
+  }
+  assert.match(start({ ...env, FACTORY_ALLOWED_HOSTS: "example.invalid" }), /FACTORY_PROXY_ID_FILE/);
+  assert.match(start({ ...env, FACTORY_SANDBOX_IMAGE: "sandbox-base:local" }), /by digest/);
+  const second = `${env.FACTORY_PROJECTS},22222222-aaaa-4111-8111-111111111111`;
+  assert.match(start({ ...env, FACTORY_PROJECTS: second }), /exactly one project/);
+});

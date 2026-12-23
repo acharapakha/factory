@@ -33,7 +33,9 @@ external:
   - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Time-skipping workflow tests }
   - { name: "@temporalio/worker", verdict: direct, dev: true, reason: Test workers and history replay }
   - { name: pg, verdict: direct, dev: true, reason: Seed projects for the control proof }
-entries: ["./activities", "./activities/host", "./workflows"]
+entries: ["./activities", "./activities/host", "./api", "./workflows"]
+api:
+  imports: [contracts, domain-policy, platform-db]
 activities:
   imports: [contracts, domain-channel, domain-policy, domain-runs, platform-db, ports/artifact-store]
   implements:
@@ -129,7 +131,7 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 
 - **Owns** the workspace tools, buffering, exact scans, withholding, private quarantine and pre-push checks in a fresh bare mirror.
 - **Uses** the worker runtime's validated events, the container runtime's exec and stop, the secret store's list and get operations, platform-scan, domain-policy path matching, the code-host ref grammar, the change summary contract and kernel results.
-- **Relies on** trusted host composition to bind the project and run, provide current and rotated credentials, keep content under its original access controls and open a secret incident. The host has no database access.
+- **Relies on** trusted host composition to bind the project and run, provide current and rotated credentials, keep content under its original access controls and open a secret incident. The host has no database access. It asks `./api` about the live run.
 
 ## Interface
 
@@ -154,6 +156,15 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 
 The session host can check both without a token. A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal. A validator session fails: the launch content can't ask for a read-only clone. A later attempt that resumes the session gets the first assembly.
 
+### Answers for the host
+
+A session host has no database. `./api` exports `hostStore({ db, principal })`, which reads the answers from PostgreSQL, and `serveHostQuestions(host, key, port)`, which serves them at `http://127.0.0.1:<port>/host/v1/<question>`. `liveAnswers({ url, key })` of `./activities/host` asks there.
+
+- `binding` says whether a token is bound to the live attempt. `original` gives the execution that a lost attempt of the same run received. `policy` gives the protected paths, the run's labels and the name of the branch. `staged` lists the messages the turn has staged. Each checks the live attempt first, and none writes.
+- The caller needs the key. A question has at most 256 KiB and ten seconds, and so has the answer. Anything else than these four questions is refused before the store is asked.
+- **Without an answer the call fails**, whether nobody listens, the database is down or the answer is late. A superseded attempt gets `attempt_superseded`.
+- A turn with bound messages gives `invalid_request` for `original`, because messages can't be delivered yet.
+
 ### Host activities
 
 `await createSessionHost(options)` opens one worker slot for one project, profile and account. Pass its `activities` to `registerActivities`. Use a dedicated private root on persistent local storage, outside every container mount. Only one worker owns that root and writes the proxy settings. Supply the same data root to the workspace and container connectors.
@@ -171,7 +182,7 @@ The session host can check both without a token. A tool outside `servedTools`, a
 `./activities/host` exports `handleOutput(host, input)` and its host and input types.
 
 - Supply one complete runtime stream for a transcript. Only assistant text contributes bytes. For a journal, artifact or log, supply the expected byte length and all writes for that payload. The exact scanner's input limit applies to the whole payload.
-- The host reads only values under `contained/<projectId>/`. The project must fit one secret name segment. After these reads, `activeValues` supplies the private account email for a host login, any known provider values, replaced values, the run bearer and any proxy credential. Every batch must pass `scanExact`.
+- From the secret store it is given, the host reads only values under `contained/<projectId>/`. A runner without a secret store gives an empty one. That is right only while no sandbox gets a project or factory secret, so a project that gives one to its sandbox must be refused. The project must fit one secret name segment. After these reads, `activeValues` supplies the private account email for a host login, any known provider values, replaced values, the run bearer and any proxy credential. Every batch must pass `scanExact`.
 - Only the bound content sink receives clean transcript, journal or artifact bytes. Log text stays private. The result carries only kind and byte count or a fixed failure code.
 - A match, missing values, failed scan, overflow or incomplete input withholds release. The host quarantines the staged source privately, receiving only the bytes buffered so far, and requests containment with the reason even if quarantine fails. Sink errors are fixed codes.
 

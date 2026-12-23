@@ -2,12 +2,12 @@ import * as C from "@acharapakha/factory-contracts";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/channel.ts";
-import { lockFence } from "../statements/runs.ts";
+import { lockFence, shareTurn } from "../statements/runs.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import { saveDelivery } from "./channel.ts";
-import { invalid } from "./refusal.ts";
-import { key, reserved } from "./runs.ts";
+import { invalid, superseded } from "./refusal.ts";
+import { assertFence, key, reserved } from "./runs.ts";
 
 type StagedEnd = "fresh_rehydration" | "regenerated_turn" | "failover_new_run" | "stop_or_cancel";
 interface MailboxRules {
@@ -98,6 +98,44 @@ export async function readMailbox(ctx: ProjectContext, input: C.BatchRequest) {
           invalid("a bound delivery is missing"),
       ),
       staged: (await tx.query(sql.slots, ...key(logicalTurn))).map((row) => row.request),
+    };
+  });
+}
+
+/**
+ * What the named attempt was told to run, for a live attempt of the same run that looks for its journal. It is built
+ * again from the turn's one binding, so it equals the execution that the lost attempt received.
+ */
+export async function readTurnExecution(ctx: ProjectContext, input: C.JournalRequest): Promise<C.TurnExecution> {
+  const request = structuredClone(input);
+  const { logicalTurn, originalAttemptId, fence } = request;
+  if (!C.validateJournalRequest(request) || request.runId !== fence.runId) invalid("journal request");
+  if (request.projectId !== ctx.projectId || logicalTurn.projectId !== ctx.projectId) invalid("journal request");
+  return repository(ctx).run(async (tx) => {
+    await assertFence(tx, fence);
+    const [row] = await tx.query(shareTurn, ...key(logicalTurn));
+    if (!row || row.committed || row.reason) superseded("the turn is over");
+    const holder = row.lineage.findIndex(
+      ({ runId, attemptId }) => runId === fence.runId && attemptId === originalAttemptId,
+    );
+    const original = row.lineage[holder];
+    if (!original) invalid("the attempt never held this turn");
+    const [bound] = await tx.query(sql.binding, ...key(logicalTurn));
+    if (bound?.batch.variant !== "objective_only" || !bound.objectiveDigest)
+      invalid("the turn has no stored objective");
+    const { batchId, objectiveRef, possiblySeen } = bound.batch;
+    return {
+      logicalTurn,
+      fence: original,
+      batchId,
+      objectiveRef,
+      deliveryIds: [],
+      turnContentDigest: bound.objectiveDigest,
+      // An attempt that takes a turn over can't know what the one before it already showed.
+      possiblySeen: possiblySeen || holder > 0,
+      abandonedStagedRequests: (await tx.query(sql.abandonedSlots, logicalTurn.assignmentId)).map(
+        ({ request: staged }) => staged.requestIdentity,
+      ),
     };
   });
 }

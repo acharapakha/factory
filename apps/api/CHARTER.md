@@ -9,6 +9,7 @@ imports:
     contracts,
     feature-gateway,
     feature-intake,
+    feature-session,
     platform-db,
     platform-scan,
     ports,
@@ -40,6 +41,12 @@ Set `FACTORY_MCP_PORT` to serve the factory tools of running agents at `http://1
 - `FACTORY_INSTANCE_ID` names the instance. The service identity `gateway` of that instance needs a grant on each project.
 
 While the database is down every tool call is refused. The service connects again by itself.
+
+### Answers for the runner
+
+The runner has no database. Set `FACTORY_RUNNER_PORT` to answer its questions about live runs at `http://127.0.0.1:<port>`. Without it there is no such address. It needs `FACTORY_INSTANCE_ID`, the `PG` settings and `postgres/factory_app` as above, and `runner/key` in `FACTORY_SECRETS_ROOT`. The runner sends that key with every question. Use a new one at each start.
+
+The address reads and never writes: is a token bound to the live attempt, what was a lost attempt told to run, what must a push respect, and which messages has a turn staged. While the database is down there is no answer, and the runner then doesn't go on.
 
 ### Local device logins
 

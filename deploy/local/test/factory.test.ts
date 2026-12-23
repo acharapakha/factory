@@ -16,21 +16,28 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { places, plan, readStack } from "../factory.ts";
+import { type Machine, places, plan, prepare, readStack } from "../factory.ts";
 import { type Program, type Supervision, supervise } from "../supervisor.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
 const PROJECT = "11111111-aaaa-4111-8111-111111111111";
+const machine: Machine = {
+  project: PROJECT,
+  dockerSocket: "/d",
+  image: `sandbox-base@sha256:${"a".repeat(64)}`,
+  scanner: "/scanner",
+  claudeProgram: "/claude",
+};
 
 function home(t: TestContext): string {
   const path = realpathSync(mkdtempSync(join(tmpdir(), "factory-home-")));
   t.after(() => rmSync(path, { recursive: true, force: true }));
   return path;
 }
-function factory(command: string, HOME: string, PATH = process.env.PATH ?? "") {
+function factory(command: string, HOME: string, PATH = process.env.PATH ?? "", more: Record<string, string> = {}) {
   const { status, stdout, stderr } = spawnSync(process.execPath, ["deploy/local/factory.ts", command], {
     cwd: repository,
-    env: { HOME, PATH },
+    env: { HOME, PATH, ...more },
     encoding: "utf8",
   });
   return { status, stdout, stderr };
@@ -152,7 +159,7 @@ const config = execFileSync("docker", ["compose", "-f", "deploy/local/compose.ya
   cwd: repository,
   encoding: "utf8",
 });
-const secretNames = /PASSWORD|SECRET|TOKEN|LOGIN|PG|DOCKER|COMPOSE/;
+const secretNames = /PASSWORD|SECRET|TOKEN|LOGIN|PG|DOCKER_HOST|COMPOSE/;
 
 // Why: a password that reaches the runner reaches a program that a model steers, and an address other than loopback
 // opens the factory to the network.
@@ -165,7 +172,7 @@ test("the runner gets no secret, every address is loopback and no port is used t
     NODE_OPTIONS: "canary",
   };
   const stack = readStack(config);
-  const programs = plan(places("/home/x/.factory"), stack, [PROJECT], caller, false);
+  const programs = plan(places("/home/x/.factory"), stack, machine, caller, false);
   assert.deepEqual(
     programs.map(({ name }) => name),
     ["local stack", "database migration", "API", "proxy", "worker", "runner"],
@@ -187,18 +194,41 @@ test("the runner gets no secret, every address is loopback and no port is used t
 
   const services: Record<string, { ports?: { published: string }[] }> = JSON.parse(config).services;
   const used = Object.values(services).flatMap(({ ports = [] }) => ports.map(({ published }) => published));
-  assert.ok(!used.includes(programs.find(({ name }) => name === "API")?.env.FACTORY_API_PORT ?? ""));
+  const api = programs.find(({ name }) => name === "API")?.env ?? {};
+  const ports = [api.FACTORY_API_PORT, api.FACTORY_MCP_PORT, api.FACTORY_RUNNER_PORT];
+  assert.equal(new Set([...used, ...ports]).size, new Set(used).size + 3);
+  assert.equal(runner.FACTORY_MCP_URL, `http://127.0.0.1:${api.FACTORY_MCP_PORT}/mcp/v1`);
+  assert.equal(runner.FACTORY_RUNNER_URL, `http://127.0.0.1:${api.FACTORY_RUNNER_PORT}`);
 });
 
 // Why: without a project the worker and the runner can't start, but the owner needs the API to make one. A stack that
 // someone else uses must survive the factory's stop.
 test("without a project only the base starts, and a stack that already ran is left alone", () => {
-  const programs = plan(places("/home/x/.factory"), readStack(config), [], {}, true);
+  const programs = plan(places("/home/x/.factory"), readStack(config), undefined, {}, true);
   assert.deepEqual(
     programs.map(({ name }) => name),
     ["local stack", "database migration", "API"],
   );
   assert.equal(programs[0]?.undo, undefined);
+});
+
+// Why: whoever has this key can ask about every live run, so an old one must stop working and no other user may read it.
+test("each start makes a new key for the runner, in two files that only this user can read", (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const at = places(join(user, ".factory"));
+  const files = [join(at.secrets, "runner/key"), join(at.runner, "key")];
+  const keys = [1, 2].map(() => {
+    prepare(at, { passwords: {} });
+    const [first, second] = files.map((path) => {
+      assert.equal(statSync(path).mode & 0o7777, 0o600);
+      return readFileSync(path, "utf8");
+    });
+    assert.equal(first, second);
+    assert.match(first ?? "", /^[\w-]{43}$/);
+    return first;
+  });
+  assert.notEqual(keys[0], keys[1]);
 });
 
 // Why: the owner should learn everything that is missing at once, and nothing may be started before it is there.
@@ -208,10 +238,13 @@ test("a start that can't work says everything that is missing and starts nothing
   mkdirSync(tools);
   writeFileSync(join(tools, "docker"), `#!/bin/sh\necho "$1" >> '${user}/calls'\nexit 1\n`);
   chmodSync(join(tools, "docker"), 0o755);
-  const { status, stdout, stderr } = factory("up", user, `${tools}:/bin:/usr/bin`);
+  const { status, stdout, stderr } = factory("up", user, `${tools}:/bin:/usr/bin`, {
+    FACTORY_PROJECTS: `${PROJECT},22222222-aaaa-4111-8111-111111111111`,
+  });
   assert.equal(status, 1);
   assert.equal(stdout, "");
   assert.match(stderr, /Docker does not answer/);
+  assert.match(stderr, /names more than one project/);
   assert.match(stderr, /there is no folder .*secrets\. Run: pnpm factory:secrets/);
   assert.equal(readFileSync(join(user, "calls"), "utf8"), "info\n");
   assert.equal(existsSync(join(user, ".factory")), false);
@@ -221,15 +254,17 @@ test("a start that can't work says everything that is missing and starts nothing
 // must only name the enrolment: its output is for the owner's eyes alone.
 test("the secrets command makes a private folder, prints its place and enrols nothing", (t) => {
   const user = home(t);
-  const { secrets, logins } = places(join(user, ".factory"));
+  const { secrets, logins, runner, data } = places(join(user, ".factory"));
   for (let round = 0; round < 2; round += 1) {
     const { status, stdout } = factory("secrets", user);
     assert.equal(status, 0);
     assert.ok(stdout.startsWith(`The secrets folder is ${secrets}\n`));
     assert.match(stdout, /stepup enroll/);
+    assert.ok(stdout.includes(join(runner, "account")));
   }
-  for (const path of [secrets, logins]) assert.equal(statSync(path).mode & 0o7777, 0o700);
+  for (const path of [secrets, logins, runner, data]) assert.equal(statSync(path).mode & 0o7777, 0o700);
   assert.equal(existsSync(join(secrets, "stepup")), false);
+  assert.equal(existsSync(join(runner, "account")), false);
 
   chmodSync(secrets, 0o755);
   const open = factory("secrets", user);

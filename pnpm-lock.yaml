@@ -244,16 +244,18 @@ importers:
 
   apps/runner:
     dependencies:
+      '@acharapakha/factory-connectors':
+        specifier: workspace:*
+        version: link:../../packages/connectors
       '@acharapakha/factory-contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@acharapakha/factory-features':
+        specifier: workspace:*
+        version: link:../../packages/features
       '@acharapakha/factory-platform':
         specifier: workspace:*
         version: link:../../packages/platform
-    devDependencies:
-      yaml:
-        specifier: 2.9.1
-        version: 2.9.1
 
   apps/worker:
     dependencies:

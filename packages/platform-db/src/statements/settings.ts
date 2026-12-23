@@ -61,6 +61,15 @@ export const lastSnapshot = declare<[string], SettingsSnapshot>(
     return snapshot;
   },
 );
+export const runSnapshot = declare<[string], SettingsSnapshot>(
+  "callback",
+  `select s.snapshot from public.session_assemblies a join public.settings_snapshots s using(project_id,snapshot_id)
+ where a.session_id=$1`,
+  ({ snapshot }) => {
+    if (!validateSettingsSnapshot(snapshot)) throw new Error("Invalid settings snapshot");
+    return snapshot;
+  },
+);
 export const insertSnapshot = declare<[string, string, number, string, number, Buffer, Buffer, string, string], void>(
   "callback",
   "insert into public.settings_snapshots values ($1,$2,$3,$4,$5,$6,$7,$8,$9)",

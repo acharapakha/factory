@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { request } from "node:http";
+import { type TestContext, test } from "node:test";
+import { StorageRefusal } from "@acharapakha/factory-platform-db";
+import { liveAnswers } from "../src/activities/host/index.ts";
+import { type HostQuestions, serveHostQuestions } from "../src/api/index.ts";
+import { execution, hash, scope } from "./host-fixture.ts";
+
+const { fence } = execution;
+const key = randomBytes(32).toString("base64url");
+const labels = { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] };
+const identity = { logicalTurn: execution.logicalTurn, publicationSlot: 0 };
+const bind = {
+  projectId: scope.projectId,
+  fence,
+  assemblyDigest: hash("assembly"),
+  tokenHash: hash("token"),
+} as const;
+const journal = {
+  projectId: scope.projectId,
+  runId: fence.runId,
+  logicalTurn: execution.logicalTurn,
+  originalAttemptId: fence.attemptId,
+  fence,
+};
+const policy = { protectedPaths: ["**/policy/**"], labels, branch: "factory/item" };
+
+async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerMs = 5_000) {
+  const asked: string[] = [];
+  const host: HostQuestions = {
+    binding: async () => "bound",
+    original: async () => execution,
+    policy: async () => policy,
+    staged: async () => [identity],
+    ...change,
+  };
+  const noting = <Q, A>(name: string, answer: (question: Q) => Promise<A>) => {
+    return (question: Q) => {
+      asked.push(name);
+      return answer(question);
+    };
+  };
+  const server = await serveHostQuestions(
+    {
+      binding: noting("binding", host.binding),
+      original: noting("original", host.original),
+      policy: noting("policy", host.policy),
+      staged: noting("staged", host.staged),
+    },
+    key,
+    0,
+    { headers: 5_000, request: 5_000, answer: answerMs },
+  );
+  t.after(() => server.close());
+  return { ...server, asked, live: liveAnswers({ url: server.url, key }) };
+}
+const post = (url: string, body: unknown, headers: Record<string, string> = {}) =>
+  fetch(url, {
+    method: "POST",
+    headers: { authorization: `Bearer ${key}`, ...headers },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+
+// Why: the host's checks of the live run are only as good as the answers that reach it.
+test("the host gets the answers of the store", async (t) => {
+  const { live } = await open(t);
+  assert.equal(await live.binding(bind), "bound");
+  assert.deepEqual(await live.original(journal), execution);
+  assert.deepEqual(await live.policy(execution), policy);
+  assert.deepEqual(await live.staged(execution), [identity]);
+});
+
+// Why: every program of this machine can reach the port, also one that an agent started.
+test("nothing is asked for a caller without the key, from a web page or with another host name", async (t) => {
+  const { url, asked } = await open(t);
+  const path = `${url}/host/v1/binding`;
+  assert.equal((await fetch(path, { method: "POST", body: JSON.stringify(bind) })).status, 401);
+  assert.equal((await post(path, bind, { authorization: `Bearer ${key.slice(1)}A` })).status, 401);
+  assert.equal((await post(path, bind, { origin: "http://127.0.0.1" })).status, 403);
+  const other = await new Promise<number | undefined>((resolve, reject) => {
+    const headers = { host: "example.invalid", authorization: `Bearer ${key}` };
+    request(path, { method: "POST", headers }, (reply) => resolve(reply.resume().statusCode))
+      .on("error", reject)
+      .end(JSON.stringify(bind));
+  });
+  assert.equal(other, 403);
+  assert.deepEqual(asked, []);
+});
+
+// Why: the address answers four questions. Anything else, or a flood, must end before the store.
+test("unknown paths, other methods, malformed and oversized questions are refused", async (t) => {
+  const { url, asked } = await open(t);
+  assert.equal((await post(`${url}/host/v1/tokens`, execution)).status, 400);
+  assert.equal((await post(`${url}/`, bind)).status, 404);
+  const get = await fetch(`${url}/host/v1/binding`, { headers: { authorization: `Bearer ${key}` } });
+  assert.equal(get.status, 404);
+  assert.equal((await post(`${url}/host/v1/binding`, "{")).status, 400);
+  assert.equal((await post(`${url}/host/v1/binding`, { ...bind, extra: 1 })).status, 400);
+  const large = await post(`${url}/host/v1/binding`, "x".repeat(300_000)).then(
+    ({ status }) => status,
+    () => 413, // The server may close the connection while the body is still on its way.
+  );
+  assert.equal(large, 413);
+  assert.deepEqual(asked, []);
+});
+
+// Why: a lost attempt must hear that it lost, and a failure of the store must not look like an answer or leak its text.
+test("a superseded attempt is told so, and any other failure is no answer", async (t) => {
+  const { live, url } = await open(t, {
+    policy: async () => {
+      throw new StorageRefusal("attempt_superseded");
+    },
+    original: async () => {
+      throw new Error("secret row");
+    },
+  });
+  await assert.rejects(live.policy(execution), { message: "attempt_superseded" });
+  await assert.rejects(live.original(journal), { message: "no_live_answer" });
+  const reply = await post(`${url}/host/v1/original`, journal);
+  assert.deepEqual([reply.status, await reply.text()], [503, ""]);
+});
+
+// Why: a host that went on without an answer could let a stopped agent work on.
+test("the host gets an error when nobody answers, the answer is late or it is not one", async (t) => {
+  const gone = await open(t);
+  await gone.close();
+  await assert.rejects(gone.live.binding(bind), { message: "no_live_answer" });
+  const slow = await open(t, { binding: () => new Promise(() => {}) }, 20);
+  await assert.rejects(slow.live.binding(bind), { message: "no_live_answer" });
+  const empty = await open(t, { policy: async () => ({ ...policy, protectedPaths: [] }) });
+  await assert.rejects(empty.live.policy(execution), { message: "no_live_answer" });
+  for (const url of ["http://example.invalid:80", "http://127.0.0.1:80/x"])
+    assert.throws(() => liveAnswers({ url, key }));
+});
