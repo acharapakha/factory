@@ -50,7 +50,7 @@ export async function readStageOutputs(ctx: ProjectContext, itemId: string) {
   return repository(ctx).run((tx) => tx.query(sql.outputs, itemId));
 }
 
-/** One read of an item: its state, the intake that made it and the runs of its current traversal. */
+/** One read of an item: its state and since when, the intake that made it and the runs of its current traversal. */
 export async function readWork(ctx: ProjectContext, itemId: string) {
   if (!validateId(itemId)) throw new Error("Invalid item");
   return repository(ctx).run(async (tx) => {
@@ -59,7 +59,14 @@ export async function readWork(ctx: ProjectContext, itemId: string) {
     if (!item && !intake) return undefined;
     const traversal = item?.route.at(-1);
     const runs = traversal ? await tx.query(sql.traversalRuns, itemId, traversal.traversalId) : [];
-    return { ...(item && { item }), ...(intake && { intake }), ...(traversal && { traversal }), runs };
+    const [movedAt] = item ? await tx.query(sql.factTime, item.factRef) : [];
+    return {
+      ...(item && { item }),
+      ...(movedAt && { movedAt }),
+      ...(intake && { intake }),
+      ...(traversal && { traversal }),
+      runs,
+    };
   });
 }
 

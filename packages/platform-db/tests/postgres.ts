@@ -2494,6 +2494,8 @@ test("item facts rebuild the route, lineage and edge counts within each project"
     const waiting = await readWork(ctx, itemId);
     assert.deepEqual(waiting?.traversal, { ...again, traversalSeq: 4 });
     assert.deepEqual([waiting.item?.ciWaitUntil, waiting.item?.endReason], [ciWaitUntil, null]);
+    // The other project has a move of the same name. The time is found for the item's own.
+    assert.ok(waiting.movedAt instanceof Date);
     const end = () => move(10, { toState: "failed", reasonRef: "ci_failed" });
     assert.deepEqual(await end(), await end());
     await move(11, { fromState: "failed", toState: "failed" });

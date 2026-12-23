@@ -171,6 +171,13 @@ test("status and reason follow the stored item, and stop and cancel are handed t
   });
   const work = await owner.getWorkStatus(id);
   assert.deepEqual([work.status, work.revision, work.stage?.stageId], ["running", "2", "ship"]);
+  // The owner sees since when: the time of the last move, not of one before it.
+  const [last] = await asOwner(
+    "select committed_at as at from public.fact_feed where project_id=$1 and event_id='move-2'",
+    [projectId],
+  );
+  assert.ok(last?.at instanceof Date);
+  assert.equal(work.lastTransitionAt, last.at.toISOString());
   assert.deepEqual(await owner.getWorkReason(id), { projectId, itemId: id, ciWaitUntil });
 
   const [stopId, cancelId, runId]: unknown[] = ["stop-1", "cancel-1", "run-1"];

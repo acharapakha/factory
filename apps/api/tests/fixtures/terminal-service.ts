@@ -117,6 +117,16 @@ export function terminalFixture(scenario: string) {
     }),
     visibleProjects: () => [{ projectId: approval.projectId, name: "one" }],
   };
+  // The open approval belongs to another item.
+  const NOTHING_OPEN = [
+    "other-item",
+    "received",
+    "agent-at-work",
+    "agent-not-there",
+    "shipping",
+    "step-under-way",
+    "unknown",
+  ];
   let reads = 0;
   let reasons = 0;
   const bindings: Binding[] = [
@@ -139,9 +149,22 @@ export function terminalFixture(scenario: string) {
           "no-merge": "closed",
         }[scenario];
         if (end) return { ...value, status: end };
-        return ["unknown", "quiet", "quiet-before-progress"].includes(scenario)
-          ? { ...value, stage: undefined, tasks: { variant: "unknown" }, spend: { variant: "unknown" } }
-          : value;
+        const none = { variant: "unknown" };
+        const stage = (stageId: string) => ({ stage: { stageId, traversalSeq: 1, state: "unknown" } });
+        const run = { runId: "run-1", phase: "in_turn" };
+        const present: Record<string, object> = {
+          received: { status: "received", stage: undefined, tasks: none, lastTransitionAt: undefined },
+          "agent-not-there": { ...stage("implement"), tasks: none },
+          "agent-at-work": {
+            ...stage("implement"),
+            tasks: { variant: "known", items: [{ assignmentId: "task-1", state: "running", run }], omitted: 0 },
+            lastTransitionAt: new Date(Date.now() - 125 * 60_000 - 5_000).toISOString(),
+          },
+          shipping: { ...stage("ship"), tasks: none },
+          "step-under-way": { ...stage("ship"), tasks: none },
+          unknown: { stage: undefined, tasks: none, spend: none },
+        };
+        return { ...value, ...present[scenario] };
       },
     ],
     [
@@ -247,7 +270,7 @@ export function terminalFixture(scenario: string) {
         if (scenario === "more-inbox") return { ...page.value, entries: [waiting("item-2")], next: "more" };
         return {
           ...page.value,
-          entries: [waiting(["other-item", "quiet", "quiet-before-progress"].includes(scenario) ? "item-2" : "item-1")],
+          entries: [waiting(NOTHING_OPEN.includes(scenario) ? "item-2" : "item-1")],
         };
       },
     ],
