@@ -35,20 +35,24 @@ export const json = (value: object): JsonValue => JSON.parse(JSON.stringify(valu
 const blank: Digest = `sha256:${"0".repeat(64)}`;
 
 const FILE_WAIT_MS = 5 * 60_000;
+const FILE_MISSES = 5;
 
-/** A slow disk or a restart gets some minutes, over all tries of the call. A file that never comes ends the run. */
+/**
+ * The host may need some minutes to write a file. Each miss is counted in the heartbeat, which outlives the try. Only
+ * several misses over the whole wait end the call: a store that can't be read, or a worker that was away, proves nothing.
+ */
 async function awaited<T>(code: "journal_not_found" | "summary_not_found", read: () => Promise<T | undefined>) {
-  let cause: unknown;
-  try {
-    const value = await read();
-    if (value !== undefined) return value;
-  } catch (error) {
-    cause = error;
-  }
-  const { scheduledTimestampMs, currentAttemptScheduledTimestampMs } = Context.current().info;
-  if (currentAttemptScheduledTimestampMs - scheduledTimestampMs >= FILE_WAIT_MS)
+  const value = await read();
+  if (value !== undefined) return value;
+  const activity = Context.current();
+  const { currentAttemptScheduledTimestampMs: now, heartbeatDetails } = activity.info;
+  const earlier: unknown = heartbeatDetails;
+  const [since, misses] = Array.isArray(earlier) ? earlier.map(Number) : [];
+  const seen = { since: since ?? now, misses: (misses ?? 0) + 1 };
+  if (seen.misses >= FILE_MISSES && now - seen.since >= FILE_WAIT_MS)
     refuse(code, "The host's file didn't appear in time");
-  throw new Error(code, { cause });
+  activity.heartbeat([seen.since, seen.misses]);
+  throw new Error(code);
 }
 
 /** The host names a turn's journal after the turn and the attempt that ran it. */

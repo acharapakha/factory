@@ -60,7 +60,8 @@
     {
       "i": "item",
       "e": "human_cancel",
-      "expect": "cancelled"
+      "expect": "stopping",
+      "note": "the item stays open until its work has ended"
     },
     {
       "i": "run1",
@@ -162,6 +163,12 @@
     },
     {
       "i": "item",
+      "e": "cancel_finished",
+      "expect": "cancelled",
+      "note": "every run has closed and the sent step is settled"
+    },
+    {
+      "i": "item",
       "e": "pipeline_completed",
       "g": {
         "outcomes_complete": true
@@ -171,6 +178,11 @@
     }
   ],
   "mustHold": [
+    {
+      "text": "The item ends only after its work has ended",
+      "verdict": "holds",
+      "why": "`human_cancel` leads to `stopping`; only `cancel_finished` leads to `cancelled`"
+    },
     {
       "text": "Cancel reaches every child",
       "verdict": "holds",

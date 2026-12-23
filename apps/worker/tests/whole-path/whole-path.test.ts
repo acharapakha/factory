@@ -87,7 +87,15 @@ describe("the whole path", () => {
       const { item } = await ticket.end();
       assert.equal(item.tag, "closed");
       assert.equal(world.codeHost.main, mergeOf(commit("a")));
-      assert.deepEqual([world.count("session.runTurn.v1"), world.turns.length, world.runs.size], [2, 1, 1]);
+      assert.deepEqual([world.count("session.runTurn.v1"), world.runs.size], [2, 1]);
+      // No session is resumed: the lost turn is given up and its work is done under a new number.
+      assert.deepEqual(
+        world.turns.map(({ turn, state }) => [turn.logicalTurnSeq, state]),
+        [
+          [1, "abandoned"],
+          [2, "committed"],
+        ],
+      );
       clean(ticket);
     });
   });

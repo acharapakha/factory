@@ -7,7 +7,7 @@ import * as sql from "../statements/channel.ts";
 import * as turns from "../statements/runs.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
 import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
-import { saveChangeSummary } from "./assemblies.ts";
+import { assertSameSummary, saveChangeSummary } from "./assemblies.ts";
 import type { LedgerEntry } from "./evidence.ts";
 import type { Intent } from "./outbox.ts";
 import { conflict, invalid, superseded } from "./refusal.ts";
@@ -326,6 +326,7 @@ async function checkpoint(
   if (!row || row.reason || !equal(row.fence, fence)) superseded();
   if (row.committed) {
     if (row.committed.digest !== hash) conflict();
+    if (data.summary) await assertSameSummary(tx, row.lineage, data.summary);
     return { disposition: row.committed.disposition, replay: true };
   }
   const next = channel.logicalTurnTransition(
@@ -336,7 +337,6 @@ async function checkpoint(
   // The seal covers the completion and the fence that wrote it, however often the turn was adopted since.
   if (row.sealed ? row.sealed !== digest(json(data.completion)) : !equal(row.fence, data.completion.fence))
     superseded();
-  if (data.summary) await saveChangeSummary(tx, t.projectId, row.lineage, data.summary);
   const [binding] = await tx.query(sql.binding, ...key(t));
   if (!binding || binding.batch.variant === "empty" || binding.batch.batchId !== batchId) invalid("Invalid batch");
   const staged = (await tx.query(sql.lockSlots, ...key(t))).map((s) =>
@@ -355,6 +355,7 @@ async function checkpoint(
   if (evidenceIds.length && (await tx.query(sql.evidence, evidenceIds))[0] !== evidenceIds.length)
     invalid("Missing evidence");
   const labels = await joinedLabels(tx, fence.runId, data.labels, channel.joinLabels);
+  if (data.summary) await saveChangeSummary(tx, t.projectId, row.lineage, data.summary);
   const posts = await publications(tx, command, data, staged, labels, channel);
   const disposition: C.TurnDisposition = {
     logicalTurn: t,
@@ -471,6 +472,13 @@ export async function commitTurn(
       ...(replay ? {} : { entries, intents: [...intents, ...(data.intents ?? [])] }),
     };
   });
-  if (!checked) await repository(ctx).run((tx) => assertFence(tx, command.fence));
+  if (!checked)
+    await repository(ctx).run(async (tx) => {
+      await assertFence(tx, command.fence);
+      if (!data.summary) return;
+      const [row] = await tx.query(turns.shareTurn, ...key(command.logicalTurn));
+      if (!row) superseded();
+      await assertSameSummary(tx, row.lineage, data.summary);
+    });
   return dispositionOf(stored, command);
 }
