@@ -1,5 +1,5 @@
 import type { TurnExecution } from "@acharapakha/factory-contracts";
-import { answers, HOST_KEY, HOST_PATH, type HostQuestions } from "../../questions.ts";
+import { answers, HOST_KEY, HOST_PATH, type HostQuestions, readJson } from "../../questions.ts";
 import { Refusal } from "./private.ts";
 
 /**
@@ -23,8 +23,7 @@ export function liveAnswers(options: { url: string; key: string; timeoutMs?: num
         signal: AbortSignal.timeout(timeoutMs),
       });
       status = reply.status;
-      const text = await reply.text();
-      body = text ? JSON.parse(text) : undefined;
+      body = reply.body ? await readJson(reply.body) : undefined;
     } catch {
       throw new Error("no_live_answer");
     }
@@ -38,6 +37,7 @@ export function liveAnswers(options: { url: string; key: string; timeoutMs?: num
     binding: (request) => call("binding", request, answers.binding),
     original: async (request) => (await call("original", request, answers.original)) ?? undefined,
     policy: (execution: TurnExecution) => call("policy", execution, answers.policy),
+    turn: (execution: TurnExecution) => call("turn", execution, answers.turn),
     staged: (execution: TurnExecution) => call("staged", execution, answers.staged),
   };
 }

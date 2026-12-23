@@ -159,10 +159,10 @@ The session host can check both without a token. A tool outside `servedTools`, a
 
 ### Answers for the host
 
-A session host has no database. `./api` exports `hostStore({ db, principal })`, which reads the answers from PostgreSQL, and `serveHostQuestions(host, key, port)`, which serves them at `http://127.0.0.1:<port>/host/v1/<question>`. `liveAnswers({ url, key })` of `./activities/host` asks there.
+A session host has no database. `./api` exports `hostStore({ db, principal, projectId })`, which reads the answers from PostgreSQL, and `serveHostQuestions(host, key, port)`, which serves them at `http://127.0.0.1:<port>/host/v1/<question>`. `liveAnswers({ url, key })` of `./activities/host` asks there.
 
-- `binding` says whether a token is bound to the live attempt. `original` gives the batch ID and content digest that a lost attempt of the same run was given, and an explicit `null` when it was given none. An attempt that never held the turn is refused, so a finished turn can't pass for one that never began. `policy` gives the protected paths, the run's labels and the name of the branch. `staged` lists the messages the turn has staged. Each checks the live attempt first, and none writes.
-- The caller needs the key. A question has at most 256 KiB and ten seconds, and so has the answer. Anything else than these four questions is refused before the store is asked.
+- `binding` says whether a token is bound to the live attempt. `original` gives the batch ID and content digest that a lost attempt of the same run was given, and an explicit `null` when it was given none. An attempt that never held the turn is refused, so a finished turn can't pass for one that never began. `policy` gives the protected paths, the run's labels and the name of the branch. `turn` gives the execution that is stored for the attempt's turn, so the host refuses a request with another batch or content. `staged` lists the messages the turn has staged. Each checks the live attempt first, and none writes.
+- The address answers for one project and refuses a question about another. The caller needs the key. **It doesn't defend against programs of the same user:** they can read the key and could take the port. It defends against the agent, its container and web pages. A question has at most 256 KiB and ten seconds, and so has the answer. Anything else than these five questions is refused before the store is asked.
 - **Without an answer the call fails**, whether nobody listens, the database is down or the answer is late. A superseded attempt gets `attempt_superseded`.
 - A turn with bound messages gives `invalid_request` for `original`, because messages can't be delivered yet.
 

@@ -45,8 +45,12 @@ test("every setting of the host is required, and a second project is refused", (
   const { env } = machine(t);
   for (const name of Object.keys(env).filter((key) => key.startsWith("FACTORY_"))) {
     const { [name]: _, ...others } = env;
-    assert.match(start(others), new RegExp(`\\b${name}\\b`));
+    // Without the word that allows it, the stand-in is what is wrong. Without the stand-in, the real program is missing.
+    const missing =
+      { FACTORY_TEST_STAND_INS: "FACTORY_CLAUDE_PROGRAM", FACTORY_CLAUDE_PROGRAM: "not in PATH" }[name] ?? name;
+    assert.ok(start({ ...others, PATH: "/usr/bin:/bin" }).includes(missing), name);
   }
+  assert.match(start({ ...env, FACTORY_TEST_STAND_INS: "1" }), /Unset FACTORY_CLAUDE_PROGRAM/);
   assert.match(start({ ...env, FACTORY_ALLOWED_HOSTS: "example.invalid" }), /FACTORY_PROXY_ID_FILE/);
   assert.match(start({ ...env, FACTORY_SANDBOX_IMAGE: "sandbox-base:local" }), /by digest/);
   const second = `${env.FACTORY_PROJECTS},22222222-aaaa-4111-8111-111111111111`;

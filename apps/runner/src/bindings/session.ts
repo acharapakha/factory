@@ -6,11 +6,11 @@ import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { workspaceClone } from "@acharapakha/factory-connectors/workspace-clone";
-import { type ProjectId, registerActivities, toolCatalogue } from "@acharapakha/factory-contracts";
+import { type Digest, type ProjectId, registerActivities, toolCatalogue } from "@acharapakha/factory-contracts";
 import { canonicalJson, digestBytes, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { contentReaders } from "@acharapakha/factory-features/messaging/activities/host";
-import { createSessionHost, liveAnswers } from "@acharapakha/factory-features/session/activities/host";
+import { createSessionHost, liveAnswers, Refusal } from "@acharapakha/factory-features/session/activities/host";
 import { openScanner } from "@acharapakha/factory-platform/scan";
 import type { HostSettings } from "./runner.ts";
 
@@ -81,6 +81,16 @@ export async function openSessionHost(
   }
   /** The digest of the present run's token. The host names it each time it asks for the token's binding. */
   let tokenDigest: string | undefined;
+  /** The program that passed the check at this start. */
+  let checked: Digest | undefined;
+  /** The program updates itself. What the check and the release named must still be what is installed. */
+  async function unchanged(approved = checked) {
+    if (checked && approved === checked && (await host.pins()).cliDigest === checked) return;
+    report(
+      "The Claude program is not the one that this start or the project's release checked. Start the factory again",
+    );
+    throw new Refusal("program_changed");
+  }
 
   const host = await createSessionHost({
     root,
@@ -106,14 +116,20 @@ export async function openSessionHost(
     skill: async () => {
       throw new Error("No skill is installed on this machine");
     },
-    readLaunch: readers.readLaunch,
+    async readLaunch(receipt) {
+      const { cliDigest, ...launch } = await readers.readLaunch(receipt);
+      await unchanged(cliDigest);
+      return launch;
+    },
     async readTurn(execution) {
-      // A file can't tell whether the turn is still this attempt's, and only that attempt gets an answer here.
-      await answers.staged(execution);
-      return readers.readTurn(execution);
+      // The host compares this with what it was told to run. A file can't tell what was reserved for this attempt.
+      const stored = await answers.turn(execution);
+      return { execution: stored, content: (await readers.readTurn(stored)).content };
     },
     original: answers.original,
     async binding(request) {
+      // The host asks directly before it starts the program.
+      await unchanged();
       tokenDigest = request.tokenHash.slice("sha256:".length);
       return answers.binding(request);
     },
@@ -145,8 +161,9 @@ export async function openSessionHost(
   });
 
   // The pass lives in this process and in the connector, so each start checks again, also with the same program.
+  const pins = await host.pins();
   const result = await registerActivities(host.activities)["session.probe.v1"]({
-    ...(await host.pins()),
+    ...pins,
     requestId: `start-${randomUUID()}`,
     projectId,
     profileId: settings.profileId,
@@ -155,5 +172,6 @@ export async function openSessionHost(
   });
   if (result.outcome !== "isolated")
     throw new Error(`The Claude program did not pass the check of its closed settings: ${result.outcome}`);
+  checked = pins.cliDigest;
   return host.activities;
 }

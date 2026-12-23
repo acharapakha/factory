@@ -170,6 +170,8 @@ test("the runner gets no secret, every address is loopback and no port is used t
     GITHUB_TOKEN: "canary",
     DOCKER_HOST: "unix:///d",
     NODE_OPTIONS: "canary",
+    FACTORY_CLAUDE_PROGRAM: "canary",
+    FACTORY_TEST_STAND_INS: "canary",
   };
   const stack = readStack(config);
   const programs = plan(places("/home/x/.factory"), stack, machine, caller, false);
@@ -240,7 +242,12 @@ test("a start that can't work says everything that is missing and starts nothing
   chmodSync(join(tools, "docker"), 0o755);
   const { status, stdout, stderr } = factory("up", user, `${tools}:/bin:/usr/bin`, {
     FACTORY_PROJECTS: `${PROJECT},22222222-aaaa-4111-8111-111111111111`,
+    FACTORY_CLAUDE_PROGRAM: "/stand-in",
+    FACTORY_TEST_STAND_INS: "allowed",
   });
+  // A stand-in in place of the real program would do no work and report it as done.
+  assert.match(stderr, /Unset FACTORY_CLAUDE_PROGRAM/);
+  assert.match(stderr, /Unset FACTORY_TEST_STAND_INS/);
   assert.equal(status, 1);
   assert.equal(stdout, "");
   assert.match(stderr, /Docker does not answer/);

@@ -139,6 +139,7 @@ export function plan(
         ...(machine && {
           ...database,
           FACTORY_INSTANCE_ID: INSTANCE_ID,
+          FACTORY_PROJECTS: machine.project,
           FACTORY_MCP_PORT: String(TOOLS_PORT),
           FACTORY_RUNNER_PORT: String(RUNNER_PORT),
           FACTORY_SCANNER: machine.scanner,
@@ -197,7 +198,6 @@ export function plan(
         ...pick(env, [...CHOICES, "FACTORY_ALLOWED_HOSTS"]),
         FACTORY_HOST_ID: HOST_ID,
         FACTORY_ACCOUNT_FILE: accountFile(at),
-        FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
         FACTORY_DATA_ROOT: data,
         FACTORY_DOCKER_SOCKET: machine.dockerSocket,
         FACTORY_MCP_URL: `http://${LOOPBACK}:${TOOLS_PORT}/mcp/v1`,
@@ -344,8 +344,8 @@ async function lookAtMachine(at: Places, project: string, env: NodeJS.ProcessEnv
   const dockerSocket = /^unix:\/\/(\/.*)$/.exec(endpoint ?? "")?.[1];
   if (!dockerSocket) found.push("Docker must run on this machine, behind a local socket.");
   const programs = (env.PATH ?? "").split(":").map((folder) => join(folder, "claude"));
-  const claudeProgram = env.FACTORY_CLAUDE_PROGRAM ?? programs.find((path) => isAbsolute(path) && existsSync(path));
-  if (!claudeProgram) found.push("The Claude program is not installed. Install it, or set FACTORY_CLAUDE_PROGRAM.");
+  const claudeProgram = programs.find((path) => isAbsolute(path) && existsSync(path));
+  if (!claudeProgram) found.push("The Claude program is not installed.");
   const fetchScanner = join(REPOSITORY, "packages/platform/scan/scripts/fetch-gitleaks.ts");
   const scanner = await ask(process.execPath, [fetchScanner], pick(env, PLAIN));
   if (!scanner) found.push(`The secret scanner can't be fetched. Run: node ${relative(REPOSITORY, fetchScanner)}`);
@@ -357,6 +357,9 @@ async function lookAtMachine(at: Places, project: string, env: NodeJS.ProcessEnv
 /** Everything that stands in the way of a start, in words that say what to do. */
 async function problems(at: Places, projects: readonly string[], env: NodeJS.ProcessEnv): Promise<string[]> {
   const found: string[] = [];
+  for (const name of ["FACTORY_CLAUDE_PROGRAM", "FACTORY_TEST_STAND_INS"])
+    if (env[name] !== undefined)
+      found.push(`Unset ${name}. It is only for tests: the factory uses the installed program.`);
   if (projects.length > 1)
     found.push("FACTORY_PROJECTS names more than one project. This version runs one: name only that one.");
   if (Number(process.versions.node.split(".")[0]) < 26) found.push(`Node ${process.version} is too old. Use Node 26.`);

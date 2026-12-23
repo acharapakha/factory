@@ -59,6 +59,7 @@ test("no package entry opens a transaction", () => {
     "readLaunchContent",
     "readLedger",
     "readMailbox",
+    "readPresentation",
     "readProjectSetup",
     "readReceipt",
     "readReleaseReceipt",

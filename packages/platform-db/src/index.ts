@@ -51,7 +51,7 @@ export {
   submitIntake,
 } from "./repositories/intakes.ts";
 export { readItem, readStageOutputs, readWork, recordItemTransition } from "./repositories/items.ts";
-export { readMailbox, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
+export { readMailbox, readPresentation, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export type { Intent } from "./repositories/outbox.ts";
 export {
   hasOpenItems,

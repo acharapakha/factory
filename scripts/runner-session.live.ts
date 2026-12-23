@@ -1,7 +1,7 @@
 // Run with node --test scripts/runner-session.live.ts after building sandbox-base:local. It needs Docker.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -31,8 +31,14 @@ const socket =
 const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
 
 /** One run with stored content and an API that says the run is live, on real containers. */
-async function run(t: TestContext, says: string, staged: HostQuestions["staged"] = async () => []) {
-  const { env, data } = machine(t, { says });
+async function run(
+  t: TestContext,
+  says: string,
+  { release = "", ...change }: Partial<HostQuestions> & { release?: string } = {},
+) {
+  const { env, data, home } = machine(t, { says });
+  const program = env.FACTORY_CLAUDE_PROGRAM ?? "";
+  const cliDigest = digestBytes(Buffer.from(release || readFileSync(program)));
   const image = docker("image", "inspect", "sandbox-base:local", "--format", "{{.Id}}");
   const source = join(data, "sources", env.FACTORY_PROJECTS ?? "", "sample");
   mkdirSync(source);
@@ -66,7 +72,7 @@ async function run(t: TestContext, says: string, staged: HostQuestions["staged"]
     kind,
     family: kind,
     version: "1",
-    digest: digest([kind]),
+    digest: kind === "cli" ? cliDigest : digest([kind]),
     sourceRevision: "source",
     provenanceRef: "provenance",
     contractRefs: [],
@@ -86,7 +92,7 @@ async function run(t: TestContext, says: string, staged: HostQuestions["staged"]
     toolDigests: [],
     skillDigests: [],
     sandboxImageDigest: digest(["sandbox_image"]),
-    cliDigest: digest(["cli"]),
+    cliDigest,
     adapterDigest: digest(["adapter"]),
     contractVersions: {},
     policyRevision: "policy",
@@ -127,7 +133,9 @@ async function run(t: TestContext, says: string, staged: HostQuestions["staged"]
         labels: { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] },
         branch: "factory/item",
       }),
-      staged,
+      turn: async () => execution,
+      staged: async () => [],
+      ...change,
     },
     KEY,
   );
@@ -140,8 +148,9 @@ async function run(t: TestContext, says: string, staged: HostQuestions["staged"]
     FACTORY_SANDBOX_IMAGE: `sandbox-base@${image}`,
   });
   const calls = registerActivities(await openSessionHost(settings, projectId, hostId, (line) => reports.push(line)));
+  const launches = () => (existsSync(join(home, "launches")) ? readFileSync(join(home, "launches"), "utf8") : "");
   const ready = await calls["session.provision.v1"](receipt);
-  assert.equal(ready.variant, "ready", JSON.stringify(ready));
+  if (!release) assert.equal(ready.variant, "ready", JSON.stringify(ready));
   t.after(async () => {
     const { runId } = fence;
     await calls["session.teardown.v1"]({ projectId, assignmentId, runId, sessionId: "session", fence });
@@ -149,7 +158,7 @@ async function run(t: TestContext, says: string, staged: HostQuestions["staged"]
   });
   const host = join(data, projectId, "host");
   const list = (folder: string) => (existsSync(join(host, folder)) ? readdirSync(join(host, folder)) : []);
-  return { api, calls, execution, files, host, list, projectId, reports };
+  return { api, calls, execution, files, host, launches, list, program, projectId, ready, reports };
 }
 
 // Why: the worker reads the change from the file store and the commit from the mirror, and nothing else tells it.
@@ -185,22 +194,42 @@ for (const [name, says] of [
     assert.deepEqual(reports, ["Output of run run-1 was withheld: exact_match"]);
   });
 
-// Why: the files can't tell whether the turn is still this attempt's, so the runner has to ask before it reads them.
-test("a turn that another attempt has taken over does not start", async (t) => {
-  let asked = 0;
-  const { calls, execution, list } = await run(t, '"finished"', async () => {
-    asked += 1;
-    if (asked === 1) throw new StorageRefusal("attempt_superseded");
-    return [];
-  });
-  await assert.rejects(calls["session.runTurn.v1"](execution));
-  assert.deepEqual([asked, list("outputs"), list("usage")], [1, [], []]);
+const lost = { type: "turn_lost" };
+
+// Why: a turn that another attempt took over, or a request with another batch or content than the reserved one, would
+// run work that nobody asked this attempt to do.
+test("only the turn that is stored for this attempt starts", async (t) => {
+  const over = async () => {
+    throw new StorageRefusal("attempt_superseded");
+  };
+  for (const change of [
+    { turn: over },
+    { turn: async (asked: TurnExecution) => ({ ...asked, batchId: "reserved" }) },
+    { turn: async (asked: TurnExecution) => ({ ...asked, objectiveRef: "reserved" }) },
+  ]) {
+    const { calls, execution, launches } = await run(t, '"finished"', change);
+    await assert.rejects(calls["session.runTurn.v1"](execution), lost);
+    assert.equal(launches(), "");
+  }
 });
 
 // Why: a host that can't ask whether its run is the live one must not start the agent.
 test("no turn starts while the API does not answer", async (t) => {
-  const { api, calls, execution, list } = await run(t, '"finished"');
+  const { api, calls, execution, launches } = await run(t, '"finished"');
   await api.close();
-  await assert.rejects(calls["session.runTurn.v1"](execution), { type: "turn_lost" });
-  assert.deepEqual([list("outputs"), list("usage")], [[], []]);
+  await assert.rejects(calls["session.runTurn.v1"](execution), lost);
+  assert.equal(launches(), "");
+});
+
+// Why: the program updates itself, and only the version that was checked and released is known to be closed.
+test("a program that changed since the check or the release does not start, and the owner is told what to do", async (t) => {
+  const updated = await run(t, '"finished"');
+  appendFileSync(updated.program, "// newer\n");
+  await assert.rejects(updated.calls["session.runTurn.v1"](updated.execution), lost);
+  const released = await run(t, '"finished"', { release: "another version" });
+  assert.ok(released.ready.variant === "provision_failed" && released.ready.failingCheck === "program_changed");
+  for (const { launches, reports } of [updated, released]) {
+    assert.equal(launches(), "");
+    assert.match(reports.join(), /Start the factory again/);
+  }
 });

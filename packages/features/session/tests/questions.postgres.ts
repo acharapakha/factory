@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { BoundBatch } from "@acharapakha/factory-contracts";
+import { type BoundBatch, validateLogicalTurn } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { deliveryTransition } from "@acharapakha/factory-domain/channel";
 import { bindBatch, recordSettingsLayer, reserveTurn } from "@acharapakha/factory-platform-db";
@@ -16,7 +16,7 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
   const { projectId, context, db, actor, asOwner } = project;
   const run = await startRun(project, "one");
   const { fence, logicalTurn, receipt, token, itemId } = run;
-  const host = hostStore({ db, principal: actor });
+  const host = hostStore({ db, principal: actor, projectId });
   const batch = {
     variant: "objective_only",
     batchId: "batch",
@@ -38,6 +38,19 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
     possiblySeen: false,
     abandonedStagedRequests: [],
   };
+  // Whatever the question says, the answer is what was reserved. Only a possible disclosure can be added.
+  const other = {
+    ...execution,
+    batchId: "other",
+    objectiveRef: "other",
+    turnContentDigest: digestBytes(Buffer.from("x")),
+  };
+  assert.deepEqual(await host.turn(other), execution);
+  assert.deepEqual(await host.turn({ ...other, possiblySeen: true }), { ...execution, possiblySeen: true });
+  const later = { ...logicalTurn, logicalTurnSeq: logicalTurn.logicalTurnSeq + 1 };
+  assert.ok(validateLogicalTurn(later));
+  const unrelated = { ...execution, logicalTurn: later };
+  for (const ask of [host.turn, host.policy]) await assert.rejects(ask(unrelated), { code: "attempt_superseded" });
   const binding = {
     projectId,
     fence,
@@ -74,6 +87,7 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
   await assert.rejects(host.original({ ...lost, fence }), { code: "attempt_superseded" });
   assert.equal(await host.binding(binding), "attempt_superseded");
   await assert.rejects(host.policy(execution), { code: "attempt_superseded" });
+  await assert.rejects(host.turn(execution), { code: "attempt_superseded" });
   await assert.rejects(host.staged(execution), { code: "attempt_superseded" });
   // The next attempt looks for the journal of the one before it, and later for its own.
   assert.deepEqual(await host.original({ ...lost, fence: next }), origin);
@@ -89,8 +103,7 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
     },
   );
 
-  const other = await openProject(t);
-  await assert.rejects(hostStore({ db: other.db, principal: other.actor }).binding(binding), {
-    code: "scope_mismatch",
-  });
+  // The service may open both projects, and the runner of one still can't ask about the other.
+  const wrong = hostStore({ db, principal: actor, projectId: (await openProject(t)).projectId });
+  await assert.rejects(wrong.binding(binding), { code: "scope_mismatch" });
 });

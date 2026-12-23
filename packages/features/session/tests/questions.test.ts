@@ -34,6 +34,7 @@ async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerM
     binding: async () => "bound",
     original: async () => origin,
     policy: async () => policy,
+    turn: async () => execution,
     staged: async () => [identity],
     ...change,
   };
@@ -48,6 +49,7 @@ async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerM
       binding: noting("binding", host.binding),
       original: noting("original", host.original),
       policy: noting("policy", host.policy),
+      turn: noting("turn", host.turn),
       staged: noting("staged", host.staged),
     },
     key,
@@ -71,6 +73,7 @@ test("the host gets the answers of the store", async (t) => {
   assert.equal(await live.binding(bind), "bound");
   assert.deepEqual(await live.original(journal), origin);
   assert.deepEqual(await live.policy(execution), policy);
+  assert.deepEqual(await live.turn({ ...execution, batchId: "other" }), execution);
   assert.deepEqual(await live.staged(execution), [identity]);
 });
 
@@ -142,6 +145,24 @@ test("only an explicit answer says that a turn was never given a batch", async (
   assert.ok(address && typeof address === "object");
   const { original } = liveAnswers({ url: `http://127.0.0.1:${address.port}`, key });
   await assert.rejects(original(journal), { message: "no_live_answer" });
+});
+
+// Why: a rule that was cut or changed on its way would let a push touch a protected file.
+test("an answer that is too long or no UTF-8 is no answer", async (t) => {
+  const long = await open(t, { policy: async () => ({ ...policy, protectedPaths: ["x".repeat(300_000)] }) });
+  assert.equal((await post(`${long.url}/host/v1/policy`, execution)).status, 503);
+  const text = Buffer.from(JSON.stringify({ answer: { ...policy, protectedPaths: ["privat?/**"] } }));
+  text[text.indexOf("?")] = 0xff;
+  const large = Buffer.from(JSON.stringify({ answer: { ...policy, branch: "x".repeat(300_000) } }));
+  for (const body of [text, large]) {
+    const server = createServer((_request, reply) => reply.end(body)).listen(0, "127.0.0.1");
+    t.after(() => server.close());
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const live = liveAnswers({ url: `http://127.0.0.1:${address.port}`, key });
+    await assert.rejects(live.policy(execution), { message: "no_live_answer" });
+  }
 });
 
 // Why: a host that went on without an answer could let a stopped agent work on.

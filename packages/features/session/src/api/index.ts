@@ -7,13 +7,14 @@ import {
   checkRunTokenBinding,
   type openRepositories,
   readMailbox,
+  readPresentation,
   readRunEvidence,
   readRunSettings,
   readSettingsLayer,
   readTurnOrigin,
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
-import { ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_QUESTION_BYTES } from "../questions.ts";
+import { ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_BYTES, readJson } from "../questions.ts";
 
 export type { HostQuestions, StoredPolicy } from "../questions.ts";
 
@@ -21,14 +22,17 @@ export interface HostStoreOptions {
   readonly db: Pick<ReturnType<typeof openRepositories>, "resolveScope">;
   /** The service identity that opens a project. */
   readonly principal: ActorRef;
+  /** The runner's project. A question about another one is refused. */
+  readonly projectId: string;
 }
 
 /**
  * Answers the session host's questions from PostgreSQL. Each answer first checks that the attempt that asks is still
  * the live one, and nothing is remembered between two. No answer writes.
  */
-export function hostStore({ db, principal }: HostStoreOptions): HostQuestions {
+export function hostStore({ db, principal, projectId: served }: HostStoreOptions): HostQuestions {
   async function scopeOf(projectId: string) {
+    if (projectId !== served) throw new StorageRefusal("scope_mismatch");
     const scope = await db.resolveScope(principal, projectId);
     if (!scope.ok) throw new StorageRefusal("scope_mismatch");
     return scope.value;
@@ -39,6 +43,8 @@ export function hostStore({ db, principal }: HostStoreOptions): HostQuestions {
     async policy({ logicalTurn, fence }) {
       const { projectId } = logicalTurn;
       const context = await scopeOf(projectId);
+      // A live fence alone would also name a turn that is not its own.
+      await readPresentation(context, { logicalTurn, fence });
       const { itemId, values } = await readRunSettings(context, fence);
       // The session keeps the settings it began with. This adds what the project has protected since.
       const layer = await readSettingsLayer(context, { layer: "project", subjectId: projectId });
@@ -48,6 +54,10 @@ export function hostStore({ db, principal }: HostStoreOptions): HostQuestions {
         labels: await readRunEvidence(context, fence, ({ labels }) => ({ value: labels, labels })),
         branch: `factory/${itemId}`,
       };
+    },
+    async turn({ logicalTurn, fence, possiblySeen }) {
+      const stored = await readPresentation(await scopeOf(logicalTurn.projectId), { logicalTurn, fence });
+      return { logicalTurn, fence, ...stored, possiblySeen: stored.possiblySeen || possiblySeen };
     },
     async staged({ logicalTurn, fence }) {
       const { staged } = await readMailbox(await scopeOf(logicalTurn.projectId), { logicalTurn, fence });
@@ -60,22 +70,6 @@ const ADDRESS = "127.0.0.1";
 /** Longest for the headers, for the whole request, and for an answer of the store. */
 const LIMITS = { headers: 5_000, request: 10_000, answer: 10_000 };
 
-async function questionOf(request: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    if (!Buffer.isBuffer(chunk)) return undefined;
-    size += chunk.length;
-    if (size > MAX_QUESTION_BYTES) return undefined;
-    chunks.push(chunk);
-  }
-  try {
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Serves the questions on IPv4 loopback to the one caller that knows `key`. A refusal carries a code of the store or
  * nothing: a database message can quote stored values.
@@ -86,18 +80,21 @@ export async function serveHostQuestions(host: HostQuestions, key: string, port 
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const reply = (status: number, body?: object) => {
+      const text = body && JSON.stringify(body);
+      // The caller would refuse it too, but only after it had been sent.
+      if (text && Buffer.byteLength(text) > MAX_BYTES) throw new Error("The answer is too large");
       // An upload that was not read to its end can't share its connection with another question.
       if (!request.complete) response.setHeader("connection", "close");
       response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
-      response.end(body && JSON.stringify(body));
+      response.end(text);
     };
     const { headers } = request;
     if (headers.origin !== undefined || headers.host !== `${ADDRESS}:${request.socket.localPort}`) return reply(403);
     const presented = /^Bearer (\S+)$/.exec(headers.authorization ?? "")?.[1] ?? "";
     if (!timingSafeEqual(Buffer.from(digestBytes(Buffer.from(presented))), expected)) return reply(401);
     if (request.method !== "POST" || !request.url?.startsWith(HOST_PATH)) return reply(404);
-    if (Number(headers["content-length"]) > MAX_QUESTION_BYTES) return reply(413);
-    const answer = ask(host, request.url.slice(HOST_PATH.length), await questionOf(request));
+    if (Number(headers["content-length"]) > MAX_BYTES) return reply(413);
+    const answer = ask(host, request.url.slice(HOST_PATH.length), await readJson(request));
     if (!answer) return reply(400);
     const late = Promise.withResolvers<never>();
     const timer = setTimeout(() => late.reject(new Error("The store did not answer in time")), limits.answer);

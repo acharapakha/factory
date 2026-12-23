@@ -25,14 +25,36 @@ export interface HostQuestions {
   /** What the named attempt was given to run, or `undefined` when it held the turn and was never given a batch. */
   original(request: JournalRequest): Promise<TurnOrigin | undefined>;
   policy(execution: TurnExecution): Promise<StoredPolicy>;
+  /**
+   * The execution that is stored for the live attempt's turn. The caller compares it with the one it got. Only
+   * `possiblySeen` can come from the question: the workflow may know of a disclosure that storage doesn't.
+   */
+  turn(execution: TurnExecution): Promise<TurnExecution>;
   /** The messages the turn has staged. */
   staged(execution: TurnExecution): Promise<RequestIdentity[]>;
 }
 
 export const HOST_KEY = /^[A-Za-z0-9_-]{43,512}$/;
 export const HOST_PATH = "/host/v1/";
-/** A turn's execution lists its deliveries, which is the largest part of a question. */
-export const MAX_QUESTION_BYTES = 256 * 1024;
+/** For a question and for an answer. A turn's execution lists its deliveries, which is the largest part of one. */
+export const MAX_BYTES = 256 * 1024;
+
+/** The JSON of a body, or `undefined` when it is too long, no UTF-8 or no JSON. */
+export async function readJson(body: AsyncIterable<unknown>): Promise<unknown> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of body) {
+    if (!(chunk instanceof Uint8Array)) return undefined;
+    size += chunk.length;
+    if (size > MAX_BYTES) return undefined;
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+  } catch {
+    return undefined;
+  }
+}
 
 const isList = (value: unknown): value is unknown[] => Array.isArray(value);
 const isObject = (value: unknown): value is object => typeof value === "object" && value !== null;
@@ -60,6 +82,7 @@ export const answers = {
     validateLabels(value.labels) &&
     "branch" in value &&
     typeof value.branch === "string",
+  turn: validateTurnExecution,
   staged: (value: unknown): value is RequestIdentity[] => isList(value) && value.every(isIdentity),
 };
 
@@ -69,5 +92,6 @@ export function ask(host: HostQuestions, name: string, question: unknown): Promi
   if (name === "original") return validateJournalRequest(question) ? host.original(question) : undefined;
   if (!validateTurnExecution(question)) return undefined;
   if (name === "policy") return host.policy(question);
+  if (name === "turn") return host.turn(question);
   return name === "staged" ? host.staged(question) : undefined;
 }

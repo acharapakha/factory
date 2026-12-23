@@ -1,4 +1,5 @@
-import { isAbsolute } from "node:path";
+import { existsSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
 import type { ImplementedActivity, ProjectId } from "@acharapakha/factory-contracts";
 import { type ActivityName, activities as declared } from "@acharapakha/factory-contracts/temporal";
 import {
@@ -29,6 +30,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_RUNNER_URL",
   "FACTORY_SANDBOX_IMAGE",
   "FACTORY_SCANNER",
+  "FACTORY_TEST_STAND_INS",
   "TEMPORAL_ADDRESS",
   "HOME",
   "LANG",
@@ -75,6 +77,21 @@ export interface HostSettings {
   readonly proxy?: { readonly hosts: readonly string[]; readonly idFile: string; readonly settingsFile: string };
 }
 
+/** The installed Claude program. Another one is only for tests, which have to say so. */
+function claudeProgram(env: Readonly<Record<string, string | undefined>>): string {
+  const other = env.FACTORY_CLAUDE_PROGRAM?.trim();
+  if (other) {
+    if (env.FACTORY_TEST_STAND_INS !== "allowed")
+      throw new Error("Unset FACTORY_CLAUDE_PROGRAM. The runner uses the installed program");
+    if (!isAbsolute(other)) throw new Error("FACTORY_CLAUDE_PROGRAM must be an absolute path");
+    return other;
+  }
+  const folders = (env.PATH ?? "").split(delimiter).filter((folder) => isAbsolute(folder));
+  const found = folders.map((folder) => join(folder, "claude")).find((path) => existsSync(path));
+  if (!found) throw new Error("The Claude program is not in PATH. Install it");
+  return found;
+}
+
 export function parseHostSettings(env: Readonly<Record<string, string | undefined>>): HostSettings {
   const setting = (name: string) => {
     const value = env[name]?.trim();
@@ -97,7 +114,7 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     scanner: path("FACTORY_SCANNER"),
     profileId: setting("FACTORY_PROFILE_ID"),
     claude: {
-      program: path("FACTORY_CLAUDE_PROGRAM"),
+      program: claudeProgram(env),
       model: setting("FACTORY_CLAUDE_MODEL"),
       effort: setting("FACTORY_CLAUDE_EFFORT"),
     },

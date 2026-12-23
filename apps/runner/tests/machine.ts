@@ -28,12 +28,13 @@ function program(folder: string, says: string, leaks: readonly string[]) {
     path,
     `#!${process.execPath}
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 const args = process.argv.slice(2);
 if (args.includes("--version") || process.env.CLAUDE_CONFIG_DIR || args.includes("--no-session-persistence")) {
   process.argv.splice(1, 1, ${JSON.stringify(join(stand, "fake-claude.ts"))}, ${JSON.stringify(control)});
   await import(process.argv[1]);
 } else {
+  appendFileSync(${JSON.stringify(join(folder, "launches"))}, "turn\\n");
   for await (const _ of process.stdin);
   const { sandbox } = JSON.parse(readFileSync(args[args.indexOf("--mcp-config") + 1], "utf8")).mcpServers;
   const token = sandbox.headers.Authorization.slice("Bearer ".length);
@@ -89,6 +90,7 @@ export function machine(t: TestContext, { says = '"finished"', leaks = [] as rea
     FACTORY_RUNNER_KEY_FILE: file("key", KEY),
     FACTORY_RUNNER_URL: "http://127.0.0.1:1",
     FACTORY_SANDBOX_IMAGE: `sandbox-base@sha256:${"a".repeat(64)}`,
+    FACTORY_TEST_STAND_INS: "allowed",
     FACTORY_SCANNER: scanner.toString().trim(),
   };
   return { home, data, env };
