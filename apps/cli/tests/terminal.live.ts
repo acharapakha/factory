@@ -44,7 +44,12 @@ for (const [scenario, answer, status, message] of [
   ["replaced", "937581\n", 1, /a newer one replaced it[\s\S]*Run the same approve command again/],
   ["store-down", "937581\n", 1, /Try again with the same command ID\.[\s\S]*decision-1/],
   ["interrupted", "937581\x03", 2, /terminal input cancelled/],
-  ["setup", "937581\n", 1, /configure a one-time approval code/],
+  [
+    "setup",
+    "937581\n",
+    1,
+    /Nothing was approved\. If approvals here need a code: [\s\S]*configure a one-time approval code/,
+  ],
 ] as const) {
   // A real terminal is the only seam that can detect kernel echo and verify restoration.
   test(`approval in a pseudo-terminal: ${scenario}`, { timeout: 12_000 }, async (t) => {
@@ -81,13 +86,14 @@ for (const [scenario, answer, status, message] of [
 }
 
 // Why: without a code the typed word is the owner's whole decision. Anything else must leave the change where it is.
-for (const [answer, status, message] of [
-  ["yes\n", 0, /Applied: .*Approved\./],
-  ["y\n", 1, /Approval cancelled/],
-  ["\n", 1, /Approval cancelled/],
+for (const [answer, status, message, scenario] of [
+  ["yes\n", 0, /Applied: .*Approved\./, "no-code"],
+  ["y\n", 1, /Approval cancelled/, "no-code"],
+  ["\n", 1, /Approval cancelled/, "no-code"],
+  ["yes\n", 1, /unavailable to this login/, "no-code-refused"],
 ] as const)
-  test(`approval with the code switched off: ${JSON.stringify(answer)}`, { timeout: 12_000 }, async (t) => {
-    const server = await terminalServer(t, "no-code");
+  test(`approval with the code switched off: ${scenario} ${JSON.stringify(answer)}`, { timeout: 12_000 }, async (t) => {
+    const server = await terminalServer(t, scenario);
     const child = approveInTerminal(t, await factoryEnvironment(t, server.baseUrl), answer);
     let output = "";
     child.stdout.on("data", (chunk: Buffer) => {
@@ -107,6 +113,6 @@ for (const [answer, status, message] of [
     const decisions = writes.filter(({ operationName }) => operationName === "SubmitApprovalDecision");
     assert.deepEqual(
       decisions.map(({ stepUp }) => stepUp),
-      status === 0 ? [{ challengeId: "challenge-private", proof: "yes" }] : [],
+      answer === "yes\n" ? [{ challengeId: "challenge-private", proof: "yes" }] : [],
     );
   });

@@ -2961,6 +2961,25 @@ test("one owner session may spend a matching approval proof once before expiry",
     write(async ({ area }) => ({ result: await area.decide(response, false, proof) })),
     /ineligible_approver/,
   );
+  // A yes stands for a code at a gate only.
+  const gate = gateScope("action");
+  const unsealed = {
+    ...gate,
+    kind: "action" as const,
+    steps: gate.steps.slice(0, 1),
+    expiresAt: "2099-01-01T00:00:00.000Z",
+  };
+  const action = { ...unsealed, scopeDigest: approvalScopeDigest(unsealed) };
+  const asked = proofFor(action);
+  await open(action);
+  await write(asked.issue);
+  const yes = { ...asked.proof, method: "yes" } as const;
+  await assert.rejects(
+    write(async ({ area }) => ({ result: await area.decide(asked.response, true, yes) })),
+    /invalid_input/,
+  );
+  assert.equal((await readApproval(ctx, "action"))?.state.tag, "pending");
+  await write(asked.approve);
   const race = await Promise.allSettled([write(approve), write(approve)]);
   assert.equal(race.filter((r) => r.status === "fulfilled").length, 1);
   assert.equal((await readApproval(ctx, "consent"))?.state.tag, "approved");

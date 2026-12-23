@@ -96,11 +96,11 @@ If a command crashes, first confirm that no login command is running. Then remov
 
 `FACTORY_APPROVAL_CODE` says whether approving a merge needs a code. The local launcher takes it from the project file.
 
-| Value   | Meaning                                                                                                                                                                                            |
-| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| absent  | A code is needed. While none is set up, every approval is refused.                                                                                                                                 |
-| `true`  | A code is needed, and the service starts only if one is set up and readable.                                                                                                                       |
-| `false` | The owner answers the challenge with `yes`. So can every program with the owner's own login, but no delegated login and no run of an agent. `FACTORY_API_HOST` must be this machine's own address. |
+| Value   | Meaning                                                                                                                                                                                                  |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| absent  | A code is needed. While none is set up, every approval is refused.                                                                                                                                       |
+| `true`  | A code is needed, and the service starts only if one is set up and readable.                                                                                                                             |
+| `false` | The owner answers the challenge with `yes`. So can every program with the owner's own login, but no delegated login and no run of an agent. `FACTORY_API_HOST` must be `127.0.0.1` or `::1`, not a name. |
 
 Any other value stops the start. The state of the secrets file never decides. The service can't see a tunnel or a proxy that forwards to its address: with `false`, don't set one up.
 

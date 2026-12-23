@@ -249,7 +249,7 @@ export function terminalFixture(scenario: string) {
         projectId: "proj-1",
         approvalId: "appr-1",
         challengeId: answered && scenario === "replaced" ? "challenge-newer" : "challenge-private",
-        method: scenario === "no-code" ? "yes" : "totp",
+        method: scenario.startsWith("no-code") ? "yes" : "totp",
         expiresAt: "2099-01-02T03:04:05.000Z",
         state: answered && scenario === "expired" ? "expired" : "issued",
       }),
@@ -262,7 +262,7 @@ export function terminalFixture(scenario: string) {
       }
       answered = true;
       if (scenario === "wrong") return "invalid_request";
-      if (scenario === "expired" || scenario === "replaced") return "access_denied";
+      if (["expired", "replaced", "no-code-refused"].includes(scenario)) return "access_denied";
       if (scenario === "store-down") return "POLICY_STORE_UNAVAILABLE";
       const proof = scenario === "no-code" ? "yes" : "937581";
       if (stepUp && JSON.stringify(stepUp) !== JSON.stringify({ challengeId: "challenge-private", proof }))

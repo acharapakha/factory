@@ -36,7 +36,7 @@ A factory that runs on its owner's own machine, for one person, gains little fro
 - Only an explicit `false` switches the code off. Without the line a code is needed, because an existing factory must not get weaker without its owner's word. The example file states `false`, so a new factory needs no authenticator.
 - A missing, deleted or unreadable secret never switches it off. If the line asks for a code that isn't ready, the start fails and says what to do.
 - Each start passes the value to the API as `FACTORY_APPROVAL_CODE`. The project stores nothing of it, so the owner can change it at any start, also while a ticket is open.
-- An approval of anything but a merge gate still needs a code.
+- Anything but a merge gate still needs a code: another approval, or a protected setting. The domain refuses a `yes` unless its caller names a gate.
 
 **A yes in place of a code.** The same connector issues the same challenge, bound to the approval, its digest and the session, for one use within five minutes. The answer is exactly `yes`.
 
@@ -45,7 +45,7 @@ A factory that runs on its owner's own machine, for one person, gains little fro
 - The proof is stored as `yes`, and the ledger says `confirmed by a yes without a code`. That is what is known: a program with the owner's login can have given it.
 - `GetApprovalQuestion` tells a client how the open challenge is answered. The published `GetApprovalChallenge` can only name a code, so it refuses here.
 - The terminal program asks for a typed yes under the card. Without a terminal, `--yes <digest>` names what it approves, so a script can't approve a change it has not seen.
-- The API then starts only on an address of its own machine. It can't see a tunnel or a proxy that forwards to that address. Whoever sets one up opens approvals to everybody who has the login.
+- The API then starts only on `127.0.0.1` or `::1`. It takes no name, because a name can lead to any address. It can't see a tunnel or a proxy that forwards to that address. Whoever sets one up opens approvals to everybody who has the login.
 
 **Headless connector.** [`connector-stepup-local`](../../packages/connectors/stepup-local/src/index.ts) verifies one-time codes locally with no local user presence:
 

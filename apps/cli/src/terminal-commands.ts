@@ -330,7 +330,9 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
           if (["access_denied", "step_up_unavailable"].includes(outcome.code)) {
             const now = await scope.client.getApprovalQuestion(id, call).catch(() => undefined);
             const over = now?.state === "expired" || (now && now.challengeId !== stepUp.challengeId);
-            return { ...outcome, code: over ? "approval_challenge_expired" : "approval_challenge_unavailable" };
+            if (over) return { ...outcome, code: "approval_challenge_expired" };
+            // Its text speaks of codes, so it isn't for an answer without one.
+            if (coded) return { ...outcome, code: "approval_challenge_unavailable" };
           }
         }
         if (outcome.status === "applied" && view.scope.kind === "gate") {

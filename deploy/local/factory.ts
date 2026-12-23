@@ -354,7 +354,10 @@ export function readProject(at: Places): Project | string[] {
     new RegExp(`^${name}:[ \\t]*["']?([^\\s"'#]+)["']?[ \\t]*(?:#.*)?$`, "m").exec(text)?.[1];
   const [projectId, profileId, model, effort] = ["projectId", "profileId", "model", "effort"].map(value);
   // Without the line a code is needed: whoever never wrote it has one, and an update must not take it away.
-  const code = /^approvalCode[ \t]*:/m.test(text) ? value("approvalCode") : "true";
+  // In quotes it would be a text, which setup refuses.
+  const code = /^approvalCode[ \t]*:/m.test(text)
+    ? /^approvalCode:[ \t]+(true|false)[ \t]*(?:#.*)?$/m.exec(text)?.[1]
+    : "true";
   if (code !== "true" && code !== "false")
     return [`${file} must say approvalCode: true or approvalCode: false. With false a plain yes approves a merge.`];
   return projectId && profileId && model && effort

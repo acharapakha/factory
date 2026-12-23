@@ -207,8 +207,9 @@ export async function approvalNeedsCode(env: NodeJS.ProcessEnv, host: string): P
   const setting = env.FACTORY_APPROVAL_CODE;
   if (setting === undefined) return true;
   if (setting === "false") {
-    if (!["127.0.0.1", "::1", "localhost"].includes(host))
-      throw new StartError("Without an approval code FACTORY_API_HOST must be this machine's own address, 127.0.0.1");
+    // A name, also localhost, can lead to any address.
+    if (host !== "127.0.0.1" && host !== "::1")
+      throw new StartError("Without an approval code FACTORY_API_HOST must be 127.0.0.1 or ::1");
     return false;
   }
   if (setting !== "true") throw new StartError("FACTORY_APPROVAL_CODE must be true or false");
