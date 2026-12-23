@@ -3,6 +3,7 @@ import {
   type ActorRef,
   type SettingsPatchFor,
   type SettingsValues,
+  settingsKeyMeta,
   type ToolCatalogueEntry,
   validateSettingsPatchForMachine,
   validateSettingsPatchForProject,
@@ -11,6 +12,7 @@ import {
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import {
   applyLayerPatch,
+  diff,
   type ProjectEvent,
   type ProjectState,
   projectTransition,
@@ -213,6 +215,32 @@ function projectValues({ settings }: Parsed, stored: Values, unserved: readonly 
   return settled(applyLayerPatch("project", {}, patch));
 }
 
+type Resolved = Parameters<typeof diff>[0];
+/** The changes that need the owner's proof. Tightening needs none. */
+export const gatedChanges = (before: Resolved, after: Resolved) =>
+  diff(before, after).flatMap(({ path, direction }) => {
+    const gate = settingsKeyMeta[path.key].widenGate;
+    return gate === "none" || direction === "tighten" ? [] : [{ path, gate }];
+  });
+
+/**
+ * A setting that the file makes looser than the settings stored last, also by leaving out a stricter value. The file
+ * alone is compared with the defaults, so it can't show that. The configuration has a rule of its own.
+ */
+async function loosenedSetting({ project, owner, defaults }: SetupInput, { repositories }: SetupHost) {
+  const scope = await repositories.resolveScope(owner, project.projectId);
+  const stored = scope.ok
+    ? await readSettingsLayer(scope.value, { layer: "project", subjectId: project.projectId })
+    : undefined;
+  if (!stored) return undefined;
+  const resolved = (values: Values) => {
+    if (!validateSettingsPatchForProject(values)) throw new Error("Invalid settings");
+    return settled(resolve({ ...defaults, layers: { project: { revision: 1, values } } }));
+  };
+  const changes = gatedChanges(resolved(stored.values), resolved(projectValues(project, stored.values)));
+  return changes.find(({ path }) => path.key !== "project.configuration")?.path.key;
+}
+
 /** Reads the layers and works out their next values. Nothing is written, so everything that can refuse does it here. */
 async function planSettings(
   { project, owner, machineId, defaults, packs }: SetupInput,
@@ -357,7 +385,14 @@ async function runSteps(
   // The owner must always reach an open ticket. So what is new here is only judged once none is open.
   const profile = (await hasOpenWork(input, host)) ? undefined : check(input);
   const file = digest(json({ setup, settings: project.settings }));
-  const claimed = await directory.claim({ ...identities, setup, digest: file, checked: profile !== undefined });
+  const loosened = profile && (await loosenedSetting(input, host));
+  const claimed = await directory.claim({
+    ...identities,
+    setup,
+    digest: file,
+    checked: profile !== undefined,
+    loosened,
+  });
   let position: ProjectPosition = claimed;
   if (position.tag === "provisioning_failed")
     position = await directory.move(identities, advance({ type: "provision_retried" }));

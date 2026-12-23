@@ -5832,6 +5832,7 @@ test("a project is set up by the operator alone and opens for its services only 
     for (const [part, changed] of Object.entries({
       "configuration.repos": { ...setupOf, configuration: { ...setupOf.configuration, repos: [repo] } },
       "configuration.connectors": { ...setupOf, configuration: { ...setupOf.configuration, connectors: [reader] } },
+      "configuration.configId": { ...setupOf, configuration: { ...setupOf.configuration, configId: "other" } },
       profileId: { ...setupOf, profileId: "other" },
     }))
       await assert.rejects(directory.claim({ ...claim(a, part), setup: changed }), refused("fixed_part", part));
