@@ -118,11 +118,11 @@ export function ticketBindings(db: Repositories, source: Source, queue = ticketQ
         const setup = await source(context);
         // The rest of the instance's name says whose workspace it is, which a reader has no need to know.
         const [name = ""] = setup?.project.connectorInstanceId.split(":") ?? [];
-        const answer = await queue(context.projectId, setup && { name, reader: setup.reader }, input.refresh === "now");
+        const last = await queue(context.projectId, setup && { name, reader: setup.reader }, input.refresh === "now");
+        const answer = setup ? await withOwnWork(context, setup.project.connectorInstanceId, last) : last;
         // The project file may have changed meanwhile and not allow these tickets any more. The next call asks anew.
         const same = (await source(context))?.reader === setup?.reader;
-        if (!same) return { projectId: context.projectId, source: name, asking: true };
-        return setup ? withOwnWork(context, setup.project.connectorInstanceId, answer) : answer;
+        return same ? answer : { projectId: context.projectId, source: name, asking: true };
       },
     ],
   ];
