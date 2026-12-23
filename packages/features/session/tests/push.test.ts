@@ -423,13 +423,17 @@ test("stable patch IDs block copied work while an unmatched partial squash reach
   await denied({ ...input(commit({ three: "three\n" })), poc }, "poc_patch");
 });
 
-// Why: a merge can drop a protected file relative to the trusted base without changing its first parent's tree.
-test("the combined diff remains subject to path checks on merges", async (t) => {
-  const { commit, input, denied, runPath, baseRevision } = fixture(t);
-  const base = commit({ ".github/workflows/check.yml": "check" });
+// Why: whoever approves the merge sees the final change and is asked about each protected file in it. Stopping here would
+// end the work before anybody could be asked.
+test("a protected file in the final change goes on to the gate, also when only a merge changes it", async (t) => {
+  const { commit, input, host, runPath, baseRevision } = fixture(t);
+  const file = ".github/workflows/check.yml";
+  const base = commit({ [file]: "check" });
+  const edited = await session.checkPush(host, input(base));
+  assert.ok(edited.ok);
   const tree = git(runPath, "rev-parse", `${baseRevision}^{tree}`);
   const merge = git(runPath, "commit-tree", tree, "-p", baseRevision, "-p", base, "-m", "merge");
-  await denied({ ...input(merge), baseRevision: base }, "protected_path");
+  assert.ok((await session.checkPush(host, { ...input(merge), baseRevision: base })).ok);
 });
 
 // Why: submodule configuration can change a future checkout even when no gitlink changed.

@@ -166,7 +166,10 @@ async function scanPush(host: PushHost, parts: Buffer[], bytes: Buffer): Promise
   return scan(host, bytes);
 }
 
-function checkPaths(input: PushInput, { changed, symlinks, unsafeLink }: Collected): Result<Digest, PushError> {
+function checkPaths(
+  input: PushInput,
+  { changed, combined, symlinks, unsafeLink }: Collected,
+): Result<Digest, PushError> {
   const { protectedPaths, maskedPaths, contractTests, amendedTests } = input;
   function redirects(rules: readonly string[]) {
     if (!symlinks.length) return false;
@@ -182,8 +185,11 @@ function checkPaths(input: PushInput, { changed, symlinks, unsafeLink }: Collect
   }
   const masks = maskedPaths.map((root) => `${root}/**`);
   if (matchProtected(changed, masks).length || redirects(masks)) return err({ kind: "masked_path" });
-  if (unsafeLink || matchProtected(changed, protectedPaths).length || redirects(protectedPaths))
-    return err({ kind: "protected_path" });
+  // The ship gate names a protected file of the change to whoever approves it. A file that only an earlier commit
+  // touched, or that a link leads to, would not be named, so that change stops here.
+  const named = new Set(combined.files.map(({ path }) => path));
+  const unnamed = matchProtected(changed, protectedPaths).some(({ path }) => !named.has(path));
+  if (unsafeLink || unnamed || redirects(protectedPaths)) return err({ kind: "protected_path" });
   const tests = matchProtected(changed, contractTests);
   if (
     matchProtected(symlinks, contractTests).length ||
