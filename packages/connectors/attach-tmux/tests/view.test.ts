@@ -17,7 +17,7 @@ import {
 import { Server, Socket } from "node:net";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import { setTimeout as delay, setImmediate as immediate } from "node:timers/promises";
 import { tmuxAttachView } from "@acharapakha/factory-connectors/attach-tmux";
 import type { AttachViewResult } from "@acharapakha/factory-ports/attach-view";
 import { attachViewConformance } from "@acharapakha/factory-ports/attach-view/conformance";
@@ -270,59 +270,147 @@ test("a failed open after attach leaves the first viewer alone", async (t) => {
   assert.equal(await first.ended, "closed");
 });
 
+interface Look {
+  client: ChildProcess;
+  process: ChildProcess;
+  count: number;
+  release: () => void;
+}
 /**
  * Puts a gate before the next viewer client, so it can't attach by itself, and calls `looked` after each look for it.
- * The clock stands still: only `looked` decides what comes first, however slow the machine is.
+ * The clock stands still: only `looked` decides what comes first, however slow the machine is. With `hang` a look never
+ * ends by itself and ignores SIGTERM, and `looked` is called once it runs.
  */
-function holdClient(t: TestContext, looked: (client: ChildProcess, looks: number, release: () => void) => void) {
+function holdClient(t: TestContext, looked: (look: Look) => unknown, hang = false) {
   const dir = makeRoot();
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const gate = join(dir, "gate");
-  execFileSync("mkfifo", [gate]);
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const never = join(dir, "never");
+  execFileSync("mkfifo", [gate, never]);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const release = () => writeFileSync(gate, "\n");
   let client: ChildProcess | undefined;
-  let looks = 0;
+  let count = 0;
   const spawned = (message: unknown) => {
     const child = typeof message === "object" && message && "process" in message && message.process;
     assert.ok(child instanceof ChildProcess);
     const spawn: unknown = Reflect.get(child, "spawn");
     assert.ok(typeof spawn === "function");
+    // The connector goes on first, so that it waits again when `looked` moves the clock.
+    const look = () => setImmediate(() => client && looked({ client, process: child, count: ++count, release }));
     Reflect.set(child, "spawn", (options: { file: string; args: string[] }) => {
-      if (!options.args.includes("attach-session")) return spawn.call(child, options);
-      client = child;
-      const args = ["sh", "-c", 'read _ < "$0"; exec "$@"', gate, ...options.args];
-      return spawn.call(child, { ...options, file: "/bin/sh", args });
-    });
-    child.once("close", () => {
-      if (client && child.spawnargs.includes("list-clients")) looked(client, ++looks, () => writeFileSync(gate, "\n"));
+      const through = (script: string, file: string) =>
+        spawn.call(child, { ...options, file: "/bin/sh", args: ["sh", "-c", script, file, ...options.args] });
+      if (options.args.includes("attach-session")) {
+        client = child;
+        return through('read _ < "$0"; exec "$@"', gate);
+      }
+      if (!client || !options.args.includes("list-clients")) return spawn.call(child, options);
+      if (!hang) child.once("close", look);
+      else look();
+      return hang ? through('trap "" TERM; read _ < "$0"', never) : spawn.call(child, options);
     });
   };
   subscribe("child_process", spawned);
   t.after(() => unsubscribe("child_process", spawned));
 }
+const outcome = (result: AttachViewResult<unknown>) => (result.ok ? "opened" : JSON.stringify(result.error));
+const limit = { timeout: 10_000 };
 
 // Why: on a busy machine the client can pause before it attaches. How often it was looked for says nothing about it.
-test("a viewer whose client attaches late still opens", async (t) => {
-  const { view, start, watch } = fixture(t);
+test("a viewer whose client attaches late still opens", limit, async (t) => {
+  const { root, view, start, watch } = fixture(t);
   const handle = await start();
   const watching = await watch();
-  holdClient(t, (_, looks, release) => looks === 25 && release());
+  const path = socket(root);
+  holdClient(t, async ({ client, count, release }) => {
+    if (count === 25) {
+      release();
+      while (!inspect(path, "list-clients", "-F", "#{client_pid}").split("\n").includes(String(client.pid)))
+        await immediate();
+    }
+    t.mock.timers.tick(10);
+  });
   await view.close(value(await view.open(handle, "grant", watching.terminal)));
 });
 
-// Why: the wait must end, and the reason must tell a slow machine from a client that can't run.
-for (const [what, reason, act] of [
-  ["is not there in time", /did not attach in time/, (t: TestContext) => t.mock.timers.tick(2000)],
-  ["ends", /ended before it attached/, (_: TestContext, client: ChildProcess) => client.kill("SIGKILL")],
-] as const)
-  test(`a viewer whose client ${what} is refused with that reason`, async (t) => {
-    const { view, start, watch } = fixture(t);
+// Why: a shorter limit refuses a slow machine again, and a longer one keeps the caller waiting.
+test("a client has exactly two seconds to attach", limit, async (t) => {
+  const { view, start, watch } = fixture(t);
+  const handle = await start();
+  const watching = await watch();
+  let looks = 0;
+  holdClient(t, ({ count }) => {
+    looks = count;
+    t.mock.timers.tick(count === 1 ? 1999 : 1);
+  });
+  assert.match(outcome(await view.open(handle, "grant", watching.terminal)), /did not attach in time/);
+  assert.equal(looks, 2);
+});
+
+// Why: the wait must end even if tmux hangs, and the reason must tell a slow machine from a client that can't run.
+for (const [what, expected, act] of [
+  ["is not there in time", /did not attach in time/, ({ tick }) => tick(2000)],
+  ["ends", /ended before it attached/, ({ client }) => client.kill("SIGKILL")],
+  ["is stopped", /unknown_view/, ({ stop }) => stop()],
+  [
+    "loses its grant",
+    /denied/,
+    ({ withdraw, tick }) => {
+      withdraw();
+      tick(500);
+    },
+  ],
+] satisfies [
+  string,
+  RegExp,
+  (act: { client: ChildProcess; tick: (ms: number) => void; stop: () => unknown; withdraw: () => void }) => unknown,
+][])
+  test(`a viewer whose client ${what} during a look that hangs is refused with that reason`, limit, async (t) => {
+    let granted = true;
+    const { view, start, watch } = fixture(t, async () => granted);
     const handle = await start();
     const watching = await watch();
-    holdClient(t, (client) => act(t, client));
-    const result = await view.open(handle, "grant", watching.terminal);
-    assert.match(result.ok ? "opened" : JSON.stringify(result.error), reason);
+    const tick = (ms: number) => t.mock.timers.tick(ms);
+    const looks: Look[] = [];
+    const killed = Promise.withResolvers<unknown>();
+    holdClient(
+      t,
+      (look) => {
+        looks.push(look);
+        look.process.once("exit", (_, signal) => killed.resolve(signal));
+        act({ client: look.client, tick, stop: () => view.stop(handle), withdraw: () => (granted = false) });
+      },
+      true,
+    );
+    assert.match(outcome(await view.open(handle, "grant", watching.terminal)), expected);
+    assert.equal(await killed.promise, "SIGKILL");
+    // A timer that is left would keep the host's process alive and signal a client that is long gone.
+    const [look] = looks;
+    assert.ok(look);
+    const kill = t.mock.method(look.client, "kill");
+    tick(2000);
+    assert.equal(kill.mock.callCount(), 0);
   });
+
+// Why: a client that attaches right after its grant was withdrawn must never be shown the run.
+test("a grant that is withdrawn just before the client attaches is refused", limit, async (t) => {
+  let granted = true;
+  const { root, view, start, watch } = fixture(t, async () => granted);
+  const handle = await start();
+  const watching = await watch();
+  const path = socket(root);
+  holdClient(t, async ({ client, count, release }) => {
+    if (count > 1) return;
+    granted = false;
+    release();
+    while (!inspect(path, "list-clients", "-F", "#{client_pid}").split("\n").includes(String(client.pid)))
+      await immediate();
+    t.mock.timers.tick(10);
+  });
+  assert.match(outcome(await view.open(handle, "grant", watching.terminal)), /denied/);
+  assert.equal(inspect(path, "list-clients"), "");
+});
 
 function suspendRenderer(t: TestContext, root: string) {
   const [server, renderer] = inspect(socket(root), "list-panes", "-F", "#{pid} #{pane_pid}").split(" ").map(Number);
