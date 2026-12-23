@@ -22,7 +22,9 @@ export type WorkflowAnalysisOutcome =
   | { readonly status: "known"; readonly triggeredJobs: readonly TriggeredWorkflowJob[] }
   | { readonly status: "unknown"; readonly reason: CodeHostUnknownFactReason };
 
-const WORKFLOW_FILE = /^\.github\/workflows\/[^/\\]+\.ya?ml$/i;
+const WORKFLOW_FILE = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
+/** Longest list of jobs in characters. The files come from the change, and the list is stored with each step. */
+const MAX_JOBS_TEXT = 16_000;
 const SAFE_GLOB_PATTERN = /^[A-Za-z0-9._/*-]+$/;
 const ALLOWED_EVENT_FILTER_KEYS = new Set(["branches", "branches-ignore"]);
 
@@ -154,7 +156,27 @@ function matchingTriggerEvents(onField: unknown, targets: readonly EventTarget[]
   return "unknown";
 }
 
-function extractRunsOn(value: unknown): readonly string[] | "dynamic_runs_on" | "workflow_parse_error" {
+type Runner = Pick<TriggeredWorkflowJob, "runsOn" | "runnerGroup">;
+interface JobList {
+  readonly jobs: TriggeredWorkflowJob[];
+  /** Of all texts together. */
+  length: number;
+}
+
+function extractRunner(value: unknown): Runner | "dynamic_runs_on" | "workflow_parse_error" {
+  if (!record(value)) {
+    const runsOn = extractLabels(value);
+    return typeof runsOn === "string" ? runsOn : { runsOn };
+  }
+  const { group, labels } = value;
+  const runsOn = labels === undefined ? [] : extractLabels(labels);
+  if (typeof runsOn === "string") return runsOn;
+  if (group === undefined) return runsOn.length > 0 ? { runsOn } : "workflow_parse_error";
+  if (typeof group !== "string" || !group.trim()) return "workflow_parse_error";
+  return group.includes("${{") ? "dynamic_runs_on" : { runsOn, runnerGroup: group.trim() };
+}
+
+function extractLabels(value: unknown): readonly string[] | "dynamic_runs_on" | "workflow_parse_error" {
   if (typeof value === "string") {
     if (value.includes("${{")) return "dynamic_runs_on";
     const trimmed = value.trim();
@@ -171,20 +193,6 @@ function extractRunsOn(value: unknown): readonly string[] | "dynamic_runs_on" | 
       labels.push(trimmed);
     }
     return labels;
-  }
-  if (record(value)) {
-    const labels: string[] = [];
-    if (value.group !== undefined) {
-      if (typeof value.group !== "string") return "workflow_parse_error";
-      if (value.group.includes("${{")) return "dynamic_runs_on";
-      if (value.group.trim()) labels.push(value.group.trim());
-    }
-    if (value.labels !== undefined) {
-      const inner = extractRunsOn(value.labels);
-      if (typeof inner === "string") return inner;
-      labels.push(...inner);
-    }
-    return labels.length > 0 ? labels : "workflow_parse_error";
   }
   return "workflow_parse_error";
 }
@@ -205,15 +213,19 @@ function analyzeWorkflowSet(
   source: "pushed" | "base",
   files: readonly WorkflowFileSnapshot[],
   targets: readonly EventTarget[],
-  out: TriggeredWorkflowJob[],
+  starts: (event: string) => boolean,
+  out: JobList,
 ): CodeHostUnknownFactReason | null {
   for (const file of files) {
     if (!WORKFLOW_FILE.test(file.path)) continue;
+    // What GitHub makes of such a name is not known here.
+    if (file.path.includes("\\")) return "workflow_parse_error";
     const root = parseWorkflowYaml(file.content);
     if (root === null) return "workflow_parse_error";
 
-    const events = matchingTriggerEvents(root.on, targets);
-    if (events === "unknown") return "workflow_parse_error";
+    const matching = matchingTriggerEvents(root.on, targets);
+    if (matching === "unknown") return "workflow_parse_error";
+    const events = matching.filter(starts);
     if (events.length === 0) continue;
 
     if (!record(root.jobs)) return "workflow_parse_error";
@@ -222,17 +234,21 @@ function analyzeWorkflowSet(
     for (const [jobId, rawJob] of Object.entries(root.jobs)) {
       if (!record(rawJob)) return "workflow_parse_error";
       if (rawJob.uses !== undefined) return "reusable_workflow_unresolved";
-      const runsOn = extractRunsOn(rawJob["runs-on"]);
-      if (typeof runsOn === "string") return runsOn;
+      const runner = extractRunner(rawJob["runs-on"]);
+      if (typeof runner === "string") return runner;
       for (const event of events) {
-        out.push({
+        const job: TriggeredWorkflowJob = {
           source,
           workflowPath: file.path,
           ...(workflowName === undefined ? {} : { workflowName }),
           jobId,
           event,
-          runsOn,
-        });
+          ...runner,
+        };
+        const texts = [job.workflowPath, workflowName ?? "", jobId, event, runner.runnerGroup ?? "", ...runner.runsOn];
+        out.length += texts.reduce((sum, text) => sum + text.length, 0);
+        if (out.length > MAX_JOBS_TEXT) return "too_many_jobs";
+        out.jobs.push(job);
       }
     }
   }
@@ -242,7 +258,10 @@ function analyzeWorkflowSet(
 /** Evaluates workflow triggers across pushed and base workflow snapshots, failing closed on any undecidable pattern or error. */
 export function analyzeWorkflowTriggers(input: WorkflowAnalysisInput): WorkflowAnalysisOutcome {
   const { effectClass, branch, baseBranch, defaultBranch, prBases } = input;
-  const triggeredJobs: TriggeredWorkflowJob[] = [];
+  const found: JobList = { jobs: [], length: 0 };
+  // Without `types`, which is unknown, a pull request event is one of opening it or of new commits.
+  const edits = effectClass === "merge" || effectClass === "update_pr";
+  const starts = (event: string) => !edits || event === "push";
   const push: EventTarget[] = [];
   if (effectClass === "git_push") push.push({ event: "push", refBranch: branch });
   if (effectClass === "merge") push.push({ event: "push", refBranch: baseBranch });
@@ -250,7 +269,7 @@ export function analyzeWorkflowTriggers(input: WorkflowAnalysisInput): WorkflowA
   const targets = [...push];
   if (effectClass === "git_push" && input.creating) targets.push({ event: "create", refBranch: branch });
   for (const refBranch of prBases) targets.push({ event: "pull_request", refBranch });
-  const pushedErr = analyzeWorkflowSet("pushed", input.pushedFiles, targets, triggeredJobs);
+  const pushedErr = analyzeWorkflowSet("pushed", input.pushedFiles, targets, starts, found);
   if (pushedErr !== null) return { status: "unknown", reason: pushedErr };
 
   for (const [source, files] of input.baseFiles) {
@@ -259,13 +278,8 @@ export function analyzeWorkflowTriggers(input: WorkflowAnalysisInput): WorkflowA
     if (source === defaultBranch) {
       for (const refBranch of prBases) events.push({ event: "pull_request_target", refBranch });
     }
-    const err = analyzeWorkflowSet("base", files, events, triggeredJobs);
+    const err = analyzeWorkflowSet("base", files, events, starts, found);
     if (err !== null) return { status: "unknown", reason: err };
   }
-  // Without `types`, which is unknown above, a pull request event is one of opening it or of new commits.
-  const edits = effectClass === "merge" || effectClass === "update_pr";
-  return {
-    status: "known",
-    triggeredJobs: edits ? triggeredJobs.filter((job) => job.event === "push") : triggeredJobs,
-  };
+  return { status: "known", triggeredJobs: found.jobs };
 }

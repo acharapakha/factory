@@ -164,3 +164,26 @@ for (const [what, path, content] of [
       assert.deepEqual(await f.send(STEPS[sent] ?? "merge"), ["denied", "base_moved", "voided"]);
       assert.equal(f.writes.length, sent);
     });
+
+// Why: two jobs that only look alike would hide from the owner whose file starts one, or on which machines it runs.
+test("the card tells apart whose workflow starts a job and on which runner", () => {
+  const known = (event: string, source: string, runner: object = { runsOn: ["prod"] }) => {
+    return { source, workflowPath: CI, jobId: "test", event, ...runner };
+  };
+  const step = (...triggeredJobs: object[]) => ({ live: { triggers_executor: { status: "known", triggeredJobs } } });
+  const unknown = { live: { triggers_executor: { status: "unknown", reason: "too_many_jobs" } } };
+  const merge = step(known("push", "pushed", { runsOn: ["x64"], runnerGroup: "prod" }));
+  const opening = step(
+    known("pull_request", "pushed"),
+    known("pull_request", "base"),
+    known("pull_request_target", "base"),
+  );
+  assert.deepEqual(jobLines([unknown, opening, merge], JSON.stringify), [
+    "  The push: unknown, because the workflow files name more jobs than can be listed.",
+    "  The pull request:",
+    `    "${CI}" job "test", runner "prod" (on pull_request)`,
+    `    "${CI}" job "test", runner "prod" (on pull_request_target; from the workflow files the repository has now)`,
+    "  The merge:",
+    `    "${CI}" job "test", runner group "prod", "x64" (on push)`,
+  ]);
+});

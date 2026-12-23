@@ -84,6 +84,17 @@ function sameJobs(planned: Snapshot, live: CodeHostLiveFacts): boolean | null {
   return now.triggeredJobs.every((job) => shown.triggeredJobs.some((known) => isDeepStrictEqual(job, known)));
 }
 
+/**
+ * Whether an earlier call of this merge landed after all. Its answer got lost, so only a probe may say that it did. Null when
+ * that can't be read: a target branch that moved is then no sign of somebody else's commit.
+ */
+function mergedBefore(op: BrokerOperation, { action, facts }: Snapshot, { pr_state }: CodeHostLiveFacts) {
+  if (action !== "merge" || receipt(op, facts.stepId).attempts === 0) return false;
+  if (pr_state.status !== "known") return null;
+  const { merged, prNumber, headSha } = pr_state.pr;
+  return merged && prNumber === op.verifiedPrNumber && headSha === op.source.headRevision;
+}
+
 /** What each fact says about the approved target. One that couldn't be read says nothing and is null. */
 function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot): readonly (boolean | null)[] {
   const { source } = op;
@@ -94,6 +105,9 @@ function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot):
   const landed = receipt(op, planned.facts.stepId).attempts > 0 && facts.branchHead === source.headRevision;
   const head = action === "git_push" && !landed ? source.expectedOldRevision : source.headRevision;
   const before = planned.live?.pr_state;
+  // The merge moves the target branch and closes the pull request itself. The connector then sends nothing.
+  const own = mergedBefore(op, planned, live);
+  if (own !== false) return [own];
   const pull = (): boolean | null => {
     if (action === "git_push" && source.openPr === null) return true;
     if (pr_state.status === "unknown") return null;

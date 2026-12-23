@@ -572,13 +572,16 @@ async function fetchTriggersExecutor(
   session: ReadSession,
   target: CodeHostLiveFactsTarget,
   baseBranch: string | undefined,
-  defaultBranch: string | undefined,
+  visibility: RepoVisibilityFact,
   refState: RefStateFact,
   lookup: (branch: string) => Promise<RefLookupResult>,
   runner: ReturnType<typeof gitRunner>,
 ): Promise<TriggersExecutorFact> {
   if (!session.canQuery("contents")) return unknownFact("missing_permission");
   const { owner, name } = target.repo;
+  // Without the default branch nobody can say which files count. That can be over a moment later.
+  if (visibility.status === "unknown") return unknownFact(visibility.reason);
+  const { defaultBranch } = visibility;
   if (baseBranch === undefined) return unknownFact("base_workflows_unverified");
   if (!target.headSha) return unknownFact("pushed_workflows_unverified");
   const snapshot = target.pushedCommitTree;
@@ -1312,7 +1315,7 @@ async function readFacts(
     await Promise.all([
       fetchAudience(session, repo_visibility, orgInstallations),
       fetchIntegrations(session, owner, repo_visibility, orgInstallations),
-      fetchTriggersExecutor(session, subject, baseBranch, defaultBranch, ref_state, lookup, runner),
+      fetchTriggersExecutor(session, subject, baseBranch, repo_visibility, ref_state, lookup, runner),
       fetchBranchProtection(session, owner, name, protectionBranch, repo_visibility, ref_state),
       fetchChecksOnHead(session, baseBranch === undefined ? subject : { ...subject, baseBranch }),
       fetchPrState(session, target),

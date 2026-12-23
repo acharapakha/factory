@@ -1144,6 +1144,60 @@ describe("connector-github liveFacts", () => {
     }
   });
 
+  // Why: the owner reads this list, and an approval falls when it changes. So it has to be exact, or unknown.
+  test("jobs are told apart by their runner group, and what can't be listed is unknown", async () => {
+    const { host, repo } = createFactsHost(fullOrgRoutes());
+    const jobsOf = async (content: string, effectClass: "git_push" | "merge" = "git_push", name = "ci.yml") => {
+      const workflowFiles = [{ path: `.github/workflows/${name}`, content }];
+      const target = { repo, effectClass, branch: "feat/x", headSha: SHA_B };
+      const read = await host.liveFacts({ ...target, pushedCommitTree: { commitSha: SHA_B, workflowFiles } });
+      const { triggers_executor: jobs } = okValue(read);
+      return jobs.status === "unknown"
+        ? jobs.reason
+        : jobs.triggeredJobs.map(({ runsOn, runnerGroup }) => [runnerGroup, ...runsOn]);
+    };
+    const on = (runner: string) => `on: push\njobs:\n  ci:\n    runs-on: ${runner}\n`;
+    assert.deepEqual(await jobsOf(on("prod")), [[undefined, "prod"]]);
+    assert.deepEqual(await jobsOf(on("{ group: prod }")), [["prod"]]);
+    assert.deepEqual(await jobsOf(on("{ group: prod, labels: [linux, x64] }")), [["prod", "linux", "x64"]]);
+    assert.deepEqual(await jobsOf(on("{ labels: linux }")), [[undefined, "linux"]]);
+    assert.equal(await jobsOf(on("{ group: 1 }")), "workflow_parse_error");
+    assert.equal(await jobsOf(on("{}")), "workflow_parse_error");
+
+    // GitHub may run it, and leaving it out would say "none".
+    assert.equal(await jobsOf(on("linux"), "git_push", "a\\b.yml"), "workflow_parse_error");
+    const many = Array.from({ length: 2_000 }, (_, index) => `  job${index}:\n    runs-on: linux\n`).join("");
+    assert.equal(await jobsOf(`on: push\njobs:\n${many}`), "too_many_jobs");
+    assert.equal(await jobsOf(`name: ${"n".repeat(300_000)}\n${on("linux")}`), "too_many_jobs");
+
+    // A merge starts no job of a pull request event, so that job's runner doesn't matter to it.
+    const opened = `on: pull_request\njobs:\n  ci:\n    runs-on: \${{ matrix.os }}\n`;
+    assert.deepEqual(await jobsOf(opened, "merge"), []);
+    assert.equal(
+      await jobsOf(opened.replace("pull_request", "{ pull_request: { types: [closed] } }"), "merge"),
+      "workflow_parse_error",
+    );
+  });
+
+  // Why: a lasting reason voids an approval that named the jobs. A repository that can't be read just now is none.
+  test("the jobs are unknown for the same passing reason as the repository", async () => {
+    const { host, repo } = createFactsHost(
+      fullOrgRoutes({
+        "/repos/acme/widget": () => {
+          throw new DOMException("Timed out", "TimeoutError");
+        },
+      }),
+    );
+    const read = await host.liveFacts({
+      repo,
+      effectClass: "open_pr",
+      branch: "feat/x",
+      baseBranch: "main",
+      pushedCommitTree: pushedWorkflow("push"),
+    });
+    assert.deepEqual(okValue(read).triggers_executor, { status: "unknown", reason: "timeout" });
+  });
+
   // A stale snapshot or old ref must never hide workflows on the proposed commit.
   for (const proposal of [
     { headSha: SHA_B, pushedCommitTree: { commitSha: SHA_A, workflowFiles: [] } },

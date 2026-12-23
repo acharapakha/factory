@@ -4,6 +4,7 @@ import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import { operationTransition } from "@acharapakha/factory-domain/effects";
 import {
   BASE_MOVED,
+  BASE_SHA_MOVED,
   baseMoved,
   CALL_LEAVES_WITHIN_MS,
   CHECKS_CHANGED,
@@ -13,6 +14,7 @@ import {
   HOST_REFUSED_MERGE,
   HOST_UNREADABLE,
   host_unreadable,
+  PR_NOT_OPEN,
 } from "@acharapakha/factory-ports/code-host";
 import {
   awaitedChecks,
@@ -211,17 +213,17 @@ const REJECTIONS = new Set<CodeHostError["kind"]>([
 ]);
 
 /**
- * The host refuses a push whose branch is no longer as expected. If the step was sent before, that is most likely the
- * first push, which landed after all. A probe tells: it adopts the approved commit, and any other one goes to the owner.
+ * A push is refused when its branch is no longer as expected, and a merge when the pull request is closed or the target
+ * branch moved. If the step was sent before, that is most likely the first call, which landed after all. A probe tells:
+ * it adopts the approved commit, and any other one goes to the owner.
  */
-function landedBefore(op: BrokerOperation, stepId: string, refusal: CodeHostError["kind"]) {
+function landedBefore(op: BrokerOperation, stepId: string, refusal: CodeHostError) {
+  if (receipt(op, stepId).attempts <= 1) return false;
   const { action } = step(op, stepId);
-  return (
-    action === "git_push" &&
-    receipt(op, stepId).attempts > 1 &&
-    (refusal === "precondition_failed" || refusal === "conflict")
-  );
+  if (action === "merge") return reasonOf(refusal) === PR_NOT_OPEN || reasonOf(refusal) === BASE_SHA_MOVED;
+  return action === "git_push" && (refusal.kind === "precondition_failed" || refusal.kind === "conflict");
 }
+const reasonOf = (error: CodeHostError) => (error.kind === "precondition_failed" ? error.reason : undefined);
 
 /** The connector's own reasons. They came before anything was sent, so such an attempt isn't counted. */
 const NOT_SENT: ReadonlySet<string> = new Set([HOST_UNREADABLE, CHECKS_NOT_GREEN, CHECKS_CHANGED]);
@@ -318,10 +320,7 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     // A success is kept even when a probe came first: a write that was answered is never repeated.
     if (result?.ok) attempt.receipt = result.value;
     if (!inFlight(op, attempt)) return attempt.answer ?? answer(request, "uncertain");
-    if (
-      !result ||
-      (!result.ok && (!REJECTIONS.has(result.error.kind) || landedBefore(op, stepId, result.error.kind)))
-    ) {
+    if (!result || (!result.ok && (!REJECTIONS.has(result.error.kind) || landedBefore(op, stepId, result.error)))) {
       attempt.reason = result?.error.kind ?? (late ? "sender_held_up" : "connector_exception");
       move(op, stepId, { type: "call_ambiguous" });
       attempt.answer = answer(request, "uncertain");
@@ -330,10 +329,15 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
     if (!result.ok) {
       const { kind } = result.error;
+      if (reasonOf(result.error) === BASE_SHA_MOVED) {
+        const denied = rejectWrite(op, attempt, grant, kind);
+        invalidate(grant, "target_changed");
+        return Object.assign(denied, { recoveryRef: BASE_MOVED });
+      }
       const awaited = await readAgain(deps, tx, op, stepId, result.error);
       if (awaited === null) return rejectWrite(op, attempt, grant, kind);
       settleInvocation(grant, attempt, false);
-      const reason = "reason" in result.error ? result.error.reason : undefined;
+      const reason = reasonOf(result.error);
       const sent = reason === undefined || !NOT_SENT.has(reason);
       move(op, stepId, { type: sent ? "call_failed_definitely" : "call_never_left" });
       if (receipt(op, stepId).tag === "proposed") return wait(attempt, awaited);

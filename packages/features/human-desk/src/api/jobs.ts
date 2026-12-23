@@ -11,6 +11,7 @@ const UNKNOWN: Readonly<Record<string, string>> = {
   dynamic_runs_on: "a job names its runner only when it runs",
   reusable_workflow_unresolved: "a job uses a workflow from another file",
   workflow_parse_error: "a workflow file, its events or one of its jobs can't be understood",
+  too_many_jobs: "the workflow files name more jobs than can be listed",
   missing_permission: "the login may not read them",
 };
 
@@ -21,20 +22,25 @@ function jobsOf(step: unknown, quoted: (text: string) => string): string[] | str
   if (fact.status !== "known") return UNKNOWN[String(fact.reason)] ?? UNREAD;
   if (!Array.isArray(fact.triggeredJobs)) return UNREAD;
   const jobs: readonly unknown[] = fact.triggeredJobs;
-  const found = new Map<string, { readonly own: boolean; readonly events: Set<string> }>();
-  // The change's own version of a file comes first, so only a job that it doesn't have is marked.
+  const found = new Map<string, { readonly name: string; readonly own: boolean; readonly events: Set<string> }>();
   for (const job of jobs) {
     if (!isNode(job)) return UNREAD;
-    const { source, workflowPath, jobId, event, runsOn } = job;
+    const { source, workflowPath, jobId, event, runsOn, runnerGroup: group } = job;
     if (!isText(workflowPath) || !isText(jobId) || !isText(event) || !Array.isArray(runsOn) || !runsOn.every(isText))
       return UNREAD;
-    const name = `${quoted(workflowPath)} job ${quoted(jobId)}, runner ${runsOn.map(quoted).join(", ")}`;
-    const entry = found.get(name) ?? { own: source === "pushed", events: new Set() };
-    found.set(name, entry);
+    if (group !== undefined && !isText(group)) return UNREAD;
+    const runner = [...(group === undefined ? [] : [`group ${quoted(group)}`]), ...runsOn.map(quoted)].join(", ");
+    const name = `${quoted(workflowPath)} job ${quoted(jobId)}, runner ${runner}`;
+    const own = source === "pushed";
+    // The change's version of a file comes first. A job that the repository's version starts in the same way is the same.
+    if (!own && found.get(`pushed ${name}`)?.events.has(event)) continue;
+    const key = `${own ? "pushed" : "base"} ${name}`;
+    const entry = found.get(key) ?? { name, own, events: new Set() };
+    found.set(key, entry);
     entry.events.add(event);
   }
-  return [...found].map(
-    ([name, { own, events }]) =>
+  return [...found.values()].map(
+    ({ name, own, events }) =>
       `${name} (on ${[...events].join(", ")}${own ? "" : "; from the workflow files the repository has now"})`,
   );
 }

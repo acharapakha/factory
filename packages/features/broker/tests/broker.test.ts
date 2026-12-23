@@ -360,6 +360,21 @@ test("a target branch that moved voids the approval at once and says so", async 
   }
 });
 
+// Why: the branch can move between the last check and the merge. The connector sees it first, and it is the same end.
+test("a target branch that moved just before the merge voids the approval and says so", async () => {
+  const f = await atMerge();
+  f.host.mergePr = async () => ({
+    ok: false,
+    error: { kind: "precondition_failed", reason: "base_sha_moved", expected: "a", actual: "b" },
+  });
+  const request = f.request("merge");
+  const answer = await f.dispatch(request);
+  assert.deepEqual([answer.receiptState, answer.recoveryRef], ["denied", "base_moved"]);
+  assert.deepEqual(await f.dispatch(request), answer);
+  assert.equal(f.store.grant?.state.tag === "voided" && f.store.grant.state.cause, "target_changed");
+  assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
+});
+
 const unknown = { status: "unknown", reason: "upstream_error" } as const;
 // A busy host says nothing about the target. Taking that for a change would void an approval the owner has given.
 test("a step whose facts can't be read waits under its approval", async () => {
