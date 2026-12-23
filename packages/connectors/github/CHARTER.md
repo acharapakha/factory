@@ -45,6 +45,7 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
 - REST uses HTTPS except for local tests. Tests can inject the HTTP transport and clock. Errors omit upstream text and credentials.
 - `liveFacts(target)` reads fresh repository state. A known fact requires evidence for the requested repository and commit. Absence requires access proof with the same token. Repository roles alone cannot establish hook or administration permissions.
 - `headIncludesBase` uses GitHub compare for pushed commits and checks the trusted mirror with the isolated Git runner when the commit is unpushed.
+- `triggers_executor` reads the workflow files of the pushed commit from the trusted mirror first, so the answer is the same before and after the push. Without a mirror it asks GitHub. A merge and an update of a pull request start no job of a pull request event.
 - Webhooks require a valid signature over the original bytes. Unknown events are ignored only after verification.
 
 ## State

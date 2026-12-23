@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 import { type CodeHostResult, GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { environment, objectStore } from "./git.ts";
-import { gitRunner } from "./git-runner.ts";
+import { type Command, gitRunner } from "./git-runner.ts";
 import { invalid, ok, unavailable } from "./http.ts";
 
 export interface PublishedRange {
@@ -30,7 +30,6 @@ export interface PublishedTexts {
 /** Larger than all that the check of a finished change lets through. What a commit removes is not kept and not counted. */
 const MAX_KEPT = 16 * 1024 * 1024;
 const TIMEOUT_MS = 30_000;
-type Env = Readonly<Record<string, string>>;
 const settings = ["core.hooksPath=/dev/null", "core.commitGraph=false", "core.multiPackIndex=false"];
 const flags = [...settings, "core.quotePath=false"].flatMap((setting) => ["-c", setting]);
 /** Without attributes, filters or renames, so each line is shown as it is stored. A merge is compared with its first parent. */
@@ -114,22 +113,28 @@ function addedLines() {
   };
 }
 
-/** The commits as they are stored, from the answer of `cat-file --batch`. */
-function commitsOf(answer: Buffer, ids: readonly string[]): PublishedCommit[] {
+/** The bytes of each object as it is stored, from the answer of `cat-file --batch` to these IDs. */
+export function storedObjects(answer: Buffer, ids: readonly string[], type: "commit" | "blob"): Buffer[] {
   let at = 0;
-  const commits = ids.map((id) => {
+  const objects = ids.map((id) => {
     const start = answer.indexOf("\n", at) + 1;
-    const [, size] = /^\w+ commit (\d+)\n$/.exec(answer.toString("latin1", at, start)) ?? [];
-    if (size === undefined || !answer.toString("latin1", at, start).startsWith(`${id} `))
-      throw new Error("Unknown commit");
+    const [, found, kind, size] = /^(\w+) (\w+) (\d+)\n$/.exec(answer.toString("latin1", at, start)) ?? [];
     const end = start + Number(size);
-    const headers = answer.indexOf("\n\n", start);
-    if (headers < 0 || headers >= end || answer[end] !== 10) throw new Error("Unknown commit");
+    if (found !== id || kind !== type || answer[end] !== 10) throw new Error("Unknown object");
     at = end + 1;
-    return commitOf(id, answer.toString("latin1", start, headers), answer.subarray(headers + 2, end));
+    return answer.subarray(start, end);
   });
-  if (at !== answer.length) throw new Error("Unknown commit");
-  return commits;
+  if (at !== answer.length) throw new Error("Unknown object");
+  return objects;
+}
+function commitsOf(answer: Buffer, ids: readonly string[]): PublishedCommit[] {
+  const stored = storedObjects(answer, ids, "commit");
+  return ids.map((id, index) => {
+    const bytes = stored[index];
+    const headers = bytes?.indexOf("\n\n") ?? -1;
+    if (!bytes || headers < 0) throw new Error("Unknown commit");
+    return commitOf(id, bytes.toString("latin1", 0, headers), bytes.subarray(headers + 2));
+  });
 }
 function commitOf(id: string, headers: string, bytes: Buffer): PublishedCommit {
   const [, encoding] = /^encoding (.+)$/m.exec(headers) ?? [];
@@ -144,6 +149,29 @@ function commitOf(id: string, headers: string, bytes: Buffer): PublishedCommit {
   return { id, message, ...(text !== message && { declared: { encoding: utf8(encoding), text } }) };
 }
 
+/** Git on the objects of a checked copy, without the copy's own settings. A command that fails throws. */
+export async function openObjects(execute: Command, objects: string, sha: string) {
+  const format = sha.length === 64 ? "sha256" : "sha1";
+  const init = await execute(["init", "--bare", "--template=", `--object-format=${format}`], environment);
+  if (init.code !== 0) throw new Error("Git failed");
+  const env = { ...environment, GIT_OBJECT_DIRECTORY: objects, GIT_NO_REPLACE_OBJECTS: "1" };
+  const run = async (args: string[], read: (bytes: Buffer) => void, input?: string) => {
+    if ((await execute([...flags, ...args], env, read, input)).code !== 0) throw new Error("Git failed");
+  };
+  const whole = async (args: string[], input?: string) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const read = (bytes: Buffer) => {
+      size += bytes.length;
+      if (size > MAX_KEPT) throw new Error("Too large");
+      chunks.push(bytes);
+    };
+    await run(args, read, input);
+    return Buffer.concat(chunks);
+  };
+  return { run, whole };
+}
+
 /** Reads what a push of these commits would publish. An answer is complete or an error, and nothing leaves this machine. */
 export async function publishedTexts(range: PublishedRange): Promise<CodeHostResult<PublishedTexts>> {
   const { mirrorPath, baseSha, headSha } = range;
@@ -155,24 +183,8 @@ export async function publishedTexts(range: PublishedRange): Promise<CodeHostRes
   const runner = gitRunner(TIMEOUT_MS);
   try {
     return await runner.run(async (execute) => {
-      const run = async (args: string[], env: Env, read?: (bytes: Buffer) => void, input?: string) => {
-        if ((await execute(args, env, read, input)).code !== 0) throw new Error("Git failed");
-      };
-      const format = headSha.length === 64 ? "sha256" : "sha1";
-      await run(["init", "--bare", "--template=", `--object-format=${format}`], environment);
-      const env = { ...environment, GIT_OBJECT_DIRECTORY: objects, GIT_NO_REPLACE_OBJECTS: "1" };
+      const { run, whole } = await openObjects(execute, objects, headSha);
       const range = ["--reverse", "--topo-order", `${baseSha}..${headSha}`, "--"];
-      const whole = async (args: string[], input?: string) => {
-        const chunks: Buffer[] = [];
-        let size = 0;
-        const read = (bytes: Buffer) => {
-          size += bytes.length;
-          if (size > MAX_KEPT) throw new Error("Too large");
-          chunks.push(bytes);
-        };
-        await run([...flags, ...args], env, read, input);
-        return Buffer.concat(chunks);
-      };
       const ids = (await whole(["rev-list", ...range])).toString("latin1").split("\n").slice(0, -1);
       if (!ids.every((id) => GIT_OBJECT_ID.test(id))) throw new Error("Unknown commit");
       // `log` would convert a message from the encoding that its commit declares. This gives it as it is pushed.
@@ -180,7 +192,7 @@ export async function publishedTexts(range: PublishedRange): Promise<CodeHostRes
       const names = await whole(["log", "-z", "--format=", "--name-only", ...PLAIN, ...range]);
       const lines = addedLines();
       const patch = ["log", "--format=", "--patch", "--text", "--unified=0", "--no-prefix", ...PLAIN, ...range];
-      await run([...flags, ...patch], env, lines.read);
+      await run(patch, lines.read);
       return ok({
         commits: commitsOf(stored, ids),
         names: [...new Set(names.toString("latin1").split("\0").filter(Boolean).map(utf8))],

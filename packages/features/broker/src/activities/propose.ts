@@ -47,6 +47,7 @@ export async function propose(deps: BrokerDependencies, input: EffectProposal): 
         s.facts.targetRef,
         s.facts.audience,
         s.facts.finalRepresentationDigest,
+        s.live?.triggers_executor ?? null,
         s.action === "update_pr" && s.live?.pr_state.status === "known"
           ? s.live.pr_state.pr.representationDigest
           : null,

@@ -37,6 +37,7 @@ import { rejected, renewOnce } from "./access.ts";
 import { checkMirrorAncestry } from "./git.ts";
 import type { gitRunner } from "./git-runner.ts";
 import { invalid, isTimeout, ok, type Reply, record, validRepo } from "./http.ts";
+import { mirrorWorkflows } from "./mirror-workflows.ts";
 import { splitOperation } from "./operation.ts";
 import { normalizePrText, prRepresentationDigest } from "./render.ts";
 import { analyzeWorkflowTriggers } from "./workflows.ts";
@@ -574,17 +575,25 @@ async function fetchTriggersExecutor(
   defaultBranch: string | undefined,
   refState: RefStateFact,
   lookup: (branch: string) => Promise<RefLookupResult>,
+  runner: ReturnType<typeof gitRunner>,
 ): Promise<TriggersExecutorFact> {
   if (!session.canQuery("contents")) return unknownFact("missing_permission");
   const { owner, name } = target.repo;
   if (baseBranch === undefined) return unknownFact("base_workflows_unverified");
   if (!target.headSha) return unknownFact("pushed_workflows_unverified");
   const snapshot = target.pushedCommitTree;
-  let pushedFiles = snapshot?.commitSha === target.headSha ? snapshot.workflowFiles : undefined;
+  const local = snapshot?.commitSha === target.headSha ? snapshot : undefined;
+  let pushedFiles = local?.workflowFiles;
   if (!pushedFiles) {
-    const fetched = await fetchWorkflowFilesAtCommit(session, target.headSha, "pushed_workflows_unverified");
-    if (!fetched.ok) return unknownFact(fetched.reason);
-    pushedFiles = fetched.files;
+    // The local copy comes first: it has the commit before the push, and gives the same answer after it.
+    const copied = local?.mirrorPath ? await mirrorWorkflows(runner, local.mirrorPath, target.headSha) : undefined;
+    if (copied) pushedFiles = copied;
+    else {
+      const fetched = await fetchWorkflowFilesAtCommit(session, target.headSha, "pushed_workflows_unverified");
+      // When the copy only couldn't be read just now, that GitHub doesn't have the commit is no lasting answer.
+      if (!fetched.ok) return unknownFact(copied === null ? "upstream_error" : fetched.reason);
+      pushedFiles = fetched.files;
+    }
   }
 
   const prBases = new Set<string>();
@@ -1297,7 +1306,7 @@ async function readFacts(
     await Promise.all([
       fetchAudience(session, repo_visibility, orgInstallations),
       fetchIntegrations(session, owner, repo_visibility, orgInstallations),
-      fetchTriggersExecutor(session, subject, baseBranch, defaultBranch, ref_state, lookup),
+      fetchTriggersExecutor(session, subject, baseBranch, defaultBranch, ref_state, lookup, runner),
       fetchBranchProtection(session, owner, name, protectionBranch, repo_visibility, ref_state),
       fetchChecksOnHead(session, baseBranch === undefined ? subject : { ...subject, baseBranch }),
       fetchPrState(session, target),

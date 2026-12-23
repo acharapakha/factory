@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 import { digest as contractsDigest } from "@acharapakha/factory-contracts/digest";
@@ -1061,6 +1065,81 @@ describe("connector-github liveFacts", () => {
       assert.deepEqual(
         triggers.triggeredJobs.map((job) => job.event),
         branch === "feat/new" ? ["push", "create"] : ["push"],
+      );
+    }
+  });
+
+  // Why: an answer that leaves a file out would tell the owner that nothing runs. Only a commit without the folder has none.
+  test("the workflow files of an unpushed commit are read whole from the mirror, or the jobs are unknown", async (t) => {
+    for (const format of ["sha1", "sha256"]) {
+      const root = mkdtempSync(join(tmpdir(), "github-workflows-"));
+      t.after(() => rmSync(root, { recursive: true, force: true }));
+      const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], {
+          cwd: root,
+          env,
+          encoding: "utf8",
+        }).trim();
+      const commit = () => {
+        git("add", "--all");
+        git("commit", "-q", "--allow-empty", "-m", "x");
+        return git("rev-parse", "HEAD");
+      };
+      const { host, repo } = createFactsHost(fullOrgRoutes());
+      const read = async (commitSha: string, mirrorPath = root) => {
+        const pushedCommitTree = { commitSha, mirrorPath };
+        const facts = okValue(
+          await host.liveFacts({ repo, effectClass: "git_push", branch: "feat/x", pushedCommitTree }),
+        );
+        const jobs = facts.triggers_executor;
+        return jobs.status === "known" ? jobs.triggeredJobs.map((job) => job.workflowPath) : jobs.reason;
+      };
+      const file = (name: string, before = "") =>
+        writeFileSync(
+          join(root, ".github/workflows", name),
+          `${before}on: push\njobs:\n  ci:\n    runs-on: ubuntu-latest\n`,
+        );
+      git("init", "-q", "--template=", `--object-format=${format}`);
+
+      assert.deepEqual(await read(commit()), []);
+      mkdirSync(join(root, ".github/workflows/nested"), { recursive: true });
+      file("a b.yml", `# ${"\u00e9".repeat(100_000)}\n`);
+      file("c.YAML");
+      file("notes.md");
+      // GitHub doesn't look into folders.
+      file("nested/d.yml");
+      const head = commit();
+      assert.deepEqual(await read(head), [".github/workflows/a b.yml", ".github/workflows/c.YAML"]);
+      // The copy doesn't have the commit, or not yet. That can be over a moment later.
+      assert.equal(await read("1".repeat(head.length)), "upstream_error");
+      assert.equal(await read(head, join(root, "none")), "pushed_workflows_unverified");
+      rmSync(join(root, ".github"), { recursive: true });
+      symlinkSync("elsewhere", join(root, ".github"));
+      assert.equal(await read(commit()), "pushed_workflows_unverified");
+      // A copy that borrows its objects isn't trusted.
+      mkdirSync(join(root, ".git/objects/info"), { recursive: true });
+      writeFileSync(join(root, ".git/objects/info/alternates"), "/elsewhere\n");
+      assert.equal(await read(head), "pushed_workflows_unverified");
+      await host.dispose();
+    }
+  });
+
+  // Why: merging or editing a pull request opens nothing and adds no commit. The owner must not be told of such jobs.
+  test("a merge starts the jobs of a push, not those of a pull request", async () => {
+    const { host, repo } = createFactsHost(fullOrgRoutes());
+    const pushedCommitTree = pushedWorkflow("[push, pull_request]");
+    for (const [effectClass, events] of [
+      ["open_pr", ["pull_request"]],
+      ["update_pr", []],
+      ["merge", ["push"]],
+    ] as const) {
+      const target = { repo, effectClass, branch: "feat/x", headSha: pushedCommitTree.commitSha, pushedCommitTree };
+      const { triggers_executor: triggers } = okValue(await host.liveFacts(target));
+      assert.equal(triggers.status, "known");
+      assert.deepEqual(
+        triggers.triggeredJobs.map((job) => job.event),
+        events,
       );
     }
   });

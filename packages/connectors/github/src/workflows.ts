@@ -262,5 +262,10 @@ export function analyzeWorkflowTriggers(input: WorkflowAnalysisInput): WorkflowA
     const err = analyzeWorkflowSet("base", files, events, triggeredJobs);
     if (err !== null) return { status: "unknown", reason: err };
   }
-  return { status: "known", triggeredJobs };
+  // Without `types`, which is unknown above, a pull request event is one of opening it or of new commits.
+  const edits = effectClass === "merge" || effectClass === "update_pr";
+  return {
+    status: "known",
+    triggeredJobs: edits ? triggeredJobs.filter((job) => job.event === "push") : triggeredJobs,
+  };
 }

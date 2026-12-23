@@ -93,7 +93,7 @@ const runGit: GitExec = ({ args, env, cwd, timeoutMs, signal, onOutput, input })
     });
   });
 
-type Command = (
+export type Command = (
   args: readonly string[],
   env: Readonly<Record<string, string>>,
   onOutput?: (bytes: Buffer) => void,

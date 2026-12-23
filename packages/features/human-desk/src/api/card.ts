@@ -3,6 +3,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ChangeSummary, StepScopeFacts } from "@acharapakha/factory-contracts";
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
+import { jobLines } from "./jobs.ts";
 
 export type StoredApproval = NonNullable<Awaited<ReturnType<Reads["approval"]>>>;
 export type Card = { readonly shown: true; readonly title: string; readonly text: string } | Unshown;
@@ -48,6 +49,8 @@ interface Operation {
   readonly commits: readonly Commit[];
   /** Where the change names its own ticket. */
   readonly ticketNamed: readonly { readonly place: string; readonly name: string }[];
+  /** What the steps can start, one line each. */
+  readonly jobs: readonly string[];
 }
 
 /** Every entry read, or null when one of them can't be. */
@@ -118,6 +121,7 @@ function operationOf(record: unknown, facts: readonly StepScopeFacts[]): Operati
     body,
     commits,
     ticketNamed,
+    jobs: jobLines(steps, quoted),
   };
 }
 
@@ -178,6 +182,8 @@ function describe(
     ...commits,
     `Files changed: ${files.length}`,
     ...files,
+    "Workflow jobs that each step can start, as the workflow files say. Jobs that another workflow starts are not looked for:",
+    ...op.jobs,
     "Do these steps, each at most once:",
     `1. Push commit ${op.headRevision} to the branch ${quoted(op.branch)} of ${op.repository}.`,
     openPr === null
