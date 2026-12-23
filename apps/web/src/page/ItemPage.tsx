@@ -1,15 +1,17 @@
 import { Button } from "@astryxdesign/core/Button";
-import { memo, type ReactNode, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { ApprovalDetail, Board, Change, OpenApproval } from "../reads.ts";
+import { commandFor } from "./commands.ts";
 import { useApproval } from "./connection.ts";
-import { CriticalWord, PROGRAM, PullRequest, Since, StateWord } from "./parts.tsx";
+import { CriticalWord, Line, PullRequest, Since, StateWord, Warning } from "./parts.tsx";
 import { itemOf } from "./view.ts";
 
-function Command({ line }: { readonly line: string }) {
+function Command({ command, label }: { readonly command: string | undefined; readonly label: string }) {
   const [said, say] = useState("");
+  if (command === undefined) return <Line command={command} />;
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(line);
+      await navigator.clipboard.writeText(command);
       say("Copied.");
     } catch {
       say("The browser doesn't allow it. Select the command and copy it.");
@@ -17,14 +19,12 @@ function Command({ line }: { readonly line: string }) {
   };
   return (
     <div className="command">
-      <pre>{line}</pre>
-      <Button label="Copy the command" onClick={copy} />
+      <Line command={command} />
+      <Button label={label} onClick={copy} />
       <span role="status">{said}</span>
     </div>
   );
 }
-
-const Warning = ({ children }: { readonly children: ReactNode }) => <p className="warn">{children}</p>;
 
 /** Text that others wrote. Each line is a block of its own, so the rest of a long one never looks like the next. */
 const Lines = ({ lines }: { readonly lines: readonly string[] }) => (
@@ -45,21 +45,18 @@ const NO_CHANGE = {
 } as const;
 
 /** A long change is drawn once and not with every tick of the page's clock. */
-const ExactChange = memo(({ change, whole }: { readonly change: Change; readonly whole: string }) => {
+const ExactChange = memo(({ change }: { readonly change: Change }) => {
   if (change.state !== "shown") return <Warning>{NO_CHANGE[change.state]}</Warning>;
   const { lines, leftOut, writtenOut, binaryFiles, byteCount, commit } = change;
-  const cut = leftOut > 0 && (
-    <>
-      <Warning>
-        <strong>Not the whole change.</strong> Only the first {lines.length} of {lines.length + leftOut} lines are here.
-        Read all of it with:
-      </Warning>
-      <pre>{whole}</pre>
-    </>
-  );
+  const all = lines.length + leftOut;
   return (
     <>
-      {cut}
+      {leftOut > 0 && (
+        <Warning>
+          <strong>Not the whole change.</strong> Only the first {lines.length} of {all} lines are here. The command that
+          shows all of it stands below them.
+        </Warning>
+      )}
       {binaryFiles > 0 && (
         <Warning>
           <strong>Not shown:</strong> the content of {binaryFiles} binary {binaryFiles === 1 ? "file" : "files"}. The
@@ -75,7 +72,11 @@ const ExactChange = memo(({ change, whole }: { readonly change: Change; readonly
         </p>
       )}
       <Lines lines={lines} />
-      {cut || (
+      {leftOut > 0 ? (
+        <p>
+          The change goes on after line {lines.length} of {all}.
+        </p>
+      ) : (
         <p>
           End of the change: {byteCount} bytes of commit <code>{commit}</code>.
         </p>
@@ -104,7 +105,7 @@ const Request = memo(({ detail }: { readonly detail: ApprovalDetail }) => {
       )}
       <h4>Approving would</h4>
       {untrusted && <p>Parts of this come from the ticket and the agent. They stand in quotes.</p>}
-      <Lines lines={would.split("\n")} />
+      <Lines lines={would} />
       <details>
         <summary>Steps and evidence</summary>
         <Lines
@@ -127,27 +128,32 @@ interface DecideProps {
   readonly detail: ApprovalDetail;
   readonly decidable: boolean;
   readonly fresh: boolean;
-  readonly line: (verb: string) => string;
+  readonly line: (verb: "approve" | "reject" | "diff") => string | undefined;
 }
 /** The command stands here only while the request waits as far as anyone knows, and its change can be read. */
 function Decide({ detail, decidable, fresh, line }: DecideProps) {
   const { change, critical, scopeDigest } = detail;
   if (!fresh) return <Warning>Whether this still waits is unknown at the moment, so no command stands here.</Warning>;
-  if (!decidable)
+  if (!decidable || !detail.decidable)
     return <Warning>The factory takes no decision on this now. The text above says why, if it is known.</Warning>;
   if (change.state !== "shown") return <Warning>Don't approve what you can't read. No command stands here.</Warning>;
   return (
     <>
       {change.leftOut > 0 && (
-        <Warning>You have not seen the whole change here: {change.leftOut} lines are missing.</Warning>
+        <>
+          <Warning>
+            You have not seen the whole change here: {change.leftOut} lines are missing. Read all of it first:
+          </Warning>
+          <Command command={line("diff")} label="Copy the command that shows all" />
+        </>
       )}
       {critical.state !== "not_critical" && <CriticalWord critical={critical} />}
       <p>Run this in the factory's repository. It shows the request again and asks before it approves.</p>
-      <Command line={line("approve")} />
+      <Command command={line("approve")} label="Copy the command" />
       <p>It must ask about this digest. If it names another one, the request has changed: don't approve it.</p>
       <pre>{scopeDigest}</pre>
       <p>To reject it instead, which ends the work on this ticket:</p>
-      <pre>{`${line("reject")} "<reason>"`}</pre>
+      <Line command={line("reject")} />
     </>
   );
 }
@@ -159,9 +165,9 @@ interface ApprovalProps {
   readonly now: number;
 }
 function Approval({ approval, projectId, fresh, now }: ApprovalProps) {
-  const { approvalId, scopeDigest, createdAt, decidable } = approval;
-  const asked = useApproval(approvalId, scopeDigest);
-  const line = (verb: string) => `${PROGRAM} --project ${projectId} ${verb} ${approvalId}`;
+  const { approvalId, createdAt, decidable } = approval;
+  const asked = useApproval(approval);
+  const line: DecideProps["line"] = (verb) => commandFor(projectId, verb, approvalId);
   const title = <h2>{fresh ? "Waits for your approval" : "Waited for your approval"}</h2>;
   if (asked.state !== "read")
     return (
@@ -184,7 +190,7 @@ function Approval({ approval, projectId, fresh, now }: ApprovalProps) {
       </section>
       <section>
         <h2>The exact change</h2>
-        <ExactChange change={detail.change} whole={line("diff")} />
+        <ExactChange change={detail.change} />
       </section>
       <section>
         <h2>Decide</h2>
@@ -215,8 +221,9 @@ export function ItemPage({ itemId, board, fresh, now }: Props) {
   }, [name]);
   // What stood here first. Whoever read it has to hear that it is gone.
   const [first, setFirst] = useState<string>();
-  const present = open[0]?.scopeDigest;
-  if (first === undefined && present !== undefined) setFirst(present);
+  const present = open.map(({ approvalId, scopeDigest }) => `${approvalId} ${scopeDigest}`);
+  if (first === undefined && present[0] !== undefined) setFirst(present[0]);
+  const gone = first !== undefined && !present.includes(first);
   return (
     <>
       <a href="#/">Back to the board</a>
@@ -242,17 +249,14 @@ export function ItemPage({ itemId, board, fresh, now }: Props) {
             This item is not among the {board.items.length} tickets that were started last, so its state is not here.
           </p>
         )}
-        <p className="quiet">
-          All of it in words:{" "}
-          <code>
-            {PROGRAM} --project {projectId} status {itemId}
-          </code>
-        </p>
+        <p className="quiet">All of it in words:</p>
+        <Line command={commandFor(projectId, "status", itemId)} />
       </section>
       <div role="status">
-        {first !== undefined && first !== present && approvals && (
+        {/* That none is left is known only from an inbox that was read to its end. */}
+        {gone && (open.length > 0 || (approvals && allApprovals)) && (
           <Warning>
-            {present === undefined
+            {open.length === 0
               ? "The request that stood here no longer waits. Don't use its command any more."
               : "The request changed while this page was open. Below stands the new one. Read it again."}
           </Warning>

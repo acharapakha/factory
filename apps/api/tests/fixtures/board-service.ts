@@ -93,8 +93,8 @@ interface Asked {
 const DATA_LOSS = {
   rule: "stored_data",
   reason: "A revert does not bring the data back.",
-  subjects: ["db/2.sql"],
-  subjectCount: 1,
+  subjects: ["db/2.sql", "db/\u{fe0f}2.sql\n\t\u202e"],
+  subjectCount: 2,
 };
 const ASKED: readonly Asked[] = [
   { number: 2, hits: [DATA_LOSS] },
@@ -123,7 +123,9 @@ const TRICKY = Buffer.concat([
 const LONG = Buffer.from(
   `diff --git a/names.txt b/names.txt\n@@ -0,0 +1,6000 @@\n${Array.from({ length: 6_000 }, (_, index) => `+name ${index + 1}\n`).join("")}`,
 );
-const changeOf = (number: number) => (number === 2 ? TRICKY : LONG);
+const REPLACED = Buffer.from("diff --git a/db/2.sql b/db/2.sql\n@@ -1 +1 @@\n-select 1;\n+drop table invoices;\n");
+const changeOf = (number: number, scenario: string) =>
+  number !== 2 ? LONG : scenario === "changed" ? REPLACED : TRICKY;
 const WOULD = `MAKE A CRITICAL CHANGE. Nobody but you should approve it:
   A revert does not bring the data back. In: "db/2.sql"
 It would also:
@@ -140,7 +142,7 @@ function viewOf({ number, hits }: Asked, scenario: string): Approval {
     policyRevision: `pol-${number}${scenario === "changed" ? "-new" : ""}`,
   };
   const scopeDigest = approvalScopeDigest(scope);
-  const change = { ...diff, digest: digestOf(changeOf(number)) };
+  const change = { ...diff, digest: digestOf(changeOf(number, scenario)) };
   const mark = {
     variant: "other",
     digest: digest({ hits }),
@@ -189,7 +191,7 @@ export function boardFixture() {
   };
   // After "decided" the first one no longer waits. Its item goes on.
   const waiting = () =>
-    ["empty", "all-ended"].includes(scenario) ? [] : scenario === "decided" ? ASKED.slice(1) : ASKED;
+    ["empty", "all-ended"].includes(scenario) ? [] : scenario.startsWith("decided") ? ASKED.slice(1) : ASKED;
   const asked = (id: string | undefined) => ASKED.find(({ number }) => `appr-${number}` === id);
   type Binding = readonly [
     string,
@@ -203,7 +205,9 @@ export function boardFixture() {
         items:
           scenario === "empty"
             ? []
-            : ITEMS.map((told, index) => row(index + 1, told)).slice(scenario === "all-ended" ? 9 : 0),
+            : ITEMS.map((told, index) =>
+                row(index + 1, scenario === "stopping" && index === 1 ? { ...told, status: "stopping" } : told),
+              ).slice(scenario === "all-ended" ? 9 : 0),
         ...(["usual", "all-ended"].includes(scenario) && { next: "aXRlbS0x" }),
       }),
     ],
@@ -231,7 +235,7 @@ export function boardFixture() {
           };
         });
         const { next: _, ...rest } = page;
-        return { ...rest, entries };
+        return { ...rest, entries, ...(scenario === "decided-unread" && { next: "more" }) };
       },
     ],
     [
@@ -260,14 +264,14 @@ export function boardFixture() {
         const found = asked(entryId);
         if (!found || scenario === "no-change") throw new Error("The change is away");
         const { projectId, labels, provenanceRef, disclosureScopeRef } = viewOf(found, scenario);
-        const bytes = scenario === "other-change" ? Buffer.from("+something else\n") : changeOf(found.number);
+        const bytes = scenario === "other-change" ? Buffer.from("+something else\n") : changeOf(found.number, scenario);
         return {
           projectId,
           entryId,
           memberId: id,
           mediaType: "text/x-diff",
           byteCount: bytes.length,
-          digest: digestOf(changeOf(found.number)),
+          digest: digestOf(changeOf(found.number, scenario)),
           bytes: bytes.toString("base64"),
           labels,
           provenanceRef,

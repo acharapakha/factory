@@ -156,6 +156,13 @@ const byNeed = (a: OpenApproval, b: OpenApproval) =>
   Number(a.critical.state === "not_critical") - Number(b.critical.state === "not_critical") ||
   a.createdAt.localeCompare(b.createdAt);
 
+const OVER = ["stopping", "delivered", "closed", "failed", "cancelled"];
+/** The approvals that still wait. One of an item that ends or has ended is only not cleared away yet. */
+export function waiting({ items, approvals }: Board): readonly OpenApproval[] {
+  const over = new Set<string>(items.flatMap(({ status }) => (OVER.includes(status.status) ? [status.itemId] : [])));
+  return (approvals ?? []).filter(({ itemId }) => itemId === undefined || !over.has(itemId));
+}
+
 export interface ItemView {
   /** Absent for an item that is not in the list. */
   readonly card?: Card;
@@ -164,9 +171,10 @@ export interface ItemView {
   readonly open: readonly OpenApproval[];
 }
 /** One item and what waits for the owner on it. */
-export function itemOf({ items, approvals, allApprovals }: Board, itemId: string, now: number): ItemView {
+export function itemOf(board: Board, itemId: string, now: number): ItemView {
+  const { items, approvals, allApprovals } = board;
   const row = items.find(({ status }) => status.itemId === itemId);
-  const open = (approvals ?? []).filter((approval) => approval.itemId === itemId);
+  const open = waiting(board).filter((approval) => approval.itemId === itemId);
   if (!row) return { open };
   const card = cardOf(row, now, approvals !== null && allApprovals);
   const { pullRequest: pull } = row.progress;
@@ -179,9 +187,10 @@ export function itemOf({ items, approvals, allApprovals }: Board, itemId: string
 }
 
 /** Sorts what the factory said. An item whose approval is open stands on top and not a second time below. */
-export function viewOf({ items, approvals, allApprovals }: Board, now: number): View {
+export function viewOf(board: Board, now: number): View {
+  const { items, approvals, allApprovals } = board;
   const cards = items.map((row) => cardOf(row, now, approvals !== null && allApprovals));
-  const open = (approvals ?? [])
+  const open = waiting(board)
     .map((approval): ApprovalCard => {
       const card = cards.find(({ itemId }) => itemId === approval.itemId);
       return { ...approval, ...(card && { card }) };

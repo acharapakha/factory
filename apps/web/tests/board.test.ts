@@ -12,7 +12,7 @@ import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import { AxeBuilder } from "@axe-core/playwright";
-import { type Browser, chromium, type Page } from "playwright-core";
+import { type Browser, chromium, type Page, type Route } from "playwright-core";
 
 const MAIN = join(import.meta.dirname, "../src/main.ts");
 const LOGIN = "synthetic-alice";
@@ -228,6 +228,10 @@ test("all tabs share one question for as long as the factory takes", { timeout: 
 const sidewaysScroll = (page: Page) =>
   page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 
+/** The server's own answer to a question of the page. The browser adds one header that a forwarded question lacks. */
+const passed = async (route: Route) =>
+  route.fetch({ headers: { ...(await route.request().allHeaders()), "sec-fetch-site": "same-origin" } });
+
 /** The board in the installed browser, signed in: a download of one would cost more than all the rest. */
 async function opened(t: TestContext) {
   const board = await setup(t);
@@ -374,6 +378,7 @@ test("an item shows the exact change its approval is about, and no command once 
   await page.getByText("the content of 1 binary file").waitFor();
   await page.getByText(/^End of the change: \d+ bytes of commit [0-9a-f]{40}\.$/).waitFor();
   await page.getByText("db/2.sql", { exact: true }).waitFor();
+  await page.getByText("db/\\u{fe0f}2.sql\\u{a}\\u{9}\\u{202e}", { exact: true }).waitFor();
   await copy.press("Enter");
   await page.getByText("Copied.").waitFor();
   const command = "node apps/cli/src/main.ts --project proj-1 approve appr-2";
@@ -385,13 +390,54 @@ test("an item shows the exact change its approval is about, and no command once 
   assert.equal(await sidewaysScroll(page), 0);
   await clean();
 
-  // The request is replaced, then decided, while the page is open.
+  // The request is replaced while its first answer is still on its way. What stands here then belongs together.
+  const late = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  await page.route(
+    "**/data/approvals/appr-2",
+    async (route) => {
+      const old = await passed(route);
+      held.resolve();
+      await late.promise;
+      // The page has given this question up, so nobody may be left to answer.
+      await route.fulfill({ response: old }).catch(() => {});
+    },
+    { times: 1 },
+  );
+  await page.reload();
+  await held.promise;
   await board.answers("changed");
   await page.getByText("The request changed while this page was open.").waitFor();
   await copy.waitFor();
-  assert.notEqual(await digest.textContent(), before);
+  late.resolve();
+  await setTimeout(500);
+  const change = page.locator("section", { hasText: "The exact change" }).locator(".lines > div");
+  assert.deepEqual((await change.allTextContents()).slice(-2), ["-select 1;", "+drop table invoices;"]);
+  const after = await digest.textContent();
+  assert.notEqual(after, before);
+  await copy.press("Enter");
+  await page.getByText("Copied.").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command);
+  await page.getByText(command, { exact: true }).waitFor();
+
+  // One of the two answers says that no decision is possible: no command. Once both agree, it is back.
+  await page.route("**/data/approvals/appr-2", async (route) => {
+    const response = await passed(route);
+    await route.fulfill({ response, json: { ...(await response.json()), decidable: false } });
+  });
+  await page.reload();
+  await page.getByText("The factory takes no decision on this now.").waitFor();
+  assert.equal(await copy.count(), 0);
+  await page.unroute("**/data/approvals/appr-2");
+  await copy.waitFor();
+
+  // Gone from an inbox that was not read to its end is not gone.
+  const gone = page.getByText("The request that stood here no longer waits.");
+  await board.answers("decided-unread");
+  await page.getByText("Unknown: the inbox can't be read in full, so an approval may be waiting.").waitFor();
+  assert.equal(await gone.count(), 0);
   await board.answers("decided");
-  await page.getByText("The request that stood here no longer waits.").waitFor();
+  await gone.waitFor();
   assert.equal(await page.getByText("appr-2").count(), 0);
   assert.equal(await page.getByText("The exact change").count(), 0);
 
@@ -399,6 +445,18 @@ test("an item shows the exact change its approval is about, and no command once 
   await page.getByRole("link", { name: "Back to the board" }).press("Enter");
   await page.getByRole("heading", { level: 1, name: "Factory board" }).waitFor();
   assert.match(String(await page.evaluate(() => document.activeElement?.textContent)), /^EX-2 /);
+  await page.locator("summary").press("Enter");
+  await page.getByRole("link", { name: "EX-11" }).press("Enter");
+  await page.getByRole("link", { name: "Back to the board" }).press("Enter");
+  await page.getByRole("link", { name: "EX-11" }).waitFor();
+  assert.match(String(await page.evaluate(() => document.activeElement?.textContent)), /^EX-11 /);
+
+  // An item that is being cancelled needs nobody, even if its approval is not cleared away yet.
+  await board.answers("stopping");
+  const ending = page.getByRole("listitem").filter({ hasText: "EX-2" });
+  await ending.getByText("The item is being cancelled.").waitFor();
+  assert.equal(await ending.getByText("Needs you").count(), 0);
+  await page.getByRole("status").getByText("1 approval waits for you").waitFor({ state: "attached" });
 
   // No command when the change can't be read, is another one, can't be decided, or when nobody knows any more.
   const open = async () => {
@@ -428,8 +486,106 @@ test("an item shows the exact change its approval is about, and no command once 
   await board.answers("usual");
   await page.goto(`${board.address}/#/items/item-3`);
   await page.getByText("You have not seen the whole change here: 1002 lines are missing.").waitFor();
-  assert.equal(await page.getByText("Only the first 5000 of 6002 lines are here.").count(), 2);
+  assert.equal(await page.getByText("Only the first 5000 of 6002 lines are here.").count(), 1);
   assert.equal(await page.getByText("End of the change").count(), 0);
+  // The command that shows all of it stands before the one that decides.
+  const commands = (await page.locator("pre").allTextContents()).join("\n");
+  assert.ok(
+    commands.includes(" diff appr-3\n") && commands.indexOf(" diff appr-3") < commands.indexOf(" approve appr-3"),
+  );
+});
+
+// Why: whoever copies a command runs it. The page's address can come from any link, so no text may get into one that a
+// shell reads as more than a word.
+test("no command holds anything but IDs, wherever they come from", { timeout: 120_000 }, async (t) => {
+  const { board, page } = await opened(t);
+  await page.goto(board.address);
+  await page.getByLabel("One-time code").fill(board.newCode());
+  await page.keyboard.press("Enter");
+  await page.getByText("Critical change", { exact: true }).waitFor();
+  const commands = page.getByText("apps/cli/src/main.ts");
+  // The last ones look like item-2: a Cyrillic letter, a full-width digit, and a sign that nobody sees.
+  const bad = [
+    "x;id",
+    "$(id)",
+    "`id`",
+    "x|id",
+    "x&&id",
+    "x id",
+    "x%0Aid",
+    "-x",
+    "'x'",
+    '"x"',
+    "x>y",
+    "*",
+    "",
+    "x".repeat(129),
+  ];
+  bad.push("\u0456tem-2", "item-\uff12", "item-2\u200b");
+  for (const id of bad) {
+    await page.evaluate((hash) => {
+      location.hash = hash;
+    }, `#/items/${id}`);
+    await page.getByRole("heading", { name: "This address names no item" }).waitFor();
+    assert.equal(await commands.count(), 0, id);
+  }
+  // The same from an answer: as the approval's ID, and as the project's.
+  const usual = await page.evaluate(async () => {
+    const headers = { "X-Board-Key": localStorage.getItem("board-key") ?? "" };
+    return (await fetch("/data/board", { headers })).json();
+  });
+  let answer = usual;
+  await page.route("**/data/board", (route) => route.fulfill({ json: answer }));
+  const refused = page.getByText("No command can stand here");
+  for (const id of ["x\nid", ...bad.filter((each) => each !== "")]) {
+    const approvals = usual.approvals.map(({ itemId: _, ...approval }: object & { itemId: string }) => ({
+      ...approval,
+      approvalId: id,
+    }));
+    for (answer of [
+      { ...usual, approvals: approvals.slice(0, 1) },
+      { ...usual, projectId: id },
+    ]) {
+      await page.goto(`${board.address}/#/`);
+      await page.reload();
+      await refused.first().waitFor();
+      const left = await commands.allTextContents();
+      assert.ok(
+        left.every((line) => line === "node apps/cli/src/main.ts --project proj-1 list"),
+        left.join("\n"),
+      );
+    }
+  }
+});
+
+// Why: a wait that the page doesn't know stands there as "State unknown", although the factory knows it.
+test("the board has words for every kind of wait that the factory gives", { timeout: 60_000 }, async (t) => {
+  const text = (path: string) => readFileSync(join(import.meta.dirname, "../../..", path), "utf8");
+  // The contract's list is open, so the server can give one that the contract doesn't name.
+  const named = /^\s+enum: \[(.*)\]$/m.exec(text("packages/contracts/schemas/work/WorkProgress.schema.yaml"))?.[1];
+  const given = [...text("apps/api/src/bindings/work.ts").matchAll(/\bkind: "(\w+)"/g)].flatMap(
+    ([, kind]) => kind ?? [],
+  );
+  assert.ok(named && given.length > 0);
+  const kinds = [...new Set([...named.split(", "), ...given])];
+  const { board, page } = await opened(t);
+  let kind = "";
+  await page.route("**/data/board", async (route) => {
+    const response = await passed(route);
+    if (!response.ok()) return route.fulfill({ response });
+    const { items, ...rest } = await response.json();
+    const progress = { ...items[0].progress, waitsFor: { kind } };
+    return route.fulfill({ response, json: { ...rest, items: [{ ...items[0], progress }] } });
+  });
+  await page.goto(board.address);
+  await page.getByLabel("One-time code").fill(board.newCode());
+  await page.keyboard.press("Enter");
+  const unknown = page.getByRole("heading", { name: "State unknown" });
+  for (kind of [...kinds, "from_a_newer_server"]) {
+    await page.reload();
+    await page.getByRole("link", { name: "EX-1" }).waitFor();
+    assert.equal(await unknown.count(), kinds.includes(kind) ? 0 : 1, kind);
+  }
 });
 
 // Why: the terminal and the page must show the same change alike. A client app can't import the other one's file.

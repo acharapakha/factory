@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import type { ApprovalDetail, Board, ReadProblem } from "../reads.ts";
+import type { ApprovalDetail, Board, OpenApproval, ReadProblem } from "../reads.ts";
+import { isId } from "./commands.ts";
 
 /** `offline`: the board's own server does not answer. */
 export type Problem = ReadProblem | "offline";
@@ -74,6 +75,7 @@ export type Asked =
   { readonly state: "loading" | "unreadable" } | { readonly state: "read"; readonly detail: ApprovalDetail };
 
 async function askApproval(approvalId: string, signal: AbortSignal): Promise<ApprovalDetail | undefined> {
+  if (!isId(approvalId)) return undefined;
   try {
     const response = await get(`/data/approvals/${approvalId}`, signal);
     return response.ok ? await response.json() : undefined;
@@ -82,8 +84,11 @@ async function askApproval(approvalId: string, signal: AbortSignal): Promise<App
   }
 }
 
-/** Reads the approval that has this digest. An answer about another one is never given out as this one. */
-export function useApproval(approvalId: string, scopeDigest: string): Asked {
+/**
+ * Reads the approval that has this digest. An answer about another one is never given out as this one. It reads again
+ * when the board says something else about whether a decision is possible, until both say the same.
+ */
+export function useApproval({ approvalId, scopeDigest, decidable }: OpenApproval): Asked {
   const [asked, set] = useState<Asked>({ state: "loading" });
   useEffect(() => {
     const over = new AbortController();
@@ -91,10 +96,14 @@ export function useApproval(approvalId: string, scopeDigest: string): Asked {
     const go = async () => {
       const detail = await askApproval(approvalId, AbortSignal.any([over.signal, AbortSignal.timeout(WITHIN_MS)]));
       if (over.signal.aborted) return;
-      const same = detail?.scopeDigest === scopeDigest && detail.pending;
+      const same = detail?.approvalId === approvalId && detail.scopeDigest === scopeDigest && detail.pending;
       set(same ? { state: "read", detail } : { state: "unreadable" });
       // The digest covers the rest, so one full answer stays true.
-      const whole = same && detail.change.state !== "unreadable" && detail.critical.state !== "unknown";
+      const whole =
+        same &&
+        detail.decidable === decidable &&
+        detail.change.state !== "unreadable" &&
+        detail.critical.state !== "unknown";
       if (!whole) timer = setTimeout(go, EVERY_MS);
     };
     void go();
@@ -102,7 +111,7 @@ export function useApproval(approvalId: string, scopeDigest: string): Asked {
       over.abort();
       clearTimeout(timer);
     };
-  }, [approvalId, scopeDigest]);
+  }, [approvalId, scopeDigest, decidable]);
   return asked;
 }
 

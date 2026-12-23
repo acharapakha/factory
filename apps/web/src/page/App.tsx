@@ -2,22 +2,23 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { type ReactNode, useEffect, useRef } from "react";
 import type { Board } from "../reads.ts";
+import { commandFor, isId } from "./commands.ts";
 import { type Problem, useBoard, useNow } from "./connection.ts";
 import { ItemPage } from "./ItemPage.tsx";
 import {
   CriticalWord,
   clock,
+  focusLinkTo,
   Heading,
-  linkTo,
+  Line,
   PROBLEMS,
-  PROGRAM,
   PullRequest,
   Since,
   StateWord,
   useItemId,
 } from "./parts.tsx";
 import { SignIn } from "./SignIn.tsx";
-import { type ApprovalCard, age, type Card, viewOf } from "./view.ts";
+import { type ApprovalCard, age, type Card, viewOf, waiting } from "./view.ts";
 
 /** An answer older than this no longer says how it is now. */
 const FRESH_MS = 60_000;
@@ -47,7 +48,7 @@ function Approval({ approval, projectId, now }: { approval: ApprovalCard; projec
       <Since word="Asked" at={createdAt} now={now} />
       <PullRequest {...card} />
       {itemId === undefined ? (
-        <pre>{`${PROGRAM} --project ${projectId} approve ${approvalId}`}</pre>
+        <Line command={commandFor(projectId, "approve", approvalId)} />
       ) : (
         <p>Open it to see the exact change and the command that decides it.</p>
       )}
@@ -177,13 +178,13 @@ function BoardPage({ board, fresh, now }: { board: Board; fresh: boolean; now: n
       {unknown.length > 0 && <Group title="State unknown" none="" count="" cards={unknown} now={now} />}
       <Ended cards={ended} now={now} />
       {board.older && (
-        <p className="quiet">
-          Only the {board.items.length} tickets that were started last are here. {OLDER} This lists the same ones and
-          ends with the command for the next older ones:{" "}
-          <code>
-            {PROGRAM} --project {board.projectId} list
-          </code>
-        </p>
+        <section>
+          <p className="quiet">
+            Only the {board.items.length} tickets that were started last are here. {OLDER} This lists the same ones and
+            ends with the command for the next older ones:
+          </p>
+          <Line command={commandFor(board.projectId, "list")} />
+        </section>
       )}
     </>
   );
@@ -192,11 +193,11 @@ function BoardPage({ board, fresh, now }: { board: Board; fresh: boolean; now: n
 function Shown({ board, problem, now }: { board: Board; problem: Problem | undefined; now: number }) {
   const itemId = useItemId();
   const fresh = problem === undefined && now - Date.parse(board.asOf) < FRESH_MS;
-  const open = board.approvals?.length ?? 0;
+  const open = waiting(board).length;
   // Whoever comes back to the board goes on where they left it.
   const left = useRef(itemId);
   useEffect(() => {
-    if (itemId === undefined && left.current !== undefined) linkTo(left.current)?.focus();
+    if (itemId === undefined && left.current !== undefined) focusLinkTo(left.current);
     left.current = itemId;
   }, [itemId]);
   const Name = itemId === undefined ? "h1" : "p";
@@ -228,6 +229,11 @@ function Shown({ board, problem, now }: { board: Board; problem: Problem | undef
         )}
         {itemId === undefined ? (
           <BoardPage board={board} fresh={fresh} now={now} />
+        ) : !isId(itemId) ? (
+          <>
+            <a href="#/">Back to the board</a>
+            <h1>This address names no item</h1>
+          </>
         ) : (
           <ItemPage key={itemId} itemId={itemId} board={board} fresh={fresh} now={now} />
         )}

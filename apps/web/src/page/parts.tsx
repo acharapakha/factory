@@ -1,5 +1,5 @@
 // What the board and the page of an item both show.
-import { useSyncExternalStore } from "react";
+import { type ReactNode, useSyncExternalStore } from "react";
 import type { Critical } from "../reads.ts";
 import type { Problem } from "./connection.ts";
 import { age, type Card, looks, type State } from "./view.ts";
@@ -95,13 +95,26 @@ export function CriticalWord({ critical }: { readonly critical: Critical }) {
   }
 }
 
-export const PROGRAM = "node apps/cli/src/main.ts";
+export const Warning = ({ children }: { readonly children: ReactNode }) => <p className="warn">{children}</p>;
+/** A command to copy. Where there can be none, the page says so and shows nothing of what stood there. */
+export const Line = ({ command }: { readonly command: string | undefined }) =>
+  command === undefined ? (
+    <Warning>No command can stand here: an ID in it doesn't have the form of an ID.</Warning>
+  ) : (
+    <pre>{command}</pre>
+  );
+
 const ITEM = "#/items/";
 const itemLink = (itemId: string) => `${ITEM}${itemId}`;
 /** The item that the page's address names. */
 const itemIn = (hash: string) => (hash.startsWith(ITEM) ? hash.slice(ITEM.length) : undefined);
-export const linkTo = (itemId: string) =>
-  document.querySelector<HTMLElement>(`a[href="${itemLink(CSS.escape(itemId))}"]`);
+/** Puts the focus on the link to an item, also when the part of the board that holds it is folded. */
+export function focusLinkTo(itemId: string) {
+  const link = document.querySelector<HTMLElement>(`a[href="${itemLink(CSS.escape(itemId))}"]`);
+  const folded = link?.closest("details");
+  if (folded) folded.open = true;
+  link?.focus();
+}
 
 const onHash = (changed: () => void) => {
   addEventListener("hashchange", changed);

@@ -36,14 +36,16 @@ const KEY_HEADER = "x-board-key";
 /** The shape of an ID in the factory's contracts. */
 const APPROVAL = /^\/data\/approvals\/([A-Za-z0-9][A-Za-z0-9._:~-]{0,127})$/;
 
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
 /**
- * Every text that the page gets, with the signs written out that a browser would hide or that turn a text around.
- * JSON already writes a line's end as two plain signs, so only signs inside a text are left to find.
+ * Every text that the page gets, with each sign written out that a browser hides, that ends a line or that turns a text
+ * around. So a file's name can't look like another one. A text of several lines is sent as a list of them.
  */
 const written = (body: object): string =>
-  JSON.stringify(body).replace(
-    /[\p{Cc}\p{Cf}\u2028\u2029]/gu,
-    (sign) => `\\\\u{${sign.codePointAt(0)?.toString(16) ?? ""}}`,
+  JSON.stringify(body, (_, value: unknown) =>
+    typeof value === "string"
+      ? value.replace(UNSEEN, (sign) => `\\u{${sign.codePointAt(0)?.toString(16) ?? ""}}`)
+      : value,
   );
 
 async function codeIn(request: IncomingMessage): Promise<string | undefined> {

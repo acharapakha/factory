@@ -48,7 +48,10 @@ export interface ApprovalDetail {
   readonly scopeDigest: string;
   readonly pending: boolean;
   readonly title: string;
-  readonly would: string;
+  /** Whether this answer says so, too. That of the board can be older or newer. */
+  readonly decidable: boolean;
+  /** One fact per line. */
+  readonly would: readonly string[];
   readonly untrusted: boolean;
   readonly critical: Critical;
   readonly steps: readonly {
@@ -105,6 +108,9 @@ function shownChange(commit: string, bytes: Uint8Array): Change {
   return { state: "shown", commit, byteCount: bytes.length, lines, leftOut, writtenOut, binaryFiles };
 }
 
+const decidable = ({ actions }: ApprovalView) =>
+  actions.some(({ operationId }) => operationId === "SubmitApprovalDecision");
+
 function shorten(text: string): string {
   const signs = [...text];
   return signs.length > TITLE_LIMIT ? `${signs.slice(0, TITLE_LIMIT).join("")}…` : text;
@@ -152,7 +158,7 @@ export function boardReads(
         createdAt,
         critical,
         scopeDigest: view.scope.scopeDigest,
-        decidable: view.actions.some(({ operationId }) => operationId === "SubmitApprovalDecision"),
+        decidable: decidable(view),
       });
     }
     marks = seen;
@@ -205,7 +211,8 @@ export function boardReads(
         scopeDigest: scope.scopeDigest,
         pending: view.state === "pending",
         title: view.title,
-        would: view.consequences.approve,
+        decidable: decidable(view),
+        would: view.consequences.approve.split("\n"),
         untrusted: view.labels.untrusted || bundle.labels.untrusted,
         critical,
         steps: scope.steps.map(({ stepId, action, targetRef, artifactRevision, conditions }) => ({
