@@ -80,14 +80,18 @@ function waitTold(
     : undefined;
 }
 
-const WORK: Readonly<Record<string, string>> = { implement: "the change", validate: "the check of the change" };
+/** A map and no object: a stage can have any name, also that of something every object has. */
+const WORK = new Map([
+  ["implement", "the change"],
+  ["validate", "the check of the change"],
+]);
 
 const NO_ANSWER = "It can't be answered here or in the terminal yet.";
 
 function agentTold({ status: { tasks, stage } }: Row): Told {
   if (!stage) return ["unknown", "The work runs. Its present step is unknown."];
   if (stage.stageId === "ship") return ["working", "The factory prepares or ships the change."];
-  const work = WORK[stage.stageId] ?? `the step "${stage.stageId}"`;
+  const work = WORK.get(stage.stageId) ?? `the step "${stage.stageId}"`;
   if (tasks.variant === "unknown") return ["waiting", `No agent is recorded at work on ${work} yet.`];
   const phases = tasks.items.flatMap(({ run }) => (run ? [run.phase] : []));
   const has = (...wanted: string[]) => phases.some((phase) => wanted.includes(phase));

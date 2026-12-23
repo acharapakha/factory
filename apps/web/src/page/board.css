@@ -281,6 +281,11 @@ main > [role="status"]:empty {
   max-width: 80ch;
   padding-left: 17px;
 }
+/* Two names can differ in white space alone. */
+.files code,
+.subjects code {
+  white-space: pre-wrap;
+}
 .subjects {
   padding-left: 17px;
 }

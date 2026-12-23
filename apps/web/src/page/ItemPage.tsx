@@ -1,6 +1,7 @@
 import { Button } from "@astryxdesign/core/Button";
 import { memo, useEffect, useRef, useState } from "react";
 import type { ApprovalDetail, Board, Change, OpenApproval } from "../reads.ts";
+import { filesNamed, warningsIn } from "./card-lines.ts";
 import { commandFor } from "./commands.ts";
 import { useApproval } from "./connection.ts";
 import { type DiffLine, readDiff } from "./diff.ts";
@@ -42,17 +43,23 @@ const Lines = ({ rows }: { readonly rows: readonly Row[] }) => (
   </div>
 );
 
-/** The factory's own lines about what stands between this change and the merge. Text from others is never at the start. */
-const isOpenPoint = (line: string) => /^(Checks now|Not checked|No second agent)\b/.test(line);
-function OpenPoints({ would }: { readonly would: readonly string[] }) {
-  const points = would.filter(isOpenPoint);
+/** What the owner has to know before a decision: each warning of the request, and whether it fits the change. */
+function OpenPoints({ detail: { would, critical, change } }: { readonly detail: ApprovalDetail }) {
+  const warns = warningsIn(would, critical.state === "critical");
+  const points = would.filter((_, index) => warns[index]);
+  const named = filesNamed(would);
+  if (change.state === "shown" && named !== change.fileCount)
+    points.push(
+      `The request ${named === undefined ? "doesn't say how many files it changes" : `speaks of ${named} changed files`}, and the change has ${change.fileCount}. Don't approve it before you know why.`,
+    );
   if (points.length === 0) return null;
   return (
     <div className="warn">
       <strong>Know this before you decide</strong>
       <ul className="points">
-        {points.map((point) => (
-          <li key={point}>{point}</li>
+        {points.map((point, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the points never change places
+          <li key={index}>{point}</li>
         ))}
       </ul>
     </div>
@@ -135,6 +142,7 @@ const ExactChange = memo(({ change, itemId, request }: { readonly change: Change
 
 const Request = memo(({ detail }: { readonly detail: ApprovalDetail }) => {
   const { title, would, untrusted, critical, steps, evidence } = detail;
+  const warns = warningsIn(would, critical.state === "critical");
   return (
     <>
       <h3>{title}</h3>
@@ -151,10 +159,10 @@ const Request = memo(({ detail }: { readonly detail: ApprovalDetail }) => {
           ])}
         </ul>
       )}
-      <OpenPoints would={would} />
+      <OpenPoints detail={detail} />
       <h4>Approving would</h4>
       {untrusted && <p>Parts of this come from the ticket and the agent. They stand in quotes.</p>}
-      <Lines rows={would.map((text) => ({ text, ...(isOpenPoint(text) && { sign: "!" }) }))} />
+      <Lines rows={would.map((text, index) => ({ text, ...(warns[index] && { sign: "!" }) }))} />
       <details>
         <summary>Steps and evidence</summary>
         <Lines
@@ -181,7 +189,7 @@ interface DecideProps {
 }
 /** The command stands here only while the request waits as far as anyone knows, and its change can be read. */
 function Decide({ detail, decidable, fresh, line }: DecideProps) {
-  const { change, critical, scopeDigest, would } = detail;
+  const { change, critical, scopeDigest } = detail;
   if (!fresh) return <Warning>Whether this still waits is unknown at the moment, so no command stands here.</Warning>;
   if (!decidable || !detail.decidable)
     return <Warning>The factory takes no decision on this now. The text above says why, if it is known.</Warning>;
@@ -197,7 +205,7 @@ function Decide({ detail, decidable, fresh, line }: DecideProps) {
         </>
       )}
       {critical.state !== "not_critical" && <CriticalWord critical={critical} />}
-      <OpenPoints would={would} />
+      <OpenPoints detail={detail} />
       <p>Run this in the factory's repository. It shows the request again and asks before it approves.</p>
       <Command command={line("approve")} label="Copy the command" />
       <p>It must ask about this digest. If it names another one, the request has changed: don't approve it.</p>
@@ -272,11 +280,16 @@ export function ItemPage({ itemId, board, fresh, now }: Props) {
   useEffect(() => {
     document.title = `${name} · Factory board`;
   }, [name]);
-  // What stood here first. Whoever read it has to hear that it is gone.
-  const [first, setFirst] = useState<string>();
+  // What stood here just before. Whoever read it has to hear that it is gone. That none is left is known only from an
+  // inbox that was read to its end.
   const present = open.map(({ approvalId, scopeDigest }) => `${approvalId} ${scopeDigest}`);
-  if (first === undefined && present[0] !== undefined) setFirst(present[0]);
-  const gone = first !== undefined && !present.includes(first);
+  const known = present.length > 0 || (approvals !== null && allApprovals);
+  const [seen, setSeen] = useState<{ readonly now: readonly string[]; readonly gone?: string }>({ now: [] });
+  if (known && present.join() !== seen.now.join()) {
+    const gone = [...seen.now, seen.gone].find((each) => each !== undefined && !present.includes(each));
+    setSeen({ now: present, ...(gone !== undefined && { gone }) });
+  }
+  const { gone } = seen;
   return (
     <>
       <a href="#/">Back to the board</a>
@@ -312,8 +325,7 @@ export function ItemPage({ itemId, board, fresh, now }: Props) {
         <Line command={commandFor(projectId, "status", itemId)} />
       </section>
       <div role="status">
-        {/* That none is left is known only from an inbox that was read to its end. */}
-        {gone && (open.length > 0 || (approvals && allApprovals)) && (
+        {gone !== undefined && known && (
           <Warning>
             {open.length === 0
               ? "The request that stood here no longer waits. Don't use its command any more."
