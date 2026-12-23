@@ -260,5 +260,5 @@ export async function projectCommand(
     copy: copyFromGitHub,
     ...outside,
   });
-  return `Project ${projectId} is active. Add it to FACTORY_PROJECTS and restart the worker and the runner: they read it only at their start.`;
+  return `Project ${projectId} is active. A worker and a runner that already run must be started again: they read it only at their start.`;
 }

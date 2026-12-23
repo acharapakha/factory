@@ -1,6 +1,6 @@
 // The factory's own programs with a stand-in for GitHub and one for the ticket tracker. scripts/first-ticket.live.ts
 // starts them in place of the real entries. Everything else is what the owner runs.
-//   node scripts/first-ticket-program.ts setup <project file> | api | worker
+//   node scripts/first-ticket-program.ts setup <project file> | api | worker | up
 
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -11,6 +11,7 @@ import { fileTicketSource } from "../apps/api/tests/stand-ins/ticket-source.ts";
 import { serve as serveWork } from "../apps/worker/src/bindings/service.ts";
 import { parseWorkerConfig } from "../apps/worker/src/bindings/worker.ts";
 import { diskCodeHost } from "../apps/worker/tests/stand-ins/code-host.ts";
+import { places, up } from "../deploy/local/factory.ts";
 
 /** The other side of the network: the repository, its pull requests and the tickets. */
 const outside = process.env.FIRST_TICKET_OUTSIDE ?? "";
@@ -46,6 +47,17 @@ try {
         mirrorRepository: async ({ branch, path }) => ({ ok: true, value: { revision: copy(branch, path) } }),
       }),
     });
+  else if (name === "up")
+    // The whole start as the owner runs it. Only the first copy of the repository doesn't come from GitHub.
+    await up(places(), process.env, (program) =>
+      program.name === "project setup"
+        ? {
+            ...program,
+            command: [process.execPath, import.meta.filename, "setup", ...program.command.slice(4)],
+            env: { ...program.env, FIRST_TICKET_OUTSIDE: outside },
+          }
+        : program,
+    );
   else throw new Error("Unknown program");
 } catch (error) {
   console.error(name === "setup" ? setupMessage(error) : error);

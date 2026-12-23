@@ -296,6 +296,11 @@ const OWNER_STEPS: readonly { file(at: Places): string; how(at: Places): string 
 export function readProject(at: Places): Project | string[] {
   const file = projectFile(at);
   const text = readFileSync(file, "utf8");
+  // A value of the example that nobody replaced would be refused only after the whole stack had started.
+  const left = text
+    .split("\n")
+    .flatMap((line, index) => (/<[^>]+>/.test(line.replace(/(^|\s)#.*$/, "")) ? [index + 1] : []));
+  if (left.length > 0) return [`${file} still has the example's values in angle brackets, in line ${left.join(", ")}.`];
   const value = (name: string) =>
     new RegExp(`^${name}:[ \\t]*["']?([^\\s"'#]+)["']?[ \\t]*(?:#.*)?$`, "m").exec(text)?.[1];
   const [projectId, profileId, model, effort] = ["projectId", "profileId", "model", "effort"].map(value);
@@ -559,7 +564,12 @@ async function ownerLogin({ logins }: Places, env: NodeJS.ProcessEnv): Promise<s
   return token;
 }
 
-async function up(at: Places, env: NodeJS.ProcessEnv): Promise<void> {
+/** Starts everything and stops it on a signal. A rehearsal changes how a program reaches the outside world. */
+export async function up(
+  at: Places,
+  env: NodeJS.ProcessEnv,
+  rehearse: (program: Program) => Program = (program) => program,
+): Promise<void> {
   const say = (line: string) => console.log(line);
   await onlyStart();
   const docker = (await ask("docker", ["info", "--format", "{{.ServerVersion}}"], forDocker(env))) !== undefined;
@@ -586,7 +596,7 @@ async function up(at: Places, env: NodeJS.ProcessEnv): Promise<void> {
   await save([]);
   try {
     await supervise({
-      programs: plan(at, stack, found.machine, env, { stackRuns: state === "up", token }),
+      programs: plan(at, stack, found.machine, env, { stackRuns: state === "up", token }).map(rehearse),
       signal: stop.signal,
       report: say,
       running: save,

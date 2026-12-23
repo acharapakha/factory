@@ -240,7 +240,7 @@ async function open(who: keyof typeof services, projectId: ProjectId, instance =
 test("a second run changes nothing, and only the project's own services can read it", async () => {
   const [first, second] = [project("first"), project("second")];
   const said = await first.run();
-  assert.match(said, /restart the worker and the runner/);
+  assert.match(said, /worker and a runner that already run must be started again/);
   assert.ok(said.includes(first.projectId));
   const once = await rows(first.projectId);
   assert.equal(await first.run(), said);

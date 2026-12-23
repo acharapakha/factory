@@ -4,33 +4,19 @@
 
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
 import { seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
-import { type Machine, places, plan, prepare, readProject, readStack } from "../deploy/local/factory.ts";
+import { type Machine, plan, prepare, readProject, readStack } from "../deploy/local/factory.ts";
 import { type Program, supervise } from "../deploy/local/supervisor.ts";
+import { ACCOUNT, emptyHome, inRepository, installClaude, ownerSteps, repository } from "./first-ticket-machine.ts";
 
-const repository = realpathSync(join(import.meta.dirname, ".."));
-const inRepository = (path: string) => join(repository, path);
-const ACCOUNT = "owner@example.invalid";
 const run = promisify(execFile);
-
-async function freePort(): Promise<string> {
-  const server = createServer().listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  assert.ok(address && typeof address === "object");
-  server.close();
-  await once(server, "close");
-  return String(address.port);
-}
 
 /** Asks again until the answer is there. Another process gives it, so there is nothing to wait on. */
 async function until<T>(what: string, within: number, ask: () => Promise<T | undefined> | T | undefined): Promise<T> {
@@ -49,81 +35,21 @@ function codeOf(seed: Buffer): string {
   return String((mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0");
 }
 
-/** A machine as its owner leaves it before the first start, with the outside world in a folder. */
+/** A machine with the owner's three steps done, and the outside world in a folder. */
 async function machine(t: TestContext) {
-  const user = realpathSync(mkdtempSync(join(tmpdir(), "first-ticket-")));
-  t.after(() => rmSync(user, { recursive: true, force: true }));
-  const names = ["POSTGRES", "TEMPORAL", "TEMPORAL_UI", "NATS", "OTLP_GRPC", "OTLP_HTTP", "JAEGER_UI"];
-  const ports: Record<string, string> = {};
-  for (const name of names) ports[`${name}_PORT`] = await freePort();
-  const env = {
-    ...process.env,
-    ...ports,
-    HOME: user,
-    // The stand-in for Claude is found first, so no part can start the real one.
-    PATH: `${user}:${process.env.PATH}`,
-    COMPOSE_PROJECT_NAME: `first-ticket-${randomBytes(4).toString("hex")}`,
-    COMPOSE_ENV_FILES: "/dev/null",
-  };
+  const { user, env, outside, at } = await emptyHome(t);
   const node = async (...args: string[]) =>
     (await run(process.execPath, args, { cwd: repository, env: { ...env, FACTORY_LOGIN_ROOT: at.logins } })).stdout;
-  const at = places(join(user, ".factory"));
   await node("deploy/local/factory.ts", "secrets");
+  const { secret, account, approvalCode, project: writeProject } = ownerSteps(at);
+  for (const step of [account, approvalCode, writeProject]) step();
 
-  // The owner's three steps.
-  const secret = randomBytes(20);
-  const write = (path: string, text: string) => writeFileSync(path, text, { mode: 0o600 });
-  write(join(at.runner, "account"), `${ACCOUNT}\n`);
-  mkdirSync(join(at.secrets, "stepup"), { mode: 0o700 });
-  const recoveryHashes = [randomBytes(32).toString("hex")];
-  write(
-    join(at.secrets, "stepup/owner"),
-    JSON.stringify({ version: 1, seedHex: secret.toString("hex"), recoveryHashes }),
-  );
-  const example = readFileSync(inRepository("deploy/local/project.example.yaml"), "utf8");
-  const values: [RegExp, string][] = [
-    [/<uuid>/g, randomUUID()],
-    [/<a model[^>]*>/g, "a-model"],
-    [/<team ID>/g, "team-1"],
-    [/<account[^>]*>/g, "octo"],
-    [/<owner>:<repository>/g, "octo:widget"],
-    [/<organization ID>:<organization name>/g, "organization:example"],
-  ];
-  write(
-    join(at.home, "project.yaml"),
-    values.reduce((text, [from, to]) => text.replaceAll(from, to), example),
-  );
-
-  const outside = join(user, "outside");
-  mkdirSync(outside);
   const repo = { owner: "octo", name: "widget", defaultBranch: "main" };
   await seedRepository({ folder: outside, repo }, { "greeting.txt": "Hello\n" }, "sha1");
   const ticket = { identifier: "EX-1", teamId: "team-1", title: "Greet the world", description: "Say hello to all." };
   writeFileSync(join(outside, "tickets.json"), JSON.stringify([ticket]));
 
-  // The installed Claude program. The first real turn hangs until the runner that started it is gone.
-  const claude = join(user, "claude");
-  const control = join(user, "control.json");
-  const turns = join(user, "turns");
-  const work = { path: "greeting.txt", old_text: "Hello", new_text: "Hello, world", message: "Greet the world" };
-  writeFileSync(control, JSON.stringify({ version: "2.1.356", scenario: "completed", leaks: [], work }));
-  writeFileSync(
-    claude,
-    `#!${process.execPath}
-import { appendFileSync, existsSync } from "node:fs";
-const args = process.argv.slice(2);
-if (args.includes("--mcp-config") && !args.includes("--no-session-persistence") && !process.env.CLAUDE_CONFIG_DIR) {
-  const first = !existsSync(${JSON.stringify(turns)});
-  appendFileSync(${JSON.stringify(turns)}, "turn\\n");
-  if (first) while (process.ppid !== 1) await new Promise((next) => setTimeout(next, 100));
-  if (first) process.exit(1);
-}
-process.argv.splice(1, 1, ${JSON.stringify(inRepository("packages/connectors/runtime-claude/tests/acting-claude.ts"))}, ${JSON.stringify(control)});
-await import(process.argv[1]);
-`,
-    { mode: 0o700 },
-  );
-
+  const { claude, turns } = installClaude(user);
   const docker = (...args: string[]) =>
     execFileSync("docker", args, { cwd: inRepository("deploy/local"), env, encoding: "utf8" });
   const image = docker("image", "inspect", "sandbox-base:local", "--format", "{{index .RepoDigests 0}}").trim();

@@ -298,7 +298,14 @@ test("the project file gives the runner's settings, and a missing line is named"
   const at = { ...places(user), home: user };
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8");
   const write = (text: string) => writeFileSync(join(user, "project.yaml"), text);
-  write(example.replace("<uuid>", PROJECT).replace(/<a model[^>]*>/, "a-model"));
+  write(example);
+  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 17, /);
+  write(
+    example
+      .replace("<uuid>", PROJECT)
+      .replace(/<a model[^>]*>/, "a-model")
+      .replace(/<[^>]*>/g, "x"),
+  );
   assert.deepEqual(readProject(at), { ...machine.project, file: join(user, "project.yaml") });
   write("projectId: x\n");
   assert.match(String(readProject(at)), /needs the lines/);
