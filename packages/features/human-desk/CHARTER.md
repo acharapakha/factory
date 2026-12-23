@@ -5,7 +5,7 @@ purpose: Coordinate human-only steps, ask the owner for approvals, and decide de
 owner: core
 imports: []
 tables:
-  owns: [citations, approvals, step_up_challenges, release_receipts, privileged_grants]
+  owns: [citations, approvals, step_up_challenges, release_receipts]
 external:
   - name: "@temporalio/workflow"
     verdict: direct
@@ -82,7 +82,7 @@ observation can prove completion. An owner decline or the final withdrawal cance
 
 ### Approvals
 
-- `approvalActivities({ context, review, actor, servingBuild, clock })` from `./activities` implements `approval.request.v1`. `review(projectId, assessmentRef)` returns the gate's own record. A request that differs from that record, or whose operation has moved on, is refused for good. A repeat returns the stored state.
+- `approvalActivities({ context, actor, servingBuild, clock })` from `./activities` implements `approval.request.v1`. A request that differs from the gate's stored assessment, or whose operation has moved on, is refused for good. A repeat returns the stored state.
 - `voidApproval(context, approvalId, cause)` from `./activities` withdraws an approval that no step has used up. Call it with `item_cancelled` when an item ends.
 - `approvalApi({ resolve, owner, stepUp, servingBuild })` from `./api` gives `get`, `inbox`, `issueChallenge`, `readChallenge` and `decide`. Each returns a value or a problem code. Unknown, foreign and forbidden approvals all give `access_denied`.
   - The card is plain text with one fact per line. Text from outside is quoted and its control and direction characters are written out. When the operation, its digests or the complete file list can't be matched to the approval, the card offers no action and an approval is refused.

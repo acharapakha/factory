@@ -17,6 +17,7 @@ import {
   validateRunId,
 } from "@acharapakha/factory-contracts";
 import { digest, type JsonValue, verifyApprovalScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { StorageRefusal } from "../errors.ts";
 import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 
@@ -32,6 +33,8 @@ export interface StoredApproval {
   bindingDigest: Digest;
   previousApprovalId: string | null;
   successorApprovalId: string | null;
+  /** Database time in milliseconds. Set exactly when the state is `voided`, whose cause is in the state. */
+  voidedAt: number | null;
   approver: ActorRef | null;
   bundle: ApprovalEvidenceBundle | null;
   openedAt: number;
@@ -42,7 +45,7 @@ export function waiter(itemId: unknown, runId: unknown, assignmentId: unknown): 
     if (runId === null && assignmentId === null) return { kind: "item", itemId };
     if (validateRunId(runId) && validateAssignmentId(assignmentId)) return { kind: "run", itemId, runId, assignmentId };
   }
-  throw new Error("Invalid approval waiter");
+  throw new StorageRefusal("invalid_request", "approval waiter");
 }
 function state(scope: ApprovalScope, tag: unknown, cause: unknown): ApprovalState {
   if (
@@ -95,8 +98,11 @@ function decode(r: Readonly<Record<string, unknown>>): StoredApproval {
     !(bundle === null || (typeof r.project_id === "string" && validBundle(bundle, scope, r.project_id)))
   )
     throw new Error("Invalid stored approval");
+  const voidedAt = r.voided_at === null ? null : counter(r.voided_at);
+  if ((voidedAt !== null) !== (r.state === "voided")) throw new Error("Invalid stored approval");
   return {
     state: state(scope, r.state, r.void_cause),
+    voidedAt,
     waiter: waiter(r.item_id, r.run_id, r.assignment_id),
     previousApprovalId,
     successorApprovalId,
@@ -137,7 +143,8 @@ export const open = declare<
 );
 export const update = declare<[string, string, string | null, string | null, string | null, string | null], Waiter>(
   "callback",
-  `update public.approvals set changed_at=${ms},state=$2,void_cause=$3,approver=coalesce(approver,$4),decision=coalesce(decision,$5),challenge_id=coalesce(challenge_id,$6)
+  `update public.approvals set changed_at=${ms},voided_at=case when $2::varchar='voided' then ${ms} end,
+ state=$2,void_cause=$3,approver=coalesce(approver,$4),decision=coalesce(decision,$5),challenge_id=coalesce(challenge_id,$6)
  where approval_id=$1 and ($2::varchar<>'consumed' or
  (select count(*) from public.step_invocations i where i.approval_id=$1 and i.state='consumed')=jsonb_array_length(scope->'steps'))
  returning item_id,run_id,assignment_id`,
@@ -156,10 +163,7 @@ export const receipt = declare<[string], ReleaseReceipt>(
     return body;
   },
 );
-export const issue = declare<
-  [string, string, string | null, string, string, string, string, string, number, number],
-  void
->(
+export const issue = declare<[string, string, string, string, string, string, string, string, number, number], void>(
   "callback",
   `insert into public.step_up_challenges(project_id,challenge_id,approval_id,owner_id,principal_scope,session_id,subject,subject_digest,issued_at,expires_at)
  values($1,$2,$3,decode($4,'hex'),$5,$6,$7,$8,$9,$10)`,
@@ -198,9 +202,4 @@ export const spend = declare<[string, string, string, number], boolean>(
   `update public.step_up_challenges set command_id=$2,proof=$3,verified_at=$4
  where challenge_id=$1 and proof is null and issued_at<=$4 and expires_at>$4 returning true`,
   () => true,
-);
-export const grant = declare<[string, string, string], boolean>(
-  "callback",
-  "select public.issue_privilege($1,$2,$3) as saved",
-  (r) => r.saved === true,
 );

@@ -11,6 +11,7 @@ import { relay } from "./relay.ts";
 import { releases } from "./releases.ts";
 import { runs } from "./runs.ts";
 import { settings } from "./settings.ts";
+import { ship } from "./ship.ts";
 import { stepUp } from "./step-up.ts";
 
 export const migrations: readonly Expansion[] = [
@@ -27,4 +28,5 @@ export const migrations: readonly Expansion[] = [
   releases,
   capacity,
   relay,
+  ship,
 ];

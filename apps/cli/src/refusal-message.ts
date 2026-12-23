@@ -31,7 +31,10 @@ const MESSAGES = new Map<string, string>([
   ["approval_closed", "This approval request is closed."],
   ["approval_unavailable", "The decision is unavailable. Review the current request and its evidence."],
   ["approval_cancelled", "Approval cancelled."],
-  ["approval_code_refused", "The code was refused. Wait for the next code, then run factory approve again with a new command ID."],
+  [
+    "approval_code_refused",
+    "The code was refused. Wait for the next code, then run factory approve again with a new command ID.",
+  ],
   [
     "approval_challenge_unavailable",
     "The approval challenge is unavailable. After several wrong codes, wait 15 minutes. Otherwise ask the operator to configure a one-time approval code for your login. Then try again.",

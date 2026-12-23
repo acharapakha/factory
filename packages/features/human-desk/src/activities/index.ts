@@ -1,6 +1,5 @@
 export {
   type ApprovalRequestDeps,
-  type ApprovalReview,
   approvalActivities,
   voidApproval,
 } from "./approval.ts";

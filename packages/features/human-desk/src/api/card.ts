@@ -2,15 +2,9 @@
 // that operation is exactly the one the approval covers.
 import { isDeepStrictEqual } from "node:util";
 import type { ChangeSummary, StepScopeFacts } from "@acharapakha/factory-contracts";
-import {
-  type ProjectContext,
-  type readApproval,
-  readChangeSummary,
-  readEffect,
-  readItem,
-} from "@acharapakha/factory-platform-db";
+import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 
-export type StoredApproval = NonNullable<Awaited<ReturnType<typeof readApproval>>>;
+export type StoredApproval = NonNullable<Awaited<ReturnType<Reads["approval"]>>>;
 export type Card = { readonly shown: true; readonly title: string; readonly text: string } | Unshown;
 interface Unshown {
   readonly shown: false;
@@ -118,12 +112,16 @@ function describe(op: Operation, summary: ChangeSummary, checks: StepScopeFacts[
   ].join("\n");
 }
 
-export async function card(ctx: ProjectContext, { state, waiter, bindingDigest, bundle }: StoredApproval) {
+/** All facts of one card come from the same commit. */
+export const card = (ctx: ProjectContext, stored: StoredApproval): Promise<Card> =>
+  readTogether(ctx, (read) => build(read, stored));
+
+async function build(read: Reads, { state, waiter, bindingDigest, bundle }: StoredApproval): Promise<Card> {
   const { scope } = state;
-  const item = await readItem(ctx, waiter.itemId);
+  const item = await read.item(waiter.itemId);
   if (item?.status !== "running" && item?.status !== "paused") return unshown("the work item is not running.");
   const [operationKey] = new Set(scope.steps.map((step) => step.operationKey));
-  const effect = operationKey === undefined ? null : await readEffect(ctx, { operationKey });
+  const effect = operationKey === undefined ? null : await read.effect({ operationKey });
   // A new plan or new facts leave another binding behind, and then the words below would describe something else.
   if (
     !effect ||
@@ -145,7 +143,7 @@ export async function card(ctx: ProjectContext, { state, waiter, bindingDigest, 
     return unshown("the planned change is no longer the one that was asked about.");
   const operation = operationOf(effect.body, effect.steps);
   if (!operation) return unshown("the planned change cannot be read.");
-  const summary = await readChangeSummary(ctx, waiter.itemId, operation.headRevision);
+  const summary = await read.changeSummary(waiter.itemId, operation.headRevision);
   if (
     !summary ||
     summary.truncated ||

@@ -32,6 +32,7 @@ import {
   readApprovalChallenge,
   recordApproval,
   recordCitation,
+  StorageError,
 } from "@acharapakha/factory-platform-db";
 import type { StepUp } from "@acharapakha/factory-ports/step-up";
 import { approvalFact, approvalPolicy, requestFactId } from "../approval-record.ts";
@@ -75,19 +76,18 @@ const DECIDE = "SubmitApprovalDecision";
 const CHALLENGE = "IssueApprovalChallenge";
 const PLAIN: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
 
-/** What storage says when it refuses. Anything it doesn't name here is a fault and is thrown on. */
+/** What storage says when it refuses. Anything else is a fault and is thrown on. */
 const PROBLEMS = new Map<string, ApprovalProblem>([
-  ["IDEMPOTENCY_CONFLICT", "IDEMPOTENCY_CONFLICT"],
   ["idempotency_conflict", "IDEMPOTENCY_CONFLICT"],
   ["late_answer", "stale_revision"],
   ["digest_mismatch", "stale_revision"],
   ["invalid_transition", "stale_revision"],
-  ["Invalid challenge subject", "stale_revision"],
   ["challenge_closed", "access_denied"],
   ["challenge_expired", "access_denied"],
   ["ineligible_approver", "access_denied"],
   ["step_up_required", "access_denied"],
   ["not_found", "access_denied"],
+  ["invalid_request", "invalid_request"],
   ["conflict", "POLICY_STORE_UNAVAILABLE"],
   ["unavailable", "POLICY_STORE_UNAVAILABLE"],
   ["uncertain", "POLICY_STORE_UNAVAILABLE"],
@@ -96,8 +96,7 @@ async function answered<T>(work: () => Answer<T>): Answer<T> {
   try {
     return await work();
   } catch (error) {
-    if (!(error instanceof Error)) throw error;
-    const problem = PROBLEMS.get("code" in error && typeof error.code === "string" ? error.code : error.message);
+    const problem = error instanceof StorageError ? PROBLEMS.get(error.code) : undefined;
     if (!problem) throw error;
     return err(problem);
   }

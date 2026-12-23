@@ -39,5 +39,8 @@ NATS_ANONYMOUS_PORT="${address##*:}"
 address="$("${compose[@]}" port nats 4222)"
 export NATS_PORT="${address##*:}"
 node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db/tests/postgres.ts packages/platform/bus/tests/nats.ts
-# The approval proof needs the migrated database that the first run leaves behind.
+# The migrated database then serves the broker and the gate. Their proof needs features, which this package may not import.
+"${compose[@]}" exec -T postgres psql -qv ON_ERROR_STOP=1 -U factory -d factory < apps/worker/tests/ship-storage/seed.sql
+node --test --test-reporter=tap apps/worker/tests/ship-storage/postgres.ts
+# And the owner's decision over HTTP.
 node --test apps/api/tests/live/approvals.ts

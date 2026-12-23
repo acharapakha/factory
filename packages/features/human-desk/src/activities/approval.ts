@@ -2,32 +2,21 @@ import { isDeepStrictEqual } from "node:util";
 import {
   ActivityContractError,
   type ActorRef,
-  type ApprovalEvidenceBundle,
   type ApprovalRef,
-  type ApprovalScope,
-  type Digest,
-  type GateAssessment,
   implementActivity,
   type PipelineApprovalResolved,
   type PolicyApprovalRequest,
+  validateApprovalEvidenceBundle,
+  validateDigest,
+  validateGateAssessment,
 } from "@acharapakha/factory-contracts";
 import type { Clock } from "@acharapakha/factory-contracts/kernel";
-import { type ProjectContext, readApproval, readEffect, recordApproval } from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readTogether, recordApproval, StorageError } from "@acharapakha/factory-platform-db";
 import { approvalFact, approvalPolicy } from "../approval-record.ts";
-
-/** What the gate stored with its assessment. */
-export interface ApprovalReview {
-  readonly assessment: GateAssessment;
-  readonly bundle: ApprovalEvidenceBundle;
-  readonly approvalScope: ApprovalScope;
-  readonly bindingDigest: Digest;
-}
 
 export interface ApprovalRequestDeps {
   /** The project as this service may open it. */
   context(projectId: string): Promise<ProjectContext>;
-  /** The gate's own record, never what the workflow says about it. */
-  review(projectId: string, assessmentRef: string): Promise<ApprovalReview | null>;
   readonly actor: ActorRef;
   readonly servingBuild: string;
   readonly clock: Clock;
@@ -37,8 +26,16 @@ const NAME = "approval.request.v1";
 function refuse(reason: string): never {
   throw new ActivityContractError("invalid_request", NAME, [reason]);
 }
-/** Storage refusals that another attempt cannot change. Every other error is retried. */
-const FINAL = new Set(["IDEMPOTENCY_CONFLICT", "Invalid approval", "Invalid predecessor or duplicate approval"]);
+
+/** The gate's own record of its assessment, never what the workflow says about it. */
+function reviewOf(body: unknown) {
+  if (typeof body !== "object" || body === null) return null;
+  if (!("assessment" in body && "bundle" in body && "bindingDigest" in body && "approvalScope" in body)) return null;
+  const { assessment, bundle, bindingDigest, approvalScope } = body;
+  return validateGateAssessment(assessment) && validateApprovalEvidenceBundle(bundle) && validateDigest(bindingDigest)
+    ? { assessment, bundle, bindingDigest, approvalScope }
+    : null;
+}
 
 async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest): Promise<ApprovalRef> {
   if (input.variant !== "open") return refuse("a step cannot be attached to an open approval");
@@ -49,16 +46,23 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
   const { approvalId, scopeDigest } = approvalScope;
   const ctx = await deps.context(projectId);
 
+  const { stored, review, effect, previous } = await readTogether(ctx, async (read) => {
+    const record = reviewOf((await read.shipRecord("assessment", authorizationRef))?.body);
+    const before = record?.assessment.previousApprovalId;
+    return {
+      stored: await read.approval(approvalId),
+      review: record,
+      effect: await read.effect(proposalRef),
+      previous: before === undefined ? null : await read.approval(before),
+    };
+  });
   // A repeat is answered from what is stored: the operation may have moved on since.
-  const stored = await readApproval(ctx, approvalId);
   if (stored) {
     const same =
       isDeepStrictEqual(stored.state.scope, approvalScope) &&
       isDeepStrictEqual(stored.waiter, { kind: "item", itemId });
     return same ? { approvalId, scopeDigest, state: stored.state.tag } : refuse("the approval ID is taken");
   }
-
-  const review = await deps.review(projectId, authorizationRef);
   if (!review) return refuse("unknown assessment");
   const { assessment, bundle, bindingDigest } = review;
   if (
@@ -67,7 +71,6 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
     !isDeepStrictEqual(review.approvalScope, approvalScope)
   )
     return refuse("the assessment asks for another approval");
-  const effect = await readEffect(ctx, proposalRef);
   if (
     effect?.state !== "planned" ||
     effect.bindingDigest !== bindingDigest ||
@@ -75,10 +78,8 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
     !isDeepStrictEqual(effect.proposal.scope, scope)
   )
     return refuse("the operation is not the one that was assessed");
-
   // Only a voided approval is replaced. One that was used up stands on its own.
-  const { previousApprovalId } = assessment;
-  const previous = previousApprovalId === undefined ? null : await readApproval(ctx, previousApprovalId);
+  const replaced = previous?.state.tag === "voided" ? previous.state.scope.approvalId : undefined;
   const { actor, servingBuild } = deps;
   const correlationId = authorizationRef;
   try {
@@ -97,7 +98,7 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
           bindingDigest,
           bundle,
           waiter: { kind: "item", itemId },
-          ...(previousApprovalId !== undefined && previous?.state.tag === "voided" ? { previousApprovalId } : {}),
+          ...(replaced === undefined ? {} : { previousApprovalId: replaced }),
         });
         const fact = approvalFact({
           approvalId,
@@ -115,7 +116,7 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
       },
     );
   } catch (error) {
-    if (error instanceof Error && FINAL.has(error.message)) return refuse(error.message);
+    if (error instanceof StorageError && error.final) return refuse(error.code);
     throw error;
   }
   return { approvalId, scopeDigest, state: "pending" };

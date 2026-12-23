@@ -1,4 +1,3 @@
-/// <reference path="../../../../packages/platform-db/src/pg.d.ts" />
 // The owner's decision over HTTP on a migrated PostgreSQL. packages/platform-db/tests/postgres.sh starts it.
 // The authenticator secret and the recovery codes are made here and belong to nobody.
 import assert from "node:assert/strict";
@@ -20,12 +19,8 @@ import {
 import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
-import {
-  type ApprovalReview,
-  approvalActivities,
-  voidApproval,
-} from "@acharapakha/factory-features/human-desk/activities";
-import { effectTransaction, openRepositories, readApproval } from "@acharapakha/factory-platform-db";
+import { approvalActivities, voidApproval } from "@acharapakha/factory-features/human-desk/activities";
+import { effectTransaction, keepShipRecord, openRepositories, readApproval } from "@acharapakha/factory-platform-db";
 import { aProjectPair } from "@acharapakha/factory-testkit";
 import { Client } from "pg";
 
@@ -182,7 +177,7 @@ async function open(t: TestContext) {
   const seen: string[] = [];
   const output: string[] = [];
   for (const stream of [child.stdout, child.stderr])
-    stream.on("data", (chunk: Buffer) => output.push(chunk.toString()));
+    stream?.on("data", (chunk: Buffer) => output.push(chunk.toString()));
   const [baseUrl]: unknown[] = await Promise.race([once(child, "message"), closed]);
   assert.ok(typeof baseUrl === "string", output.join(""));
   const send = globalThis.fetch;
@@ -198,13 +193,11 @@ async function open(t: TestContext) {
   const service = await db.resolveScope(gate, p1);
   assert.ok(service.ok);
   const ctx = service.value;
-  const reviews = new Map<string, ApprovalReview>();
   const [activity] = approvalActivities({
     async context(projectId) {
       assert.equal(projectId, p1);
       return ctx;
     },
-    review: async (_project, ref) => reviews.get(ref) ?? null,
     actor: gate,
     servingBuild: "build",
     clock: { now: () => Date.now() as Instant },
@@ -391,7 +384,10 @@ async function open(t: TestContext) {
       labels,
     };
     if (!validateGateAssessment(assessment)) assert.fail(JSON.stringify(validateGateAssessment.errors));
-    reviews.set(assessmentId, { assessment, bundle, approvalScope, bindingDigest });
+    await keepShipRecord(ctx, "assessment", assessmentId, async () => ({
+      body: { assessment, bundle, approvalScope, bindingDigest },
+      subjectId: approvalId,
+    }));
     const input = {
       variant: "open",
       scope,
@@ -451,7 +447,7 @@ async function open(t: TestContext) {
         [p1, itemId],
       )
     ).rows;
-  return { admin, ctx, as, ask, challenge, decide, state, signals, seen, output, activity, reviews };
+  return { admin, ctx, as, ask, challenge, decide, state, signals, seen, output, activity };
 }
 
 const refused = (expected: string) => (error: unknown) => {
@@ -462,7 +458,7 @@ const refused = (expected: string) => (error: unknown) => {
 
 // The owner must read exactly what would happen, and text from outside must never pass for a line of the card.
 test("the inbox and the card show what an approval would push and merge", async (t) => {
-  const { as, ask, admin, activity, reviews, challenge, decide } = await open(t);
+  const { as, ask, admin, activity, challenge, decide } = await open(t);
   const asked = await ask("card");
   // A repeated request finds the stored approval and asks nobody twice.
   assert.equal((await activity.run(asked.input)).approvalId, asked.approvalId);
@@ -512,8 +508,7 @@ test("the inbox and the card show what an approval would push and merge", async 
   const altered = { ...approvalScope, approvalId: `other-${run}` };
   const input = { ...forged.input, approvalScope: { ...altered, scopeDigest: approvalScopeDigest(altered) } };
   await assert.rejects(activity.run(input), { code: "invalid_request", nonRetryable: true });
-  reviews.clear();
-  await assert.rejects(activity.run(input), { code: "invalid_request" });
+  await assert.rejects(activity.run({ ...input, authorizationRef: "unknown" }), { code: "invalid_request" });
 });
 
 // One code gives one decision on one approval, only to its holder, in the session and project that asked for it.

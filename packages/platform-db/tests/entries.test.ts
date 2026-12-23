@@ -9,6 +9,9 @@ test("no package entry opens a transaction", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.deepEqual(manifest.exports, { ".": "./src/index.ts", "./migrate": "./src/migrate.ts" });
   assert.deepEqual(Object.keys(root), [
+    "StorageError",
+    "StorageRefusal",
+    "TransactionError",
     "abandonTurn",
     "acceptCommand",
     "admitCapacitySlot",
@@ -18,6 +21,7 @@ test("no package entry opens a transaction", () => {
     "effectTransaction",
     "fenceAttempt",
     "findReceipt",
+    "keepShipRecord",
     "listApprovals",
     "listCitations",
     "listPositions",
@@ -40,6 +44,7 @@ test("no package entry opens a transaction", () => {
     "readSettingsLayer",
     "readStageOutputs",
     "readStageRuntime",
+    "readTogether",
     "readTurn",
     "readiness",
     "recordActivity",

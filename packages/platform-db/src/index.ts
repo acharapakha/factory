@@ -6,10 +6,10 @@ export function readiness(role: Service) {
 }
 
 export type { ProjectContext } from "./bindings.ts";
+export { type RefusalCode, StorageError, StorageRefusal, TransactionError } from "./errors.ts";
 export { listPositions, openRepositories, readLedger, recordActivity } from "./repositories/activity.ts";
 export {
   listApprovals,
-  readApproval,
   readApprovalChallenge,
   readReleaseReceipt,
   recordApproval,
@@ -32,10 +32,11 @@ export {
 } from "./repositories/capacity.ts";
 export { bindBatch, commitTurn, readBinding, stageMessage } from "./repositories/channel.ts";
 export { listCitations, recordCitation } from "./repositories/citations.ts";
-export { effectTransaction, readEffect } from "./repositories/effects.ts";
+export { effectTransaction } from "./repositories/effects.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
 export { readItem, readStageOutputs, recordItemTransition } from "./repositories/items.ts";
 export type { Intent } from "./repositories/outbox.ts";
+export { type Reads, readApproval, readEffect, readTogether } from "./repositories/reads.ts";
 export { acceptCommand, findReceipt, readReceipt } from "./repositories/receipts.ts";
 export { listRelayProblems, pollRelay, type RelayAnswer, type RelayTargets, relayOnce } from "./repositories/relay.ts";
 export {
@@ -60,4 +61,5 @@ export {
   type SnapshotLayers,
   type SnapshotPlacement,
 } from "./repositories/settings.ts";
+export { keepShipRecord } from "./repositories/ship.ts";
 export { stepUpStore } from "./repositories/step-up.ts";

@@ -5,6 +5,7 @@ import { type ActorRef, validateActorRef } from "@acharapakha/factory-contracts"
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { DatabaseError, type PoolClient } from "pg";
+import { TransactionError } from "./errors.ts";
 import {
   TRANSACTION_INITIAL,
   type TransactionEventType,
@@ -14,6 +15,8 @@ import {
 import { createPool, type Login } from "./runner.ts";
 import { authorities, isDeclared, isForCallbacks, type Statement, seal } from "./statements.ts";
 
+export { TransactionError } from "./errors.ts";
+
 export interface Tx {
   query<P extends readonly unknown[], R>(statement: Statement<P, R>, ...values: P): Promise<readonly R[]>;
 }
@@ -22,27 +25,17 @@ export interface ProjectTx extends Tx {
   duringWrite<T>(write: (tx: Tx) => Promise<T>): Promise<T>;
 }
 
-/**
- * - `not_found`: the target is missing or the caller may not open it.
- * - `unavailable`: no verified connection, or a check before the callback failed. Nothing was committed.
- * - `conflict`: a lock timeout, deadlock or serialization failure. Retry the whole call.
- * - `rejected`: a statement or a transaction rule failed. Everything rolled back.
- * - `uncertain`: the reply to COMMIT was lost. Retry with the same identity.
- */
-export class TransactionError extends Error {
-  readonly code: "not_found" | "unavailable" | "conflict" | "rejected" | "uncertain";
-  constructor(code: TransactionError["code"]) {
-    super(`Transaction ${code}`);
-    this.name = "TransactionError";
-    this.code = code;
-  }
-}
-
 // Driver messages can quote row values, so only the class of failure leaves this module.
 function classify(error: unknown, otherwise: "unavailable" | "rejected") {
   if (error instanceof TransactionError) return error;
   const retry = error instanceof DatabaseError && ["40001", "40P01", "55P03"].includes(error.code ?? "");
   return new TransactionError(retry ? "conflict" : otherwise);
+}
+
+// Connection loss, exhausted resources, an operator's stop and a system error say nothing about the statement.
+function outage(error: unknown) {
+  const lost = !(error instanceof DatabaseError) || /^(08|53|57P|58)/.test(error.code ?? "");
+  return lost ? new TransactionError("unavailable") : error;
 }
 
 export interface Authority {
@@ -76,6 +69,9 @@ export type Options = Login & {
   readonly ready: { readonly open: boolean };
 };
 
+/** `repeatable read` gives every statement of the transaction one snapshot. */
+type Isolation = "read committed" | "repeatable read";
+
 /** Whether the role could switch the project of its transaction. Readiness checks this only once. */
 const canSwitchProject = "has_function_privilege('pg_catalog.set_config(text,text,boolean)','execute')";
 
@@ -100,13 +96,13 @@ export function connect(options: Options) {
       () => client.release(true),
     );
 
-  async function borrow(scope: string) {
+  async function borrow(scope: string, isolation: Isolation) {
     const client = await pool.connect();
     try {
       admit();
       // Privileges can change after readiness passed. With set_config a statement could switch the project.
       const [, , check] = await client.query(
-        `begin isolation level read committed; set local lock_timeout='5s';
+        `begin isolation level ${isolation}; set local lock_timeout='5s';
          select ${canSwitchProject}
            or coalesce(current_setting('app.project_id',true),'')<>'' as unsafe;
          set local app.project_id=${client.escapeLiteral(scope)}`,
@@ -132,6 +128,7 @@ export function connect(options: Options) {
     scope: string,
     bind: (run: Tx["query"]) => Promise<H>,
     fn: (tx: ProjectTx, held: H) => Promise<T>,
+    isolation: Isolation = "read committed",
   ): Promise<T> {
     const outer = nested.getStore();
     if (outer) throw outer();
@@ -144,13 +141,17 @@ export function connect(options: Options) {
     };
 
     move("begin");
-    const client = await borrow(scope).catch((error: unknown) => {
+    const client = await borrow(scope, isolation).catch((error: unknown) => {
       move("error");
       throw classify(error, "unavailable");
     });
     const run: Tx["query"] = async (statement, ...values) => {
       if (!isDeclared(statement)) throw new TransactionError("rejected");
-      const { rows } = await client.query({ text: statement.text, queryMode: "extended" }, values);
+      const { rows } = await client
+        .query({ text: statement.text, queryMode: "extended" }, values)
+        .catch((error: unknown) => {
+          throw outage(error);
+        });
       return rows.map(statement.decode);
     };
     let held: H;

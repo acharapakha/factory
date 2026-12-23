@@ -1,0 +1,479 @@
+// The real broker and gate activities on PostgreSQL with a fake code host. Run by packages/platform-db/tests/postgres.sh.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { type TestContext, test } from "node:test";
+import {
+  type ActorRef,
+  type ClientPrincipal,
+  validateApprovalEvidenceBundle,
+  validateCommandId,
+  validateDigest,
+  validateStageRequest,
+} from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
+import type { Instant } from "@acharapakha/factory-contracts/kernel";
+import {
+  type BrokerDependencies,
+  type BrokerStore,
+  brokerActivities,
+  brokerStore,
+  readShipment,
+} from "@acharapakha/factory-features/broker/activities";
+import { type ShipSource, shipActivities, shipStore } from "@acharapakha/factory-features/ship/activities";
+import {
+  openRepositories,
+  readApproval,
+  readTogether,
+  recordApproval,
+  recordSnapshot,
+} from "@acharapakha/factory-platform-db";
+import { approvalPolicy, resolveTestSettings } from "@acharapakha/factory-testkit";
+
+const projectId = "50000000-0000-4000-8000-000000000005";
+const head = "1".repeat(40);
+const base = "2".repeat(40);
+const merged = "3".repeat(40);
+const at = Date.now();
+const checkedAt = new Date(at).toISOString();
+const repo = { owner: "org", name: "repo", defaultBranch: "main" };
+const branch = "work/topic";
+const labels = { untrusted: true, sensitive: false, uSources: ["text"], sSources: [] };
+const control: ActorRef = { instanceId: "local", actorId: "control", kind: "service" };
+const owner: ClientPrincipal = {
+  kind: "client",
+  actor: { instanceId: "local", actorId: "ship-owner", kind: "human" },
+  origin: "human",
+  verifiedOwnerChannel: true,
+  channel: "cli",
+  principalScopeId: "ship-owner",
+  accountId: "account",
+  sessionId: "session",
+  clientId: "cli",
+};
+const probes = {
+  git_push: "ref_equals_sha",
+  open_pr: "pr_exists_matching",
+  update_pr: "pr_matches_digest",
+  merge: "pr_merged_at_sha",
+} as const;
+
+/** A code host with one branch and one pull request. Opening the pull request works, but its answer gets lost. */
+function fakeHost() {
+  const sent: string[] = [];
+  let ref: string | null = null;
+  let pr: Parameters<BrokerDependencies["host"]["openPr"]>[0] | null = null;
+  const evidence = () => ({
+    prNumber: 7,
+    baseRef: "main",
+    headSha: head,
+    ...(pr ? { representationDigest: pr.expectedRepresentationDigest } : {}),
+    observedAtMs: at,
+  });
+  const host: BrokerDependencies["host"] = {
+    manifest: () =>
+      (["git_push", "open_pr", "update_pr", "merge"] as const).map((effectClass) => ({
+        effectClass,
+        reach_floor: effectClass === "merge" ? "project_active" : "project_inert",
+        shipping: effectClass === "merge",
+        tier: effectClass === "merge" ? "T3" : "T1",
+        caller_controlled: [],
+        live_facts: ["repo_visibility", "audience", "integrations", "triggers_executor"],
+        triggers_executor: { probe: "workflow_triggers_for_ref", on_unknown: "project_active" },
+        absenceAuthoritativeAfter: "never",
+        probe: probes[effectClass],
+      })),
+    liveFacts: async ({ prNumber }) => ({
+      ok: true,
+      value: {
+        checkedAtMs: at,
+        repo_visibility: { status: "known", visibility: "private", ownerType: "Organization", defaultBranch: "main" },
+        audience: { status: "known", members: [], teams: [], appInstallations: [] },
+        integrations: { status: "known", webhooks: [], appInstallations: [] },
+        triggers_executor: { status: "known", triggeredJobs: [] },
+        ref_state: ref ? { status: "known", state: "present", sha: ref } : { status: "known", state: "absent" },
+        branch_protection: { status: "unknown", reason: "missing_permission" },
+        headIncludesBase: { status: "known", headSha: head, baseSha: base, baseBranch: "main", includesBase: true },
+        checks_on_head: {
+          status: "known",
+          checks: {
+            headSha: head,
+            overall: ref ? "green" : "none",
+            entries: ref ? [{ name: "test", kind: "check_run", status: "completed", conclusion: "success" }] : [],
+          },
+        },
+        pr_state:
+          prNumber && pr
+            ? {
+                status: "known",
+                pr: {
+                  prNumber,
+                  state: "open",
+                  merged: false,
+                  draft: false,
+                  headRef: branch,
+                  headSha: head,
+                  baseRef: "main",
+                  baseSha: base,
+                  title: pr.title,
+                  body: pr.body,
+                  representationDigest: pr.expectedRepresentationDigest,
+                },
+              }
+            : { status: "not_applicable" },
+      },
+    }),
+    render: ({ payload }) => ({
+      ok: true,
+      value: { ...payload, safe: true, stripped: [], digest: digest({ ...payload }) },
+    }),
+    pushBranch: async ({ headSha, expectedOldSha }) => {
+      sent.push("push");
+      ref = headSha;
+      return { ok: true, value: { branch, headSha, previousSha: expectedOldSha } };
+    },
+    openPr: async (input) => {
+      sent.push("pr");
+      pr = input;
+      throw new Error("connection reset");
+    },
+    updatePr: async () => assert.fail("no pull request was open"),
+    mergePr: async ({ expectedPrRepresentationDigest: representationDigest }) => {
+      sent.push("merge");
+      return {
+        ok: true,
+        value: {
+          prNumber: 7,
+          merged: true,
+          mergeCommitSha: merged,
+          firstParentSha: base,
+          headSha: head,
+          baseRef: "main",
+          representationDigest,
+        },
+      };
+    },
+    probeRef: async () => ({
+      ok: true,
+      result: {
+        variant: "present_matching",
+        targetId: `refs/heads/${branch}`,
+        evidence: { probe: "ref_equals_sha", branch, headSha: ref, observedAtMs: at },
+      },
+    }),
+    probePr: async () => ({
+      ok: true,
+      result: {
+        variant: "present_matching",
+        targetId: "org/repo#7",
+        evidence: { probe: "pr_exists_matching", ...evidence() },
+      },
+    }),
+    probeMerge: async () => ({
+      ok: true,
+      result: {
+        variant: "present_matching",
+        targetId: "org/repo#7",
+        evidence: {
+          probe: "pr_merged_at_sha",
+          merged: true,
+          mergeCommitSha: merged,
+          firstParentSha: base,
+          ...evidence(),
+        },
+      },
+    }),
+  };
+  return { host, sent };
+}
+
+function shipSource(): ShipSource {
+  const destination = (targetRef: string) => ({
+    targetRef,
+    connectorInstanceId: "host",
+    audience: "team",
+    reach: "outside" as const,
+    shipping: true,
+    triggersExecutor: "unknown" as const,
+    factsRevision: "config",
+    checkedAt,
+  });
+  return {
+    repository: "repo",
+    repo,
+    branch,
+    baseBranch: "main",
+    baseRevision: base,
+    headRevision: head,
+    expectedOldRevision: null,
+    openPr: null,
+    mergeMethod: "merge",
+    textVisibility: { branch: "public", title: "public", body: "public" },
+    prDigest: digest("pr"),
+    destinations: { push: destination("topic"), pr: destination("review"), merge: destination("base") },
+  };
+}
+
+function instant(value: number): value is Instant {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+async function factory(t: TestContext, itemId: string) {
+  const password = process.env.FACTORY_APP_PASSWORD;
+  assert.ok(password);
+  const db = openRepositories({
+    host: "127.0.0.1",
+    port: Number(process.env.POSTGRES_PORT),
+    database: "factory",
+    password: { revealText: () => password },
+    max: 3,
+    ready: { open: true },
+  });
+  t.after(() => db.close());
+  const scope = async (who: ActorRef | ClientPrincipal) => {
+    const found = await db.resolveScope(who, projectId);
+    assert.ok(found.ok);
+    return found.value;
+  };
+  const [service, desk] = [await scope(control), await scope(owner)];
+  const machineId = `machine-${itemId}`;
+  await recordSnapshot(
+    service,
+    { workflowId: machineId, effectSeq: 1, machineId, resolvedAt: checkedAt, labels, provenanceRef: "settings" },
+    { scope: { projectId: service.projectId }, applyPoint: "next_session" },
+    resolveTestSettings,
+  );
+  const { host, sent } = fakeHost();
+  const gate = shipActivities(
+    shipStore(service, {
+      source: async () => shipSource(),
+      async facts(_input, source, read) {
+        const settings = await read.settingsSnapshot(machineId);
+        assert.ok(settings);
+        const diffDigest = `sha256:${createHash("sha256").update("diff").digest("hex")}`;
+        assert.ok(validateDigest(diffDigest));
+        const ref = {
+          projectId: service.projectId,
+          id: "diff",
+          kind: "diff",
+          schemaId: "urn:factory:ship:ChangeSummary:1",
+          provenanceRef: "origin",
+          labels,
+        };
+        return {
+          mirrorPath: "/checked/mirror",
+          changeSet: { headRevision: source.headRevision, labels },
+          policy: { version: String(settings.snapshot.policyVersion), protectedPaths: [], oneWayPaths: [] },
+          settings: { snapshotId: settings.snapshotId, policy: "always_ask", mergePolicy: "ship_gate" },
+          validation: { status: "missing" },
+          declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
+          steers: { status: "present", steers: [] },
+          amendments: [],
+          justifications: [],
+          actor: control,
+          evidence: [{ variant: "diff", digest: diffDigest, ref }],
+        };
+      },
+      shipment: readShipment,
+    }),
+    host,
+  );
+  const stored = brokerStore(service, {
+    async resolve(proposal, read) {
+      // Proves that a resolver can read the item on the operation's own transaction.
+      const { traversalId } = proposal.scope;
+      assert.equal((await read.item(itemId))?.route.at(-1)?.traversalId, traversalId);
+      const { repository, textVisibility, prDigest, destinations, ...source } = shipSource();
+      return {
+        ...source,
+        destination: "inside",
+        title: "Title",
+        body: "Body",
+        requiredChecks: ["test"],
+        labels,
+        provenanceDigest: digest("origin"),
+        mirror: { path: "/checked/mirror", headSha: head },
+      };
+    },
+    async access(_request, _decision, read) {
+      const settings = await read.settingsSnapshot(machineId);
+      const policyRevision = String(settings?.snapshot.policyVersion);
+      return { identity: "valid", access: "allow", policyRevision, revocationClear: true, approverEligible: true };
+    },
+  });
+  // Runs after a commit of the broker, where a crash or another writer can come in between.
+  const after: { commit?: () => Promise<unknown> } = {};
+  const store: BrokerStore = {
+    async transaction(id, work) {
+      const answer = await stored.transaction(id, work);
+      const { commit } = after;
+      delete after.commit;
+      await commit?.();
+      return answer;
+    },
+  };
+  const broker = brokerActivities({
+    store,
+    host,
+    connectorInstanceId: "host",
+    repositories: [repo],
+    clock: {
+      now: () => {
+        const time = Date.now();
+        assert.ok(instant(time));
+        return time;
+      },
+    },
+    audience: () => "project",
+    runner: () => ({ listedRunner: true, probeCurrent: false, destinationsInside: true }),
+  });
+
+  const request = { projectId, itemId, traversalId: "pass", stageId: "ship", requestId: `plan-${itemId}` };
+  assert.ok(validateStageRequest(request));
+  const { proposal, mergeStepId } = await gate["gate.planShip.v1"](request);
+  const { operationKey } = proposal;
+  const { operationId } = await broker["effect.propose.v1"](proposal);
+  assert.ok(operationId);
+  const assess = () => gate["gate.assess.v1"]({ gateKind: "ship", scope: proposal.scope, operationKey });
+  const verdict = await assess();
+  assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
+  const { approvalScope: approved } = verdict;
+  const { approvalId } = approved;
+
+  let effectSeq = 0;
+  const atDesk = (write: Parameters<typeof recordApproval>[3]) =>
+    recordApproval(
+      desk,
+      { workflowId: `desk-${itemId}`, effectSeq: ++effectSeq, operation: "approval", input: effectSeq },
+      approvalPolicy,
+      write,
+      owner,
+    );
+  // The desk opens the question from the stored assessment, never from what a workflow passes on.
+  async function approve() {
+    const assessed = await readTogether(desk, (read) => read.shipRecord("assessment", verdict.assessmentRef));
+    const { bundle, bindingDigest } = Object(assessed?.body);
+    assert.ok(validateApprovalEvidenceBundle(bundle) && validateDigest(bindingDigest));
+    const { scopeDigest: expectedDigest } = approved;
+    const stepUpEvidenceRef = `challenge-${itemId}`;
+    const commandId = `approve-${itemId}`;
+    assert.ok(validateCommandId(commandId));
+    await atDesk(async ({ area }) => {
+      await area.open({ scope: approved, bindingDigest, bundle, waiter: { kind: "item", itemId } });
+      await area.issue(stepUpEvidenceRef, { variant: "approval", approvalId, expectedDigest });
+      return { result: true };
+    });
+    await atDesk(async ({ area }) => ({
+      result: await area.decide(
+        { commandId, approvalId, decision: "approve", expectedDigest, stepUpEvidenceRef },
+        true,
+        { challengeId: stepUpEvidenceRef, approvalId, aggregateDigest: expectedDigest, method: "recovery" },
+      ),
+    }));
+  }
+  let attempts = 0;
+  const dispatch = (stepId: string) => {
+    const stepScopeDigest = approved.steps.find((s) => s.stepId === stepId)?.stepScopeDigest;
+    assert.ok(stepScopeDigest);
+    return broker["effect.dispatch.v1"]({
+      operationId,
+      operationKey,
+      stepId,
+      scope: proposal.scope,
+      dispatchAttemptId: `try-${itemId}-${++attempts}`,
+      approval: { approvalId, stepScopeDigest },
+    });
+  };
+  const probe = async (stepId: string, from: "observed" | "reconciling") => {
+    const found = await broker["effect.probe.v1"]({ operationId, stepId, scope: proposal.scope, from });
+    assert.ok("variant" in found && found.variant === "present_matching");
+    return found.evidenceRef;
+  };
+  const operation = () =>
+    readTogether(service, async (read) => {
+      const effect = await read.effect(operationId);
+      assert.ok(effect);
+      return { state: effect.state, ...readShipment(effect.body) };
+    });
+  return {
+    ...{ after, approvalId, approve, assess, atDesk, broker, brokerStore: stored, dispatch, gate },
+    ...{ mergeStepId, operation, operationId, probe, proposal, request, sent, service, verdict },
+  };
+}
+
+const refused = (...details: string[]) => ({ code: "invalid_request", nonRetryable: true, details });
+
+// Each activity commits on its own, so only the stored rows carry the approval, its uses and the proof to the end.
+test("an approved change ships through the broker and the gate on PostgreSQL", async (t) => {
+  const f = await factory(t, "shipped");
+  const { proposal, operationId, approvalId, gate, broker } = f;
+  // A repeated call reads its first answer. The same request ID for another stage is refused.
+  assert.deepEqual((await gate["gate.planShip.v1"](f.request)).proposal, proposal);
+  await assert.rejects(gate["gate.planShip.v1"]({ ...f.request, stageId: "build" }), { code: "IDEMPOTENCY_CONFLICT" });
+  await assert.rejects(
+    gate["gate.planShip.v1"]({ ...f.request, requestId: "stale", traversalId: "gone" }),
+    refused("stage"),
+  );
+  assert.deepEqual(await f.assess(), f.verdict);
+  await f.approve();
+
+  assert.equal((await f.dispatch("push")).receiptState, "observed");
+  await f.probe("push", "observed");
+  await assert.rejects(broker["effect.propose.v1"](proposal), refused("operation_already_started"));
+
+  // The pull request was opened, but the answer got lost. Only the probe's stored evidence settles the use.
+  assert.equal((await f.dispatch("pr")).receiptState, "observed");
+  const probeEvidenceRef = await f.probe("pr", "reconciling");
+  const settle = { variant: "probe", operationId, stepId: "pr", scope: proposal.scope, reconcileAttempt: 1 } as const;
+  await assert.rejects(
+    broker["effect.reconcile.v1"]({ ...settle, probeEvidenceRef: "invented" }),
+    refused("probe_evidence_mismatch"),
+  );
+  const settled = await broker["effect.reconcile.v1"]({ ...settle, probeEvidenceRef });
+  assert.equal(settled.receiptState, "verified");
+
+  assert.equal((await f.dispatch("merge")).receiptState, "observed");
+  const accept = () =>
+    gate["gate.recordAccepted.v1"]({
+      scope: proposal.scope,
+      operationKey: proposal.operationKey,
+      approvalId,
+      mergeStepId: f.mergeStepId,
+    });
+  await assert.rejects(accept(), refused("operation"));
+  await f.probe("merge", "observed");
+  assert.deepEqual(f.sent, ["push", "pr", "merge"]);
+  assert.equal((await readApproval(f.service, approvalId))?.state.tag, "consumed");
+  const revision = await accept();
+  assert.equal(revision.target.revision, merged);
+  assert.equal(revision.integrityDecisionRef, approvalId);
+  assert.deepEqual(revision.approver, owner.actor);
+  assert.deepEqual(await accept(), revision);
+});
+
+// The owner withdraws after the use was reserved and before the call. Nothing may leave, and the reason stays readable.
+test("a void between the reservation and the call stops the send", async (t) => {
+  const f = await factory(t, "withdrawn");
+  await f.approve();
+  f.after.commit = () => f.atDesk(async ({ area }) => ({ result: await area.close(f.approvalId, "revoked") }));
+  assert.equal((await f.dispatch("push")).receiptState, "denied");
+  assert.deepEqual(f.sent, []);
+  const approval = await readApproval(f.service, f.approvalId);
+  assert.ok(approval?.state.tag === "voided" && approval.voidedAt !== null);
+  assert.equal(approval.state.cause, "revoked");
+  assert.equal((await f.operation()).state, "refused");
+  assert.equal((await f.dispatch("push")).receiptState, "denied");
+  assert.deepEqual(f.sent, []);
+
+  // The use came back unspent.
+  await f.brokerStore.transaction(f.operationId, async (tx) => {
+    const grant = await tx.lockApproval(f.approvalId);
+    assert.deepEqual(
+      grant?.rows.map((row) => row.state),
+      ["released"],
+    );
+  });
+
+  // Storage's own final refusal reaches the workflow as one it does not retry.
+  const other = { ...f.proposal, operationKey: "another", commandId: f.proposal.commandId };
+  await assert.rejects(f.broker["effect.propose.v1"](other), refused("idempotency_conflict"));
+});

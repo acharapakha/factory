@@ -1,6 +1,7 @@
 import { type CommandReceipt, type Ref, validateCommandId, validateContract } from "@acharapakha/factory-contracts";
 import { commandKey, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
+import { StorageRefusal } from "../errors.ts";
 import { COMMAND_RECEIPT_INITIAL, commandReceiptStep } from "../machines/command_receipt.generated.ts";
 import { accept, receipt } from "../statements/delivery.ts";
 import type { Tx } from "../transaction.ts";
@@ -51,7 +52,8 @@ export async function readReceipt(ctx: ProjectContext, commandId: string) {
 export async function findReceipt(ctx: ProjectContext, request: Request) {
   const { normalizedInputDigest } = propose(ctx, request).receipt;
   const stored = await readReceipt(ctx, request.commandId);
-  if (stored && stored.normalizedInputDigest !== normalizedInputDigest) throw new Error("IDEMPOTENCY_CONFLICT");
+  if (stored && stored.normalizedInputDigest !== normalizedInputDigest)
+    throw new StorageRefusal("idempotency_conflict", "IDEMPOTENCY_CONFLICT");
   return stored;
 }
 
@@ -68,7 +70,7 @@ export async function applyCommand(tx: Tx, ctx: ProjectContext, command: Applied
     throw new Error("Invalid project command");
   const values = [key, normalizedInputDigest.slice(7), JSON.stringify(applied)] as const;
   if (!(await tx.query(accept, projectId, principalScopeId, commandId, ...values))[0])
-    throw new Error("IDEMPOTENCY_CONFLICT");
+    throw new StorageRefusal("idempotency_conflict", "IDEMPOTENCY_CONFLICT");
   return applied;
 }
 
