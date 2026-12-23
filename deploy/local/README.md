@@ -54,15 +54,20 @@ After Ctrl-C it ends with `The factory is stopped.` Your data stays. Each start 
 
 You approve a merge with a plain yes. That is what the line `approvalCode: false` in the example says. Every program that has your login can then approve, too. An agent of the factory can't.
 
-With a code from an authenticator app, a stolen login alone can't merge anything. Write `approvalCode: true` into `~/.factory/project.yaml` and set the code up. **Run this yourself, in your own terminal.** Its output is secret: don't let an agent run it or read it.
+With a 6-digit code from an authenticator app, on your phone or on this computer, such as Google Authenticator or Apple's Passwords, a stolen login alone can't merge anything. Write `approvalCode: true` into `~/.factory/project.yaml` and set the code up. **Run this yourself, in your own terminal.** Its output is secret: don't let an agent run it or read it.
 
 ```sh
 FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll
 ```
 
-It shows a secret for your authenticator and asks for a code from it. It worked when it prints `Approval code saved.` and your recovery codes. Keep those somewhere safe: they are shown once.
+The screen leads you through it:
 
-If you run it again, it warns you first. Going on replaces the entry in your authenticator and all recovery codes; Ctrl-C keeps them. Afterwards delete the old Factory entry from your app.
+1. Scan the QR code with the app. If the app is on this computer or can't scan it, or the window is too small for it, enter the name and the key by hand, as a time-based entry. The name is `Factory` and four characters, so that you can tell an old entry from a new one.
+2. Type the 6-digit code that the app shows. Your typing stays hidden. You have three tries. After that, delete the new entry from the app and run the command again, because it makes a new key.
+
+It worked when it prints `Approval code saved.` and your recovery codes. One of them replaces the 6-digit code if you lose the app or the device. Each approves once, but even a used one still allows a new setup, so keep all of them secret. Store them somewhere safe: they are shown once.
+
+If you run it again, it warns you first. Going on replaces the entry in your authenticator and all recovery codes; Ctrl-C keeps them. Afterwards delete the old entry from your app.
 
 You can change the line whenever you like, also while a ticket is open. It counts from the next start. Without the line the factory asks for a code. If the code should be there and its file is missing or damaged, the factory doesn't start. It never goes on without the code by itself.
 
@@ -121,7 +126,7 @@ While a ticket is open, a problem with Claude stops only the runner: see the nex
 - **`project setup … The project has another run slot …`** You changed `profileId` or `FACTORY_PORT`. Put the earlier value back. If no ticket was started yet, you can also give the file a new `projectId`.
 - **`project setup … The project file changed …`** Tickets were already started with the earlier file. Put the earlier values back. For new values, end the open tickets and give the file a new `projectId`.
 - **`database migration … only build … can end the open tickets`** You updated the factory while a ticket was open. Run the `git checkout` in the line, end the ticket, then update again.
-- **`API … The approval code is required …`** The code's file is damaged. Set it up again, or write `approvalCode: false`.
+- **`API … The approval code is required …`** The code's file is damaged. Setting it up again doesn't repair it. Delete `~/.factory/secrets/stepup/owner` and set the code up anew, or write `approvalCode: false`.
 - **`API …` or `worker …` about the database** The database stopped. Look at it with `pnpm stack:logs`.
 - **`worker … Temporal isn't ready …`** Run `pnpm stack:down`, then start again. Your data stays.
 
