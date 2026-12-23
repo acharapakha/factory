@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
+import { fixture, Lab, selected } from "./harness.ts";
+import { email, execution, fixtureHost, hash, raw, text } from "./host-fixture.ts";
+
+// The worker and workflow really exchange these values over Temporal's payload codec.
+test("replayed workflow history carries the binding hash and no bearer, login, path or text", async (t) => {
+  const lab = new Lab();
+  await lab.open();
+  t.after(() => lab.env.teardown());
+  const f = fixture();
+  const host = fixtureHost(t);
+  const provider = "claude";
+  f.start.provider = provider;
+  host.options.binding = async (request) => (isDeepStrictEqual(request, host.state.bound) ? "bound" : "unbound");
+  const { calls } = await host.open();
+  Object.assign(f.fakes, calls);
+  f.fakes["scheduling.chooseProfile.v1"] = async () => ({ ...selected, provider, skipped: [] });
+  const quota = f.fakes["usage.quotaState.v1"];
+  assert.ok(quota);
+  f.fakes["usage.quotaState.v1"] = async (input) => ({ ...(await quota(input)), provider });
+  f.fakes["session.recordAssembly.v1"] = async (input) => {
+    Object.assign(host.receipt, input.fence, { sessionId: input.sessionId });
+    return host.receipt;
+  };
+  f.fakes["session.bindRunToken.v1"] = async (request) => {
+    host.state.bound = request;
+    return request.fence;
+  };
+  const present = f.fakes["messaging.present.v1"];
+  assert.ok(present);
+  f.fakes["messaging.present.v1"] = async (input) => ({
+    ...(await present(input)),
+    turnContentDigest: execution.turnContentDigest,
+  });
+  const { histories, result } = await lab.run(f);
+  assert.equal(result.variant, "completed");
+  const token = host.state.token;
+  assert.ok(token);
+  const bytes: string[] = [];
+  for (const history of histories)
+    JSON.stringify(history, (_key, value: unknown) => {
+      if (value instanceof Uint8Array) bytes.push(Buffer.from(value).toString());
+      if (typeof value === "string") bytes.push(value, Buffer.from(value, "base64").toString());
+      return value;
+    });
+  const contents = bytes.join("\n");
+  assert.ok(contents.includes(hash(token)));
+  for (const forbidden of [token, email, host.root, raw, text.objective]) assert.ok(!contents.includes(forbidden));
+});

@@ -1,0 +1,184 @@
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import { type AssemblyReceipt, validateAssemblyReceipt } from "@acharapakha/factory-contracts";
+import {
+  type SessionPreparationEventType,
+  type SessionPreparationTag,
+  sessionPreparationStep,
+} from "@acharapakha/factory-domain/runs";
+import type { ViewHandle } from "@acharapakha/factory-ports/attach-view";
+import type { NetworkHandle, SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
+import type { SessionHostOptions } from "./bindings.ts";
+import { hash, read, replace, requireHost, take } from "./private.ts";
+import { publish } from "./proxy.ts";
+import { EMPTY_FOLDERS } from "./workspace-tools/empty.ts";
+import { emptyRunFolders, type WorkspaceToolsServer } from "./workspace-tools/index.ts";
+
+interface Plan {
+  receipt: AssemblyReceipt;
+  workspace: SandboxCreateSpec["workspace"];
+  image: string;
+  proxyHash?: string;
+  /** `started`: some may exist and nothing of the agent is in them. `made`: a container may have used them. */
+  folders?: "started" | "made";
+}
+export function attemptPath(root: string, { runId, attemptId, generation }: AssemblyReceipt) {
+  return join(root, `${hash(JSON.stringify([runId, attemptId, generation]))}.attempt`);
+}
+export class Resources {
+  readonly host: SessionHostOptions;
+  readonly plan: Plan;
+  readonly scope: SandboxCreateSpec["scope"];
+  readonly operationId: string;
+  network?: NetworkHandle;
+  containerId?: string;
+  tools?: WorkspaceToolsServer;
+  view?: ViewHandle;
+  state: SessionPreparationTag = "preparing";
+  readonly errors: string[] = [];
+  constructor(host: SessionHostOptions, plan: Plan) {
+    this.host = host;
+    this.plan = plan;
+    const { projectId, runId, assignmentId, attemptId, generation } = plan.receipt;
+    this.scope = { kind: "sandbox", projectId, runId, assignmentId };
+    this.operationId = hash(JSON.stringify([projectId, runId, assignmentId, attemptId, generation])).slice(7);
+  }
+  move(event: SessionPreparationEventType) {
+    const next = sessionPreparationStep(this.state, event, () => false);
+    requireHost(next, "invalid_transition");
+    this.state = next.to;
+  }
+  get base() {
+    const { scope, operationId, plan } = this;
+    return {
+      operationId,
+      scope,
+      workspace: plan.workspace,
+      image: plan.image,
+      provider: "claude",
+      profileClass: "sandbox-base",
+      authMode: "native_isolated",
+    } as const;
+  }
+  /** Only an attempt without a token can be prepared again. */
+  issued() {
+    return replace(attemptPath(this.host.root, this.plan.receipt), "issued");
+  }
+  save() {
+    return replace(join(this.host.root, "active.json"), JSON.stringify(this.plan));
+  }
+  async folders(state: NonNullable<Plan["folders"]>) {
+    this.plan.folders = state;
+    await this.save();
+  }
+  async step(code: string, action: () => Promise<void>) {
+    try {
+      await action();
+    } catch {
+      this.errors.push(code);
+      try {
+        this.host.report(code);
+      } catch {
+        /* The final failure also lists every step. */
+      }
+    }
+  }
+  async closeTools() {
+    const tools = this.tools;
+    if (tools) {
+      await this.step("tools_close_failed", async () => {
+        take(await tools.close(), "container_not_stopped");
+      });
+      delete this.tools;
+    }
+  }
+  async cleanup(restarting = false) {
+    const { host, scope, plan } = this;
+    const { containers, root } = host;
+    this.move("cleanup");
+    await this.closeTools();
+    // A failed create may have reached the engine. A restarted worker has no handles.
+    if (!this.network || !this.containerId)
+      await this.step("inventory_failed", async () => {
+        const items = take(await containers.listManaged({ projectId: scope.projectId }), "inventory_failed");
+        const found = items.containers.find(
+          (i) => i.kind === "sandbox" && [this.operationId, EMPTY_FOLDERS].includes(i.operationId),
+        );
+        if (found) this.containerId = found.id;
+        const net = items.networks.find((i) => i.kind === "sandbox-network" && i.operationId === this.operationId);
+        if (net)
+          this.network = {
+            id: net.id,
+            name: net.name,
+            scope: { kind: "sandbox-network", runId: scope.runId, projectId: scope.projectId },
+          };
+      });
+    const { containerId, network, view } = this;
+    if (containerId)
+      await this.step("container_remove_failed", async () => {
+        take(await containers.remove(containerId, scope, { force: true }), "remove_failed");
+      });
+    if (network && plan.folders === "made" && (containerId || restarting))
+      await this.step("empty_folders_failed", async () => {
+        take(await emptyRunFolders(containers, { ...this.base, networkId: network.id }), "empty_failed");
+      });
+    const key = plan.proxyHash;
+    if (key) await this.step("proxy_revoke_failed", () => publish(host, key));
+    if (network) {
+      const proxy = host.proxy;
+      if (key && proxy)
+        await this.step("proxy_disconnect_failed", async () => {
+          take(
+            await containers.disconnectNetwork(
+              network.id,
+              network.scope,
+              { role: "proxy", containerId: proxy.containerId },
+              { force: true },
+            ),
+            "disconnect_failed",
+          );
+        });
+      // The next try to empty the folders needs the network.
+      if (!["container_remove_failed", "empty_folders_failed"].some((code) => this.errors.includes(code)))
+        await this.step("network_remove_failed", async () => {
+          take(await containers.removeNetwork(network.id, network.scope, { force: true }), "network_failed");
+        });
+    }
+    if (plan.folders)
+      await this.step("workspace_remove_failed", async () => {
+        take(await host.workspace.remove(scope), "workspace_failed");
+        // Folders that are gone can't be mounted, so a next try must not empty them.
+        delete plan.folders;
+        if (this.errors.length) await this.save();
+      });
+    if (view) await this.step("view_stop_failed", () => host.view.stop(view));
+    await this.step("run_folder_failed", () => rm(join(root, "turns"), { force: true, recursive: true }));
+    if (!this.errors.length)
+      await this.step("cleanup_marker_failed", () => rm(join(root, "active.json"), { force: true }));
+    if (!this.errors.length) this.move("remove");
+    return this.errors;
+  }
+}
+
+function validPlan(p: unknown): p is Plan {
+  return (
+    !!p &&
+    typeof p === "object" &&
+    "receipt" in p &&
+    validateAssemblyReceipt(p.receipt) &&
+    "workspace" in p &&
+    (p.workspace === "none" || p.workspace === "isolated_clone" || p.workspace === "read_only_clone") &&
+    (!("folders" in p) || p.folders === "started" || p.folders === "made") &&
+    "image" in p &&
+    typeof p.image === "string" &&
+    (!("proxyHash" in p) || (typeof p.proxyHash === "string" && /^[a-f0-9]{64}$/.test(p.proxyHash)))
+  );
+}
+export async function recover(host: SessionHostOptions) {
+  const data = await read(join(host.root, "active.json"));
+  if (data === undefined) return;
+  const plan: unknown = JSON.parse(data);
+  requireHost(validPlan(plan) && plan.receipt.projectId === host.projectId, "cleanup_marker_invalid");
+  const errors = await new Resources(host, plan).cleanup(true);
+  requireHost(!errors.length, "cleanup_failed");
+}
