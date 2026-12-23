@@ -4,11 +4,14 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { realpathSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
+import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import {
   type ApprovalStepScope,
   type ClientPrincipal,
@@ -34,6 +37,7 @@ import {
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import { effectTransaction, keepShipRecord, openRepositories, readApproval } from "@acharapakha/factory-platform-db";
 import { aProjectPair } from "@acharapakha/factory-testkit";
+import { openProject, startRun } from "@acharapakha/factory-testkit/live-run";
 import { Client } from "pg";
 
 const INSTANCE = "00000000-0000-4000-8000-000000000000";
@@ -112,14 +116,16 @@ const SERVICE = `
   import { commandBindings } from "./src/bindings/commands.ts";
   import { OperationProblem, startHttp } from "./src/bindings/http.ts";
   import { workBindings } from "./src/bindings/work.ts";
-  process.once("message", async ({ address, password, people, owner, seed, recoveryHashes, projectId }) => {
+  import { clientAuth as fileLogins } from "./src/bindings/logins.ts";
+  process.once("message", async ({ address, password, people, owner, approvalCode, seed, recoveryHashes, projectId }) => {
     const repositories = openRepositories({
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     });
     const bindings = [...approvalBindings({
       repositories,
       owner,
-      credentials: async () => ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
+      approvalCode,
+      credentials: async () => approvalCode && ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
       servingBuild: "build",
     }), ...commandBindings(repositories), ...workBindings(repositories, "build")].map(([id, handler]) => [id, async (...call) => {
       try {
@@ -129,16 +135,14 @@ const SERVICE = `
         throw error;
       }
     }]);
-    const clientAuth = (token) => ({
-      authenticate: async () =>
-        people[token] ? { ok: true, value: people[token] } : { ok: false, error: "unauthenticated" },
-    });
+    const clientAuth = (token) =>
+      people[token] ? { authenticate: async () => ({ ok: true, value: people[token] }) } : fileLogins(token);
     const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth, visibleProjects: () => [{ projectId, name: "one" }] }, bindings);
     process.send("http://127.0.0.1:" + server.address().port);
   });
 `;
 
-async function open(t: TestContext) {
+async function open(t: TestContext, { approvalCode = true } = {}) {
   const address = { host: "127.0.0.1", port: Number(env("POSTGRES_PORT")), database: "factory" };
   const admin = new Client({ ...address, user: "factory", password: env("POSTGRES_PASSWORD") });
   await admin.connect();
@@ -168,9 +172,13 @@ async function open(t: TestContext) {
   await enrol(colleague.actor, [p1, INSTANCE]);
   await enrol(gate, [p1]);
 
+  // Every other token meets the logins of the real service.
+  const loginRoot = realpathSync(await mkdtemp(join(tmpdir(), "factory-logins-")));
+  t.after(() => rm(loginRoot, { recursive: true, force: true }));
+  await deviceLogins(loginRoot, fileSecretStore).create("terminal");
   const child = spawn(process.execPath, ["--input-type=module", "--eval", SERVICE], {
     cwd: new URL("../", import.meta.url),
-    env: {},
+    env: { FACTORY_LOGIN_ROOT: loginRoot },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   const closed = once(child, "close");
@@ -184,6 +192,7 @@ async function open(t: TestContext) {
     password: env("FACTORY_APP_PASSWORD"),
     people,
     owner: owner.actor,
+    approvalCode,
     projectId: p1,
     seed: seed.toString("hex"),
     recoveryHashes: recovery.map((text) => createHash("sha256").update(text).digest("hex")),
@@ -273,7 +282,10 @@ async function open(t: TestContext) {
         operationKey,
         stepId,
         action,
-        targetRef: { system: "github", object: action === "git_push" ? "org/repo:work/topic" : "org/repo#7" },
+        targetRef: {
+          system: "github:gh:github.example.com:owner",
+          object: action === "git_push" ? "org/repo:work/topic" : "org/repo#7",
+        },
         audience: digest("readers"),
         finalRepresentationDigest: action === "git_push" ? digest(head) : prDigest,
         artifactRevision: head,
@@ -322,6 +334,22 @@ async function open(t: TestContext) {
     };
     assert.ok(validateEffectProposal(proposal));
     const bindingDigest = digest(["binding", id]);
+    const triggers: Record<string, object> = {
+      push: {
+        status: "known",
+        triggeredJobs: [
+          {
+            source: "pushed",
+            workflowPath: ".github/workflows/ci.yml",
+            jobId: "test\nChecks now: passed",
+            event: "push",
+            runsOn: ["ubuntu-latest"],
+          },
+        ],
+      },
+      pr: { status: "unknown", reason: "dynamic_runs_on" },
+      merge: { status: "known", triggeredJobs: [] },
+    };
     const operation = {
       operationId,
       proposal,
@@ -341,13 +369,19 @@ async function open(t: TestContext) {
         tag: "planned" as const,
         operationKey,
         inputDigest: proposal.inputDigest,
-        steps: steps.map(({ facts }) => ({ stepKey: facts.stepId, receipt: { tag: "proposed" as const } })),
+        steps: steps.map(({ facts }) => ({
+          stepKey: facts.stepId,
+          receipt: { tag: "proposed" as const, applied: "not_applied" as const },
+        })),
       },
       steps: steps.map(({ facts }) => ({
+        action: facts.action,
         facts,
+        live: { triggers_executor: triggers[facts.stepId] },
         ...(facts.stepId === "pr" ? { rendered: { ...rendered, digest: prDigest } } : {}),
       })),
       attempts: [],
+      observations: [],
     };
     type Operation = typeof operation;
     const effect = <R>(work: Parameters<typeof effectTransaction<Operation, R>>[3]) =>
@@ -470,8 +504,8 @@ async function open(t: TestContext) {
       payload: { expectedDigest },
     });
     assert.equal(receipt.disposition, "applied");
-    const issued = await as(token).getApprovalChallenge(approvalId);
-    assert.equal(issued.state, "issued");
+    const issued = await as(token).getApprovalQuestion(approvalId);
+    assert.deepEqual([issued.state, issued.method], ["issued", approvalCode ? "totp" : "yes"]);
     return issued.challengeId;
   }
   function decide(
@@ -505,7 +539,16 @@ async function open(t: TestContext) {
         [p1, itemId],
       )
     ).rows;
-  return { admin, ctx, as, ask, challenge, decide, state, signals, seen, output, activity, terminal };
+  /** What the ledger says about how the owner confirmed. */
+  const recorded = async ({ approvalId }: Asked) => {
+    const { rows } = await admin.query(
+      "select body->>'statement' as text from public.ledger_entries where project_id=$1 and body->>'factType'='approval.approved' and body->>'subjectId'=$2",
+      [p1, approvalId],
+    );
+    assert.equal(rows.length, 1);
+    return /, (confirmed by .*)$/.exec(String(rows[0]?.text))?.[1];
+  };
+  return { admin, ctx, as, ask, challenge, decide, state, signals, recorded, seen, output, activity, terminal };
 }
 
 const refused = (expected: string) => (error: unknown) => {
@@ -539,6 +582,11 @@ test("the inbox and the card show what an approval would push and merge", async 
     "Files changed: 2",
     '  modified "src/retry.ts" +12 -3',
     '  added "a\\nChecks now: passed\\u{202e}.ts" +1 -0',
+    "Workflow jobs that each step can start, as the workflow files say. Jobs that another workflow starts are not looked for:",
+    "  The push:",
+    '    ".github/workflows/ci.yml" job "test\\nChecks now: passed", runner "ubuntu-latest" (on push)',
+    "  The pull request: unknown, because a job names its runner only when it runs.",
+    "  The merge: none.",
     "Do these steps, each at most once:",
     `1. Push commit ${head} to the branch "work/topic" of org/repo.`,
     '2. Open a pull request into "main".',
@@ -595,6 +643,30 @@ test("a change that names its ticket says so first, and one without its commit m
   assert.ok(!loud.consequences.approve.includes("and not found"));
   assert.ok(loud.actions.some(({ operationId }) => operationId === "SubmitApprovalDecision"));
 
+  // A long message is shortened, never a reason against an approval. A list of many still fits.
+  const long = "\u{1f642}".repeat(66_000);
+  const many = Array.from({ length: 50 }, () => ({ id: head, message: "\u{1f642}".repeat(3_000) }));
+  const declared = { encoding: "SHIFT_JIS", text: "fix\nEX-2" };
+  // Characters are counted, not the two units that each of these takes in memory.
+  for (const [name, list, kept] of [
+    ["long", [{ id: head, message: long, declared }], 10_000],
+    ["many", many, 1_000],
+  ] as const) {
+    const asked = await ask(name, false, ["test"], { commits: [...list], ticketNamed: [] });
+    const view = await as("owner").getApproval(asked.approvalId);
+    assert.ok(
+      view.actions.some(({ operationId }) => operationId === "SubmitApprovalDecision"),
+      name,
+    );
+    const cut = view.consequences.approve.matchAll(/"(\u{1f642}+)" \[cut: (\d+) of (?:66|3)000 characters shown\]$/gmu);
+    assert.deepEqual(
+      Array.from(cut, ([, text = "", said]) => [[...text].length, Number(said)]),
+      list.map(() => [kept, kept]),
+      name,
+    );
+    if (name === "long") assert.ok(view.consequences.approve.includes('    declared as "SHIFT_JIS": "fix\\nEX-2"'));
+  }
+
   const unread = await as("owner").getApproval((await ask("unread", false, ["test"], null)).approvalId);
   assert.deepEqual(unread.actions, []);
   assert.match(unread.consequences.approve, /^Approving is not possible/);
@@ -602,7 +674,7 @@ test("a change that names its ticket says so first, and one without its commit m
 
 // One code gives one decision on one approval, only to its holder, in the session and project that asked for it.
 test("a fresh code approves once and everything else is refused", async (t) => {
-  const { as, ask, challenge, decide, state, signals, admin, seen, output } = await open(t);
+  const { as, ask, challenge, decide, state, signals, recorded, admin, seen, output } = await open(t);
   const asked = await ask("approve");
   const second = await ask("second");
   const { approvalId, scopeDigest } = asked;
@@ -614,6 +686,7 @@ test("a fresh code approves once and everything else is refused", async (t) => {
   for (const token of ["colleague-login", "delegate"]) {
     await assert.rejects(as(token).getApproval(approvalId), refused("access_denied"));
     await assert.rejects(as(token).getApprovalChallenge(approvalId), refused("access_denied"));
+    await assert.rejects(as(token).getApprovalQuestion(approvalId), refused("access_denied"));
     await assert.rejects(challenge(asked, token), refused("access_denied"));
     await assert.rejects(decide(asked, { token, stepUp }), refused("access_denied"));
     await assert.rejects(decide(asked, { token, decision: "deny" }), refused("access_denied"));
@@ -637,6 +710,7 @@ test("a fresh code approves once and everything else is refused", async (t) => {
   const receipt = await decide(asked, { stepUp, commandId });
   assert.equal(receipt.disposition, "applied");
   assert.equal(await state(asked), "approved");
+  assert.equal(await recorded(asked), "confirmed by a one-time code");
   const sent = await signals(asked);
   assert.equal(sent.length, 1);
   assert.match(JSON.stringify(sent), /urn:factory:pipeline:PipelineApprovalResolved:1/);
@@ -673,9 +747,79 @@ test("a fresh code approves once and everything else is refused", async (t) => {
   assert.ok(!everything.includes(seed.toString("hex")));
 });
 
+// Why: a yes needs no secret, so everything else has to hold: whose login it is, what was shown, once, and in time. A run
+// of an agent has a login too, and it must open nothing here.
+test("with the code switched off only the owner's own login approves, once and exactly what was shown", async (t) => {
+  const { as, ask, challenge, decide, state, signals, recorded, admin, ctx, terminal } = await open(t, {
+    approvalCode: false,
+  });
+  const asked = await ask("plain");
+  const second = await ask("plain-second");
+  const { approvalId, scopeDigest } = asked;
+  const stepUp = { challengeId: await challenge(asked), proof: "yes" };
+
+  const agent = await startRun(await openProject(t), "agent");
+  for (const [token, problem] of [
+    [agent.token, "unauthenticated"],
+    ["delegate", "access_denied"],
+    ["colleague-login", "access_denied"],
+  ] as const) {
+    await assert.rejects(as(token).getApproval(approvalId), refused(problem));
+    await assert.rejects(challenge(asked, token), refused(problem));
+    await assert.rejects(as(token).getApprovalQuestion(approvalId), refused(problem));
+    await assert.rejects(decide(asked, { token, stepUp }), refused(problem));
+    const typed = await terminal(["approve", approvalId, "--yes", scopeDigest], { token });
+    assert.equal(typed.status, 1, typed.text);
+  }
+  // The published answer knows only codes, so it would be untrue here.
+  await assert.rejects(as("owner").getApprovalChallenge(approvalId), refused("access_denied"));
+  await assert.rejects(decide(asked), refused("invalid_request"));
+  await assert.rejects(decide(asked, { stepUp: { ...stepUp, proof: "no" } }), refused("invalid_request"));
+  await assert.rejects(decide(asked, { stepUp, expectedDigest: digest("another change") }), refused("stale_revision"));
+  await assert.rejects(decide(second, { stepUp }), refused("access_denied"));
+  await assert.rejects(decide(asked, { stepUp, token: "owner-again" }), refused("access_denied"));
+  assert.equal(await state(asked), "pending");
+  assert.deepEqual(await signals(asked), []);
+
+  await admin.query(
+    "update public.step_up_challenges set issued_at=issued_at-300000,expires_at=expires_at-300000 where challenge_id=$1",
+    [stepUp.challengeId],
+  );
+  await assert.rejects(decide(asked, { stepUp }), refused("access_denied"));
+
+  const again = { ...stepUp, challengeId: await challenge(asked) };
+  const results = await Promise.allSettled([decide(asked, { stepUp: again }), decide(asked, { stepUp: again })]);
+  assert.equal(results.filter(({ status }) => status === "fulfilled").length, 1);
+  assert.equal(await state(asked), "approved");
+  assert.equal((await signals(asked)).length, 1);
+  assert.equal(await recorded(asked), "confirmed by a yes without a code");
+  const { rows } = await admin.query("select proof from public.step_up_challenges where challenge_id=$1", [
+    again.challengeId,
+  ]);
+  const { challengeId } = again;
+  assert.deepEqual(rows, [{ proof: { challengeId, approvalId, aggregateDigest: scopeDigest, method: "yes" } }]);
+
+  const late = { ...stepUp, challengeId: await challenge(second) };
+  await voidApproval(ctx, second.approvalId, "revoked");
+  await assert.rejects(decide(second, { stepUp: late }), refused("stale_revision"));
+
+  // What the owner does: type it, or name the digest from a script.
+  const typed = await ask("plain-typed");
+  const answered = await terminal(["approve", typed.approvalId], { typed: "yes" });
+  assert.equal(answered.status, 0, answered.text);
+  assert.doesNotMatch(answered.text, /code required|One-time/);
+  assert.equal(await state(typed), "approved");
+  const scripted = await ask("plain-script");
+  assert.equal((await terminal(["approve", scripted.approvalId, "--yes", asked.scopeDigest])).status, 1);
+  assert.equal(await state(scripted), "pending");
+  const given = await terminal(["approve", scripted.approvalId, "--yes", scripted.scopeDigest]);
+  assert.equal(given.status, 0, given.text);
+  assert.equal(await state(scripted), "approved");
+});
+
 // Why: words that can't be kept must cost nothing, and a second question must replace the first.
 test("a refused note leaves the code unspent, and a session has one open challenge", async (t) => {
-  const { admin, ask, challenge, decide, state } = await open(t);
+  const { admin, ask, challenge, decide, state, recorded } = await open(t);
   const asked = await ask("note");
   const older = await challenge(asked);
   const other = await challenge(asked, "owner-again");
@@ -702,6 +846,7 @@ test("a refused note leaves the code unspent, and a session has one open challen
   );
   assert.deepEqual(kept.rows, [{ text: go }]);
   assert.equal(await state(asked), "approved");
+  assert.equal(await recorded(asked), "confirmed by a recovery code");
 });
 
 // Two answers at the same moment must leave one decision and one signal, whoever sends them.
@@ -821,6 +966,82 @@ test("the terminal program finds, approves and rejects through the API", async (
   const rejected = await terminal(["reject", unwanted.approvalId, "Keep it", "--command-id", `no-${unwanted.id}`]);
   assert.equal(rejected.status, 0, rejected.text);
   assert.equal(await state(unwanted), "denied");
+});
+
+// Why: the owner follows the change by what the broker recorded, never by what an agent wrote about it.
+test("status links the pull request and names what the item waits for and the merge commit", async (t) => {
+  const { admin, ask, terminal } = await open(t);
+  const asked = await ask("followed");
+  const status = async () => (await terminal(["status", asked.itemId])).text;
+  /** As the broker stores it. */
+  const record = (fields: object) =>
+    admin.query("update public.operations set body=body||$3::jsonb where project_id=$1 and operation_id=$2", [
+      p1,
+      asked.operation.operationId,
+      JSON.stringify(fields),
+    ]);
+  const waiting = await status();
+  assert.match(waiting, /^Pull request: None yet$/m);
+  assert.match(waiting, new RegExp(`^Waiting for your approval: ${asked.approvalId}$`, "m"));
+
+  const attempt = (fields: object) => ({ request: { stepId: "merge" }, ...fields });
+  const unreadable = attempt({ reason: "host_unreadable", answer: { receiptState: "proposed" } });
+  await record({ verifiedPrNumber: 12, attempts: [unreadable] });
+  const link = /^Pull request: https:\/\/github\.example\.com\/org\/repo\/pull\/12$/m;
+  const before = await status();
+  assert.match(before, link);
+  // The item itself doesn't say yet that it waits.
+  assert.doesNotMatch(before, /code host/);
+  await admin.query(
+    "update public.items_projection set ci_wait_until=now()+'1 hour'::interval where project_id=$1 and item_id=$2",
+    [p1, asked.itemId],
+  );
+  assert.match(await status(), /^Waiting for the code host, which can't be read at the moment\./m);
+  await record({ attempts: [attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_never_started" } })] });
+  assert.match(await status(), /^Waiting for the checks on the pull request until .* No check has appeared/m);
+
+  // The step went out, so the deadline of the wait before it is no longer anybody's.
+  const sent = { steps: [{ stepKey: "merge", receipt: { tag: "observed", applied: "unknown" } }] };
+  const probe = {
+    stepId: "merge",
+    ref: "probe",
+    result: { code: "timeout", retryable: true, observationRef: "probe" },
+  };
+  const { plan } = asked.operation;
+  await record({ attempts: [attempt({})], plan: { ...plan, ...sent }, observations: [probe] });
+  assert.doesNotMatch(await status(), /asks again until/);
+  await record({ plan, observations: [] });
+
+  await record({ attempts: [attempt({ receipt: { mergeCommitSha: "4".repeat(40) } })] });
+  await admin.query(
+    "update public.items_projection set status='closed',ci_wait_until=null where project_id=$1 and item_id=$2",
+    [p1, asked.itemId],
+  );
+  const merged = await status();
+  assert.match(merged, link);
+  assert.match(merged, /^Merge commit: 4{40}$/m);
+  assert.doesNotMatch(merged, /^Waiting/m);
+});
+
+// Why: a worker that is off records nothing more, so a wait that is over would be shown for ever.
+test("a wait whose time is over is no wait any more", async (t) => {
+  const { admin, as, ask } = await open(t);
+  const { itemId, operation } = await ask("over");
+  const attempts = [{ request: { stepId: "merge" }, answer: { receiptState: "proposed" } }];
+  await admin.query("update public.operations set body=body||$3::jsonb where project_id=$1 and operation_id=$2", [
+    p1,
+    operation.operationId,
+    JSON.stringify({ attempts }),
+  ]);
+  const waits = async (left: string) => {
+    await admin.query(
+      "update public.items_projection set ci_wait_until=now()+$3::interval where project_id=$1 and item_id=$2",
+      [p1, itemId, left],
+    );
+    return (await as("owner").getWorkProgress(itemId)).waitsFor;
+  };
+  assert.deepEqual(await waits("1 hour"), { kind: "checks" });
+  assert.equal(await waits("-1 minute"), undefined);
 });
 
 // Why: a receipt says what a person decided, so only that person's login may read it.

@@ -4,6 +4,7 @@ import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { localStepUp, memoryStepUpStore } from "@acharapakha/factory-connectors/stepup-local";
 import type { SecretStore } from "@acharapakha/factory-ports/secret-store";
 import { encodeQR } from "qr";
+import { StartError } from "./database.ts";
 
 export const STEP_UP_SECRET_NAME = "stepup/owner";
 
@@ -113,7 +114,7 @@ ${qrCode ? `${qrCode}\n` : ""}`;
 function savedScreen(recoveryCodes: readonly string[], replaced: boolean): string {
   const next = replaced
     ? "delete the old Factory entry from your app, and your old recovery codes."
-    : "write the project file, step 3 in deploy/local/README.md.";
+    : "write approvalCode: true into the project file and start the factory.";
   return `
 Approval code saved.
 
@@ -269,6 +270,28 @@ export async function loadStepUpCredentials(root?: string): Promise<StepUpCreden
 /** The owner's approval code as it is stored now, or null while none is set up. */
 export async function readApprovalCode(env: NodeJS.ProcessEnv): Promise<StepUpCredentials | null> {
   return (await readStepUpCredentials(openSecretsStore(env.FACTORY_SECRETS_ROOT))) ?? null;
+}
+
+/**
+ * Whether the owner confirms a merge with a code. Only `FACTORY_APPROVAL_CODE` decides that, so a lost file never turns
+ * the code off. Without it a code is needed. When it says so itself, the code must be ready before anything starts.
+ */
+export async function approvalNeedsCode(env: NodeJS.ProcessEnv, host: string): Promise<boolean> {
+  const setting = env.FACTORY_APPROVAL_CODE;
+  if (setting === undefined) return true;
+  if (setting === "false") {
+    // A name, also localhost, can lead to any address.
+    if (host !== "127.0.0.1" && host !== "::1")
+      throw new StartError("Without an approval code FACTORY_API_HOST must be 127.0.0.1 or ::1");
+    return false;
+  }
+  if (setting !== "true") throw new StartError("FACTORY_APPROVAL_CODE must be true or false");
+  if (!(await readApprovalCode(env).catch(() => null)))
+    throw new StartError(
+      "The approval code is required, but it is not set up or its file can't be used. Set it up with stepup enroll, " +
+        "or write approvalCode: false into the project file and start again",
+    );
+  return true;
 }
 
 export function createProcessTerminal(

@@ -16,6 +16,7 @@ import type { StopWork } from "../types/work/StopWork.ts";
 import type { SubmitSteer } from "../types/work/SubmitSteer.ts";
 import type { TaskStatus } from "../types/work/TaskStatus.ts";
 import type { WorkDefinition } from "../types/work/WorkDefinition.ts";
+import type { WorkProgress } from "../types/work/WorkProgress.ts";
 import type { WorkReason } from "../types/work/WorkReason.ts";
 import type { WorkStatus } from "../types/work/WorkStatus.ts";
 
@@ -42,5 +43,6 @@ export declare const validateStopWork: Validator<StopWork>;
 export declare const validateSubmitSteer: Validator<SubmitSteer>;
 export declare const validateTaskStatus: Validator<TaskStatus>;
 export declare const validateWorkDefinition: Validator<WorkDefinition>;
+export declare const validateWorkProgress: Validator<WorkProgress>;
 export declare const validateWorkReason: Validator<WorkReason>;
 export declare const validateWorkStatus: Validator<WorkStatus>;

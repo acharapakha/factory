@@ -7,6 +7,7 @@ import {
   validateItemId,
   validateProjectId,
   validateRunId,
+  validateSessionAssembly,
 } from "@acharapakha/factory-contracts";
 import { type AssemblyError, type AssemblyInput, assembleSession } from "../src/index.ts";
 
@@ -139,7 +140,6 @@ function input(entries: ToolCatalogueEntry[] = []): AssemblyInput {
     hardDeny: [],
     toolEntries: entries,
     revokedDigests: [],
-    authMode: "native_isolated",
   };
 }
 
@@ -300,21 +300,17 @@ test("refuses a fresh assembly with a revoked CLI", () => {
   refused({ ...input(), revokedDigests: [cli.digest] }, "revoked_component");
 });
 
-// Why: the persisted exception tracks the actual credential mode and is forbidden for released research.
-test("records the readable-login exception only for an eligible session", () => {
+// Why: an older version could store an assembly whose sandbox held a readable login. It can still be read, but no session
+// may go on from it.
+test("an assembly stored with a readable login is valid and never resumed", () => {
   const request = input();
-  assert.equal(Object.hasOwn(assembled(request), "authException"), false);
-  const readable: AssemblyInput = { ...request, authMode: "token_in_sandbox_exception" };
-  assert.equal(assembled(readable).authException, "provider_login_readable");
-  refused(releasedResearcher(readable), "auth_isolation_unsupported");
+  const original = assembled(request);
+  assert.equal(Object.hasOwn(original, "authException"), false);
+  const stored = { ...original, authException: "provider_login_readable" } as const;
+  assert.ok(validateSessionAssembly(stored));
+  refused({ ...request, resumeFrom: stored }, "ceiling_mismatch");
+  assert.ok(assembled({ ...request, resumeFrom: original }));
 });
-
-for (const authMode of ["unsupported", "proxy_injected"] as const) {
-  // Why: an auth decision that this assembly cannot implement must never silently become native auth.
-  test(`refuses ${authMode} auth`, () => {
-    refused({ ...input(), authMode }, "auth_isolation_unsupported");
-  });
-}
 
 // Why: a tighter call policy or a replacement attempt does not rewrite the persisted assembly.
 test("native resume retains the original assembly after a policy tightening", () => {

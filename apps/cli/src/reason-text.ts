@@ -17,7 +17,14 @@ const REASONS = new Map<string, string>([
     "The merge was refused, and no failed check or moved branch was found that explains it. Check the repository's merge rules.",
   ],
   ["ci_failed", "CI failed. Nothing was merged."],
-  ["head_moved", "The code or its target changed after the approval. Nothing was merged."],
+  [
+    "base_moved",
+    "The target branch has moved since the work began, so the change no longer fits it. Nothing was merged. Start the ticket again.",
+  ],
+  [
+    "head_moved",
+    "The target branch has moved since the work began, or somebody changed the pushed code. Nothing was merged. Start the ticket again.",
+  ],
   ["nothing_to_ship", "The work left no commit to ship."],
   ["no_change_summary", "The agent ended without a stored change."],
   ["rejected", "You rejected the change. Nothing was merged."],
@@ -69,6 +76,19 @@ const REASONS = new Map<string, string>([
   ["owner_cancelled", "You cancelled it."],
   ["cancelled_with_ship_operation_in_progress", "You cancelled it while it was shipping. Check the repository."],
   ["cancelled_after_merge", "You cancelled it after the change was merged."],
+  [
+    "workflow_gone",
+    "You ended it after its workflow had stopped without storing an end. What it had done is lost, and nothing was merged.",
+  ],
+  [
+    "workflow_gone_while_shipping",
+    "You ended it after its workflow had stopped without storing an end. It was shipping, so the change may be merged. Check the repository.",
+  ],
+  // Why a cancel was refused.
+  [
+    "workflow_missing",
+    "The workflow server does not know this item, though it was at work less than seven days ago. Nothing was ended. Check that the factory uses the right server, and that the server's data was not deleted.",
+  ],
   // Why a start was refused.
   ["source_update_failed", "The repository could not be updated, so the work had no current state to start from."],
   ["ticket_not_stored", "The text of the ticket could not be stored. Check the factory's file folder."],

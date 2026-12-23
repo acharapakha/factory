@@ -36,11 +36,7 @@ export {
 } from "./compile.ts";
 export {
   type AdapterRuntime,
-  type AuthMode,
-  authModeFor,
-  type CredentialGates,
   type CredentialIsolationEvidence,
-  type ProbeMode,
   type ProbeVector,
   type ProbeVectorResult,
   type ProbeVerdict,

@@ -226,6 +226,14 @@ export const operations = [
     input: null,
   },
   {
+    operationId: "GetApprovalQuestion",
+    method: "GET",
+    path: "/v1/projects/{projectId}/approvals/{id}/question",
+    scope: "project",
+    status: 200,
+    input: null,
+  },
+  {
     operationId: "GetAttachInstructions",
     method: "GET",
     path: "/v1/projects/{projectId}/runs/{id}/attach",
@@ -401,6 +409,14 @@ export const operations = [
     scope: "project",
     status: 200,
     input: { kind: "choice", name: "depth", choices: ["summary", "decisions", "full"] },
+  },
+  {
+    operationId: "GetWorkProgress",
+    method: "GET",
+    path: "/v1/projects/{projectId}/work/{id}/progress",
+    scope: "project",
+    status: 200,
+    input: null,
   },
   {
     operationId: "GetWorkReason",

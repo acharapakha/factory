@@ -11,6 +11,7 @@ import { ID } from "./receipt-store.ts";
 type Commands = ReturnType<typeof createCommands>;
 type Work = Awaited<ReturnType<Client["getWorkStatus"]>>;
 type Reason = Awaited<ReturnType<Client["getWorkReason"]>>;
+type Progress = Awaited<ReturnType<Client["getWorkProgress"]>>;
 
 const stateLabel = (state: string) => (state === "unknown" ? "Unknown" : state);
 
@@ -57,7 +58,89 @@ const whatNow = (decision: "approve" | "reject", status: string) =>
 
 const minute = (instant: string) => `${new Date(instant).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
-function workText(work: Work, reason: Partial<Reason>, approvals: readonly string[] | null): string {
+/** Nothing for a server from before this read. */
+function pullRequestLines({ pullRequest }: Partial<Progress>, over: boolean): string[] {
+  switch (pullRequest?.variant) {
+    case undefined:
+      return [];
+    case "none":
+      return [`Pull request: ${over ? "None" : "None yet"}`];
+    case "unknown":
+      return [
+        "Pull request: Unknown. The factory's records can't tell whether one was opened. Look in the repository.",
+      ];
+    case "known": {
+      const { repository, number, url, mergeRevision } = pullRequest;
+      return [
+        `Pull request: ${url ?? `#${number} in ${repository}. Its address is unknown.`}`,
+        ...(mergeRevision === undefined ? [] : [`Merge commit: ${mergeRevision}`]),
+      ];
+    }
+  }
+}
+
+/** What a merge waits for, when it is more than a check that still runs. What is missing can follow after a colon. */
+function missingCheck(reason: string): string {
+  const [code, ...name] = reason.split(":");
+  switch (code) {
+    case "ci_never_started":
+      return "No check has appeared for the commit yet.";
+    case "ci_check_missing":
+      return `A required check has not reported yet${name.length ? `: ${name.join(":")}` : ""}.`;
+    case "ci_only_skipped":
+      return "So far every check was skipped or neutral.";
+    default:
+      return `Reason: ${reason}.`;
+  }
+}
+
+function waitLines(
+  { status, tasks }: Work,
+  { ciWaitUntil }: Partial<Reason>,
+  progress: Partial<Progress>,
+  approvals: readonly string[] | null,
+): string[] {
+  const { waitsFor, pullRequest } = progress;
+  const until = ciWaitUntil === undefined ? "" : ` until ${minute(ciWaitUntil)}`;
+  const outcome =
+    "The change is merged only when they are green. If they fail or take longer, nothing is merged and the item ends.";
+  switch (waitsFor?.kind) {
+    case "run_slot":
+      return ["Waiting for a free run slot."];
+    case "checks":
+      return [
+        `Waiting for the checks on the pull request${until}. ${outcome}${waitsFor.reason === undefined ? "" : ` ${missingCheck(waitsFor.reason)}`}`,
+      ];
+    case "code_host":
+      return [`Waiting for the code host, which can't be read at the moment. The factory asks again${until}.`];
+    case undefined:
+      break;
+    default:
+      return [`Waiting for: ${waitsFor?.kind}`];
+  }
+  if (pullRequest?.variant === "known" && pullRequest.mergeRevision !== undefined) return [];
+  if (ciWaitUntil !== undefined && Date.parse(ciWaitUntil) <= Date.now())
+    return [
+      `The time to wait for the checks or for the code host was over at ${minute(ciWaitUntil)}. Nothing newer is recorded.`,
+    ];
+  // Only a server from before this read can't say which of the two it is, or that the wait is over.
+  if (until && !pullRequest) return [`Shipping: waiting for the checks or for the code host${until}. ${outcome}`];
+  // A task that runs or waits for an answer says so itself, below.
+  const working =
+    tasks.variant === "known" && tasks.items.some(({ state }) => state === "running" || state.startsWith("waiting_"));
+  const quiet = ["received", "triaging", "ready", "running"].includes(status) && !working && approvals?.length === 0;
+  // A server from before this read can't be asked, so nothing is said about what it lacks.
+  return quiet && pullRequest
+    ? ["Waiting for: Unknown. The records name nothing that it waits for now. It may be at work."]
+    : [];
+}
+
+function workText(
+  work: Work,
+  reason: Partial<Reason>,
+  progress: Partial<Progress>,
+  approvals: readonly string[] | null,
+): string {
   const { itemId, status, stage, tasks, openSteers, spend } = work;
   const spent = `Spend: ${
     spend.variant === "unknown"
@@ -71,10 +154,18 @@ function workText(work: Work, reason: Partial<Reason>, approvals: readonly strin
     // An item closes only after it was delivered.
     case "delivered":
     case "closed":
-      return [`Item ${itemId}: delivered`, "The change is merged. The work on this ticket is done.", spent].join("\n");
+      return [
+        `Item ${itemId}: delivered`,
+        // Only a recorded merge proves one.
+        `${progress.pullRequest?.variant === "known" && progress.pullRequest.mergeRevision !== undefined ? "The change is merged. " : ""}The work on this ticket is done.`,
+        ...pullRequestLines(progress, true),
+        spent,
+      ].join("\n");
     case "failed":
     case "cancelled":
-      return [`Item ${itemId}: ${status}`, `Why it ended: ${why}`, spent].join("\n");
+      return [`Item ${itemId}: ${status}`, `Why it ended: ${why}`, ...pullRequestLines(progress, true), spent].join(
+        "\n",
+      );
   }
   const taskLines =
     tasks.variant === "unknown"
@@ -89,14 +180,11 @@ function workText(work: Work, reason: Partial<Reason>, approvals: readonly strin
         ];
   return [
     `Item ${itemId}: ${stateLabel(status)}`,
-    ...(reason.ciWaitUntil === undefined
-      ? []
-      : [
-          `Shipping: waiting for the checks or for the code host until ${minute(reason.ciWaitUntil)}. The change is merged when they are green. If they fail or take longer, nothing is merged and the item ends.`,
-        ]),
+    ...pullRequestLines(progress, false),
+    ...waitLines(work, reason, progress, approvals),
+    `Waiting for your approval: ${approvals === null ? "Unknown" : approvals.join(", ") || "None"}`,
     `Stage: ${stage ? `${stage.stageId} (${stateLabel(stage.state)}, traversal ${stage.traversalSeq})` : "Unknown"}`,
     ...taskLines,
-    `Waiting for your approval: ${approvals === null ? "Unknown" : approvals.join(", ") || "None"}`,
     `Open steers: ${openSteers.variant === "unknown" ? "Unknown" : openSteers.items.length + openSteers.omitted}`,
     spent,
   ].join("\n");
@@ -107,8 +195,14 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
   const operation = "SubmitApprovalDecision";
   return {
     name,
-    summary: reject ? 'Reject <approval> "<reason>".' : "Review and approve <approval> at a terminal.",
-    options: { "command-id": { type: "string" }, full: { type: "boolean" } },
+    summary: reject
+      ? 'Reject <approval> "<reason>".'
+      : "Review and approve <approval>. Without a terminal, --yes <digest> approves what has that digest, if the factory asks for no code.",
+    options: {
+      "command-id": { type: "string" },
+      full: { type: "boolean" },
+      ...(!reject && { yes: { type: "string" } }),
+    },
     async run({ args, options, project, show, requireHiddenInput, askHidden, ask }) {
       const [id, note] = args;
       const full = options.full === true;
@@ -125,7 +219,7 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
           status: "usage",
           message: reject
             ? `use ${PROGRAM} reject <approval> "<reason>" [--full] [--command-id <id>]`
-            : `use ${PROGRAM} approve <approval> [--full] [--command-id <id>]`,
+            : `use ${PROGRAM} approve <approval> [--full] [--yes <digest>] [--command-id <id>]`,
         };
 
       return commands.read(project, ["GetApproval", operation, "GetCommand"], async (scope, call) => {
@@ -142,6 +236,10 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
         if (view.state !== "pending") return { status: "refused", code: "approval_closed" };
         if (!view.actions.some(({ operationId }) => operationId === operation))
           return { status: "refused", code: "approval_unavailable" };
+        const { yes } = options;
+        if (yes !== undefined && yes !== expectedDigest) return { status: "refused", code: "approval_digest_differs" };
+        const confirmed = async () =>
+          yes === expectedDigest || (await ask("Type yes to approve this digest:")) === "yes";
 
         const payload = reject
           ? ({ expectedDigest, decision: "deny", note: note ?? "" } as const)
@@ -159,10 +257,11 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
         };
 
         let stepUp: StepUpOptions["stepUp"] | undefined;
+        let coded = false;
         if (!reject && view.stepUpRequired) {
-          if (["IssueApprovalChallenge", "GetApprovalChallenge"].some((op) => !scope.operations.includes(op)))
+          if (["IssueApprovalChallenge", "GetApprovalQuestion"].some((op) => !scope.operations.includes(op)))
             return { status: "refused", code: "operation_unavailable" };
-          requireHiddenInput();
+          if (yes === undefined) requireHiddenInput();
           const challengeReceipt = await commands.submit({
             project: scope.project,
             commandId: randomUUID(),
@@ -187,17 +286,25 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
               return { ...challengeReceipt, code: "approval_challenge_unavailable" };
             return refresh(challengeReceipt);
           }
-          const challenge = await scope.client.getApprovalChallenge(id, call).catch((error: unknown) => {
+          const challenge = await scope.client.getApprovalQuestion(id, call).catch((error: unknown) => {
             if (error instanceof ApiError && error.problem.code === "access_denied") return undefined;
             throw error;
           });
           if (challenge?.state !== "issued" || Date.parse(challenge.expiresAt) <= Date.now())
             return { status: "refused", code: "approval_challenge_unavailable" };
-          const proof = await askHidden("One-time approval code:");
-          if (!/^[!-~]{1,256}$/.test(proof) || proof.includes(","))
-            return { status: "refused", code: "approval_code_refused" };
-          stepUp = { challengeId: challenge.challengeId, proof };
-        } else if (!reject && (await ask("Type yes to approve this digest:")) !== "yes") {
+          const { challengeId, method } = challenge;
+          if (method === "yes") {
+            if (!(await confirmed())) return { status: "refused", code: "approval_cancelled" };
+            stepUp = { challengeId, proof: "yes" };
+          } else {
+            if (yes !== undefined) return { status: "refused", code: "approval_code_required" };
+            const proof = await askHidden("One-time approval code:");
+            if (!/^[!-~]{1,256}$/.test(proof) || proof.includes(","))
+              return { status: "refused", code: "approval_code_refused" };
+            stepUp = { challengeId, proof };
+            coded = true;
+          }
+        } else if (!reject && !(await confirmed())) {
           return { status: "refused", code: "approval_cancelled" };
         }
 
@@ -218,12 +325,14 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
             ),
         });
         if (stepUp && (outcome.status === "declined" || outcome.status === "refused")) {
-          if (["invalid_request", "invalid_code"].includes(outcome.code))
+          if (coded && ["invalid_request", "invalid_code"].includes(outcome.code))
             return { ...outcome, code: "approval_code_refused" };
           if (["access_denied", "step_up_unavailable"].includes(outcome.code)) {
-            const now = await scope.client.getApprovalChallenge(id, call).catch(() => undefined);
+            const now = await scope.client.getApprovalQuestion(id, call).catch(() => undefined);
             const over = now?.state === "expired" || (now && now.challengeId !== stepUp.challengeId);
-            return { ...outcome, code: over ? "approval_challenge_expired" : "approval_challenge_unavailable" };
+            if (over) return { ...outcome, code: "approval_challenge_expired" };
+            // Its text speaks of codes, so it isn't for an answer without one.
+            if (coded) return { ...outcome, code: "approval_challenge_unavailable" };
           }
         }
         if (outcome.status === "applied" && view.scope.kind === "gate") {
@@ -321,12 +430,14 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
         return commands.read(project, ["GetWorkStatus"], async ({ client, operations }, call) => {
           let work = await client.getWorkStatus(id, call);
           let reason: Partial<Reason> = {};
+          let progress: Partial<Progress> = {};
           // A server from before this read says nothing about reasons.
           if (operations.includes("GetWorkReason")) {
             // The reason names no revision. It belongs to the status only when the item did not move around it.
             for (let tries = 1; ; tries += 1) {
               const before = work;
               reason = await client.getWorkReason(id, call);
+              if (operations.includes("GetWorkProgress")) progress = await client.getWorkProgress(id, call);
               work = await client.getWorkStatus(id, call);
               // A start that is refused has no transition, so its revision stays and only the status changes.
               if (work.revision === before.revision && work.status === before.status) break;
@@ -336,8 +447,8 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
           const approvals = operations.includes("GetInbox") ? await waitingApprovals(client, id, call) : null;
           return {
             status: "ok",
-            data: { ...work, ...reason, waitingApprovals: approvals },
-            text: workText(work, reason, approvals),
+            data: { ...work, ...reason, ...progress, waitingApprovals: approvals },
+            text: workText(work, reason, progress, approvals),
           };
         });
       },

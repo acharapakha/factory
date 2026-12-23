@@ -52,7 +52,6 @@ export interface AssemblyInput {
   readonly hardDeny: readonly string[];
   readonly toolEntries: readonly ToolCatalogueEntry[];
   readonly revokedDigests: readonly string[];
-  readonly authMode: "native_isolated" | "proxy_injected" | "token_in_sandbox_exception" | "unsupported";
   readonly roleProviders?: Readonly<Record<string, string>>;
   readonly resumeFrom?: SessionAssembly;
 }
@@ -65,8 +64,7 @@ export type AssemblyError =
         | "invalid_assembly"
         | "ceiling_mismatch"
         | "tool_limit_exceeded"
-        | "check_in_independence_unproven"
-        | "auth_isolation_unsupported";
+        | "check_in_independence_unproven";
     }
   | { readonly rejected: "missing_component"; readonly kind: "skill" | "tool" | "profile"; readonly name: string }
   | {
@@ -110,6 +108,7 @@ const RESUME_IDENTITY = [
   "sandboxImageDigest",
   "credentialProbeRef",
   "authorityCeilingRef",
+  // No assembly made here has it. A stored one with it stays readable, and is never resumed.
   "authException",
 ] as const;
 
@@ -170,11 +169,6 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
     (released ? roleMode !== "web" || role.roleId !== "researcher" : purpose !== "standard")
   )
     return err([{ rejected: "invalid_input" }]);
-  const readable = input.authMode === "token_in_sandbox_exception";
-  if (input.authMode !== "native_isolated" && !(readable && !released)) {
-    return err([{ rejected: "auth_isolation_unsupported" }]);
-  }
-
   const skillLists = [
     common?.commonSkills,
     role.skills,
@@ -313,7 +307,6 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
     sandboxImageDigest: manifest.sandboxImage.digest,
     cliDigest: profile.cli.digest,
     adapterDigest: profile.adapter.digest,
-    ...(readable ? { authException: "provider_login_readable" } : {}),
   };
   if (!validateSessionAssembly(candidate) || checkRules(candidate).length > 0) {
     return err([{ rejected: "invalid_assembly" }]);

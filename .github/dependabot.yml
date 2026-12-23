@@ -19,13 +19,8 @@ updates:
       # Server and admin-tools (schema tool) must stay on the same Temporal version.
       temporal:
         patterns: ["temporalio/*"]
-  # Sandbox images (images/ is not a workspace). The agy CLI has no ecosystem: bump it by
-  # hand from its update manifest (see images/sandbox-agy/Dockerfile).
+  # Sandbox image (images/ is not a workspace).
   - package-ecosystem: docker
     directory: /images/sandbox-base
-    schedule:
-      interval: weekly
-  - package-ecosystem: npm
-    directories: ["/images/sandbox-claude", "/images/sandbox-codex"]
     schedule:
       interval: weekly

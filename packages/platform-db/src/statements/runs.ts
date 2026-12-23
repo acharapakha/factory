@@ -97,6 +97,12 @@ export const lockFence = declare<[string], Held>(
   "select * from public.run_fences where run_id=$1 for update",
   decodeFence,
 );
+/** Never waits: a writer that holds the run makes the transaction fail as a conflict. */
+export const holdFence = declare<[string], Held>(
+  "callback",
+  "select * from public.run_fences where run_id=$1 for update nowait",
+  decodeFence,
+);
 export const shareFence = declare<[string], Held>(
   "callback",
   "select * from public.run_fences where run_id=$1 for share",

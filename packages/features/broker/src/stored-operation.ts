@@ -1,0 +1,55 @@
+import {
+  validateDigest,
+  validateEffectProposal,
+  validateId,
+  validateOperationState,
+  validateStepScopeFacts,
+} from "@acharapakha/factory-contracts";
+import type { BrokerOperation } from "./activities/types.ts";
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const all = (value: unknown, valid: (entry: Record<string, unknown>) => boolean) =>
+  Array.isArray(value) && value.every((entry) => record(entry) && valid(entry));
+const text = (value: unknown) => typeof value === "string";
+const optional = (value: unknown, valid: (value: unknown) => boolean) => value === undefined || valid(value);
+const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+// Only this feature writes these bodies, and storage compares one with its own columns before use.
+export function isOperation(body: unknown): body is BrokerOperation {
+  if (!record(body)) return false;
+  const { operationId, proposal, plan, source, bindingDigest, steps, attempts, observations, verifiedPrNumber } = body;
+  return (
+    validateId(operationId) &&
+    validateEffectProposal(proposal) &&
+    record(plan) &&
+    validateOperationState(plan.tag) &&
+    all(plan.steps, ({ stepKey, receipt }) => text(stepKey) && record(receipt) && text(receipt.tag)) &&
+    record(source) &&
+    record(source.repo) &&
+    text(source.repo.owner) &&
+    text(source.repo.name) &&
+    (source.openPr === null || count(source.openPr)) &&
+    optional(verifiedPrNumber, count) &&
+    validateDigest(bindingDigest) &&
+    all(steps, ({ action, facts }) => text(action) && validateStepScopeFacts(facts)) &&
+    all(
+      attempts,
+      ({ request, receipt, answer }) =>
+        record(request) &&
+        optional(
+          receipt,
+          (r) => record(r) && optional(r.prNumber, count) && optional(r.mergeCommitSha, (sha) => validateId(sha)),
+        ) &&
+        optional(answer, (a) => record(a) && optional(a.recoveryRef, (ref) => validateId(ref))),
+    ) &&
+    all(
+      observations,
+      ({ stepId, result, observation }) =>
+        text(stepId) &&
+        record(result) &&
+        optional(observation, (o) => record(o) && record(o.evidence) && optional(o.evidence.prNumber, count)),
+    )
+  );
+}

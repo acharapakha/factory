@@ -34,16 +34,12 @@ export type EngineTransport = (request: EngineRequest) => Promise<EngineResponse
 
 interface HostFiles {
   isSocket(path: string): Promise<boolean>;
-  readdir(path: string): Promise<string[]>;
-  readFile(path: string): Promise<string>;
   readAcl?(path: string): Promise<string>;
 }
 
 export interface DockerEngineOptions {
   readonly socketPath?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
-  /** Trusted local image containing /bin/true for hosts that cannot read AppArmor policy. */
-  readonly probeImageId?: string;
   /** Deadline for each daemon reply, excluding successful exec output. Defaults to 10 seconds, and to 60 for a change. */
   readonly timeoutMs?: number;
   readonly transport?: EngineTransport;
@@ -63,8 +59,6 @@ export const hostFiles: HostFiles = {
       throw error;
     }
   },
-  readdir: (path) => fs.readdir(path),
-  readFile: (path) => fs.readFile(path, "utf8"),
 };
 
 export async function resolveSocket(options: DockerEngineOptions): Promise<Outcome<string>> {

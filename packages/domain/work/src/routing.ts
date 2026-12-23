@@ -301,7 +301,17 @@ function count(counters: EdgeCounters, edgeId: string): number {
 }
 
 function extra(extensions: readonly EdgeExtension[], edgeId: string): number {
-  return extensions.filter((x) => x.edgeId === edgeId).reduce((sum, x) => sum + x.extraTraversals, 0);
+  let sum = 0;
+  for (const extension of extensions) {
+    if (extension.edgeId !== edgeId) continue;
+    const { extraTraversals } = extension;
+    // Checked one by one: NaN or Infinity would remove the cap, and a negative number would lower it.
+    if (!Number.isSafeInteger(extraTraversals) || extraTraversals < 1) {
+      throw new Error(`extension of edge ${edgeId} is not a positive safe integer: ${extraTraversals}`);
+    }
+    sum += extraTraversals;
+  }
+  return sum;
 }
 
 /** Taking `edge` would be a stage-to-stage transition past `limits.maxTransitions`. */

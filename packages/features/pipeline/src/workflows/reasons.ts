@@ -32,6 +32,7 @@ const REASONS = [
   // While shipping.
   "approval_lost_midway",
   "ci_wait_exhausted",
+  "base_moved",
   "merge_refused",
   "acceptance_not_recorded",
   // What the broker says a step waited for.

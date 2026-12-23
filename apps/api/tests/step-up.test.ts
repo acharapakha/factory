@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
 const cwd = new URL("../", import.meta.url);
 const SECRET_REL_PATH = "stepup/owner";
@@ -80,7 +81,7 @@ function runWithStepUp(code: string, env: Record<string, string> = {}) {
         code,
       ].join("\n"),
     ],
-    { cwd, env, encoding: "utf8", timeout: 5000 },
+    { cwd, env, encoding: "utf8", timeout: PROGRAM_LIMIT_MS },
   );
   assert.equal(result.status, 0, result.stderr || result.stdout);
 }
@@ -113,7 +114,7 @@ test("enrolls a made-up secret after one valid code and stores only hashed recov
     assert.equal(recoveryCodes.length, 10);
     assert.equal(new Set(recoveryCodes).size, 10);
 
-    assert.match(writes[1], /lose the app or the device[^]*Next: /);
+    assert.match(writes[1], /lose the app or the device[^]*Next: write approvalCode: true into the project file/);
 
     const secretPath = join(root, STEP_UP_SECRET_NAME);
     assert.equal(statSync(secretPath).mode & 0o7777, 0o600);
@@ -228,7 +229,7 @@ test("refuses when input or output is not a terminal", (t) => {
     cwd,
     env: { FACTORY_SECRETS_ROOT: root, FACTORY_STEPUP_CODE: "123456" },
     encoding: "utf8",
-    timeout: 3000,
+    timeout: PROGRAM_LIMIT_MS,
   });
   assert.equal(result.status, 1);
   assert.equal(result.stdout, "");
@@ -279,7 +280,7 @@ test("rejects stepup arguments without echoing them or touching the store", (t) 
       cwd,
       env: { FACTORY_SECRETS_ROOT: root },
       encoding: "utf8",
-      timeout: 3000,
+      timeout: PROGRAM_LIMIT_MS,
     });
     assert.equal(result.status, 1);
     assert.equal(result.stdout, "");

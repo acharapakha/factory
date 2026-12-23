@@ -517,6 +517,12 @@
       "major": 1,
       "digest": "sha256:3f6387775b64024396bd09fb5a161aa0b59a873c7677e56ad0619e253452652d"
     },
+    "urn:factory:human-desk:ApprovalQuestion:1": {
+      "family": "human-desk",
+      "name": "ApprovalQuestion",
+      "major": 1,
+      "digest": "sha256:40c57ac77bf5ea57d09d0d24a9632ae62bc86d3429afd3bb5540afc308c68139"
+    },
     "urn:factory:human-desk:ApprovalRef:1": {
       "family": "human-desk",
       "name": "ApprovalRef",
@@ -1319,7 +1325,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:b2e07845ce2ee79367d8bd23d5207ffc36c16b320e381472fd3c1157a46c9b6d"
+      "digest": "sha256:c449f88483dad5e1d989c7e9e67332f8d5424085e5b309a4685b942a4e69066f"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2898,6 +2904,12 @@
       "name": "WorkDefinition",
       "major": 1,
       "digest": "sha256:473750c8496426f760546c981026d037e9f4b1b213afd3ecf81de54c57abfb73"
+    },
+    "urn:factory:work:WorkProgress:1": {
+      "family": "work",
+      "name": "WorkProgress",
+      "major": 1,
+      "digest": "sha256:9df5fadd67e2877455297021bb54a81644f4bdd249e0d0911ea9f28eeeaf924d"
     },
     "urn:factory:work:WorkReason:1": {
       "family": "work",
@@ -5965,6 +5977,27 @@
       "outputDigest": "sha256:3f6387775b64024396bd09fb5a161aa0b59a873c7677e56ad0619e253452652d"
     },
     {
+      "operationId": "GetApprovalQuestion",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/approvals/{id}/question",
+      "actors": ["eligible_approver"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:human-desk:ApprovalQuestion:1",
+      "outputDigest": "sha256:40c57ac77bf5ea57d09d0d24a9632ae62bc86d3429afd3bb5540afc308c68139"
+    },
+    {
       "operationId": "GetAttachInstructions",
       "method": "GET",
       "path": "/v1/projects/{projectId}/runs/{id}/attach",
@@ -6346,6 +6379,26 @@
       "status": 200,
       "outputSchemaId": "urn:factory:evidence:WorkContext:1",
       "outputDigest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b"
+    },
+    {
+      "operationId": "GetWorkProgress",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/progress",
+      "actors": ["reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:WorkProgress:1",
+      "outputDigest": "sha256:9df5fadd67e2877455297021bb54a81644f4bdd249e0d0911ea9f28eeeaf924d"
     },
     {
       "operationId": "GetWorkReason",

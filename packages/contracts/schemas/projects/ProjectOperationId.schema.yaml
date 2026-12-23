@@ -18,6 +18,7 @@ enum:
   - ForceReleaseLease
   - GetApproval
   - GetApprovalChallenge
+  - GetApprovalQuestion
   - GetAttachInstructions
   - GetCommand
   - GetConversation
@@ -31,6 +32,7 @@ enum:
   - GetSettingsChallenge
   - GetSpend
   - GetWorkContext
+  - GetWorkProgress
   - GetWorkReason
   - GetWorkStatus
   - HumanReport

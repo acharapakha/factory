@@ -14,7 +14,7 @@ const servingBuild = "api";
  * The operations on items. Without `PGHOST` there are none. With it the database must work, and the installation must
  * have an owner, or the process stops.
  */
-export async function openItems(env: NodeJS.ProcessEnv, tracker: OpenTracker) {
+export async function openItems(env: NodeJS.ProcessEnv, tracker: OpenTracker, approvalCode: boolean) {
   if (env.PGHOST === undefined) return undefined;
   const login = await databaseLogin(env);
   const owner = await logins.owner().catch(() => {
@@ -28,7 +28,13 @@ export async function openItems(env: NodeJS.ProcessEnv, tracker: OpenTracker) {
     ...commandBindings(db),
     // Before the first login there is nobody who could approve.
     ...(owner
-      ? approvalBindings({ repositories: db, owner, credentials: () => readApprovalCode(env), servingBuild })
+      ? approvalBindings({
+          repositories: db,
+          owner,
+          approvalCode,
+          credentials: () => readApprovalCode(env),
+          servingBuild,
+        })
       : []),
   ];
   // Clients choose among these. A project has no stored name, so its ID stands in for one.

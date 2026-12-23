@@ -44,7 +44,9 @@ test("every commit's message, file names and added lines are read, also what a l
     const side = commit("Side", { "side.txt": "from the side\n" });
     git("checkout", "-q", "main");
     const second = commit("Second", { "draft one.txt": null });
-    git("merge", "-q", "--no-ff", "-m", "Merge", "side");
+    git("merge", "-q", "--no-ff", "--no-commit", "side");
+    writeFileSync(join(root, "side.txt"), "from the side\nonly in the merge\n");
+    git("commit", "-q", "--all", "-m", "Merge");
     const head = git("rev-parse", "HEAD");
 
     const read = await publishedTexts({ mirrorPath: root, baseSha: base, headSha: head });
@@ -63,7 +65,75 @@ test("every commit's message, file names and added lines are read, also what a l
     assert.match(of("data.bin").join(), /in binary/);
     assert.deepEqual(of("old.txt"), []);
     assert.ok(of("side.txt").includes("from the side"));
+    assert.ok(of("side.txt").includes("only in the merge"));
   }
+});
+
+// Why: Git pushes the bytes as they are, and a host may show them as the declared encoding says. Each can name the ticket.
+test("a message is read as it is stored, and also as its declared encoding says", async (t) => {
+  const { root, git, commit } = repository(t);
+  const base = commit("root", {});
+  git("-c", "i18n.commitEncoding=SHIFT_JIS", "commit", "--allow-empty", "-m", "fix \u2014EX-12");
+  git("-c", "i18n.commitEncoding=x-unheard-of", "commit", "--allow-empty", "-m", "other");
+  const read = await publishedTexts({ mirrorPath: root, baseSha: base, headSha: git("rev-parse", "HEAD") });
+  assert.ok(read.ok, JSON.stringify(read));
+  const [first, second] = read.value.commits;
+  assert.equal(first?.message, "fix \u2014EX-12");
+  assert.equal(first?.declared?.encoding, "SHIFT_JIS");
+  assert.match(first?.declared?.text ?? "", /^fix .*X-12$/);
+  assert.notEqual(first?.declared?.text, first?.message);
+  assert.deepEqual([second?.message, second?.declared], ["other", { encoding: "x-unheard-of", text: null }]);
+});
+
+// Why: only a line feed ends a header for Git and for a host. A stray return must not hide what they decode the message by.
+test("a carriage return in another header doesn't hide the declared encoding", async (t) => {
+  const { root, git, commit } = repository(t);
+  const base = commit("root", {});
+  const headers = ["author", "committer"].map((role) => `${role} Tester <test@example.com> 0 +0000`);
+  const raw = join(root, ".git", "raw-commit");
+  writeFileSync(
+    raw,
+    [
+      `tree ${git("rev-parse", "HEAD^{tree}")}`,
+      `parent ${base}`,
+      ...headers,
+      "note a\rencoding UTF-8",
+      "encoding ISO-8859-1",
+      "",
+      "\u00e9EX-12",
+    ].join("\n"),
+  );
+  const head = git("hash-object", "-t", "commit", "-w", "--literally", raw);
+  const read = await publishedTexts({ mirrorPath: root, baseSha: base, headSha: head });
+  assert.ok(read.ok, JSON.stringify(read));
+  assert.deepEqual(
+    read.value.commits.map(({ message, declared }) => [message, declared]),
+    [["\u00e9EX-12", { encoding: "ISO-8859-1", text: "\u00c3\u00a9EX-12" }]],
+  );
+});
+
+// Why: the owner reads these names. A name that Git wrote with escapes, or an old one left out, would mislead them.
+test("old names and names with special characters are told as they are", async (t) => {
+  const { root, git, commit } = repository(t);
+  const odd = 'tab\there "quoted" \u00e9 back\\slash.txt';
+  const base = commit("root", { "gone.txt": "gone\n", "before.txt": "same\n" });
+  const head = commit("change", { "gone.txt": null, "before.txt": null, "after.txt": "same\n", [odd]: "odd\n" });
+  const read = await publishedTexts({ mirrorPath: root, baseSha: base, headSha: head });
+  assert.ok(read.ok, JSON.stringify(read));
+  assert.deepEqual([...read.value.names].sort(), ["after.txt", "before.txt", "gone.txt", odd].sort());
+  assert.deepEqual(read.value.added.find(({ text }) => text === "odd")?.path, odd);
+  assert.equal(git("status", "--short"), "");
+});
+
+// Why: the check of a finished change lets a large file go, so the approval must not wait for ever for its old bytes.
+test("the size of what is removed doesn't matter", async (t) => {
+  const { root, commit } = repository(t);
+  const large = Buffer.alloc(17 * 1024 * 1024);
+  const base = commit("root", { "zero.bin": large, "lines.txt": `${"x".repeat(99)}\n`.repeat(180_000) });
+  const head = commit("less", { "zero.bin": null, "lines.txt": "short\n" });
+  const read = await publishedTexts({ mirrorPath: root, baseSha: base, headSha: head });
+  assert.ok(read.ok, JSON.stringify(read));
+  assert.deepEqual(read.value.added, [{ path: "lines.txt", text: "short" }]);
 });
 
 // Why: an unreadable or cut answer must never look like a change that says nothing.

@@ -437,12 +437,7 @@ test("all failures are reported without exception details", async (t) => {
       e.type === "cleanup_failed" &&
       ![f.root, email, raw].some((s) => JSON.stringify(e).includes(s)),
   );
-  assert.deepEqual(f.errors, [
-    "container_remove_failed",
-    "empty_folders_failed",
-    "workspace_remove_failed",
-    "view_stop_failed",
-  ]);
+  assert.deepEqual(f.errors, ["container_remove_failed", "empty_folders_failed", "view_stop_failed"]);
 });
 
 // Only the verified bytes and executable bit go into a skill mount.
@@ -916,37 +911,74 @@ function engine(f: ReturnType<typeof fixtureHost>) {
   return live;
 }
 
-// Emptying needs the run's network. Removing it after a failed emptying would leave folders nobody can open.
-for (const system of ["Linux", "macOS"])
-  test(`a failed emptying can be repeated, folders as on ${system}`, async (t) => {
-    const f = fixtureHost(t);
-    const live = engine(f);
-    const { wait } = f.options.containers;
-    const { remove } = f.options.workspace;
-    let broken = true;
-    let emptied = false;
-    let removed = false;
-    f.options.containers.wait = async (...args) => {
-      // The engine can't mount a folder that is gone.
-      if (broken || removed) return err({ kind: "io", statusCode: null, message: "broken" });
-      emptied = true;
-      return wait(...args);
-    };
-    f.options.workspace.remove = async (owner) => {
-      // The agent's private folders stop the host only on Linux.
-      if (system === "Linux" && !emptied) return err({ kind: "not_emptied" });
-      removed = true;
-      return remove(owner);
-    };
-    const a = await f.open();
-    await a.ready();
-    await assert.rejects(a.end(), { type: "cleanup_failed" });
-    assert.ok(live.network);
-    broken = false;
-    assert.equal((await a.end()).disposition, "absent");
-    assert.deepEqual(live, { network: "", container: "" });
-    assert.ok(removed && !existsSync(join(f.root, "active.json")));
-  });
+// Emptying needs the run's network and its folders. Without one of them, no later try could empty what is left.
+test("a failed emptying can be repeated", async (t) => {
+  const f = fixtureHost(t);
+  const live = engine(f);
+  const { wait } = f.options.containers;
+  let broken = true;
+  f.options.containers.wait = async (...args) =>
+    broken ? err({ kind: "io", statusCode: null, message: "broken" }) : wait(...args);
+  const a = await f.open();
+  await a.ready();
+  f.steps.length = 0;
+  await assert.rejects(a.end(), { type: "cleanup_failed" });
+  assert.ok(live.network);
+  assert.ok(!f.steps.includes("workspace"));
+  broken = false;
+  f.steps.length = 0;
+  assert.equal((await a.end()).disposition, "absent");
+  assert.deepEqual(f.steps, ["empty", "remove-empty", "network", "workspace"]);
+  assert.deepEqual(live, { network: "", container: "" });
+  assert.ok(!existsSync(join(f.root, "active.json")));
+});
+
+// The run's network may well be there. A second one would be refused, and the folders are not empty yet.
+test("an inventory that can't be read changes nothing, and the next start cleans up", async (t) => {
+  const f = fixtureHost(t);
+  engine(f);
+  const a = await f.open();
+  await a.ready();
+  const { listManaged } = f.options.containers;
+  f.options.containers.listManaged = async () => err({ kind: "unavailable", reason: "busy" });
+  f.steps.length = 0;
+  await assert.rejects(f.open(), { type: "host_recovery_failed" });
+  assert.deepEqual([f.steps, f.errors], [[], ["inventory_failed"]]);
+  f.options.containers.listManaged = listManaged;
+  await f.open();
+  assert.deepEqual(f.steps, ["remove-sandbox", "empty", "remove-empty", "network", "workspace"]);
+  await a.end();
+});
+
+// The network has no container after a crash, so a clean-up of the engine takes it. The agent's private folders are still
+// there then, and only the sandbox user can delete them.
+test("a restarted worker empties the folders without the run's container and network", async (t) => {
+  const f = fixtureHost(t);
+  const live = engine(f);
+  const a = await f.open();
+  await a.ready();
+  Object.assign(live, { network: "", container: "" });
+  const { remove } = f.options.workspace;
+  const removing = Promise.withResolvers<void>();
+  f.options.workspace.remove = async () => {
+    removing.resolve();
+    return new Promise(() => {});
+  };
+  f.steps.length = 0;
+  void f.open();
+  await removing.promise;
+  assert.deepEqual(f.steps, ["empty", "remove-empty", "network"]);
+  assert.deepEqual(live, { network: "", container: "" });
+
+  // Killed again while the host removed them, the next worker must not mount folders that may be gone.
+  f.options.workspace.remove = remove;
+  f.steps.length = 0;
+  await f.open();
+  assert.deepEqual(f.steps, ["workspace"]);
+  assert.ok(!existsSync(join(f.root, "active.json")));
+  assert.deepEqual(f.errors, []);
+  await a.end();
+});
 
 // Without a proxy nothing could take the entry back either, and the host would refuse every later run.
 test("a repository with allowed hosts needs a proxy before anything is made", async (t) => {

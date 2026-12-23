@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
-import type { ChecksSummary } from "@acharapakha/factory-ports/code-host";
+import { type ChecksSummary, host_unreadable } from "@acharapakha/factory-ports/code-host";
 import { brokerActivities } from "../src/activities/index.ts";
 import { base, fixture, head, old } from "./fakes.ts";
 
@@ -333,6 +333,48 @@ test("a merge waits for its checks and passes on what for", async () => {
   }
 });
 
+// Why: the change was made and approved for one commit of the target branch. When that branch has moved, waiting can't
+// help, also when nobody can tell yet what the new commit is. A target branch that can't be read says nothing.
+test("a target branch that moved voids the approval at once and says so", async () => {
+  const ancestry = { status: "unknown", reason: "ancestry_unverified" } as const;
+  for (const step of ["push", "pr", "merge"]) {
+    for (const [base_ref, state, reason, approval] of [
+      [{ status: "known", state: "present", sha: old }, "denied", "base_moved", "voided"],
+      [{ status: "known", state: "absent" }, "denied", "base_moved", "voided"],
+      [{ status: "unknown", reason: "timeout" }, "proposed", "host_unreadable", "approved"],
+    ] as const) {
+      const f = fixture();
+      await f.ready();
+      if (step !== "push") await f.send("push");
+      if (step === "merge") await f.send("pr");
+      const { length } = f.sends;
+      Object.assign(f.remote.facts, { base_ref, headIncludesBase: ancestry });
+      const request = f.request(step);
+      const answer = await f.dispatch(request);
+      assert.deepEqual([step, answer.receiptState, answer.recoveryRef], [step, state, reason]);
+      assert.deepEqual(await f.dispatch(request), answer);
+      assert.equal(f.store.grant?.state.tag, approval);
+      if (f.store.grant?.state.tag === "voided") assert.equal(f.store.grant.state.cause, "target_changed");
+      assert.equal(f.sends.length, length);
+    }
+  }
+});
+
+// Why: the branch can move between the last check and the merge. The connector sees it first, and it is the same end.
+test("a target branch that moved just before the merge voids the approval and says so", async () => {
+  const f = await atMerge();
+  f.host.mergePr = async () => ({
+    ok: false,
+    error: { kind: "precondition_failed", reason: "base_sha_moved", expected: "a", actual: "b" },
+  });
+  const request = f.request("merge");
+  const answer = await f.dispatch(request);
+  assert.deepEqual([answer.receiptState, answer.recoveryRef], ["denied", "base_moved"]);
+  assert.deepEqual(await f.dispatch(request), answer);
+  assert.equal(f.store.grant?.state.tag === "voided" && f.store.grant.state.cause, "target_changed");
+  assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
+});
+
 const unknown = { status: "unknown", reason: "upstream_error" } as const;
 // A busy host says nothing about the target. Taking that for a change would void an approval the owner has given.
 test("a step whose facts can't be read waits under its approval", async () => {
@@ -359,6 +401,34 @@ test("a step whose facts can't be read waits under its approval", async () => {
       await f.send(step);
     }
   }
+});
+
+// Why: the copy of the commits is read again before each step. A failed read says nothing about the change, so the
+// approval has to stay, and the workflow's own limit of two hours has to count.
+test("a step whose commits can't be read waits under its approval, and a withdrawn approval still stops it", async () => {
+  for (const step of ["push", "pr", "merge"]) {
+    const f = fixture();
+    await f.ready();
+    if (step !== "push") await f.send("push");
+    if (step === "merge") await f.send("pr");
+    const { length } = f.sends;
+    f.store.unreadable = new host_unreadable("not now");
+    const waiting = await f.dispatch(f.request(step));
+    assert.partialDeepStrictEqual(waiting, { receiptState: "proposed", recoveryRef: "host_unreadable" }, step);
+    assert.equal(f.store.grant?.state.tag, "approved", step);
+    assert.equal(f.sends.length, length);
+    delete f.store.unreadable;
+    await f.send(step);
+  }
+  const f = fixture();
+  await f.ready();
+  // The step still names its approval, so only the withdrawal can stop it.
+  const request = f.request("push");
+  assert.ok(request.approval && f.store.grant);
+  f.store.grant.state = { tag: "voided", cause: "revoked", scope: f.store.grant.state.scope };
+  f.store.unreadable = new host_unreadable("not now");
+  assert.equal((await f.dispatch(request)).receiptState, "denied");
+  assert.equal(f.sends.length, 0);
 });
 
 // If the change were undone while the host is busy, the old approval would merge something its owner never saw like that.

@@ -2,6 +2,7 @@
 // in a bare repository on disk. A commit that was not pushed is not there: that is how the first proposal finds it.
 
 import { execFileSync, spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { githubCodeHost } from "../packages/connectors/github/src/index.ts";
 
@@ -159,12 +160,22 @@ export function github(folder: string) {
     gh: { hostname: "github.com", account: "owner", allowedRepos: [repo], exec: async () => "gho_example\n" },
     transport: respond,
     // Git itself is real. Only the address of the repository is another one.
-    gitExec: async ({ args, env: given, cwd }) => {
+    gitExec: async ({ args, env: given, cwd, onOutput, input }) => {
       const local = args.map((arg) => (arg === "https://github.com/org/repo.git" ? remote : arg));
-      const { status, stdout } = spawnSync("git", local, { cwd, env: given, encoding: "utf8" });
+      const { status, stdout } = spawnSync("git", local, { cwd, env: given, ...(input !== undefined && { input }) });
       if (args.includes("push") && status === 0) writes.push("push");
-      return { code: status, stdout };
+      onOutput?.(stdout);
+      return { code: status, stdout: onOutput ? "" : stdout.toString("utf8") };
     },
   });
-  return { host, writes, tip };
+  /** Somebody else commits a file to the target branch. */
+  function commitToBase(path: string, content: string) {
+    const other = join(folder, "other");
+    git(folder, "clone", "--quiet", "--branch=main", remote, other);
+    writeFileSync(join(other, path), content);
+    git(other, "add", "--all");
+    git(other, "commit", "--quiet", "--message", "Another change");
+    git(other, "push", "--quiet", "origin", "main");
+  }
+  return { host, writes, tip, commitToBase };
 }

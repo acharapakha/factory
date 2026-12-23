@@ -1,5 +1,5 @@
 // The approval operations over storage and the owner's authenticator.
-import { localStepUp, type StepUpStore } from "@acharapakha/factory-connectors/stepup-local";
+import { localConfirmation, localStepUp, type StepUpStore } from "@acharapakha/factory-connectors/stepup-local";
 import {
   type ActorRef,
   type ClientPrincipal,
@@ -18,8 +18,10 @@ import type { StepUpCredentials } from "./step-up.ts";
 
 export interface ApprovalOptions {
   readonly repositories: Pick<ReturnType<typeof openRepositories>, "resolveScope">;
-  /** The person who set up the authenticator. */
+  /** The person of this installation. */
   readonly owner: ActorRef;
+  /** Whether that person confirms a merge with a code, or with a plain yes. */
+  readonly approvalCode: boolean;
   /** Read for each check, so a new setup counts at once. Null while nothing is set up. */
   credentials(): Promise<StepUpCredentials | null>;
   readonly servingBuild: string;
@@ -54,18 +56,19 @@ function command<T>(input: unknown, valid: (payload: unknown) => payload is T) {
 export function approvalBindings({
   repositories,
   owner,
+  approvalCode,
   credentials,
   servingBuild,
 }: ApprovalOptions): readonly Binding[] {
   const deps: ApprovalApiDeps = {
     resolve: (principal, ref) => repositories.resolveScope(principal, ref),
     owner,
-    async stepUp(scope) {
+    approvalCode,
+    async stepUp(scope, method) {
+      const own: { store: StepUpStore; now(): number; monotonicNow(): number } = stepUpStore(scope);
+      if (method === "yes") return localConfirmation(own);
       const secret = await credentials();
-      if (!secret) return null;
-      const { store, now, monotonicNow }: { store: StepUpStore; now(): number; monotonicNow(): number } =
-        stepUpStore(scope);
-      return localStepUp({ seed: secret.seed, recoveryHashes: secret.recoveryHashes, store, now, monotonicNow });
+      return secret && localStepUp({ ...secret, ...own });
     },
     servingBuild,
   };
@@ -97,6 +100,10 @@ export function approvalBindings({
     [
       "GetApprovalChallenge",
       (principal, _input, params) => send(api.readChallenge(caller(principal, params), params.id ?? "")),
+    ],
+    [
+      "GetApprovalQuestion",
+      (principal, _input, params) => send(api.readQuestion(caller(principal, params), params.id ?? "")),
     ],
     [
       "SubmitApprovalDecision",

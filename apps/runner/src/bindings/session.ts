@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
@@ -23,7 +24,7 @@ import type { HostSettings } from "./runner.ts";
 const ACCOUNT = "host-login";
 const SERVED_TOOLS = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
 
-/** Claude can't be used while a ticket is open. The rest of the factory can go on without the runner. */
+/** Claude can't be used while a ticket is open, or may be. The rest of the factory can go on without the runner. */
 export class NoAgent extends Error {}
 
 /** Reads one short line that only this user may read. The error names the place and never the content. */
@@ -74,7 +75,7 @@ export async function openSessionHost(
     profileDir: fileURLToPath(new URL("../../../../images/sandbox-base", import.meta.url)),
     imagePolicy: {
       mode: "manifest",
-      approvedDigests: { "sandbox-base": [image], "sandbox-claude": [], "sandbox-codex": [], "sandbox-agy": [] },
+      approvedDigests: { "sandbox-base": [image] },
     },
     ...(container && { proxyContainerId: container }),
   });
@@ -183,12 +184,25 @@ export async function openSessionHost(
   });
 
   // The pass lives in this process and in the connector, so each start checks again, also with the same program.
+  /** Whether a ticket is open. Undefined: the API gave no answer to any of a few questions, which is not a "no". */
+  async function openWork(): Promise<boolean | undefined> {
+    for (let left = 3; ; ) {
+      try {
+        return await answers.open({ projectId });
+      } catch {
+        left -= 1;
+        if (left === 0) return undefined;
+        await pause(1_000);
+      }
+    }
+  }
   async function refused(outcome: string) {
     const why = `The Claude program did not pass the check of its closed settings: ${outcome}. ${advice.join(" ")}`;
-    // Without an answer the API is of no use either, so then everything may stop.
-    if (!(await answers.open({ projectId }).catch(() => false))) return new Error(why.trim());
+    const open = await openWork();
+    if (open === false) return new Error(why.trim());
     return new NoAgent(
-      `${why.trim()} No agent runs until the factory starts again and Claude passes. You can still see and cancel the open ticket`,
+      `${why.trim()} No agent runs until the factory starts again and Claude passes. ` +
+        (open ? "You can still see and cancel the open ticket" : "It could not be found out whether a ticket is open"),
     );
   }
   const pins = await host.pins().catch(async () => {

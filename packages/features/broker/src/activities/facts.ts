@@ -97,8 +97,8 @@ const CHECK_STATUS = { green: "green", failed: "red", pending: "running", none: 
 
 /**
  * Whether a fact the step depends on couldn't be read. That says nothing about the target: it is neither a change nor a
- * reason to refuse. Who sees the repository may stay unknown as it was when the owner approved. The jobs may also become
- * unknown for another lasting reason, because the push itself makes their files readable. Their reach is compared.
+ * reason to refuse. Who sees the repository may stay unknown as it was when the owner approved. The jobs may be
+ * unknown for a lasting reason. Whether that is still what the owner approved is decided with the other changes.
  */
 export function unread({ live, action }: Snapshot, planned: Snapshot) {
   if (!live) return true;

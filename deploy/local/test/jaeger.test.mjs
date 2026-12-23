@@ -29,6 +29,9 @@ const baseEnv = {
   JAEGER_UI_PORT: "0",
 };
 
+/** As in jaeger-expiry.yaml. */
+const TTL_MS = 30_000;
+
 function fetch(url, options = {}) {
   return globalThis.fetch(url, { ...options, signal: AbortSignal.timeout(15000) });
 }
@@ -202,6 +205,27 @@ async function waitForTrace(jaegerUi, traceId, timeoutMs = 10_000) {
   throw new Error(`trace ${traceId} not found within ${timeoutMs}ms`);
 }
 
+/** Asks again until it is so. An answer that never comes fails. */
+async function eventually(what, check, timeoutMs = 10_000) {
+  for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; await sleep(250)) if (await check()) return;
+  throw new Error(`not within ${timeoutMs}ms: ${what}`);
+}
+
+async function isGone(url) {
+  const res = await fetch(url);
+  await res.body?.cancel();
+  return res.status === 404;
+}
+
+/** The IDs of the spans that a trace still has, in order. */
+async function spansOf(jaegerUi, traceId) {
+  const { data } = await (await fetch(`http://${jaegerUi}/api/traces/${traceId}`)).json();
+  return (data ?? [])
+    .flatMap(({ spans }) => spans.map(({ spanID }) => spanID))
+    .sort()
+    .join();
+}
+
 function markerInTmpfs(marker) {
   // Sparse value log is 2 GiB; head -c 33554432 covers active table + written data.
   const out = compose([
@@ -237,9 +261,9 @@ try {
   limitSuite();
 
   // =========================================================================
-  // Suite 1: Idle expiry (60s TTL, self-tracing off), residual bytes & purge
+  // Suite 1: Idle expiry (30s TTL, self-tracing off), residual bytes & purge
   // =========================================================================
-  console.log("==> Suite 1: idle expiry (60s TTL), staggered spans, residual bytes, and purge");
+  console.log("==> Suite 1: idle expiry (30s TTL), staggered spans, residual bytes, and purge");
   compose([
     "-f",
     resolve(here, "jaeger-expiry.yaml"),
@@ -258,10 +282,15 @@ try {
   const t1 = randomBytes(16).toString("hex");
   const t2 = randomBytes(16).toString("hex");
   const tQuiet = randomBytes(16).toString("hex");
+  const early = randomBytes(8).toString("hex");
+  const late = randomBytes(8).toString("hex");
   const m1 = `MARK${randomBytes(6).toString("hex")}`;
 
   assert.equal(await sendHttpSpan(otlpHttp, { serviceName: "expiry-test", traceId: t1, marker: m1 }), 200);
-  assert.equal(await sendHttpSpan(otlpHttp, { serviceName: "expiry-test", traceId: t2, ageSec: 3600 }), 200);
+  assert.equal(
+    await sendHttpSpan(otlpHttp, { serviceName: "expiry-test", traceId: t2, spanId: early, ageSec: 3600 }),
+    200,
+  );
   const grpcTrace = randomBytes(16).toString("hex");
   assert.equal(
     await sendGrpc(addr("jaeger", 4317), encodeOtlpProto({ serviceName: "expiry-test", traceIdHex: grpcTrace })),
@@ -290,46 +319,26 @@ try {
   assert.equal((await fetch(`http://${jaegerUi}/api/traces/${t1}`, { method: "DELETE" })).status, 404);
   assert.equal((await fetch(`http://${jaegerUi}/api/v3/traces/${t1}`, { method: "DELETE" })).status, 404);
 
-  // Send a second span on t2 at ~30s so t2's two spans expire independently.
-  const waitHalf = Math.max(0, 30_000 - (Date.now() - t0));
-  if (waitHalf > 0) await sleep(waitHalf);
-  assert.equal(await sendHttpSpan(otlpHttp, { serviceName: "expiry-test", traceId: t2 }), 200);
+  // A second span on t2, half the TTL later, so that its two spans expire apart. Both are there first.
+  await sleep(Math.max(0, TTL_MS / 2 - (Date.now() - t0)));
+  assert.equal(await sendHttpSpan(otlpHttp, { serviceName: "expiry-test", traceId: t2, spanId: late }), 200);
+  const lateAt = Date.now();
+  await eventually("t2 holds both spans", async () => (await spansOf(jaegerUi, t2)) === [early, late].sort().join());
 
-  // Wait for t1 to expire (~60s from t0) with no intervening writes to t1 or tQuiet.
-  const waitT1 = Math.max(0, 63_000 - (Date.now() - t0));
-  if (waitT1 > 0) await sleep(waitT1);
+  // t1 and tQuiet expire with no write to them since. Nobody asked for tQuiet before its time was over.
+  await sleep(Math.max(0, t0 + TTL_MS + 1000 - Date.now()));
+  for (const path of [`traces/${t1}`, `v3/traces/${t1}`, `traces/${tQuiet}`, `traces/${grpcTrace}`])
+    await eventually(`${path} expires`, () => isGone(`http://${jaegerUi}/api/${path}`));
+  await eventually("only t2's second span is left", async () => (await spansOf(jaegerUi, t2)) === late);
 
-  assert.equal((await fetch(`http://${jaegerUi}/api/traces/${t1}`)).status, 404, "t1 should return 404 after TTL");
-  assert.equal(
-    (await fetch(`http://${jaegerUi}/api/v3/traces/${t1}`)).status,
-    404,
-    "t1 v3 should return 404 after TTL",
-  );
-  assert.equal(
-    (await fetch(`http://${jaegerUi}/api/traces/${tQuiet}`)).status,
-    404,
-    "quiet trace with zero prior queries should return 404 after TTL",
-  );
-
-  // t2 should still be served with only its second span left.
-  const t2Mid = await (await fetch(`http://${jaegerUi}/api/traces/${t2}`)).json();
-  const t2SpanCount = (t2Mid.data ?? []).reduce((sum, tr) => sum + tr.spans.length, 0);
-  assert.equal(t2SpanCount, 1, "t2 should have 1 surviving span from the staggered write");
-
-  // Wait for t2's second span to expire too (~93s from t0).
-  const waitT2 = Math.max(0, 94_000 - (Date.now() - t0));
-  if (waitT2 > 0) await sleep(waitT2);
-  assert.equal(
-    (await fetch(`http://${jaegerUi}/api/traces/${t2}`)).status,
-    404,
-    "t2 should return 404 after second span expires",
-  );
-
-  // v3 search and services should be empty after all spans expire.
-  assert.equal((await fetch(`http://${jaegerUi}/api/traces/${grpcTrace}`)).status, 404);
-  assert.equal((await fetch(search)).status, 404);
-  const svcsAfter = await (await fetch(`http://${jaegerUi}/api/v3/services`)).json();
-  assert.deepEqual(svcsAfter.services, []);
+  // The second span expires too, counted from its own write. Then search and services are empty.
+  await sleep(Math.max(0, lateAt + TTL_MS + 1000 - Date.now()));
+  await eventually("t2 expires", () => isGone(`http://${jaegerUi}/api/traces/${t2}`));
+  await eventually("the search is empty", () => isGone(search));
+  await eventually("no service is left", async () => {
+    const { services } = await (await fetch(`http://${jaegerUi}/api/v3/services`)).json();
+    return services.length === 0;
+  });
 
   // Marker bytes may remain in Badger's active memtable even after maintenance runs;
   // purge must clear them and leave zero anonymous volumes.

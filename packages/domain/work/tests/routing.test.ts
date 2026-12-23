@@ -197,6 +197,37 @@ test("an extension after a cap hit raises the cap and keeps the count", () => {
   assert.equal(spent.edge.edgeId, "review-escalate");
 });
 
+// Why: step 4; an extension only ever raises a cap. NaN or Infinity would remove it and let the item loop
+// on the edge, and a negative number would lower it.
+test("an extension that is not a positive safe integer is refused, naming the edge", () => {
+  for (const extraTraversals of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const extension = { extraTraversals, citationRef: "decision-7" };
+    assert.throws(
+      () =>
+        route({
+          ...at("review", "failed", { fix: 3 }),
+          chosenEdgeId: "fix",
+          extensions: [{ ...extension, edgeId: "fix" }],
+        }),
+      { name: "Error", message: /edge fix .*positive safe integer/ },
+      `route with ${extraTraversals}`,
+    );
+    assert.throws(
+      () => spawnOnAsk({ ...spawnAt(1), extensions: [{ ...extension, edgeId: "spawn-bug" }] }),
+      { name: "Error", message: /edge spawn-bug .*positive safe integer/ },
+      `spawnOnAsk with ${extraTraversals}`,
+    );
+  }
+});
+
+// Why: only the checked edge's extensions count, so another edge's invalid one does not stop this route.
+test("an invalid extension of another edge does not affect the checked edge", () => {
+  const extensions = [{ edgeId: "redesign", extraTraversals: Number.NaN, citationRef: "decision-7" }];
+  const next = decided({ ...at("review", "failed", { fix: 3 }), chosenEdgeId: "fix", extensions });
+  assert.ok(next.decision === "take");
+  assert.equal(next.edge.edgeId, "review-escalate");
+});
+
 // Why: step 3; the item's stage transitions are bounded by the pack's limit; one past it escalates.
 // Spawn and task edges are not stage transitions and do not use up the limit.
 test("a stage transition past max_transitions escalates", () => {

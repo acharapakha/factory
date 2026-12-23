@@ -316,16 +316,14 @@ type SandboxSpecOverrides = {
   readonly workspace?: SandboxCreateSpec["workspace"];
   readonly env?: Readonly<Record<string, string>>;
   readonly oneshotCommand?: readonly string[];
-} & (
-  | { readonly authMode?: "native_isolated"; readonly outputScanner?: OutputScanner }
-  | { readonly authMode: "token_in_sandbox_exception"; readonly outputScanner: OutputScanner }
-);
+  readonly outputScanner?: OutputScanner;
+};
 
 function makeSandboxSpec(fixture: ConformanceRuntime, overrides: SandboxSpecOverrides): SandboxCreateSpec {
-  const base = {
+  return {
     operationId: overrides.operationId,
     scope: {
-      kind: "sandbox" as const,
+      kind: "sandbox",
       projectId: overrides.projectId ?? "proj-alpha",
       runId: overrides.runId ?? "run-1",
       assignmentId: overrides.assignmentId ?? "asgn-1",
@@ -333,21 +331,10 @@ function makeSandboxSpec(fixture: ConformanceRuntime, overrides: SandboxSpecOver
     provider: fixture.sandboxProvider,
     profileClass: fixture.sandboxProfileClass,
     image: fixture.sandboxImage,
-    workspace: overrides.workspace ?? ("isolated_clone" as const),
+    workspace: overrides.workspace ?? "isolated_clone",
     networkId: overrides.networkId,
     env: overrides.env ?? {},
     ...(overrides.oneshotCommand !== undefined ? { oneshotCommand: overrides.oneshotCommand } : {}),
-  };
-  if (overrides.authMode === "token_in_sandbox_exception") {
-    return {
-      ...base,
-      authMode: "token_in_sandbox_exception",
-      outputScanner: overrides.outputScanner,
-    };
-  }
-  return {
-    ...base,
-    authMode: "native_isolated",
     ...(overrides.outputScanner !== undefined ? { outputScanner: overrides.outputScanner } : {}),
   };
 }
@@ -416,7 +403,6 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       assert.match(caps.connector, /^[a-z][a-z0-9-]*$/);
       assert.ok(caps.isolation === "oci_container" || caps.isolation === "microvm");
       assert.equal(typeof caps.isolatedGateway, "boolean");
-      assert.equal(typeof caps.selectivePathUnmask, "boolean");
       assert.equal(typeof caps.seccomp, "boolean");
       assert.equal(typeof caps.appArmor, "boolean");
       assert.equal(typeof caps.exec, "boolean");
@@ -430,11 +416,6 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         health.security.cgroupVersion === "1" ||
           health.security.cgroupVersion === "2" ||
           health.security.cgroupVersion === "unknown",
-      );
-      assert.ok(
-        health.security.appArmorSource === "absent" ||
-          health.security.appArmorSource === "policy_folder" ||
-          health.security.appArmorSource === "probe_container",
       );
       if (caps.isolatedGateway) {
         assert.equal(health.security.isolatedGateway, true, "health must confirm isolatedGateway capability");
@@ -1349,7 +1330,7 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       );
     },
   },
-  // Why: token-in-sandbox mode requires an OutputScanner that blocks raw, stderr and split-chunk secrets and fails closed on scan_unavailable.
+  // Why: an agent can print a secret it was not meant to have. The scanner blocks raw, stderr and split-chunk secrets and fails closed on scan_unavailable.
   {
     id: "output-scanner-blocking-and-fail-closed",
     name: "OutputScanner blocks raw and split-chunk secrets and fails closed on scan_unavailable",
@@ -1363,23 +1344,6 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         }),
       );
 
-      // Mandatory scanner under token_in_sandbox_exception (runtime enforcement even if caller bypasses TypeScript).
-      const missingScannerSpec = {
-        ...makeSandboxSpec(fixture, {
-          operationId: "op-sbx-noscanner",
-          projectId: "proj-alpha",
-          runId: "run-scan",
-          assignmentId: "asgn-noscanner",
-          networkId: net.id,
-        }),
-        authMode: "token_in_sandbox_exception",
-      } as unknown as SandboxCreateSpec;
-      assert.equal(
-        failure(await runtime.createSandbox(missingScannerSpec), "output-scanner-required").kind,
-        "policy_violation",
-        "rule output-scanner-required: token_in_sandbox_exception without OutputScanner must be refused",
-      );
-
       // 1. Single-chunk secret blocked.
       const singleMatches: string[] = [];
       const sbxSingle = value(
@@ -1390,7 +1354,6 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
             runId: "run-scan",
             assignmentId: "asgn-single",
             networkId: net.id,
-            authMode: "token_in_sandbox_exception",
             outputScanner: createCanaryScanner(CANARY, singleMatches),
           }),
         ),
@@ -1500,7 +1463,6 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
               runId: "run-scan",
               assignmentId: `asgn-split-${item.id}`,
               networkId: net.id,
-              authMode: "token_in_sandbox_exception",
               outputScanner: createCanaryScanner(item.secret, splitMatches, item.overlapBytes),
             }),
           ),
@@ -1568,7 +1530,6 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
             runId: "run-scan",
             assignmentId: "asgn-rotated",
             networkId: net.id,
-            authMode: "token_in_sandbox_exception",
             outputScanner: createCanaryScanner(CANARY, createScannerMatches),
           }),
         ),
@@ -1612,7 +1573,6 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
             runId: "run-scan",
             assignmentId: "asgn-clean-over",
             networkId: net.id,
-            authMode: "token_in_sandbox_exception",
             outputScanner: createCanaryScanner(CANARY, cleanMatches),
           }),
         ),
@@ -1641,7 +1601,6 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
             runId: "run-scan",
             assignmentId: "asgn-stderr",
             networkId: net.id,
-            authMode: "token_in_sandbox_exception",
             outputScanner: createCanaryScanner(CANARY, stderrMatches),
           }),
         ),
@@ -1678,7 +1637,6 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
             runId: "run-scan",
             assignmentId: "asgn-unavail",
             networkId: net.id,
-            authMode: "token_in_sandbox_exception",
             outputScanner: unavailableScanner,
           }),
         ),
@@ -2358,9 +2316,7 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
           "rule redaction-forbidden-env-refused: forbidden CODEX_API_KEY must be refused with policy_violation",
         );
 
-        // 2. Authorized token_in_sandbox_exception with OutputScanner.
-        const env: Record<string, string> =
-          fixture.sandboxProfileClass === "sandbox-claude" ? { CLAUDE_CODE_OAUTH_TOKEN: CANARY } : {};
+        // 2. A sandbox whose output holds the canary, with an OutputScanner.
         const sbxRes = await runtime.createSandbox(
           makeSandboxSpec(fixture, {
             operationId: "op-sbx-red",
@@ -2368,8 +2324,6 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
             runId: "run-red",
             assignmentId: "asgn-red",
             networkId: net.id,
-            authMode: "token_in_sandbox_exception",
-            env,
             outputScanner: createCanaryScanner(CANARY, matches),
           }),
         );
@@ -2401,8 +2355,6 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
               runId: "run-red",
               assignmentId: "asgn-red-unavail",
               networkId: net.id,
-              authMode: "token_in_sandbox_exception",
-              env,
               outputScanner: {
                 overlapBytes: 16_384,
                 scan: () => ({ kind: "unavailable", reason: `backend fault ${CANARY}` }),

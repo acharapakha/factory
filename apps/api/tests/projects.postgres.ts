@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -578,7 +579,7 @@ test("a repository that names the address of the Claude account is refused befor
 
 // Nothing but this command prepares a project, so what it stores has to be enough for a first run.
 test("a run of the small ticket type is admitted, gets its profile and is assembled from what setup stored", async (t) => {
-  const { projectId, write, run, refused } = project("runnable");
+  const { projectId, file, write, run, refused } = project("runnable");
   // The owner forbids something for all projects before this one is set up.
   const directory = openRepositories(service);
   t.after(() => directory.close());
@@ -763,9 +764,23 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   assert.match(await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } }), /git checkout build\b.*\n.*are stored/);
   write(undefined, undefined, "claude-test-3");
   assert.match(await run(), /The model, its effort or the tools are different/);
+  // A program that doesn't answer is no reason to hide the ticket either. What else changed is still told.
+  const silent = await run({ env: { ...env, FACTORY_CLAUDE_PROGRAM: join(root, "missing") } });
+  assert.match(silent, /Claude doesn't tell its version, and they started with 2\.0\.0/);
+  assert.match(silent, /FACTORY_SANDBOX_IMAGE=/);
+  assert.match(
+    await run({ env: { FACTORY_CLAUDE_PROGRAM: join(root, "missing") } }),
+    /Claude doesn't tell its version/,
+  );
   // Neither GitHub nor what a newer factory supports may come between the owner and the open ticket.
   write();
   assert.match(await run({ fail: "copy" }), /is active/);
+  // The line about the approval code isn't the project's, so the owner may write either value at any time.
+  for (const line of ["approvalCode: false", "approvalCode: true"]) {
+    write();
+    appendFileSync(file, `${line}\n`);
+    assert.match(await run(), /is active/);
+  }
   write(undefined, "retired_type");
   assert.match(await refused(), /new projectId/);
   write("project.parallelism.max_sessions: 2");

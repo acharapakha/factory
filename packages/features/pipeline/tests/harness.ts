@@ -351,7 +351,12 @@ type Command = OwnerCommand extends infer C
 
 let bundling: Promise<WorkflowBundleWithSourceMap> | undefined;
 function bundle(): Promise<WorkflowBundleWithSourceMap> {
-  bundling ??= bundleWorkflowCode({ workflowsPath: fileURLToPath(new URL("./test-workflows.ts", import.meta.url)) });
+  // Every worker parses the bundle and its source map. A map without the sources' text takes half the time, and an
+  // error still names its file and line.
+  bundling ??= bundleWorkflowCode({
+    workflowsPath: fileURLToPath(new URL("./test-workflows.ts", import.meta.url)),
+    webpackConfigHook: (config) => ({ ...config, devtool: "inline-nosources-source-map" }),
+  });
   return bundling;
 }
 

@@ -7,6 +7,7 @@ import { citations } from "./citations.ts";
 import { effects } from "./effects.ts";
 import { intakes } from "./intakes.ts";
 import { items } from "./items.ts";
+import { lastRecorded } from "./last-recorded.ts";
 import { platform } from "./platform.ts";
 import { projects } from "./projects.ts";
 import { relay } from "./relay.ts";
@@ -39,4 +40,5 @@ export const migrations: readonly Expansion[] = [
   projects,
   runEnd,
   runOrder,
+  lastRecorded,
 ];
