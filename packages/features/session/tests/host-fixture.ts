@@ -272,7 +272,10 @@ export function fixtureHost(t: TestContext) {
     skill: async () => [],
     readLaunch: async () => ({ receipt, profileId: "profile", content: launch, validator: false }),
     readTurn: async (input) => ({ execution: input, content: text }),
-    original: async () => execution,
+    original: async ({ originalAttemptId }) => {
+      assert.equal(originalAttemptId, fence.attemptId, "another attempt held the turn");
+      return { batchId: execution.batchId, turnContentDigest: execution.turnContentDigest };
+    },
     binding: async (request) =>
       state.bound && JSON.stringify(state.bound) === JSON.stringify(request) ? "bound" : "unbound",
     output: () => ({
