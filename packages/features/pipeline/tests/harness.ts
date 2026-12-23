@@ -550,7 +550,7 @@ export class Item {
   async continueAgain(change: (state: Record<string, unknown>) => void): Promise<WorkItemResult> {
     const { client } = this.#env;
     const { workflowId } = this.#handle;
-    const input = continuedInput(await client.workflow.getHandle(workflowId, this.firstRunId).fetchHistory());
+    const input = await continuedInput(client.workflow, workflowId, this.firstRunId);
     change(input.state);
     return client.workflow.execute("WorkItemWorkflow", { workflowId, taskQueue: this.itemId, args: [input] });
   }
