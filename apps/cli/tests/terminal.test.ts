@@ -87,7 +87,7 @@ for (const [scenario, told] of [
   ],
   [
     "run-stopped",
-    "The agent's run on the change was stopped. It doesn't go on by itself.\nNext: somebody has to cancel the item. The factory can't let a stopped run go on yet.\n  End the item now: node apps/cli/src/main.ts cancel item-1\n",
+    "The agent's run on the change was stopped. It doesn't go on by itself.\nNext: somebody has to let it go on or end the item. If the agent hadn't finished this step, it starts the step again and its work so far is lost.\n  Let it go on: node apps/cli/src/main.ts resume item-1\n  End the item now: node apps/cli/src/main.ts cancel item-1\n",
   ],
   ["one-asks", "The agent has a question.\nNext: somebody has to answer it."],
   [
@@ -166,6 +166,29 @@ test("status says when the item last changed", async (t) => {
   assert.doesNotMatch(stdout, /Last change/);
 });
 
+// Why: the owner looks for what is at work now. A title comes from outside and must not look like a line of ours.
+test("list tells open items as status does, then the ended ones in a line each", async (t) => {
+  const { run } = await setup(t, "ci-wait");
+  const { stdout } = await run("list");
+  assert.ok(stdout.startsWith(`EX-2 "Fix\\n\\u202e${"x".repeat(95)}..."\n  `), stdout);
+  assert.match(stdout, /^ {2}Next: /m);
+  assert.match(stdout, /^ {2}Item: item-2$/m);
+  assert.match(
+    stdout,
+    /\n\nEnded:\n {2}EX-1: Failed \d+ days ago\. Item: item-1\n\nOlder items: .* list --after \S+\n$/,
+  );
+  // The printed command gives the rest, and nothing follows that.
+  const older = await run("list", "--after", /--after (\S+)/.exec(stdout)?.[1] ?? "");
+  assert.match(older.stdout, /^Ended:\n {2}EX-0: Failed \d+ days ago\. Item: item-1\n$/);
+  assert.equal(JSON.parse((await run("list", "--json")).stdout).items.length, 2);
+  assert.equal((await run("list", "--after", "no cursor")).status, 2);
+});
+
+test("an empty list names the way to start a ticket", async (t) => {
+  const { stdout } = await (await setup(t, "nothing-started")).run("list");
+  assert.match(stdout, /^No ticket of this project was started yet\. Start one: .* start <ticket>$/m);
+});
+
 // Why: the ID and the command are what the owner needs. Both must stand alone to be copied.
 test("status names the waiting approval, since when it waits and how to decide it", async (t) => {
   const { stdout } = await (await setup(t, "approval-wait")).run("status", "item-1", "--project", "proj-1");
@@ -210,6 +233,24 @@ test("status links the pull request, or says what is unknown about it", async (t
   // An older server can't say it, and "none" or "unknown" would then be the terminal's own invention.
   const { stdout } = await (await setup(t, "before-progress")).run("status", "item-1");
   assert.doesNotMatch(stdout, /Pull request:/);
+});
+
+// Why: the owner pays with time and tokens. New and cached input together mislead, and so does a sum with a turn missing.
+test("status says what the item used and which turns are not in it", async (t) => {
+  const text = async (scenario: string) => (await (await setup(t, scenario)).run("status", "item-1")).stdout;
+  const tokens = "Tokens: 12,300 new input, 812,000 cached input, 5,400 output";
+  assert.ok((await text("closed")).includes(`\nAgent time: 14 min\n${tokens}\n`));
+  const without = ". Without 1 of 3 turns: still at work, failed, or no numbers arrived";
+  assert.ok((await text("ended")).includes(`\nAgent time: 14 min\n${tokens}${without}\n`));
+  assert.match(await text("agent-at-work"), /^Agent time: 2 h 5 min\nTokens: None counted yet\. Without 1 of 1 turns/m);
+  // Nothing has run yet, this login may not see it, or the connection ended: no line, and the rest stands.
+  for (const scenario of ["received", "member", "usage-lost"]) {
+    const said = await text(scenario);
+    assert.doesNotMatch(said, /Tokens|Agent time/);
+    assert.match(said, /^Item: item-1$/m);
+  }
+  const { run } = await setup(t, "ended");
+  assert.deepEqual(JSON.parse((await run("status", "item-1", "--json")).stdout).usage.gaps, ["unavailable_cost"]);
 });
 
 // Why: programs read the published fields, and the internal words the text leaves out are still there for them.
@@ -262,6 +303,27 @@ test("stop names the open run and cancel the revision that the status showed", a
       ["StopWork", { runId: "run-1" }],
       ["CancelWork", { target: { variant: "item" }, reason: "not needed" }],
     ],
+  );
+});
+
+// Why: a stop with no way back costs the ticket. What a resume can't bring back must be said, not found out later.
+test("resume lets the stopped run go on and says what is lost, and refuses without one", async (t) => {
+  const working = await setup(t);
+  const nothing = await working.run("resume", "item-1");
+  assert.equal(nothing.status, 1);
+  assert.match(nothing.stderr, /no such stopped run/);
+  assert.match(
+    (await working.run("stop", "item-1")).stdout,
+    /Let the run go on with: .* resume item-1 or end .* cancel item-1$/m,
+  );
+  const { run, observed } = await setup(t, "run-stopped");
+  assert.equal((await run("resume", "item-1", "run-other")).status, 1);
+  const resumed = await run("resume", "item-1");
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.match(resumed.stdout, /files and commits from before the stop are lost/);
+  assert.deepEqual(
+    (await observed()).writes.map(({ operationName, payload }) => [operationName, payload]),
+    [["ResumeWork", { target: { variant: "run", runId: "run-1" } }]],
   );
 });
 

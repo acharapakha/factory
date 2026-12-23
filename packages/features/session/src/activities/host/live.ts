@@ -41,5 +41,6 @@ export function liveAnswers(options: { url: string; key: string; timeoutMs?: num
     staged: (execution: TurnExecution) => call("staged", execution, answers.staged),
     ended: (question) => call("ended", question, answers.ended),
     open: (question) => call("open", question, answers.open),
+    used: (question) => call("used", question, answers.used),
   };
 }

@@ -139,6 +139,7 @@ test("only a stored command for this run or its own item interrupts it", async (
   const stop = await give("StopWork");
   const cancel = await give("CancelWork");
   assert.deepEqual([await why(stop), await why(cancel)], ["stop_authorized", "run_cancelled"]);
+  assert.equal(await why(await give("ResumeWork", runId)), "resume_explicit");
   assert.equal(await why(await give("RetryWork")), undefined);
   assert.equal(await why({ commandKey: "00000000-0000-4000-8000-000000000001" }), undefined);
   // The run of another item, and a run that has no session yet and so no item in storage.

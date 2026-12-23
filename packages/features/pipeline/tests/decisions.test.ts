@@ -91,11 +91,16 @@ describe("commandRefusal", () => {
     itemId,
     item: { tag: "running", itemId, waiters: [], workType: workTypeRef },
     revision: 3,
-    runs: {},
+    runs: { "run-1": "t1", "run-2": "t2" } as Record<RunId, AssignmentId>,
+    runsStopped: false,
+    stoppedRuns: ["run-2" as RunId],
   } as const;
   const base = { commandKey: "2f6b8f0e-54b5-4c39-9a53-0f6f3c1c7a11", projectId, itemId };
   const cases: readonly [string, OwnerCommand, string | null][] = [
     ["resume while running", { ...base, variant: "resume" }, "invalid_request"],
+    ["resume of a run that works", { ...base, variant: "resume", runId: "run-1" as RunId }, "invalid_request"],
+    ["resume of a stopped run", { ...base, variant: "resume", runId: "run-2" as RunId }, null],
+    ["resume of a closed run", { ...base, variant: "resume", runId: "run-3" as RunId }, "invalid_request"],
     ["the current revision", { ...base, variant: "cancel", expectedRevision: "3" }, null],
     ["an old revision", { ...base, variant: "cancel", expectedRevision: "2" }, "stale_revision"],
     ["another item", { ...base, variant: "cancel", itemId: "item-2" as ItemId }, "invalid_request"],
@@ -109,6 +114,11 @@ describe("commandRefusal", () => {
     ["a type confirmation", { ...base, variant: "confirm_type", typeId: "feature" }, "invalid_request"],
     ["an operation decision", { ...base, variant: "resolve_operation", operationId: "opn-1" }, "invalid_request"],
   ];
+  test("resume of a stopped run whose item is being cancelled", () => {
+    const item = { ...running.item, tag: "stopping" } as const;
+    const resume = { ...base, variant: "resume", runId: "run-2" as RunId } as const;
+    assert.equal(decisions.commandRefusal(resume, { ...running, item })?.code, "invalid_request");
+  });
   for (const [name, command, code] of cases) {
     test(name, () => assert.equal(decisions.commandRefusal(command, running)?.code ?? null, code));
   }

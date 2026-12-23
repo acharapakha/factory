@@ -176,10 +176,10 @@ export async function readItemIntake(ctx: ProjectContext, itemId: string): Promi
   return repository(ctx).run((tx) => intakeOf(tx, itemId));
 }
 export async function intakeOf(tx: Tx, itemId: string) {
-  const [row] = await tx.query(sql.tryOfItem, itemId);
+  const [row] = await tx.query(sql.triesOfItems, [itemId]);
   if (!row) return undefined;
-  const { status: _, undelivered, ...intake } = row;
-  return { ...intake, undelivered };
+  const { status: _, ...intake } = row;
+  return intake;
 }
 
 export async function readIntake(ctx: ProjectContext, intakeId: string): Promise<sql.Intake | undefined> {

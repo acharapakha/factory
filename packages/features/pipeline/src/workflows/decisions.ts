@@ -111,6 +111,8 @@ export function commandRefusal(
     readonly item: ItemState;
     readonly revision: number | null;
     readonly runs: Readonly<Record<RunId, AssignmentId>>;
+    readonly runsStopped: boolean;
+    readonly stoppedRuns: readonly RunId[];
   },
 ): CommandRefusal | null {
   const refuse = (message: string, code: ProblemCode = "invalid_request"): CommandRefusal => ({ code, message });
@@ -123,7 +125,12 @@ export function commandRefusal(
   const notNow = refuse(`item is ${tag}; cannot ${command.variant}`);
   // A command for one run leaves the item as it is.
   if ("runId" in command && command.runId !== undefined) {
-    return Object.hasOwn(now.runs, command.runId) ? null : refuse(`the item has no open run ${command.runId}`);
+    if (!Object.hasOwn(now.runs, command.runId)) return refuse(`the item has no open run ${command.runId}`);
+    // The run would leave the command out without a word.
+    const goesOn = !now.runsStopped && !now.stoppedRuns.includes(command.runId);
+    if (command.variant !== "resume") return null;
+    if (isOver(now.item)) return notNow;
+    return goesOn ? refuse(`run ${command.runId} is not stopped`) : null;
   }
   switch (command.variant) {
     case "pause":

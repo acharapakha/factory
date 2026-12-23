@@ -7,6 +7,7 @@ import { databaseLogin, openDatabase, StartError } from "./database.ts";
 import { intakeBindings } from "./intake.ts";
 import { logins } from "./logins.ts";
 import { type OpenTracker, projectSource } from "./project-source.ts";
+import { spendBindings } from "./spend.ts";
 import { readApprovalCode } from "./step-up.ts";
 import { ticketBindings } from "./tickets.ts";
 import { workBindings } from "./work.ts";
@@ -30,6 +31,7 @@ export async function openItems(env: NodeJS.ProcessEnv, tracker: OpenTracker, ap
   const bindings = [
     ...intakeBindings({ db, servingBuild, source }),
     ...workBindings(db, servingBuild),
+    ...spendBindings(db),
     ...commandBindings(db),
     ...ticketBindings(db, source),
     // Before the first login there is nobody who could approve.

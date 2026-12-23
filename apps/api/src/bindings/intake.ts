@@ -64,7 +64,7 @@ export function intakeBindings({ db, servingBuild, source }: Options): readonly 
           if (NO_ANSWER.includes(ticket.error)) throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
           return decline(ticket.error);
         }
-        const { connectorInstanceId, id, identifier, objective } = ticket.value;
+        const { connectorInstanceId, id, identifier, objective, title } = ticket.value;
         return storeCommand(
           submitIntake(
             context,
@@ -72,7 +72,7 @@ export function intakeBindings({ db, servingBuild, source }: Options): readonly 
             {
               connectorInstanceId,
               sourceObjectId: id,
-              ticket: { identifier, objective },
+              ticket: { identifier, objective, ...(title !== undefined && { title }) },
               workType: project.workType,
               ...(setupDigest === undefined ? {} : { setupDigest }),
             },

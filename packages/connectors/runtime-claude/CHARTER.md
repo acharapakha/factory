@@ -46,6 +46,10 @@ The stand-in starts use an empty settings folder and a placeholder key, so no lo
 
 If the program answers a call of a tool outside the list with anything but "no such tool", the turn fails with `host_tool_answered` and the pass is taken back. The same happens to the pass when such a call never gets its refusal.
 
+## Tokens
+
+The tokens of a turn come from its result. They are the sum of all calls of the model in that turn, and of no earlier turn, also after a resume. Each call sends the whole conversation again, so the same text counts once per call, mostly as cached input. The calls that shorten a long conversation are not in the result, so their tokens are missing. `pnpm run live-claude-usage` proves all this with the installed program, without a login or a real model. Run it for every new version.
+
 ## Limits of time
 
 The time before a start, with the wait for the token, is one minute. A turn may take a day, the whole check three minutes, and reading the version ten seconds. A stop also ends the wait before a start.
