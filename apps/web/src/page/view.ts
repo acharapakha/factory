@@ -151,6 +151,11 @@ function cardOf(row: Row, now: number, approvalsKnown: boolean): Card {
   };
 }
 
+/** What nobody has called harmless comes first, and then what waits longest. */
+const byNeed = (a: OpenApproval, b: OpenApproval) =>
+  Number(a.critical.state === "not_critical") - Number(b.critical.state === "not_critical") ||
+  a.createdAt.localeCompare(b.createdAt);
+
 /** Sorts what the factory said. An item whose approval is open stands on top and not a second time below. */
 export function viewOf({ items, approvals, allApprovals }: Board, now: number): View {
   const cards = items.map((row) => cardOf(row, now, approvals !== null && allApprovals));
@@ -159,7 +164,7 @@ export function viewOf({ items, approvals, allApprovals }: Board, now: number): 
       const card = cards.find(({ itemId }) => itemId === approval.itemId);
       return { ...approval, ...(card && { card }) };
     })
-    .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
+    .toSorted(byNeed);
   const rest = cards.filter(({ itemId }) => !open.some((approval) => approval.itemId === itemId));
   const of = (...states: State[]) => rest.filter(({ state }) => states.includes(state));
   return {

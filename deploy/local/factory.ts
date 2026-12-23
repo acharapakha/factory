@@ -29,7 +29,7 @@ const LOOPBACK = "127.0.0.1";
 const SELF = "factory:up";
 
 /**
- * The factory's three ports and the names that go with them. `FACTORY_PORT` is the first of the ports, for a machine
+ * The factory's four ports and the names that go with them. `FACTORY_PORT` is the first of the ports, for a machine
  * where another program has one. Two factories side by side also need names of their own: a runner removes the
  * containers that its machine's name left behind.
  */
@@ -37,7 +37,7 @@ export function addresses(env: NodeJS.ProcessEnv) {
   // Not 8080: the local stack has its Temporal page there.
   const { FACTORY_PORT: first = "8090" } = env;
   const api = /^\d{4,5}$/.test(first) ? Number(first) : 0;
-  if (api < 1024 || api > 65533) throw new Error("FACTORY_PORT must be a port from 1024 to 65533");
+  if (api < 1024 || api > 65532) throw new Error("FACTORY_PORT must be a port from 1024 to 65532");
   const own = api === 8090 ? "" : `-${api}`;
   return {
     api,
@@ -45,6 +45,8 @@ export function addresses(env: NodeJS.ProcessEnv) {
     tools: api + 1,
     /** The answers for the runner. */
     runner: api + 2,
+    /** The board in the browser. */
+    board: api + 3,
     /** Scheduling and the runner must name this machine alike, or a run waits for a host that never answers. */
     host: `local${own}`,
     proxy: `factory-proxy${own}`,
@@ -126,14 +128,18 @@ const forStack = (env: NodeJS.ProcessEnv): Env => pick(env, Object.keys(env));
 
 /**
  * Everything the factory consists of, in the order in which it starts. `token` is a login of the owner. Only the setup
- * of the project gets it.
+ * of the project gets it. `boardToken` is another one, for the board alone.
  */
 export function plan(
   at: Places,
   stack: Stack,
   machine: Machine,
   env: NodeJS.ProcessEnv,
-  { stackRuns, token }: { readonly stackRuns: boolean; readonly token: string },
+  {
+    stackRuns,
+    token,
+    boardToken,
+  }: { readonly stackRuns: boolean; readonly token: string; readonly boardToken: string },
 ): Program[] {
   const { secrets, logins, proxy, runner, data } = at;
   const cwd = REPOSITORY;
@@ -221,6 +227,20 @@ export function plan(
       ready: /^Listening on /,
     },
     {
+      // Before the programs that may sit out: then the owner needs it most.
+      name: "board",
+      command: [node, "apps/web/src/main.ts"],
+      cwd,
+      env: {
+        ...plain,
+        ...forBoard(at, own),
+        FACTORY_API_URL: `http://${LOOPBACK}:${own.api}`,
+        FACTORY_PROJECT: projectId,
+        FACTORY_TOKEN: boardToken,
+      },
+      ready: /^Board ready: /,
+    },
+    {
       name: "proxy",
       // The charter of the proxy gives these switches. It publishes no port: only containers reach it.
       command: [
@@ -291,6 +311,12 @@ export function plan(
     },
   ];
 }
+
+const forBoard = ({ home }: Places, own: ReturnType<typeof addresses>): Env => ({
+  FACTORY_BOARD_PORT: String(own.board),
+  FACTORY_BOARD_ROOT: join(home, "board"),
+});
+const boardAddress = (own: ReturnType<typeof addresses>) => `http://factory.localhost:${own.board}`;
 
 /** Why this isn't a private folder of this user, or undefined. */
 function folderProblem(path: string): string | undefined {
@@ -642,9 +668,9 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Pr
         `Stop it with: kill ${(first.length > 0 ? first : old).map(({ pid }) => pid).join(" ")}`,
     );
   }
-  for (const port of old.length > 0 ? [] : [own.api, own.tools, own.runner])
+  for (const port of old.length > 0 ? [] : [own.api, own.tools, own.runner, own.board])
     if (!(await portFree(port)))
-      found.push(`Another program uses port ${port}, which the API needs. Stop it, or set FACTORY_PORT.`);
+      found.push(`Another program uses port ${port}, which the factory needs. Stop it, or set FACTORY_PORT.`);
   if (docker && (await ask("docker", ["ps", "-aq", "--filter", `name=^${own.proxy}$`], forDocker(env))))
     found.push(`The proxy's container of an earlier start is still there. Remove it with: docker rm -f ${own.proxy}`);
   return found;
@@ -665,8 +691,8 @@ function onlyStart({ home }: Places): DatabaseSync {
 }
 
 /** A new login for this start, made as the owner makes one. It is never shown or stored. */
-async function ownerLogin({ logins }: Places, env: NodeJS.ProcessEnv): Promise<string> {
-  const args = [join(REPOSITORY, "apps/api/src/main.ts"), "login", "create", "factory-up"];
+async function newLogin({ logins }: Places, env: NodeJS.ProcessEnv, device: string): Promise<string> {
+  const args = [join(REPOSITORY, "apps/api/src/main.ts"), "login", "create", device];
   const token = await ask(process.execPath, args, { ...pick(env, PLAIN), FACTORY_LOGIN_ROOT: logins });
   if (!token)
     throw new Error(
@@ -702,7 +728,9 @@ export async function up(
     throw new Error("The local stack runs only in part, or Docker doesn't say. Run: pnpm stack:up or pnpm stack:down");
   const stack = readStack(config);
   prepare(at, stack);
-  const token = await ownerLogin(at, env);
+  // One after the other: only one command at a time may write to the store.
+  const token = await newLogin(at, env, "factory-up");
+  const boardToken = await newLogin(at, env, "web");
 
   const stop = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => stop.abort());
@@ -714,14 +742,15 @@ export async function up(
   await save([]);
   try {
     await supervise({
-      programs: plan(at, stack, found.machine, env, { stackRuns: state === "up", token }).map(rehearse),
+      programs: plan(at, stack, found.machine, env, { stackRuns: state === "up", token, boardToken }).map(rehearse),
       signal: stop.signal,
       report: say,
       running: save,
       onReady: (without) =>
         say(
           `\n${without ? `The factory runs without its ${without}, for the reason above` : "The factory runs"}. ` +
-            `API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n`,
+            `API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n` +
+            `Board: ${boardAddress(own)}. A new browser needs a code. Get one with: pnpm factory:board\n`,
         ),
     });
     say("The factory is stopped.");
@@ -730,11 +759,24 @@ export async function up(
   }
 }
 
+/** Prints a one-time code for the board. The board's own program makes it, whether the factory runs or not. */
+async function boardCode(at: Places, env: NodeJS.ProcessEnv): Promise<string> {
+  const problem = folderProblem(at.home);
+  if (problem !== undefined) throw new Error(problem);
+  const settings = { ...pick(env, PLAIN), ...forBoard(at, addresses(env)) };
+  const said = await ask(process.execPath, [join(REPOSITORY, "apps/web/src/main.ts"), "code"], settings);
+  if (!said)
+    throw new Error(`No code can be made in ${join(at.home, "board")}. Only you may be able to open that folder.`);
+  return said;
+}
+
 if (import.meta.main) {
   const [command, ...rest] = process.argv.slice(2);
   try {
-    if (rest.length > 0 || (command !== "up" && command !== "secrets")) throw new Error("Usage: factory.ts up|secrets");
+    if (rest.length > 0 || !["up", "secrets", "board"].includes(command ?? ""))
+      throw new Error("Usage: factory.ts up|secrets|board");
     if (command === "secrets") console.log(makeSecrets(places()));
+    else if (command === "board") console.log(await boardCode(places(), process.env));
     else await up(places(), process.env);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

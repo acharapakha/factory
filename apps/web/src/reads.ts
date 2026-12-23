@@ -64,10 +64,7 @@ export function boardReads(
   async function criticalOf({ scope, bundle }: ApprovalView, signal: AbortSignal): Promise<Critical> {
     const known = marks.get(`${scope.approvalId} ${scope.scopeDigest}`);
     if (known) return known;
-    const read = await client.getApprovalMark(scope.approvalId, { signal }).catch((error: unknown) => {
-      if (error instanceof ApiError) return undefined;
-      throw error;
-    });
+    const read = await client.getApprovalMark(scope.approvalId, { signal }).catch(() => undefined);
     const hits = read?.scopeDigest === scope.scopeDigest ? read.mark?.hits : undefined;
     if (read?.state === "critical" && hits?.length)
       return { state: "critical", reasons: [...new Set(hits.map(({ reason }) => reason))] };
@@ -77,11 +74,9 @@ export function boardReads(
       : { state: "unknown" };
   }
 
+  /** The items are worth showing without the inbox, so whatever goes wrong here only leaves the approvals unknown. */
   async function approvals(signal: AbortSignal): Promise<Pick<Board, "approvals" | "allApprovals">> {
-    const inbox = await client.getInbox({ state: "open", limit: 100 }, { signal }).catch((error: unknown) => {
-      if (error instanceof ApiError) return undefined;
-      throw error;
-    });
+    const inbox = await client.getInbox({ state: "open", limit: 100 }, { signal }).catch(() => undefined);
     if (!inbox) return { approvals: null, allApprovals: false };
     const seen = new Map<string, Critical>();
     const open: OpenApproval[] = [];

@@ -210,6 +210,14 @@ section {
   color: var(--color-text-primary);
   font-size: 0.94rem;
 }
+/* It stays in view: everything below it may have changed. */
+.old {
+  position: sticky;
+  top: 8px;
+  z-index: 1;
+  border: 1px solid #b58900;
+  border-radius: 10px;
+}
 .card a {
   color: var(--card-link);
 }
@@ -250,6 +258,10 @@ summary:focus-visible {
   outline: 3px solid var(--focus-outline-color);
   outline-offset: 3px;
   border-radius: 6px;
+}
+
+.card a:focus-visible {
+  outline-color: #e3b830;
 }
 
 @media (max-width: 700px) {

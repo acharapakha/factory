@@ -286,10 +286,14 @@ test("the runner gets no secret, every address is loopback and no port is used t
     FACTORY_TEST_STAND_INS: "canary",
   };
   const stack = readStack(config);
-  const programs = plan(places("/home/x/.factory"), stack, machine, caller, { stackRuns: false, token: "the-login" });
+  const programs = plan(places("/home/x/.factory"), stack, machine, caller, {
+    stackRuns: false,
+    token: "the-login",
+    boardToken: "board-login",
+  });
   assert.deepEqual(
     programs.map(({ name }) => name),
-    ["local stack", "database migration", "project setup", "API", "proxy", "worker", "runner"],
+    ["local stack", "database migration", "project setup", "API", "board", "proxy", "worker", "runner"],
   );
   // Without these two the API still shows and cancels open tickets. Without anything else nothing works.
   assert.deepEqual(
@@ -314,8 +318,10 @@ test("the runner gets no secret, every address is loopback and no port is used t
   const services: Record<string, { ports?: { published: string }[] }> = JSON.parse(config).services;
   const used = Object.values(services).flatMap(({ ports = [] }) => ports.map(({ published }) => published));
   const api = programs.find(({ name }) => name === "API")?.env ?? {};
-  const ports = [api.FACTORY_API_PORT, api.FACTORY_MCP_PORT, api.FACTORY_RUNNER_PORT];
-  assert.equal(new Set([...used, ...ports]).size, new Set(used).size + 3);
+  const board = programs.find(({ name }) => name === "board")?.env ?? {};
+  const ports = [api.FACTORY_API_PORT, api.FACTORY_MCP_PORT, api.FACTORY_RUNNER_PORT, board.FACTORY_BOARD_PORT];
+  assert.equal(new Set([...used, ...ports]).size, new Set(used).size + 4);
+  assert.equal(board.FACTORY_API_URL, `http://127.0.0.1:${api.FACTORY_API_PORT}`);
   assert.equal(runner.FACTORY_MCP_URL, `http://127.0.0.1:${api.FACTORY_MCP_PORT}/mcp/v1`);
   assert.equal(runner.FACTORY_RUNNER_URL, `http://127.0.0.1:${api.FACTORY_RUNNER_PORT}`);
 });
@@ -323,7 +329,11 @@ test("the runner gets no secret, every address is loopback and no port is used t
 // Why: two factories on one machine with the same names would remove each other's containers.
 test("another first port moves every address and gives the machine and the proxy names of their own", () => {
   const made = (env: Record<string, string>) =>
-    plan(places("/home/x/.factory"), readStack(config), machine, env, { stackRuns: false, token: "" });
+    plan(places("/home/x/.factory"), readStack(config), machine, env, {
+      stackRuns: false,
+      token: "",
+      boardToken: "board-login",
+    });
   const values = (env: Record<string, string>) => {
     const programs = made(env);
     const of = (name: string) => programs.find((program) => program.name === name);
@@ -332,6 +342,7 @@ test("another first port moves every address and gives the machine and the proxy
       api.FACTORY_API_PORT,
       api.FACTORY_MCP_PORT,
       api.FACTORY_RUNNER_PORT,
+      of("board")?.env.FACTORY_BOARD_PORT,
       runner.FACTORY_MCP_URL,
       runner.FACTORY_RUNNER_URL,
       runner.FACTORY_HOST_ID,
@@ -341,7 +352,7 @@ test("another first port moves every address and gives the machine and the proxy
   const [usual, moved] = [values({}), values({ FACTORY_PORT: "18090" })];
   assert.deepEqual(moved.slice(0, 3), ["18090", "18091", "18092"]);
   assert.ok(usual.every((value, index) => value !== undefined && value !== moved[index]));
-  for (const FACTORY_PORT of ["", "80", "65534", "8090x"]) assert.throws(() => made({ FACTORY_PORT }), /FACTORY_PORT/);
+  for (const FACTORY_PORT of ["", "80", "65533", "8090x"]) assert.throws(() => made({ FACTORY_PORT }), /FACTORY_PORT/);
 });
 
 // Why: the login decides what is set up in the owner's name, and a worker, a setup and a runner that name the machine,
@@ -352,12 +363,18 @@ test("only the setup gets the owner's login, and the programs agree on what the 
     readStack(config),
     machine,
     {},
-    { stackRuns: false, token: "secret-login" },
+    { stackRuns: false, token: "secret-login", boardToken: "board-login" },
   );
   const holders = programs.filter(({ env, command }) => JSON.stringify([env, command]).includes("secret-login"));
   assert.deepEqual(
     holders.map(({ name }) => name),
     ["project setup"],
+  );
+  // The board has another one, so that the owner can end it alone.
+  const withBoard = programs.filter(({ env, command }) => JSON.stringify([env, command]).includes("board-login"));
+  assert.deepEqual(
+    withBoard.map(({ name }) => name),
+    ["board"],
   );
   const env = (name: string) => programs.find((program) => program.name === name)?.env ?? {};
   for (const name of ["FACTORY_HOST_ID", "FACTORY_SANDBOX_IMAGE", "FACTORY_DATA_ROOT"])
@@ -371,7 +388,13 @@ test("only the setup gets the owner's login, and the programs agree on what the 
 
 // Why: someone else may use a stack that already runs. Even an interrupted start of it would take it down.
 test("a healthy stack is left alone, and an unclear one is not taken for a stopped one", () => {
-  const programs = plan(places("/home/x/.factory"), readStack(config), machine, {}, { stackRuns: true, token: "t" });
+  const programs = plan(
+    places("/home/x/.factory"),
+    readStack(config),
+    machine,
+    {},
+    { stackRuns: true, token: "t", boardToken: "board-login" },
+  );
   assert.equal(programs[0]?.name, "database migration");
 
   const services: Record<string, { healthcheck?: unknown }> = JSON.parse(config).services;
@@ -466,7 +489,13 @@ test("only the owner's own line switches the approval code off, and the API gets
     const project = read(line);
     assert.ok(!Array.isArray(project), line);
     assert.equal(project.approvalCode, approvalCode, line);
-    const programs = plan(places(user), readStack(config), { ...machine, project }, {}, { stackRuns: true, token: "" });
+    const programs = plan(
+      places(user),
+      readStack(config),
+      { ...machine, project },
+      {},
+      { stackRuns: true, token: "", boardToken: "board-login" },
+    );
     const told = programs.flatMap(({ name, env }) =>
       env.FACTORY_APPROVAL_CODE === undefined ? [] : [[name, env.FACTORY_APPROVAL_CODE]],
     );
@@ -501,7 +530,13 @@ test("the project file's critical paths reach the worker only, and a wrong line 
   ] as const) {
     const project = read(line);
     assert.ok(!Array.isArray(project), line);
-    const programs = plan(places(user), readStack(config), { ...machine, project }, {}, { stackRuns: true, token: "" });
+    const programs = plan(
+      places(user),
+      readStack(config),
+      { ...machine, project },
+      {},
+      { stackRuns: true, token: "", boardToken: "board-login" },
+    );
     const told = programs.flatMap(({ name, env }) =>
       env.FACTORY_CRITICAL_PATHS === undefined ? [] : [[name, JSON.parse(env.FACTORY_CRITICAL_PATHS)]],
     );

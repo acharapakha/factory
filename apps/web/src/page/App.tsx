@@ -17,11 +17,11 @@ const PROBLEMS: Readonly<Record<Problem, string>> = {
 };
 
 function clock(instant: string): string {
-  const at = new Date(instant);
+  const [at, today] = [new Date(instant), new Date()];
   const time = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-  return at.toDateString() === new Date().toDateString()
+  return at.toDateString() === today.toDateString()
     ? time
-    : `${at.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}, ${time}`;
+    : `${at.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(at.getFullYear() !== today.getFullYear() && { year: "numeric" }) })}, ${time}`;
 }
 
 function Since({ word, at, now }: { readonly word: string; readonly at: string | undefined; readonly now: number }) {
@@ -221,6 +221,7 @@ function Shown({ board, problem, now }: { board: Board; problem: Problem | undef
       <main>
         {!fresh && (
           <Banner
+            className="old"
             status="warning"
             title={`Old: this is how it was ${age(board.asOf, now)}`}
             description={problem === undefined ? "The board asks again." : PROBLEMS[problem]}
