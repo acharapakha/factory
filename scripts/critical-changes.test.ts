@@ -42,12 +42,13 @@ test("the answer is the change's own, and a question that can't be answered is u
   const plain = commit("src/b.ts");
   assert.equal(judge(base, plain).status, 0);
   assert.equal(judge(base, plain, "--path", "src/b.ts").status, 1);
-  const data = commit("db/migrations/1\ncritical: 0 files.ts");
+  const data = commit("db/migrations/1\ncritical: 0 files\u2028\u202e.ts");
   const { status, text } = judge(base, data);
   assert.equal(status, 1);
   assert.match(text, /^critical: 2 files/);
   assert.match(text, /^stored_data: /m);
   assert.doesNotMatch(text, /^critical: 0 files/m);
+  assert.match(text, /1\\ncritical: 0 files\\u\{2028\}\\u\{202e\}\.ts"$/m);
   // The target branch went on, also with a critical change. That isn't part of this one.
   git("checkout", "-q", "main");
   commit("db/migrations/2.ts");

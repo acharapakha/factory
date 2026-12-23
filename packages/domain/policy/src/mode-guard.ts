@@ -1,4 +1,5 @@
 import type { ChangedFile } from "./critical.ts";
+import { isWorkflow, workflowOf } from "./workflows.ts";
 
 /**
  * A default of its own: a change to what decides which changes need the owner. It can be taken back, so it is no
@@ -7,34 +8,42 @@ import type { ChangedFile } from "./critical.ts";
 export const MODE_GUARD_REASON =
   "It changes the rules that decide which changes need you. It can be taken back, but until then those rules could let anything through.";
 
+/** What works the mark out, reads it and refuses by it. */
 const GUARDED = [
   "packages/domain/policy/src/critical.ts",
   "packages/domain/policy/src/mode-guard.ts",
+  "packages/domain/policy/src/workflows.ts",
   "packages/domain/policy/src/approval.ts",
   "packages/domain/decisions/src/**",
   "packages/features/ship/src/activities/assess.ts",
+  "packages/features/ship/src/activities/bind.ts",
+  "packages/features/ship/src/activities/store.ts",
+  "packages/features/broker/src/activities/store.ts",
+  "packages/features/human-desk/src/api/mark.ts",
+  "apps/worker/src/bindings/shipping.ts",
+  "apps/cli/src/terminal-commands.ts",
   "packages/connectors/github/src/changed-files.ts",
   "packages/packs/pack-core/roles/validator.yaml",
   "scripts/critical-changes.ts",
 ];
 const GATE = "ci-ok";
 
+function gate(text: string | undefined) {
+  const { jobs = {} } = workflowOf(text ?? "") ?? {};
+  return jobs[GATE];
+}
+
 /** The jobs that the job `ci-ok` waits for. Null when the file has no such job or its list can't be read. */
 function gateNeeds(text: string | undefined): string[] | null {
-  const lines = (text ?? "").split(/\r?\n/).map((line) => line.replace(/(^|\s)#.*$/, "").trimEnd());
-  const start = lines.indexOf(`  ${GATE}:`);
-  if (start < 0) return null;
-  const rest = lines.slice(start + 1);
-  const end = rest.findIndex((line) => /^ {0,2}\S/.test(line));
-  const job = (end < 0 ? rest : rest.slice(0, end)).join("\n");
-  const [, inline, block] = /^ {4}needs:(?:\s*\[([\w\s,-]*)\]$|((?:\n {4,6}- +[\w-]+$)+))/m.exec(job) ?? [];
-  if (inline !== undefined) return inline.split(",").flatMap((name) => name.trim() || []);
-  return block?.match(/[\w-]+$/gm) ?? null;
+  const needs = gate(text)?.needs;
+  const list: unknown[] = typeof needs === "string" ? [needs] : Array.isArray(needs) ? needs : [];
+  const names = list.filter((name) => typeof name === "string");
+  return names.length > 0 && names.length === list.length ? names : null;
 }
 
 export function modeGuard(files: readonly ChangedFile[], matching: (globs: readonly string[]) => string[]): string[] {
   const loosened = files.flatMap(({ path, before, after }) => {
-    if (!path.startsWith(".github/workflows/") || !before?.includes(`${GATE}:`)) return [];
+    if (!isWorkflow(path) || !gate(before)) return [];
     const needed = gateNeeds(before);
     const now = gateNeeds(after);
     if (!needed || !now) return [`${path}: the list of ${GATE} can't be read`];

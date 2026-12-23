@@ -15,6 +15,13 @@ import { contentMatters, criticalChange } from "../packages/domain/policy/src/cr
 const NOT_CHECKED =
   "Not checked here: private text in the change, an earlier no of the owner, and open findings of a review.";
 
+/** A file name comes from the change. In quotes and without signs that steer a screen it can't pass for a line here. */
+export const quoted = (text: string) =>
+  JSON.stringify(text).replace(
+    /[\p{Cc}\p{Cf}\u2028\u2029]/gu,
+    (sign) => `\\u{${sign.codePointAt(0)?.toString(16) ?? ""}}`,
+  );
+
 /** Plain Git questions about commits, without the settings of the person or the machine. */
 function git(repository: string, ...args: string[]): string {
   return execFileSync("git", ["--no-replace-objects", "-c", "core.hooksPath=/dev/null", ...args], {
@@ -50,8 +57,7 @@ if (import.meta.main) {
     console.log(`${hits.length > 0 ? "critical" : "not critical"}: ${files} files, ${baseSha}..${headSha}`);
     for (const { rule, reason, subjects, subjectCount } of hits) {
       console.log(`${rule}: ${reason}`);
-      // A file name comes from the change. In quotes it can't pass for a line of this answer.
-      for (const subject of subjects) console.log(`  ${JSON.stringify(subject)}`);
+      for (const subject of subjects) console.log(`  ${quoted(subject)}`);
       if (subjectCount > subjects.length) console.log(`  and ${subjectCount - subjects.length} more`);
     }
     console.log(NOT_CHECKED);

@@ -461,6 +461,8 @@ test("the project file's critical paths reach the worker only, and a wrong line 
   for (const [line, paths] of [
     ["", []],
     ['criticalPaths: ["infra/**", "a#b"] # mine', ["infra/**", "a#b"]],
+    ['"criticalPaths": ["infra/**"]', ["infra/**"]],
+    ['criticalPaths:\n  - "infra/**"\n  - src', ["infra/**", "src"]],
   ] as const) {
     const project = read(line);
     assert.ok(!Array.isArray(project), line);
@@ -470,14 +472,10 @@ test("the project file's critical paths reach the worker only, and a wrong line 
     );
     assert.deepEqual(told, [["worker", paths]]);
   }
-  for (const line of [
-    "criticalPaths:",
-    "criticalPaths: infra",
-    "criticalPaths: [infra]",
-    'criticalPaths:["infra"]',
-    'criticalPaths:\n  - "infra"',
-  ])
-    assert.match(String(read(line)), /criticalPaths on one line/, line);
+  for (const line of ["criticalPaths:", "criticalPaths: infra", "criticalPaths: [1]", 'criticalPaths: [""]'])
+    assert.match(String(read(line)), /criticalPaths as a list/, line);
+  for (const line of ['criticalPaths:["infra"]', "criticalPaths: []\ncriticalPaths: [a]"])
+    assert.match(String(read(line)), /can't be read: see line/, line);
 });
 
 // Why: whoever wants no code must get through without an authenticator, and whoever wants one must hear at once that it

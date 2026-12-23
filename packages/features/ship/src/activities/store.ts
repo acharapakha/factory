@@ -84,14 +84,23 @@ async function shipped(read: Reads, operationKey: string) {
   return pinned ? { effect, source: pinned.source } : null;
 }
 
-/** Whether the owner said no to the approval before this one or took it back, also when that was some approvals ago. */
-async function takenBack(read: Reads, approvalId: string | undefined): Promise<boolean> {
+/**
+ * Whether the owner said no to the approval before this one or took it back, also when that was some approvals ago.
+ * Each mark carries that on, so one that isn't there or isn't the approval's own leaves it unknown from then on.
+ */
+export async function takenBack(
+  read: Pick<Reads, "approval" | "shipRecords">,
+  approvalId: string | undefined,
+): Promise<boolean | "unknown"> {
   if (approvalId === undefined) return false;
-  const state = (await read.approval(approvalId))?.state;
+  const approval = await read.approval(approvalId);
+  const state = approval?.state;
   if (state?.tag === "denied" || (state?.tag === "voided" && state.cause === "revoked")) return true;
   const [assessed] = await read.shipRecords("assessment", approvalId);
   const mark = record(assessed) ? assessed.mark : undefined;
-  return validateCriticalMark(mark) && mark.hits.some(({ rule }) => rule === "taken_back");
+  const named = approval?.bundle?.items.find(({ ref }) => ref.kind === "critical_mark");
+  if (!validateCriticalMark(mark) || named?.digest !== fingerprint(mark)) return "unknown";
+  return mark.hits.some(({ rule }) => rule === "taken_back");
 }
 
 /** Binds the gate's store to the project's database. */

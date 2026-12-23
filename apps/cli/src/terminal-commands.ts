@@ -6,7 +6,7 @@ import type { Outcome, Verb } from "./index.ts";
 import { startVerb } from "./intake.ts";
 import { commandLine, PROGRAM } from "./program.ts";
 import { reasonText } from "./reason-text.ts";
-import { ID } from "./receipt-store.ts";
+import { digest, ID } from "./receipt-store.ts";
 
 type Commands = ReturnType<typeof createCommands>;
 type Work = Awaited<ReturnType<Client["getWorkStatus"]>>;
@@ -207,6 +207,23 @@ function workText(
   ].join("\n");
 }
 
+type Approval = Awaited<ReturnType<Client["getApproval"]>>;
+type Mark = Awaited<ReturnType<Client["getApprovalMark"]>>;
+
+/** What the evidence of an approval names when no rule found anything. */
+const EMPTY_MARK = digest('{"hits":[]}');
+
+/** Not critical is only what the approval's own evidence says, too. Any answer that doesn't fit together is `unknown`. */
+function criticalOf({ scope, bundle }: Approval, read: Mark | null) {
+  const hits = read?.scopeDigest === scope.scopeDigest ? read.mark?.hits : undefined;
+  if (read?.state === "critical" && hits?.length) return { state: "critical", hits } as const;
+  const [named, ...others] = bundle.items.filter(({ ref }) => ref.kind === "critical_mark");
+  const empty = hits?.length === 0 && named?.digest === EMPTY_MARK && others.length === 0;
+  return read?.state === "not_critical" && empty
+    ? ({ state: "not_critical", hits } as const)
+    : ({ state: "unknown" } as const);
+}
+
 function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
   const reject = name === "reject";
   const operation = "SubmitApprovalDecision";
@@ -256,19 +273,17 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
               throw error;
             })
           : null;
-        const critical = read?.scopeDigest === expectedDigest ? read : null;
-        show(approvalCard(view, project, full), {
-          critical: { state: critical?.state ?? "unknown", ...critical?.mark },
-        });
+        const critical = criticalOf(view, read);
+        show(approvalCard(view, project, full), { critical });
         if (view.state !== "pending") return { status: "refused", code: "approval_closed" };
         if (!view.actions.some(({ operationId }) => operationId === operation))
           return { status: "refused", code: "approval_unavailable" };
         const { yes } = options;
         if (yes !== undefined && yes !== expectedDigest) return { status: "refused", code: "approval_digest_differs" };
-        if (options["unless-critical"] === true && critical?.state !== "not_critical")
+        if (options["unless-critical"] === true && critical.state !== "not_critical")
           return {
             status: "refused",
-            code: critical?.state === "critical" ? "approval_critical" : "approval_critical_unknown",
+            code: critical.state === "critical" ? "approval_critical" : "approval_critical_unknown",
           };
         const confirmed = async () =>
           yes === expectedDigest || (await ask("Type yes to approve this digest:")) === "yes";

@@ -678,7 +678,7 @@ test("a void between the reservation and the call stops the send", async (t) => 
     const read = await f.gateStore.readGate(before === undefined ? input : { ...input, previousApprovalId: before });
     return read?.critical?.takenBack;
   };
-  assert.deepEqual([await taken(), await taken(f.approvalId)], [false, true]);
+  assert.deepEqual([await taken(), await taken(f.approvalId), await taken("approval-gone")], [false, true, "unknown"]);
   assert.equal((await f.operation()).state, "refused");
   assert.equal((await f.dispatch("push")).receiptState, "denied");
   assert.deepEqual(f.sent, []);

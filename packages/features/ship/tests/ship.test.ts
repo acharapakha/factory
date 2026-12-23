@@ -8,7 +8,7 @@ import {
   verifyApprovalScopeDigest,
   verifyStepScopeDigest,
 } from "@acharapakha/factory-contracts/digest";
-import type { ShipSnapshot } from "../src/activities/index.ts";
+import { type ShipSnapshot, takenBack } from "../src/activities/index.ts";
 import { base, completed, fixture, head, merged, Store, stage } from "./fixture.ts";
 
 // Why: replay must not publish twice and rework must not inherit an old approval.
@@ -760,6 +760,11 @@ test("migration and SQL paths are one-way by default", async () => {
 // Why: an agent may approve what isn't critical, so the approval must cover the very mark that said so.
 test("the mark is stored with the assessment and is part of what the approval covers", async () => {
   const { snapshot, assess, store } = await fixture();
+  const { evidence } = snapshot;
+  snapshot.evidence = evidence.map((item) => ({
+    ...item,
+    ref: { ...item.ref, labels: { ...item.ref.labels, sensitive: false, sSources: [] } },
+  }));
   const marked = async () => {
     const verdict = await assess();
     assert.equal(verdict.variant, "owner_required");
@@ -781,6 +786,8 @@ test("the mark is stored with the assessment and is part of what the approval co
     [{ critical: { ...critical, ownSources: [] } }, "open_finding"],
     [{ critical: { ...critical, ticketNamed: ["title: x"] } }, "private_text"],
     [{ critical: { ...critical, takenBack: true } }, "taken_back"],
+    // The change itself is not private, but the evidence is.
+    [{ evidence }, "private_text"],
   ];
   for (const [change, rule] of changes) {
     store.snapshot = { ...snapshot, ...change };
@@ -798,4 +805,34 @@ test("a change whose files were not all judged gets no approval", async () => {
     assert.equal(verdict.variant, "failed");
     assert.deepEqual(store.records.get(verdict.assessmentRef)?.assessment.findings[0]?.subjects, ["changedFiles"]);
   }
+});
+
+// Why: a no of the owner must reach every later approval of the change. When a mark on the way is lost, nobody can tell.
+test("an earlier no is passed on, and a mark that can't be trusted leaves it unknown", async () => {
+  const { store, assess } = await fixture();
+  const verdict = await assess();
+  const record = store.records.get(verdict.assessmentRef);
+  assert.ok(verdict.variant === "owner_required" && record?.bundle && record.mark);
+  const { approvalScope: scope } = verdict;
+  const { bundle } = record;
+  const after = (
+    mark: unknown,
+    covered: unknown = mark,
+    state: object = { tag: "voided", cause: "digest_changed" },
+  ) => {
+    const items = bundle.items.map((item) =>
+      item.ref.kind === "critical_mark"
+        ? { ...item, digest: digest(JSON.parse(JSON.stringify(covered ?? null))) }
+        : item,
+    );
+    const approval = Object.assign(Object.create(null), { state: { ...state, scope }, bundle: { ...bundle, items } });
+    return takenBack({ approval: async () => approval, shipRecords: async () => [{ mark }] }, scope.approvalId);
+  };
+  const none = { hits: [] };
+  const no = { hits: [{ rule: "taken_back", reason: "No.", subjects: ["An earlier answer"], subjectCount: 1 }] };
+  assert.equal(await after(none), false);
+  assert.equal(await after(no), true);
+  assert.equal(await after(none, none, { tag: "denied" }), true);
+  for (const lost of [after(undefined), after({ hits: "none" }), after(none, no)]) assert.equal(await lost, "unknown");
+  assert.equal(await takenBack({ approval: async () => null, shipRecords: async () => [] }, "gone"), "unknown");
 });

@@ -225,7 +225,7 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   const dying = join(outside, "worker-dies");
   const moment = process.env.FIRST_TICKET_WORKER_DIES ?? "after the push";
   writeFileSync(dying, moment);
-  const approved = await factory(["approve", approvalId], codeOf(secret));
+  const approved = await factory(["approve", approvalId, "--unless-critical"], codeOf(secret));
   assert.equal(approved.code, 0, approved.text);
   assert.match(await second.ended, /^worker was stopped by SIGKILL/);
   assert.equal(existsSync(dying), false, "the worker did not die where it should");

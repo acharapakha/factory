@@ -20,6 +20,7 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { criticalPathsOf, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -343,16 +344,6 @@ const enrolment = ({ secrets }: Places) =>
   "Set up your approval code. Run this in your own terminal, from the repository's folder. Its output is secret: " +
   `don't let an agent run it or read it.\n     FACTORY_SECRETS_ROOT='${secrets}' node apps/api/src/main.ts stepup enroll`;
 
-function pathList(text: string): string[] | undefined {
-  try {
-    const paths: unknown = JSON.parse(/^criticalPaths:[ \t]+(\[.*\])[ \t]*(?:#.*)?$/m.exec(text)?.[1] ?? "");
-    const named = (path: unknown): path is string => typeof path === "string" && path !== "";
-    return Array.isArray(paths) && paths.every(named) ? paths : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** Reads the lines of the project file that the other programs need. Setup is the one that checks the file. */
 export function readProject(at: Places): Project | string[] {
   const file = projectFile(at);
@@ -372,8 +363,11 @@ export function readProject(at: Places): Project | string[] {
     : "true";
   if (code !== "true" && code !== "false")
     return [`${file} must say approvalCode: true or approvalCode: false. With false a plain yes approves a merge.`];
-  const criticalPaths = /^criticalPaths[ \t]*:/m.test(text) ? pathList(text) : [];
-  if (!criticalPaths) return [`${file} must give criticalPaths on one line, like this: criticalPaths: ["infra/**"]`];
+  // A line that is read in another way than setup reads it would protect nothing, and nobody would notice.
+  const yaml = readProjectYaml(text);
+  if (!yaml.ok) return [`${file} can't be read: see line ${yaml.error.line}.`];
+  const criticalPaths = criticalPathsOf(yaml.value.doc.toJS());
+  if (!criticalPaths) return [`${file} must give criticalPaths as a list, like this: criticalPaths: ["infra/**"]`];
   return projectId && profileId && model && effort
     ? { file, projectId, profileId, model, effort, approvalCode: code === "true", criticalPaths }
     : [`${file} needs the lines projectId, profileId, model and effort, each with its value.`];

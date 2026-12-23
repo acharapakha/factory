@@ -15,7 +15,7 @@ effort: high
 approvalCode: false
 
 # Files whose change always waits for you, besides what the factory's own rules call critical: stored data, published
-# contracts and the like. One line, each pattern in quotes. A pattern that can't be read covers every file.
+# contracts and the like. A list, each pattern in quotes. A pattern that can't be read covers every file.
 criticalPaths: []
 
 # Implement a ticket and ship it after your approval. No second agent validates the work.

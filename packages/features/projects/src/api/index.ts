@@ -8,7 +8,8 @@ import {
 } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { diff, type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
-import { isAlias, isMap, isNode, isScalar, LineCounter, parseDocument, visit } from "yaml";
+import { isMap, isNode, isScalar } from "yaml";
+import { criticalPathsOf, mapping, readProjectYaml } from "../project-yaml.ts";
 
 export {
   githubRepository,
@@ -42,24 +43,10 @@ const fields = [
   "approvalCode",
   "criticalPaths",
 ];
-function mapping(input: unknown): input is Record<string, unknown> {
-  return typeof input === "object" && input !== null && !Array.isArray(input);
-}
-
 export function parseProjectFile(text: string, defaults: ResolutionInputs) {
-  const lines = new LineCounter();
-  const doc = parseDocument(text, { lineCounter: lines, prettyErrors: false, stringKeys: true });
-  const problem = doc.errors[0] ?? doc.warnings[0];
-  if (problem) return err({ code: "invalid_yaml", line: lines.linePos(problem.pos[0]).line });
-  let invalid: number | undefined;
-  visit(doc, (_, node) => {
-    if (isNode(node) && (node.tag || node.anchor || isAlias(node))) {
-      invalid = node.range?.[0] ?? 0;
-      return visit.BREAK;
-    }
-    return undefined;
-  });
-  if (invalid !== undefined) return err({ code: "unsupported_yaml", line: lines.linePos(invalid).line });
+  const read = readProjectYaml(text);
+  if (!read.ok) return read;
+  const { doc, lines } = read.value;
   function line(...path: string[]) {
     const key = path.pop();
     const parent = doc.getIn(path, true);
@@ -83,7 +70,7 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   const { projectId, provider, profileId, model, effort, workType, allowedTeamIds, configuration } = input;
   // The start of the factory reads these two lines each time. The project stores nothing of them, so they can change.
-  const { settings = {}, approvalCode = true, criticalPaths = [] } = input;
+  const { settings = {}, approvalCode = true } = input;
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
   if (provider !== "claude") return fail("unsupported_provider", "provider");
@@ -92,8 +79,7 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   if (!validateId(effort)) return fail("invalid_effort", "effort");
   if (!validateId(workType)) return fail("invalid_work_type", "workType");
   if (typeof approvalCode !== "boolean") return fail("invalid_approval_code", "approvalCode");
-  if (!Array.isArray(criticalPaths) || !criticalPaths.every((path) => typeof path === "string" && path !== ""))
-    return fail("invalid_critical_paths", "criticalPaths");
+  if (!criticalPathsOf(input)) return fail("invalid_critical_paths", "criticalPaths");
   if (!Array.isArray(allowedTeamIds) || !allowedTeamIds.length || !allowedTeamIds.every(validateId))
     return fail("invalid_teams", "allowedTeamIds");
   if (!validateProjectConfiguration(configuration))

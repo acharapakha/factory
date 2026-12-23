@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { ClientPrincipal } from "@acharapakha/factory-contracts";
-import { approvalScopeDigest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { createClient } from "@acharapakha/factory-contracts/sdk";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { principal } from "./client-sessions.ts";
@@ -50,7 +50,20 @@ export function terminalFixture(scenario: string) {
   let applied = 0;
   let changed = false;
   let answered = false;
-  const withoutCode = ["no-code", "no-code-refused", "critical", "no-mark", "other-mark"].includes(scenario);
+  const hits =
+    scenario === "critical" || scenario === "mark-with-hits"
+      ? [{ rule: "stored_data", reason: "Data.", subjects: ["a.sql"], subjectCount: 1 }]
+      : [];
+  const withoutCode =
+    scenario.startsWith("mark-") ||
+    ["no-code", "no-code-refused", "critical", "no-mark", "other-mark"].includes(scenario);
+  const [diff] = pending.bundle.items;
+  if (diff && withoutCode && scenario !== "mark-not-named")
+    pending.bundle.items.push({
+      variant: "other",
+      digest: digest({ hits }),
+      ref: { ...diff.ref, kind: "critical_mark", id: "mark-1" },
+    });
   const receipts = new Map<string, object>();
   type Binding = readonly [
     string,
@@ -263,12 +276,8 @@ export function terminalFixture(scenario: string) {
               projectId: "proj-1",
               approvalId: "appr-1",
               scopeDigest: scenario === "other-mark" ? `sha256:${"0".repeat(64)}` : scope.scopeDigest,
-              ...(scenario === "critical"
-                ? {
-                    state: "critical",
-                    mark: { hits: [{ rule: "stored_data", reason: "Data.", subjects: ["a.sql"], subjectCount: 1 }] },
-                  }
-                : { state: "not_critical", mark: { hits: [] } }),
+              state: scenario === "critical" ? "critical" : "not_critical",
+              ...(scenario === "mark-left-out" ? {} : { mark: { hits } }),
             }),
           ],
         ] satisfies Binding[])),

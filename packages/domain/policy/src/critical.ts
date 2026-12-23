@@ -3,6 +3,7 @@
 import type { CriticalMark, GateAssessment, Labels } from "@acharapakha/factory-contracts";
 import { matchProtected } from "./compile.ts";
 import { MODE_GUARD_REASON, modeGuard } from "./mode-guard.ts";
+import { reachesOut, unclear } from "./workflows.ts";
 
 /** One file that differs between two commits. A renamed file is one removed and one added. */
 export interface ChangedFile {
@@ -59,13 +60,33 @@ const DIGEST = /^sha256:[0-9a-f]{64}$/;
  */
 function kept(old: Json, now: Json): boolean {
   let steps = 0;
-  function covers(a: Json, b: Json | undefined): boolean {
+  function count() {
     steps += 1;
     if (steps > MAX_STEPS) throw new RangeError("Too many steps");
+  }
+  function covers(a: Json, b: Json | undefined): boolean {
+    count();
     if (isList(a)) {
       if (!isList(b)) return false;
-      const same = new Set(b.map((entry) => JSON.stringify(entry)));
-      return a.every((entry) => same.has(JSON.stringify(entry)) || b.some((other) => covers(entry, other)));
+      // Each old entry needs one of its own, or two alternatives could become a single one that asks for both.
+      const same = new Map<string, number[]>();
+      for (const [at, entry] of b.entries()) {
+        const text = JSON.stringify(entry);
+        const places = same.get(text);
+        if (places) places.push(at);
+        else same.set(text, [at]);
+      }
+      const taken = new Set<number>();
+      const take = (at: number | undefined) => at !== undefined && at >= 0 && taken.add(at).size > 0;
+      const open = a.filter((entry) => !take(same.get(JSON.stringify(entry))?.pop()));
+      return open.every((entry) =>
+        take(
+          b.findIndex((other, at) => {
+            count();
+            return !taken.has(at) && covers(entry, other);
+          }),
+        ),
+      );
     }
     if (isObject(a))
       return isObject(b) && Object.entries(a).every(([key, value]) => Object.hasOwn(b, key) && covers(value, b[key]));
@@ -79,22 +100,11 @@ function kept(old: Json, now: Json): boolean {
   }
 }
 
-/** The lines of `text` that `other` doesn't have, or has less often. */
-function linesOnlyIn(text: string, other: string): string[] {
-  const left = new Map<string, number>();
-  for (const line of other.split("\n")) left.set(line.trim(), (left.get(line.trim()) ?? 0) + 1);
-  return text.split("\n").flatMap((raw) => {
-    const line = raw.trim();
-    const count = left.get(line) ?? 0;
-    left.set(line, count - 1);
-    return count > 0 || line === "" ? [] : [line];
-  });
-}
-
 function breaks({ path, change, before = "", after = "" }: ChangedFile): boolean {
   if (change === "added") return false;
   if (change === "removed") return true;
-  if (!/\.json$/i.test(path)) return linesOnlyIn(before, after).length > 0;
+  // Only JSON is compared. In any other format every change counts.
+  if (!/\.json$/i.test(path)) return true;
   const old = parsed(before);
   const now = parsed(after);
   return old === undefined || now === undefined || !kept(old, now);
@@ -112,12 +122,6 @@ function releases({ change, before, after }: ChangedFile): boolean {
   const now = release(value);
   return value === undefined || (now !== undefined && now !== release(parsed(before)));
 }
-
-/** What lets a workflow act outside the repository, or gives it something to act with. */
-const REACHES_OUT =
-  /\bsecrets\b|id-token|:\s*["']?write\b|write-all|pull_request_target|self-hosted|environment["']?\s*:|\bpublish\b|\b(?:docker|git)\s+push\b/i;
-const reachesOut = ({ before = "", after = "" }: ChangedFile) =>
-  linesOnlyIn(after, before).some((line) => !line.startsWith("#") && REACHES_OUT.test(line));
 
 interface Rule {
   readonly rule: string;
@@ -143,7 +147,8 @@ const RULES: readonly Rule[] = [
   },
   {
     rule: "outside_effect",
-    reason: "It gives a workflow new secrets, rights or a way to act outside the repository.",
+    reason:
+      "It changes a workflow job that can act outside the repository, for example with a secret or by publishing.",
     find: (files) => pathsOf(among(files, WORKFLOWS).filter(reachesOut)),
   },
   {
@@ -154,7 +159,7 @@ const RULES: readonly Rule[] = [
   {
     rule: "unreadable",
     reason: "These files could not be read, so nobody knows whether the change can be taken back.",
-    find: (files) => pathsOf(files.filter(unread)),
+    find: (files) => pathsOf(files.filter((file) => unread(file) || unclear(file))),
   },
   {
     rule: "mode_guard",
@@ -179,8 +184,8 @@ export interface CriticalGateFacts {
   readonly ownSources: readonly string[];
   /** Places in the change that name its private ticket. */
   readonly ticketNamed: readonly string[];
-  /** The owner said no to this change, or took an approval of it back. */
-  readonly takenBack: boolean;
+  /** The owner said no to this change, or took an approval of it back. `unknown` when an earlier answer can't be read. */
+  readonly takenBack: boolean | "unknown";
 }
 
 /** Findings that every change of such a project has, or that a rule above judges by itself. */
@@ -207,7 +212,9 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
     ]),
     ...hit(
       "taken_back",
-      "You already said no to this change or took its approval back.",
+      takenBack === "unknown"
+        ? "Nobody can tell whether you already said no to this change."
+        : "You already said no to this change or took its approval back.",
       takenBack ? ["An earlier answer"] : [],
     ),
     ...hit("open_finding", "The gate found something that only you can answer.", open),

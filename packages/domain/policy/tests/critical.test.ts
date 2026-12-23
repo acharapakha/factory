@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { test } from "node:test";
 import { type ChangedFile, type CriticalGateFacts, criticalChange, criticalFindings } from "../src/index.ts";
 
@@ -13,6 +14,9 @@ const removed = (path: string, before = ""): ChangedFile => ({ path, change: "re
 const rules = (files: readonly ChangedFile[], paths?: readonly string[]) =>
   criticalChange(files, paths).map(({ rule, subjects }) => [rule, ...subjects]);
 const json = (value: unknown) => JSON.stringify(value);
+/** A workflow with one job that can't act outside, and `lines` added to that job. */
+const flow = (lines: string, top = "on: pull_request\npermissions:\n  contents: read") =>
+  `${top}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    ${lines.replaceAll("\n", "\n    ")}\n`;
 const sha = (sign: string) => `sha256:${sign.repeat(64)}`;
 
 // Why: nearly every change must get through without the owner, or nobody keeps the mode on.
@@ -23,7 +27,7 @@ test("an ordinary change is not critical", () => {
     added("docs/published.md"),
     changed("package.json", json({ private: true, version: "1" }), json({ private: true, version: "2" })),
     changed("lib/package.json", json({ name: "a", version: "1" }), json({ name: "a", version: "1", type: "module" })),
-    changed(".github/workflows/ci.yml", "jobs:\n  a:\n    timeout-minutes: 5", "jobs:\n  a:\n    timeout-minutes: 9"),
+    changed(".github/workflows/ci.yml", flow("timeout-minutes: 5"), flow("timeout-minutes: 9")),
   ];
   assert.deepEqual(rules(files), []);
 });
@@ -55,20 +59,31 @@ test("a published contract may grow, and nothing in it may go or change", () => 
     { ...old, names: ["x"] },
     { ...old, list: [{ id: 1, kind: "other" }] },
     { ...old, digest: "none" },
+    { ...old, names: ["x", "x"] },
   ])
     assert.deepEqual(rules([changed(path, json(old), json(other))]), [["published_contract", path]], json(other));
   assert.deepEqual(rules([changed(path, json(old), "{")]), [["published_contract", path]]);
   assert.deepEqual(rules([removed(path)]), [["published_contract", path]]);
+  const either = (...anyOf: object[]) => json({ anyOf });
+  const [x, y] = [{ required: ["x"] }, { required: ["y"] }];
+  const both = { required: ["x", "y"] };
+  assert.deepEqual(rules([changed(path, either(x, y), either(both))]), [["published_contract", path]]);
+  assert.deepEqual(rules([changed(path, either(x, y), either(both, { type: "null" }))]).length, 1);
+  assert.deepEqual(rules([changed(path, either(x, y), either(both, y, x))]), []);
+  // Only JSON is compared. The same lines under another parent can mean something else.
   const text = "api/published/v1.yaml";
-  assert.deepEqual(rules([changed(text, "a: 1\nb: 2", "a: 1\nc: 3\nb: 2")]), []);
-  assert.deepEqual(rules([changed(text, "a: 1\nb: 2", "a: 1\nb: 3")]), [["published_contract", text]]);
+  assert.deepEqual(rules([changed(text, "a:\n  b: 1\nc:", "a:\nc:\n  b: 1")]), [["published_contract", text]]);
+  assert.deepEqual(rules([added(text, "a: 1")]), []);
 });
 
 // Why: the text of a change is written by an agent. A file made to keep this busy must not pass or hang the gate.
 test("a contract that takes too long to compare or is nested too deep counts as changed", () => {
   const path = "published/a.json";
-  const many = (last: number) => json(Array.from({ length: 4000 }, (_, id) => ({ id, last })));
-  assert.deepEqual(rules([changed(path, many(1), many(2))]), [["published_contract", path]]);
+  const many = (count: number, more: object) => Array.from({ length: count }, (_, id) => ({ id, ...more }));
+  // Everything is still there, and only the order makes it slow to find.
+  const grown = (count: number) => changed(path, json(many(count, {})), json(many(count, { more: 1 }).reverse()));
+  assert.deepEqual(rules([grown(100)]), []);
+  assert.deepEqual(rules([grown(4000)]), [["published_contract", path]]);
   const deep = (end: string) => `${"[".repeat(50_000)}${end}${"]".repeat(50_000)}`;
   assert.deepEqual(rules([changed(path, deep("1"), deep("2"))]), [["published_contract", path]]);
 });
@@ -84,26 +99,51 @@ test("a package is critical when it gets something new to publish", () => {
   assert.deepEqual(rules([changed(path, at("1"), at("2", { private: true }))]), []);
 });
 
-// Why: what a workflow does with a secret or a write token happens outside, before anybody can revert it.
-test("a workflow is critical when a new line lets it reach out", () => {
+// Why: what a workflow does with a secret or a write token happens outside, before anybody can revert it. Any change to
+// such a job can use that, also one that only removes a condition.
+test("a workflow is critical when a job that can act outside changes in any way", () => {
   const path = ".github/workflows/a.yml";
-  for (const line of [
-    "token: secrets.KEY",
-    "contents: write",
-    'packages: "write"',
+  const hit = [["outside_effect", path]];
+  for (const power of [
+    "env:\n  KEY: ${{ secrets.KEY }}",
+    "permissions:\n  contents: write",
     "permissions: write-all",
-    "id-token: none",
-    "on: pull_request_target",
-    "runs-on: self-hosted",
+    "permissions: ${{ inputs.rights }}",
+    "permissions:\n  id-token: write",
     "environment: npm",
-    "- run: npm publish",
-    "- run: git push origin main",
+    "steps:\n  - run: npm publish",
+    "steps:\n  - run: |\n      cd a\n      git push origin main",
+    "steps:\n  - uses: some/publish@v1",
   ]) {
-    assert.deepEqual(rules([changed(path, "a: 1", `a: 1\n  ${line}`)]), [["outside_effect", path]], line);
-    assert.deepEqual(rules([changed(path, `  ${line}`, `b:\n    ${line}`)]), [], "moved");
-    assert.deepEqual(rules([changed(path, line, "a: 1")]), [], "removed");
-    assert.deepEqual(rules([changed(path, "a: 1", `a: 1\n# ${line}`)]), [], "a comment");
+    const now = flow(power);
+    assert.deepEqual(rules([changed(path, flow("if: true"), now)]), hit, power);
+    assert.deepEqual(rules([changed(path, flow(`if: false\n${power}`), now)]), hit, `condition: ${power}`);
+    assert.deepEqual(rules([changed(path, now, now.replace("pull_request", "push"))]), hit, `trigger: ${power}`);
+    assert.deepEqual(rules([changed(path, now, flow("if: true"))]), hit, `removed: ${power}`);
+    assert.deepEqual(rules([added(path, now)]), hit, `new: ${power}`);
+    assert.deepEqual(rules([changed(path, now, `# A word\n${now}  b:\n    runs-on: ubuntu-latest\n`)]), [], power);
   }
+  for (const [from, to] of [
+    ["ubuntu-latest", "self-hosted"],
+    ["ubuntu-latest", "${{ inputs.runner }}"],
+    ["ubuntu-latest", "[self-hosted, linux]"],
+    ["pull_request", "pull_request_target"],
+    ["\npermissions:\n  contents: read", ""],
+    ["runs-on: ubuntu-latest", "uses: ./.github/workflows/b.yml\n    secrets: inherit"],
+  ] as const)
+    assert.deepEqual(rules([changed(path, flow("if: true"), flow("if: true").replace(from, to))]), hit, to);
+  // A job without any of that holds nothing that could be lost.
+  for (const plain of ["steps:\n  - run: curl -d @a https://example.com", "steps:\n  - uses: some/action@v1"])
+    assert.deepEqual(rules([changed(path, flow("if: true"), flow(plain)), added(path, flow(plain))]), [], plain);
+});
+
+// Why: a local action runs inside the jobs that use it, and nobody can tell from the change which ones these are.
+test("an action beside the workflows is critical when it sends something out before or after the change", () => {
+  const path = ".github/actions/a/action.yml";
+  const act = (run: string) => `runs:\n  steps:\n    - run: ${run}\n`;
+  assert.deepEqual(rules([changed(path, act("npm publish"), act("npm publish --tag a"))]), [["outside_effect", path]]);
+  assert.deepEqual(rules([changed(path, act("ls"), act("git push"))]), [["outside_effect", path]]);
+  assert.deepEqual(rules([changed(path, act("ls"), `# publish\n${act("pwd")}`)]), []);
 });
 
 // Why: a file that nobody could read must not look harmless.
@@ -111,6 +151,11 @@ test("a text that is missing where a rule needs it is critical", () => {
   for (const path of ["published/a.json", "package.json", ".github/workflows/a.yml"]) {
     assert.deepEqual(rules([{ path, change: "changed", before: "{}" }]), [["unreadable", path]]);
     assert.deepEqual(rules([{ path, change: "added" }]), [["unreadable", path]]);
+  }
+  const path = ".github/workflows/a.yml";
+  for (const text of ["a: [", "jobs: []", "jobs:\n  a: 1", "- a", "jobs: {}\njobs: {}", "jobs: !odd {}"]) {
+    assert.deepEqual(rules([changed(path, flow("if: true"), text)]), [["unreadable", path]], text);
+    assert.deepEqual(rules([changed(path, text, flow("if: true"))]), [["unreadable", path]], text);
   }
   assert.deepEqual(rules([{ path: "src/a.ts", change: "changed" }]), []);
   assert.ok(rules([{ path: "../a", change: "changed" }]).length > 0);
@@ -122,16 +167,35 @@ test("a change to the rules themselves needs the owner, and says that it can be 
   const [found, ...others] = criticalChange([changed(own, "a", "b")]);
   assert.deepEqual([found?.rule, found?.subjects, others], ["mode_guard", [own], []]);
   assert.match(found?.reason ?? "", /can be taken back/);
+  // What works the mark out, what reads it and what refuses by it.
+  for (const file of [
+    "packages/domain/policy/src/workflows.ts",
+    "packages/features/ship/src/activities/bind.ts",
+    "packages/features/ship/src/activities/store.ts",
+    "packages/features/broker/src/activities/store.ts",
+    "packages/features/human-desk/src/api/mark.ts",
+    "apps/worker/src/bindings/shipping.ts",
+    "apps/cli/src/terminal-commands.ts",
+  ]) {
+    assert.deepEqual(rules([changed(file, "a", "b")]), [["mode_guard", file]]);
+    // A file that moved would leave its entry here without effect.
+    assert.ok(existsSync(new URL(`../../../../${file}`, import.meta.url)), file);
+  }
   const path = ".github/workflows/ci.yml";
-  const flow = (needs: string) =>
-    `jobs:\n  ci-ok:\n    # Needs all.\n    needs:${needs}\n    if: always()\n  b:\n    needs: [c]\n`;
-  const all = flow(" [lint, test-a]");
-  const long = flow("\n      [\n        test-a, # slow\n        lint,\n        more,\n      ]");
+  const gated = (needs: string, name = "ci-ok") =>
+    flow(`if: true`).replace(
+      "  a:",
+      `  ${name}:\n    # Needs all.\n    needs:${needs}\n    runs-on: ubuntu-latest\n  a:`,
+    );
+  const all = gated(" [lint, test-a]");
+  const long = gated("\n      [\n        test-a, # slow\n        lint,\n        more,\n      ]");
   assert.deepEqual(rules([changed(path, all, long)]), []);
-  assert.deepEqual(rules([changed(path, all, flow("\n      - lint\n      - test-a"))]), []);
+  assert.deepEqual(rules([changed(path, all, gated("\n      - lint\n      - test-a", '"ci-ok"'))]), []);
   assert.deepEqual(rules([changed(path, long, all)]), [["mode_guard", `${path}: ci-ok no longer needs more`]]);
-  for (const after of ["jobs:\n", flow(" everything")])
-    assert.deepEqual(rules([changed(path, all, after)]), [["mode_guard", `${path}: the list of ci-ok can't be read`]]);
+  const lost = [["mode_guard", `${path}: the list of ci-ok can't be read`]];
+  assert.deepEqual(rules([changed(path, all, gated(" [1]"))]), lost);
+  assert.deepEqual(rules([changed(path, gated(" [lint]", '"ci-ok"'), flow("if: true"))]), lost);
+  assert.deepEqual(rules([removed(path, gated(" [lint]", '"ci-ok"'))]), lost);
 });
 
 const finding = (rule: string, code: string, ...subjects: string[]): CriticalGateFacts["findings"][number] => ({
@@ -172,7 +236,14 @@ test("the usual findings of the gate are not critical, and every other open one 
   assert.deepEqual(said({ ticketNamed: ["title: Fix EX-1"] }), [["private_text", "title: Fix EX-1"]]);
   const labels = { ...facts.labels, sensitive: true, sSources: ["s"] };
   assert.equal(said({ labels })[0]?.[0], "private_text");
-  assert.equal(said({ takenBack: true })[0]?.[0], "taken_back");
+  for (const [takenBack, reason] of [
+    [true, /already said no/],
+    ["unknown", /Nobody can tell/],
+  ] as const) {
+    const [found] = criticalFindings({ ...facts, takenBack });
+    assert.equal(found?.rule, "taken_back");
+    assert.match(found?.reason ?? "", reason);
+  }
 });
 
 // Why: the wire takes 50 subjects, and the owner must still see that there are more.

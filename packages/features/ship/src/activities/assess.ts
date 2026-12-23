@@ -135,7 +135,9 @@ export async function assess(store: ShipStore, host: GateHost, input: GateAssess
     return { variant: "failed", assessmentRef, reasonCode: finding.reasonCode };
   }
   const { changes, ...known } = bound.critical;
-  const { findings, labels } = assessment;
+  const { findings } = assessment;
+  // The evidence can be private although the change itself is not.
+  const { labels } = bound.bundle;
   const mark = { hits: [...changes, ...criticalFindings({ ...known, findings, labels })] };
   const { bundle, approvalScope } = review(bound, assessment, mark);
   await commit(store, {

@@ -71,7 +71,7 @@ export interface ShipSnapshot {
     /** The ticket of the item and its comments. */
     ownSources: readonly string[];
     ticketNamed: readonly string[];
-    takenBack: boolean;
+    takenBack: boolean | "unknown";
   } | null;
   /** Includes the diff and the labeled references for all other committed evidence. */
   evidence: ApprovalEvidenceBundle["items"];
