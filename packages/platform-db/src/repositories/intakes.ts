@@ -67,6 +67,19 @@ const over = ({ record, status, undelivered }: ReturnType<typeof sql.latestTry.d
 /** The ticket at work in this project, if there is one. */
 export const openTicket = async (query: Tx["query"]) => (await query(sql.openTries)).find((found) => !over(found));
 
+/** The tracker's tickets that the project works on, in one read. Unlike for a start, a delivered item is done here. */
+export async function readTicketsAtWork(ctx: ProjectContext, connectorInstanceId: string) {
+  if (!validateId(connectorInstanceId)) throw new Error("Invalid intake source");
+  const tries = await repository(ctx).run((tx) => tx.query(sql.openTries));
+  const working = tries.filter(
+    (found) =>
+      !over(found) &&
+      found.status !== "delivered" &&
+      found.record.sourceObject.connectorInstanceId === connectorInstanceId,
+  );
+  return new Set(working.map(({ ticket }) => ticket.identifier));
+}
+
 /**
  * A project has at most one item at work. The first start stores the ticket, its intake and the start for the relay,
  * in one transaction. A second start of its ticket is stored as a duplicate, and its receipt names the item.

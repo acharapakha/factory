@@ -137,6 +137,35 @@ test("a member sees the tracker's tickets, and a stranger does not", async (t) =
   await assert.rejects(stranger.getTicketQueue({ refresh: "now" }), problem("access_denied"));
 });
 
+// Why: the tracker can still call a ticket "to do" that the factory works on, and a person would start it again.
+test("a ticket is started as long as its item can do something, whatever the tracker last said", async (t) => {
+  const { open, member, asOwner, projectId } = await slotProject(t);
+  const state = async () => (await member.getTicketQueue()).answer?.list.tickets.map(({ state }) => state);
+  assert.deepEqual(await state(), ["unstarted"]);
+  const { itemId, become } = await open("one", "EX-1");
+  // The tracker's answer is still the one from before the start.
+  assert.deepEqual(await state(), ["started"]);
+  for (const [status, shown] of [
+    ["running", "started"],
+    ["stopping", "started"],
+    ["delivered", "unstarted"],
+    ["failed", "unstarted"],
+    ["cancelled", "unstarted"],
+    ["closed", "unstarted"],
+  ] as const) {
+    await become(status);
+    assert.deepEqual(await state(), [shown], status);
+  }
+  // Another tracker can have a ticket with the same key.
+  await become("running");
+  await asOwner(
+    `update public.intakes set record=jsonb_set(record,'{sourceObject,connectorInstanceId}','"tracker:other"')
+     where project_id=$1 and item_id=$2`,
+    [projectId, itemId],
+  );
+  assert.deepEqual(await state(), ["unstarted"]);
+});
+
 // Why: the exact end and the wait for CI are what the owner acts on, and a cancel must reach the workflow as asked.
 test("status and reason follow the stored item, and stop and cancel are handed to its workflow", async (t) => {
   const { start, owner, context, projectId, actor, asOwner } = await setup(t);

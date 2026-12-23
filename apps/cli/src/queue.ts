@@ -66,7 +66,7 @@ function queueText({ source, asking, refreshFrom, answer, failure }: Queue, proj
       "Waiting for other tickets",
       todo.filter(({ ready }) => !ready),
     ),
-    `Already in progress in the tracker: ${tickets.length - todo.length || "None"}`,
+    `Already in progress, in the tracker or this factory: ${tickets.length - todo.length || "None"}`,
     `Not marked as to do (backlog and triage): ${backlog.complete ? backlog.count || "None" : `${backlog.count} or more`}`,
     `Start a ticket with: ${commandLine(project, "start", "<ticket>")}`,
   ].join("\n");
