@@ -28,7 +28,7 @@ const MAX_BYTES = 1024 * 1024;
 const LIFETIME = 30 * 24 * 60 * 60 * 1000;
 
 export class LoginError extends Error {
-  readonly code: "store" | "locked" | "clock" | "name" | "unknown" | "via";
+  readonly code: "folder" | "none" | "store" | "locked" | "clock" | "name" | "unknown" | "via";
 
   constructor(code: LoginError["code"]) {
     super(code);
@@ -129,10 +129,22 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
     return decode(Buffer.from(bytes).toString("utf8"));
   }
 
+  // For the local commands. Authentication and owner() report a bad folder as they report any failed read.
+  async function usableStore(): Promise<Files> {
+    let store: Files;
+    try {
+      store = files({ root });
+    } catch {
+      // The file store throws on an unset or relative root, before there is a health to ask.
+      return fail("folder");
+    }
+    if ((await store.health()).status !== "ok") return fail("folder");
+    return store;
+  }
+
   // One writer across processes. Readers see either complete snapshot without taking a lock.
-  async function update<T>(initialize: boolean, change: (devices: Device[]) => T): Promise<T> {
-    const store = files({ root });
-    if ((await store.health()).status !== "ok") return fail();
+  async function update<T>(change: (devices: Device[]) => T): Promise<T> {
+    const store = await usableStore();
     const lock = join(root, ".writer");
     try {
       await mkdir(lock, { mode: 0o700 });
@@ -141,7 +153,7 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
       return fail();
     }
     try {
-      const devices = await read(store, initialize);
+      const devices = await read(store, true);
       const result = change(devices);
       const text = encode(devices);
       if (Buffer.byteLength(text) > MAX_BYTES || !(await store.put(FILE, text)).ok) return fail();
@@ -156,7 +168,7 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
     clientAuth: bindClientAuth(load, now),
     async create(device: string, via?: string) {
       if (!NAME.test(device) || (via !== undefined && !NAME.test(via))) return fail("name");
-      return update(true, (devices) => {
+      return update((devices) => {
         const index = devices.findIndex((d) => d.device === device);
         const prior = devices[index]?.principal;
         if (prior && via !== undefined && prior.actor.via !== via) return fail("via");
@@ -195,7 +207,9 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
       return first && { instanceId: first.principal.actor.instanceId, kind: "human", actorId: "owner" };
     },
     async list() {
-      return (await load()).map(({ device, expiresAt, revoked, principal }) => ({
+      const devices = await read(await usableStore(), true);
+      if (!devices.length) return fail("none");
+      return devices.map(({ device, expiresAt, revoked, principal }) => ({
         device,
         expiresAt,
         revoked,
@@ -204,7 +218,8 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
     },
     async revoke(device: string) {
       if (!NAME.test(device)) return fail("name");
-      await update(false, (devices) => {
+      await update((devices) => {
+        if (!devices.length) return fail("none");
         const index = devices.findIndex((d) => d.device === device);
         const current = devices[index];
         if (!current) return fail("unknown");
