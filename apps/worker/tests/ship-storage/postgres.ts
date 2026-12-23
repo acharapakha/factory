@@ -308,7 +308,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string) {
   const branch = `factory/${itemId}`;
   const tip: Tip = { head, base };
   /** What a join of the change makes, and how often one was made. */
-  const joins = { made: 0, outcome: (): JoinOutcome => ({ variant: "unmoved" }) };
+  const joins = { made: 0, outcome: (): JoinOutcome | Promise<JoinOutcome> => ({ variant: "unmoved" }) };
   const password = process.env.FACTORY_APP_PASSWORD;
   assert.ok(password);
   const ready = { open: true };
@@ -951,6 +951,13 @@ test("a joined change is stored once with its summary, needs a new approval and 
   await assert.rejects(f.gate["gate.joinBase.v1"]({ ...twice, requestId: "join-else" }), {
     code: "IDEMPOTENCY_CONFLICT",
   });
+  // The join failed by time and ended the ticket, but its worker went on. What it made comes too late.
+  f.joins.outcome = async () => {
+    await status("failed");
+    return joined("b".repeat(40));
+  };
+  await assert.rejects(f.gate["gate.joinBase.v1"]({ ...request, requestId: "join-late", number: 4 }), refused("stage"));
+  await status("running");
   const summaryOf = (revision: string) => readTogether(f.service, (read) => read.changeSummary(itemId, revision));
   assert.equal((await summaryOf(joinedHead))?.baseRevision, newBase);
 
@@ -1090,4 +1097,15 @@ test("an item never has two open approvals, whatever the order in which they are
   await newest.ask();
   await assert.rejects(Promise.resolve(late.ask()), refused("approval_conflict"));
   assert.deepEqual(await open(), [newest.id]);
+
+  // All of them can have opened in one millisecond. The next one still follows the last, and not one that was replaced.
+  await f.atDesk(async ({ area }) => ({ result: await area.close(newest.id, "revoked") }));
+  await asOperator(
+    "update public.approvals set opened_at=(select min(opened_at) from public.approvals where item_id=$1) where item_id=$1",
+    [f.request.itemId],
+  );
+  const last = await assess(there, newest.id);
+  await last.ask();
+  assert.deepEqual(await open(), [last.id]);
+  assert.equal((await readApproval(f.service, last.id))?.previousApprovalId, newest.id);
 });

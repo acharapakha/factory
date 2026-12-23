@@ -44,7 +44,7 @@ import {
   orNull,
   POLICY_CHANGED,
 } from "./io.ts";
-import type { ItemRun } from "./item-run.ts";
+import { type ItemRun, RuntimeRevoked } from "./item-run.ts";
 import { type EndReason, reported } from "./reasons.ts";
 import type { ShipPhase } from "./types.ts";
 
@@ -230,9 +230,17 @@ async function join(run: ItemRun, scope: StageScope, moved: GateExit): Promise<"
   const request = { ...stageRequest(run, scope), number: run.state.joins };
   // A pass that began beside an unfinished join would plan the old commit, and the join would then change what ships.
   const asked = await run.outlast(orFailure(run.call.joinBase(request)));
+  if ("failure" in asked) {
+    // After a timeout a worker can still be at it. Another pass could meet what it stores, so the ticket ends, also when
+    // the runtime was revoked. Storage takes no join for an ended one.
+    await run.running().catch((error: unknown) => {
+      if (!(error instanceof RuntimeRevoked)) throw error;
+    });
+    move(run, "join_failed");
+    return run.stop("join_failed");
+  }
   // The owner can have stopped the item meanwhile. Whatever the join gave waits until they let it go on.
   await run.running();
-  if ("failure" in asked) return leave(run, "join_failed", escalated("join_failed", request.requestId));
   const { answer } = asked;
   switch (answer.variant) {
     case "joined":

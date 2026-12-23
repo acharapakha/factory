@@ -28,6 +28,11 @@ describe("a target branch that moved before the push", () => {
   const endsWith = async (item: Item, reason: string) =>
     assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: reason });
 
+  const onePass = (item: Item) => {
+    for (const name of ["gate.planShip.v1", "effect.propose.v1", "approval.request.v1"] as const)
+      assert.equal(item.inputs(name).length, 1, name);
+  };
+
   /** A target branch that moves each time the owner said yes, or before they are asked, until `moves` are used up. */
   const restless = (moves: number, found: "gate" | "broker", answer?: Fakes["gate.joinBase.v1"]) => {
     const { host, fakes } = codeHost(["green"]);
@@ -171,6 +176,97 @@ describe("a target branch that moved before the push", () => {
       assert.equal((await item.result()).item.tag, "closed");
       assert.equal(item.inputs("gate.joinBase.v1").length, 1);
       assert.deepEqual(host.sent, ["op-key-1.2 push", "op-key-1.2 pr", "op-key-1.2 merge"]);
+    });
+  });
+
+  // Why: a join that failed by time can still be at work and store what it made. A new pass could then ship it unseen.
+  test("a join that fails after its runtime was revoked ends the ticket and plans nothing", async () => {
+    const working = Promise.withResolvers<void>();
+    const { host, fakes } = restless(1, "gate", async () => {
+      await working.promise;
+      throw ApplicationFailure.nonRetryable("too long", "invalid_request");
+    });
+    await lab.item(given, fakes, async (item) => {
+      await item.until("joining", (s) => s.shipPhase === "joining");
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      await item.sleep("2 seconds");
+      working.resolve();
+      await endsWith(item, "join_failed");
+      assert.equal(item.inputs("gate.planShip.v1").length, 1);
+      assert.deepEqual(host.sent, []);
+    });
+  });
+
+  // Why: once something was pushed, another pass would send it again under another approval. A revoked runtime changes
+  // nothing about what the owner approved, so the stage goes on to its end.
+  test("a runtime that is revoked while the merge waits for its checks changes nothing", async () => {
+    const { host, fakes } = codeHost(["pending", "pending", "green"]);
+    await lab.item(given, fakes, async (item) => {
+      await approve(item, "appr-1");
+      const { ciWaitUntil } = await item.until("waiting", (s) => s.shipPhase === "awaiting_ci");
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      const after = await item.state();
+      assert.deepEqual([after.shipPhase, after.ciWaitUntil], ["awaiting_ci", ciWaitUntil]);
+      assert.equal((await item.result()).item.tag, "closed");
+      onePass(item);
+      assert.deepEqual(host.sent, ["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
+    });
+  });
+
+  test("a runtime that is revoked while a denied merge is looked into changes nothing", async () => {
+    const looking = Promise.withResolvers<void>();
+    const { host, fakes } = codeHost(["green"]);
+    const { "effect.dispatch.v1": dispatch, "gate.assess.v1": assess } = fakes;
+    assert.ok(dispatch && assess);
+    let denied = false;
+    const refusing: Fakes = {
+      ...fakes,
+      "effect.dispatch.v1": async (request) => {
+        if (request.stepId !== "merge") return dispatch(request);
+        denied = true;
+        return { operationId: request.operationId, stepId: "merge", receiptState: "denied", observationRefs: [] };
+      },
+      "gate.assess.v1": async (request) => {
+        if (!denied) return assess(request);
+        await looking.promise;
+        return { variant: "failed", assessmentRef: "assess-denied", reasonCode: "head_moved" };
+      },
+    };
+    await lab.item(given, refusing, async (item) => {
+      await approve(item, "appr-1");
+      await item.until("looking", (s) => s.shipPhase === "reassessing");
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      assert.equal((await item.state()).shipPhase, "reassessing");
+      looking.resolve();
+      await endsWith(item, "head_moved");
+      onePass(item);
+      assert.deepEqual(host.sent, ["op-key-1 push", "op-key-1 pr"]);
+    });
+  });
+
+  // Why: the workflow doesn't know yet that this push left, so a revocation that took hold now would plan a second one.
+  test("a runtime that is revoked while the first push is on its way changes nothing", async () => {
+    const pushing = Promise.withResolvers<void>();
+    const { host, fakes } = codeHost(["green"]);
+    const { "effect.dispatch.v1": dispatch } = fakes;
+    assert.ok(dispatch);
+    const slow: Fakes = {
+      ...fakes,
+      "effect.dispatch.v1": async (request) => {
+        const answer = await dispatch(request);
+        await pushing.promise;
+        return answer;
+      },
+    };
+    await lab.item(given, slow, async (item) => {
+      await approve(item, "appr-1");
+      await item.called("effect.dispatch.v1");
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      await item.sleep("2 seconds");
+      pushing.resolve();
+      assert.equal((await item.result()).item.tag, "closed");
+      onePass(item);
+      assert.deepEqual(host.sent, ["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
     });
   });
 

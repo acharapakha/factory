@@ -150,10 +150,13 @@ export const holdItem = declare<[string], boolean>(
   "select true from public.items_projection where item_id=$1 for no key update",
   () => true,
 );
-/** The item's own open approval, or else its last one, whatever became of it. Those of its runs don't count. */
+/**
+ * The item's own open approval, or else its last one, whatever became of it. Those of its runs don't count. Two can have
+ * opened in one millisecond, and then the one that replaced the other is the last.
+ */
 export const newestOfItem = declare<[string], string>(
   "callback",
-  "select approval_id from public.approvals where item_id=$1 and run_id is null order by state in ('pending','approved') desc, opened_at desc, approval_id limit 1",
+  "select approval_id from public.approvals a where item_id=$1 and run_id is null order by state in ('pending','approved') desc, exists(select from public.approvals where previous_approval_id=a.approval_id), opened_at desc, approval_id limit 1",
   ({ approval_id }) => {
     if (!validateId(approval_id)) throw new Error("Invalid stored approval");
     return approval_id;
