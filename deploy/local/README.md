@@ -34,7 +34,7 @@ cp deploy/local/project.example.yaml ~/.factory/project.yaml
 
 Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. Linear doesn't show the organization's ID. Write `linear:agent:unknown:unknown`: the first start then stops at step `ticket_tracker` and names the right value. Put it into the file and start again. The file holds no password. The first start asks Linear whether the organization and the teams are right.
 
-Until you start the first ticket you can correct the file as often as you like. After that the project keeps it, except for the lines `approvalCode` and `criticalPaths`.
+You can always change the lines `approvalCode`, `criticalPaths` and `passthrough`, and the rest of the file while no ticket is open. Once a first ticket was started, `configuration` and `profileId` stay as they are, and no setting that protects can be taken out or made looser. Each change counts from the next start.
 
 ## 3. Start
 
@@ -86,6 +86,22 @@ criticalPaths: ["infra/**", "src/billing/**"]
 ```
 
 For a pull request that the factory didn't make, `node scripts/critical-changes.ts <base> <head>` applies the same rules to two commits. Run it from a checkout of the target branch. Exit code 0 means not critical, 1 critical, and 2 unknown.
+
+### Let a program approve the rest
+
+With `passthrough: true` in `~/.factory/project.yaml` an agent of yours can approve a merge that no rule calls critical, while you are away. It counts for this project alone, and only if you are its owner. It needs `approvalCode: false`, and it counts from the next start. Give the agent a login of its own, never yours:
+
+```sh
+FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create my-agent --via my-agent
+```
+
+With this login a program can read the inbox, the card of an approval, its exact change and why it is critical or not. It can approve what no rule calls critical, and take back what it approved itself. Everything else is refused by the service, not only by the program: a critical or unclear change, a rejection, starting or cancelling work, and reading its state. The card's title and the factory's records name the program, so its approval never looks like one of yours. `status <item>` shows it, too.
+
+- To stop one program at once, run `login revoke my-agent` the same way. What it approved before stands. Take it back with `withdraw`, or end the work with `cancel`.
+- To end the mode, write `passthrough: false` and start again. What a program approved and what was not sent yet no longer counts. The work on such a ticket then stops, and you start it again.
+- `withdraw <approval>` takes an approval back as long as no step under it was sent or may have been. A push whose answer got lost counts as sent. The factory asks again, and then only you can approve. Later, `cancel <item>` ends the work.
+
+A change to a protected file, such as a workflow, no longer ends the work on a ticket: it is named to whoever approves. A link that has such a name or leads to such a file is still refused. If your change must always wait for you, put its path into `criticalPaths`.
 
 ## When something is missing
 

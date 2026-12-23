@@ -2,7 +2,7 @@
 // meaning, and what can't be read counts as critical.
 import type { CriticalMark, GateAssessment, Labels } from "@acharapakha/factory-contracts";
 import { matchProtected } from "./compile.ts";
-import { MODE_GUARD_REASON, modeGuard } from "./mode-guard.ts";
+import { decidesWithin, MODE_GUARD_REASON, modeGuard } from "./mode-guard.ts";
 import { reachesOut, unclear } from "./workflows.ts";
 
 /** One file that differs between two commits. A renamed file is one removed and one added. */
@@ -47,7 +47,7 @@ function among(files: readonly ChangedFile[], globs: readonly string[]) {
 
 /** Whether a rule reads the texts of this file, and not only its name. */
 export const contentMatters = (path: string): boolean =>
-  matchProtected([path], [...PUBLISHED, ...PACKAGES, ...WORKFLOWS]).length > 0;
+  decidesWithin(path) || matchProtected([path], [...PUBLISHED, ...PACKAGES, ...WORKFLOWS]).length > 0;
 
 const unread = ({ path, change, before, after }: ChangedFile) =>
   contentMatters(path) &&
@@ -214,7 +214,7 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
       "taken_back",
       takenBack === "unknown"
         ? "Nobody can tell whether you already said no to this change."
-        : "You already said no to this change or took its approval back.",
+        : "You already said no to this change, or its approval was taken back.",
       takenBack ? ["An earlier answer"] : [],
     ),
     ...hit("open_finding", "The gate found something that only you can answer.", open),

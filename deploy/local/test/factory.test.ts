@@ -41,6 +41,7 @@ const machine: Machine = {
     effort: "high",
     approvalCode: false,
     criticalPaths: [],
+    passthrough: false,
   },
   build: "build-1",
   linearPlugin: "/plugin",
@@ -433,7 +434,7 @@ test("the project file gives the runner's settings, and a missing line is named"
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8");
   const write = (text: string) => writeFileSync(join(user, "project.yaml"), text);
   write(example);
-  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 25, /);
+  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 29, /);
   write(
     example
       .replace("<uuid>", PROJECT)
@@ -447,7 +448,7 @@ test("the project file gives the runner's settings, and a missing line is named"
 
 // Why: an owner who never wrote the line has a code, and an update must not take it away. A misspelt value must not
 // decide anything.
-test("only the owner's own line switches the approval code off, and the API gets what it says", (t) => {
+test("only the owner's own line switches the approval code off, and the API and the worker get what it says", (t) => {
   const user = home(t);
   const at = { ...places(user), home: user };
   const read = (line: string) => {
@@ -470,7 +471,11 @@ test("only the owner's own line switches the approval code off, and the API gets
     const told = programs.flatMap(({ name, env }) =>
       env.FACTORY_APPROVAL_CODE === undefined ? [] : [[name, env.FACTORY_APPROVAL_CODE]],
     );
-    assert.deepEqual(told, [["API", String(approvalCode)]]);
+    // The worker refuses to let programs approve where a code is needed.
+    assert.deepEqual(told.sort(), [
+      ["API", String(approvalCode)],
+      ["worker", String(approvalCode)],
+    ]);
   }
   for (const line of [
     "approvalCode:",
@@ -482,6 +487,46 @@ test("only the owner's own line switches the approval code off, and the API gets
     'approvalCode: "true"',
   ])
     assert.match(String(read(line)), /approvalCode: true or approvalCode: false/, line);
+});
+
+// Why: with this line a program approves in the owner's place. It must be off unless it is written out, never replace a
+// code, and reach both programs, because the worker ends what the API allowed.
+test("the project file says whether programs may approve, for the API and the worker alike", (t) => {
+  const user = home(t);
+  const at = { ...places(user), home: user };
+  const read = (code: boolean, line: string) => {
+    const lines = [
+      `projectId: ${PROJECT}`,
+      "profileId: main",
+      "model: a-model",
+      "effort: high",
+      `approvalCode: ${code}`,
+    ];
+    writeFileSync(join(user, "project.yaml"), `${[...lines, line].join("\n")}\n`);
+    return readProject(at);
+  };
+  for (const [line, passthrough] of [
+    ["", false],
+    ["# passthrough: true", false],
+    ["passthrough: false", false],
+    ["passthrough: true # agents approve", true],
+  ] as const) {
+    const project = read(false, line);
+    assert.ok(!Array.isArray(project), line);
+    const programs = plan(places(user), readStack(config), { ...machine, project }, {}, { stackRuns: true, token: "" });
+    const told = programs.flatMap(({ name, env }) =>
+      env.FACTORY_PASSTHROUGH === undefined ? [] : [[name, env.FACTORY_PASSTHROUGH]],
+    );
+    // The file speaks for its own project, so the programs learn which one that is.
+    const expected = passthrough ? PROJECT : "false";
+    assert.deepEqual(told.sort(), [
+      ["API", expected],
+      ["worker", expected],
+    ]);
+  }
+  for (const line of ["passthrough:", "passthrough: yes", 'passthrough: "true"'])
+    assert.match(String(read(false, line)), /passthrough: true or passthrough: false/, line);
+  assert.match(String(read(true, "passthrough: true")), /only you can approve/);
 });
 
 // Why: a line that is read wrongly would protect nothing, and nobody would notice.

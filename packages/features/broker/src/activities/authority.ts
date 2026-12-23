@@ -33,6 +33,8 @@ import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, Snapshot }
 
 /** A check still runs. */
 export const CI_PENDING = "ci_pending";
+/** The approval was taken back before anything was sent. The workflow then asks again. */
+export const APPROVAL_WITHDRAWN = "approval_withdrawn";
 
 function advance(state: AuthorizationState, event: AuthorizationEvent) {
   const result = authorize(state, event);

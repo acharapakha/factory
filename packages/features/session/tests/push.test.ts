@@ -171,6 +171,22 @@ test("default rules allow a relative link but protect nested policy", async (t) 
   assert.ok((await session.checkPush(host, input(head))).ok);
 });
 
+// Why: whoever approves reads the names of the files. They would not see that a link stands for a protected one.
+test("a link that is protected or leads to something protected stays here", async (t) => {
+  const { commit, input, host, denied, runPath } = fixture(t);
+  mkdirSync(join(runPath, "docs"));
+  const linked = async (name: string, target: string) => {
+    const baseRevision = git(runPath, "rev-parse", "HEAD");
+    symlinkSync(target, join(runPath, name));
+    return { ...input(commit({})), baseRevision, protectedPaths: ["**/CHARTER.md", "rules/**"] };
+  };
+  await denied(await linked("CHARTER.md", "old"), "protected_path");
+  await denied(await linked("notes", "docs/CHARTER.md"), "protected_path");
+  await denied(await linked("docs/more", "../rules/one"), "protected_path");
+  await denied(await linked("folder", "rules"), "protected_path");
+  assert.ok((await session.checkPush(host, await linked("docs/fine", "../old"))).ok);
+});
+
 // Why: the pushed target can differ from the link in the checkout, and `up/..` leaves the repo when `up` is a link.
 for (const target of ["/outside", "../../outside", "up/../outside"]) {
   test(`refuse a pushed link to ${target}`, async (t) => {
@@ -423,13 +439,17 @@ test("stable patch IDs block copied work while an unmatched partial squash reach
   await denied({ ...input(commit({ three: "three\n" })), poc }, "poc_patch");
 });
 
-// Why: a merge can drop a protected file relative to the trusted base without changing its first parent's tree.
-test("the combined diff remains subject to path checks on merges", async (t) => {
-  const { commit, input, denied, runPath, baseRevision } = fixture(t);
-  const base = commit({ ".github/workflows/check.yml": "check" });
+// Why: whoever approves the merge sees the final change and is asked about each protected file in it. Stopping here would
+// end the work before anybody could be asked.
+test("a protected file in the final change goes on to the gate, also when only a merge changes it", async (t) => {
+  const { commit, input, host, runPath, baseRevision } = fixture(t);
+  const file = ".github/workflows/check.yml";
+  const base = commit({ [file]: "check" });
+  const edited = await session.checkPush(host, input(base));
+  assert.ok(edited.ok);
   const tree = git(runPath, "rev-parse", `${baseRevision}^{tree}`);
   const merge = git(runPath, "commit-tree", tree, "-p", baseRevision, "-p", base, "-m", "merge");
-  await denied({ ...input(merge), baseRevision: base }, "protected_path");
+  assert.ok((await session.checkPush(host, { ...input(merge), baseRevision: base })).ok);
 });
 
 // Why: submodule configuration can change a future checkout even when no gitlink changed.

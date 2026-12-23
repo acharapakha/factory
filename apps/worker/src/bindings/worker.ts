@@ -15,6 +15,7 @@ import {
   type SupportedNamespaceMode,
   type WorkerRegistration,
 } from "@acharapakha/factory-platform/temporal";
+import { programsMayApprove } from "./critical.ts";
 import type { DatabasePlace } from "./database.ts";
 
 export interface WorkerConfig {
@@ -31,6 +32,8 @@ export interface WorkerConfig {
   readonly image: string;
   /** Paths whose change always waits for the owner. They can only add to the rules. */
   readonly criticalPaths: readonly string[];
+  /** Whether an approval by a program with its own login counts. */
+  readonly passthrough: boolean;
   readonly database: DatabasePlace;
 }
 
@@ -80,6 +83,7 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     dataRoot: folder("FACTORY_DATA_ROOT"),
     image: setting("FACTORY_SANDBOX_IMAGE"),
     criticalPaths: pathList(env.FACTORY_CRITICAL_PATHS),
+    passthrough: programsMayApprove(env, projectId),
     database: {
       host: setting("PGHOST"),
       port,

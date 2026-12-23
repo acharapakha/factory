@@ -98,6 +98,28 @@ describe("the ship stage", () => {
     });
   });
 
+  // Why: the broker can see a withdrawal before the workflow hears of it. The change must come back as a new question.
+  test("an approval taken back right before the first step is asked for again", async () => {
+    let refusals = 0;
+    const dispatch: Fakes["effect.dispatch.v1"] = async (request) => {
+      const { operationId, stepId, approval } = request;
+      if (approval?.approvalId !== "appr-1")
+        return { operationId, stepId, receiptState: "observed", observationRefs: [] };
+      refusals += 1;
+      return { operationId, stepId, receiptState: "denied", observationRefs: [], recoveryRef: "approval_withdrawn" };
+    };
+    await lab.item({ stagePlans: { ship: SHIP } }, { "effect.dispatch.v1": dispatch }, async (item) => {
+      await item.until("approval pending", approvalPending);
+      await item.resolveApproval("approved");
+      await item.until("refused", () => refusals === 1);
+      await item.resolveApproval("voided", { voidCause: "revoked" });
+      await item.until("asked again", ({ approval }) => approval?.approvalId === "appr-1-next");
+      await item.resolveApproval("approved", { approvalId: "appr-1-next" });
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.equal(refusals, 1);
+    });
+  });
+
   // Why: a gate assessed on a revoked runtime proves nothing. Its approval must not ship the item.
   test("a revocation while the owner decides drops the approval and asks again", async () => {
     const stages = { ship: SHIP };

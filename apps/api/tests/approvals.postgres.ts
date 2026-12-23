@@ -87,6 +87,17 @@ const human = (actorId: string, sessionId: string): ClientPrincipal => ({
   sessionId,
   clientId: "cli",
 });
+// A login is refused when its secret, here the name of the token, stands in one of its IDs.
+const program = (name: string, onBehalfOf = `holder-${run}`): ClientPrincipal => ({
+  kind: "client",
+  actor: { instanceId: "local", actorId: `helper-${name}-${run}`, kind: "client", onBehalfOf, via: `helper-${name}` },
+  origin: "connector",
+  verifiedOwnerChannel: false,
+  principalScopeId: `helper-${name}-${run}`,
+  accountId: "account",
+  sessionId: "one",
+  clientId: `helper-${name}`,
+});
 const people: Readonly<Record<string, ClientPrincipal>> = {
   owner: human("holder", "one"),
   "owner-again": human("holder", "two"),
@@ -101,6 +112,11 @@ const people: Readonly<Record<string, ClientPrincipal>> = {
     sessionId: "one",
     clientId: "bot",
   },
+  // What the login store makes for `login create <device> --via <program>`. None of them has a grant of its own.
+  program: program("one"),
+  "other-program": program("two"),
+  // Issued on behalf of somebody who isn't this owner.
+  "strange-program": program("three", "somebody"),
 };
 const gate = { instanceId: "local", actorId: `gate-${run}`, kind: "service" } as const;
 
@@ -117,20 +133,24 @@ const SERVICE = `
   import { approvalBindings } from "./src/bindings/approvals.ts";
   import { commandBindings } from "./src/bindings/commands.ts";
   import { OperationProblem, startHttp } from "./src/bindings/http.ts";
+  import { programReach } from "./src/bindings/program-reach.ts";
   import { workBindings } from "./src/bindings/work.ts";
   import { clientAuth as fileLogins } from "./src/bindings/logins.ts";
-  process.once("message", async ({ address, password, people, owner, approvalCode, seed, recoveryHashes, projectId, fileRoot }) => {
+  process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, seed, recoveryHashes, projectId, fileRoot }) => {
     const repositories = openRepositories({
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     });
+    // As src/bindings/items.ts does it: only approvals and receipts open the project with the mode on for a program.
+    const approving = programReach(repositories, owner, passthrough);
     const bindings = [...approvalBindings({
-      repositories,
+      repositories: approving,
       owner,
       approvalCode,
+      passthrough: passthrough !== undefined,
       credentials: async () => approvalCode && ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
       files: fsArtifactStore({ root: fileRoot }),
       servingBuild: "build",
-    }), ...commandBindings(repositories), ...workBindings(repositories, "build")].map(([id, handler]) => [id, async (...call) => {
+    }), ...commandBindings(approving), ...workBindings(repositories, "build")].map(([id, handler]) => [id, async (...call) => {
       try {
         return await handler(...call);
       } catch (error) {
@@ -145,7 +165,10 @@ const SERVICE = `
   });
 `;
 
-async function open(t: TestContext, { approvalCode = true } = {}) {
+async function open(
+  t: TestContext,
+  { approvalCode = true, passthrough }: { approvalCode?: boolean; passthrough?: string | undefined } = {},
+) {
   const address = { host: "127.0.0.1", port: Number(env("POSTGRES_PORT")), database: "factory" };
   const admin = new Client({ ...address, user: "factory", password: env("POSTGRES_PASSWORD") });
   await admin.connect();
@@ -199,6 +222,7 @@ async function open(t: TestContext, { approvalCode = true } = {}) {
     people,
     owner: owner.actor,
     approvalCode,
+    passthrough,
     projectId: p1,
     fileRoot,
     seed: seed.toString("hex"),
@@ -543,11 +567,23 @@ async function open(t: TestContext, { approvalCode = true } = {}) {
       stepUp ? { stepUp } : {},
     );
   }
+  function withdraw(
+    { approvalId, scopeDigest }: Asked,
+    token = "owner",
+    commandId?: string,
+    expectedDigest = scopeDigest,
+  ) {
+    return as(token).withdrawApproval(approvalId, {
+      commandId: command(commandId),
+      schemaId: "urn:factory:human-desk:WithdrawApproval:1",
+      payload: { expectedDigest },
+    });
+  }
   const state = async ({ approvalId }: Asked) => (await readApproval(ctx, approvalId))?.state.tag;
   const signals = async ({ itemId }: Asked) =>
     (
       await admin.query(
-        "select contract, payload, xmin::text as tx from public.outbox where project_id=$1 and target_ref=$2 and receipt_key is null",
+        "select contract, payload, xmin::text as tx from public.outbox where project_id=$1 and target_ref=$2 and receipt_key is null order by created_at",
         [p1, itemId],
       )
     ).rows;
@@ -567,6 +603,7 @@ async function open(t: TestContext, { approvalCode = true } = {}) {
     ask,
     challenge,
     decide,
+    withdraw,
     state,
     signals,
     recorded,
@@ -700,6 +737,258 @@ test("the mark of an approval is the one its digest covers, or unknown", async (
     assert.equal(typed.status, status, typed.text);
     assert.equal(await state(one), status === 0 ? "approved" : "pending");
   }
+});
+
+const none = { hits: [] };
+const harmless = { mark: none, covered: digest(none) };
+const lost = { hits: [{ rule: "stored_data", reason: "Data is lost.", subjects: ["db/1.sql"], subjectCount: 1 }] };
+
+// Why: this login answers in the owner's place. It may do that only for what no rule calls critical, it must reach nothing
+// else, and nobody may later take its answer for one of the owner.
+test("a program with its own login approves what is not critical, and nothing else", async (t) => {
+  const { admin, as, ask, challenge, decide, withdraw, state, signals, terminal, files } = await open(t, {
+    approvalCode: false,
+    passthrough: p1,
+  });
+  const change = Buffer.from("-old\n+new\n");
+  assert.ok((await files.put(p1, change)).ok);
+  const asked = await ask("alone", false, ["test"], undefined, harmless, change);
+  // It reads all that it decides on, through the terminal too.
+  const evidence = await as("program").getEntryEvidence(asked.approvalId, `diff-${asked.id}`);
+  assert.deepEqual(Buffer.from(evidence.bytes, "base64"), change);
+  assert.match((await terminal(["diff", asked.approvalId], { token: "program" })).text, /^\+new$/m);
+  await assert.rejects(
+    as("strange-program").getEntryEvidence(asked.approvalId, `diff-${asked.id}`),
+    refused("access_denied"),
+  );
+  const view = await as("program").getApproval(asked.approvalId);
+  assert.deepEqual(
+    view.actions.map(({ operationId }) => operationId),
+    ["SubmitApprovalDecision"],
+  );
+  assert.equal((await as("program").getApprovalMark(asked.approvalId)).state, "not_critical");
+
+  // What a rule found, what nobody can tell, and what the approval's own evidence contradicts.
+  for (const [name, marked] of [
+    ["alone-critical", { mark: lost, covered: digest(lost) }],
+    ["alone-unmarked", undefined],
+    ["alone-swapped", { mark: none, covered: digest(lost) }],
+  ] as const) {
+    const other = await ask(name, false, ["test"], undefined, marked);
+    assert.deepEqual((await as("program").getApproval(other.approvalId)).actions, []);
+    await assert.rejects(decide(other, { token: "program" }), refused("access_denied"));
+    const typed = await terminal(["approve", other.approvalId, "--yes", other.scopeDigest], { token: "program" });
+    assert.equal(typed.status, 1, typed.text);
+    assert.equal(await state(other), "pending");
+  }
+
+  // Not a no, no words in the owner's name, no answer to the owner's question, no other digest.
+  await assert.rejects(decide(asked, { token: "program", decision: "deny" }), refused("access_denied"));
+  await assert.rejects(decide(asked, { token: "program", note: "Fine" }), refused("access_denied"));
+  await assert.rejects(challenge(asked, "program"), refused("access_denied"));
+  const stepUp = { challengeId: await challenge(asked), proof: "yes" };
+  await assert.rejects(decide(asked, { token: "program", stepUp }), refused("access_denied"));
+  await assert.rejects(as("program").getApprovalQuestion(asked.approvalId), refused("access_denied"));
+  await assert.rejects(
+    decide(asked, { token: "program", expectedDigest: digest("another change") }),
+    refused("stale_revision"),
+  );
+  for (const token of ["strange-program", "delegate"])
+    await assert.rejects(decide(asked, { token }), refused("access_denied"));
+  // Nothing about the work itself, and no command on it.
+  await assert.rejects(as("program").getWorkStatus(asked.itemId), refused("access_denied"));
+  for (const verb of ["status", "cancel"])
+    assert.equal((await terminal([verb, asked.itemId], { token: "program" })).status, 1, verb);
+  assert.equal(await state(asked), "pending");
+  assert.deepEqual(await signals(asked), []);
+
+  const typed = await terminal(["approve", asked.approvalId, "--yes", asked.scopeDigest, "--unless-critical"], {
+    token: "program",
+  });
+  assert.equal(typed.status, 0, typed.text);
+  assert.equal(await state(asked), "approved");
+  assert.equal((await signals(asked)).length, 1);
+  const { rows } = await admin.query(
+    `select a.approver, a.challenge_id, l.body->>'statement' as said from public.approvals a
+     join public.ledger_entries l on l.project_id=a.project_id and l.body->>'subjectId'=a.approval_id
+      and l.body->>'factType'='approval.approved' where a.approval_id=$1`,
+    [asked.approvalId],
+  );
+  assert.equal(rows.length, 1);
+  const said = String(rows[0]?.said);
+  assert.deepEqual([rows[0]?.approver, rows[0]?.challenge_id], [people.program?.actor, null]);
+  assert.match(said, /without the owner, by the program helper-one with its own login/);
+  assert.doesNotMatch(said, /confirmed by/);
+  assert.match((await as("owner").getApproval(asked.approvalId)).title, /^\[Approved without you by helper-one\] /);
+
+  // It takes back its own answer, not one of another program or of the owner.
+  await assert.rejects(withdraw(asked, "other-program"), refused("access_denied"));
+  const owners = await ask("alone-owner", false, ["test"], undefined, harmless);
+  await decide(owners, { stepUp: { challengeId: await challenge(owners), proof: "yes" } });
+  await assert.rejects(withdraw(owners, "program"), refused("access_denied"));
+  assert.equal((await withdraw(asked, "program")).disposition, "applied");
+  assert.equal(await state(asked), "voided");
+  assert.equal(await state(owners), "approved");
+});
+
+// Why: the owner turns the mode off to be asked again. A login that was issued before must then open nothing.
+for (const [when, passthrough, grant] of [
+  ["with the mode off", undefined, 1],
+  ["with the mode on for another project", p2, 1],
+  ["in a project where the owner is only a member", p1, 2],
+] as const)
+  test(`${when} a program's login opens nothing`, async (t) => {
+    const { admin, as, ask, decide, withdraw, state } = await open(t, { approvalCode: false, passthrough });
+    const asked = await ask(`shut-${passthrough ?? "off"}-${grant}`, false, ["test"], undefined, harmless);
+    const { instanceId, kind, actorId } = people.owner?.actor ?? assert.fail();
+    const right = (value: number) =>
+      admin.query(
+        "update public.project_grants set grant_kind=$1 where principal_id=decode($2,'hex') and target_project_id=$3",
+        [value, digest({ instanceId, kind, actorId }).slice(7), p1],
+      );
+    await right(grant);
+    try {
+      const client = as("program");
+      for (const call of [
+        () => client.getApproval(asked.approvalId),
+        () => client.getApprovalMark(asked.approvalId),
+        () => client.getEntryEvidence(asked.approvalId, `diff-${asked.id}`),
+        () => client.getInbox({ state: "all", limit: 10 }),
+        () => decide(asked, { token: "program" }),
+        () => withdraw(asked, "program"),
+      ])
+        await assert.rejects(call(), refused("access_denied"));
+    } finally {
+      await right(1);
+    }
+    assert.equal(await state(asked), "pending");
+  });
+
+// Why: the program's request is judged before it is stored. What changes in between must count, or a stale yes ships.
+test("a program's yes is judged again in the moment it is stored", async (t) => {
+  const { admin, ask, decide, state } = await open(t, { approvalCode: false, passthrough: p1 });
+  for (const [name, change, code] of [
+    ["stopping", "update public.items_projection set status='stopping' where item_id=$1", "stale_revision"],
+    [
+      "marked",
+      "update public.ship_records set body=jsonb_set(body,'{mark}','null') where kind='assessment' and subject_id=$1",
+      "access_denied",
+    ],
+  ] as const) {
+    const asked = await ask(`late-${name}`, false, ["test"], undefined, harmless);
+    await admin.query("begin");
+    await admin.query("select 1 from public.approvals where approval_id=$1 for update", [asked.approvalId]);
+    const late = decide(asked, { token: "program" }).then(
+      () => "approved",
+      (error: unknown) => error,
+    );
+    for (let waits = false; !waits; )
+      waits = (await admin.query("select 1 from pg_locks where not granted")).rows.length > 0;
+    const { rowCount } = await admin.query(change, [name === "stopping" ? asked.itemId : asked.approvalId]);
+    assert.equal(rowCount, 1);
+    await admin.query("commit");
+    assert.ok(refused(code)(await late), name);
+    assert.equal(await state(asked), "pending");
+  }
+});
+
+// Why: whoever owns the installation can be a plain member of somebody's project. There they decide nothing.
+test("the installation's owner opens no approval of a project where they are only a member", async (t) => {
+  const { admin, as, ask, challenge, decide, withdraw, state } = await open(t, { approvalCode: false });
+  const asked = await ask("member", false, ["test"], undefined, harmless);
+  const stepUp = { challengeId: await challenge(asked), proof: "yes" };
+  const { instanceId, kind, actorId } = people.owner?.actor ?? assert.fail();
+  const right = (value: number) =>
+    admin.query(
+      "update public.project_grants set grant_kind=$1 where principal_id=decode($2,'hex') and target_project_id=$3",
+      [value, digest({ instanceId, kind, actorId }).slice(7), p1],
+    );
+  await right(2);
+  try {
+    const client = as("owner");
+    for (const call of [
+      () => client.getApproval(asked.approvalId),
+      () => client.getApprovalMark(asked.approvalId),
+      () => client.getEntryEvidence(asked.approvalId, `diff-${asked.id}`),
+      () => decide(asked, { stepUp }),
+      () => decide(asked, { decision: "deny" }),
+      () => withdraw(asked),
+    ])
+      await assert.rejects(call(), refused("access_denied"));
+    const page = await client.getInbox({ state: "open", limit: 100 });
+    assert.deepEqual(page.entries.find(({ entryId }) => entryId === asked.approvalId)?.actions, []);
+  } finally {
+    await right(1);
+  }
+  await decide(asked, { stepUp });
+  assert.equal(await state(asked), "approved");
+});
+
+// Why: taking back is a promise that nothing was sent. The broker may be sending in that very moment.
+test("the owner takes an approval back until its first step is sent", async (t) => {
+  const { admin, as, ask, challenge, decide, withdraw, state, signals } = await open(t, { approvalCode: false });
+  const yes = async (asked: Awaited<ReturnType<typeof ask>>) =>
+    decide(asked, { stepUp: { challengeId: await challenge(asked), proof: "yes" } });
+  const asked = await ask("back");
+  await assert.rejects(withdraw(asked), refused("stale_revision"));
+  await yes(asked);
+  const view = await as("owner").getApproval(asked.approvalId);
+  assert.deepEqual(view.withdrawal, { eligible: true, startedSteps: [] });
+  assert.deepEqual(
+    view.actions.map(({ operationId }) => operationId),
+    ["WithdrawApproval"],
+  );
+  await assert.rejects(withdraw(asked, "colleague-login"), refused("access_denied"));
+  await assert.rejects(withdraw(asked, "owner", undefined, digest("another change")), refused("stale_revision"));
+  const commandId = `back-${asked.id}`;
+  const receipt = await withdraw(asked, "owner", commandId);
+  assert.equal(receipt.disposition, "applied");
+  assert.deepEqual(await withdraw(asked, "owner", commandId), receipt);
+  await assert.rejects(withdraw(asked), refused("stale_revision"));
+  assert.equal(await state(asked), "voided");
+  const [first, last, ...more] = (await signals(asked)).map((signal) => JSON.stringify(signal));
+  assert.match(first ?? "", /"state":"approved"/);
+  assert.match(last ?? "", /"voidCause":"revoked"/);
+  assert.deepEqual(more, []);
+  const { rows } = await admin.query(
+    "select body->>'factType' as type from public.ledger_entries where project_id=$1 and body->>'subjectId'=$2 and body->>'factType'='approval.withdrawn'",
+    [p1, asked.approvalId],
+  );
+  assert.equal(rows.length, 1);
+
+  // The broker holds the approval while it reserves the first step. A withdrawal that waits for it comes too late.
+  const sent = await ask("back-late");
+  await yes(sent);
+  const [push] = sent.input.approvalScope.steps;
+  assert.ok(push);
+  await admin.query("begin");
+  await admin.query("select 1 from public.approvals where approval_id=$1 for update", [sent.approvalId]);
+  await admin.query("insert into public.step_invocations values ($1,$2,$3,$4,$5,'reserved','attempt')", [
+    p1,
+    sent.approvalId,
+    push.stepScopeDigest,
+    sent.operation.operationId,
+    push.stepId,
+  ]);
+  const late = withdraw(sent).then(
+    () => "taken back",
+    (error: unknown) => error,
+  );
+  for (let waits = false; !waits; )
+    waits = (await admin.query("select 1 from pg_locks where not granted")).rows.length > 0;
+  await admin.query("commit");
+  assert.ok(refused("stale_revision")(await late));
+  assert.equal(await state(sent), "approved");
+  const started = await as("owner").getApproval(sent.approvalId);
+  assert.deepEqual(started.withdrawal, { eligible: false, reason: "already_started", startedSteps: ["push"] });
+  assert.deepEqual(started.actions, []);
+
+  // A use that was given back proves only that a look found nothing. The push can still land.
+  await admin.query("update public.step_invocations set state='released' where approval_id=$1", [sent.approvalId]);
+  await assert.rejects(withdraw(sent), refused("stale_revision"));
+  assert.equal(await state(sent), "approved");
+  const released = await as("owner").getApproval(sent.approvalId);
+  assert.deepEqual(released.withdrawal, { eligible: false, reason: "already_started", startedSteps: ["push"] });
 });
 
 // Why: the owner must be able to read what they approve before it is pushed, and nobody else gets the code that way.

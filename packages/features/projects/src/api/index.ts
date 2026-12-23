@@ -8,8 +8,9 @@ import {
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
 import { isMap, isNode, isScalar } from "yaml";
-import { criticalPathsOf, mapping, readProjectYaml } from "../project-yaml.ts";
+import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { gatedChanges } from "../store.ts";
+import { criticalPathsOf, passthroughOf } from "../switches.ts";
 
 export {
   githubRepository,
@@ -43,6 +44,7 @@ const fields = [
   "settings",
   "approvalCode",
   "criticalPaths",
+  "passthrough",
 ];
 export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const read = readProjectYaml(text);
@@ -70,7 +72,7 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   if (!mapping(input)) return fail("expected_project");
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   const { projectId, provider, profileId, model, effort, workType, allowedTeamIds, configuration } = input;
-  // The start of the factory reads these two lines each time. The project stores nothing of them, so they can change.
+  // The start of the factory reads these three lines each time. The project stores nothing of them, so they can change.
   const { settings = {}, approvalCode = true } = input;
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
@@ -80,6 +82,8 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   if (!validateId(effort)) return fail("invalid_effort", "effort");
   if (!validateId(workType)) return fail("invalid_work_type", "workType");
   if (typeof approvalCode !== "boolean") return fail("invalid_approval_code", "approvalCode");
+  const passthrough = passthroughOf(input);
+  if (passthrough === undefined || (passthrough && approvalCode)) return fail("invalid_passthrough", "passthrough");
   if (!criticalPathsOf(input)) return fail("invalid_critical_paths", "criticalPaths");
   if (!Array.isArray(allowedTeamIds) || !allowedTeamIds.length || !allowedTeamIds.every(validateId))
     return fail("invalid_teams", "allowedTeamIds");

@@ -37,6 +37,7 @@ const STATES = {
 
 const EVENTS = {
   approve: { type: "approve", expectedDigest: SCOPE_DIGEST, approver: OWNER },
+  approve_without_owner: { type: "approve_without_owner", expectedDigest: SCOPE_DIGEST, nothingCritical: true },
   deny: { type: "deny" },
   ttl_elapsed: { type: "ttl_elapsed" },
   digest_changed: { type: "digest_changed" },
@@ -74,6 +75,12 @@ const ROWS: Readonly<Record<string, Row>> = {
   "pending.approve.approved": {
     from: STATES.pending,
     event: EVENTS.approve,
+    to: STATES.approved,
+    effects: notify("approved"),
+  },
+  "pending.approve_without_owner.approved": {
+    from: STATES.pending,
+    event: EVENTS.approve_without_owner,
     to: STATES.approved,
     effects: notify("approved"),
   },
@@ -193,6 +200,21 @@ test("approve: malformed approver flags and unknown tiers fail closed", () => {
 });
 
 // Why: only an action approval expires to deny; a gate has no time transition and must wait for its answer.
+// Why: this answer has no person and no code behind it. Anything but a clear yes of the rules must leave it to the owner.
+test("without the owner only a gate with nothing critical is approved, and only for its own digest", () => {
+  const event = EVENTS.approve_without_owner;
+  for (const flag of [false, undefined, "true", 1])
+    assert.equal(
+      refusal(STATES.pending, Object.assign({ ...event }, { nothingCritical: flag })),
+      "ineligible_approver",
+    );
+  assert.equal(refusal(STATES.pending, { ...event, expectedDigest: OTHER_DIGEST }), "digest_mismatch");
+  const action = approvalScope({ kind: "action", riskTier: "T3" });
+  assert.equal(refusal({ tag: "pending", scope: action }, event), "ineligible_approver");
+  for (const tag of ["denied", "expired", "voided", "consumed"] as const)
+    assert.equal(refusal(STATES[tag], event), "late_answer", tag);
+});
+
 test("ttl_elapsed expires an action approval and is refused for a gate", () => {
   for (const actionKind of ["ordinary", "release"] as const) {
     const s = approvalScope({ kind: "action", actionKind, steps: [PUSH_ENTRY] });

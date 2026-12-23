@@ -97,7 +97,13 @@ export function terminalFixture(scenario: string) {
     expectedDigest: scope.scopeDigest,
     stepUpRequired: true,
   } as const;
-  const pending: Approval = { ...approval, state: "pending", actions: [action], title: "Changes\x1b[2J\nReview" };
+  const question = { ...action, operationId: "IssueApprovalChallenge" } as const;
+  const pending: Approval = {
+    ...approval,
+    state: "pending",
+    actions: [question, action],
+    title: "Changes\x1b[2J\nReview",
+  };
   pending.consequences = { approve: "Do these steps:\n1. Push\x1b[2J", deny: "Nothing is pushed." };
   if (scenario === "long-text") {
     pending.title = `Fix\u200b\u{e0041}${"x".repeat(5000)}`;
@@ -109,12 +115,12 @@ export function terminalFixture(scenario: string) {
   let applied = 0;
   let changed = false;
   let answered = false;
-  const hits =
-    scenario === "critical" || scenario === "mark-with-hits" || scenario === "mark-forged"
-      ? [{ rule: "stored_data", reason: "Data.", subjects: ["a.sql"], subjectCount: 1 }]
-      : [];
+  const hits = ["critical", "program-critical", "mark-with-hits", "mark-forged"].includes(scenario)
+    ? [{ rule: "stored_data", reason: "Data.", subjects: ["a.sql"], subjectCount: 1 }]
+    : [];
   const withoutCode =
     scenario.startsWith("mark-") ||
+    scenario.startsWith("program") ||
     ["no-code", "no-code-refused", "critical", "no-mark", "other-mark"].includes(scenario);
   const [diff] = pending.bundle.items;
   if (diff && withoutCode && scenario !== "mark-not-named")
@@ -123,6 +129,14 @@ export function terminalFixture(scenario: string) {
       digest: digest({ hits }),
       ref: { ...diff.ref, kind: "critical_mark", id: "mark-1" },
     });
+  // What the service offers a program with its own login: no question, and nothing at all for a critical change.
+  if (scenario === "program") pending.actions = [action];
+  if (scenario === "program-critical") pending.actions = [];
+  if (scenario === "given") {
+    pending.state = "approved";
+    pending.withdrawal = { eligible: true, startedSteps: [] };
+    pending.actions = [{ ...action, operationId: "WithdrawApproval", stepUpRequired: false }];
+  }
   const receipts = new Map<string, object>();
   type Binding = readonly [
     string,
@@ -394,6 +408,7 @@ export function terminalFixture(scenario: string) {
     ],
     write("StopWork"),
     write("ResumeWork"),
+    write("WithdrawApproval"),
     write("CancelWork"),
     [
       "GetApproval",
@@ -467,7 +482,7 @@ export function terminalFixture(scenario: string) {
               projectId: "proj-1",
               approvalId: "appr-1",
               scopeDigest: scenario === "other-mark" ? `sha256:${"0".repeat(64)}` : scope.scopeDigest,
-              state: scenario === "critical" ? "critical" : "not_critical",
+              state: scenario.endsWith("critical") ? "critical" : "not_critical",
               ...(scenario === "mark-left-out" ? {} : { mark: { hits: scenario === "mark-forged" ? [] : hits } }),
             }),
           ],
