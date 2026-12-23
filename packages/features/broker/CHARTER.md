@@ -76,7 +76,8 @@ from the checks when a new run began, so one that is first seen after the 30 min
 was read again before. Once the time is over, the denial names the failed checks in `recoveryRef`. Only what is fully green is merged, and whatever voids the approval still does so at once.
 Once the time stored with the item, `ciWaitUntil`, is over, nothing is sent. That is checked after the reservation, right before the call. The
 use is released and the step is `proposed`. The connector's own last look comes after that and may take two minutes. A merge that is seen to be done is
-adopted all the same, whatever the time or the checks say.
+adopted all the same, whatever the time or the checks say, and whatever became of the settings, the readers or the right to merge: nothing is sent
+for it, and a probe proves it.
 A fact that can't be read says nothing about the target. The step is then `proposed` with `host_unreadable`, whatever
 its action, and the approval stays. A known change of the target voids it at once, whatever else can't be read.
 The approval also falls when a step could start a workflow job that the plan doesn't name. If the plan said that the jobs

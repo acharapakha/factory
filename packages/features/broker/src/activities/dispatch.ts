@@ -11,6 +11,7 @@ import {
   CHECKS_NOT_GREEN,
   type CodeHostError,
   type CodeHostResult,
+  HEAD_SHA_MOVED,
   HOST_REFUSED_MERGE,
   HOST_UNREADABLE,
   host_unreadable,
@@ -35,6 +36,7 @@ import { inspect, sourceProblem, unread } from "./facts.ts";
 import { answered, move, operation, Refusal, receipt, required, step } from "./records.ts";
 import type {
   Attempt,
+  BrokerAccess,
   BrokerApproval,
   BrokerDependencies,
   BrokerOperation,
@@ -127,6 +129,18 @@ function denialOf(reason: string) {
   return reason === POLICY_CHANGED ? POLICY_CHANGED : APPROVAL_OUTDATED;
 }
 
+/**
+ * What a merge that is done needs. Nothing is sent for it any more, so nobody's present right counts, and neither do
+ * settings that changed since. The attempt only leads to the probe that adopts it.
+ */
+const forDone = ({ state }: BrokerApproval): BrokerAccess => ({
+  identity: "valid",
+  access: "allow",
+  policyRevision: state.scope.policyRevision,
+  revocationClear: true,
+  approverEligible: true,
+});
+
 /** Nothing is reserved. The workflow asks again under the same approval, and at the end of its time says why. */
 function wait(attempt: Attempt, reason: string) {
   attempt.reason = reason;
@@ -214,7 +228,8 @@ async function reserve(
   }
   if (unread(attempt.snapshot, planned) && !targetChanged(op, planned, attempt.snapshot))
     return wait(attempt, HOST_UNREADABLE);
-  const access = await tx.access(request, attempt.snapshot.decision);
+  const merged = hasMerged(op, planned, attempt.snapshot);
+  const access = merged ? forDone(grant) : await tx.access(request, attempt.snapshot.decision);
   const reason = check(op, attempt, grant, access, attempt.snapshot);
   if (reason && reason === awaitedChecks(op, attempt.snapshot)) return wait(attempt, reason);
   if (reason) {
@@ -223,7 +238,6 @@ async function reserve(
     const failed = reason === "final_check_condition_unmet" ? failedChecks(attempt.snapshot) : undefined;
     return refuse(reason, moved ? BASE_MOVED : failed);
   }
-  const merged = hasMerged(op, planned, attempt.snapshot);
   const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path);
   // A step has one use. The released one of an earlier attempt is taken again.
   const others = grant.rows.filter((r) => r.stepScopeDigest !== key.stepScopeDigest || r.state !== "released");
@@ -265,7 +279,7 @@ const NOT_SENT: ReadonlySet<string> = new Set([HOST_UNREADABLE, CHECKS_NOT_GREEN
 /** Whether the connector itself refused, because the pull request or its target is no longer as approved. */
 function outdated(error: CodeHostError) {
   const reason = reasonOf(error);
-  return reason !== undefined && (NOT_SENT.has(reason) || reason === PR_NOT_OPEN || reason === PR_CHANGED);
+  return reason !== undefined && (NOT_SENT.has(reason) || [PR_NOT_OPEN, PR_CHANGED, HEAD_SHA_MOVED].includes(reason));
 }
 
 /** Something can fail to be read, or a check can register, between the final check and the write. So look once more. */
@@ -275,8 +289,8 @@ async function readAgain(
   op: BrokerOperation,
   stepId: string,
   error: CodeHostError,
-) {
-  const nothing = { awaited: null, failed: undefined };
+): Promise<{ awaited: string | null; failed?: string | undefined; moved?: boolean; landed?: boolean }> {
+  const nothing = { awaited: null };
   if (error.kind !== "precondition_failed" || error.reason === undefined) return nothing;
   if (!NOT_SENT.has(error.reason) && error.reason !== HOST_REFUSED_MERGE) return nothing;
   const planStep = required(
@@ -284,15 +298,18 @@ async function readAgain(
     "unknown_step",
   );
   const resolved = await resolveNow(tx, op);
-  if (!resolved) return { awaited: HOST_UNREADABLE, failed: undefined };
+  if (!resolved) return { awaited: HOST_UNREADABLE };
   const { mirror } = resolved;
   if (!mirror) return nothing;
   const prNumber = op.verifiedPrNumber ?? op.source.openPr;
   const current = await inspect(deps, op.proposal, planStep, { ...op.source, mirror }, prNumber);
   noteFailed(op, current);
   const planned = step(op, stepId);
+  // The host refuses a merge that an earlier call did after all.
+  if (receipt(op, stepId).attempts > 1 && hasMerged(op, planned, current)) return { awaited: null, landed: true };
   const awaited = waitAfterRefusal(op, planned, current, error.reason);
-  return { awaited, failed: targetChanged(op, planned, current) ? undefined : failedChecks(current) };
+  if (!targetChanged(op, planned, current)) return { awaited, failed: failedChecks(current) };
+  return { awaited, moved: current.live !== null && baseMoved(current.live, op.source.baseRevision) };
 }
 
 function rejectWrite(op: BrokerOperation, attempt: Attempt, grant: BrokerApproval, reason: string) {
@@ -363,7 +380,7 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
   // A sender that was held up must not act once its absence may count as proof.
   const late = deps.clock.now() - startedAt > CALL_LEAVES_WITHIN_MS || isOver();
   try {
-    if (!late) result = await send();
+    if (!late && !merged) result = await send();
   } catch {
     // Even a synchronous connector exception can hide a successful write.
   }
@@ -373,23 +390,32 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     // A success is kept even when a probe came first: a write that was answered is never repeated.
     if (result?.ok) attempt.receipt = result.value;
     if (!inFlight(op, attempt)) return attempt.answer ?? answer(request, "uncertain");
-    if (!result || (!result.ok && (!REJECTIONS.has(result.error.kind) || landedBefore(op, stepId, result.error)))) {
-      attempt.reason = result?.error.kind ?? (late ? "sender_held_up" : "connector_exception");
+    /** Only a probe can tell what became of the call. */
+    const unclear = (reason: string) => {
+      attempt.reason = reason;
       move(op, stepId, { type: "call_ambiguous" });
       attempt.answer = answer(request, "uncertain");
       return attempt.answer;
+    };
+    if (!result || (!result.ok && (!REJECTIONS.has(result.error.kind) || landedBefore(op, stepId, result.error)))) {
+      return unclear(
+        result?.error.kind ?? (merged ? "already_merged" : late ? "sender_held_up" : "connector_exception"),
+      );
     }
     const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
     if (!result.ok) {
       const { kind } = result.error;
-      if (reasonOf(result.error) === BASE_SHA_MOVED) {
+      const baseIsGone = () => {
         const denied = rejectWrite(op, attempt, grant, kind);
         invalidate(grant, "target_changed");
         return Object.assign(denied, { recoveryRef: BASE_MOVED });
-      }
+      };
+      if (reasonOf(result.error) === BASE_SHA_MOVED) return baseIsGone();
       if (result.error.kind === "precondition_failed" && result.error.checks)
         noteFailure(op, result.error.checks, new Date(deps.clock.now()).toISOString());
-      const { awaited, failed } = await readAgain(deps, tx, op, stepId, result.error);
+      const { awaited, failed, moved, landed } = await readAgain(deps, tx, op, stepId, result.error);
+      if (moved) return baseIsGone();
+      if (landed) return unclear("already_merged");
       if (awaited === null) {
         const recoveryRef = failed ?? (outdated(result.error) ? APPROVAL_OUTDATED : undefined);
         return Object.assign(rejectWrite(op, attempt, grant, kind), recoveryRef === undefined ? {} : { recoveryRef });

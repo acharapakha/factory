@@ -673,7 +673,18 @@ test("the build's name changes with every file that Git doesn't ignore, and only
   write("code.ts", "1");
   rmSync(join(folder, "other name.ts"));
   assert.equal(await build(), clean);
-  // A link names what runs, also when it leads nowhere.
+  // A link names what runs, also when it leads nowhere. A file that holds the same words is something else.
   symlinkSync("nowhere", join(folder, "link.ts"));
+  await isNew();
+  rmSync(join(folder, "link.ts"));
+  write("link.ts", "nowhere");
+  await isNew();
+  chmodSync(join(folder, "link.ts"), 0o755);
+  await isNew();
+  rmSync(join(folder, "link.ts"));
+  // Git lists this name first, and it begins with a space.
+  write(" first.ts", "1");
+  await isNew();
+  write(" first.ts", "2");
   await isNew();
 });

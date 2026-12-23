@@ -756,6 +756,7 @@ test("a refused merge keeps its approval only if the checks or a failed read exp
   const pending = { checks_on_head: checksOf({ overall: "pending" }) };
   const failed = { checks_on_head: checksOf({ overall: "failed" }) };
   const moved = { ref_state: { status: "known", state: "present", sha: old } } as const;
+  const gone = { base_ref: { status: "known", state: "present", sha: old } } as const;
   for (const [reason, after, expected] of [
     ["host_refused_merge", pending, undefined],
     [
@@ -775,8 +776,10 @@ test("a refused merge keeps its approval only if the checks or a failed read exp
     ["ci_changed", {}, undefined],
     ["host_unreadable", {}, "host_unreadable"],
     ["host_unreadable", moved, "approval_outdated"],
+    ["host_unreadable", gone, "base_moved"],
+    ["host_refused_merge", { ...failed, ...gone }, "base_moved"],
     ["host_unreadable", { ...moved, checks_on_head: unknown }, "approval_outdated"],
-    ["head_sha_moved", pending, "denied"],
+    ["head_sha_moved", pending, "approval_outdated"],
     ["pr_not_open", {}, "approval_outdated"],
     ["pr_representation_changed", {}, "approval_outdated"],
     ["github_refused_write", pending, "denied"],
@@ -792,12 +795,13 @@ test("a refused merge keeps its approval only if the checks or a failed read exp
     };
     const request = f.request("merge");
     const answer = await f.dispatch(request);
-    const again = expected !== "denied" && expected !== "approval_outdated";
+    const again = !["denied", "approval_outdated", "base_moved"].includes(expected ?? "");
     assert.equal(answer.receiptState, again ? "proposed" : "denied", reason);
     // A denial without a reason is the code host's own.
     assert.equal(answer.recoveryRef, expected === "denied" ? undefined : expected, reason);
     assert.deepEqual(await f.dispatch(request), answer);
     assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
+    if (expected === "base_moved") assert.equal(f.store.grant?.state.tag, "voided");
     f.host.mergePr = mergePr;
     f.remote.facts = {};
     if (again) await f.send("merge");

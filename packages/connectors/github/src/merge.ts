@@ -3,6 +3,7 @@ import {
   CHECKS_CHANGED,
   CHECKS_NOT_GREEN,
   type CodeHostResult,
+  HEAD_SHA_MOVED,
   type MergePrRequest,
   type MergeReceipt,
   PR_CHANGED,
@@ -107,7 +108,7 @@ export function prepareMerge(req: MergePrRequest, now: () => number) {
       if (previous !== undefined && current !== previous) return precondition(CHECKS_CHANGED);
       previous = current;
       const drift =
-        (await moved(s, headRef, headSha, "head_sha_moved")) ?? (await moved(s, baseRef, baseSha, BASE_SHA_MOVED));
+        (await moved(s, headRef, headSha, HEAD_SHA_MOVED)) ?? (await moved(s, baseRef, baseSha, BASE_SHA_MOVED));
       if (drift) return drift;
       const latest = await readPr(s, repo, prNumber);
       if (!latest.ok) return unreadable();

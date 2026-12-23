@@ -391,8 +391,19 @@ describe("the ship stage", () => {
 
     // Why: the owner has to change something else after each of them than after a refusal of the code host. The code of
     // the assessment would tell nothing about either.
-    for (const reason of ["access_withdrawn", "policy_changed", "approval_outdated", undefined]) {
-      test(`a merge denied with ${reason ?? "no reason"} ends it as ${reason ?? "refused by the code host"}`, async () => {
+    const nothing = { variant: "failed", assessmentRef: "assess-2", reasonCode: "inputs_unbound" } as const;
+    const refused = () => Promise.reject(ApplicationFailure.nonRetryable("refused", "invalid_request"));
+    for (const [reason, end, again] of [
+      ["access_withdrawn", "access_withdrawn", async () => nothing],
+      ["policy_changed", "policy_changed", async () => nothing],
+      ["approval_outdated", "approval_outdated", async () => nothing],
+      ["approval_outdated", "approval_outdated", refused],
+      ["approval_outdated", "head_moved", async () => ({ ...nothing, reasonCode: "head_moved" }) as const],
+      [undefined, "merge_refused", async () => nothing],
+      [undefined, "gate_not_assessed", refused],
+    ] as const) {
+      const gate = again === refused ? "no assessment" : "an assessment";
+      test(`a merge denied with ${reason ?? "no reason"} and ${gate} ends it as ${end}`, async () => {
         const { host, fakes } = codeHost(["green"]);
         const { "effect.dispatch.v1": dispatch, "gate.assess.v1": assess } = fakes;
         assert.ok(dispatch && assess);
@@ -404,14 +415,11 @@ describe("the ship stage", () => {
             const recoveryRef = reason === undefined ? {} : { recoveryRef: reason };
             return { operationId, stepId, receiptState: "denied", ...recoveryRef, observationRefs: [] };
           },
-          "gate.assess.v1": async (request) =>
-            host.sent.length === 0
-              ? assess(request)
-              : { variant: "failed", assessmentRef: "assess-2", reasonCode: "inputs_unbound" },
+          "gate.assess.v1": async (request) => (host.sent.length === 0 ? assess(request) : again()),
         };
         await lab.item(given, denying, async (item) => {
           await approve(item, "appr-1");
-          await endsWith(item, reason ?? "merge_refused");
+          await endsWith(item, end);
           assert.deepEqual(host.sent, PREPARED);
         });
       });

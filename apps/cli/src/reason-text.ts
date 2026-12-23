@@ -26,7 +26,7 @@ const REASONS = new Map<string, string>([
   ],
   [
     "approval_outdated",
-    "The change, its pull request or the approval was no longer as you approved it, so the factory did not merge it. Look at the pull request, then start the ticket again.",
+    "The change, its pull request or the approval was no longer as you approved it, so the factory stopped. Look at the pull request before you start the ticket again.",
   ],
   ["ci_failed", "CI failed. Nothing was merged."],
   [

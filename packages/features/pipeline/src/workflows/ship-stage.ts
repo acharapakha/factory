@@ -338,9 +338,9 @@ async function dispatchAll(
       }
       // The assessment found nothing that explains it. A denial without a reason was the code host's.
       const unexplained = verdict !== null && (reason === null || reason === "inputs_unbound");
-      const denied = failed === APPROVAL_OUTDATED ? APPROVAL_OUTDATED : "merge_refused";
       const why = assessed === HOST_UNREADABLE ? "host_unreadable" : (reason ?? "gate_not_assessed");
-      return leave(run, "denial_stands", escalated(unexplained ? denied : why, approvalId));
+      const known = failed === APPROVAL_OUTDATED && (verdict === null || unexplained) ? APPROVAL_OUTDATED : undefined;
+      return leave(run, "denial_stands", escalated(known ?? (unexplained ? "merge_refused" : why), approvalId));
     }
     const events = dispatchEvents(receipt, now());
     if (events.length === 0)
