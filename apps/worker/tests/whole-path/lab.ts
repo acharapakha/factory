@@ -2,6 +2,7 @@
 // the table's activities, on Temporal's time-skipping server.
 
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -13,10 +14,11 @@ import {
   validateAssignmentId,
   validateItemId,
   validateProjectId,
+  validateRunId,
   validateWorkTypePackEntry,
   type WorkDefinition,
 } from "@acharapakha/factory-contracts";
-import type { ItemId, ProjectId } from "@acharapakha/factory-contracts/kernel";
+import type { ItemId, ProjectId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { activities, activityNames } from "@acharapakha/factory-contracts/temporal";
 import type { WorkItemResult, WorkItemStart } from "@acharapakha/factory-features/pipeline/workflows";
 import {
@@ -29,6 +31,7 @@ import {
   type StartedWorkflow,
 } from "@acharapakha/factory-platform/temporal";
 import { TestWorkflowEnvironment, TimeSkippingWorkflowClient } from "@temporalio/testing";
+import { ApplicationFailure } from "@temporalio/workflow";
 import { parse } from "yaml";
 import { AT } from "./item-stand-ins.ts";
 import { HOST, PROFILE, PROVIDER } from "./run-stand-ins.ts";
@@ -154,6 +157,8 @@ export class Lab {
         (await startOf?.(projectId)) ?? itemStart(projectId, checked(`item-${this.#count}`, validateItemId));
       await script(new Ticket(this.#env, world, start));
     } finally {
+      // A worker ends only when its activities have.
+      world.hold?.resolve();
       workers.shutdown();
       await running;
     }
@@ -242,6 +247,39 @@ export class Ticket {
         recipientAssignmentId: checked(work?.assignmentId ?? "", validateAssignmentId),
       },
     });
+  }
+
+  /** The next time one of the item's runs comes to this state. */
+  async runIs(wanted: string): Promise<RunId> {
+    for (;;) {
+      const { runId, state } = await this.#within(this.world.runStates.next());
+      if (state === wanted) return checked(runId, validateRunId);
+    }
+  }
+
+  /** What the relay does with a stored command of the owner. Gives the code of a refusal, or null. */
+  async command(variant: "stop" | "resume" | "cancel", runId?: RunId): Promise<string | null> {
+    const commandKey = randomUUID();
+    const payload = {
+      variant,
+      commandKey,
+      projectId: this.world.projectId,
+      itemId: this.itemId,
+      ...(runId && { runId }),
+    };
+    const sent = dispatchSink(() => this.#client).dispatch({
+      kind: "update",
+      route: this.#route,
+      update: "pipeline.ownerCommand.v1",
+      payload,
+    });
+    try {
+      await this.#within(sent);
+      return null;
+    } catch (error) {
+      if (error instanceof Error && error.cause instanceof ApplicationFailure) return error.cause.type ?? "unnamed";
+      throw error;
+    }
   }
 
   /** What the human desk does with a decision: it is stored, then the item is told. */

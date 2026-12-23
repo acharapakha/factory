@@ -87,7 +87,7 @@ for (const [scenario, told] of [
   ],
   [
     "run-stopped",
-    "The agent's run on the change was stopped. It doesn't go on by itself.\nNext: somebody has to cancel the item. The factory can't let a stopped run go on yet.\n  End the item now: node apps/cli/src/main.ts cancel item-1\n",
+    "The agent's run on the change was stopped. It doesn't go on by itself.\nNext: somebody has to let it go on or end the item. If the agent hadn't finished this step, it starts the step again and its work so far is lost.\n  Let it go on: node apps/cli/src/main.ts resume item-1\n  End the item now: node apps/cli/src/main.ts cancel item-1\n",
   ],
   ["one-asks", "The agent has a question.\nNext: somebody has to answer it."],
   [
@@ -303,6 +303,27 @@ test("stop names the open run and cancel the revision that the status showed", a
       ["StopWork", { runId: "run-1" }],
       ["CancelWork", { target: { variant: "item" }, reason: "not needed" }],
     ],
+  );
+});
+
+// Why: a stop with no way back costs the ticket. What a resume can't bring back must be said, not found out later.
+test("resume lets the stopped run go on and says what is lost, and refuses without one", async (t) => {
+  const working = await setup(t);
+  const nothing = await working.run("resume", "item-1");
+  assert.equal(nothing.status, 1);
+  assert.match(nothing.stderr, /no such stopped run/);
+  assert.match(
+    (await working.run("stop", "item-1")).stdout,
+    /Let the run go on with: .* resume item-1 or end .* cancel item-1$/m,
+  );
+  const { run, observed } = await setup(t, "run-stopped");
+  assert.equal((await run("resume", "item-1", "run-other")).status, 1);
+  const resumed = await run("resume", "item-1");
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.match(resumed.stdout, /files and commits from before the stop are lost/);
+  assert.deepEqual(
+    (await observed()).writes.map(({ operationName, payload }) => [operationName, payload]),
+    [["ResumeWork", { target: { variant: "run", runId: "run-1" } }]],
   );
 });
 

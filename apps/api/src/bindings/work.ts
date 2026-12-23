@@ -4,6 +4,7 @@ import {
   type RunId,
   validateCancelWork,
   validateItemId,
+  validateResumeWork,
   validateStopWork,
   validateWorkListInput,
   type WorkList,
@@ -120,7 +121,7 @@ const OVER = ["delivered", "failed", "closed", "cancelled"];
 function progressOf(
   { projectId }: ProjectContext,
   itemId: ItemId,
-  { item }: Work,
+  { item, runs }: Work,
   { change, waitsForSlot }: Outside,
 ): WorkProgress {
   const { pullRequest, wait } = change ?? { pullRequest: { variant: "none" } as const };
@@ -132,7 +133,10 @@ function progressOf(
         ? { kind: "run_slot" }
         : wait && waitsNow(wait, item)
           ? { kind: wait.kind, ...(wait.reason !== undefined && { reason: wait.reason }) }
-          : undefined;
+          : // A run that was stopped does nothing until a person lets it go on or ends the item.
+            item.status === "running" && runs.some(({ phase }) => phase === "stopped")
+            ? { kind: "resume" }
+            : undefined;
   return {
     projectId,
     itemId,
@@ -201,7 +205,10 @@ function shown({
   };
 }
 
-/** Reads items, stops a run and cancels work. Every other command on an item stays unregistered, so clients say so. */
+/**
+ * Reads items, stops a run, lets a stopped one go on and cancels work. Every other command on an item stays
+ * unregistered, so clients say so.
+ */
 export function workBindings(db: Repositories, servingBuild: string): readonly Binding[] {
   const read =
     <T>(answer: (context: ProjectContext, itemId: ItemId, work: Work, outside: Outside) => T): Handler =>
@@ -217,7 +224,7 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
 
   /** Stores the command with its delivery to the item's workflow, which decides. */
   const control =
-    (operation: "StopWork" | "CancelWork", variant: "stop" | "cancel"): Handler =>
+    (operation: "StopWork" | "ResumeWork" | "CancelWork", variant: "stop" | "resume" | "cancel"): Handler =>
     async (caller, input, { projectId, id }) => {
       const context = await openForOwner(db, caller, projectId);
       if (!context || !validateItemId(id) || !(await readWork(context, id))) return undefined;
@@ -230,12 +237,13 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
         ({ runId } = payload);
         content = { runId };
       } else {
-        if (!validateCancelWork(payload)) throw new Error("Invalid command");
+        if (!(variant === "resume" ? validateResumeWork : validateCancelWork)(payload))
+          throw new Error("Invalid command");
         if (payload.target.variant === "run") ({ runId } = payload.target);
         content = { target: { ...payload.target } };
       }
       const request = commandRequest(operation, id, command, content, servingBuild);
-      const reason = validateCancelWork(payload) ? payload.reason : undefined;
+      const reason = variant === "cancel" && validateCancelWork(payload) ? payload.reason : undefined;
       return storeCommand(
         acceptCommand(
           context,
@@ -270,6 +278,7 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
     ["GetWorkReason", read(reasonOf)],
     ["GetWorkProgress", read(progressOf)],
     ["StopWork", control("StopWork", "stop")],
+    ["ResumeWork", control("ResumeWork", "resume")],
     ["CancelWork", control("CancelWork", "cancel")],
   ];
 }

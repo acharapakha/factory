@@ -35,7 +35,14 @@ import {
   taskTransition,
   type WorkEffect,
 } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, condition, ParentClosePolicy, uuid4, WorkflowIdReusePolicy } from "@temporalio/workflow";
+import {
+  ApplicationFailure,
+  condition,
+  ParentClosePolicy,
+  patched,
+  uuid4,
+  WorkflowIdReusePolicy,
+} from "@temporalio/workflow";
 import { commandRefusal, isOver, leaseRelease, runEnded } from "./decisions.ts";
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
@@ -406,6 +413,7 @@ export class ItemRun {
     const { runs, tasks } = this.state;
     const assignmentId = runs[runId];
     delete runs[runId];
+    this.#notStopped(runId);
     const task = assignmentId && tasks[assignmentId];
     // The item has one profile for a task, so a successor would meet the provider the run just had to leave.
     if (task && "runId" in task && task.runId === runId && outcome?.variant === "superseded") {
@@ -422,6 +430,13 @@ export class ItemRun {
       const detail = endedBy(error, type)?.details?.[0];
       if (task && "runId" in task && task.runId === runId && typeof detail === "string") {
         this.state.unfinishable = `${type}:${detail}`;
+        return;
+      }
+    }
+    // Only a resumed run fails like this. The agent did nothing wrong, so the reason must not blame it.
+    for (const type of ["provision_failed", "auth_isolation_unsupported"] as const) {
+      if (task && "runId" in task && task.runId === runId && endedBy(error, type)) {
+        this.state.unfinishable = `run_not_resumed:${type}`;
         return;
       }
     }
@@ -586,6 +601,10 @@ export class ItemRun {
 
   // Owner commands
 
+  #notStopped(runId: RunId): void {
+    this.state.stoppedRuns = this.state.stoppedRuns.filter((stopped) => stopped !== runId);
+  }
+
   /** Reserves the key before anything is awaited, so Updates that share it share one execution and its answer. */
   async submit(command: OwnerCommand): Promise<OwnerCommandDisposition> {
     const { commands } = this.state;
@@ -615,6 +634,12 @@ export class ItemRun {
     const reason = "reasonRef" in command ? command.reasonRef : undefined;
     const cause: Cause = { commandKey: command.commandKey, ...(reason === undefined ? {} : { reason }) };
     if ("runId" in command && command.runId !== undefined) {
+      this.#notStopped(command.runId);
+      if (command.variant === "stop") state.stoppedRuns = [...state.stoppedRuns, command.runId];
+      // A resume names the revision it was decided on, so one from before this stop must not undo it. Stored first:
+      // whoever sees the run stopping also sees the new revision.
+      if (command.variant === "stop" && patched("stop-raises-revision"))
+        await this.#record(state.item, { commandKey: command.commandKey });
       return this.commandRun(command.runId, command.variant, cause);
     }
     switch (command.variant) {

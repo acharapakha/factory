@@ -143,7 +143,7 @@ test("a member sees the tracker's tickets, and a stranger does not", async (t) =
 });
 
 // Why: the exact end and the wait for CI are what the owner acts on, and a cancel must reach the workflow as asked.
-test("status and reason follow the stored item, and stop and cancel are handed to its workflow", async (t) => {
+test("status and reason follow the stored item, and stop, resume and cancel are handed to its workflow", async (t) => {
   const { start, owner, context, projectId, actor, asOwner } = await setup(t);
   const id = (await start("one")).resultingRef?.id;
   assert.ok(validateItemId(id));
@@ -198,13 +198,21 @@ test("status and reason follow the stored item, and stop and cancel are handed t
   assert.equal(work.lastTransitionAt, last.at.toISOString());
   assert.deepEqual(await owner.getWorkReason(id), { projectId, itemId: id, ciWaitUntil });
 
-  const [stopId, cancelId, runId]: unknown[] = ["stop-1", "cancel-1", "run-1"];
-  assert.ok(validateCommandId(stopId) && validateCommandId(cancelId) && validateRunId(runId));
+  const [stopId, resumeId, cancelId, runId]: unknown[] = ["stop-1", "resume-1", "cancel-1", "run-1"];
+  assert.ok(validateCommandId(stopId) && validateCommandId(resumeId) && validateCommandId(cancelId));
+  assert.ok(validateRunId(runId));
   const stopped = await owner.stopWork(id, {
     commandId: stopId,
     schemaId: "urn:factory:work:StopWork:1",
     payload: { runId },
   });
+  const resumed = await owner.resumeWork(id, {
+    commandId: resumeId,
+    schemaId: "urn:factory:work:ResumeWork:1",
+    expectedRevision: "2",
+    payload: { target: { variant: "run", runId } },
+  });
+  assert.equal(resumed.disposition, "accepted");
   const cancelled = await owner.cancelWork(id, {
     commandId: cancelId,
     schemaId: "urn:factory:work:CancelWork:1",
@@ -219,6 +227,13 @@ test("status and reason follow the stored item, and stop and cancel are handed t
   const sent = (variant: string) => rows.find((row) => JSON.stringify(row.payload).includes(`"${variant}"`));
   const common = { projectId, itemId: id };
   assert.deepEqual(sent("stop")?.payload, { variant: "stop", commandKey: sent("stop")?.key, runId, ...common });
+  assert.deepEqual(sent("resume")?.payload, {
+    variant: "resume",
+    commandKey: sent("resume")?.key,
+    expectedRevision: "2",
+    runId,
+    ...common,
+  });
   assert.deepEqual(sent("cancel")?.payload, {
     variant: "cancel",
     commandKey: sent("cancel")?.key,
@@ -445,6 +460,28 @@ test("the list pages through every started item, newest first, and only for its 
     await assert.rejects(owner.listWork({ cursor: wrong }), problem("invalid_request"));
 });
 
+// Why: nothing goes on after a stop until a person acts. Without a word of that, the item looks as if it were at work.
+test("the progress of an item says that a stopped run waits to be let go on", async (t) => {
+  const project = await setup(t);
+  const { start, owner, asOwner } = project;
+  const id = (await start("one")).resultingRef?.id ?? "";
+  const { runId } = await startRun(project, "one", { item: id.slice("item-".length) });
+  const kind = async (phase: string) => {
+    await asOwner("update public.run_fences set run_state=$2 where run_id=$1", [
+      runId,
+      JSON.stringify({ runId, tag: phase }),
+    ]);
+    const { waitsFor } = await owner.getWorkProgress(id);
+    // The list has to say it, too: it is where the owner sees that an item needs somebody.
+    assert.deepEqual((await owner.listWork()).items[0]?.progress.waitsFor, waitsFor);
+    return waitsFor?.kind;
+  };
+  assert.equal(await kind("idle"), undefined);
+  assert.equal(await kind("stopped"), "resume");
+  await asOwner("update public.items_projection set status='stopping' where item_id=$1", [id]);
+  assert.equal(await kind("stopped"), undefined);
+});
+
 /** One item whose workflow no longer answers, and the owner's cancels of it. */
 async function lostItem(t: TestContext) {
   const project = await setup(t);
@@ -636,7 +673,7 @@ test("the owner sees agent time and tokens of an item, and how many turns have n
 });
 
 // Why: a member may look. What spends the owner's money or ends the owner's work is the owner's to decide.
-test("a member reads items and can't start, stop or cancel one", async (t) => {
+test("a member reads items and can't start, stop, resume or cancel one", async (t) => {
   const { start, member } = await setup(t);
   const id = (await start("one")).resultingRef?.id ?? "";
   assert.equal((await member.getWorkStatus(id)).status, "received");
@@ -645,6 +682,13 @@ test("a member reads items and can't start, stop or cancel one", async (t) => {
   for (const command of [
     () => start(commandId, "EX-2", "member"),
     () => member.stopWork(id, { commandId, schemaId: "urn:factory:work:StopWork:1", payload: { runId } }),
+    () =>
+      member.resumeWork(id, {
+        commandId,
+        schemaId: "urn:factory:work:ResumeWork:1",
+        expectedRevision: "0",
+        payload: { target: { variant: "run", runId } },
+      }),
     () =>
       member.cancelWork(id, {
         commandId,

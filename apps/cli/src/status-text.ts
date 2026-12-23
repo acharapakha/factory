@@ -111,6 +111,8 @@ function waitTold({ reason: { ciWaitUntil }, progress, project, work }: Facts, n
         `the factory asks again${until}.${nobody} If this lasts, check the connection and the login's rights.`,
       ];
     case undefined:
+    // The stopped run says it below, with the commands.
+    case "resume":
       break;
     default:
       return [
@@ -179,10 +181,9 @@ function agentTold({ work: { tasks, itemId }, project }: Facts, stageId: string,
     case "stopping":
       return [`The agent's run on ${work} is being stopped.`, "what follows depends on why it was stopped."];
     case "stopped":
-      // A stopped run waits for a command, and the factory offers none yet that lets it go on.
       return [
         `The agent's run on ${work} was stopped. It doesn't go on by itself.`,
-        `somebody has to cancel the item. The factory can't let a stopped run go on yet.\n  End the item now: ${commandLine(project, "cancel", itemId)}`,
+        `somebody has to let it go on or end the item. If the agent hadn't finished this step, it starts the step again and its work so far is lost.\n  Let it go on: ${commandLine(project, "resume", itemId)}\n  End the item now: ${commandLine(project, "cancel", itemId)}`,
       ];
     case "cancelled":
     case "failed":

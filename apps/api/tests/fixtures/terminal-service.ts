@@ -287,6 +287,7 @@ export function terminalFixture(scenario: string) {
         const url = "https://github.com/example-org/example-repo/pull/12";
         const mergeRevision = "4".repeat(40);
         const known: Record<string, object> = {
+          "run-stopped": { pullRequest: { variant: "none" }, waitsFor: { kind: "resume" } },
           "ci-wait": { pullRequest: { ...pull, url }, waitsFor: { kind: "checks", reason: "ci_never_started" } },
           "red-wait": {
             pullRequest: { ...pull, url },
@@ -392,6 +393,7 @@ export function terminalFixture(scenario: string) {
       },
     ],
     write("StopWork"),
+    write("ResumeWork"),
     write("CancelWork"),
     [
       "GetApproval",
