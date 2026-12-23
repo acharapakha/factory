@@ -409,6 +409,8 @@ export type { UpdateMachineSettings } from "./types/settings/UpdateMachineSettin
 export type { UpdateProjectSettings } from "./types/settings/UpdateProjectSettings.ts";
 export type { UpdateUserSettings } from "./types/settings/UpdateUserSettings.ts";
 export type { VerifySettingsChallenge } from "./types/settings/VerifySettingsChallenge.ts";
+export type { BaseJoin } from "./types/ship/BaseJoin.ts";
+export type { BaseJoinRequest } from "./types/ship/BaseJoinRequest.ts";
 export type { ChangeSummary } from "./types/ship/ChangeSummary.ts";
 export type { CriticalMark } from "./types/ship/CriticalMark.ts";
 export type { GateAssessment } from "./types/ship/GateAssessment.ts";
@@ -956,6 +958,8 @@ export {
   validateUpdateUserSettings,
 } from "./validators/settings-write.js";
 export {
+  validateBaseJoin,
+  validateBaseJoinRequest,
   validateChangeSummary,
   validateCriticalMark,
   validateGateAssessment,

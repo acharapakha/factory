@@ -2467,6 +2467,18 @@
       "major": 1,
       "digest": "sha256:3cb0e9bdd477cf61e8334355071984045bf98315602351d1a64d694085a352e5"
     },
+    "urn:factory:ship:BaseJoin:1": {
+      "family": "ship",
+      "name": "BaseJoin",
+      "major": 1,
+      "digest": "sha256:f5761ec72f98d0dd5053771c5c7291c3c58c5034f3665cc85493c1e5a1039554"
+    },
+    "urn:factory:ship:BaseJoinRequest:1": {
+      "family": "ship",
+      "name": "BaseJoinRequest",
+      "major": 1,
+      "digest": "sha256:cf7e9a65ae7093d4180b5653509c01a7f0ebdf635585d3bbb9c4437c3e8f7dd5"
+    },
     "urn:factory:ship:ChangeSummary:1": {
       "family": "ship",
       "name": "ChangeSummary",
@@ -3150,6 +3162,26 @@
       "authority": "policyDecision",
       "evidence": ["GateAssessed"],
       "failures": ["invalid_request", "POLICY_STORE_UNAVAILABLE"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "gate.joinBase.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:ship:BaseJoinRequest:1",
+      "inputDigest": "sha256:cf7e9a65ae7093d4180b5653509c01a7f0ebdf635585d3bbb9c4437c3e8f7dd5",
+      "output": ["urn:factory:ship:BaseJoin:1"],
+      "outputDigests": {
+        "urn:factory:ship:BaseJoin:1": "sha256:f5761ec72f98d0dd5053771c5c7291c3c58c5034f3665cc85493c1e5a1039554"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["BaseJoined"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },

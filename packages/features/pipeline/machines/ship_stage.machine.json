@@ -1,9 +1,10 @@
 {
-  "description": "Ship stage of a work item: each pass plans the operation for the current head, gets the owner's approval, sends its steps and waits for CI before the merge. A finding leaves the stage and routing decides where it leads",
+  "description": "Ship stage of a work item: each pass plans the operation for the current head, gets the owner's approval, sends its steps and waits for CI before the merge. A target branch that moved before anything was sent is joined with the change, a few times at most, and the pass starts again. A revoked runtime starts the pass again as long as nothing was sent, and lets a join end first. The accepted merge is recorded whatever happens to the runtime. An item has at most one open approval: the request for the next one closes the one before, and the gate always hears of that one. A finding leaves the stage and routing decides where it leads",
   "initial": "planning",
   "states": [
     "planning",
     "assessing",
+    "joining",
     "awaiting_approval",
     "dispatching",
     "awaiting_ci",
@@ -28,6 +29,10 @@
     "ci_pending",
     "merge_denied",
     "target_moved",
+    "base_joined",
+    "join_refused",
+    "join_failed",
+    "runtime_revoked",
     "operation_stopped",
     "all_steps_verified",
     "wait_ended",
@@ -66,6 +71,32 @@
     {
       "from": "assessing",
       "event": "gate_unusable",
+      "to": "escalated"
+    },
+    {
+      "from": "assessing",
+      "event": "target_moved",
+      "to": "joining",
+      "guard": "may_join"
+    },
+    {
+      "from": "assessing",
+      "event": "target_moved",
+      "to": "finding"
+    },
+    {
+      "from": "joining",
+      "event": "base_joined",
+      "to": "planning"
+    },
+    {
+      "from": "joining",
+      "event": "join_refused",
+      "to": "finding"
+    },
+    {
+      "from": "joining",
+      "event": "join_failed",
       "to": "escalated"
     },
     {
@@ -118,7 +149,48 @@
     {
       "from": "dispatching",
       "event": "target_moved",
+      "to": "joining",
+      "guard": "may_join"
+    },
+    {
+      "from": "dispatching",
+      "event": "target_moved",
       "to": "finding"
+    },
+    {
+      "from": "planning",
+      "event": "runtime_revoked",
+      "to": "planning"
+    },
+    {
+      "from": "assessing",
+      "event": "runtime_revoked",
+      "to": "planning"
+    },
+    {
+      "from": "joining",
+      "event": "runtime_revoked",
+      "to": "planning"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "runtime_revoked",
+      "to": "planning"
+    },
+    {
+      "from": "dispatching",
+      "event": "runtime_revoked",
+      "to": "planning"
+    },
+    {
+      "from": "awaiting_ci",
+      "event": "runtime_revoked",
+      "to": "planning"
+    },
+    {
+      "from": "reassessing",
+      "event": "runtime_revoked",
+      "to": "planning"
     },
     {
       "from": "dispatching",

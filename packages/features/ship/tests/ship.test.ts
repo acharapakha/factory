@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ActivityContractError, validateContract } from "@acharapakha/factory-contracts";
+import { ActivityContractError, validateContract, validateId } from "@acharapakha/factory-contracts";
 import {
   approvalScopeDigest,
   digest,
@@ -8,7 +8,7 @@ import {
   verifyApprovalScopeDigest,
   verifyStepScopeDigest,
 } from "@acharapakha/factory-contracts/digest";
-import { type ShipSnapshot, takenBack } from "../src/activities/index.ts";
+import { clashReason, lastJoin, type ShipSnapshot, takenBack } from "../src/activities/index.ts";
 import { base, completed, fixture, head, merged, Store, stage } from "./fixture.ts";
 
 // Why: replay must not publish twice and rework must not inherit an old approval.
@@ -27,6 +27,9 @@ test("plans pin the original request, key the operation by head and base, and up
   const same = await plan({ ...stage, requestId: "again" });
   assert.equal(same.proposal.operationKey, proposal.operationKey);
   assert.equal(same.proposal.inputDigest, proposal.inputDigest);
+  // Two passes can join to the same commit. The broker would refuse the second one under the first one's operation.
+  const later = await plan({ ...stage, traversalId: "later", requestId: "later" });
+  assert.notEqual(later.proposal.operationKey, proposal.operationKey);
   assert.ok(store.source);
   const { source } = store;
   store.source = { ...source, baseRevision: merged };
@@ -868,4 +871,37 @@ test("an earlier no is passed on, and a mark that can't be trusted leaves it unk
   ])
     assert.equal(await lost, "unknown");
   assert.equal(await takenBack({ approval: async () => null, shipRecords: async () => [] }, "gone"), "unknown");
+});
+
+// Why: a ticket can pass the ship stage more than once. A join of an earlier pass is of work that was done again since.
+test("a pass ships its own last join, and an earlier pass counts only for the number", async () => {
+  const [from, before, now] = ["a", "b", "c"].map((digit) => digit.repeat(40));
+  assert.ok(from && before && now);
+  const body = (number: number, traversalId: string, headRevision: string) => ({
+    request: { traversalId, number },
+    result: { variant: "joined" },
+    joined: { from, previousBase: before, baseRevision: now, headRevision, mirror: `item.${number}` },
+  });
+  const unmoved = { request: { traversalId: "second", number: 4 }, result: { variant: "unmoved" } };
+  const records = [body(3, "second", "3"), body(2, "second", "2"), unmoved, body(1, "first", "1")];
+  const last = (traversalId: string) =>
+    lastJoin(
+      { shipRecords: async (_kind, itemId) => (itemId === "item" ? records : []) },
+      {
+        itemId: "item",
+        traversalId,
+      },
+    );
+  assert.equal((await last("second"))?.headRevision, "3");
+  assert.equal((await last("first"))?.headRevision, "1");
+  assert.equal(await last("third"), null);
+});
+
+// Why: the reason is the only place where status names the files, and it must stay a valid identifier for any name.
+test("a clash names its files as far as they fit", () => {
+  assert.equal(clashReason(["src/a.ts", "b c.md"]), "base_clash:src_a.ts:b_c.md");
+  const many = clashReason(Array.from({ length: 40 }, (_, at) => `packages/some/folder/file-${at}.ts`));
+  assert.match(many, /^base_clash:packages_some_folder_file-0\.ts:.*:and_\d+_more$/);
+  for (const reason of [many, clashReason(["\u00e4", "x".repeat(300)]), clashReason(["../\n:evil"])])
+    assert.ok(validateId(reason), reason);
 });

@@ -10,11 +10,12 @@ import {
   pullRequestText,
 } from "@acharapakha/factory-features/broker/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
-import type { ShipResolver } from "@acharapakha/factory-features/ship/activities";
+import { joinedMirrors, lastJoin, type ShipResolver } from "@acharapakha/factory-features/ship/activities";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
 import { approverStillCounts, criticalFacts } from "./critical.ts";
+import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
 
-export interface ShippingOptions {
+export interface ShippingOptions extends Pick<JoiningOptions, "files" | "scanner" | "updateSource" | "report"> {
   readonly projectId: ProjectId;
   readonly machineId: string;
   readonly dataRoot: string;
@@ -58,12 +59,13 @@ export function shipping({
   service,
   criticalPaths,
   passthrough,
-}: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts"> {
+  ...joining
+}: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts" | "join"> {
   const { repoId, baseRef, connectorInstanceId, place } = repository;
   const repo = { ...place.repo, defaultBranch: baseRef };
 
   /** The change of the last stage that ran before this traversal, and the host's sealed mirror of its commit. */
-  async function changeOf(itemId: string | undefined, traversalId: string | undefined, read: Reads) {
+  async function finishedChange(itemId: string | undefined, traversalId: string | undefined, read: Reads) {
     const [item, intake] = itemId ? await Promise.all([read.item(itemId), read.intake(itemId)]) : [];
     if (!itemId || !item || intake?.repository !== repoId || !intake.baseRevision) return null;
     const at = item.route.findIndex((step) => step.traversalId === traversalId);
@@ -86,7 +88,22 @@ export function shipping({
     }
     return null;
   }
-  type Change = NonNullable<Awaited<ReturnType<typeof changeOf>>>;
+  type Change = NonNullable<Awaited<ReturnType<typeof finishedChange>>>;
+  /** What ships: the finished change, or the last commit that joined it with a target branch that moved. */
+  async function changeOf(
+    itemId: string | undefined,
+    traversalId: string | undefined,
+    read: Reads,
+  ): Promise<Change | null> {
+    const finished = await finishedChange(itemId, traversalId, read);
+    const joined = finished && traversalId ? await lastJoin(read, { itemId: finished.itemId, traversalId }) : null;
+    if (!finished || !joined) return finished;
+    const { from, baseRevision, headRevision, mirror } = joined;
+    const summary = await read.changeSummary(finished.itemId, headRevision);
+    if (from !== finished.headRevision || summary?.baseRevision !== baseRevision) return null;
+    const mirrorPath = join(copiesOf(dataRoot, projectId), mirror);
+    return { ...finished, summary, headRevision, baseRevision, mirrorPath };
+  }
   /**
    * Read again each time, so the approval covers what is pushed. A failed read is no answer, also when the mirror
    * can't be reached. The workflow asks again for two hours.
@@ -103,6 +120,11 @@ export function shipping({
     if (!settings) throw new StorageRefusal("invalid_request", "the project has no settings on this machine");
     return settings;
   }
+  // A push lets a protected file through because the gate names it. So both must go by the same paths.
+  async function protectedNow(read: Reads, own: readonly string[]) {
+    const layer = await read.settingsLayer({ layer: "project", subjectId: projectId });
+    return [...new Set([...own, ...(layer?.values["policy.protected_paths"] ?? [])])];
+  }
   const evidenceOf = ({ diffRef, diffDigest, labels }: ChangeSummary) => ({
     variant: "diff" as const,
     digest: diffDigest,
@@ -118,6 +140,29 @@ export function shipping({
   });
 
   return {
+    async join({ itemId, traversalId }, read) {
+      const finished = await finishedChange(itemId, traversalId, read);
+      if (!finished) return null;
+      const { snapshot } = await settingsNow(read);
+      const { headRevision, baseRevision, mirrorPath, summary } = finished;
+      const change = {
+        itemId,
+        branch: branchOf(itemId),
+        mirrorPath,
+        baseRevision,
+        headRevision,
+        latestBase: (await lastJoin(read, { itemId, traversalId }))?.baseRevision ?? baseRevision,
+        labels: summary.labels,
+        protectedPaths: await protectedNow(read, snapshot.values["policy.protected_paths"]),
+      };
+      const leftOver: string[] = [];
+      for (const { name, itemId: owner, old } of await copies(dataRoot, projectId)) {
+        const status = (await read.item(owner))?.status;
+        const over = status === "closed" || status === "failed" || status === "cancelled";
+        if (over || (old && !(await joinedMirrors(read, owner)).has(name))) leftOver.push(name);
+      }
+      return () => joinChange({ ...joining, projectId, dataRoot, repository }, change, leftOver);
+    },
     async source({ itemId, traversalId }, read) {
       const change = await changeOf(itemId, traversalId, read);
       if (!change) return null;
@@ -155,10 +200,7 @@ export function shipping({
       const change = await changeOf(itemId, traversalId, read);
       const { snapshot, snapshotId } = await settingsNow(read);
       const { values, policyVersion } = snapshot;
-      // A push lets a protected file through because the gate names it here. So both must go by the same paths.
-      const layer = await read.settingsLayer({ layer: "project", subjectId: projectId });
-      const added = layer?.values["policy.protected_paths"] ?? [];
-      const protectedPaths = [...new Set([...values["policy.protected_paths"], ...added])];
+      const protectedPaths = await protectedNow(read, values["policy.protected_paths"]);
       const mergePolicy = workTypes.find(({ definition }) => definition.typeId === change?.item.workType)?.mergePolicy;
       const current = change?.headRevision === source.headRevision ? change : null;
       return {

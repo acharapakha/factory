@@ -1,5 +1,6 @@
 import { ActivityContractError, implementActivity, registerActivities } from "@acharapakha/factory-contracts";
 import { accept } from "./accept.ts";
+import { alive } from "./alive.ts";
 import { assess } from "./assess.ts";
 import type { GateHost } from "./bind.ts";
 import { planShip } from "./plan.ts";
@@ -8,6 +9,7 @@ import type { ShipStore } from "./types.ts";
 /** Tells the app which changed files need their texts in the gate's facts. */
 export { contentMatters } from "@acharapakha/factory-domain/policy";
 export type { GateHost } from "./bind.ts";
+export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, lastJoin } from "./join.ts";
 export { takenBack } from "./mark.ts";
 export { acceptedLookup, type ShipResolver, shipStore } from "./store.ts";
 export type { AssessmentRecord, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
@@ -19,6 +21,7 @@ export function shipActivities(store: ShipStore, host: GateHost) {
         throw new ActivityContractError("invalid_request", "gate.planShip.v1", ["acceptedRevisionRef"]);
       return store.plan(input, (source) => planShip(input, source));
     }),
+    implementActivity("gate.joinBase.v1", async (input) => alive(() => store.join(input))),
     implementActivity("gate.assess.v1", (input) => assess(store, host, input)),
     implementActivity("gate.recordAccepted.v1", (input) => accept(store, input)),
   ]);

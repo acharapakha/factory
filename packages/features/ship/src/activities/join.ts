@@ -1,0 +1,111 @@
+// A finished change whose target branch moved before the push is joined with it. The result is another commit, so the
+// next plan, assessment and approval are new. Nothing that was said of the earlier commit counts for this one.
+import { type BaseJoin, type BaseJoinRequest, type ChangeSummary, validateId } from "@acharapakha/factory-contracts";
+import type { Reads } from "@acharapakha/factory-platform-db";
+import { recordId } from "./identity.ts";
+
+/** What the join made. `reason` and `files` say why there is none. */
+export type JoinOutcome =
+  | {
+      readonly variant: "joined";
+      /** The commit of the finished change and what it began with. */
+      readonly from: string;
+      readonly previousBase: string;
+      /** The name of the checked copy that holds the joined commit. */
+      readonly mirror: string;
+      readonly summary: ChangeSummary;
+      /** Removes the copy when another attempt's join was stored instead. */
+      discard(): Promise<void>;
+    }
+  | { readonly variant: "unmoved" }
+  | { readonly variant: "refused"; readonly reason: string; readonly files?: readonly string[] };
+
+/** The change that ships instead of the finished one. */
+export interface JoinedChange {
+  readonly number: number;
+  readonly from: string;
+  readonly previousBase: string;
+  readonly baseRevision: string;
+  readonly headRevision: string;
+  readonly mirror: string;
+}
+
+export interface JoinRecord {
+  readonly request: BaseJoinRequest;
+  readonly result: BaseJoin;
+  readonly joined?: Omit<JoinedChange, "number">;
+  /** Every file that both sides changed. The reason has room for a few only. */
+  readonly files?: readonly string[];
+}
+
+const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+/** One record for each number, so the storage itself refuses a second join with it. */
+export const joinId = ({ itemId, number }: Pick<BaseJoinRequest, "itemId" | "number">) =>
+  recordId([itemId, "join", number]);
+
+/** Only this feature writes these, so a body that differs is damaged. */
+function joinedIn(body: unknown, traversalId: string): JoinedChange | null {
+  if (!record(body) || !record(body.result) || !record(body.request)) throw new Error("Invalid join");
+  if (body.result.variant !== "joined" || body.request.traversalId !== traversalId) return null;
+  const { joined, request } = body;
+  const { number } = request;
+  if (typeof number !== "number" || !record(joined)) throw new Error("Invalid join");
+  const { from, previousBase, baseRevision, headRevision, mirror } = joined;
+  if (
+    !validateId(from) ||
+    !validateId(previousBase) ||
+    !validateId(baseRevision) ||
+    !validateId(headRevision) ||
+    !validateId(mirror)
+  )
+    throw new Error("Invalid join");
+  return { number, from, previousBase, baseRevision, headRevision, mirror };
+}
+
+/**
+ * The last join in this pass through the ship stage, if it had one. An earlier pass shipped another change of the item.
+ * Its joins count only for the number, which goes on over the whole item.
+ */
+export async function lastJoin(
+  read: Pick<Reads, "shipRecords">,
+  { itemId, traversalId }: { readonly itemId: string; readonly traversalId: string },
+): Promise<JoinedChange | null> {
+  const joins = (await read.shipRecords("joined", itemId)).flatMap((body) => joinedIn(body, traversalId) ?? []);
+  return joins.reduce<JoinedChange | null>((last, next) => (last && last.number > next.number ? last : next), null);
+}
+
+/** The copies that a stored join of the item names. Every other one was left by an attempt that didn't get that far. */
+export async function joinedMirrors(read: Pick<Reads, "shipRecords">, itemId: string): Promise<ReadonlySet<unknown>> {
+  const bodies = await read.shipRecords("joined", itemId);
+  return new Set(bodies.map((body) => record(body) && record(body.joined) && body.joined.mirror));
+}
+
+/** The record of what `outcome` says. A joined commit's summary is stored beside it. */
+export function joinRecord(request: BaseJoinRequest, outcome: JoinOutcome): JoinRecord {
+  if (outcome.variant === "unmoved") return { request, result: { variant: "unmoved" } };
+  if (outcome.variant === "refused") {
+    const { reason, files } = outcome;
+    return { request, result: { variant: "refused", reason }, ...(files && { files }) };
+  }
+  const { from, previousBase, mirror, summary } = outcome;
+  const { baseRevision, headRevision } = summary;
+  return {
+    request,
+    result: { variant: "joined", headRevision, baseRevision },
+    joined: { from, previousBase, baseRevision, headRevision, mirror },
+  };
+}
+
+/** Names the files as far as they fit. A reason has to be a plain identifier, and the names come from the change. */
+export function clashReason(files: readonly string[]): string {
+  const names = [...new Set(files.map((file) => file.replace(/[^A-Za-z0-9._~-]+/g, "_").replace(/^_+|_+$/g, "")))];
+  const more = (count: number) => (count > 0 ? `:and_${count}_more` : "");
+  let shown = names.length;
+  const code = () =>
+    `base_clash${names
+      .slice(0, shown)
+      .map((name) => `:${name}`)
+      .join("")}${more(files.length - shown)}`;
+  while (shown > 0 && code().length > 128) shown -= 1;
+  return code();
+}

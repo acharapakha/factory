@@ -126,7 +126,8 @@ function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource): Ship
   if (expectedOldRevision !== null && !GIT_OBJECT_ID.test(expectedOldRevision)) invalid("expectedOldRevision");
   if (openPr !== null && (!Number.isSafeInteger(openPr) || openPr < 1)) invalid("openPr");
 
-  const operationKey = recordId([projectId, itemId, repository, headRevision, baseRevision]);
+  // The broker keeps the scope of an operation, so another traversal has its own, also for the same commit.
+  const operationKey = recordId([projectId, itemId, traversalId, repository, headRevision, baseRevision]);
   const subject = { system, repository, repo, branch, baseBranch, baseRevision, headRevision, openPr };
   const step = (
     stepId: keyof typeof destinations,

@@ -369,19 +369,38 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
   };
 }
 
+/** Where the first commit was made. Other people's later ones come from there, too. */
+function seedOf(folder: string) {
+  const work = join(folder, "seed");
+  const must = async (...args: string[]) => {
+    const answer = await git(work, ...args);
+    if (answer === undefined) throw new Error(`git ${args[0]} failed`);
+    return answer;
+  };
+  return { work, must };
+}
+
+/** Somebody else's work lands on the default branch. Gives its commit. */
+export async function moveBranch(
+  { folder, repo }: Pick<DiskCodeHostOptions, "folder" | "repo">,
+  files: Readonly<Record<string, string>>,
+): Promise<string> {
+  const { work, must } = seedOf(folder);
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(work, name), text);
+  await must("add", "--all");
+  await must("commit", "--quiet", "--message", "Somebody else's work");
+  await must("push", "--quiet", join(folder, "repository.git"), `HEAD:refs/heads/${repo.defaultBranch}`);
+  return must("rev-parse", "HEAD");
+}
+
 /** Makes the bare repository with one commit on its default branch and gives that commit. */
 export async function seedRepository(
   { folder, repo }: Pick<DiskCodeHostOptions, "folder" | "repo">,
   files: Readonly<Record<string, string>>,
   objectFormat: "sha1" | "sha256",
 ): Promise<string> {
-  const work = join(folder, "seed");
+  const { work, must } = seedOf(folder);
   mkdirSync(work, { recursive: true });
-  const must = async (...args: string[]) => {
-    const answer = await git(work, ...args);
-    if (answer === undefined) throw new Error(`git ${args[0]} failed`);
-    return answer;
-  };
   await must("init", "--quiet", `--object-format=${objectFormat}`, `--initial-branch=${repo.defaultBranch}`);
   for (const [name, text] of Object.entries(files)) writeFileSync(join(work, name), text);
   await must("add", "--all");

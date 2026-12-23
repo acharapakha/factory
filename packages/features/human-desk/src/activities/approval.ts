@@ -7,6 +7,7 @@ import {
   type PipelineApprovalResolved,
   type PolicyApprovalRequest,
   validateApprovalEvidenceBundle,
+  validateCriticalMark,
   validateDigest,
   validateGateAssessment,
 } from "@acharapakha/factory-contracts";
@@ -14,9 +15,11 @@ import type { Clock } from "@acharapakha/factory-contracts/kernel";
 import {
   listOpenApprovals,
   type ProjectContext,
+  type Reads,
   readTogether,
   recordApproval,
   StorageError,
+  StorageRefusal,
 } from "@acharapakha/factory-platform-db";
 import { approvalFact, approvalPolicy } from "../approval-record.ts";
 
@@ -33,14 +36,31 @@ function refuse(reason: string): never {
   throw new ActivityContractError("invalid_request", NAME, [reason]);
 }
 
+const knowsOfNo = (body: object) =>
+  "mark" in body && validateCriticalMark(body.mark) && body.mark.hits.some(({ rule }) => rule === "taken_back");
+
 /** The gate's own record of its assessment, never what the workflow says about it. */
 function reviewOf(body: unknown) {
   if (typeof body !== "object" || body === null) return null;
   if (!("assessment" in body && "bundle" in body && "bindingDigest" in body && "approvalScope" in body)) return null;
   const { assessment, bundle, bindingDigest, approvalScope } = body;
   return validateGateAssessment(assessment) && validateApprovalEvidenceBundle(bundle) && validateDigest(bindingDigest)
-    ? { assessment, bundle, bindingDigest, approvalScope }
+    ? { assessment, bundle, bindingDigest, approvalScope, knowsOfNo: knowsOfNo(body) }
     : null;
+}
+
+/**
+ * The approvals that come before this one, newest first. The gate's assessments name them, also those whose request
+ * never arrived, so an approval that is missing here is a later one.
+ */
+async function earlierOnes(read: Pick<Reads, "shipRecords">, previous: string | undefined): Promise<string[]> {
+  const ids: string[] = [];
+  for (let id = previous; id !== undefined && !ids.includes(id); ) {
+    ids.push(id);
+    const [assessed] = await read.shipRecords("assessment", id);
+    id = reviewOf(assessed)?.assessment.previousApprovalId;
+  }
+  return ids;
 }
 
 async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest): Promise<ApprovalRef> {
@@ -52,14 +72,13 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
   const { approvalId, scopeDigest } = approvalScope;
   const ctx = await deps.context(projectId);
 
-  const { stored, review, effect, previous } = await readTogether(ctx, async (read) => {
+  const { stored, review, effect, earlier } = await readTogether(ctx, async (read) => {
     const record = reviewOf((await read.shipRecord("assessment", authorizationRef))?.body);
-    const before = record?.assessment.previousApprovalId;
     return {
       stored: await read.approval(approvalId),
       review: record,
       effect: await read.effect(proposalRef),
-      previous: before === undefined ? null : await read.approval(before),
+      earlier: await earlierOnes(read, record?.assessment.previousApprovalId),
     };
   });
   // A repeat is answered from what is stored: the operation may have moved on since.
@@ -84,8 +103,6 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
     !isDeepStrictEqual(effect.proposal.scope, scope)
   )
     return refuse("the operation is not the one that was assessed");
-  // Only a voided approval is replaced. One that was used up stands on its own.
-  const replaced = previous?.state.tag === "voided" ? previous.state.scope.approvalId : undefined;
   const { actor, servingBuild } = deps;
   const correlationId = authorizationRef;
   try {
@@ -99,6 +116,12 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
       },
       approvalPolicy,
       async ({ area, labelCursor }) => {
+        const before = await area.replace(itemId, earlier);
+        // A no that came after the assessment is in no mark, so this approval would forget it.
+        const saidNo = before?.tag === "denied" || (before?.tag === "voided" && before.cause === "revoked");
+        if (saidNo && !review.knowsOfNo) throw new StorageRefusal("late_answer", "the owner said no meanwhile");
+        // One that was denied or used up stands on its own.
+        const replaced = before?.tag === "voided" ? before.scope.approvalId : undefined;
         await area.open({
           scope: approvalScope,
           bindingDigest,

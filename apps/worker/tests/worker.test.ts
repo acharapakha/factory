@@ -48,6 +48,7 @@ describe("apps/worker process startup", () => {
     const own = {
       ...{ FACTORY_PROJECTS: P1, FACTORY_WORKFLOW_BUILD: "build", FACTORY_INSTANCE_ID: "local" },
       ...{ FACTORY_HOST_ID: "host", FACTORY_DATA_ROOT: "/nowhere", FACTORY_SANDBOX_IMAGE: "image" },
+      FACTORY_SCANNER: "/nowhere/scanner",
     };
     const other = "22222222-aaaa-4222-8222-222222222222";
     for (const [settings, reason] of [

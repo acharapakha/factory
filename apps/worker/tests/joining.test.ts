@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { validateProjectId } from "@acharapakha/factory-contracts";
+import { repositoryPath } from "@acharapakha/factory-features/projects/api";
+
+const projectId = "11111111-aaaa-4111-8111-111111111111";
+
+/** Calls the binding, which only the worker's own programs may import, and prints what it answered. */
+const JOIN = `
+  import { copies, joinChange } from "./src/bindings/joining.ts";
+  const { projectId, root, revision, ended, change } = JSON.parse(process.env.GIVEN);
+  const lines = [];
+  const run = (latestBase, updated) => joinChange({
+    projectId, dataRoot: root, repository: { repoId: "repo", baseRef: "main" },
+    files: { put: async () => { throw new Error("a clash stores nothing"); } },
+    scanner: { scan: async () => ({ ok: true, value: [] }) },
+    updateSource: async () => updated,
+    report: (line) => lines.push(line),
+  }, { ...change, latestBase, protectedPaths: [] }, [ended]);
+  const moved = { ok: true, value: { repository: "repo", baseRevision: revision } };
+  const items = (await copies(root, projectId)).map(({ itemId, name, old }) => [itemId, name, old]).sort();
+  const clash = await run(change.baseRevision, moved);
+  const again = await run(revision, moved);
+  const gone = await run(change.baseRevision, { ok: false, error: "not_found" });
+  console.log(JSON.stringify({ items, clash, lines, again, gone }));
+`;
+
+// Why: the reason of an ended ticket has room for a few files only, so the factory's output must have them all. And
+// what is removed is chosen by name in a folder of the owner's machine, so nothing else may ever match.
+test("the worker joins in its own folder, reports every file of a clash and removes only copies that were named", async (t) => {
+  assert.ok(validateProjectId(projectId));
+  const root = mkdtempSync(join(tmpdir(), "joining-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, "source");
+  mkdirSync(source);
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync(
+      "git",
+      ["-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "core.hooksPath=/dev/null", ...args],
+      {
+        cwd,
+        encoding: "utf8",
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+      },
+    ).trim();
+  const commit = (text: string) => {
+    for (const name of ["a.ts", "b.ts"]) writeFileSync(join(source, name), `${text}\n`);
+    git(source, "add", "-A");
+    git(source, "commit", "-qm", text);
+    return git(source, "rev-parse", "HEAD");
+  };
+  git(source, "init", "-q", "--template=", "--initial-branch=main", "--object-format=sha256");
+  const baseRevision = commit("base");
+  git(source, "checkout", "-qb", "work");
+  const headRevision = commit("ours");
+  git(source, "checkout", "-q", "main");
+  const revision = commit("theirs");
+  const mirrorPath = join(root, "change.git");
+  const main = repositoryPath(root, projectId, "repo");
+  mkdirSync(dirname(main), { recursive: true });
+  git(root, "clone", "-q", "--bare", "--single-branch", "-b", "work", source, mirrorPath);
+  git(root, "clone", "-q", "--bare", "--single-branch", "-b", "main", source, main);
+
+  const folder = join(root, projectId, "joined");
+  const [ended, open] = [`ended.1.${randomUUID()}`, `open.${randomUUID()}.work`];
+  for (const name of [ended, open, "notes", "..x"]) mkdirSync(join(folder, name), { recursive: true });
+  const before = new Date(Date.now() - 3 * 60 * 60_000);
+  utimesSync(join(folder, ended), before, before);
+  const labels = { untrusted: true, sensitive: false, uSources: ["text"], sSources: [] };
+  const change = { itemId: "item", branch: "factory/item", mirrorPath, baseRevision, headRevision, labels };
+  const { stdout, stderr } = spawnSync(process.execPath, ["--input-type=module", "--eval", JOIN], {
+    cwd: new URL("../", import.meta.url),
+    env: { ...process.env, GIVEN: JSON.stringify({ projectId, root, revision, ended, change }) },
+    encoding: "utf8",
+  });
+  assert.deepEqual(
+    JSON.parse(stdout || "null"),
+    {
+      items: [
+        ["ended.1", ended, true],
+        ["open", open, false],
+      ],
+      clash: { variant: "refused", reason: "base_clash:a.ts:b.ts", files: ["a.ts", "b.ts"] },
+      lines: ['item: main and the change clash in 2 files: "a.ts", "b.ts"'],
+      // What the branch is already joined with needs no second join.
+      again: { variant: "unmoved" },
+      gone: { variant: "refused", reason: "join_failed" },
+    },
+    stderr,
+  );
+  assert.deepEqual(readdirSync(folder).sort(), ["..x", "notes", open].sort());
+});

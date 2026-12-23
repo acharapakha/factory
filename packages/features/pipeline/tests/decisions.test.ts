@@ -164,6 +164,7 @@ describe("leaseRelease", () => {
 });
 
 interface Machine {
+  readonly final: readonly ShipPhase[];
   readonly states: readonly ShipPhase[];
   readonly transitions: readonly {
     readonly from: ShipPhase;
@@ -190,6 +191,23 @@ describe("the ship gate", () => {
         }
       }
     }
+  });
+
+  // Why: a revocation can come in any phase that waits, and one that doesn't take it fails the whole workflow. A new
+  // phase has to take it too, or be named here with its reason.
+  test("a revoked runtime leads back to the plan from every phase that isn't past the merge", () => {
+    const { states, final }: Machine = JSON.parse(
+      readFileSync(new URL("../machines/ship_stage.machine.json", import.meta.url), "utf8"),
+    );
+    // The merge landed, so its acceptance is stored whatever becomes of the runtime.
+    const without = new Set<ShipPhase>(["recording", ...final]);
+    for (const phase of states)
+      for (const mayAskAgain of [true, false])
+        assert.equal(
+          decisions.shipTransition(phase, "runtime_revoked", mayAskAgain),
+          without.has(phase) ? null : "planning",
+          phase,
+        );
   });
 
   // Why: the plan comes from outside at every pass. One that cannot be carried out must not reach the owner.

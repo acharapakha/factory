@@ -44,6 +44,8 @@ const CONTROL: ActivityOptions = {
  * heartbeat tells of a killed worker within a minute.
  */
 const ADMISSION: ActivityOptions = { ...CONTROL, startToCloseTimeout: "30m", heartbeatTimeout: "1m" };
+/** The same work and then a merge. A code host that stays away for two hours ends it. */
+const JOIN: ActivityOptions = { ...ADMISSION, scheduleToCloseTimeout: "2h" };
 /**
  * What a step needs once it may be sent: a few tries, then the item goes on without an answer. A try repeats the same
  * request, so a dispatch keeps its attempt ID and the broker gives the answer it recorded instead of sending again.
@@ -109,6 +111,7 @@ export function declaredCalls(workflowId: string, count: () => number) {
     requestHumanStep: counted(((i) =>
       callActivity("humanDesk.requestStep.v1", CONTROL, i)) as Activity<"humanDesk.requestStep.v1">),
     planShip: counted(((i) => callActivity("gate.planShip.v1", CONTROL, i)) as Activity<"gate.planShip.v1">),
+    joinBase: counted(((i) => callActivity("gate.joinBase.v1", JOIN, i)) as Activity<"gate.joinBase.v1">),
     proposeEffect: counted(((i) => callActivity("effect.propose.v1", CONTROL, i)) as Activity<"effect.propose.v1">),
     dispatchStep: counted(((i) => callActivity("effect.dispatch.v1", DISPATCH, i)) as Activity<"effect.dispatch.v1">),
     probeStep: counted(((i) => callActivity("effect.probe.v1", STEP, i)) as Activity<"effect.probe.v1">),

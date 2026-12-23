@@ -79,6 +79,7 @@ export interface WorkItemStart extends ItemConfig {
 export type ShipPhase =
   | "planning"
   | "assessing"
+  | "joining"
   | "awaiting_approval"
   | "dispatching"
   | "awaiting_ci"
@@ -128,6 +129,8 @@ export interface WorkItemState extends ItemConfig {
   approval: Approval | null;
   /** Where the ship stage is; null before the item's first one. */
   shipPhase: ShipPhase | null;
+  /** How often the change was joined with a target branch that moved, over all passes through the ship stage. */
+  joins: number;
   /** While the merge waits for CI: when that wait ends for good. */
   ciWaitUntil: Instant | null;
   /** The effect operation of the current ship stage. */

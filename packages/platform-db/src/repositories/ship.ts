@@ -1,9 +1,10 @@
-import { validateId } from "@acharapakha/factory-contracts";
+import { type ChangeSummary, checkRules, validateChangeSummary, validateId } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import { TransactionError } from "../errors.ts";
 import * as sql from "../statements/ship.ts";
 import { rejectNul, repository } from "./activity.ts";
+import { insertChangeSummary } from "./assemblies.ts";
 import { type Reads, reads } from "./reads.ts";
 import { invalid } from "./refusal.ts";
 import { json } from "./runs.ts";
@@ -11,12 +12,17 @@ import { json } from "./runs.ts";
 /**
  * Stores a record once and returns what is stored. `build` runs only while the ID is free, and all its reads see one
  * commit. The first of two writers wins and both get its record. The caller compares when a difference matters.
+ * `change` is the summary of a new commit of the item that the record is about. Either both are stored or none.
  */
 export async function keepShipRecord(
   ctx: ProjectContext,
   kind: sql.ShipRecordKind,
   id: string,
-  build: (read: Reads) => Promise<{ body: unknown; subjectId?: string }>,
+  build: (read: Reads) => Promise<{
+    body: unknown;
+    subjectId?: string;
+    change?: { itemId: string; summary: ChangeSummary };
+  }>,
 ): Promise<unknown> {
   if (!validateId(id)) invalid("ship record");
   const repo = repository(ctx);
@@ -24,11 +30,14 @@ export async function keepShipRecord(
     return await repo.runOnSnapshot(async (tx) => {
       const [prior] = await tx.query(sql.read, kind, id);
       if (prior) return prior.body;
-      const { body: built, subjectId } = await build(reads(tx, ctx.projectId));
+      const { body: built, subjectId, change } = await build(reads(tx, ctx.projectId));
       const body = json(built);
       rejectNul(body);
       if (subjectId !== undefined && !validateId(subjectId)) invalid("ship record");
+      if (change && (!validateChangeSummary(change.summary) || checkRules(change.summary).length))
+        invalid("change summary");
       await tx.query(sql.save, ctx.projectId, kind, id, subjectId ?? null, canonicalJson(body));
+      if (change) await insertChangeSummary(tx, ctx.projectId, change.itemId, change.summary);
       return body;
     });
   } catch (error) {

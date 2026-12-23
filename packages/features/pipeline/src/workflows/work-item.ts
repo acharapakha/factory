@@ -49,6 +49,7 @@ function validWorkType(definition: WorkDefinition): ValidWorkType {
 const added = () =>
   ({
     shipPhase: null,
+    joins: 0,
     ciWaitUntil: null,
     unfinishable: null,
     releasedCheckIns: [],

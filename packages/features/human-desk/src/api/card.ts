@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ChangeSummary, StepScopeFacts } from "@acharapakha/factory-contracts";
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 import { jobLines } from "./jobs.ts";
+import { type Joined, joinedOf, joinLines } from "./joined.ts";
 import { hitLines, type Mark, markOf } from "./mark.ts";
 
 export type StoredApproval = NonNullable<Awaited<ReturnType<Reads["approval"]>>>;
@@ -158,6 +159,7 @@ function describe(
   summary: ChangeSummary,
   checks: StepScopeFacts["checks"],
   mark: Mark,
+  joined: Joined | null,
   messageLimit: number,
 ): string {
   const { requiredChecks: names, openPr } = op;
@@ -176,6 +178,7 @@ function describe(
   ]);
   // Text from outside comes first. However long it is, it can't push what would really happen out of sight.
   return [
+    ...(joined ? joinLines(joined, op.baseBranch, quoted) : []),
     ...(mark.state === "critical"
       ? ["MAKE A CRITICAL CHANGE. Nobody but you should approve it:", ...hitLines(mark, quoted), "It would also:"]
       : []),
@@ -257,7 +260,10 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
     return unshown("the list of changed files cannot be read.");
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
   const mark = await markOf(read, { state, bundle });
-  const text = MESSAGE_LIMITS.map((limit) => describe(operation, summary, effect.steps[2]?.checks, mark, limit)).find(
+  const joined = await joinedOf(read, effect.proposal.scope.itemId, operation.headRevision);
+  if (joined === "unreadable") return unshown("the join with the target branch cannot be read.");
+  const checks = effect.steps[2]?.checks;
+  const text = MESSAGE_LIMITS.map((limit) => describe(operation, summary, checks, mark, joined, limit)).find(
     (each) => lengthOf(each) <= MAX_TEXT,
   );
   if (text === undefined) return unshown("the change is too large to show in full.");
