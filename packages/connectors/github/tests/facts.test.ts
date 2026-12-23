@@ -847,7 +847,8 @@ describe("connector-github liveFacts", () => {
   const path = `/repos/acme/widget/commits/${SHA_B}/check-suites?per_page=100`;
   const next = `<https://api.github.com/repositories/123/commits/${SHA_B}/check-suites?per_page=100&page=2>; rel="next last"`;
   const second = { id: 9, status: "in_progress" };
-  const idle = { status: "queued", conclusion: null, latest_check_runs_count: 0 };
+  const made = (minutes: number) => new Date(START - minutes * 60_000).toISOString();
+  const idle = { status: "queued", conclusion: null, latest_check_runs_count: 0, created_at: made(5) };
   const rulesPath = "/repos/acme/widget/rules/branches/main?per_page=100";
   function changing(before: Response, after: Response) {
     let reads = 0;
@@ -856,6 +857,16 @@ describe("connector-github liveFacts", () => {
   for (const [label, routes, expected] of [
     ["waits for a suite without a status", { [path]: suites([{ status: null }]) }, "pending"],
     ["ignores a suite without runs", { [path]: suites([{}, { ...idle, app: { slug: "reviewer" } }]) }, "green"],
+    [
+      "waits for a suite of another app that is new",
+      { [path]: suites([{}, { ...idle, app: { slug: "reviewer" }, created_at: made(4.9) }]) },
+      "pending",
+    ],
+    [
+      "waits for a suite of another app that doesn't tell its age",
+      { [path]: suites([{}, { ...idle, app: { slug: "reviewer" }, created_at: null }]) },
+      "pending",
+    ],
     ["waits for a workflow before its first job", { [path]: suites([{}, idle]) }, "pending"],
     ["waits for a suite of nobody knows whom", { [path]: suites([{}, { ...idle, app: null }]) }, "pending"],
     ["waits when another suite took the place", changing(suites([{}]), suites([{ id: 9 }])), "pending"],
@@ -935,6 +946,63 @@ describe("connector-github liveFacts", () => {
       const target = { repo, branch: "feat/x", headSha: SHA_B, prNumber: 42, effectClass: "merge" as const };
       const { checks_on_head: fact } = okValue(await host.liveFacts(target));
       assert.equal(fact.status === "known" ? fact.checks.overall : fact.status === "unknown" && fact.reason, expected);
+    });
+  }
+
+  // Why: only the host can refuse a merge after our last look, so the owner has to learn when it wouldn't.
+  const classicPath = "/repos/acme/widget/branches/main";
+  const strictPath = `${classicPath}/protection/required_status_checks`;
+  const checksRule = (strict: boolean) => ({
+    type: "required_status_checks",
+    parameters: { strict_required_status_checks_policy: strict, required_status_checks: [{ context: "ci" }] },
+  });
+  const classic = json({ name: "main", protection: { required_status_checks: { contexts: ["ci"] } } });
+  const bare = { [classicPath]: json({ name: "main" }), [strictPath]: json({}, 404) };
+  const rule = (requiresChecks: boolean, requiresUpToDate: boolean | null) => ({ requiresChecks, requiresUpToDate });
+  for (const [label, routes, expected] of [
+    ["nothing", { ...bare, [rulesPath]: json([]) }, rule(false, false)],
+    ["checks and an up-to-date branch", { ...bare, [rulesPath]: json([checksRule(true)]) }, rule(true, true)],
+    ["only checks", { ...bare, [rulesPath]: json([checksRule(false)]) }, rule(true, false)],
+    [
+      "both by a classic protection",
+      { [rulesPath]: json([]), [classicPath]: classic, [strictPath]: json({ strict: true, contexts: ["ci"] }) },
+      rule(true, true),
+    ],
+    [
+      "checks by a classic protection",
+      { [rulesPath]: json([]), [classicPath]: classic, [strictPath]: json({ strict: false, contexts: ["ci"] }) },
+      rule(true, false),
+    ],
+    [
+      "a classic protection that only an administrator sees",
+      { [rulesPath]: json([]), [classicPath]: classic, [strictPath]: json({}, 404) },
+      rule(true, null),
+    ],
+    ["what can't be read", { ...bare, [rulesPath]: json({}, 502) }, { status: "unknown", reason: "upstream_error" }],
+    [
+      "rulesets that may not be read",
+      { ...bare, [rulesPath]: json({}, 403) },
+      { status: "unknown", reason: "missing_permission" },
+    ],
+    [
+      "a branch that may not be read next to a ruleset with only checks",
+      { [rulesPath]: json([checksRule(false)]), [classicPath]: json({}, 403) },
+      { status: "unknown", reason: "missing_permission" },
+    ],
+    [
+      "a ruleset that asks for everything next to a branch that may not be read",
+      { [rulesPath]: json([checksRule(true)]), [classicPath]: json({}, 403) },
+      rule(true, true),
+    ],
+    [
+      "a ruleset with only checks next to a classic protection that only an administrator sees",
+      { [rulesPath]: json([checksRule(false)]), [classicPath]: classic, [strictPath]: json({}, 404) },
+      rule(true, null),
+    ],
+  ] as const) {
+    test(`merge rule: ${label}`, async () => {
+      const { host, repo } = createFactsHost(fullOrgRoutes(routes));
+      assert.deepEqual(okValue(await host.mergeRule(repo, "main")), expected);
     });
   }
 

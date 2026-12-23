@@ -218,6 +218,16 @@ describe("the ship stage", () => {
     });
   });
 
+  // Why: the database can be gone for a while just when the merge is done. The item must not end before GitHub is asked.
+  test("a merge whose answers get lost for an hour is still found", async () => {
+    const { host, fakes } = codeHost(["green"], { merge: 60 });
+    await lab.item({ stagePlans }, fakes, async (item) => {
+      await approve(item, "appr-1");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.deepEqual(host.sent, MERGED);
+    });
+  });
+
   // Why: an unclear step is settled only by evidence. A probe answer that got lost must not make the next one useless,
   // so the reconciliation names the evidence that did arrive.
   test("an unclear step is reconciled with the evidence that arrived, after lost and empty probes", async () => {
@@ -357,6 +367,27 @@ describe("the ship stage", () => {
         });
       });
     }
+
+    // Why: a check that is run again right after the denial is no longer red when the gate looks.
+    test("a denial for a failed check ends it with the broker's reason, whatever the gate sees later", async () => {
+      const { host, fakes } = codeHost(["green"]);
+      const { "effect.dispatch.v1": dispatch } = fakes;
+      assert.ok(dispatch);
+      const denying: Fakes = {
+        ...fakes,
+        "effect.dispatch.v1": async (request) => {
+          if (request.stepId !== "merge") return dispatch(request);
+          const { operationId, stepId } = request;
+          const recoveryRef = "ci_failed:unit_test";
+          return { operationId, stepId, receiptState: "denied", recoveryRef, observationRefs: [] };
+        },
+      };
+      await lab.item(given, denying, async (item) => {
+        await approve(item, "appr-1");
+        await endsWith(item, "ci_failed:unit_test");
+        assert.deepEqual(host.sent, PREPARED);
+      });
+    });
 
     // The code of the assessment would tell the owner nothing about the refusal.
     test("a denial nothing explains ends it as a refused merge", async () => {
@@ -652,6 +683,41 @@ describe("the ship stage", () => {
     });
   });
 
+  // Why: a merge whose call got lost near the end of its time would otherwise get two more hours.
+  test("a step that never left keeps the end of its wait", async () => {
+    const { host, fakes } = codeHost(["pending"]);
+    const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
+    assert.ok(dispatch && probe);
+    let asked = 0;
+    const stored: unknown[] = [];
+    let shipping: Item | undefined;
+    const lost: Fakes = {
+      ...fakes,
+      "effect.dispatch.v1": async (request) => {
+        const answer = await dispatch(request);
+        if (request.stepId !== "merge") return answer;
+        asked += 1;
+        // Every ask but the first finds the end stored, because the broker reads it there.
+        stored.push(shipping && records(shipping).at(-1)?.ciWaitUntil);
+        return asked === 60 ? { ...answer, receiptState: "uncertain" } : { ...answer, recoveryRef: "ci_never_started" };
+      },
+      "effect.probe.v1": async (request) =>
+        request.stepId === "merge"
+          ? { variant: "absent", authoritative: true, observedAt: AT, evidenceRef: "ev-none" }
+          : probe(request),
+    };
+    await lab.item({ stagePlans }, lost, async (item) => {
+      shipping = item;
+      await approve(item, "appr-1");
+      assert.equal((await item.result()).lastEscalation, "ci_never_started");
+      assert.ok(asked > 60 && asked <= 121, `asked ${asked} times`);
+      const [first, end, ...later] = stored;
+      assert.deepEqual([first, typeof end], [undefined, "string"]);
+      assert.ok(later.every((at) => at === end));
+      assert.deepEqual(host.sent, PREPARED);
+    });
+  });
+
   // Why: the second send needs the same consent as the first. Whoever took it back during the wait must be obeyed.
   for (const [change, end, reason, sent] of [
     ["cancel", "cancelled", "cancelled_with_ship_operation_in_progress", ["op-key-1 push"]],
@@ -906,7 +972,7 @@ describe("the ship stage", () => {
         // A step nobody knows to be sent is not probed, and its request keeps its attempt ID.
         if (reason.startsWith("dispatch_")) assert.equal(item.inputs("effect.probe.v1").length, 0);
         const asks = item.inputs("effect.dispatch.v1");
-        if (reason === "dispatch_unanswered") assert.deepEqual(asks, Array(5).fill(asks[0]));
+        if (reason === "dispatch_unanswered") assert.deepEqual(asks, Array(125).fill(asks[0]));
         if (reason === "dispatch_access_denied") assert.equal(asks.length, 1);
       });
     });

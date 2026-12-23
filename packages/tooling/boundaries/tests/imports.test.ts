@@ -99,6 +99,35 @@ test("a unit-local node_modules link into another unit is not a way past its ent
   });
 });
 
+// Why: what the root package lists resolves in every package. pnpm finds no circle in an import that no package.json
+// names, and the package breaks where the root lists something else.
+test("a package that only the root lists is not declared, tests included", () => {
+  withTree(undefined, (dir) => {
+    const scope = join(dir, "node_modules/@fixture");
+    mkdirSync(scope, { recursive: true });
+    symlinkSync("../../packages/testkit", join(scope, "testkit"), "dir");
+    const tests = join(dir, "packages/platform/clock/tests");
+    mkdirSync(tests);
+    writeFileSync(join(tests, "clock.ts"), 'import type {} from "@fixture/testkit";\n');
+    const check = () => boundaries("check", "--only", "C3", "--root", dir);
+    assert.equal(
+      check().stdout,
+      [
+        "C3 undeclared-import packages/platform/clock/tests/clock.ts: imports @fixture/testkit, which packages/platform/package.json does not list. Add it there, or move the code",
+        "boundaries failed: C3 failed",
+        "",
+      ].join("\n"),
+    );
+    const manifest = join(dir, "packages/platform/package.json");
+    const text = readFileSync(manifest, "utf8");
+    writeFileSync(
+      manifest,
+      text.replace('"devDependencies": {', '"devDependencies": { "@fixture/testkit": "workspace:*",'),
+    );
+    assert.equal(check().status, 0);
+  });
+});
+
 // Why: `import("./a.ts").A` in a type position is erased like `import type`; a cycle that
 // needs it is no cycle at run time, so no-circular must not report it.
 test("a type-position import() does not close a runtime cycle", () => {

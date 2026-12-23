@@ -89,6 +89,7 @@ function instant(value: number): value is Instant {
 export class Memory implements BrokerStore {
   operation: BrokerOperation | null = null;
   grant: BrokerApproval | null = null;
+  waitsUntil: string | null = null;
   access: BrokerAccess = {
     identity: "valid",
     access: "allow",
@@ -143,6 +144,7 @@ export class Memory implements BrokerStore {
         },
         lockApproval: async (approvalId) => (grant?.state.scope.approvalId === approvalId ? grant : null),
         access: async () => this.access,
+        waitsUntil: async () => this.waitsUntil,
       };
       const answer = await work(tx);
       if (this.failCommit) {
