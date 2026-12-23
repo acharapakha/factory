@@ -109,8 +109,8 @@ test("the queue shows what is ready, and what every other ticket waits for", { t
   const { page, queue, answers } = await setup(t);
   const cards = queue.locator(".card");
   await cards.first().waitFor();
-  // EX-1 is marked as to do as well, but the factory works on it.
-  await queue.getByText("Not in these lists, because the factory works on them: EX-1.").waitFor();
+  // EX-1 is marked as to do as well, but the factory works on it, so it has no card.
+  await queue.getByText(/^EX-1, .* are at work\./).waitFor();
   assert.deepEqual(
     (await cards.locator("h4 code").allTextContents()).join(" "),
     "EX-31 EX-32 EX-33 EX-35 EX-36 EX-37 EX-38 EX-39 EX-41",
@@ -154,6 +154,7 @@ test("the queue shows what is ready, and what every other ticket waits for", { t
 
   // The board has older items that it hasn't read, so it can't know that nobody started this one.
   const first = cards.first();
+  await answers("all-ended");
   await first.getByText("It may already have been started.").waitFor();
   assert.equal(await queue.locator("pre").count(), 0);
   await answers("all-read");
@@ -214,7 +215,7 @@ test("a command is there only while the page knows how it is now", { timeout: 12
   const usual = async () => {
     await answers("all-read");
     await commands.first().waitFor();
-    assert.equal(await commands.count(), 2);
+    assert.equal(await commands.count(), 3);
   };
   for (const scenario of ["old", "just-failed", "queue-away", "no-work-list"]) {
     await usual();
@@ -222,6 +223,12 @@ test("a command is there only while the page knows how it is now", { timeout: 12
     await queue.getByText("Whether one of these can be started now is unknown").waitFor();
     assert.equal(await commands.count(), 0, scenario);
   }
+  // The factory works on one ticket of a project at a time and would refuse the start of another one.
+  await usual();
+  await answers("one-open");
+  await queue.getByText("EX-1 is at work. The next ticket can be started when it has ended.").waitFor();
+  assert.equal(await commands.count(), 0);
+  assert.equal(await queue.getByText("○ Ready", { exact: true }).count(), 2);
   // The board's server was started anew for another project, and the queue on the page is still the old one's.
   await usual();
   await page.evaluate(() => {
@@ -243,9 +250,9 @@ test("a new answer keeps the place and says the new numbers", { timeout: 120_000
   const place = () => page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
   await answers("all-read");
   await queue.getByRole("button", { name: "Copy the command that starts EX-31" }).focus();
-  assert.match(await spoken.innerText(), /^2 tickets ready to pick up, 7 waiting$/);
+  assert.match(await spoken.innerText(), /^3 tickets ready to pick up, 7 waiting$/);
   await answers("one-waits");
-  await queue.getByText("1 ticket ready to pick up, 8 waiting").waitFor();
+  await queue.getByText("2 tickets ready to pick up, 8 waiting").waitFor();
   assert.equal(await place(), "ticket-EX-31");
   await answers("no-tickets");
   await queue.getByText("0 tickets ready to pick up, 0 waiting").waitFor();

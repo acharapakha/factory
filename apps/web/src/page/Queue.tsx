@@ -8,7 +8,9 @@ import { age } from "./view.ts";
 
 /** The factory asks the tracker again after ten minutes. An answer that is older than this was not renewed. */
 const OLD_MS = 12 * 60_000;
-const ENDED = ["delivered", "closed", "failed", "cancelled"];
+/** After these the factory lets another ticket start. It has at most one item of a project open at a time. */
+const FREE = ["closed", "failed", "cancelled"];
+const ENDED = ["delivered", ...FREE];
 
 const LOOKS = {
   ready: { word: "Ready", mark: "○" },
@@ -95,8 +97,8 @@ function About({ card, tracker, now }: TicketProps) {
 }
 
 interface ReadyProps extends TicketProps {
-  /** Whether the factory is known not to work on it at this moment. Only then the command is there. */
-  readonly startable: "yes" | "perhaps_started" | "unknown";
+  /** Whether the factory is known to accept its start at this moment. Only then the command is there. */
+  readonly startable: "yes" | "another_open" | "perhaps_started" | "unknown";
   readonly projectId: string;
   readonly shown: ReadonlySet<string>;
 }
@@ -183,7 +185,9 @@ interface ListProps {
 function Lists({ view, complete, current, board, tracker, now }: ListProps) {
   const { ready, waiting, working } = view;
   const shown = new Set([...ready, ...waiting].map(({ key }) => key));
-  const startable = !current ? "unknown" : board.older ? "perhaps_started" : "yes";
+  // The open item is the one that was started last, so the board has read it.
+  const open = board.items.filter(({ status }) => !FREE.includes(status.status)).map(({ ticket }) => ticket.key);
+  const startable = !current ? "unknown" : open.length > 0 ? "another_open" : board.older ? "perhaps_started" : "yes";
   const more = complete ? "" : "+";
   const none = complete ? "" : " There can be more than were read.";
   if (shown.size + working.length === 0)
@@ -194,7 +198,12 @@ function Lists({ view, complete, current, board, tracker, now }: ListProps) {
     );
   return (
     <>
-      {working.length > 0 && (
+      {startable === "another_open" && (
+        <p>
+          {`${open.join(", ")} ${open.length === 1 ? "is" : "are"} at work. The next ticket can be started when ${open.length === 1 ? "it has" : "they have"} ended.`}
+        </p>
+      )}
+      {!current && working.length > 0 && (
         <p className="quiet">{`Not in these lists, because the factory works on them: ${working.join(", ")}.`}</p>
       )}
       {startable === "unknown" && (

@@ -124,6 +124,9 @@ type Answer = (scenario: string, input: { readonly refresh?: string }) => unknow
 /** A project without a tracker. */
 const noQueue: Answer = () => ({ projectId: "proj-1", asking: false });
 
+/** The scenarios in which every item has ended. */
+const NONE_OPEN = ["all-ended", "all-read", "one-waits", "old", "just-failed", "queue-away"];
+
 /** The factory as the board sees it. A message with a scenario's name changes what it answers from then on. */
 export function boardFixture(queue = noQueue) {
   let scenario = "usual";
@@ -158,7 +161,9 @@ export function boardFixture(queue = noQueue) {
           items:
             scenario === "empty"
               ? []
-              : ITEMS.map((told, index) => row(index + 1, told)).slice(scenario === "all-ended" ? 9 : 0),
+              : ITEMS.map((told, index) => row(index + 1, told)).filter(
+                  (_, index) => index >= 9 || (scenario === "one-open" ? index === 0 : !NONE_OPEN.includes(scenario)),
+                ),
           ...(["usual", "all-ended"].includes(scenario) && { next: "aXRlbS0x" }),
         };
       },
