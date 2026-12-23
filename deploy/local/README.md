@@ -88,6 +88,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `The proxy's container of an earlier start is still there`                                | `docker rm -f factory-proxy`                                                         |
 | `… can't be used. Project file, line …`                                                   | Step 3. Correct that line.                                                           |
 | `The factory runs from its Git repository …`                                              | Clone the repository with Git. A download without `.git` doesn't work.               |
+| `Another login command runs …`                                                            | Wait for it. If none runs, run the `rmdir` command in the line.                      |
 | `Another program uses port …`                                                             | Stop that program, or see `FACTORY_PORT` below.                                      |
 
 Other messages before anything starts:
@@ -108,6 +109,8 @@ If one program ends, all of them stop. The last line names the program and its r
 - **`runner … usage limit …`** `/usage` in `claude` shows when it ends.
 - **`runner … Install the version that last passed …`** Claude updated itself, and the new version is not safe to use here.
 - **`project setup … Setup failed at step …`** The line says what to check: the login of `gh` for `repository_copy`, Linear for `ticket_tracker`, `claude --version` for `runtime_release`.
+- **`project setup … The address of your Claude account appears in this repository …`** Git shows the address of every author, and an agent that reads yours ends its ticket. Use another Claude account or another repository for now.
+- **`project setup … The project has another run slot …`** You changed `profileId` or `FACTORY_PORT`. Put the earlier value back. If no ticket was started yet, you can also give the file a new `projectId`.
 - **`project setup … The project file changed …`** Tickets were already started with the earlier file. Put the earlier values back. For new values, end the open tickets and give the file a new `projectId`.
 - **`database migration … only build … can end the open tickets`** You updated the factory while a ticket was open. Run the `git checkout` in the line, end the ticket, then update again.
 - **`API …` or `worker …` about the database** The database stopped. Look at it with `pnpm stack:logs`.

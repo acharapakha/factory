@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
@@ -143,7 +143,8 @@ test("an empty home is told everything it lacks, and once it has it the factory 
   const token = (await run(process.execPath, create, login)).stdout.trim();
   const factory = ownersTerminal(user, env.FACTORY_PORT, token, said);
   const ticket = { identifier: "EX-1", teamId: "team-1", title: "Greet the world", description: "Say hello to all." };
-  writeFileSync(join(outside, "tickets.json"), JSON.stringify([ticket]));
+  const other = { ...ticket, identifier: "EX-2", title: "Greet again" };
+  writeFileSync(join(outside, "tickets.json"), JSON.stringify([ticket, other]));
   writeFileSync(turns, "no turn waits here\n");
   const stopWaiting = await started();
   const intake = await factory(["start", "EX-1", "--json"]);
@@ -175,7 +176,22 @@ test("an empty home is told everything it lacks, and once it has it the factory 
   const last = said.length;
   const stopLast = await started();
   assert.doesNotMatch(said.slice(last).join("\n"), /Open tickets keep/);
+  // The stand-in's first turn after this never ends by itself, so the stop leaves a turn that has to be tried again.
+  rmSync(turns);
+  const again = await factory(["start", "EX-2", "--json"]);
+  const pending = /item-[0-9a-f]{64}/.exec(again.text)?.[0] ?? assert.fail(again.text);
+  await until("the turn", 120_000, () => (existsSync(turns) ? true : undefined));
   await stopLast();
+
+  // Nobody has checked the changed program, so the ticket must end without it.
+  update("2.1.358");
+  const stopChanged = await started();
+  await until("the end of the pending ticket", 600_000, async () => {
+    const { code, text } = await factory(["status", pending, "--json"]);
+    return code === 0 && /"status":"failed"/.test(text) ? true : undefined;
+  });
+  assert.equal(readFileSync(turns, "utf8"), "turn\n", "the changed program was started");
+  await stopChanged();
 
   const all = said.join("\n");
   assert.ok(!all.includes(ACCOUNT) && !all.includes(steps.secret.toString("hex")), "a program printed a secret");

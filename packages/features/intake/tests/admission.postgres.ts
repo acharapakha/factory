@@ -127,13 +127,16 @@ test("a second try waits for the update that still runs, and a long one shows th
     },
   });
   const activity = new MockActivityEnvironment();
-  const alive = once(activity, "heartbeat");
+  t.mock.timers.enable({ apis: ["setInterval"] });
   const first = assert.rejects(
     activity.run(() => admit()),
     /the network is down/,
   );
   await began[0]?.promise;
   const second = admit();
+  // The first one is sent before the work, so only a later one shows that they go on.
+  const alive = once(activity, "heartbeat");
+  t.mock.timers.tick(10_000);
   await alive;
   assert.equal(tries, 1);
   end.resolve();

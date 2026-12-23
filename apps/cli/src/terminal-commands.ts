@@ -52,7 +52,7 @@ async function itemOfApproval(client: Client, approvalId: string, call: Paramete
 
 const whatNow = (decision: "approve" | "reject", status: string) =>
   decision === "approve"
-    ? `Approved. The change is now being shipped. It is merged when the checks are green, which can take a while. See how far it is with: ${status}`
+    ? `Approved. The decision is stored. The worker ships the change, or does so as soon as it runs again. It is merged when the checks are green, which can take a while. See how far it is with: ${status}`
     : `Rejected. Nothing of this change is pushed or merged, and the work on this ticket ends. For another attempt, write into the ticket what should be different and start it again. See the end with: ${status}`;
 
 const minute = (instant: string) => `${new Date(instant).toISOString().slice(0, 16).replace("T", " ")} UTC`;

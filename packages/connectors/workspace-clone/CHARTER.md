@@ -14,13 +14,14 @@ Gives every run its own copy of the repository, an empty home and an empty skill
 
 ## Boundary
 
-- **Owns:** the folders `workspace`, `home` and `skills` under `<dataRoot>/projects/<projectId>/runs/<runId>`, and the one Git run on the host that fills the first.
+- **Owns:** the folders `workspace`, `home` and `skills` under `<dataRoot>/projects/<projectId>/runs/<runId>`, the one Git run on the host that fills the first, and the search in what a run would copy.
 - **Does not own:** the container and its mounts (container-docker), how the source repository got onto the host, what goes into the skills folder, pushes (the session feature), or other data of the run, such as its journal.
 - **May import:** its own port and Node's built-in modules. It runs the host's `git`, and `setfacl` on Linux.
 
 ## Interface
 
 - `workspaceClone({ dataRoot })` returns the port's `Workspace`. `dataRoot` is the folder the container connector mounts from.
+- `showsText(repository, branch, textFile)` says whether the one line in that file stands in a commit or a file of the branch. Setup asks it for the address of the owner's account, which no agent may be shown.
 
 ## Threat model
 

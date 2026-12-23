@@ -483,8 +483,12 @@ test("a start names every folder and file that others can read, with the command
   mkdirSync(join(at.secrets, "stepup"), { mode: 0o700 });
   const files = [join(at.secrets, "stepup/owner"), join(at.logins, "logins")];
   for (const file of files) writeFileSync(file, "x", { mode: 0o600 });
+  // A Mac puts this into every folder that its owner opens. No store reads it.
+  for (const folder of [at.logins, at.secrets]) writeFileSync(join(folder, ".DS_Store"), "", { mode: 0o644 });
   const problems = () => factory("up", user, "/bin:/usr/bin").stderr.match(/chmod \d+ '[^']+'/g) ?? [];
   assert.deepEqual(problems(), []);
+  mkdirSync(join(at.logins, ".writer"));
+  assert.match(factory("up", user, "/bin:/usr/bin").stderr, /login command .* rmdir '.*\/logins\/\.writer'/);
   const open = [...files, join(at.secrets, "postgres/factory_migrator")];
   for (const file of open) chmodSync(file, 0o644);
   chmodSync(join(at.secrets, "stepup"), 0o755);
