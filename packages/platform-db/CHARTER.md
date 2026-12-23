@@ -117,6 +117,18 @@ After the scope check, claim the activity identity where used. A bump takes a tr
 
 Transactions use the five-second lock timeout. Retry the whole activity on a lock conflict.
 
+### Run evidence
+
+`item_evidence(text, integer)` returns the entries and artifacts of one item in the open project, with bodies and labels. An item over the limit fails.
+
+- `readRunEvidence(ctx, fence, select)` gives the feature everything stored for the run's own item. It raises the run's labels to those `select` returns and answers after the commit.
+- `recordRunEvidence(ctx, fence, input, servingBuild, derive)` appends an agent's record to its open turn. The key comes from the turn and the call. A repeat gets the stored answer and other content gets `conflict`.
+- `recordItemText(ctx, identity, text)` registers the ticket text (`ticket_objective`) or the reason a stage was sent back (`stage_finding`, with the assignment as `provenance.sourceObjectId`). The text must carry the `untrusted` label. Put its bytes in the project's file store first.
+- `readTurnSources`, `recordTurnObjective` and `presentObjective` serve the messaging feature. The last one raises the run's labels in the transaction that names the content digest.
+- `countUnreadMail(ctx, fence)` counts the mail of the run's assignment that no turn was shown.
+
+These take the fence, then the turn, then the project label lock.
+
 ### Releases and capacity
 
 These writes take the same project label lock as item transitions before reading state. Activation, revocation and stage resolution claim the activity first. A retry of that activity returns its saved answer without writing. Creation, revocation, admission and pin times come from the first write.

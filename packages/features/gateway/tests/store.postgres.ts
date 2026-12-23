@@ -10,9 +10,9 @@ import {
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { recordItemText, recordSettingsLayer } from "@acharapakha/factory-platform-db";
+import { type LiveProject, now, openProject, served, startRun, untrusted } from "@acharapakha/factory-testkit/live-run";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { gatewayStore, serveGateway } from "../src/api/index.ts";
-import { type LiveProject, now, openProject, served, startRun, untrusted } from "./live.ts";
 
 /** The real tool server over the real database. Every answer it gives is kept, to look for a leaked token. */
 async function serve(t: TestContext, { db, actor }: Pick<LiveProject, "db" | "actor">) {

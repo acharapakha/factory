@@ -13,6 +13,8 @@ activities:
     - messaging.redirect.v1
     - messaging.resolveWait.v1
     - messaging.scanMailbox.v1
+external:
+  - { name: "@temporalio/activity", verdict: direct, reason: Final activity failures }
 tables:
   owns: [messages, staged_messages, deliveries, resolutions, asks, spawn_intents]
 ---

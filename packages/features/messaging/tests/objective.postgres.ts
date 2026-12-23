@@ -12,7 +12,7 @@ import { canonicalJson, digest, digestBytes } from "@acharapakha/factory-contrac
 import { recordItemText } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { aFence } from "@acharapakha/factory-testkit";
-import { openProject, startRun, untrusted } from "../../gateway/tests/live.ts";
+import { openProject, startRun, untrusted } from "@acharapakha/factory-testkit/live-run";
 import { contentReaders } from "../src/activities/host/index.ts";
 import { messagingActivities } from "../src/activities/index.ts";
 
