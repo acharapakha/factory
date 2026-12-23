@@ -7,6 +7,7 @@ import {
   validateStopWork,
   type WorkProgress,
   type WorkReason,
+  type WorkReview,
   type WorkStatus,
 } from "@acharapakha/factory-contracts";
 import type { JsonValue } from "@acharapakha/factory-contracts/digest";
@@ -131,6 +132,29 @@ const progressOf = (context: ProjectContext, itemId: WorkProgress["itemId"]): Pr
   });
 
 /**
+ * What the last review of the item's change said. An answer is one only when it counted: its run completed, and the item
+ * went on from there. A run that was ended may still have stored what its reviewer said. A review that is over without
+ * an answer gave no valid one.
+ */
+const reviewOf = (context: ProjectContext, itemId: WorkReview["itemId"]): Promise<WorkReview | undefined> =>
+  readTogether(context, async (read) => {
+    const item = await read.item(itemId);
+    if (!item && !(await read.intake(itemId))) return undefined;
+    const found = await read.review(itemId);
+    const answerOf = (review: NonNullable<typeof found>): WorkReview["review"] => {
+      const { runId, headRevision, phase, answer } = review;
+      const wentOn = !!item && item.route.at(-1)?.traversalId !== review.traversalId;
+      const given = answer !== null && phase === "completed";
+      // A run that broke keeps its phase, but the item goes on without it, or ends in that stage.
+      const over = wentOn || !item || OVER.includes(item.status) || (ENDED.includes(phase) && !given);
+      if (!given || !wentOn) return { variant: over ? "unanswered" : "running", runId, headRevision };
+      const { schemaVersion: _, ...said } = answer;
+      return { variant: "answered", runId, ...said };
+    };
+    return { projectId: context.projectId, itemId, review: found ? answerOf(found) : { variant: "none" } };
+  });
+
+/**
  * The answer to a step stays stored when the item has gone on. It counts while the item itself says that it waits, and
  * no longer than it wanted to. A step that was sent is only asked about, which has no such end.
  */
@@ -210,6 +234,7 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
     ["GetWorkStatus", read(statusOf)],
     ["GetWorkReason", read(reasonOf)],
     ["GetWorkProgress", read(progressOf)],
+    ["GetWorkReview", read(reviewOf)],
     ["StopWork", control("StopWork", "stop")],
     ["CancelWork", control("CancelWork", "cancel")],
   ];

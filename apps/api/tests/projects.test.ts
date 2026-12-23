@@ -88,9 +88,13 @@ test("a project file is checked by itself, before anything starts", (t) => {
     [
       "workType: ticket_without_validation",
       "workType: nonsense",
-      /has this workType\. .*: ticket_without_validation\./,
+      /has this workType\. .*: ticket_without_validation, ticket_with_review\./,
     ],
-    ["workType: ticket_without_validation", "workType: ticket", /needs a validator.*: ticket_without_validation\./],
+    [
+      "workType: ticket_without_validation",
+      "workType: ticket",
+      /needs a validator.*: ticket_without_validation, ticket_with_review\./,
+    ],
   ] as const) {
     const { status, stderr } = check(text.replaceAll(from, to));
     assert.equal(status, 1);

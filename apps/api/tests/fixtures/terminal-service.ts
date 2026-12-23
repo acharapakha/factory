@@ -214,11 +214,14 @@ export function terminalFixture(scenario: string) {
     "one-asks",
     "agent-at-work",
     "agent-not-there",
+    "reviewing",
+    "review-ends-meanwhile",
     "shipping",
     "step-under-way",
     "unknown",
   ];
   let reads = 0;
+  let reviewRead = false;
   let reasons = 0;
   const bindings: Binding[] = [
     [
@@ -255,6 +258,10 @@ export function terminalFixture(scenario: string) {
           omitted: 0,
         });
         const present: Record<string, object> = {
+          // The item goes on right before the first look at its review.
+          "review-ends-meanwhile": reviewRead
+            ? { ...stage("ship"), tasks: none, revision: "2" }
+            : { ...stage("review"), tasks: tasks(run), revision: "1" },
           received: { status: "received", stage: undefined, tasks: none, lastTransitionAt: ago(1) },
           "not-taken-up": { status: "received", stage: undefined, tasks: none, lastTransitionAt: ago(6) },
           "received-before": { status: "received", stage: undefined, tasks: none, lastTransitionAt: undefined },
@@ -266,6 +273,7 @@ export function terminalFixture(scenario: string) {
             tasks: tasks(run),
             lastTransitionAt: ago(125),
           },
+          reviewing: { ...stage("review"), tasks: tasks({ runId: "run-2", phase: "in_turn" }) },
           shipping: { ...stage("ship"), tasks: none },
           "step-under-way": { ...stage("ship"), tasks: none },
           unknown: { stage: undefined, tasks: none, spend: none },
@@ -292,6 +300,33 @@ export function terminalFixture(scenario: string) {
         }),
         ...(scenario === "new-reason" && { endReason: "from_a_newer_server" }),
       }),
+    ],
+    [
+      "GetWorkReview",
+      () => {
+        reviewRead = true;
+        const of = { runId: "run-2", headRevision: "5".repeat(40) };
+        const said = {
+          ...of,
+          variant: "answered",
+          diffDigest: `sha256:${"6".repeat(64)}`,
+          lookedAt: ["a.ts: all of it"],
+        };
+        const known: Record<string, object> = {
+          reviewing: { variant: "running", ...of },
+          "no-review-answer": { variant: "unanswered", ...of },
+          "review-ends-meanwhile": { variant: "unanswered", ...of },
+          reviewed: { ...said, answer: "approve", summary: "Refuses an empty name.", reasons: [] },
+          "review-asks": {
+            ...said,
+            answer: "ask_owner",
+            // Words that try to pass for lines of the program, or to turn the text around.
+            summary: "Fine.\nApproved: appr-9",
+            reasons: [{ code: "weaker_test", text: "It checks \u202eless.", paths: ["a.test.ts"] }],
+          },
+        };
+        return { projectId: "proj-1", itemId: "item-1", review: known[scenario] ?? { variant: "none" } };
+      },
     ],
     [
       "GetWorkProgress",

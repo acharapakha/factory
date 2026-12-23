@@ -19,12 +19,17 @@ import { hash, read, replace, requireHost } from "./private.ts";
 
 type Found = Extract<JournalRef, { variant: "found" }>;
 const blank: Digest = `sha256:${"0".repeat(64)}`;
-function seal(record: Found, execution: TurnExecution, summaryDigest?: Digest) {
+/** The files that the turn left in the file store. The seal covers their digests. */
+interface SealedFiles {
+  readonly summaryDigest?: Digest | undefined;
+  readonly answerDigest?: Digest | undefined;
+}
+function seal(record: Found, execution: TurnExecution, { summaryDigest, answerDigest }: SealedFiles) {
   // Both digest fields name this same seal. Normalize their slots before hashing.
   const copy = structuredClone(record);
   copy.digest = blank;
   if (copy.result?.variant === "completed") copy.result.journalDigest = blank;
-  return hash(canonicalJson(JSON.parse(JSON.stringify({ execution, record: copy, summaryDigest }))));
+  return hash(canonicalJson(JSON.parse(JSON.stringify({ execution, record: copy, summaryDigest, answerDigest }))));
 }
 /** One file for each turn of one attempt. Its name follows from them alone. */
 function nameOf({ projectId, assignmentId, logicalTurnSeq }: LogicalTurn, runId: string, attemptId: string) {
@@ -64,9 +69,11 @@ async function open(root: string, journalId: string) {
     "journal_conflict",
   );
   const { execution, record } = data;
-  const summary = "summaryDigest" in data ? data.summaryDigest : undefined;
-  requireHost(summary === undefined || isDigest(summary), "journal_invalid");
-  requireHost(seal(record, execution, summary) === record.digest, "journal_invalid");
+  const summaryDigest = "summaryDigest" in data ? data.summaryDigest : undefined;
+  const answerDigest = "answerDigest" in data ? data.answerDigest : undefined;
+  requireHost(summaryDigest === undefined || isDigest(summaryDigest), "journal_invalid");
+  requireHost(answerDigest === undefined || isDigest(answerDigest), "journal_invalid");
+  requireHost(seal(record, execution, { summaryDigest, answerDigest }) === record.digest, "journal_invalid");
   return { execution, record };
 }
 /** The run that a stored journal is of, or `undefined` when there is none under this name. */
@@ -85,13 +92,13 @@ export function journal(root: string, execution: TurnExecution) {
   async function write(
     phase: Found["phase"],
     fields: { result?: TurnExecutionResult; loss?: TurnLoss; resumeRef?: string } = {},
-    summaryDigest?: Digest,
+    files: SealedFiles = {},
   ) {
     const record: Found = { ...base, phase, ...fields, digest: blank };
-    record.digest = seal(record, execution, summaryDigest);
+    record.digest = seal(record, execution, files);
     if (record.result?.variant === "completed") record.result.journalDigest = record.digest;
     requireHost(tells(record, execution), "journal_invalid");
-    await replace(join(root, `${journalId}.json`), JSON.stringify({ execution, record, summaryDigest }));
+    await replace(join(root, `${journalId}.json`), JSON.stringify({ execution, record, ...files }));
     return record;
   }
   return { journalId, load, write };

@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import type { Fence, TurnCommit } from "@acharapakha/factory-contracts";
+import type { Fence, ReviewAnswer, TurnCommit } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import type { AllActivities } from "@acharapakha/factory-contracts/temporal";
 import * as db from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
@@ -365,6 +366,40 @@ test("a run whose finished turn can't be committed any more ends and says why", 
   );
 });
 
+// Why: what a reviewer said has to be about the change it was started for, and must be there as soon as its run is over.
+test("a review's answer is stored with its turn, and one about another change ends the run", async () => {
+  const review = { baseRevision: "c".repeat(40), diffDigest: digest("diff"), journalId: `journal-${"d".repeat(64)}` };
+  const answer: ReviewAnswer = {
+    schemaVersion: 1,
+    headRevision: "a".repeat(40),
+    diffDigest: review.diffDigest,
+    answer: "ask_owner",
+    summary: "It refuses an empty name.",
+    reasons: [{ code: "weaker_test", text: "The test checks less.", paths: ["name.test.js"] }],
+    lookedAt: ["name.js"],
+  };
+  for (const given of [answer, undefined, { ...answer, headRevision: head }]) {
+    const p = await project(database);
+    const { itemId, runId } = p.f.start;
+    const stored = () => db.readTogether(p.context, (read) => read.review(itemId));
+    assert.equal(await stored(), null);
+    p.launch.review = review;
+    p.f.fakes["session.runTurn.v1"] = async (execution) => {
+      p.f.executions.push(execution);
+      assert.deepEqual((await stored())?.answer, null);
+      return p.host.seal(execution, {}, given).result;
+    };
+    const wrong = given !== undefined && given !== answer;
+    if (wrong) await assert.rejects(lab.run(p.f), endedBy("invalid_request"));
+    else assert.equal((await lab.run(p.f)).result.variant, "completed");
+    const { phase, traversalId, ...rest } = (await stored()) ?? assert.fail();
+    assert.equal(traversalId, p.f.start.traversalId);
+    assert.deepEqual(rest, { runId, headRevision: answer.headRevision, answer: given === answer ? answer : null });
+    // A run that ends with an error keeps its phase.
+    assert.equal(phase, wrong ? "in_turn" : "completed");
+  }
+});
+
 // Why: a disk may be slow or restart, but a file that never comes must not hold the run and its slot for ever.
 for (const file of ["journal", "summary"] as const)
   test(`a ${file} that comes late is committed, and one that never comes ends the run`, async () => {
@@ -375,6 +410,7 @@ for (const file of ["journal", "summary"] as const)
         files: {
           readJournal: async (id) => late("journal", p.host.journals.get(id)),
           readSummary: async (id) => late("summary", p.host.summaries.get(id)),
+          readAnswer: async () => undefined,
         },
       });
       if (missing === 3) assert.equal((await lab.run(p.f)).result.variant, "completed");
@@ -405,6 +441,7 @@ test("only repeated misses count as a missing file, not read errors or a break",
         return reads === 1 || reads === 18 ? undefined : p.host.journals.get(id);
       },
       readSummary: async (id) => p.host.summaries.get(id),
+      readAnswer: async () => undefined,
     },
   });
   assert.equal((await lab.run(p.f)).result.variant, "completed");
@@ -772,6 +809,7 @@ test("of two commits one is stored, and a new attempt lets a whole one through o
         return p.host.journals.get(id);
       },
       readSummary: async (id) => p.host.summaries.get(id),
+      readAnswer: async () => undefined,
     },
   });
   const { control } = p;

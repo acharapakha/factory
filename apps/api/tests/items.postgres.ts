@@ -338,6 +338,78 @@ test("the progress of an item says that its next run waits for a slot, until it 
     await assert.rejects(hidden, problem("access_denied"));
 });
 
+// Why: a reviewer that broke keeps its last state. The owner would wait for an answer that never comes.
+test("a review is under way only while its item is in that stage", async (t) => {
+  const { owner, member, stranger, ...project } = await setup(t);
+  const headRevision = "a".repeat(40);
+  const { itemId } = await startRun(project, "work");
+  assert.deepEqual((await owner.getWorkReview(itemId)).review, { variant: "none" });
+  const review = await startRun(project, "review", { item: "work", reviews: headRevision });
+  const running = { variant: "running", runId: review.runId, headRevision };
+  for (const who of [owner, member]) assert.deepEqual((await who.getWorkReview(itemId)).review, running);
+  // An item can end in this stage, too. It stays there, and so does its broken run.
+  const become = (status: string) =>
+    project.asOwner("update public.items_projection set status=$3 where project_id=$1 and item_id=$2", [
+      project.projectId,
+      itemId,
+      status,
+    ]);
+  await become("failed");
+  assert.deepEqual((await owner.getWorkReview(itemId)).review, { ...running, variant: "unanswered" });
+  await become("running");
+  assert.deepEqual((await owner.getWorkReview(itemId)).review, running);
+  // The item has gone on, and another run of it is no review.
+  await startRun(project, "ship", { item: "work" });
+  assert.deepEqual((await owner.getWorkReview(itemId)).review, { ...running, variant: "unanswered" });
+  for (const hidden of [stranger.getWorkReview(itemId), owner.getWorkReview("item-none")])
+    await assert.rejects(hidden, problem("access_denied"));
+});
+
+// Why: an answer that didn't count would look like one that the owner can count on.
+test("an answer is shown only if its run completed and the item went on from there", async (t) => {
+  const { owner, ...project } = await setup(t);
+  const { projectId, asOwner } = project;
+  const headRevision = "a".repeat(40);
+  const { itemId, runId, logicalTurn } = await startRun(project, "review", { reviews: headRevision });
+  const said = {
+    ...{ headRevision, diffDigest: digest("diff"), answer: "approve", summary: "It is fine." },
+    ...{ reasons: [], lookedAt: ["name.js"] },
+  };
+  await asOwner(
+    `update public.turns set reserved=false,checkpoint_id='checkpoint',command_digest=$3,checkpoint=$4
+     where project_id=$1 and run_id=$2 and logical_turn_seq=$5`,
+    [
+      ...[projectId, runId, Buffer.alloc(32), JSON.stringify({ review: { schemaVersion: 1, ...said } })],
+      logicalTurn.logicalTurnSeq,
+    ],
+  );
+  const ends = (tag: string) =>
+    asOwner("update public.run_fences set run_state=$3 where project_id=$1 and run_id=$2", [
+      projectId,
+      runId,
+      JSON.stringify({ tag }),
+    ]);
+  const become = (status: string) =>
+    asOwner("update public.items_projection set status=$3 where project_id=$1 and item_id=$2", [
+      projectId,
+      itemId,
+      status,
+    ]);
+  const shows = async (review: object) => assert.deepEqual((await owner.getWorkReview(itemId)).review, review);
+  const unanswered = { variant: "unanswered", runId, headRevision };
+  await ends("cancelled");
+  await shows(unanswered);
+  await ends("completed");
+  await shows({ ...unanswered, variant: "running" });
+  await become("failed");
+  await shows(unanswered);
+  await become("running");
+  await startRun(project, "ship", { item: "review" });
+  await shows({ variant: "answered", runId, ...said });
+  await ends("cancelled");
+  await shows(unanswered);
+});
+
 // Why: a run that was killed keeps its request. The next item must not seem to wait because of it.
 test("a run that an ended item left behind doesn't count for the next item", async (t) => {
   const { open, owner } = await slotProject(t);

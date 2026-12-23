@@ -1,12 +1,11 @@
 import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import type { Digest, TurnExecution, TurnExecutionResult } from "@acharapakha/factory-contracts";
-import { canonicalJson } from "@acharapakha/factory-contracts/digest";
+import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import type { SessionHostOptions } from "./bindings.ts";
 import type { execute } from "./execute.ts";
 import { head } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
-import { handleOutput } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
 import { hash, Refusal, requireHost, take } from "./private.ts";
 import { checkPush } from "./push.ts";
@@ -20,6 +19,51 @@ export const keepMirror = (root: string, id: string) => rename(unsealed(root, id
 function texts(value: unknown): string[] {
   if (typeof value === "string") return [value];
   return value && typeof value === "object" ? Object.values(value).flatMap(texts) : [];
+}
+
+/** Refuses what holds a protected value, also when JSON writes that value differently. */
+async function scanned(output: Prepared["output"], value: object, refusal: string) {
+  const bytes = Buffer.from([JSON.stringify(value), ...texts(value)].join("\n"));
+  const reason = await scan(output, bytes);
+  if (!reason) return;
+  await withhold(output, bytes, reason);
+  throw new Refusal(refusal);
+}
+
+/** How many keys the objects of a parsed value have, at every depth. */
+function keysIn(value: unknown): number {
+  if (typeof value !== "object" || value === null) return 0;
+  const below = Object.values(value).reduce((sum: number, each) => sum + keysIn(each), 0);
+  return below + (Array.isArray(value) ? 0 : Object.keys(value).length);
+}
+/**
+ * Of a repeated key the parser keeps only the last, so an objection could turn into an approval. In valid JSON a string
+ * before a colon is always a key, so a text with more of them than the value repeats one, however it is written.
+ */
+function parseOnce(text: string): unknown {
+  const value: unknown = JSON.parse(text);
+  const written = [...text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)].filter(([, colon]) => colon !== undefined);
+  return written.length === keysIn(value) ? value : undefined;
+}
+
+const MAX_ANSWER_BYTES = 65_536;
+/** Keeps the reviewer's last message if it is a valid answer. Anything else is no answer, and nobody guesses at it. */
+async function keepAnswer(host: SessionHostOptions, { content, output }: Prepared, lastMessage: string) {
+  let value: unknown;
+  try {
+    if (Buffer.byteLength(lastMessage) <= MAX_ANSWER_BYTES) value = parseOnce(lastMessage);
+  } catch {
+    // The parser's message quotes the text.
+  }
+  const answer = verifyReviewAnswer(content, value);
+  if (!answer) {
+    host.report("review_unanswered");
+    return undefined;
+  }
+  await scanned(output, answer, "answer_withheld");
+  const text = canonicalJson(JSON.parse(JSON.stringify(answer)));
+  await host.keepAnswer(Buffer.from(text));
+  return hash(text);
 }
 
 async function freeze(host: SessionHostOptions, p: Prepared, request: TurnExecution, id: string, revision: string) {
@@ -54,7 +98,7 @@ export async function finish(
   p: Prepared,
   request: TurnExecution,
   journalId: string,
-  { end, quota, usage }: Awaited<ReturnType<typeof execute>>,
+  { end, quota, usage, lastMessage }: Awaited<ReturnType<typeof execute>>,
 ) {
   const { resources, content, box, output } = p;
   requireHost(!resources.errors.length, "turn_cleanup_failed");
@@ -73,6 +117,7 @@ export async function finish(
   }
   let wipCommit: string | undefined;
   let summaryDigest: Digest | undefined;
+  let answerDigest: Digest | undefined;
   if (content.workspace) {
     const base = content.workspace.baseRevision;
     const revision = await head(box, base);
@@ -85,6 +130,7 @@ export async function finish(
     const stopped = take(await host.containers.stop(box.containerId, box.scope, { timeoutMs: 0 }), "stop_failed");
     requireHost(stopped.exitCode !== null, "stop_unconfirmed");
     if (wipCommit) summaryDigest = await freeze(host, p, request, journalId, wipCommit);
+    if (content.review) answerDigest = await keepAnswer(host, p, lastMessage);
   }
   const common = { logicalTurn, fence, ...(wipCommit && { wipCommit }), ...(quota && { quotaObservation: quota }) };
   let result: TurnExecutionResult;
@@ -97,14 +143,6 @@ export async function finish(
     };
   } else {
     requireHost(facts, "facts_missing");
-    if (facts.validatorOutput) {
-      const bytes = facts.validatorOutput;
-      requireHost(bytes.length <= 65536, "validator_output_too_large");
-      take(
-        await handleOutput(output, { kind: "artifact", byteLength: bytes.length, chunks: [bytes] }),
-        "validator_output_withheld",
-      );
-    }
     result = {
       ...common,
       variant: "completed",
@@ -118,11 +156,6 @@ export async function finish(
       usageRef: journalId,
     };
   }
-  const bytes = Buffer.from([JSON.stringify(result), ...texts(result)].join("\n"));
-  const reason = await scan(output, bytes);
-  if (reason) {
-    await withhold(output, bytes, reason);
-    throw new Refusal("result_withheld");
-  }
-  return { result, summaryDigest, final };
+  await scanned(output, result, "result_withheld");
+  return { result, sealed: { summaryDigest, answerDigest }, final };
 }
