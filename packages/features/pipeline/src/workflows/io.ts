@@ -29,6 +29,11 @@ const CONTROL: ActivityOptions = {
   retry: { maximumInterval: "1m", nonRetryableErrorTypes: FINAL },
 };
 /**
+ * An admission first brings the copy of the repository up to date: a clone and a fetch of at most ten minutes each. Its
+ * heartbeat tells of a killed worker within a minute.
+ */
+const ADMISSION: ActivityOptions = { ...CONTROL, startToCloseTimeout: "30m", heartbeatTimeout: "1m" };
+/**
  * What a step needs once it may be sent: a few tries, then the item goes on without an answer. A try repeats the same
  * request, so a dispatch keeps its attempt ID and the broker gives the answer it recorded instead of sending again.
  */
@@ -72,7 +77,7 @@ export function declaredCalls(workflowId: string, count: () => number) {
       call({ ...input, workflowId, effectSeq: count() } as I);
   return {
     prepareAdmission: counted(((i) =>
-      callActivity("intake.prepareAdmission.v1", CONTROL, i)) as Activity<"intake.prepareAdmission.v1">),
+      callActivity("intake.prepareAdmission.v1", ADMISSION, i)) as Activity<"intake.prepareAdmission.v1">),
     assessCheckIn: counted(((i) => callActivity("checkIn.assess.v1", CONTROL, i)) as Activity<"checkIn.assess.v1">),
     resolveManifest: counted(((i) =>
       callActivity("releases.resolveItemManifest.v1", CONTROL, i)) as Activity<"releases.resolveItemManifest.v1">),
