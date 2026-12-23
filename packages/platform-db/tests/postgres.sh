@@ -42,7 +42,7 @@ node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db
 # The session's control activities, on the database the proofs above migrated.
 node --test packages/features/session/tests/control.live.ts
 # The proofs above install the schema. Each feature and the API then add projects of their own.
-node --test packages/features/*/tests/*.postgres.ts apps/api/tests/items.postgres.ts
+node --test packages/features/*/tests/*.postgres.ts apps/api/tests/{items,approvals}.postgres.ts
 # A Temporal server from deploy/local, when one is named, takes the starts that the relay delivers.
 if [[ -n ${TEMPORAL_ADDRESS:-} ]]; then node --test apps/worker/tests/item-start.live.ts; fi
 # The migrated database then serves the broker and the gate. Their proof needs features, which this package may not import.
