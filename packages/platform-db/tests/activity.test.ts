@@ -20,13 +20,18 @@ import {
 
 const projectId = "10000000-0000-4000-8000-000000000001";
 const worker = { kind: "service", actorId: "worker", instanceId: "local" } as const;
-async function session(t: TestContext, respond: (sql: string, params: readonly unknown[]) => unknown[]) {
+async function session(
+  t: TestContext,
+  respond: (sql: string, params: readonly unknown[]) => unknown[],
+  onCommand: (command: string) => void = () => {},
+) {
   t.mock.method(Pool.prototype, "connect", async () => ({
     escapeLiteral: () => "''",
     release() {},
     getTransactionStatus: () => "I",
     async query(q: string | { text: string }, params: readonly unknown[]) {
       if (typeof q === "string") {
+        onCommand(q);
         if (q.startsWith("begin ")) return [{}, {}, { rows: [{ unsafe: false }] }];
         return { rows: [{ unsafe: false }], command: q.toUpperCase() };
       }
@@ -416,6 +421,9 @@ const targets: RelayTargets = {
   async dispatch() {
     return "delivered";
   },
+  async inspect() {
+    return { state: "open" };
+  },
   async publishWake() {},
 };
 
@@ -438,6 +446,7 @@ test("relay timeout aborts wake, check and dispatch and prevents a late resend",
       await late.promise;
       return "delivered";
     },
+    inspect: targets.inspect,
     async publishWake(_topic, _event, signal) {
       seen.push(signal);
       await late.promise;
@@ -671,4 +680,229 @@ test("an inbox call during result storage is refused and aborts the activity", a
   assert.ok(refusal);
   await refusal;
   assert.ok(sent.every((sql) => !sql.includes("public.inbox")));
+});
+
+const cancelKey = "0b0f6c1e-0c7c-5d1c-9d53-3d1f5a4a7c11";
+type Stored = { run_id: string; quiet: boolean };
+/** A project in which item-1 is at work and the owner's cancel of it is due. */
+function lostItem(t: TestContext) {
+  const state = {
+    status: "running",
+    quiet: false,
+    runs: [] as Stored[],
+    /** What the finishing transaction finds. */
+    later: undefined as Stored[] | undefined,
+    moved: false,
+    operation: undefined as string | undefined,
+    approvals: [] as string[],
+    payload: {
+      variant: "cancel",
+      commandKey: cancelKey,
+      projectId,
+      itemId: "item-1",
+      reasonRef: "owner_cancelled",
+    } as Record<string, unknown>,
+  };
+  /** Every write by transaction. A transaction that writes nothing leaves an empty list. */
+  const transactions: string[][] = [];
+  const saved: { item?: readonly unknown[]; receipt?: string; detail?: unknown; ended: unknown[]; fact?: string } = {
+    ended: [],
+  };
+  const reads = { runs: 0, item: 0 };
+  const wrote = (name: string) => transactions.at(-1)?.push(name);
+  const ctx = session(
+    t,
+    (sql, params) => {
+      if (sql.includes("with due"))
+        return [
+          {
+            ...dispatch,
+            target_ref: "item-1",
+            dedupe_key: cancelKey,
+            receipt_key: cancelKey,
+            contract: "urn:factory:pipeline:OwnerCommand:1",
+            payload: state.payload,
+          },
+        ];
+      if (sql.includes("for no key update")) return [{}];
+      if (sql.includes("last_recorded_at('item'")) return [{ quiet: state.quiet }];
+      if (sql.includes("last_recorded_at('run'")) return (++reads.runs > 1 && state.later) || state.runs;
+      if (sql.includes("as unsettled")) return state.operation ? [{ unsettled: state.operation }] : [];
+      if (sql.includes("state in ('pending','approved')"))
+        return state.approvals.map((approval_id) => ({ approval_id }));
+      if (sql.includes("select status,depth"))
+        return [
+          {
+            status: state.status,
+            depth: 0,
+            work_type: "task",
+            cohort: { variant: "stable" },
+            manifest_id: "manifest",
+            route: [],
+            revision: ++reads.item > 1 && state.moved ? "4" : "3",
+            fact_ref: "fact",
+            edges: [],
+            links: [],
+            end_reason: null,
+            ci_wait_until: null,
+          },
+        ];
+      if (sql.includes("with held")) {
+        wrote("delivery");
+        return [{}];
+      }
+      if (sql.includes("settle_receipt")) {
+        wrote("receipt");
+        saved.receipt = String(params[1]);
+        saved.detail = JSON.parse(String(params[2]));
+        return [
+          {
+            receipt: {
+              instanceId: "local",
+              projectId,
+              commandId: "cmd",
+              principalScopeId: "owner",
+              operationName: "CancelWork",
+              normalizedInputDigest: `sha256:${"ab".repeat(32)}`,
+              originalSchemaId: "urn:factory:pipeline:CancelWork:1",
+              actor: { instanceId: "local", kind: "human", actorId: "actor" },
+              acceptedAt: "2026-01-01T00:00:00.000Z",
+              causation: { variant: "root", correlationId: "root" },
+              servingBuild: "test",
+              disposition: params[1],
+              ...(params[1] === "applied"
+                ? { resultingRef: JSON.parse(String(params[2])) }
+                : { decline: JSON.parse(String(params[2])) }),
+            },
+          },
+        ];
+      }
+      if (sql.includes("insert into public.items_projection")) {
+        wrote("item");
+        saved.item = params;
+        return [];
+      }
+      if (sql.includes("set run_state")) {
+        wrote("run");
+        saved.ended.push(params[0], JSON.parse(String(params[1])).tag);
+        return [{ run_id: params[0], revision: "4", recorded: new Date(0) }];
+      }
+      if (sql.includes("lock_labels")) return [{ cursor_id: "0" }];
+      if (sql.includes("append_content")) {
+        wrote("fact");
+        saved.fact = String(params[0]);
+        return [{ outcome: "inserted" }];
+      }
+      if (sql.includes("aggregate_revisions")) return [{ revision: "4" }];
+      if (sql.includes("feed_heads")) return [{ position: "9" }];
+      return [];
+    },
+    (command) => {
+      if (command.startsWith("begin")) transactions.push([]);
+    },
+  );
+  /** Answers by workflow: `item-1` or a run. An unnamed one can't be asked about. */
+  type Presence = Awaited<ReturnType<RelayTargets["inspect"]>>;
+  const relay = async (presence: Record<string, Presence>, answer: "target_not_found" | "target_rejected") =>
+    relayOnce(await ctx, {
+      ...targets,
+      dispatch: async () => answer,
+      async inspect(target) {
+        const found = presence[target.kind === "run" ? target.runId : target.itemId];
+        if (!found) throw new Error("offline");
+        return found;
+      },
+    });
+  return { state, saved, transactions, relay };
+}
+const closed = (...runs: string[]) => ({ state: "closed", runs }) as const;
+
+// Why: without a workflow nobody else can store the end, and one open item keeps every other out of the project.
+test("a cancel ends an item whose workflow is closed, together with its receipt", async (t) => {
+  const { state, saved, transactions, relay } = lostItem(t);
+  state.runs = [{ run_id: "run-1", quiet: false }];
+  const result = await relay({ "item-1": closed("run-1"), "run-1": closed() }, "target_not_found");
+  assert.equal(result?.state, "delivered");
+  assert.deepEqual([saved.item?.[3], saved.item?.[10], saved.receipt], ["failed", "workflow_gone", "applied"]);
+  // The stored end of the run gives its slot to the next item.
+  assert.deepEqual(saved.ended, ["run-1", "cancelled"]);
+  assert.deepEqual(
+    transactions.filter((writes) => writes.includes("item")).map((writes) => writes.toSorted()),
+    [["delivery", "fact", "item", "receipt", "run"]],
+  );
+  assert.match(saved.fact ?? "", /workflow_gone/);
+});
+
+// Why: a change that may be merged must not look like work that was thrown away.
+test("the end of a lost item names the operation that was sent and never settled", async (t) => {
+  const { state, saved, relay } = lostItem(t);
+  state.operation = `sha256:${"cd".repeat(32)}`;
+  await relay({ "item-1": closed() }, "target_not_found");
+  assert.equal(saved.item?.[10], `workflow_gone_while_shipping:${state.operation}`);
+});
+
+// Why: a delivered item was merged, so its lost workflow must not turn it into a failure.
+test("a delivered item whose workflow is gone closes and keeps its reason", async (t) => {
+  const { state, saved, relay } = lostItem(t);
+  state.status = "delivered";
+  await relay({ "item-1": closed() }, "target_not_found");
+  assert.deepEqual([saved.item?.[3], saved.item?.[10]], ["closed", null]);
+});
+
+// Why: ending an item that still works would let two items change the project at once.
+test("an item stays open while its end or the end of one of its runs is not confirmed", async (t) => {
+  const open = { state: "open" } as const;
+  const missing = { state: "missing" } as const;
+  for (const [name, presence, change] of [
+    ["the server can't be asked", {}, {}],
+    ["the item works", { "item-1": open }, {}],
+    ["a stored run works", { "item-1": closed(), "run-1": open }, { runs: [{ run_id: "run-1", quiet: false }] }],
+    ["a run that is in no table works", { "item-1": closed("run-1"), "run-1": open }, {}],
+    ["a run can't be asked about", { "item-1": closed("run-1") }, {}],
+    ["a run is missing too early", { "item-1": closed("run-1"), "run-1": missing }, {}],
+    ["its workflow stored something meanwhile", { "item-1": closed() }, { moved: true }],
+    ["a run began meanwhile", { "item-1": closed() }, { later: [{ run_id: "run-2", quiet: false }] }],
+  ] as const) {
+    const { state, saved, relay } = lostItem(t);
+    Object.assign(state, change);
+    const result = await relay(presence, "target_not_found");
+    assert.deepEqual([result?.state, result?.code, saved], ["pending", "uncertain", { ended: [] }], name);
+  }
+});
+
+// Why: an emptied or another server knows no workflow either. Only one that has passed its retention is really gone.
+test("a missing workflow counts as gone only after the time for which the server keeps closed ones", async (t) => {
+  const missing = { state: "missing" } as const;
+  const early = lostItem(t);
+  const refused = await early.relay({ "item-1": missing }, "target_not_found");
+  assert.deepEqual([refused?.state, refused?.outcome, refused?.code], ["dead", "workflow_missing", "unroutable"]);
+  assert.deepEqual([early.saved.item, early.saved.receipt], [undefined, "declined"]);
+  assert.deepEqual(early.saved.detail, {
+    code: "unroutable",
+    recovery: { variant: "ref", recoveryRef: "workflow_missing" },
+  });
+  const late = lostItem(t);
+  late.state.quiet = true;
+  late.state.runs = [{ run_id: "run-1", quiet: true }];
+  await late.relay({ "item-1": missing, "run-1": missing }, "target_not_found");
+  assert.deepEqual([late.saved.item?.[10], late.saved.receipt], ["workflow_gone", "applied"]);
+});
+
+// Why: only the owner's cancel of the whole item may end it, and only when the workflow is gone.
+test("another refusal or another command ends no item", async (t) => {
+  const gone = { "item-1": closed() };
+  for (const [change, answer] of [
+    [{}, "target_rejected"],
+    [{ variant: "pause", reasonRef: undefined }, "target_not_found"],
+    [{ runId: "run-1" }, "target_not_found"],
+  ] as const) {
+    const { state, saved, relay } = lostItem(t);
+    state.payload = JSON.parse(JSON.stringify({ ...state.payload, ...change }));
+    assert.equal((await relay(gone, answer))?.state, "dead");
+    assert.deepEqual([saved.item, saved.receipt], [undefined, "declined"]);
+  }
+  const ended = lostItem(t);
+  ended.state.status = "failed";
+  await ended.relay(gone, "target_not_found");
+  assert.deepEqual([ended.saved.item, ended.saved.receipt], [undefined, "declined"]);
 });

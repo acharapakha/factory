@@ -13,11 +13,21 @@ import { outboxWakeStep } from "../machines/outbox_wake.generated.ts";
 import * as sql from "../statements/relay.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
+import {
+  confirmLost,
+  endLost,
+  holdLost,
+  WORKFLOW_MISSING,
+  type WorkflowPresence,
+  type WorkflowTarget,
+} from "./lost-items.ts";
 import { settleReceipt } from "./receipts.ts";
 
 type Claim = ReturnType<typeof sql.claim.decode>;
 export type RelayAnswer =
   | "target_rejected"
+  /** The target's workflow is closed, or the server knows none. No other refusal may answer this. */
+  | "target_not_found"
   | "delivered"
   | "duplicate"
   | "uncertain"
@@ -32,13 +42,24 @@ export interface RelayTargets {
   publishWake(topic: string, eventId: string, signal: AbortSignal): Promise<void>;
   check(intent: sql.Dispatch, limit: DeliveryLimit): Promise<RelayAnswer | "absent">;
   dispatch(intent: sql.Dispatch, limit: DeliveryLimit): Promise<RelayAnswer>;
+  /** Only an item whose workflow is confirmed as gone is ended. Reject when the server can't be asked. */
+  inspect(target: WorkflowTarget, limit: DeliveryLimit): Promise<WorkflowPresence>;
 }
 
 // Leave ample margin before Temporal drops history after seven days.
 const maxAgeSeconds = 24 * 60 * 60;
-type Result = RelayAnswer | "publication_rejected" | "retry_exhausted";
+type Result = RelayAnswer | "publication_rejected" | "retry_exhausted" | typeof WORKFLOW_MISSING;
 const invalid = "invalid_dispatch_contract";
-async function deliver(ctx: ProjectContext, row: Claim, targets: RelayTargets, limit: DeliveryLimit): Promise<Result> {
+interface Lost {
+  readonly variant: "lost";
+  readonly item: Exclude<Awaited<ReturnType<typeof confirmLost>>, string>;
+}
+async function deliver(
+  ctx: ProjectContext,
+  row: Claim,
+  targets: RelayTargets,
+  limit: DeliveryLimit,
+): Promise<Result | Lost> {
   const { intent, attempt, receiptKey } = row;
   if (intent.kind === "wake") {
     if (row.age >= maxAgeSeconds) return "retry_exhausted";
@@ -68,6 +89,13 @@ async function deliver(ctx: ProjectContext, row: Claim, targets: RelayTargets, l
       validateContract("urn:factory:pipeline:OwnerCommandDisposition:1", result).ok
       ? result
       : invalid;
+  // The owner cancels the whole item, and nobody is left to do it.
+  const cancelled = validateOwnerCommand(payload) && payload.variant === "cancel" && !payload.runId;
+  if (result === "target_not_found" && receiptKey && update && cancelled) {
+    const item = await confirmLost(ctx, payload.itemId, (workflow) => targets.inspect(workflow, limit));
+    if (typeof item === "object") return { variant: "lost", item };
+    return item === "not_lost" ? result : item;
+  }
   if ((update || receiptKey) && (result === "delivered" || result === "duplicate")) return "uncertain";
   return result;
 }
@@ -79,7 +107,7 @@ async function settle(
   projectId: ProjectContext["projectId"],
   deliveryId: string,
 ) {
-  await settleReceipt(
+  return settleReceipt(
     tx,
     projectId,
     key,
@@ -111,6 +139,9 @@ function dispatchEvent(result: Result): OutboxDispatchEventType {
     case "target_rejected":
     case "retry_exhausted":
       return result;
+    case "target_not_found":
+    case WORKFLOW_MISSING:
+      return "target_rejected";
     case "delivered":
       return "relay_delivered";
     case "publication_rejected":
@@ -139,7 +170,9 @@ function transition(kind: Claim["intent"]["kind"], result: Result) {
 
 // Receipts have a closed problem vocabulary. Keep the specific reason in delivery_outcome.
 function declineCode(result: Result): ProblemCode {
-  return result === "retry_exhausted" ? "unroutable" : "invalid_request";
+  return result === "retry_exhausted" || result === "target_not_found" || result === WORKFLOW_MISSING
+    ? "unroutable"
+    : "invalid_request";
 }
 
 const states = { pending: 1, delivered: 2, published: 2, dead: 3 };
@@ -175,16 +208,30 @@ export async function relayOnce(
       return "uncertain" as const;
     })
     .finally(() => clearTimeout(timer));
-  const result = answer === "uncertain" && age >= maxAgeSeconds ? "retry_exhausted" : answer;
-  const next = transition(intent.kind, result);
-  if (!next) throw new Error("Invalid relay transition");
-  const state = next.to;
-  const delay = state === "pending" ? Math.min(60, 2 ** (attempt - 1)) : 0;
-  const failure = receiptKey && state === "dead" ? declineCode(result) : null;
-  const code = failure ?? (typeof result === "string" && (state === "dead" || state === "pending") ? result : null);
-  const outcome =
-    typeof result === "object" ? result.variant : state === "pending" || state === "published" ? null : result;
-  const won = await run(async (tx) => {
+  const settled = (given: Result) => {
+    const result = given === "uncertain" && age >= maxAgeSeconds ? "retry_exhausted" : given;
+    const next = transition(intent.kind, result);
+    if (!next) throw new Error("Invalid relay transition");
+    const state = next.to;
+    const failure = receiptKey && state === "dead" ? declineCode(result) : null;
+    const code = failure ?? (typeof result === "string" && (state === "dead" || state === "pending") ? result : null);
+    const outcome =
+      typeof result === "object" ? result.variant : state === "pending" || state === "published" ? null : result;
+    return { result, state, failure, code, outcome };
+  };
+  const { won, state, code, outcome } = await run(async (tx) => {
+    const lost = typeof answer === "object" && answer.variant === "lost" ? answer.item : undefined;
+    // The receipt, the delivery and the end of the item are one commit.
+    const held = lost && (await holdLost(tx, lost));
+    const end = settled(
+      typeof answer !== "object" || answer.variant !== "lost"
+        ? answer
+        : held
+          ? { variant: "applied", operationRef: receiptKey ?? id }
+          : "uncertain",
+    );
+    const { result, state, failure, code, outcome } = end;
+    const delay = state === "pending" ? Math.min(60, 2 ** (attempt - 1)) : 0;
     const [saved] = await tx.query(
       sql.finish,
       ctx.projectId,
@@ -197,20 +244,29 @@ export async function relayOnce(
       state === "published",
       state === "delivered",
     );
-    if (!saved) return false;
+    if (!saved) return { ...end, won: false };
     if (receiptKey && state !== "pending") {
-      if (typeof result === "object") await settle(tx, receiptKey, result, ctx.projectId, id);
-      else if (failure)
+      if (typeof result === "object") {
+        const receipt = await settle(tx, receiptKey, result, ctx.projectId, id);
+        if (lost && held) await endLost(tx, ctx, lost, held, receipt, receiptKey);
+      } else if (failure)
         await settle(
           tx,
           receiptKey,
-          { variant: "declined", decline: { code: failure, recovery: { variant: "none" } } },
+          {
+            variant: "declined",
+            decline: {
+              code: failure,
+              // Of all refusals only this one asks the owner to look at something.
+              recovery: result === WORKFLOW_MISSING ? { variant: "ref", recoveryRef: result } : { variant: "none" },
+            },
+          },
           ctx.projectId,
           id,
         );
       else throw new Error("Missing command disposition");
     }
-    return true;
+    return { ...end, won: true };
   });
   return {
     id,
@@ -235,7 +291,8 @@ export async function pollRelay(
     busFor,
     check,
     dispatch,
-  }: Pick<RelayTargets, "check" | "dispatch"> & {
+    inspect,
+  }: Pick<RelayTargets, "check" | "dispatch" | "inspect"> & {
     busFor(projectId: ProjectContext["projectId"]): {
       readonly projectId: string;
       publishWake: RelayTargets["publishWake"];
@@ -247,6 +304,7 @@ export async function pollRelay(
   const targets = {
     check,
     dispatch,
+    inspect,
     async publishWake(topic: string, eventId: string, signal: AbortSignal) {
       const bus = busFor(context.projectId);
       if (bus.projectId !== context.projectId)

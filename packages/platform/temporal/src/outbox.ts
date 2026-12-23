@@ -109,6 +109,10 @@ function decode(client: ProjectTemporalClient, row: StoredDispatch): DispatchInt
   }
 }
 
+type LostTarget =
+  { readonly kind: "work_item"; readonly itemId: string } | { readonly kind: "run"; readonly runId: string };
+const RUN = "run/";
+
 const invalid = "invalid_dispatch_contract";
 function disposition(answer: UpdateOutcome) {
   if (answer.state === "uncertain") return answer.state;
@@ -131,15 +135,14 @@ function refused(error: unknown) {
       decline: { code: error.cause.type, recovery: { variant: "none" } },
     } satisfies OwnerCommandDisposition;
   }
-  if (
-    error instanceof WorkflowNotFoundError ||
-    error instanceof NamespaceNotFoundError ||
-    error instanceof WorkflowUpdateFailedError
-  )
+  // The target is closed or missing. The server says the same of both.
+  if (error instanceof WorkflowNotFoundError) return "target_not_found" as const;
+  if (error instanceof NamespaceNotFoundError || error instanceof WorkflowUpdateFailedError)
     return "target_rejected" as const;
   switch (grpcCode(error)) {
-    case 3: // INVALID_ARGUMENT
     case 5: // NOT_FOUND
+      return "target_not_found" as const;
+    case 3: // INVALID_ARGUMENT
     case 7: // PERMISSION_DENIED
     case 9: // FAILED_PRECONDITION
     case 12: // UNIMPLEMENTED
@@ -152,7 +155,15 @@ function refused(error: unknown) {
 /** Binds one project's immutable outbox inputs to the checked dispatch sink. */
 export function outboxSink(client: ProjectTemporalClient) {
   const sink = dispatchSink(() => client);
+  const { projectId } = client;
   return {
+    /** Whether the workflow of an item or a run can still work, and which runs a closed item started. */
+    async inspect(target: LostTarget, limit?: DeliveryLimit) {
+      const found = await client.inspect(buildRoute({ ...target, projectId }), limit);
+      if (found.state !== "closed") return { state: found.state };
+      const runs = found.started.filter((id) => id.startsWith(RUN)).map((id) => id.slice(RUN.length));
+      return { state: found.state, runs };
+    },
     async check(row: StoredDispatch, limit?: DeliveryLimit) {
       try {
         const intent = decode(client, row);
@@ -170,12 +181,7 @@ export function outboxSink(client: ProjectTemporalClient) {
         const prior = await client.lookup(route, row.id, kind, row.dedupeKey, limit);
         if (typeof prior === "object") return disposition(prior);
         if (prior !== "closed") return prior;
-        if (kind === "update")
-          return {
-            variant: "declined",
-            decline: { code: "unroutable", recovery: { variant: "none" } },
-          } satisfies OwnerCommandDisposition;
-        return "target_rejected" as const;
+        return kind === "update" ? ("target_not_found" as const) : ("target_rejected" as const);
       } catch (error) {
         // An unavailable predecessor cannot prove delivery or refusal.
         if (grpcCode(error) === 5) throw error;

@@ -178,6 +178,11 @@ async function assignPositions(tx: Tx, project: string, events: Emitted) {
   }
 }
 
+/** Stores facts within a transaction that already runs. */
+export async function publishEntries(tx: Tx, project: string, actor: ActorRef, entries: readonly LedgerEntry[]) {
+  await assignPositions(tx, project, await appendEntries(tx, project, actor, entries, []));
+}
+
 /** Refuses area work after the labels are locked, so a row that the area locks is always locked before them. */
 function areaFirst(tx: Tx) {
   let labels = false;

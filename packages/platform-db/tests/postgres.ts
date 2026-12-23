@@ -891,6 +891,7 @@ test("an operator read commits its audit first and stops at a lost grant", async
 });
 
 const clear = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+const stillOpen = async () => ({ state: "open" }) as const;
 const marked = { ...clear, untrusted: true, uSources: ["source"] };
 const worker = actor("writer", "service");
 const observation = {
@@ -1118,6 +1119,7 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
   const target = {
     check: async () => "absent" as const,
     dispatch: async () => "target_rejected" as const,
+    inspect: stillOpen,
     publishWake: async () => {},
   };
   assert.equal((await relayOnce(control, target))?.state, "dead");
@@ -3609,6 +3611,7 @@ test("relay skips locks, polls missed wakes and fences expired claims", { timeou
       calls.push("dispatch");
       return "delivered" as const;
     },
+    inspect: stillOpen,
     async publishWake(topic: string, event: string) {
       calls.push(topic, event);
     },
@@ -3717,6 +3720,7 @@ test("relay isolates dead contracts and requires evidence before retrying", asyn
       calls.push("send");
       return "delivered" as const;
     },
+    inspect: stillOpen,
     async publishWake() {
       calls.push("wake");
     },
@@ -3887,6 +3891,7 @@ test("relay recovers consumer results and commits receipts with delivery", async
     async dispatch() {
       return "delivered" as const;
     },
+    inspect: stillOpen,
     async publishWake() {},
   };
   const bad = request("wrong");
@@ -4015,6 +4020,76 @@ test("relay recovers consumer results and commits receipts with delivery", async
   assert.equal(invalid?.state, "dead");
   assert.equal((await acceptCommand(ctx, signal)).decline?.code, invalid.code);
   assert.equal(await relayOnce(ctx, targets), null);
+});
+
+// Why: an approval that outlives its item could still be answered, and a late step could use it.
+test("the end of a lost item withdraws its open approvals and signals nobody", async (t) => {
+  const { owner, db } = await repositories(t);
+  const project = "40000000-0000-4000-8000-0000000000b1";
+  const who = { ...actor("lostOwner"), kind: "human" } as const;
+  await owner.query("insert into public.projects values ($1,1,2,1)", [project]);
+  await enrol(owner, who, [[project, "owner"]]);
+  const scope = await db.resolveScope(
+    {
+      kind: "client",
+      actor: who,
+      principalScopeId: "lostOwner",
+      accountId: "account",
+      sessionId: "session",
+      clientId: "cli",
+      origin: "human",
+      verifiedOwnerChannel: false,
+    },
+    project,
+  );
+  assert.ok(scope.ok);
+  const ctx = scope.value;
+  const { projectId } = ctx;
+  await owner.query(`set app.project_id='${project}'`);
+  await owner.query(
+    `insert into public.items_projection values ($1,'ticket','task','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+    [project],
+  );
+  await recordApproval(
+    ctx,
+    { ...identity("desk-lost"), operation: "approval", input: 1 },
+    approvalPolicy,
+    async (ops) => {
+      await ops.area.open({ scope: gateScope("lost"), waiter: itemWait, bindingDigest });
+      return { result: true };
+    },
+  );
+  const accepted = await acceptCommand(
+    ctx,
+    {
+      commandId: "cancel",
+      operationName: "CancelWork",
+      target: "ticket",
+      preconditions: {},
+      payload: {},
+      originalSchemaId: "urn:factory:work:CancelWork:1",
+      causation: observation.causation,
+      servingBuild: "test",
+    },
+    (commandKey) => ({
+      contract: "urn:factory:pipeline:OwnerCommand:1",
+      payload: { variant: "cancel", commandKey, projectId, itemId: "ticket", reasonRef: "owner_cancelled" },
+    }),
+  );
+  assert.equal(accepted.disposition, "accepted");
+  const ended = await session.relayOnce(ctx, {
+    check: async () => "absent",
+    dispatch: async () => "target_not_found",
+    inspect: async () => ({ state: "closed", runs: [] }),
+    publishWake: async () => {},
+  });
+  assert.equal(ended?.state, "delivered");
+  const item = await session.readItem(ctx, "ticket");
+  assert.deepEqual([item?.status, item?.endReason, item?.revision], ["failed", "workflow_gone", 2]);
+  assert.deepEqual((await owner.query("select state,void_cause from public.approvals")).rows, [
+    { state: "voided", void_cause: "item_cancelled" },
+  ]);
+  assert.equal((await owner.query("select from public.outbox where state=1")).rowCount, 0);
 });
 
 // Session and channel storage
