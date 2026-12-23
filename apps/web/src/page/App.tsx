@@ -22,6 +22,11 @@ import { type ApprovalCard, age, type Card, clock, sameDay, viewOf, waiting } fr
 
 /** An answer older than this no longer says how it is now. */
 const FRESH_MS = 60_000;
+/** Who fell silent. The board's own server can be off while the factory runs. */
+const STOPPED: Partial<Record<Problem, string>> = {
+  offline: "The board stopped answering. ",
+  no_answer: "The factory stopped answering. ",
+};
 const TICK_MS = 5_000;
 
 /** How old the work is. That an agent is alive can't be seen here, only when the item went a step on. */
@@ -76,16 +81,14 @@ function Approval({ approval, projectId, fresh, now }: ApprovalProps) {
 interface GroupProps {
   readonly title: string;
   readonly none: string;
-  /** What stands for a number when there is no card. */
-  readonly count: string;
   readonly cards: readonly Card[];
   readonly now: number;
 }
-function Group({ title, none, count, cards, now }: GroupProps) {
+function Group({ title, none, cards, now }: GroupProps) {
   return (
     <section>
       <h2>
-        {title} <span className="count">{cards.length > 0 ? cards.length : count}</span>
+        {title} <span className="count">{cards.length}</span>
       </h2>
       {cards.length === 0 ? (
         <p className="quiet">{none}</p>
@@ -188,11 +191,10 @@ function BoardPage({ board, fresh, now }: { board: Board; fresh: boolean; now: n
   const need = approvals.length + look.length;
   // As long as the inbox isn't read to its end, there can be more.
   const needed = board.allApprovals ? String(need) : need > 0 ? `${need}+` : "?";
-  const among = `None of the ${board.items.length} tickets that were started last`;
-  const count = board.older ? "?" : "0";
   useEffect(() => {
     document.title = `${needed === "0" ? "" : `(${needed}) `}Factory board`;
   }, [needed]);
+  // Only the item that was started last can be open, so an empty group is empty also when older items are not here.
   return (
     <>
       <Approvals board={board} open={approvals} fresh={fresh} now={now} />
@@ -202,21 +204,14 @@ function BoardPage({ board, fresh, now }: { board: Board; fresh: boolean; now: n
         <>
           <Group
             title="Needs you for something else"
-            none={board.older ? `${among} is stuck or has a question.` : "No ticket is stuck or has a question."}
-            count={count}
+            none="No ticket is stuck or has a question."
             cards={look}
             now={now}
           />
-          <Group
-            title="Under way"
-            none={board.older ? `${among} is under way.` : "Nothing is under way."}
-            count={count}
-            cards={underWay}
-            now={now}
-          />
+          <Group title="Under way" none="Nothing is under way." cards={underWay} now={now} />
         </>
       )}
-      {unknown.length > 0 && <Group title="State unknown" none="" count="" cards={unknown} now={now} />}
+      {unknown.length > 0 && <Group title="State unknown" none="" cards={unknown} now={now} />}
       <Queue board={board} fresh={fresh} now={now} />
       <Ended cards={ended} among={board.older ? board.items.length : undefined} now={now} />
       {board.older && (
@@ -265,7 +260,7 @@ function Shown({ board, problem, now }: { board: Board; problem: Problem | undef
           <Banner
             className="old"
             status="warning"
-            title={`${problem === "offline" || problem === "no_answer" ? "The factory stopped answering. " : ""}This is how it was at ${clock(board.asOf)}.`}
+            title={`${problem === undefined ? "" : (STOPPED[problem] ?? "")}This is how it was at ${clock(board.asOf)}.`}
             description={problem === undefined ? "The board asks again." : PROBLEMS[problem]}
           />
         )}
