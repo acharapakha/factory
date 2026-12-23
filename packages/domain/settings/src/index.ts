@@ -45,7 +45,14 @@ export {
   type PackOverrideState,
   packOverrideTransition,
 } from "./pack-override.ts";
-export { type ProjectEffect, type ProjectEvent, type ProjectState, projectTransition } from "./project.ts";
+export {
+  type ProjectEffect,
+  type ProjectEvent,
+  type ProjectState,
+  projectTransition,
+  SETUP_STEPS,
+  type SetupStep,
+} from "./project.ts";
 export {
   applyLayerPatch,
   type ChangeDirection,

@@ -42,8 +42,11 @@ export function repository(ctx: ProjectContext) {
   return bound;
 }
 
-export function openRepositories(options: Options) {
-  const store = openStore(options);
+export const openRepositories = (options: Options) => openRepositoriesFor(openStore(options));
+
+export function openRepositoriesFor(
+  store: Pick<ReturnType<typeof openStore>, "close" | "resolveScope" | "withMachineTx" | "withProjectTx">,
+) {
   return {
     close: store.close,
     /** Before a project is known. Recheck the live fence with `checkRunTokenBinding` in the scope it names. */

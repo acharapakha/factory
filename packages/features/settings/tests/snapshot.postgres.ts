@@ -20,26 +20,23 @@ test("each turn gets the settings in force and a retry gets the stored snapshot"
   assert.ok(own.ok && shared.ok);
   const context = own.value;
   const instance = shared.value;
-  const userId = `user-${projectId}`;
-  const profile = (model: string) => ({ provider: "claude", model, effort: "high", modelClass: "coding" }) as const;
-  const save = (model: string, expectedRevision: number) =>
+  const save = (sessions: number, expectedRevision: number) =>
     recordSettingsLayer(
-      instance,
-      { workflowId: `profile/${projectId}`, effectSeq: expectedRevision },
+      context,
+      { workflowId: "sessions", effectSeq: expectedRevision },
       {
-        layer: "user",
-        subjectId: userId,
+        layer: "project",
+        subjectId: projectId,
         expectedRevision,
-        effectiveFrom: "2026-01-01T00:00:00.000Z",
-        values: { "user.model_profiles.{id}": { main: profile(model) } },
+        effectiveFrom: at,
+        values: { "project.parallelism.max_sessions": sessions },
       },
     );
-  await save("first", 0);
+  await save(2, 0);
   const activities = settingsActivities({
     context,
     instance,
     machineId: `mac-${projectId}`,
-    userId,
     workTypes: [],
     defaults,
   });
@@ -50,12 +47,12 @@ test("each turn gets the settings in force and a retry gets the stored snapshot"
     }).run(activities["settings.snapshot.v1"], request);
   const scope = { projectId };
   const first = await call("1", { scope, applyPoint: "next_session" });
-  assert.equal(first.values["user.model_profiles.{id}"].main?.model, "first");
-  await save("second", 1);
+  assert.equal(first.values["project.parallelism.max_sessions"], 2);
+  await save(3, 1);
   assert.deepEqual(await call("1", { scope, applyPoint: "next_session" }), first);
   const turn = { scope, applyPoint: "next_turn", expectedSnapshotRef: first.snapshotRef } as const;
   const second = await call("2", turn);
-  assert.equal(second.values["user.model_profiles.{id}"].main?.model, "second");
+  assert.equal(second.values["project.parallelism.max_sessions"], 3);
   assert.notEqual(second.snapshotRef.id, first.snapshotRef.id);
   await assert.rejects(
     call("3", { scope, applyPoint: "next_turn", machineId: "another" }),
@@ -145,13 +142,9 @@ test("a stored shared layer that can't be read fails for good", async (t) => {
   assert.ok(own.ok && shared.ok);
   const machineId = `mac-${projectId}`;
   const host = { context: own.value, machineId, workTypes: [], defaults };
-  const take = (more: { userId?: string }, key: string) =>
-    takeSnapshot(
-      { ...host, ...more },
-      { workflowId: key, effectSeq: 0 },
-      { scope: { projectId }, applyPoint: "next_session" },
-    );
-  await take({}, "none");
+  const take = (key: string) =>
+    takeSnapshot(host, { workflowId: key, effectSeq: 0 }, { scope: { projectId }, applyPoint: "next_session" });
+  await take("none");
   await recordSettingsLayer(
     shared.value,
     { workflowId: `machine/${projectId}`, effectSeq: 0 },
@@ -163,7 +156,5 @@ test("a stored shared layer that can't be read fails for good", async (t) => {
       values: { "machine.parallelism.max_sessions": 3 },
     },
   );
-  const refused = { type: "invalid_request", nonRetryable: true };
-  await assert.rejects(take({}, "machine"), refused);
-  await assert.rejects(take({ userId: "owner" }, "user"), refused);
+  await assert.rejects(take("machine"), { type: "invalid_request", nonRetryable: true });
 });
