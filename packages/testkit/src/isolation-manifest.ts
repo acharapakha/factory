@@ -46,6 +46,12 @@ export const unverified = [
   "Quarantine and rebuild visibility, remediation and restore before admission",
 ];
 
+required.push(
+  "relay skips locks, polls missed wakes and fences expired claims",
+  "relay isolates dead contracts and requires evidence before retrying",
+  "relay recovers consumer results and commits receipts with delivery",
+);
+
 // Promote the session cases together so a partial run cannot certify this group.
 required.push(
   "assemblies pin run identity, launch content and per-head change summaries",
@@ -55,6 +61,9 @@ required.push(
   "checkpoint replay, publication and delivery acknowledgement are atomic",
   "run facts follow the machine and compare the prior state before assembly",
   "a concurrent fence bump admits no partial or late checkpoint",
+  "a repeated turn write after a lost commit reply finds the first one",
+  "an abandoned turn gives its mail back to the next one and ends its staged rows",
+  "a run transition is decided on the locked state, repeats by request and inherits raised labels",
 );
 const sessionProof = unverified.indexOf(
   "Live run-token lookup and fencing, checkpoint races and activity crash recovery",
