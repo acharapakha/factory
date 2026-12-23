@@ -17,8 +17,8 @@ function start(env: NodeJS.ProcessEnv) {
   return [status, stdout, stderr];
 }
 
-// Why: agents must not lose their tools in silence because one setting was forgotten, nor the runner its answers. A process that stays up
-// without them would look healthy.
+// Why: agents must not lose their tools in silence because one setting was forgotten, nor the runner its answers or the
+// owner the items. A process that stays up without them would look healthy.
 test("the service stops and names the setting its tool server or its runner address lacks", (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-mcp-")));
   t.after(() => rmSync(root, { recursive: true }));
@@ -31,6 +31,10 @@ test("the service stops and names the setting its tool server or its runner addr
     [{ FACTORY_SECRETS_ROOT: "/missing" }, "The database credential is not available"],
     [{}, "The scanner is not available: binary-path-not-absolute"],
     [{ FACTORY_MCP_PORT: undefined, FACTORY_RUNNER_PORT: "port" }, "FACTORY_RUNNER_PORT is not a port"],
+    [
+      { FACTORY_MCP_PORT: undefined, FACTORY_SECRETS_ROOT: "/missing", PGHOST: "x" },
+      "The database credential is not available",
+    ],
     [{ FACTORY_MCP_PORT: undefined, FACTORY_RUNNER_PORT: "0" }, "The runner's key is not available"],
   ] as const)
     assert.deepEqual(start({ ...env, ...change }), [1, "", `API stopped. ${cause}\n`]);

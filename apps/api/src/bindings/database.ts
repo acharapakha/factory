@@ -13,23 +13,27 @@ export function optionalPort(env: NodeJS.ProcessEnv, name: string) {
   return Number(value);
 }
 
-/** The service's identity and its database login. */
-export async function databaseLogin(env: NodeJS.ProcessEnv) {
+/** The identity that opens a project for the agents' tools and for the runner. */
+export function gateway(env: NodeJS.ProcessEnv) {
   const principal = { instanceId: env.FACTORY_INSTANCE_ID, actorId: "gateway", kind: "service" };
   if (!validateActorRef(principal)) throw new StartError("Set FACTORY_INSTANCE_ID to the instance of this service");
+  return principal;
+}
+
+/** The login for the database that `PGHOST`, `PGPORT` and `PGDATABASE` name. */
+export async function databaseLogin(env: NodeJS.ProcessEnv) {
   const password = await fileSecretStore({ root: env.FACTORY_SECRETS_ROOT ?? "" }).get("postgres/factory_app");
   if (!password.ok) throw new StartError("The database credential is not available");
-  const login = {
+  return {
     host: env.PGHOST ?? "",
     database: env.PGDATABASE ?? "",
     port: Number(env.PGPORT ?? 5432),
     password: password.value,
   };
-  return { principal, login };
 }
 
 /** Opens the database for one address of the service. It refuses while the schema is old or nobody answers. */
-export async function openDatabase({ login }: Awaited<ReturnType<typeof databaseLogin>>, max: number) {
+export async function openDatabase(login: Awaited<ReturnType<typeof databaseLogin>>, max: number) {
   const ready = readiness("factory_app");
   if (!(await ready.selfCheck(login))) throw new StartError("The database is not ready");
   const db = openRepositories({ ...login, max, ready });

@@ -9,7 +9,8 @@ import type { WorkItemStart } from "@acharapakha/factory-features/pipeline/workf
 import { parse } from "yaml";
 import { PROFILE } from "./run-stand-ins.ts";
 
-export async function startFromTicket(projectId: ProjectId): Promise<WorkItemStart> {
+/** What a start is built from, and the build itself for one try. */
+export async function ticketSource(projectId: ProjectId) {
   const file = new URL("../../../../packages/packs/pack-ticket/work-types/ticket-first.yaml", import.meta.url);
   const entry: unknown = parse(readFileSync(file, "utf8"));
   assert.ok(validateWorkTypePackEntry(entry));
@@ -57,7 +58,15 @@ export async function startFromTicket(projectId: ProjectId): Promise<WorkItemSta
   const ticket = await readTicket(reader, project, "EX-1");
   assert.ok(ticket.ok, JSON.stringify(ticket));
   assert.equal(ticket.value.objective.labels.untrusted, true);
-  const start = buildWorkItemStart(project, entry, ticket.value);
+  return {
+    ticket: ticket.value,
+    workType: project.workType,
+    build: (tryNumber: number) => buildWorkItemStart(project, entry, ticket.value, tryNumber),
+  };
+}
+
+export async function startFromTicket(projectId: ProjectId): Promise<WorkItemStart> {
+  const start = (await ticketSource(projectId)).build(1);
   assert.ok(start.ok, JSON.stringify(start));
   return start.value;
 }

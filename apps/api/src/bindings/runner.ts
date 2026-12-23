@@ -1,6 +1,6 @@
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { hostStore, serveHostQuestions } from "@acharapakha/factory-features/session/api";
-import { databaseLogin, openDatabase, optionalPort, StartError } from "./database.ts";
+import { databaseLogin, gateway, openDatabase, optionalPort, StartError } from "./database.ts";
 
 /**
  * Answers the runner's questions about live runs on their own loopback port, for the holder of the key in
@@ -12,11 +12,11 @@ export async function startRunnerAnswers(env: NodeJS.ProcessEnv) {
   if (port === undefined) return undefined;
   const key = await fileSecretStore({ root: env.FACTORY_SECRETS_ROOT ?? "" }).get("runner/key");
   if (!key.ok) throw new StartError("The runner's key is not available");
-  const access = await databaseLogin(env);
-  const { db, close } = await openDatabase(access, 2);
+  const principal = gateway(env);
+  const { db, close } = await openDatabase(await databaseLogin(env), 2);
   try {
     const text = new TextDecoder().decode(key.value.reveal());
-    const server = await serveHostQuestions(hostStore({ db, principal: access.principal }), text, port);
+    const server = await serveHostQuestions(hostStore({ db, principal }), text, port);
     return {
       url: server.url,
       async close() {
