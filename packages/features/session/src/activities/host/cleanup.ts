@@ -57,7 +57,6 @@ export class Resources {
       image: plan.image,
       provider: "claude",
       profileClass: "sandbox-base",
-      authMode: "native_isolated",
     } as const;
   }
   /** Only an attempt without a token can be prepared again. */

@@ -77,9 +77,6 @@ for (const [name, live, restart] of [
           mode: "local_dev" as const,
           localTrustedImages: {
             "sandbox-base": { tag: "sandbox-base:local" },
-            "sandbox-agy": { tag: "sandbox-agy:local" },
-            "sandbox-codex": { tag: "sandbox-codex:local" },
-            "sandbox-claude": { tag: "sandbox-claude:local" },
           },
         },
       };

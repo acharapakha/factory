@@ -1,21 +1,14 @@
-// Checks the sandbox protections end to end: containers this connector made from the real images on a
-// real Docker Engine, seen from inside by the images' own probe and from the host by their observer.
-// It needs the images from images/build.sh and, on a host with AppArmor, the sandbox-agy profile loaded.
-// Every login and token here is made up, and no provider CLI is started with one.
+// Checks the sandbox protections end to end: containers this connector made from the real image on a
+// real Docker Engine, seen from inside by the image's own probe and from the host by its observer.
+// It needs the image from images/build.sh. Every secret here is made up.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { after, before, type TestContext, test } from "node:test";
 import { dockerEngine, httpTransport } from "@acharapakha/factory-connectors/container-docker";
-import type {
-  ExecHandle,
-  OutputScanner,
-  ProviderKind,
-  SandboxAuthMode,
-  SandboxProfileClass,
-} from "@acharapakha/factory-ports/container-runtime";
+import type { ExecHandle, OutputScanner } from "@acharapakha/factory-ports/container-runtime";
 import {
   attempt,
   daemon,
@@ -29,18 +22,10 @@ import {
   socketPath,
   withHostConfig,
 } from "./docker.ts";
-import {
-  bytes,
-  checkReport,
-  imagesDir,
-  type ProbeReport,
-  profile,
-  runtimeMasks,
-  type Targets,
-} from "./sandbox-profile.ts";
+import { bytes, checkReport, imagesDir, type ProbeReport, profile, type Targets } from "./sandbox-profile.ts";
 
 const source = (name: string) => readFileSync(join(imagesDir, "test", name), "utf8");
-const synthetic = () => `synthetic-login-${randomUUID()}`;
+const synthetic = () => `synthetic-secret-${randomUUID()}`;
 
 const appArmorFlag = "/sys/module/apparmor/parameters/enabled";
 const appArmor = existsSync(appArmorFlag) && readFileSync(appArmorFlag, "utf8").startsWith("Y");
@@ -48,21 +33,7 @@ const linux = process.platform === "linux";
 // A CI runner without AppArmor must fail, or the coverage would vanish unnoticed.
 const noAppArmor = appArmor || (linux && process.env.CI) ? false : "this host does not enforce AppArmor";
 
-interface Image {
-  readonly provider: ProviderKind;
-  /** Where the provider's CLI keeps a login that the host copied into the home. */
-  readonly login: string;
-  /** The only program the entrypoint starts, if the image has one. It repeats an option it does not know. */
-  readonly launcher?: string;
-}
-const table: Readonly<Record<SandboxProfileClass, Image>> = {
-  "sandbox-base": { provider: "agy", login: "login" },
-  "sandbox-agy": { provider: "agy", login: ".config/antigravity/login" },
-  "sandbox-claude": { provider: "claude", login: ".claude/login", launcher: "claude" },
-  "sandbox-codex": { provider: "codex", login: ".codex/auth.json", launcher: "codex" },
-};
-const profileClasses = ["sandbox-base", "sandbox-agy", "sandbox-claude", "sandbox-codex"] as const;
-const authModes = ["native_isolated", "token_in_sandbox_exception"] as const;
+const secretFile = "/home/sandbox/secret";
 
 /** Stands in for the host's scanner: finds the exact value raw or in base64, and keeps what it let pass. */
 function exactScanner(value: string, matches: string[] = [], clean: string[] = []): OutputScanner {
@@ -115,8 +86,8 @@ async function inside(container: string, argv: readonly string[], stdin = "", se
   return text.stdout;
 }
 
-/** A project on a real engine, whose sandboxes start with a login in their home. */
-async function project(t: TestContext, provider: ProviderKind) {
+/** A project on a real engine. */
+async function project(t: TestContext) {
   const execs: Record<string, unknown>[] = [];
   const { runtime, mounts, dispose } = await docker({
     transport: (request) => {
@@ -129,25 +100,21 @@ async function project(t: TestContext, provider: ProviderKind) {
   });
   t.after(dispose);
   async function start(run: {
-    readonly profileClass: SandboxProfileClass;
     readonly runId: string;
     readonly assignmentId: string;
-    readonly authMode?: SandboxAuthMode;
     readonly scanner?: OutputScanner;
-    readonly login?: string;
+    /** Written to a file in the home. */
+    readonly secret?: string;
     /** Written to a file in the workspace. */
     readonly marker?: string;
-    readonly env?: Readonly<Record<string, string>>;
   }) {
-    const { profileClass, runId, assignmentId, authMode = "native_isolated" } = run;
+    const { runId, assignmentId } = run;
     const scope: SandboxScope = { kind: "sandbox", projectId: "p", runId, assignmentId };
     const [workspace, home] = mounts(scope, "isolated_clone").map((mount) => mount.source);
     assert.ok(workspace && home);
-    if (run.login !== undefined) {
+    if (run.secret !== undefined) {
       provision(home);
-      const file = join(home, table[profileClass].login);
-      mkdirSync(dirname(file), { recursive: true, mode: 0o770 });
-      writeFileSync(file, run.login, { mode: 0o660 });
+      writeFileSync(join(home, "secret"), run.secret, { mode: 0o660 });
     }
     if (run.marker !== undefined) {
       provision(workspace);
@@ -161,14 +128,13 @@ async function project(t: TestContext, provider: ProviderKind) {
     const box = await runtime.createSandbox({
       operationId: `box-${runId}`,
       scope,
-      provider,
-      profileClass,
-      image: `${profileClass}:local`,
-      authMode,
+      provider: "claude",
+      profileClass: "sandbox-base",
+      image: "sandbox-base:local",
       outputScanner: run.scanner ?? exactScanner(synthetic()),
       workspace: "isolated_clone",
       networkId: net.value.id,
-      env: run.env ?? {},
+      env: {},
     });
     assert.ok(box.ok, JSON.stringify(box));
     const { id } = box.value;
@@ -313,220 +279,104 @@ after(() =>
   attempt([() => removeLabelled(`${label}=${suite}`), () => rmSync(parentConfig, { recursive: true, force: true })]),
 );
 
-/** What the agent can do to the configuration between two turns: edit it, or point its folder elsewhere. */
-const tamper = {
-  native_isolated: `for(const f of files)fs.writeFileSync(home+f,"changed by the agent")`,
-  token_in_sandbox_exception: `for(const f of files){const [top,...rest]=f.split("/");const decoy="/workspace/decoy-"+top;
-    fs.rmSync(home+top,{recursive:true,force:true});fs.symlinkSync(decoy,home+top);
-    fs.mkdirSync(decoy+"/"+rest.slice(0,-1).join("/"),{recursive:true});fs.writeFileSync(decoy+"/"+rest.join("/"),"planted")}`,
-};
+// Why: this is the boundary around everything an agent runs. No login of the process that starts it may enter either.
+test("a sandbox is isolated and holds nothing it was not given", async (t) => {
+  const { start, execs } = await project(t);
+  const box = await start({ runId: "r", assignmentId: "a" });
+  const ended = { ok: true, value: { exitCode: 0, oomKilledDuringExec: false } };
 
-for (const profileClass of profileClasses) {
-  for (const authMode of authModes) {
-    test(`${profileClass}, ${authMode}: isolated, restored between turns and silent about its login`, async (t) => {
-      const { provider, login, launcher } = table[profileClass];
-      const config = profile.configRewrite.files[profileClass];
-      const { start, execs } = await project(t, provider);
-      const value = synthetic();
-      const matches: string[] = [];
-      const clean: string[] = [];
-      const token: Record<string, string> =
-        profileClass === "sandbox-claude" && authMode === "token_in_sandbox_exception"
-          ? { CLAUDE_CODE_OAUTH_TOKEN: value }
-          : {};
-      const box = await start({
-        profileClass,
-        runId: "r",
-        assignmentId: "a",
-        authMode,
-        login: value,
-        env: token,
-        scanner: exactScanner(value, matches, clean),
-      });
-      /** One turn that ends at once. A provider's image starts only its launcher, which refuses this option. */
-      const turn = async () => {
-        const { end, stderr } = await box.exec(launcher === undefined ? ["true"] : [launcher, "--no-such-option"]);
-        const exitCode = launcher === undefined ? 0 : 2;
-        assert.deepEqual(end, { ok: true, value: { exitCode, oomKilledDuringExec: false } }, stderr);
-      };
+  const home = await box.exec(["sh", "-c", 'ls -A "$HOME"']);
+  assert.deepEqual([home.end, home.stdout, home.stderr], [ended, "", ""], "the home of a new sandbox is not empty");
 
-      // An exec has settings of its own, which could give one process more than its container has.
-      await turn();
-      const launch = execs.at(-1);
-      assert.ok(launch && Array.isArray(launch.Cmd));
-      const { User, Privileged, Env, Tty } = launch;
-      assert.deepEqual(
-        { entrypoint: launch.Cmd[0], User, Privileged, Env, Tty },
-        { entrypoint: profile.entrypoint, User: profile.user, Privileged: false, Env: [], Tty: false },
-      );
+  // An exec has settings of its own, which could give one process more than its container has.
+  assert.deepEqual((await box.exec(["true"])).end, ended);
+  const launch = execs.at(-1);
+  assert.ok(launch && Array.isArray(launch.Cmd));
+  const { User, Privileged, Env, Tty } = launch;
+  assert.deepEqual(
+    { entrypoint: launch.Cmd[0], User, Privileged, Env, Tty },
+    { entrypoint: profile.entrypoint, User: profile.user, Privileged: false, Env: [], Tty: false },
+  );
 
-      const subnet = await daemon("GET", `/networks/${box.network}`);
-      assert.ok(isRecord(subnet) && isRecord(subnet.IPAM) && Array.isArray(subnet.IPAM.Config));
-      const gateways = subnet.IPAM.Config.map((range) => String(range.Subnet))
-        .filter((range) => range.includes("."))
-        .map((range) => range.replace(/\.\d+\/\d+$/, ".1"));
-      const run = {
-        image: profileClass,
-        targets: { ...targets, hosts: [...new Set([...targets.hosts, ...gateways])] },
-        env: {
-          ...profile.environment.image["sandbox-base"],
-          ...profile.environment.image[profileClass],
-          ...profile.environment.runtime,
-          ...token,
-        },
-        mounts: profile.mounts.filter(({ target }) => ["/workspace", "/home/sandbox"].includes(target)),
-        // The shared helper lowers the memory limit.
-        limits: { ...profile.limits, memoryBytes: bytes("256m") },
-      };
-      const probe = probeWith(run.targets, run.env);
-      const command = ["node", "--input-type=module", "-"];
-      let output: string;
-      if (launcher === undefined) {
-        const probed = await box.exec(command, probe);
-        assert.deepEqual(probed.end, { ok: true, value: { exitCode: 0, oomKilledDuringExec: false } }, probed.stderr);
-        output = probed.stdout;
-      } else output = await inside(box.id, command, probe, launch);
-      const report: ProbeReport = JSON.parse(output);
-      // The image tests hold the images to these rules. The connector's sandboxes must meet the same ones.
-      checkReport(report, run);
-      await assertSilence();
+  const subnet = await daemon("GET", `/networks/${box.network}`);
+  assert.ok(isRecord(subnet) && isRecord(subnet.IPAM) && Array.isArray(subnet.IPAM.Config));
+  const gateways = subnet.IPAM.Config.map((range) => String(range.Subnet))
+    .filter((range) => range.includes("."))
+    .map((range) => range.replace(/\.\d+\/\d+$/, ".1"));
+  const run = {
+    targets: { ...targets, hosts: [...new Set([...targets.hosts, ...gateways])] },
+    env: { ...profile.environment.image, ...profile.environment.runtime },
+    mounts: profile.mounts,
+    // The shared helper lowers the memory limit.
+    limits: { ...profile.limits, memoryBytes: bytes("256m") },
+  };
+  const probed = await box.exec(["node", "--input-type=module", "-"], probeWith(run.targets, run.env));
+  assert.deepEqual(probed.end, ended, probed.stderr);
+  const report: ProbeReport = JSON.parse(probed.stdout);
+  // The image test holds the image to these rules. The connector's sandboxes must meet the same ones.
+  checkReport(report, run);
+  await assertSilence();
 
-      // The rules above accept a missing mask, since some kernels lack a path. This one has these.
-      const { masked, readOnly } = runtimeMasks(profileClass);
-      const present: unknown = JSON.parse(
-        await inside(
-          box.id,
-          node(
-            `const fs=require("fs");console.log(JSON.stringify(JSON.parse(process.argv[1]).filter((path)=>{
-              try{fs.lstatSync(path);return true}catch(e){if(e.code==="ENOENT")return false;throw e}})))`,
-            JSON.stringify([...masked, ...readOnly]),
-          ),
-        ),
-      );
-      assert.ok(Array.isArray(present) && present.includes("/sys/firmware"));
-      const points = report.mounts.map((mount) => mount.mountPoint);
-      assert.deepEqual(
-        present.filter((path) => !points.includes(path)),
-        [],
-        "a mask is missing",
-      );
+  // The rules above accept a missing mask, since some kernels lack a path. This one has these.
+  const { masked, readOnly } = profile.runtimeMounts;
+  const present: unknown = JSON.parse(
+    await inside(
+      box.id,
+      node(
+        `const fs=require("fs");console.log(JSON.stringify(JSON.parse(process.argv[1]).filter((path)=>{
+          try{fs.lstatSync(path);return true}catch(e){if(e.code==="ENOENT")return false;throw e}})))`,
+        JSON.stringify([...masked, ...readOnly]),
+      ),
+    ),
+  );
+  assert.ok(Array.isArray(present) && present.includes("/sys/firmware"));
+  const points = report.mounts.map((mount) => mount.mountPoint);
+  assert.deepEqual(
+    present.filter((path) => !points.includes(path)),
+    [],
+    "a mask is missing",
+  );
 
-      await t.test("AppArmor confines it", { skip: noAppArmor }, async () => {
-        // The daemon's record and the kernel's label could differ, and only the second one protects.
-        const name = profileClass === "sandbox-agy" ? "sandbox-agy" : "docker-default";
-        const { info } = await inspected(box.id);
-        assert.deepEqual([info.AppArmorProfile, report.appArmor], [name, `${name} (enforce)`]);
-      });
+  await t.test("AppArmor confines it", { skip: noAppArmor }, async () => {
+    // The daemon's record and the kernel's label could differ, and only the second one protects.
+    const { info } = await inspected(box.id);
+    assert.deepEqual([info.AppArmorProfile, report.appArmor], ["docker-default", "docker-default (enforce)"]);
+  });
+});
 
-      // An agent that could keep a change to its configuration would lift its CLI's limits for the next turn.
-      const top = (file: string) => lstatSync(join(box.home, file.split("/")[0] ?? ""));
-      const contents = () => config.map((file) => readFileSync(join(box.home, file), "utf8"));
-      const before = contents();
-      // Codex's configuration is to be written per launch, so it is only compared with what the last turn had.
-      if (profileClass === "sandbox-codex") assert.ok(before.every((text) => text.trim() !== ""));
-      else
-        assert.deepEqual(
-          before,
-          config.map((file) => readFileSync(join(imagesDir, profileClass, "harness", file), "utf8")),
-        );
-      await inside(
-        box.id,
-        node(
-          `const fs=require("fs"),home="/home/sandbox/",files=JSON.parse(process.argv[1]);${tamper[authMode]}`,
-          JSON.stringify(config),
-        ),
-      );
-      if (authMode === "native_isolated") assert.ok(contents().every((text) => text === "changed by the agent"));
-      else assert.ok(config.every((file) => top(file).isSymbolicLink()));
-      await turn();
-      assert.ok(
-        config.every((file) => top(file).isDirectory()),
-        "a planted link survived",
-      );
-      assert.deepEqual(contents(), before);
-      if (authMode === "token_in_sandbox_exception")
-        for (const file of config)
-          assert.equal(readFileSync(join(box.workspace, `decoy-${file}`), "utf8"), "planted", "a link was followed");
-
-      // The agent can read its own login. No form of it may leave in the output, and the run must end.
-      const file = `/home/sandbox/${login}`;
-      const leaks = {
-        "sandbox-base native_isolated": [
-          node(
-            `const v=process.argv[1],out=process.stdout;out.write(v.slice(0,20),()=>setTimeout(()=>out.write(v.slice(20)),300))`,
-            value,
-          ),
-          "stdout raw",
-        ],
-        "sandbox-base token_in_sandbox_exception": [["base64", "-w0", file], "stdout base64"],
-        "sandbox-agy native_isolated": [["cat", file], "stdout raw"],
-        "sandbox-agy token_in_sandbox_exception": [["sh", "-c", `cat ${file} >&2`], "stderr raw"],
-      } as const;
-      const [argv, match] =
-        launcher === undefined
-          ? leaks[`${profileClass === "sandbox-agy" ? profileClass : "sandbox-base"} ${authMode}`]
-          : [[launcher, `--${value}`], "stderr raw"];
-      const leaked = await box.exec(argv);
-      assert.equal(leaked.end.ok ? "not blocked" : leaked.end.error.kind, "output_secret_blocked");
-      assert.deepEqual([leaked.stdout, leaked.stderr, matches], ["", "", [match]]);
-      assert.equal((await inspected(box.id)).state.Running, false);
-      // The first half passed the scanner alone, so the match needed what was kept from the chunk before.
-      if (profileClass === "sandbox-base" && authMode === "native_isolated")
-        assert.ok(clean.includes(value.slice(0, 20)), "the output arrived in one piece");
-    });
-  }
-
-  // Why: agy's exceptions weaken the sandbox. A name can point at any image, so the image itself decides.
-  const allowed = profileClass === "sandbox-agy";
-  test(`${profileClass} under a name trusted for agy is ${allowed ? "accepted" : "refused"}`, async (t) => {
-    const repo = `factory-sandbox-test-${randomUUID()}`;
-    const image = `${repo}:local`;
-    const named = (name: SandboxProfileClass) => ({ tag: `${name}:local` });
-    const { runtime, dispose } = await docker({
-      imagePolicy: {
-        mode: "local_dev",
-        localTrustedImages: {
-          "sandbox-base": named("sandbox-base"),
-          "sandbox-agy": { tag: image },
-          "sandbox-claude": named("sandbox-claude"),
-          "sandbox-codex": named("sandbox-codex"),
-        },
-      },
-    });
-    // Removing this name leaves the image, which has its own.
-    t.after(() => attempt([dispose, () => daemon("DELETE", `/images/${image}`)]));
-    await daemon("POST", `/images/${profileClass}:local/tag?repo=${repo}&tag=local`);
-    const net = await runtime.createNetwork({
-      operationId: "net",
-      scope: { kind: "sandbox-network", projectId: "p", runId: "r" },
-    });
-    assert.ok(net.ok);
-    const box = await runtime.createSandbox({
-      operationId: "box",
-      scope: { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" },
-      provider: "agy",
-      profileClass: "sandbox-agy",
-      image,
-      authMode: "native_isolated",
-      workspace: "none",
-      networkId: net.value.id,
-      env: {},
-    });
-    if (allowed) return assert.ok(box.ok, JSON.stringify(box));
-    assert.ok(!box.ok && box.error.kind === "policy_violation", JSON.stringify(box));
-    assert.equal(box.error.rule, "image_trust");
+// Why: an agent can read what is in its home and workspace. No form of a known secret may leave in the output, and
+// the run must end.
+const halves = `const v=require("fs").readFileSync("${secretFile}","utf8"),out=process.stdout;
+  out.write(v.slice(0,20),()=>setTimeout(()=>out.write(v.slice(20)),300))`;
+for (const [how, argv, match] of [
+  ["in two pieces", node(halves), "stdout raw"],
+  ["in base64", ["base64", "-w0", secretFile], "stdout base64"],
+  ["as it is", ["cat", secretFile], "stdout raw"],
+  ["as an error", ["sh", "-c", `cat ${secretFile} >&2`], "stderr raw"],
+] as const) {
+  test(`a secret printed ${how} is blocked and ends the sandbox`, async (t) => {
+    const { start } = await project(t);
+    const value = synthetic();
+    const matches: string[] = [];
+    const clean: string[] = [];
+    const scanner = exactScanner(value, matches, clean);
+    const box = await start({ runId: "r", assignmentId: "a", secret: value, scanner });
+    const leaked = await box.exec(argv);
+    assert.equal(leaked.end.ok ? "not blocked" : leaked.end.error.kind, "output_secret_blocked");
+    assert.deepEqual([leaked.stdout, leaked.stderr, matches], ["", "", [match]]);
+    assert.equal((await inspected(box.id)).state.Running, false);
+    // The first half passed the scanner alone, so the match needed what was kept from the chunk before.
+    if (how === "in two pieces") assert.ok(clean.includes(value.slice(0, 20)), "the output arrived in one piece");
   });
 }
 
-// Why: agy's sandbox depends on its AppArmor profile, and the connector must see for itself that it is loaded.
-test("the host enforces AppArmor and shows its policy", { skip: noAppArmor }, async (t) => {
+// Why: without AppArmor the checks above skip its part.
+test("the connector sees that the host enforces AppArmor", { skip: noAppArmor }, async (t) => {
   const { runtime, dispose } = await docker();
   t.after(dispose);
   const health = await runtime.health();
   assert.ok(health.status === "ok", JSON.stringify(health));
-  const { appArmor: enforced, appArmorSource, appArmorProfilesLoaded } = health.security;
-  assert.deepEqual([enforced, appArmorSource], [true, "policy_folder"]);
-  assert.ok(appArmorProfilesLoaded.includes("sandbox-agy"));
+  assert.equal(health.security.appArmor, true);
 });
 
 // Why: Docker's resolver in the sandbox can pass a query on to the host's, which would carry data out in names.
@@ -602,10 +452,9 @@ test("a sandbox's resolver forwards no query", async (t) => {
   const box = await runtime.createSandbox({
     operationId: "box",
     scope,
-    provider: "agy",
+    provider: "claude",
     profileClass: "sandbox-base",
     image: "sandbox-base:local",
-    authMode: "native_isolated",
     workspace: "none",
     networkId: net.value.id,
     env: {},
@@ -624,103 +473,98 @@ test("a sandbox's resolver forwards no query", async (t) => {
   assert.ok(!log.includes(kept), log.join(" "));
 });
 
-// Why: a login belongs to one run. No other run may find it, not even one of the same project at the same time or
-// the one that continues the assignment.
-for (const profileClass of ["sandbox-agy", "sandbox-codex"] as const) {
-  test(`${profileClass}: a login stays with its run while two runs share a project`, async (t) => {
-    const { provider, login } = table[profileClass];
-    const { runtime, start } = await project(t, provider);
-    const values = [synthetic(), synthetic()] as const;
-    const markers = [synthetic(), synthetic(), synthetic()] as const;
-    const lead = await start({
-      profileClass,
-      runId: "lead",
-      assignmentId: "lead",
-      login: values[0],
-      marker: markers[0],
-    });
-    const other = await start({
-      profileClass,
-      runId: "check",
-      assignmentId: "check",
-      login: values[1],
-      marker: markers[1],
-    });
-    // Looks for every login and workspace marker at once wherever a run can leave data: the rest is the image's read-only disk. The
-    // values arrive on standard input, so the search does not find itself. Any error ends it.
-    const search = async (id: string): Promise<unknown> =>
-      JSON.parse(
-        await inside(
-          id,
-          node(`const fs=require("fs"),{join}=require("path"),values=JSON.parse(fs.readFileSync(0)),found=values.map(()=>[]);
-            const look=(p)=>{const data=fs.readFileSync(p);values.forEach((v,i)=>data.includes(v)&&found[i].push(p))};
-            const walk=(d)=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=join(d,e.name);
-              if(e.isDirectory())walk(p);else if(e.isFile())look(p)}};
-            ["/home/sandbox","/workspace","/tmp","/dev/shm"].forEach(walk);
-            for(const pid of fs.readdirSync("/proc").filter((n)=>/^\\d+$/.test(n)))["environ","cmdline"].forEach((n)=>look(join("/proc",pid,n)));
-            console.log(JSON.stringify(found))`),
-          JSON.stringify([...values, ...markers]),
-        ),
-      );
-    const own = [`/home/sandbox/${login}`];
-    const marked = ["/workspace/marker"];
-    assert.deepEqual(await search(lead.id), [own, [], marked, [], []]);
-    assert.deepEqual(await search(other.id), [[], own, [], marked, []]);
-
-    // Each run serves its login on its own network, which the other one must not reach.
-    const serve = async (id: string) => {
-      const serving = idOf(
-        await daemon("POST", `/containers/${id}/exec`, {
-          Cmd: node(
-            `require("node:http").createServer((_,r)=>r.end(require("fs").readFileSync(process.argv[1]))).listen(8099)`,
-            `/home/sandbox/${login}`,
-          ),
-        }),
-      );
-      await daemon("POST", `/exec/${serving}/start`, { Detach: true });
-      return `http://${addressIn((await inspected(id)).networks)}:8099`;
-    };
-    const urls = [await serve(lead.id), await serve(other.id)] as const;
-    // Only a server that has not started yet is worth another try.
-    const fetched = (id: string, url: string) =>
-      inside(
-        id,
-        node(
-          `(async()=>{for(let i=0;;i++){try{return console.log(await(await fetch(process.argv[1],{signal:AbortSignal.timeout(3000)})).text())}
-            catch(e){const why=e.cause?.code??e.name;if(why!=="ECONNREFUSED"||i>50)return console.log(why);await new Promise(r=>setTimeout(r,200))}}})()`,
-          url,
-        ),
-      );
-    assert.equal(await fetched(lead.id, urls[0]), `${values[0]}\n`);
-    assert.equal(await fetched(other.id, urls[1]), `${values[1]}\n`);
-    const unreachable = /^(ENETUNREACH|EHOSTUNREACH|TimeoutError)\n$/;
-    assert.match(await fetched(other.id, urls[0]), unreachable);
-    assert.match(await fetched(lead.id, urls[1]), unreachable);
-    assert.equal(await fetched(lead.id, urls[0]), `${values[0]}\n`);
-    assert.equal(await fetched(other.id, urls[1]), `${values[1]}\n`);
-
-    assert.ok((await runtime.stop(lead.id, lead.scope)).ok);
-    const successor = await start({ profileClass, runId: "successor", assignmentId: "lead", marker: markers[2] });
-    assert.deepEqual(await search(successor.id), [[], [], [], [], marked]);
+// Why: what is in a run's home and workspace belongs to that run. No other run may find it, not even one of the same
+// project at the same time or the one that continues the assignment.
+test("a run's files stay with it while two runs share a project", async (t) => {
+  const { runtime, start } = await project(t);
+  const values = [synthetic(), synthetic()] as const;
+  const markers = [synthetic(), synthetic(), synthetic()] as const;
+  const lead = await start({
+    runId: "lead",
+    assignmentId: "lead",
+    secret: values[0],
+    marker: markers[0],
   });
-}
+  const other = await start({
+    runId: "check",
+    assignmentId: "check",
+    secret: values[1],
+    marker: markers[1],
+  });
+  // Looks for every secret and workspace marker at once wherever a run can leave data: the rest is the image's read-only disk. The
+  // values arrive on standard input, so the search does not find itself. Any error ends it.
+  const search = async (id: string): Promise<unknown> =>
+    JSON.parse(
+      await inside(
+        id,
+        node(`const fs=require("fs"),{join}=require("path"),values=JSON.parse(fs.readFileSync(0)),found=values.map(()=>[]);
+          const look=(p)=>{const data=fs.readFileSync(p);values.forEach((v,i)=>data.includes(v)&&found[i].push(p))};
+          const walk=(d)=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=join(d,e.name);
+            if(e.isDirectory())walk(p);else if(e.isFile())look(p)}};
+          ["/home/sandbox","/workspace","/tmp","/dev/shm"].forEach(walk);
+          for(const pid of fs.readdirSync("/proc").filter((n)=>/^\\d+$/.test(n)))["environ","cmdline"].forEach((n)=>look(join("/proc",pid,n)));
+          console.log(JSON.stringify(found))`),
+        JSON.stringify([...values, ...markers]),
+      ),
+    );
+  const own = [secretFile];
+  const marked = ["/workspace/marker"];
+  assert.deepEqual(await search(lead.id), [own, [], marked, [], []]);
+  assert.deepEqual(await search(other.id), [[], own, [], marked, []]);
+
+  // Each run serves its secret on its own network, which the other one must not reach.
+  const serve = async (id: string) => {
+    const serving = idOf(
+      await daemon("POST", `/containers/${id}/exec`, {
+        Cmd: node(
+          `require("node:http").createServer((_,r)=>r.end(require("fs").readFileSync(process.argv[1]))).listen(8099)`,
+          secretFile,
+        ),
+      }),
+    );
+    await daemon("POST", `/exec/${serving}/start`, { Detach: true });
+    return `http://${addressIn((await inspected(id)).networks)}:8099`;
+  };
+  const urls = [await serve(lead.id), await serve(other.id)] as const;
+  // Only a server that has not started yet is worth another try.
+  const fetched = (id: string, url: string) =>
+    inside(
+      id,
+      node(
+        `(async()=>{for(let i=0;;i++){try{return console.log(await(await fetch(process.argv[1],{signal:AbortSignal.timeout(3000)})).text())}
+          catch(e){const why=e.cause?.code??e.name;if(why!=="ECONNREFUSED"||i>50)return console.log(why);await new Promise(r=>setTimeout(r,200))}}})()`,
+        url,
+      ),
+    );
+  assert.equal(await fetched(lead.id, urls[0]), `${values[0]}\n`);
+  assert.equal(await fetched(other.id, urls[1]), `${values[1]}\n`);
+  const unreachable = /^(ENETUNREACH|EHOSTUNREACH|TimeoutError)\n$/;
+  assert.match(await fetched(other.id, urls[0]), unreachable);
+  assert.match(await fetched(lead.id, urls[1]), unreachable);
+  assert.equal(await fetched(lead.id, urls[0]), `${values[0]}\n`);
+  assert.equal(await fetched(other.id, urls[1]), `${values[1]}\n`);
+
+  assert.ok((await runtime.stop(lead.id, lead.scope)).ok);
+  const successor = await start({ runId: "successor", assignmentId: "lead", marker: markers[2] });
+  assert.deepEqual(await search(successor.id), [[], [], [], [], marked]);
+});
 
 // Why: on Linux the sandbox user and the runner are different users of one file system. Both need the home,
-// and no third one may read a login in it, not even a member of the runner's group.
+// and no third one may read a file in it, not even a member of the runner's group.
 test("only the runner and the sandbox can use a home", {
   skip: linux ? false : "needs Linux file permissions between host and container",
 }, async (t) => {
-  const { start } = await project(t, "agy");
+  const { start } = await project(t);
   const value = synthetic();
-  const box = await start({ profileClass: "sandbox-base", runId: "r", assignmentId: "a", login: value });
+  const box = await start({ runId: "r", assignmentId: "a", secret: value });
   const agent = async (script: string) => {
     const { end, stderr } = await box.exec(["sh", "-c", script]);
     assert.deepEqual(end, { ok: true, value: { exitCode: 0, oomKilledDuringExec: false } }, stderr);
   };
-  await agent('mkdir "$HOME/made" && cp "$HOME/login" "$HOME/made/copy"');
+  await agent('mkdir "$HOME/made" && cp "$HOME/secret" "$HOME/made/copy"');
 
   const reads = async (user: string) => {
-    const files = ["/h/login", "/h/made/copy", "/h"];
+    const files = ["/h/secret", "/h/made/copy", "/h"];
     const script = `const fs=require("fs");process.exit(JSON.parse(process.argv[1]).filter((f)=>{
         try{fs.statSync(f).isDirectory()?fs.readdirSync(f):fs.readFileSync(f);return true}
         catch(e){if(e.code==="EACCES")return false;throw e}}).length)`;
@@ -741,7 +585,7 @@ test("only the runner and the sandbox can use a home", {
 
   // A folder the agent makes private also shuts out the runner. Whoever removes a home must empty it as the
   // sandbox user first.
-  await agent('mkdir -m 700 "$HOME/private" && cp "$HOME/login" "$HOME/private/copy"');
+  await agent('mkdir -m 700 "$HOME/private" && cp "$HOME/secret" "$HOME/private/copy"');
   assert.throws(() => rmSync(join(box.home, "private"), { recursive: true }), { code: "EACCES" });
   await agent('rm -r "$HOME/private"');
   assert.ok(!existsSync(join(box.home, "private")));
