@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { validateAssemblyReceipt } from "@acharapakha/factory-contracts";
@@ -529,4 +529,27 @@ test("a fixed code of the connector is the reason of the loss", async (t) => {
   const a = await f.open();
   await a.ready();
   await assert.rejects(a.run(execution), lost("tool_server_unavailable"));
+});
+
+// The result goes into the workflow's history, so what the checks report is scanned too.
+test("a private value in a failure observation withholds the result", async (t) => {
+  const f = fixtureHost(t);
+  const { logicalTurn } = execution;
+  const targetId = "previous-bearer";
+  f.options.facts = async () => ({
+    stagedRequests: [],
+    failureObservations: [{ logicalTurn, checkId: "tests", targetId, failureClass: "failed", resultRef: "result" }],
+  });
+  const a = await f.open();
+  await a.ready();
+  await assert.rejects(a.run(execution), lost("result_withheld"));
+});
+
+// A run folder holds the token. It goes at the start of the worker, even when no other trace of the run is left.
+test("a left-over run folder is removed before anything else", async (t) => {
+  const f = fixtureHost(t);
+  mkdirSync(join(f.root, "turns", "old"), { recursive: true });
+  writeFileSync(join(f.root, "turns", "old", "servers.json"), "token");
+  await f.open(false);
+  assert.ok(!existsSync(join(f.root, "turns")));
 });
