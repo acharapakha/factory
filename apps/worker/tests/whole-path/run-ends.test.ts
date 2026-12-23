@@ -81,22 +81,40 @@ function turn(journals: readonly [Journal, ...Journal[]], end: "cut off" | "well
   ];
 }
 
+/** The last fence of the review takes until its time is over. */
+function closesLate(then: "stored" | "refused"): Line {
+  return standIn("session.fenceAttempt.v1", (world) => async (input) => {
+    if (reviewing(world) && input.variant === "stop") {
+      await new Promise((resolve) => setTimeout(resolve, 2 * LIMIT_MS));
+      if (then === "refused") throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+    }
+    return run.fenceAttempt(world)(input);
+  });
+}
+
 const UNPROVEN = "run_end_unproven";
 const SHOWN = "protected_value_shown";
-/** What the review meets, who ends it, and why the item ends then. Without a reason the item goes on to its owner. */
-type Row = readonly [name: string, lines: readonly Line[], reason: string | null, by?: "owner"];
+/** The item goes on to its owner: with what the review said, or without it. */
+const IN_TIME = "review_passed";
+const WITHOUT = "review_failed";
+/** What the review meets, who ends it, and by which way the item goes on, or the reason why it ends. */
+type Row = readonly [name: string, lines: readonly Line[], end: string, by?: "owner"];
 const ROWS: readonly Row[] = [
-  ["nothing", [], null],
-  ["a cut off turn with its journal", turn(["lost"]), null],
-  ["a late good end", turn(["lost"], "well"), null],
+  ["nothing", [], IN_TIME],
+  ["a cut off turn with its journal", turn(["lost"]), WITHOUT],
+  ["a late good end", turn(["lost"], "well"), WITHOUT],
   ["a cut off turn that showed a protected value", turn(["exposed"]), SHOWN],
   ["a journal that says only that the turn began", turn(["started"]), UNPROVEN],
   ["no journal", turn(["missing"]), UNPROVEN],
   ["an unreadable journal", turn(["unreadable"]), UNPROVEN],
+  // The review has a good end, and its time is over while the run closes. The cancel then reaches it, or comes too late.
+  ["a completed run that the cancel reaches", [closesLate("stored")], IN_TIME],
+  ["a completed run that the cancel reaches, and a refused fence", [closesLate("refused")], UNPROVEN],
+  ["a completed run that has closed, and a refused fence", [refusedFence], IN_TIME],
   ["a refused fence", [...turn(["lost"]), refusedFence], UNPROVEN],
 
   // The owner cancels the run alone, and the item stays active.
-  ["a cut off turn with its journal, by the owner", turn(["lost"]), null, "owner"],
+  ["a cut off turn with its journal, by the owner", turn(["lost"]), WITHOUT, "owner"],
   ["a cut off turn that showed a protected value, by the owner", turn(["exposed"]), SHOWN, "owner"],
   ["no journal, by the owner", turn(["missing"]), UNPROVEN, "owner"],
 
@@ -130,9 +148,9 @@ const ROWS: readonly Row[] = [
 const ENDLESS: readonly Row[] = [
   // Clearing up proves nothing, so its failure stops nothing, and it has a limit on every way out.
   ...(["scheduling.release.v1", "session.teardown.v1", "context.recordSummary.v1"] as const).flatMap((name): Row[] => [
-    [`${name} failing at the end`, [fails(name, "for good", atEnd)], null],
-    [`${name} without an end`, [fails(name, "for ever", atEnd)], null],
-    [`${name} without an end after a cancel`, [...turn(["lost"]), fails(name, "for ever", atEnd)], null],
+    [`${name} failing at the end`, [fails(name, "for good", atEnd)], IN_TIME],
+    [`${name} without an end`, [fails(name, "for ever", atEnd)], IN_TIME],
+    [`${name} without an end after a cancel`, [...turn(["lost"]), fails(name, "for ever", atEnd)], WITHOUT],
   ]),
   [
     "a call that fails, and a release without an end",
@@ -171,8 +189,8 @@ for (const [title, rows] of [
       };
     }
 
-    for (const [name, lines, reason, by] of rows)
-      test(`${name}: the item ${reason === null ? "goes on" : `ends with ${reason}`}`, async () => {
+    for (const [name, lines, end, by] of rows)
+      test(`${name}: ${end}`, async () => {
         const named = new Set(lines.map((line) => line.name));
         const table = [...TABLE.filter((line) => !named.has(line.name)), ...lines];
         await lab.ticket(
@@ -181,16 +199,14 @@ for (const [title, rows] of [
             // The merge then waits for nothing: the server skips no time once a turn outlived its workflow.
             ticket.world.ciPending = 0;
             await ticket.start();
-            if (by === "owner") {
-              const runId = await ticket.world.turnStarted.next();
-              await ticket.cancelRun(runId);
-            }
-            if (reason === null) {
+            if (by === "owner") await ticket.cancelTurn();
+            if (end === IN_TIME || end === WITHOUT) {
               await ticket.resolve(await ticket.askedAfterLimits(4 * LIMIT_MS), "approved");
-              assert.equal((await ticket.end()).item.tag, "closed");
+              const { item, edgeCounters } = await ticket.end();
+              assert.deepEqual([item.tag, edgeCounters[end]], ["closed", 1]);
             } else {
               const { item, lastEscalation } = await ticket.end();
-              assert.deepEqual([item.tag, lastEscalation], ["failed", reason]);
+              assert.deepEqual([item.tag, lastEscalation], ["failed", end]);
               assert.equal(ticket.world.count("gate.planShip.v1"), 0);
             }
           },
