@@ -182,6 +182,16 @@ function result(fields: Fields): Frame {
   };
 }
 
+/** Lines that only report progress, by their exact names. The program printed each of them in the middle of good work. */
+const PROGRESS: ReadonlySet<unknown> = new Set([
+  "thinking_tokens",
+  "api_retry",
+  // The program starts or ends the shortening of a long conversation.
+  "status",
+  // The conversation was shortened here. The work goes on in the same session.
+  "compact_boundary",
+]);
+
 /** What one line of session `sessionId` says. Frames that only report progress give nothing. */
 export function readFrames(line: string, sessionId: string): readonly Frame[] {
   let fields: unknown;
@@ -196,7 +206,7 @@ export function readFrames(line: string, sessionId: string): readonly Frame[] {
   switch (fields.type) {
     case "system":
       if (fields.subtype === "init") return [initialization(fields)];
-      if (fields.subtype === "thinking_tokens" || fields.subtype === "api_retry") return [];
+      if (PROGRESS.has(fields.subtype)) return [];
       if (typeof fields.subtype === "string" && fields.subtype.startsWith("hook_"))
         throw new OutputProblem("adapter_incompatible", "hook_ran");
       throw unknown();
@@ -207,6 +217,8 @@ export function readFrames(line: string, sessionId: string): readonly Frame[] {
     case "result":
       return [result(fields)];
     case "rate_limit_event":
+    // Every 30 seconds while one tool call runs. Its parent is that call, not a subagent.
+    case "tool_progress":
       return [];
     default:
       throw unknown();

@@ -26,7 +26,7 @@ Runs the Claude program that is installed and logged in on this machine, one pro
 - `start(spec)` and `resume(ref, spec)` give a handle for one turn. `sessionRef(nativeSessionId)` gives the reference for a resume. Resume refuses a session that this runtime didn't see start, and another project, assignment, prompt, program file or settings.
 - `spec.runDir` must not exist yet, in a folder of this user that others can't write to. It is removed when the turn ends. The token file goes first, by itself.
 - The tool servers are `factory` (`spec.gatewayUrl`) and `sandbox` (`spec.workspaceToolsUrl`). Both addresses must be `127.0.0.1` or `[::1]`, because they get the run token. The program skips a server named `workspace` without an error, as it keeps that name for itself.
-- One tool call may take two hours, also without a sign of life.
+- One tool call may take two hours, also without a sign of life. The program waits for its answer: moving a long call to the background is switched off.
 
 ## The run token
 
