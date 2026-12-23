@@ -26,7 +26,7 @@ Two of its protections exist only on Linux: AppArmor, and file permissions betwe
 - **Nothing the engine says is taken on trust.** Every container is compared with its request after create, before start and after start. One that differs is removed or stopped.
 - **A cancelled command ends its container.** The engine can't end a single command, and closing its stream leaves it running.
 - **On Linux, a named access rule for the sandbox's user** on folders that only the runner owns. No root is needed, and no other user of the host can read them.
-- **A CI job of its own, `container-runtime`,** builds the images, loads the AppArmor profile and runs both suites on the runner's own engine. It runs when the images, the connector, its port or their toolchain change, and `ci-ok` waits for it. A runner without AppArmor fails, so the coverage can't vanish unnoticed. Unit tests of the connector need no Docker and stay with their package.
+- **A CI job of its own, `container-runtime`,** builds the image and runs both suites on the runner's own engine. It runs when the image, the connector, its port or their toolchain change, and `ci-ok` waits for it. A runner without AppArmor fails, so the coverage can't vanish unnoticed. Unit tests of the connector need no Docker and stay with their package.
 
 ## Alternatives considered
 
@@ -38,8 +38,8 @@ Two of its protections exist only on Linux: AppArmor, and file permissions betwe
 
 ## Consequences
 
-- The job took about 3 minutes in its first run: 81 seconds for the images, 54 for the conformance suite and 33 for the protections. A change to the connector or the images now builds the images twice, once in each job. That is the price of running them side by side.
-- The suites still cover both login modes of the port, although no caller puts a login into a container. They go when the port loses the modes.
+- The job took about 3 minutes in its first run, with four images: 81 seconds for the images, 54 for the conformance suite and 33 for the protections. A change to the connector or the image builds the image twice, once in each job. That is the price of running them side by side.
+- The port has no way to put a login into a container, and `sandbox-base` is the only image (ADR-0015 v3). So the suites cover one image, and the profile that AppArmor enforces is the daemon's own, `docker-default`.
 
 ## Seam or foundational
 
@@ -48,5 +48,5 @@ Seam: `container-runtime` is a port, and another connector must pass the same co
 ## How it's enforced and tested
 
 - `pnpm run conformance` in `packages/connectors` runs the port's suite on a real engine.
-- `pnpm run sandbox` looks at all four images from inside and from the host: no packet leaves, AppArmor confines them, the engine's settings are read back, two runs share nothing, and only the runner and the sandbox can use a home.
+- `pnpm run sandbox` looks at a sandbox from inside and from the host: no packet leaves, AppArmor confines it, no login of the runner's process is in it, the engine's settings are read back, two runs share nothing, and only the runner and the sandbox can use a home.
 - Unit tests replace the transport and need no Docker.

@@ -17,6 +17,8 @@ Each ADR records one architecture decision for the factory: its context, the dec
 
 [Proposed ADR-0008 v2](harness-home-isolation.v2.md) gives every run an empty home, because no CLI runs in the container.
 
+[Proposed ADR-0015 v3](credential-isolation.v3.md) keeps every provider login out of containers, without an exception.
+
 | ID       | Feature                                                                                              | Status   | Decision                                                                                                                                                                                                                          |
 | -------- | ---------------------------------------------------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | ADR-0001 | [domain-map](domain-map.v1.md)                                                                       | accepted | Fourteen pure domains, seventeen features, four entry points per feature, and one declared multi-feature write                                                                                                                    |
