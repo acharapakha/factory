@@ -36,6 +36,8 @@ FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup e
 
 It shows a secret for your authenticator and asks for a code from it. It worked when it prints `Approval code saved.` and your recovery codes. Keep those somewhere safe: they are shown once.
 
+If you run it again, it warns you first. Going on replaces the entry in your authenticator and all recovery codes; Ctrl-C keeps them. Afterwards delete the old Factory entry from your app.
+
 ## 3. Write the project file
 
 ```sh
@@ -112,7 +114,7 @@ export FACTORY_TOKEN="$(FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api
 node apps/cli/src/main.ts --project <projectId> start <ticket>
 ```
 
-`status <item>` tells how far it is. `approve <approval>` shows the change and asks for your code. Nothing is merged before that.
+`status <item>` tells how far it is, and at the end whether it was delivered, failed (and why) or cancelled. `approve <approval>` shows the change and asks for your code. Nothing is merged before that. After it the change is shipped: it is merged when the checks are green. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
 
 ## Good to know
 
