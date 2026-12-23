@@ -309,8 +309,11 @@ export interface CheckEntry {
 
 export interface ChecksSummary {
   readonly headSha: GitObjectId;
+  /** `pending` also while the host still works on the commit, or a check it requires for the merge is not there. */
   readonly overall: ChecksOverallStatus;
   readonly entries: readonly CheckEntry[];
+  /** For a merge: the checks the target branch requires that are not there although nothing runs any more. */
+  readonly missingRequired?: readonly string[];
 }
 
 export type ChecksOnHeadFact =

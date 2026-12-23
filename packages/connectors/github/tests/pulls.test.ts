@@ -132,7 +132,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
   let mutations = 0;
   const protection: Parameters<ConformanceCodeHost["setPocProtection"]>[0] & { integration: number; workflow: string } =
     {
-      requiredCheckOnDefaultBranch: "poc-merge-guard",
+      requiredCheckOnDefaultBranch: null,
       appCanBypass: false,
       guardWorkflowOnDefaultBranch: true,
       integration: 15368,
@@ -291,6 +291,12 @@ function open(gh?: typeof login & { exec?: GhExec }) {
             .filter((e) => e.kind === "check_run")
             .map((e, i) => ({ ...e, id: i + 1, url: `${root}/check-runs/${i + 1}`, head_sha: sha }));
           return json({ total_count: runs.length, check_runs: runs });
+        }
+        if (path.endsWith("/check-suites")) {
+          const runs = entries.filter((e) => e.kind === "check_run");
+          const status = runs.every((e) => e.status === "completed") ? "completed" : "in_progress";
+          const suite = { id: 1, head_sha: sha, status, latest_check_runs_count: runs.length };
+          return json({ total_count: 1, check_suites: [suite] });
         }
         const statuses = entries
           .filter((e) => e.kind === "commit_status")
@@ -582,6 +588,85 @@ test("merges past a skipped optional check but never without a success", async (
   assert.ok(!result.ok && result.error.kind === "precondition_failed");
 });
 
+// Why: a job that needs others gets its run only when they are done. Between two jobs everything known is a success.
+// The numbers are those of a real run: two jobs, then 70 more, then the one the ruleset requires.
+for (const [name, login_] of [
+  ["an app", undefined],
+  ["the gh login", login],
+] as const) {
+  test(`never merges between two jobs, read through ${name}`, async () => {
+    const h = open(login_);
+    h.pulls.set(1, { ...text, baseSnapshot: baseSha, draft: false, merged: false, merge_commit_sha: null });
+    Object.assign(h.protection, { requiredCheckOnDefaultBranch: "ci-ok" });
+    const job = (i: number, more: Partial<CheckEntry> = {}): CheckEntry => ({ ...success, name: `job-${i}`, ...more });
+    const first = [job(1), job(2)];
+    const rest = Array.from({ length: 70 }, (_, i) => job(i + 3));
+    const last = job(73, { name: "ci-ok" });
+    let status = "in_progress";
+    let runs = 0;
+    h.overrides.set(`GET /commits/${nextSha}/check-suites`, () => {
+      const suite = (id: number, more: object) => ({ id, head_sha: nextSha, ...more });
+      return json({
+        total_count: 2,
+        // Some apps are given a suite and never start it.
+        check_suites: [
+          suite(1, { status: "queued", latest_check_runs_count: 0 }),
+          suite(2, { status, latest_check_runs_count: runs }),
+        ],
+      });
+    });
+    const request = { ...merge, requiredChecksOnHead: [] };
+    for (const entries of [
+      first,
+      [...first, ...rest.map((e) => ({ ...e, status: "in_progress" as const, conclusion: null }))],
+      [...first, ...rest],
+    ]) {
+      h.checks.set(nextSha, entries);
+      runs = entries.length;
+      const checks = value(await h.host.getChecks(repo, nextSha));
+      assert.equal(checks.overall, "pending");
+      assert.equal(checks.missingRequired, undefined);
+      const refused = await h.host.mergePr(request);
+      assert.ok(!refused.ok && refused.error.kind === "precondition_failed");
+      assert.ok(!h.calls.includes(put));
+    }
+    h.checks.set(nextSha, [...first, ...rest, last]);
+    runs = 73;
+    status = "completed";
+    assert.equal(value(await h.host.getChecks(repo, nextSha)).overall, "green");
+    value(await h.host.mergePr(request));
+  });
+}
+
+// Why: the host refuses a merge without the checks it requires, and that refusal would end the work item.
+test("a check the target branch requires is awaited by name, also without administration rights", async () => {
+  for (const source of ["ruleset", "classic"]) {
+    const h = open(login);
+    h.pulls.set(1, { ...text, baseSnapshot: baseSha, draft: false, merged: false, merge_commit_sha: null });
+    if (source === "ruleset") Object.assign(h.protection, { requiredCheckOnDefaultBranch: "ci-ok" });
+    else
+      h.overrides.set("GET /branches/main", () =>
+        json({
+          name: "main",
+          protection: { enabled: true, required_status_checks: { contexts: ["ci-ok"], checks: [] } },
+        }),
+      );
+    const target = { repo, branch: "topic", baseBranch: "main", headSha: nextSha, effectClass: "merge" as const };
+    const read = async () => {
+      const { checks_on_head: fact } = value(await h.host.liveFacts({ ...target, prNumber: 1 }));
+      assert.ok(fact.status === "known");
+      return fact.checks;
+    };
+    assert.partialDeepStrictEqual(await read(), { overall: "pending", missingRequired: ["ci-ok"] });
+    assert.ok(!(await h.host.mergePr(merge)).ok);
+    assert.ok(!h.calls.includes(put));
+    // The host accepts a skipped check as present.
+    h.checks.set(nextSha, [success, { ...success, name: "ci-ok", conclusion: "skipped" }]);
+    assert.equal((await read()).overall, "green");
+    value(await h.host.mergePr(merge));
+  }
+});
+
 // Why: authentication renewal creates a new dispatch window, while a refusal is definitive.
 test("rechecks the PR after a rejected token and bounds retries", async () => {
   for (const status of [401, 405, 409, "changed"] as const) {
@@ -687,6 +772,7 @@ test("blocks exploratory work even under a normal branch name", async () => {
 test("requires a pinned Actions source and the guarded target workflow", async () => {
   for (const change of ["pin", "pull_request_target", "runs-on:", "exit 1", "branches-where-head", "contents: read"]) {
     const h = open();
+    Object.assign(h.protection, { requiredCheckOnDefaultBranch: "poc-merge-guard" });
     if (change === "pin") h.protection.integration = 1;
     else
       h.protection.workflow = guard.replace(

@@ -3,7 +3,7 @@ import type { StepDispatchRequest, StepDisposition } from "@acharapakha/factory-
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import { operationTransition } from "@acharapakha/factory-domain/effects";
 import { CALL_LEAVES_WITHIN_MS, type CodeHostError, type CodeHostResult } from "@acharapakha/factory-ports/code-host";
-import { CI_NOT_STARTED, check, covers, invalidate, reservation, settleInvocation } from "./authority.ts";
+import { awaitedChecks, check, covers, invalidate, reservation, settleInvocation, waitRef } from "./authority.ts";
 import { inspect, sourceProblem } from "./facts.ts";
 import { answered, move, operation, Refusal, receipt, required, step } from "./records.ts";
 import type {
@@ -140,11 +140,11 @@ async function reserve(
   }
   const access = await tx.access(request, attempt.snapshot.decision);
   const reason = check(op, attempt, grant, access, attempt.snapshot);
-  if (reason === CI_NOT_STARTED) {
-    attempt.answer = { ...refuse(reason, "proposed"), recoveryRef: reason };
+  if (reason && reason === awaitedChecks(op, attempt.snapshot)) {
+    attempt.answer = { ...refuse(reason, "proposed"), ...waitRef(reason) };
     return attempt.answer;
   }
-  if (reason) return refuse(reason, reason === "ci_pending" ? "proposed" : "denied");
+  if (reason) return refuse(reason);
   const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path);
   // A step has one use. The released one of an earlier attempt is taken again.
   const others = grant.rows.filter((r) => r.stepScopeDigest !== key.stepScopeDigest || r.state !== "released");
@@ -178,6 +178,27 @@ function landedBefore(op: BrokerOperation, stepId: string, refusal: CodeHostErro
     receipt(op, stepId).attempts > 1 &&
     (refusal === "precondition_failed" || refusal === "conflict")
   );
+}
+
+/**
+ * A check can register between the final check and the merge, and then the host refuses. The refusal itself doesn't
+ * say why, so the checks are read again: only if they are awaited now does the approval stay for another attempt.
+ */
+async function awaitedAfterRefusal(
+  deps: BrokerDependencies,
+  tx: BrokerTransaction,
+  op: BrokerOperation,
+  stepId: string,
+) {
+  if (step(op, stepId).action !== "merge") return null;
+  const planStep = required(
+    op.proposal.steps.find((s) => s.stepId === stepId),
+    "unknown_step",
+  );
+  const { mirror } = await tx.resolve(op.proposal);
+  if (!mirror) return null;
+  const current = await inspect(deps, op.proposal, planStep, { ...op.source, mirror }, op.verifiedPrNumber);
+  return awaitedChecks(op, current);
 }
 
 function rejectWrite(op: BrokerOperation, attempt: Attempt, grant: BrokerApproval, reason: string) {
@@ -259,7 +280,18 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       return attempt.answer;
     }
     const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
-    if (!result.ok) return rejectWrite(op, attempt, grant, result.error.kind);
+    if (!result.ok) {
+      const { kind } = result.error;
+      const awaited = kind === "precondition_failed" ? await awaitedAfterRefusal(deps, tx, op, stepId) : null;
+      if (awaited === null) return rejectWrite(op, attempt, grant, kind);
+      settleInvocation(grant, attempt, false);
+      move(op, stepId, { type: "call_failed_definitely" });
+      attempt.reason = kind;
+      // Past the limit of attempts the step is with the owner.
+      const again = receipt(op, stepId).tag === "proposed";
+      attempt.answer = again ? { ...answer(request, "proposed"), ...waitRef(awaited) } : answer(request, "denied");
+      return attempt.answer;
+    }
     return succeed(op, attempt, grant);
   });
 }
