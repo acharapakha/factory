@@ -107,7 +107,7 @@ The statement allowlist also includes `approvals`, `effects`, `ship` and `step-u
 
 #### Errors
 
-Every refusal is a `StorageError` with a `code` and `final`. A final one gives the same answer on every retry: a `StorageRefusal`, or a `TransactionError` with `not_found` or `rejected`. Retry the others whole. A lost connection, a database shutdown, a statement timeout or a lack of memory or disk is `unavailable`, which is a retry. The runs, channel, item and settings repositories still throw plain errors for their own refusals.
+Every refusal is a `StorageError` with a `code` and `final`. A final one gives the same answer on every retry: a `StorageRefusal`, or a `TransactionError` with `not_found` or `rejected`. Retry the others whole. A lost connection, a database shutdown, a statement timeout or a lack of memory or disk is `unavailable`, which is a retry. The item, settings, release and capacity repositories still throw plain errors for most of their own refusals.
 
 #### Way out after a clock jump
 
