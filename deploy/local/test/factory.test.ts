@@ -370,12 +370,12 @@ test("the runner gets no secret, every address is loopback and no port is used t
     programs.map(({ name }) => name),
     ["local stack", "database migration", "project setup", "API", "board", "proxy", "worker", "runner"],
   );
-  // Without these two the API still shows and cancels open tickets. Without anything else nothing works.
   // Only the board may be gone while the others go on.
   assert.deepEqual(
     programs.flatMap(({ name, aside }) => (aside === undefined ? [] : [name])),
     ["board"],
   );
+  // Without these two the API still shows and cancels open tickets. Without anything else nothing works.
   assert.deepEqual(
     programs.flatMap(({ name, maySitOut }) => (maySitOut ? [name] : [])),
     ["worker", "runner"],
