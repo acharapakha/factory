@@ -19,7 +19,8 @@ async function page(): Promise<Map<string, PageFile>> {
     return await pageFiles();
   } catch (error) {
     console.error(`The page can't be built: ${error instanceof Error ? error.message : String(error)}`);
-    const text = "The page of the board can't be built. Run pnpm install in the repository and start the factory again.";
+    const text =
+      "The page of the board can't be built. Run pnpm install in the repository and start the factory again.";
     return new Map([["/", { type: "text/plain; charset=utf-8", bytes: Buffer.from(text) }]]);
   }
 }

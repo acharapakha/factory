@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 
 type Client = ReturnType<typeof createClient>;
-type Inline = Extract<Awaited<ReturnType<Client["getInbox"]>>["entries"][number]["body"]["value"], { variant: "inline" }>;
+type Inline = Extract<
+  Awaited<ReturnType<Client["getInbox"]>>["entries"][number]["body"]["value"],
+  { variant: "inline" }
+>;
 type ApprovalView = Extract<Inline["data"], { variant: "approval" }>["view"];
 
 /** Whether a rule of the factory found something in the change that always waits for the owner. */
@@ -59,7 +62,7 @@ export function boardReads(
 
   /** Not critical is only what the approval's own evidence says, too. Any answer that doesn't fit is `unknown`. */
   async function criticalOf({ scope, bundle }: ApprovalView, signal: AbortSignal): Promise<Critical> {
-    const known = marks.get(scope.scopeDigest);
+    const known = marks.get(`${scope.approvalId} ${scope.scopeDigest}`);
     if (known) return known;
     const read = await client.getApprovalMark(scope.approvalId, { signal }).catch((error: unknown) => {
       if (error instanceof ApiError) return undefined;
@@ -69,10 +72,7 @@ export function boardReads(
     if (read?.state === "critical" && hits?.length)
       return { state: "critical", reasons: [...new Set(hits.map(({ reason }) => reason))] };
     const named = bundle.items.filter(({ ref }) => ref.kind === "critical_mark");
-    return read?.state === "not_critical" &&
-      hits?.length === 0 &&
-      named.length === 1 &&
-      named[0]?.digest === EMPTY_MARK
+    return read?.state === "not_critical" && hits?.length === 0 && named.length === 1 && named[0]?.digest === EMPTY_MARK
       ? { state: "not_critical" }
       : { state: "unknown" };
   }
@@ -91,7 +91,7 @@ export function boardReads(
       const { view } = value.data;
       if (view.state !== "pending") continue;
       const critical = await criticalOf(view, signal);
-      if (critical.state !== "unknown") seen.set(view.scope.scopeDigest, critical);
+      if (critical.state !== "unknown") seen.set(`${view.scope.approvalId} ${view.scope.scopeDigest}`, critical);
       open.push({
         approvalId: view.scope.approvalId,
         ...(thread?.itemId !== undefined && { itemId: thread.itemId }),

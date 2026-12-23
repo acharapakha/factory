@@ -1,0 +1,41 @@
+---
+kind: app
+name: web
+purpose: "The board of a project in the browser, with a small server of its own."
+imports: [contracts/sdk]
+external:
+  - { name: "@astryxdesign/core", verdict: direct, reason: "the components of the page" }
+  - { name: "@stylexjs/stylex", verdict: direct, reason: "the styles that the components need at run time" }
+  - { name: react, verdict: direct, reason: "renders the page" }
+  - { name: react-dom, verdict: direct, reason: "renders the page" }
+  - { name: vite, verdict: direct, reason: "builds the page when the server starts" }
+  - { name: "@types/react", verdict: direct, dev: true, reason: "types of react" }
+  - { name: "@types/react-dom", verdict: direct, dev: true, reason: "types of react-dom" }
+  - { name: playwright-core, verdict: direct, dev: true, reason: "drives an installed Chrome in the test of the page" }
+  - { name: "@axe-core/playwright", verdict: direct, dev: true, reason: "checks the page's accessibility" }
+entries: ["."]
+bin: [factory-web]
+---
+
+# web (app)
+
+Purpose: The board of a project in the browser, with a small server of its own.
+
+## Boundary
+
+A client of the factory. It shows and changes nothing. Of the workspace it imports only the generated client, `contracts/sdk`. `src/page/` runs in the browser and asks only this app's server. Everything else runs in that server, which alone holds the factory's login: no answer and no page ever contains it.
+
+What isn't known is said to be unknown. An answer older than a minute, or one that the last question didn't renew, is shown as old, and then nothing says that nobody is needed.
+
+## Interface
+
+- `factory-web` builds the page and serves it on both loopback addresses, as `http://factory.localhost:<port>`. A page that can't be built is replaced by one that says so. Settings: `FACTORY_API_URL`, `FACTORY_TOKEN`, `FACTORY_PROJECT`, `FACTORY_BOARD_PORT` and `FACTORY_BOARD_ROOT`, a private folder.
+- `factory-web code` prints a new one-time code. It works once, for five minutes and five tries.
+- `GET /` and the files of the page need no login. They hold nothing of the project.
+- `POST /login` with `{"code"}` opens a session of 30 days in a cookie that no script can read. Only the page itself may send it.
+- `GET /data/board` gives the newest items, the open approvals and whether each is critical. It needs a session. All tabs share an answer for 4 seconds.
+- Nothing else is served. Another `Host` is refused, so a foreign name that points at this machine reaches nothing.
+
+## State
+
+`code.json` and `sessions.json` in `FACTORY_BOARD_ROOT`: digests of the present code and of the open sessions. Whoever removes `sessions.json` signs out every browser.

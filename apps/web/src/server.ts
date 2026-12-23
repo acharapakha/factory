@@ -74,7 +74,11 @@ function answer({ port, files, sessions, read }: BoardServer) {
       const entry = sessions.enter(code);
       if (!entry.ok) return say(403, { problem: entry.problem });
       const age = SESSION_MS / 1000;
-      return say(200, {}, { "Set-Cookie": `${cookie}=${entry.session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}` });
+      return say(
+        200,
+        {},
+        { "Set-Cookie": `${cookie}=${entry.session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}` },
+      );
     }
     if (method !== "GET") return say(405, { problem: "method" }, { Allow: "GET" });
     if (path === "/data/board") {

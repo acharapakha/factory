@@ -72,6 +72,7 @@ async function setup(t: TestContext) {
     env: { ...process.env, PROJECT: projectId },
     stdio: ["ignore", "pipe", "inherit", "ipc"],
   });
+  assert.ok(child.stdout);
   const queries = async () => {
     const answer = once(child, "message");
     child.send("count");
@@ -588,8 +589,7 @@ test("time a page of 25", { timeout: 300_000 }, async (t) => {
   };
   const clone = (table: string, from: string, changes: string, series: string) =>
     asOwner(
-      `insert into public.${table} select (jsonb_populate_record(r,jsonb_build_object(${changes}))).* from public.${table} r,${series} where r.project_id=$1 and ${from}`,
-      [projectId],
+      `set session_replication_role=replica; insert into public.${table} select (jsonb_populate_record(r,jsonb_build_object(${changes}))).* from public.${table} r,${series} where r.project_id='${projectId}' and ${from}; analyze public.${table}`,
     );
   const grow = async (first: number, last: number) => {
     const items = `generate_series(${first},${last}) n`;

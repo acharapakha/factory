@@ -1,0 +1,73 @@
+import { useCallback, useEffect, useState } from "react";
+import type { Board, ReadProblem } from "../reads.ts";
+
+/** `offline`: the board's own server does not answer. */
+export type Problem = ReadProblem | "offline";
+export type Connection =
+  | { readonly state: "loading" }
+  | { readonly state: "signed_out" }
+  | { readonly state: "failed"; readonly problem: Problem }
+  /** With a problem, the board is the last one that arrived. */
+  | { readonly state: "shown"; readonly board: Board; readonly problem?: Problem };
+
+const EVERY_MS = 5_000;
+
+type Answer = { readonly board: Board } | { readonly problem: Problem | "signed_out" };
+async function ask(): Promise<Answer> {
+  try {
+    const response = await fetch("/data/board", { signal: AbortSignal.timeout(15_000) });
+    if (response.ok) return { board: await response.json() };
+    if (response.status === 401) return { problem: "signed_out" };
+    const { problem } = await response.json();
+    return { problem: problem === "login_refused" ? problem : "no_answer" };
+  } catch {
+    return { problem: "offline" };
+  }
+}
+
+function next(before: Connection, answer: Answer): Connection {
+  if ("board" in answer) return { state: "shown", board: answer.board };
+  if (answer.problem === "signed_out") return { state: "signed_out" };
+  const { problem } = answer;
+  return before.state === "shown" ? { ...before, problem } : { state: "failed", problem };
+}
+
+/** Asks again a while after each answer, and not at all while nobody can see the page or nobody is signed in. */
+export function useBoard(): readonly [Connection, signedIn: () => void] {
+  const [connection, set] = useState<Connection>({ state: "loading" });
+  const signedOut = connection.state === "signed_out";
+  useEffect(() => {
+    if (signedOut) return;
+    let over = false;
+    let asking = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const go = async () => {
+      if (over || asking || document.hidden) return;
+      clearTimeout(timer);
+      asking = true;
+      const answer = await ask();
+      asking = false;
+      if (over) return;
+      set((before) => next(before, answer));
+      timer = setTimeout(go, EVERY_MS);
+    };
+    void go();
+    document.addEventListener("visibilitychange", go);
+    return () => {
+      over = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", go);
+    };
+  }, [signedOut]);
+  return [connection, useCallback(() => set({ state: "loading" }), [])];
+}
+
+/** The present moment, for the ages on the page. */
+export function useNow(everyMs: number): number {
+  const [now, set] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => set(Date.now()), everyMs);
+    return () => clearInterval(timer);
+  }, [everyMs]);
+  return now;
+}
