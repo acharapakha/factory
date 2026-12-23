@@ -390,9 +390,11 @@ test("a review's answer is stored with its turn, and one about another change en
     const wrong = given !== undefined && given !== answer;
     if (wrong) await assert.rejects(lab.run(p.f), endedBy("invalid_request"));
     else assert.equal((await lab.run(p.f)).result.variant, "completed");
-    const { phase, ...rest } = (await stored()) ?? assert.fail();
+    const { phase, traversalId, ...rest } = (await stored()) ?? assert.fail();
+    assert.equal(traversalId, p.f.start.traversalId);
     assert.deepEqual(rest, { runId, headRevision: answer.headRevision, answer: given === answer ? answer : null });
-    assert.equal(phase, wrong ? "failed" : "completed");
+    // A run that ends with an error keeps its phase.
+    assert.equal(phase, wrong ? "in_turn" : "completed");
   }
 });
 

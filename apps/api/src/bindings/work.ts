@@ -130,10 +130,14 @@ const progressOf = (context: ProjectContext, itemId: WorkProgress["itemId"]): Pr
 /** What the last review of the item's change said. A review that is over without a stored answer gave no valid one. */
 const reviewOf = (context: ProjectContext, itemId: WorkReview["itemId"]): Promise<WorkReview | undefined> =>
   readTogether(context, async (read) => {
-    if (!(await read.item(itemId)) && !(await read.intake(itemId))) return undefined;
+    const item = await read.item(itemId);
+    if (!item && !(await read.intake(itemId))) return undefined;
     const found = await read.review(itemId);
-    const answerOf = ({ runId, headRevision, phase, answer }: NonNullable<typeof found>): WorkReview["review"] => {
-      if (!answer) return { variant: ENDED.includes(phase) ? "unanswered" : "running", runId, headRevision };
+    const answerOf = (review: NonNullable<typeof found>): WorkReview["review"] => {
+      const { runId, headRevision, phase, answer } = review;
+      // A run that broke keeps its phase, but the item goes on without it.
+      const over = ENDED.includes(phase) || item?.route.at(-1)?.traversalId !== review.traversalId;
+      if (!answer) return { variant: over ? "unanswered" : "running", runId, headRevision };
       const { schemaVersion: _, ...said } = answer;
       return { variant: "answered", runId, ...said };
     };

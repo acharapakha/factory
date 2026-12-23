@@ -328,6 +328,22 @@ test("the progress of an item says that its next run waits for a slot, until it 
     await assert.rejects(hidden, problem("access_denied"));
 });
 
+// Why: a reviewer that broke keeps its last state. The owner would wait for an answer that never comes.
+test("a review is under way only while its item is in that stage", async (t) => {
+  const { owner, member, stranger, ...project } = await setup(t);
+  const headRevision = "a".repeat(40);
+  const { itemId } = await startRun(project, "work");
+  assert.deepEqual((await owner.getWorkReview(itemId)).review, { variant: "none" });
+  const review = await startRun(project, "review", { item: "work", reviews: headRevision });
+  const running = { variant: "running", runId: review.runId, headRevision };
+  for (const who of [owner, member]) assert.deepEqual((await who.getWorkReview(itemId)).review, running);
+  // The item has gone on, and another run of it is no review.
+  await startRun(project, "ship", { item: "work" });
+  assert.deepEqual((await owner.getWorkReview(itemId)).review, { ...running, variant: "unanswered" });
+  for (const hidden of [stranger.getWorkReview(itemId), owner.getWorkReview("item-none")])
+    await assert.rejects(hidden, problem("access_denied"));
+});
+
 // Why: a run that was killed keeps its request. The next item must not seem to wait because of it.
 test("a run that an ended item left behind doesn't count for the next item", async (t) => {
   const { open, owner } = await slotProject(t);

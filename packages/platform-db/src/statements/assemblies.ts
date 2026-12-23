@@ -59,7 +59,9 @@ export const launchOf = declare<[string], C.LaunchContent>(
 );
 export interface StoredReview {
   readonly runId: C.RunId;
-  /** The state of the run machine. */
+  /** The visit of the review stage. Once the item is elsewhere, the review is over. */
+  readonly traversalId: string;
+  /** The state of the run machine. It stays where it was when the run broke. */
   readonly phase: string;
   /** The commit under review. */
   readonly headRevision: string;
@@ -69,7 +71,7 @@ export interface StoredReview {
 /** The review of the item that began last. */
 export const lastReview = declare<[string], StoredReview>(
   "callback",
-  `select r.run_id,f.run_state->>'tag' as phase,v.launch_content->'workspace'->>'baseRevision' as head_revision,
+  `select r.run_id,r.traversal_id,f.run_state->>'tag' as phase,v.launch_content->'workspace'->>'baseRevision' as head_revision,
  (select t.checkpoint->'review' from public.turns t where t.run_id=r.run_id and t.checkpoint->'review' is not null
   order by t.logical_turn_seq desc limit 1) as answer
  from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
@@ -77,15 +79,16 @@ export const lastReview = declare<[string], StoredReview>(
  join public.visible_launch_content v on (v.project_id,v.session_id)=(a.project_id,a.session_id)
  where r.item_id=$1 and v.launch_content->'review' is not null
  order by public.run_began_at(r.run_id) desc,r.run_id limit 1`,
-  ({ run_id: runId, phase, head_revision: headRevision, answer }) => {
+  ({ run_id: runId, traversal_id: traversalId, phase, head_revision: headRevision, answer }) => {
     if (
       !C.validateRunId(runId) ||
+      !C.validateId(traversalId) ||
       typeof phase !== "string" ||
       !C.validateId(headRevision) ||
       (answer !== null && !C.validateReviewAnswer(answer))
     )
       throw new Error("Invalid stored review");
-    return { runId, phase, headRevision, answer };
+    return { runId, traversalId, phase, headRevision, answer };
   },
 );
 export const saveResult = declare<[string, ...Execution, string | null, Buffer | null, string, string], void>(
