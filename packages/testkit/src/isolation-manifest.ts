@@ -47,6 +47,13 @@ export const unverified = [
 ];
 
 required.push(
+  "approval waiters and successors stay with one item and project",
+  "one owner session may spend a matching approval proof once before expiry",
+  "approval storage locks in one order and lets one of two racing decisions win",
+  "reads inside an effect transaction and in one snapshot see one state",
+  "step-up survives restart and refuses a regressing database clock",
+  "step-up conformance: PostgreSQL",
+  "approval reservations serialize per step and settle only on definite results",
   "relay skips locks, polls missed wakes and fences expired claims",
   "relay isolates dead contracts and requires evidence before retrying",
   "relay recovers consumer results and commits receipts with delivery",
@@ -61,6 +68,9 @@ required.push(
   "checkpoint replay, publication and delivery acknowledgement are atomic",
   "run facts follow the machine and compare the prior state before assembly",
   "a concurrent fence bump admits no partial or late checkpoint",
+  "a repeated turn write after a lost commit reply finds the first one",
+  "an abandoned turn gives its mail back to the next one and ends its staged rows",
+  "a run transition is decided on the locked state, repeats by request and inherits raised labels",
 );
 const sessionProof = unverified.indexOf(
   "Live run-token lookup and fencing, checkpoint races and activity crash recovery",

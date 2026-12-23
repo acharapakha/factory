@@ -1,8 +1,10 @@
 import type { Expansion } from "../schema.ts";
+import { approvals } from "./approvals.ts";
 import { assemblies } from "./assemblies.ts";
 import { capacity } from "./capacity.ts";
 import { channel } from "./channel.ts";
 import { citations } from "./citations.ts";
+import { effects } from "./effects.ts";
 import { intakes } from "./intakes.ts";
 import { items } from "./items.ts";
 import { platform } from "./platform.ts";
@@ -11,17 +13,23 @@ import { releases } from "./releases.ts";
 import { runEvidence } from "./run-evidence.ts";
 import { runs } from "./runs.ts";
 import { settings } from "./settings.ts";
+import { ship } from "./ship.ts";
+import { stepUp } from "./step-up.ts";
 
 export const migrations: readonly Expansion[] = [
   platform,
   settings,
   items,
   citations,
+  approvals,
+  stepUp,
+  effects,
   runs,
   assemblies,
   channel,
   releases,
   capacity,
+  ship,
   runEvidence,
   relay,
   intakes,

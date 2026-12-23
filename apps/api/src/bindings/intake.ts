@@ -26,8 +26,9 @@ interface Options {
 
 /** A refusal's reason may carry words after its code. The receipt has room for the code, or for the open item's ID. */
 function refusal(reason: string, code: ProblemCode = "invalid_request"): NonNullable<CommandReceipt["decline"]> {
-  const recoveryRef = validateId(reason) ? reason : reason.split(":")[0];
-  return { code, recovery: validateId(recoveryRef) ? { variant: "ref", recoveryRef } : { variant: "none" } };
+  const [short] = reason.split(":");
+  const recoveryRef = [reason, short].find(validateId);
+  return { code, recovery: recoveryRef === undefined ? { variant: "none" } : { variant: "ref", recoveryRef } };
 }
 
 /** Starts a ticket. The receipt is stored with the start, and the relay hands the start to the workflow. */

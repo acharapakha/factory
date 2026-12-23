@@ -7,6 +7,7 @@ import {
   sortSet,
 } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
+import { StorageRefusal } from "../errors.ts";
 import { binding, labelSources } from "../statements/channel.ts";
 import { byItem } from "../statements/citations.ts";
 import * as items from "../statements/items.ts";
@@ -14,7 +15,7 @@ import * as sql from "../statements/run-evidence.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import { raise } from "./evidence.ts";
-import { conflict, invalid, StorageRefusal, superseded } from "./refusal.ts";
+import { conflict, invalid, superseded } from "./refusal.ts";
 import { assertFence, execution, json, key, reserved } from "./runs.ts";
 
 const maxItemEvidence = 5000;
