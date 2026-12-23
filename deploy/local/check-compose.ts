@@ -96,6 +96,12 @@ export function checkCompose(doc: RenderedCompose) {
     rule(mount.target === "/data" || mount.read_only === true, "nats: volumes besides /data must be read only");
   }
 
+  // A server that starts soon after another one tries the address which that one stored. It must be its own.
+  rule(
+    doc.services.temporal?.environment?.TEMPORAL_BROADCAST_ADDRESS === "127.0.0.1",
+    "temporal: TEMPORAL_BROADCAST_ADDRESS must be loopback",
+  );
+
   // Traces live in bounded memory, and only the admission gate takes them in.
   const jaeger = doc.services.jaeger;
   rule(jaeger?.tmpfs?.join() === "/tmp:size=1g", "jaeger: tmpfs must hold traces in 1 GiB");
