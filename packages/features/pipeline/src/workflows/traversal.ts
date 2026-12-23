@@ -33,6 +33,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     fanOut: plan.fanOut ?? false,
     previousRuntimeDigest: state.previousRuntime,
   };
+  await run.enterStage({ stageId, traversalId: scope.traversalId });
   await run.stage({ type: "stage_entered" });
 
   let exit: GateExit | null = null;
@@ -105,7 +106,12 @@ async function assess(
         await run.waitUntil(() => false, reconcileBackoffMs(misses));
         break;
       case "finding":
-        return { result: "finding", findingId: assessment.findingId, kind: assessment.kind };
+        return {
+          result: "finding",
+          findingId: assessment.findingId,
+          kind: assessment.kind,
+          ...(assessment.reasonRef === undefined ? {} : { reason: assessment.reasonRef }),
+        };
       case "escalated":
         return { result: "escalated", findingId: assessment.findingId, reason: "stage_assessment_escalated" };
     }

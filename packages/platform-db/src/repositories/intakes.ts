@@ -1,0 +1,199 @@
+import {
+  type BoundIntakeSignal,
+  type CommandReceipt,
+  type IntakeRecord,
+  type Labels,
+  type Ref,
+  validateContract,
+  validateId,
+  validateItemId,
+} from "@acharapakha/factory-contracts";
+import type { Result } from "@acharapakha/factory-contracts/kernel";
+import type { ProjectContext } from "../bindings.ts";
+import * as sql from "../statements/intakes.ts";
+import type { Tx } from "../transaction.ts";
+import { rejectNul, repository } from "./activity.ts";
+import { enqueueIntent } from "./outbox.ts";
+import { type CommandRequest, disposeCommand } from "./receipts.ts";
+import { json } from "./runs.ts";
+
+export type { Intake, IntakeTicket } from "../statements/intakes.ts";
+
+/** The states an item never leaves. A delivered item is still observed. */
+const ended = ["failed", "closed", "cancelled"];
+/** The start found the ticket's item still at work. */
+export const DUPLICATE_START = "duplicate_start";
+/** Another ticket of the project is at work. The item's ID follows after a colon. */
+export const OPEN_ITEM = "open_item";
+/** The start could not be handed to the item's workflow. */
+export const START_NOT_DELIVERED = "start_not_delivered";
+
+interface Source {
+  readonly connectorInstanceId: string;
+  readonly sourceObjectId: string;
+  readonly ticket: sql.IntakeTicket;
+  readonly workType: string;
+}
+interface Start {
+  readonly itemId: string;
+  readonly [field: string]: unknown;
+}
+
+function itemRef(projectId: string, kind: "item" | "running_item", itemId: string, intakeId: string): Ref {
+  const labels: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+  const ref = {
+    projectId,
+    kind,
+    id: itemId,
+    schemaId: "urn:factory:work:WorkStatus:1",
+    labels,
+    provenanceRef: intakeId,
+  };
+  if (!isRef(ref)) throw new Error("Invalid item reference");
+  return ref;
+}
+const isRef = (value: object): value is Ref => validateContract("urn:factory:common:Ref:1", value).ok;
+
+/** Whether an item can't do anything any more, so that a new one may start. */
+const over = ({ record, status, undelivered }: ReturnType<typeof sql.latestTry.decode>) =>
+  (status !== null && ended.includes(status)) ||
+  (status === null && (record.disposition === "dismissed" || undelivered));
+
+/**
+ * A project has at most one item at work. The first start stores the ticket, its intake and the start for the relay,
+ * in one transaction. A second start of its ticket is stored as a duplicate, and its receipt names the item.
+ * A start of another ticket is refused with the name of the open item.
+ * After the end of an item the next start is a new try with an item ID of its own.
+ * `build` makes the start of one try. What it refuses becomes the receipt's refusal.
+ */
+export async function submitIntake(
+  ctx: ProjectContext,
+  request: CommandRequest,
+  input: Source,
+  build: (tryNumber: number) => Result<Start, string>,
+  refuse: (reason: string) => NonNullable<CommandReceipt["decline"]>,
+): Promise<CommandReceipt> {
+  const source = structuredClone(input);
+  const { projectId } = ctx;
+  const { connectorInstanceId, sourceObjectId, ticket, workType } = source;
+  if (!validateId(connectorInstanceId) || !validateId(sourceObjectId) || !validateId(workType))
+    throw new Error("Invalid intake source");
+  rejectNul(ticket);
+  return disposeCommand(ctx, request, async (tx, key) => {
+    await tx.query(sql.lockStarts, projectId);
+    const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
+    const running = last !== undefined && !over(last);
+    const open = running ? undefined : (await tx.query(sql.openTries)).find((other) => !over(other));
+    if (open) return { variant: "declined", decline: refuse(`${OPEN_ITEM}:${open.itemId}`) };
+    const tryNumber = (last?.tryNumber ?? 0) + 1;
+    const start = running ? undefined : build(tryNumber);
+    if (start && !start.ok) return { variant: "declined", decline: refuse(start.error) };
+    const itemId = start?.value.itemId ?? last?.itemId;
+    if (!validateItemId(itemId)) throw new Error("Invalid item start");
+
+    const intakeId = `intake-${key}`;
+    const receivedAt = new Date().toISOString();
+    const sourceEvent = {
+      connectorInstanceId,
+      sourceEventId: key,
+      observedAt: receivedAt,
+      provenanceRef: intakeId,
+    };
+    const record: IntakeRecord = {
+      intakeId,
+      sourceObject: { projectId: ctx.projectId, connectorInstanceId, sourceObjectId },
+      sourceEvent,
+      bindingRef: connectorInstanceId,
+      contentRef: {
+        projectId,
+        kind: "ticket",
+        id: intakeId,
+        schemaId: "urn:factory:intake:IntakeRecord:1",
+        labels: ticket.objective.labels,
+        provenanceRef: intakeId,
+      },
+      ...(running ? { disposition: "dismissed", rejectionRef: DUPLICATE_START } : { disposition: "observed" }),
+    };
+    if (!validateContract("urn:factory:intake:IntakeRecord:1", record, { projectId }).ok)
+      throw new Error("Invalid intake");
+    await tx.query(
+      sql.insertIntake,
+      projectId,
+      intakeId,
+      connectorInstanceId,
+      sourceObjectId,
+      running ? null : tryNumber,
+      itemId,
+      workType,
+      JSON.stringify(record),
+      JSON.stringify(ticket),
+      receivedAt,
+    );
+    if (start) {
+      const signal: BoundIntakeSignal = { projectId, intakeId, bindingRef: connectorInstanceId, sourceEvent };
+      // Without the receipt's key: the receipt is settled here, and the relay only reports the delivery.
+      await enqueueIntent(tx, projectId, {
+        kind: "dispatch",
+        dedupeKey: intakeId,
+        target: itemId,
+        contract: "urn:factory:pipeline:BoundIntakeSignal:1",
+        payload: json(signal),
+        preconditions: { start: json(start.value) },
+      });
+    }
+    return {
+      variant: "applied",
+      resultingRef: itemRef(projectId, running ? "running_item" : "item", itemId, intakeId),
+    };
+  });
+}
+
+/** The intake that made the item, with the ticket's text. Give the text on only with its labels. */
+export async function readItemIntake(ctx: ProjectContext, itemId: string): Promise<sql.Intake | undefined> {
+  if (!validateItemId(itemId)) throw new Error("Invalid item");
+  return repository(ctx).run((tx) => intakeOf(tx, itemId));
+}
+export async function intakeOf(tx: Tx, itemId: string) {
+  const [row] = await tx.query(sql.tryOfItem, itemId);
+  if (!row) return undefined;
+  const { status: _, undelivered, ...intake } = row;
+  return { ...intake, undelivered };
+}
+
+export async function readIntake(ctx: ProjectContext, intakeId: string): Promise<sql.Intake | undefined> {
+  if (!validateId(intakeId)) throw new Error("Invalid intake");
+  return repository(ctx).run(async (tx) => (await tx.query(sql.byIntake, intakeId))[0]);
+}
+
+export type AdmissionOutcome =
+  | { readonly variant: "admitted"; readonly repository: string; readonly baseRevision: string }
+  | { readonly variant: "dismissed"; readonly reason: string };
+
+/** Ends an observed intake. The first outcome stays, and every later call gets the stored intake. */
+export async function recordAdmission(
+  ctx: ProjectContext,
+  intakeId: string,
+  outcome: AdmissionOutcome,
+): Promise<sql.Intake> {
+  const detail = outcome.variant === "admitted" ? [outcome.repository, outcome.baseRevision] : [outcome.reason];
+  if (!validateId(intakeId) || !detail.every((value) => validateId(value))) throw new Error("Invalid admission");
+  return repository(ctx).run(async (tx) => {
+    const [intake] = await tx.query(sql.byIntake, intakeId);
+    if (!intake) throw new Error("Unknown intake");
+    if (intake.record.disposition !== "observed") return intake;
+    const { itemId } = intake;
+    if (!validateItemId(itemId)) throw new Error("Invalid stored intake");
+    const record: IntakeRecord =
+      outcome.variant === "admitted"
+        ? { ...intake.record, disposition: "admitted", admittedItemId: itemId }
+        : { ...intake.record, disposition: "dismissed", rejectionRef: outcome.reason };
+    if (!validateContract("urn:factory:intake:IntakeRecord:1", record, { projectId: ctx.projectId }).ok)
+      throw new Error("Invalid intake");
+    const source =
+      outcome.variant === "admitted"
+        ? { repository: outcome.repository, baseRevision: outcome.baseRevision }
+        : { repository: null, baseRevision: null };
+    await tx.query(sql.settleIntake, intakeId, JSON.stringify(record), source.repository, source.baseRevision);
+    return { ...intake, record, ...source };
+  });
+}

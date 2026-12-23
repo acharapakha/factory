@@ -57,8 +57,11 @@ function receiptOutcome(receipt: Awaited<ReturnType<Client["awaitDisposition"]>>
       const { kind, id } = receipt.resultingRef;
       return { status: "applied", commandId: intent.commandId, project: intent.project, result: { kind, id } };
     }
-    case "declined":
-      return { status: "declined", code: receipt.decline?.code ?? "receipt_mismatch", commandId: intent.commandId };
+    case "declined": {
+      const { code = "receipt_mismatch", recovery } = receipt.decline ?? {};
+      const reason = recovery?.variant === "ref" ? recovery.recoveryRef : undefined;
+      return { status: "declined", code, commandId: intent.commandId, reason };
+    }
     case "accepted":
       return { status: "pending", commandId: intent.commandId };
   }

@@ -31,13 +31,15 @@ export const runs: Expansion = {
     ),
     runs: scoped(
       "session",
-      { run_id: id, item_id: id, traversal_id: id, assignment_id: id, provider: id },
+      { run_id: id, item_id: id, traversal_id: id, assignment_id: id, provider: id, head_revision: id },
       ["run_id"],
       {
+        nullable: ["head_revision"],
         references: { run_fences: key("run_id"), items_projection: key("item_id") },
         unique: [{ columns: key("run_id", "assignment_id") }],
         indexes: [{ columns: key("assignment_id") }],
       },
+      ["head_revision"],
     ),
     turns: scoped(
       "session",

@@ -113,8 +113,8 @@ export function commandRefusal(
   const refuse = (message: string, code: ProblemCode = "invalid_request"): CommandRefusal => ({ code, message });
   if (command.projectId !== now.projectId) return refuse("the command names another project");
   if (command.itemId !== now.itemId) return refuse(`the command names item ${command.itemId}, not ${now.itemId}`);
-  if (command.expectedRevision !== undefined && command.expectedRevision !== String(now.revision)) {
-    return refuse(`the item is at revision ${now.revision}, not ${command.expectedRevision}`, "stale_revision");
+  if (command.expectedRevision !== undefined && command.expectedRevision !== String(now.revision ?? 0)) {
+    return refuse(`the item is at revision ${now.revision ?? 0}, not ${command.expectedRevision}`, "stale_revision");
   }
   const { tag } = now.item;
   const notNow = refuse(`item is ${tag}; cannot ${command.variant}`);

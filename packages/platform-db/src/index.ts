@@ -32,7 +32,19 @@ export { bindBatch, commitTurn, readBinding, stageMessage } from "./repositories
 export { listCitations, recordCitation } from "./repositories/citations.ts";
 export { effectTransaction } from "./repositories/effects.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
-export { readItem, readStageOutputs, recordItemTransition } from "./repositories/items.ts";
+export {
+  type AdmissionOutcome,
+  DUPLICATE_START,
+  type Intake,
+  type IntakeTicket,
+  OPEN_ITEM,
+  readIntake,
+  readItemIntake,
+  recordAdmission,
+  START_NOT_DELIVERED,
+  submitIntake,
+} from "./repositories/intakes.ts";
+export { readItem, readStageOutputs, readWork, recordItemTransition } from "./repositories/items.ts";
 export { readMailbox, readTurnOrigin, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export type { Intent } from "./repositories/outbox.ts";
 export {
@@ -50,7 +62,13 @@ export {
   type StoredSetup,
 } from "./repositories/projects.ts";
 export { type Reads, readApproval, readEffect, readTogether } from "./repositories/reads.ts";
-export { acceptCommand } from "./repositories/receipts.ts";
+export {
+  acceptCommand,
+  type CommandRequest,
+  declineCommand,
+  readReceipt,
+  replayCommand,
+} from "./repositories/receipts.ts";
 export { listRelayProblems, pollRelay, type RelayAnswer, type RelayTargets, relayOnce } from "./repositories/relay.ts";
 export {
   type RuntimeProfile,

@@ -15,8 +15,9 @@ import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/items.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import type { LedgerEntry } from "./evidence.ts";
+import { intakeOf } from "./intakes.ts";
 import type { Intent } from "./outbox.ts";
-import { invalid } from "./refusal.ts";
+import { conflict, invalid, stale } from "./refusal.ts";
 
 type AddWaitForEdge = (
   graph: readonly sql.WaitForEdge[],
@@ -24,13 +25,14 @@ type AddWaitForEdge = (
 ) => Result<readonly sql.WaitForEdge[], { rejected: "wait_cycle" }>;
 
 interface Change {
-  expectedRevision: number;
+  /** Omit it when one writer records the item in order. The stored state is still compared with `fromState`. */
+  expectedRevision?: number;
   workType?: string;
   cohort?: Cohort;
   manifestId?: string;
   links?: ItemLink[];
   edge?: { edgeId: string; cap?: number };
-  enter?: sql.Traversal;
+  enter?: Pick<sql.Traversal, "stageId" | "traversalId">;
   headRevision?: string;
 }
 type Fact = Omit<Extract<LedgerEntry, { eventId: string }>, "aggregate" | "body" | "labelCursor" | "inputs">;
@@ -45,6 +47,19 @@ export async function readStageOutputs(ctx: ProjectContext, itemId: string) {
   return repository(ctx).run((tx) => tx.query(sql.outputs, itemId));
 }
 
+/** One read of an item: its state, the intake that made it and the runs of its current traversal. */
+export async function readWork(ctx: ProjectContext, itemId: string) {
+  if (!validateId(itemId)) throw new Error("Invalid item");
+  return repository(ctx).run(async (tx) => {
+    const intake = await intakeOf(tx, itemId);
+    const [item] = await tx.query(sql.item, itemId);
+    if (!item && !intake) return undefined;
+    const traversal = item?.route.at(-1);
+    const runs = traversal ? await tx.query(sql.traversalRuns, itemId, traversal.traversalId) : [];
+    return { ...(item && { item }), ...(intake && { intake }), ...(traversal && { traversal }), runs };
+  });
+}
+
 const activity = recordActivityWith((tx, project) => ({
   async projectTransition(
     request: TransitionRecordRequest,
@@ -54,9 +69,10 @@ const activity = recordActivityWith((tx, project) => ({
   ) {
     const { itemId, stageEvidence, fromState, toState } = request;
     const [prior] = await tx.query(sql.item, itemId);
-    if ((prior?.revision ?? 0) !== change.expectedRevision || (prior?.status ?? "received") !== fromState)
-      throw new Error("STALE_ITEM");
-    const revision = change.expectedRevision + 1;
+    const current = prior?.revision ?? 0;
+    if ((change.expectedRevision ?? current) !== current || (prior?.status ?? "received") !== fromState)
+      stale("STALE_ITEM");
+    const revision = current + 1;
     let waits: readonly sql.WaitForEdge[] | undefined;
     let depth = prior?.depth ?? 0;
     for (const link of change.links ?? []) {
@@ -85,7 +101,7 @@ const activity = recordActivityWith((tx, project) => ({
     if (stageEvidence) {
       const { traversalId, stageId, outputs } = stageEvidence;
       const active = route.at(-1);
-      if (active?.traversalId !== traversalId || active.stageId !== stageId) throw new Error("STALE_TRAVERSAL");
+      if (active?.traversalId !== traversalId || active.stageId !== stageId) stale("STALE_TRAVERSAL");
       if (new Set(outputs.map((o) => o.outputId)).size !== outputs.length) throw new Error("Duplicate stage output");
       for (const { outputId, outputRef } of outputs) {
         const fields = [itemId, traversalId, outputId, outputRef, change.headRevision ?? null] as const;
@@ -93,10 +109,11 @@ const activity = recordActivityWith((tx, project) => ({
           !(await tx.query(sql.saveOutput, project, ...fields))[0] &&
           !(await tx.query(sql.matchingOutput, ...fields))[0]
         )
-          throw new Error("IDEMPOTENCY_CONFLICT");
+          conflict();
       }
     }
-    const { enter, edge } = change;
+    const enter = change.enter ?? request.enteredStage;
+    const { edge } = change;
     if (enter) {
       if (
         toState !== "running" ||
@@ -104,10 +121,11 @@ const activity = recordActivityWith((tx, project) => ({
         route.some((r) => r.traversalId === enter.traversalId) ||
         (await tx.query(sql.usedTraversal, itemId, enter.traversalId))[0]
       )
-        throw new Error("Invalid traversal");
+        invalid("Invalid traversal");
+      const traversalSeq = (route.at(-1)?.traversalSeq ?? route.length) + 1;
       const previous = route.findIndex((r) => r.stageId === enter.stageId);
       if (previous >= 0) route.splice(previous);
-      route.push(enter);
+      route.push({ ...enter, traversalSeq });
     }
     const workType = change.workType ?? prior?.workType ?? null;
     const cohort = change.cohort ?? prior?.cohort ?? { variant: "stable" };
@@ -130,6 +148,8 @@ const activity = recordActivityWith((tx, project) => ({
       JSON.stringify(route),
       revision,
       eventId,
+      request.reasonRef ?? prior?.endReason ?? null,
+      request.ciWaitUntil ?? null,
     );
     for (const link of change.links ?? [])
       await tx.query(sql.link, project, link.sourceItemId, itemId, link.kind, link.evidenceRef);
@@ -160,7 +180,7 @@ export async function recordItemTransition(
     request.projectId !== ctx.projectId ||
     checkRules(request, { projectId: ctx.projectId }).length
   )
-    throw new Error("Invalid item transition");
+    invalid("Invalid item transition");
   if (
     Object.keys(change).some(
       (key) =>

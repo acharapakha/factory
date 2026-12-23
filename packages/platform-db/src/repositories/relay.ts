@@ -8,12 +8,12 @@ import {
   validateOwnerCommandDisposition,
 } from "@acharapakha/factory-contracts";
 import type { ProjectContext } from "../bindings.ts";
-import { commandReceiptStep } from "../machines/command_receipt.generated.ts";
 import { type OutboxDispatchEventType, outboxDispatchStep } from "../machines/outbox_dispatch.generated.ts";
 import { outboxWakeStep } from "../machines/outbox_wake.generated.ts";
 import * as sql from "../statements/relay.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
+import { settleReceipt } from "./receipts.ts";
 
 type Claim = ReturnType<typeof sql.claim.decode>;
 export type RelayAnswer =
@@ -72,31 +72,31 @@ async function deliver(ctx: ProjectContext, row: Claim, targets: RelayTargets, l
   return result;
 }
 
-async function settle(tx: Tx, key: string, answer: OwnerCommandDisposition, projectId: string, deliveryId: string) {
-  const next = commandReceiptStep(
-    "accepted",
-    answer.variant === "applied" ? "consumer_accepted" : "consumer_declined",
-    () => true,
-  );
-  if (next?.to !== answer.variant) throw new Error("Invalid receipt transition");
-  const detail =
+async function settle(
+  tx: Tx,
+  key: string,
+  answer: OwnerCommandDisposition,
+  projectId: ProjectContext["projectId"],
+  deliveryId: string,
+) {
+  await settleReceipt(
+    tx,
+    projectId,
+    key,
     answer.variant === "declined"
-      ? answer.decline
+      ? answer
       : {
-          projectId,
-          kind: "owner_command",
-          id: answer.operationRef,
-          schemaId: "urn:factory:pipeline:OwnerCommandDisposition:1",
-          provenanceRef: deliveryId,
-          labels: { sensitive: false, untrusted: false, sSources: [], uSources: [] },
-        };
-  const [saved] = await tx.query(sql.settleReceipt, key, next.to, JSON.stringify(detail));
-  if (
-    saved?.disposition !== next.to ||
-    saved.projectId !== projectId ||
-    !validateContract("urn:factory:commands:CommandReceipt:1", saved, { projectId }).ok
-  )
-    throw new Error("Invalid consumer receipt");
+          variant: "applied",
+          resultingRef: {
+            projectId,
+            kind: "owner_command",
+            id: answer.operationRef,
+            schemaId: "urn:factory:pipeline:OwnerCommandDisposition:1",
+            provenanceRef: deliveryId,
+            labels: { sensitive: false, untrusted: false, sSources: [], uSources: [] },
+          },
+        },
+  );
 }
 
 function dispatchEvent(result: Result): OutboxDispatchEventType {

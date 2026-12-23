@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:17ca66b74843752921e81629468e55f342258f263c77e47dba54e77f398305c1",
+    "http/v1/openapi.public.v1.json": "sha256:7717506a954eda8736f7009ee60bf2e74f0a835882564137573f2a1d8a4841a5",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:7fd7095755346fbf2909e9ac7fd9249b8f9964305bcdb7164412b2c1b2b2aa29"
+    "compat/v1/openapi.compat.v1.json": "sha256:d31eb504b02fcb823212b22458f17fffae3b9a2c372de3ddf0516cc788815395"
   },
   "families": {
     "attach/v1": {
@@ -22130,6 +22130,25 @@
               }
             }
           }
+        },
+        "urn:factory:work:WorkReason:1": {
+          "name": "WorkReason",
+          "digest": "sha256:8cbc244e6ec2b4a050f0a8501515afe92336b8ee3fd2e678f61e623ca39cf9ea",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:work:WorkReason:1",
+            "title": "WorkReason",
+            "description": "Why an item ended, or until when it waits for CI. Both are absent while neither applies. endReason is a code such as ci_failed. Show an unknown code as it is. The item ends at ciWaitUntil unless CI finished before.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "itemId"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "itemId": { "$ref": "urn:factory:common:ItemId:1" },
+              "endReason": { "$ref": "urn:factory:common:Id:1" },
+              "ciWaitUntil": { "$ref": "urn:factory:common:Instant:1" }
+            }
+          }
         }
       },
       "declarations": {},
@@ -22400,6 +22419,14 @@
               }
             }
           }
+        ],
+        "urn:factory:work:WorkReason:1": [
+          {
+            "name": "ci-wait",
+            "value": { "projectId": "proj-1", "itemId": "item-1", "ciWaitUntil": "2026-01-02T05:04:05.000Z" }
+          },
+          { "name": "ended", "value": { "projectId": "proj-1", "itemId": "item-1", "endReason": "ci_failed" } },
+          { "name": "neither", "value": { "projectId": "proj-1", "itemId": "item-1" } }
         ]
       }
     }

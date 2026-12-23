@@ -251,6 +251,7 @@ export async function recordChangeSummary(ctx: ProjectContext, input: C.BatchReq
       !(await tx.query(sql.sameSummary, ...fields))[0]
     )
       conflict();
+    await tx.query(sql.saveHead, turn.fence.runId, summary.headRevision);
     return hash;
   });
 }
