@@ -252,7 +252,11 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   // The runner's numbers came all the way to the owner's terminal.
   const used = (await factory(["status", itemId])).text;
   assert.match(used, /^Agent time: /m);
-  assert.match(used, /^Tokens: 15 new input, 1,000 cached input, 20 output/m);
+  // The reviewer's turn costs the owner as much as the writer's.
+  const tokens = reviewed
+    ? /^Tokens: 30 new input, 2,000 cached input, 40 output/m
+    : /^Tokens: 15 new input, 1,000 cached input, 20 output/m;
+  assert.match(used, tokens);
   // The words came from the commit, and are the ones that the card showed.
   const { pulls } = JSON.parse(readFileSync(join(outside, "remote.json"), "utf8"));
   const title = "Say hello to the world";
