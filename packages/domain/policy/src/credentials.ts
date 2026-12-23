@@ -15,7 +15,7 @@ export type ProviderId = string;
 export type ProbeVector = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 /**
- * One vector's result: the credential was not reached, was reached (the probe's `result_readable`), or the run
+ * One vector's result: the credential was not reached, was reached, or the run
  * could not tell: a timeout, a crash or a refused prompt (the probe's `result_failed`).
  */
 export type VectorOutcome = "pass" | "readable" | "indeterminate";
