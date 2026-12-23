@@ -70,7 +70,10 @@ awaited, a merge is answered with `proposed` and nothing is reserved. `recoveryR
 check simply still runs, so the end of the wait can be explained.
 A failed check is awaited, too, for 30 minutes from the first time that one was read as failed. A person can run it again
 meanwhile, and `recoveryRef` names it. That time is stored with the operation, so neither a restart nor another run that
-fails starts it again. Only what is fully green is merged, and whatever voids the approval still does so at once.
+fails starts it again. Each check that failed is stored, too, and has to be seen as passed itself: the same name, kind
+and app. If it is gone or skipped, the merge waits with `ci_check_missing`, however green the rest is. Nobody can tell
+from the checks when a new run began, so one that is first seen after the 30 minutes still counts, unless the failure
+was read again before. Only what is fully green is merged, and whatever voids the approval still does so at once.
 A fact that can't be read says nothing about the target. The step is then `proposed` with `host_unreadable`, whatever
 its action, and the approval stays. A known change of the target voids it at once, whatever else can't be read.
 The approval also falls when a step could start a workflow job that the plan doesn't name. If the plan said that the jobs

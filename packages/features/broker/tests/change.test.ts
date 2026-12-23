@@ -74,6 +74,7 @@ test("a record that can't be read is unknown", async () => {
     { ...op, source: { ...op.source, repo: undefined } },
     { ...op, verifiedPrNumber: "7" },
     { ...op, redSince: "soon" },
+    { ...op, failedChecks: [{ name: "test" }] },
   ])
     assert.deepEqual(readChange(body), { pullRequest: { variant: "unknown" } });
 });
@@ -119,7 +120,7 @@ test("a wait after a failed check names the check and its own end", async () => 
   assert.deepEqual(await ask("pending"), { step: "proposed", kind: "checks" });
   assert.deepEqual(await ask("failed"), failed);
   // A record from before this wait has no time of a failure.
-  const { redSince: _, ...before } = f.store.op;
+  const { redSince: _, failedChecks: __, ...before } = f.store.op;
   assert.deepEqual(readChange(before).pullRequest, opened);
   assert.equal(readChange(before).wait?.until, undefined);
 });

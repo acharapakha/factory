@@ -111,6 +111,11 @@ function wait(attempt: Attempt, reason: string) {
   return attempt.answer;
 }
 
+function noteFailed(op: BrokerOperation, { action, live, facts }: Snapshot) {
+  const checks = live?.checks_on_head;
+  if (action === "merge" && checks?.status === "known") noteFailure(op, checks.checks, facts.observedAt);
+}
+
 /** The change as it is now, or null when it can't be read just now. That says nothing about the change. */
 async function resolveNow(tx: BrokerTransaction, op: BrokerOperation) {
   try {
@@ -167,7 +172,7 @@ async function reserve(
   const problem = resolved && sourceProblem(deps, resolved);
   if (resolved && !problem && isDeepStrictEqual(op.source, source)) {
     attempt.snapshot = await inspect(deps, op.proposal, planStep, resolved, op.verifiedPrNumber ?? resolved.openPr);
-    noteFailure(op, attempt.snapshot);
+    noteFailed(op, attempt.snapshot);
   }
 
   const grant = await tx.lockApproval(key.approvalId);
@@ -251,7 +256,7 @@ async function readAgain(
   if (!mirror) return null;
   const prNumber = op.verifiedPrNumber ?? op.source.openPr;
   const current = await inspect(deps, op.proposal, planStep, { ...op.source, mirror }, prNumber);
-  noteFailure(op, current);
+  noteFailed(op, current);
   return waitAfterRefusal(op, step(op, stepId), current, error.reason);
 }
 
@@ -338,6 +343,8 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
         invalidate(grant, "target_changed");
         return Object.assign(denied, { recoveryRef: BASE_MOVED });
       }
+      if (result.error.kind === "precondition_failed" && result.error.checks)
+        noteFailure(op, result.error.checks, new Date(deps.clock.now()).toISOString());
       const awaited = await readAgain(deps, tx, op, stepId, result.error);
       if (awaited === null) return rejectWrite(op, attempt, grant, kind);
       settleInvocation(grant, attempt, false);

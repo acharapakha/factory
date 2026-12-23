@@ -354,9 +354,64 @@ test("a merge whose check failed waits under its approval and goes out once a ne
   assert.deepEqual(await ask(0, "failed"), red);
   assert.deepEqual(await ask(29, "failed"), red);
   assert.deepEqual([f.store.grant?.state.tag, f.store.grant?.rows.length, f.sends.length], ["approved", 2, 2]);
-  assert.deepEqual(await ask(31, "pending"), ["proposed", undefined]);
+  // The new run begins in time and may take longer than the wait.
+  assert.deepEqual(await ask(29.5, "pending"), ["proposed", undefined]);
+  assert.deepEqual(await ask(45, "pending"), ["proposed", undefined]);
   f.remote.ci = "green";
   await f.send("merge");
+});
+
+// Why: nobody can tell from the checks when a new run began. So the last look at the failure decides, not the clock.
+test("a new run that is first seen after the wait counts only if the failure wasn't read again before", async () => {
+  for (const [readAgain, answer] of [
+    [false, ["proposed", undefined]],
+    [true, ["denied", undefined]],
+  ] as const) {
+    const f = await atMerge();
+    const ask = mergeAsker(f);
+    assert.deepEqual(await ask(0, "failed"), red);
+    if (readAgain) assert.deepEqual(await ask(30, "failed"), ["denied", undefined]);
+    assert.deepEqual(await ask(31, "pending"), answer);
+  }
+});
+
+// Why: a list without the failed check looks green. Only the same check's own success shows that the failure is gone.
+test("a failed check that is gone, skipped or replaced by another app's holds the merge back", async () => {
+  const other = passedCheck("other");
+  const own = { ...passedCheck("test"), appId: 7 };
+  const failed = { ...own, conclusion: "failure" } as const;
+  for (const [before, after] of [
+    [[failed, other], [other]],
+    [
+      [failed, other],
+      [{ ...own, conclusion: "skipped" }, other],
+    ],
+    [
+      [failed, other],
+      [{ ...own, appId: 8 }, other],
+    ],
+    [
+      [failed, other],
+      [{ name: "test", kind: "commit_status", status: "completed", conclusion: "success" }, other],
+    ],
+    // Two workflows may name a job alike.
+    [[failed, own], [own]],
+  ] as const) {
+    const f = await atMerge([]);
+    const look = async (minute: number, overall: "failed" | "green", entries: ChecksSummary["entries"]) => {
+      f.time.value += minutes(minute);
+      f.remote.facts.checks_on_head = checksOf({ overall, entries });
+      const { receiptState, recoveryRef } = await f.dispatch(f.request("merge"));
+      return [receiptState, recoveryRef];
+    };
+    assert.deepEqual(await look(0, "failed", before), ["proposed", "ci_failed"]);
+    assert.deepEqual(await look(1, "green", after), ["proposed", "ci_check_missing:test"]);
+    f.store.operation = JSON.parse(JSON.stringify(f.store.op));
+    assert.deepEqual(await look(40, "green", after), ["proposed", "ci_check_missing:test"]);
+    assert.deepEqual([f.sends.length, f.store.grant?.state.tag], [2, "approved"]);
+    assert.deepEqual(await look(1, "green", [own, own, other]), ["observed", undefined]);
+    assert.equal(f.sends.length, 3);
+  }
 });
 
 // Why: each new run that fails would otherwise start the time again, and the item would hold its project for hours.
@@ -371,6 +426,8 @@ test("the time counts from the first failure, also after a restart and over othe
     assert.deepEqual(await ask(20, "failed"), red);
     assert.deepEqual(await ask(29, "pending"), ["proposed", undefined]);
     assert.deepEqual(await ask(last, "failed"), ["denied", undefined]);
+    // The checks say nothing against what the owner approved.
+    assert.equal(f.store.grant?.state.tag, "approved");
     // A green run comes too late now.
     assert.deepEqual(await ask(last + 1, "green"), ["denied", undefined]);
     assert.equal(f.sends.length, 2);
@@ -409,6 +466,30 @@ test("a check that fails just before the merge starts the same wait", async () =
   const ask = mergeAsker(f);
   assert.deepEqual(await ask(0, "green"), red);
   f.host.mergePr = mergePr;
+  assert.deepEqual(await ask(29, "failed"), red);
+  assert.deepEqual(await ask(30, "failed"), ["denied", undefined]);
+});
+
+// Why: somebody can run the check again in the moment between the connector's look and the broker's. Without what the
+// connector saw, the failure would count from its next one, and nobody would miss the check if it went away.
+test("a failure that only the connector saw counts from then on", async () => {
+  const f = await atMerge();
+  const { mergePr } = f.host;
+  f.host.mergePr = async () => {
+    f.remote.ci = "pending";
+    const entries = [{ ...passedCheck("test"), conclusion: "failure" }, passedCheck("other")] as const;
+    const { checks } = checksOf({ overall: "failed", entries });
+    return {
+      ok: false,
+      error: { kind: "precondition_failed", reason: "ci_not_green_on_head", expected: "a", actual: "b", checks },
+    };
+  };
+  const ask = mergeAsker(f);
+  assert.deepEqual(await ask(0, "green"), ["proposed", undefined]);
+  f.host.mergePr = mergePr;
+  f.remote.facts.checks_on_head = checksOf({ entries: [passedCheck("other")] });
+  assert.deepEqual(await ask(1, "green"), ["proposed", "ci_check_missing:test"]);
+  delete f.remote.facts.checks_on_head;
   assert.deepEqual(await ask(29, "failed"), red);
   assert.deepEqual(await ask(30, "failed"), ["denied", undefined]);
 });

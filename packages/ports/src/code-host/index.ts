@@ -704,6 +704,8 @@ export type CodeHostError =
       readonly expected: string;
       readonly actual: string;
       readonly reason?: string;
+      /** What the checks were, if they are the reason. By the next look somebody may have run them again. */
+      readonly checks?: ChecksSummary;
     }
   | { readonly kind: "rate_limited"; readonly retryAfterMs: number; readonly resetAtIso?: string }
   | { readonly kind: "ambiguous"; readonly operation: string; readonly reason: string }

@@ -28,7 +28,7 @@ const count = (value: unknown) => typeof value === "number" && Number.isSafeInte
 export function isOperation(body: unknown): body is BrokerOperation {
   if (!record(body)) return false;
   const { operationId, proposal, plan, source, bindingDigest, steps, attempts, observations } = body;
-  const { verifiedPrNumber, redSince } = body;
+  const { verifiedPrNumber, redSince, failedChecks } = body;
   return (
     validateId(operationId) &&
     validateEffectProposal(proposal) &&
@@ -42,6 +42,9 @@ export function isOperation(body: unknown): body is BrokerOperation {
     (source.openPr === null || count(source.openPr)) &&
     optional(verifiedPrNumber, count) &&
     optional(redSince, validateInstant) &&
+    optional(failedChecks, (checks) =>
+      all(checks, ({ name, kind, appId, times }) => text(name) && text(kind) && optional(appId, count) && count(times)),
+    ) &&
     validateDigest(bindingDigest) &&
     all(steps, ({ action, facts }) => text(action) && validateStepScopeFacts(facts)) &&
     all(

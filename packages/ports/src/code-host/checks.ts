@@ -57,12 +57,16 @@ const over = ({ status, conclusion }: CheckSuite) =>
 const finished = ({ status, conclusion }: CheckEntry) =>
   status === "completed" && conclusion !== null && conclusion !== "pending";
 
+export const hasFailed = (entry: CheckEntry) => finished(entry) && FAILING.has(entry.conclusion);
+export const hasSucceeded = ({ status, conclusion }: CheckEntry) => status === "completed" && conclusion === "success";
+
 function satisfies(entry: CheckEntry, { name, appId }: RequiredCheck) {
   return entry.name === name && (appId === undefined || (entry.kind === "check_run" && entry.appId === appId));
 }
 
 /** The name comes from outside, and a reason has to be a plain identifier. */
-const missingCheck = (name: string) => `ci_check_missing:${name.replace(/[^A-Za-z0-9._:~-]+/g, "_")}`.slice(0, 128);
+export const missingCheck = (name: string) =>
+  `ci_check_missing:${name.replace(/[^A-Za-z0-9._:~-]+/g, "_")}`.slice(0, 128);
 
 /** Names every failed check that still fits. One that is too long for that is cut only if it would stand alone. */
 function failedChecks(entries: readonly CheckEntry[]) {
@@ -82,9 +86,10 @@ function failedChecks(entries: readonly CheckEntry[]) {
 export function judgeChecks({ entries, suites, required, settled }: ChecksRead): ChecksJudgement {
   if (!settled || suites.some((suite) => !over(suite) && !neverStarted(suite))) return { overall: "pending" };
   const refused = (entry: CheckEntry) =>
-    finished(entry) &&
-    (FAILING.has(entry.conclusion) ||
-      (entry.conclusion !== "success" && required.some((check) => check.mustSucceed && satisfies(entry, check))));
+    hasFailed(entry) ||
+    (finished(entry) &&
+      entry.conclusion !== "success" &&
+      required.some((check) => check.mustSucceed && satisfies(entry, check)));
   if (entries.some(refused) || suites.some(({ conclusion }) => FAILING.has(conclusion)))
     return { overall: "failed", awaited: failedChecks(entries.filter(refused)) };
   if (!entries.every(finished)) return { overall: "pending" };

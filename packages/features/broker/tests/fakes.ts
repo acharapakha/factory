@@ -286,7 +286,14 @@ export function fixture(existing = false) {
               entries:
                 remote.ci === "none"
                   ? []
-                  : [{ name: "test", kind: "check_run", status: "completed", conclusion: "success" }],
+                  : [
+                      {
+                        name: "test",
+                        kind: "check_run",
+                        status: "completed",
+                        conclusion: remote.ci === "failed" ? "failure" : "success",
+                      },
+                    ],
             },
           },
           pr_state: input.prNumber

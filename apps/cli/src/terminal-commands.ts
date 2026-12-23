@@ -92,7 +92,7 @@ function missingCheck(reason: string): string {
     case "ci_never_started":
       return "No check has appeared for the commit yet.";
     case "ci_check_missing":
-      return `A required check has not reported yet${name.length ? `: ${name.join(":")}` : ""}.`;
+      return `A check that the merge needs has not passed yet${name.length ? `: ${name.join(":")}` : ""}.`;
     case "ci_only_skipped":
       return "So far every check was skipped or neutral.";
     default:
@@ -433,10 +433,16 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
             for (let tries = 1; ; tries += 1) {
               const before = work;
               reason = await client.getWorkReason(id, call);
-              if (operations.includes("GetWorkProgress")) progress = await client.getWorkProgress(id, call);
+              let until = reason.ciWaitUntil;
+              if (operations.includes("GetWorkProgress")) {
+                progress = await client.getWorkProgress(id, call);
+                // A check that fails moves the end of the wait, but not the item.
+                ({ ciWaitUntil: until } = await client.getWorkReason(id, call));
+              }
               work = await client.getWorkStatus(id, call);
               // A start that is refused has no transition, so its revision stays and only the status changes.
-              if (work.revision === before.revision && work.status === before.status) break;
+              if (work.revision === before.revision && work.status === before.status && until === reason.ciWaitUntil)
+                break;
               if (tries === 3) return { status: "refused", code: "request_failed" };
             }
           }

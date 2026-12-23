@@ -5,7 +5,7 @@ const REASONS = new Map<string, string>([
   ["ci_never_started", "No check ever appeared for this commit. Nothing was merged. Does the repository run CI?"],
   [
     "ci_check_missing",
-    "A check that is required for the merge never came, or not from the app that has to report it. Nothing was merged.",
+    "A check that the merge needs never came or never passed, or came from another app than the one that has to report it. Nothing was merged.",
   ],
   ["ci_only_skipped", "No check passed: all were skipped or neutral. Nothing was merged."],
   [
