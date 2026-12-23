@@ -12,7 +12,7 @@ import { enqueueIntent } from "./outbox.ts";
 import { type CommandRequest, disposeWithin } from "./receipts.ts";
 
 type Binding = { challengeId: string; approvalId: string; aggregateDigest: string };
-type Proof = Binding & ({ method: "recovery" } | { method: "totp"; timeStep: number });
+type Proof = Binding & ({ method: "recovery" | "yes" } | { method: "totp"; timeStep: number });
 type Challenge = Binding & { issuedAt: Instant; expiresAt: Instant };
 interface Subject {
   variant: "approval";

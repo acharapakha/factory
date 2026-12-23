@@ -13,7 +13,7 @@ master, slave = pty.openpty()
 saved = termios.tcgetattr(slave)
 child = subprocess.Popen(sys.argv[1:], stdin=slave, stdout=slave, stderr=slave)
 output = bytearray()
-sent = False
+sent = visible = False
 deadline = time.monotonic() + 8
 try:
     while time.monotonic() < deadline:
@@ -21,6 +21,9 @@ try:
             output.extend(os.read(master, 8192))
         elif child.poll() is not None:
             break
+        if not sent and b"Type yes to approve this digest:" in output:
+            os.write(master, answer)
+            sent = visible = True
         if not sent and b"One-time approval code:" in output:
             if termios.tcgetattr(slave)[3] & termios.ECHO:
                 raise RuntimeError("Terminal echo is enabled at the code prompt")
@@ -33,7 +36,7 @@ try:
         raise RuntimeError("Approval command timed out")
     if termios.tcgetattr(slave) != saved:
         raise RuntimeError("Terminal settings changed")
-    if sent and answer.rstrip() and answer.rstrip() in output:
+    if sent and not visible and answer.rstrip() and answer.rstrip() in output:
         raise RuntimeError("Approval code appeared in terminal output")
     sys.stdout.buffer.write(output)
     sys.exit(child.returncode)

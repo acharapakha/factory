@@ -1264,6 +1264,7 @@ const schema44 = {
     "ForceReleaseLease",
     "GetApproval",
     "GetApprovalChallenge",
+    "GetApprovalQuestion",
     "GetAttachInstructions",
     "GetCommand",
     "GetConversation",

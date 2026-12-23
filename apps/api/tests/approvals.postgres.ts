@@ -4,11 +4,14 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { realpathSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
+import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import {
   type ApprovalStepScope,
   type ClientPrincipal,
@@ -34,6 +37,7 @@ import {
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import { effectTransaction, keepShipRecord, openRepositories, readApproval } from "@acharapakha/factory-platform-db";
 import { aProjectPair } from "@acharapakha/factory-testkit";
+import { openProject, startRun } from "@acharapakha/factory-testkit/live-run";
 import { Client } from "pg";
 
 const INSTANCE = "00000000-0000-4000-8000-000000000000";
@@ -112,14 +116,16 @@ const SERVICE = `
   import { commandBindings } from "./src/bindings/commands.ts";
   import { OperationProblem, startHttp } from "./src/bindings/http.ts";
   import { workBindings } from "./src/bindings/work.ts";
-  process.once("message", async ({ address, password, people, owner, seed, recoveryHashes, projectId }) => {
+  import { clientAuth as fileLogins } from "./src/bindings/logins.ts";
+  process.once("message", async ({ address, password, people, owner, approvalCode, seed, recoveryHashes, projectId }) => {
     const repositories = openRepositories({
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     });
     const bindings = [...approvalBindings({
       repositories,
       owner,
-      credentials: async () => ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
+      approvalCode,
+      credentials: async () => approvalCode && ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
       servingBuild: "build",
     }), ...commandBindings(repositories), ...workBindings(repositories, "build")].map(([id, handler]) => [id, async (...call) => {
       try {
@@ -129,16 +135,14 @@ const SERVICE = `
         throw error;
       }
     }]);
-    const clientAuth = (token) => ({
-      authenticate: async () =>
-        people[token] ? { ok: true, value: people[token] } : { ok: false, error: "unauthenticated" },
-    });
+    const clientAuth = (token) =>
+      people[token] ? { authenticate: async () => ({ ok: true, value: people[token] }) } : fileLogins(token);
     const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth, visibleProjects: () => [{ projectId, name: "one" }] }, bindings);
     process.send("http://127.0.0.1:" + server.address().port);
   });
 `;
 
-async function open(t: TestContext) {
+async function open(t: TestContext, { approvalCode = true } = {}) {
   const address = { host: "127.0.0.1", port: Number(env("POSTGRES_PORT")), database: "factory" };
   const admin = new Client({ ...address, user: "factory", password: env("POSTGRES_PASSWORD") });
   await admin.connect();
@@ -168,9 +172,13 @@ async function open(t: TestContext) {
   await enrol(colleague.actor, [p1, INSTANCE]);
   await enrol(gate, [p1]);
 
+  // Every other token meets the logins of the real service.
+  const loginRoot = realpathSync(await mkdtemp(join(tmpdir(), "factory-logins-")));
+  t.after(() => rm(loginRoot, { recursive: true, force: true }));
+  await deviceLogins(loginRoot, fileSecretStore).create("terminal");
   const child = spawn(process.execPath, ["--input-type=module", "--eval", SERVICE], {
     cwd: new URL("../", import.meta.url),
-    env: {},
+    env: { FACTORY_LOGIN_ROOT: loginRoot },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   const closed = once(child, "close");
@@ -184,6 +192,7 @@ async function open(t: TestContext) {
     password: env("FACTORY_APP_PASSWORD"),
     people,
     owner: owner.actor,
+    approvalCode,
     projectId: p1,
     seed: seed.toString("hex"),
     recoveryHashes: recovery.map((text) => createHash("sha256").update(text).digest("hex")),
@@ -487,8 +496,8 @@ async function open(t: TestContext) {
       payload: { expectedDigest },
     });
     assert.equal(receipt.disposition, "applied");
-    const issued = await as(token).getApprovalChallenge(approvalId);
-    assert.equal(issued.state, "issued");
+    const issued = await as(token).getApprovalQuestion(approvalId);
+    assert.deepEqual([issued.state, issued.method], ["issued", approvalCode ? "totp" : "yes"]);
     return issued.challengeId;
   }
   function decide(
@@ -522,7 +531,16 @@ async function open(t: TestContext) {
         [p1, itemId],
       )
     ).rows;
-  return { admin, ctx, as, ask, challenge, decide, state, signals, seen, output, activity, terminal };
+  /** What the ledger says about how the owner confirmed. */
+  const recorded = async ({ approvalId }: Asked) => {
+    const { rows } = await admin.query(
+      "select body->>'statement' as text from public.ledger_entries where project_id=$1 and body->>'factType'='approval.approved' and body->>'subjectId'=$2",
+      [p1, approvalId],
+    );
+    assert.equal(rows.length, 1);
+    return /, (confirmed by .*)$/.exec(String(rows[0]?.text))?.[1];
+  };
+  return { admin, ctx, as, ask, challenge, decide, state, signals, recorded, seen, output, activity, terminal };
 }
 
 const refused = (expected: string) => (error: unknown) => {
@@ -648,7 +666,7 @@ test("a change that names its ticket says so first, and one without its commit m
 
 // One code gives one decision on one approval, only to its holder, in the session and project that asked for it.
 test("a fresh code approves once and everything else is refused", async (t) => {
-  const { as, ask, challenge, decide, state, signals, admin, seen, output } = await open(t);
+  const { as, ask, challenge, decide, state, signals, recorded, admin, seen, output } = await open(t);
   const asked = await ask("approve");
   const second = await ask("second");
   const { approvalId, scopeDigest } = asked;
@@ -660,6 +678,7 @@ test("a fresh code approves once and everything else is refused", async (t) => {
   for (const token of ["colleague-login", "delegate"]) {
     await assert.rejects(as(token).getApproval(approvalId), refused("access_denied"));
     await assert.rejects(as(token).getApprovalChallenge(approvalId), refused("access_denied"));
+    await assert.rejects(as(token).getApprovalQuestion(approvalId), refused("access_denied"));
     await assert.rejects(challenge(asked, token), refused("access_denied"));
     await assert.rejects(decide(asked, { token, stepUp }), refused("access_denied"));
     await assert.rejects(decide(asked, { token, decision: "deny" }), refused("access_denied"));
@@ -683,6 +702,7 @@ test("a fresh code approves once and everything else is refused", async (t) => {
   const receipt = await decide(asked, { stepUp, commandId });
   assert.equal(receipt.disposition, "applied");
   assert.equal(await state(asked), "approved");
+  assert.equal(await recorded(asked), "confirmed by a one-time code");
   const sent = await signals(asked);
   assert.equal(sent.length, 1);
   assert.match(JSON.stringify(sent), /urn:factory:pipeline:PipelineApprovalResolved:1/);
@@ -719,9 +739,79 @@ test("a fresh code approves once and everything else is refused", async (t) => {
   assert.ok(!everything.includes(seed.toString("hex")));
 });
 
+// Why: a yes needs no secret, so everything else has to hold: whose login it is, what was shown, once, and in time. A run
+// of an agent has a login too, and it must open nothing here.
+test("with the code switched off only the owner's own login approves, once and exactly what was shown", async (t) => {
+  const { as, ask, challenge, decide, state, signals, recorded, admin, ctx, terminal } = await open(t, {
+    approvalCode: false,
+  });
+  const asked = await ask("plain");
+  const second = await ask("plain-second");
+  const { approvalId, scopeDigest } = asked;
+  const stepUp = { challengeId: await challenge(asked), proof: "yes" };
+
+  const agent = await startRun(await openProject(t), "agent");
+  for (const [token, problem] of [
+    [agent.token, "unauthenticated"],
+    ["delegate", "access_denied"],
+    ["colleague-login", "access_denied"],
+  ] as const) {
+    await assert.rejects(as(token).getApproval(approvalId), refused(problem));
+    await assert.rejects(challenge(asked, token), refused(problem));
+    await assert.rejects(as(token).getApprovalQuestion(approvalId), refused(problem));
+    await assert.rejects(decide(asked, { token, stepUp }), refused(problem));
+    const typed = await terminal(["approve", approvalId, "--yes", scopeDigest], { token });
+    assert.equal(typed.status, 1, typed.text);
+  }
+  // The published answer knows only codes, so it would be untrue here.
+  await assert.rejects(as("owner").getApprovalChallenge(approvalId), refused("access_denied"));
+  await assert.rejects(decide(asked), refused("invalid_request"));
+  await assert.rejects(decide(asked, { stepUp: { ...stepUp, proof: "no" } }), refused("invalid_request"));
+  await assert.rejects(decide(asked, { stepUp, expectedDigest: digest("another change") }), refused("stale_revision"));
+  await assert.rejects(decide(second, { stepUp }), refused("access_denied"));
+  await assert.rejects(decide(asked, { stepUp, token: "owner-again" }), refused("access_denied"));
+  assert.equal(await state(asked), "pending");
+  assert.deepEqual(await signals(asked), []);
+
+  await admin.query(
+    "update public.step_up_challenges set issued_at=issued_at-300000,expires_at=expires_at-300000 where challenge_id=$1",
+    [stepUp.challengeId],
+  );
+  await assert.rejects(decide(asked, { stepUp }), refused("access_denied"));
+
+  const again = { ...stepUp, challengeId: await challenge(asked) };
+  const results = await Promise.allSettled([decide(asked, { stepUp: again }), decide(asked, { stepUp: again })]);
+  assert.equal(results.filter(({ status }) => status === "fulfilled").length, 1);
+  assert.equal(await state(asked), "approved");
+  assert.equal((await signals(asked)).length, 1);
+  assert.equal(await recorded(asked), "confirmed by a yes without a code");
+  const { rows } = await admin.query("select proof from public.step_up_challenges where challenge_id=$1", [
+    again.challengeId,
+  ]);
+  const { challengeId } = again;
+  assert.deepEqual(rows, [{ proof: { challengeId, approvalId, aggregateDigest: scopeDigest, method: "yes" } }]);
+
+  const late = { ...stepUp, challengeId: await challenge(second) };
+  await voidApproval(ctx, second.approvalId, "revoked");
+  await assert.rejects(decide(second, { stepUp: late }), refused("stale_revision"));
+
+  // What the owner does: type it, or name the digest from a script.
+  const typed = await ask("plain-typed");
+  const answered = await terminal(["approve", typed.approvalId], { typed: "yes" });
+  assert.equal(answered.status, 0, answered.text);
+  assert.doesNotMatch(answered.text, /code required|One-time/);
+  assert.equal(await state(typed), "approved");
+  const scripted = await ask("plain-script");
+  assert.equal((await terminal(["approve", scripted.approvalId, "--yes", asked.scopeDigest])).status, 1);
+  assert.equal(await state(scripted), "pending");
+  const given = await terminal(["approve", scripted.approvalId, "--yes", scripted.scopeDigest]);
+  assert.equal(given.status, 0, given.text);
+  assert.equal(await state(scripted), "approved");
+});
+
 // Why: words that can't be kept must cost nothing, and a second question must replace the first.
 test("a refused note leaves the code unspent, and a session has one open challenge", async (t) => {
-  const { admin, ask, challenge, decide, state } = await open(t);
+  const { admin, ask, challenge, decide, state, recorded } = await open(t);
   const asked = await ask("note");
   const older = await challenge(asked);
   const other = await challenge(asked, "owner-again");
@@ -748,6 +838,7 @@ test("a refused note leaves the code unspent, and a session has one open challen
   );
   assert.deepEqual(kept.rows, [{ text: go }]);
   assert.equal(await state(asked), "approved");
+  assert.equal(await recorded(asked), "confirmed by a recovery code");
 });
 
 // Two answers at the same moment must leave one decision and one signal, whoever sends them.

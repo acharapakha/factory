@@ -14,6 +14,7 @@ export type ProjectOperationId =
   | "ForceReleaseLease"
   | "GetApproval"
   | "GetApprovalChallenge"
+  | "GetApprovalQuestion"
   | "GetAttachInstructions"
   | "GetCommand"
   | "GetConversation"

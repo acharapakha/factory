@@ -65,6 +65,30 @@ test("the service stops when the database it was given can't be used", (t) => {
   assert.deepEqual([status, said], [1, "API stopped. The logins in FACTORY_LOGIN_ROOT can't be read\n"]);
 });
 
+// Why: only this setting may switch the code off. A lost or damaged file must stop the start, never let a yes through, and
+// without a code nobody but programs of this machine may reach the service.
+test("the service stops unless the approval code is set up, or switched off on this machine's own address", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-code-")));
+  t.after(() => rmSync(root, { recursive: true }));
+  const refused = (env: NodeJS.ProcessEnv, cause: RegExp) => {
+    const [status, out, said] = start({ FACTORY_SECRETS_ROOT: root, ...env });
+    assert.deepEqual([status, out], [1, ""]);
+    assert.match(String(said), cause);
+  };
+  const missing = /approval code is required.*stepup enroll.*approvalCode: false/;
+  refused({ FACTORY_APPROVAL_CODE: "true" }, missing);
+  refused({ FACTORY_APPROVAL_CODE: "true", FACTORY_SECRETS_ROOT: "/missing" }, missing);
+  mkdirSync(join(root, "stepup"), { mode: 0o700 });
+  writeFileSync(join(root, "stepup/owner"), "damaged", { mode: 0o600 });
+  refused({ FACTORY_APPROVAL_CODE: "true" }, missing);
+  for (const value of ["", "off", "False"])
+    refused({ FACTORY_APPROVAL_CODE: value }, /FACTORY_APPROVAL_CODE must be true or false/);
+  for (const host of ["0.0.0.0", "::", "192.0.2.1"])
+    refused({ FACTORY_APPROVAL_CODE: "false", FACTORY_API_HOST: host }, /Without an approval code .* 127\.0\.0\.1/);
+  // Switched off it asks for no such file and goes on to the next thing.
+  refused({ FACTORY_APPROVAL_CODE: "false", PGHOST: "x" }, /The database credential is not available/);
+});
+
 // Why: a tool server left running behind a failed start would keep its database connections and answer agents.
 test("no tool server starts when the API port is taken", async (t) => {
   const other = createServer().listen(0, "127.0.0.1");

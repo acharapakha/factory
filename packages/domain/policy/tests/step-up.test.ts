@@ -33,9 +33,9 @@ function refused(event: StepUpEvent, reason: string, state = issued) {
   assert.equal(next.error.state, state);
 }
 
-// Why: the trusted caller supplies the same verified fact to a T3 approval for either method.
-test("a bound recovery or TOTP proof satisfies the approval's step-up requirement", () => {
-  for (const ref of [proof, { ...binding, method: "totp", timeStep: 0 }] as const) {
+// Why: the trusted caller supplies the same verified fact to a T3 approval for every method.
+test("a bound yes, recovery or TOTP proof satisfies the approval's step-up requirement", () => {
+  for (const ref of [proof, { ...binding, method: "yes" }, { ...binding, method: "totp", timeStep: 0 }] as const) {
     const verified = advance({ ...answer, proof: ref });
     const approved = approval(openApproval(scope), {
       type: "approve",
@@ -57,6 +57,7 @@ test("every binding and the proof method must match before verification", () => 
     { method: "totp", timeStep: 1.5 },
     { method: "totp", timeStep: -1 },
     { method: "recovery", timeStep: 1 },
+    { method: "yes", timeStep: 1 },
   ])
     refused({ ...answer, proof: JSON.parse(JSON.stringify({ ...proof, ...patch })) }, "invalid_input");
   refused({ ...answer, proof: JSON.parse("null") }, "invalid_input");

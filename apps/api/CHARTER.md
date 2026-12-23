@@ -91,7 +91,17 @@ If a command crashes, first confirm that no login command is running. Then remov
 
 ### Approvals
 
-`approvalBindings({ repositories, owner, credentials, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge` and `SubmitApprovalDecision`. `owner` is the person who set up the authenticator. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
+`approvalBindings({ repositories, owner, approvalCode, credentials, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge`, `GetApprovalQuestion` and `SubmitApprovalDecision`. `owner` is the person with the first login. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
+
+`FACTORY_APPROVAL_CODE` says whether approving a merge needs a code. The local launcher takes it from the project file.
+
+| Value   | Meaning                                                                                                                                                                                            |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| absent  | A code is needed. While none is set up, every approval is refused.                                                                                                                                 |
+| `true`  | A code is needed, and the service starts only if one is set up and readable.                                                                                                                       |
+| `false` | The owner answers the challenge with `yes`. So can every program with the owner's own login, but no delegated login and no run of an agent. `FACTORY_API_HOST` must be this machine's own address. |
+
+Any other value stops the start. The state of the secrets file never decides. The service can't see a tunnel or a proxy that forwards to its address: with `false`, don't set one up.
 
 ## State
 

@@ -96,6 +96,8 @@ export interface Project {
   readonly profileId: string;
   readonly model: string;
   readonly effort: string;
+  /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
+  readonly approvalCode: boolean;
 }
 /** What a project needs on this machine. */
 export interface Machine {
@@ -141,7 +143,7 @@ export function plan(
   };
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
-  const { projectId, profileId, model, effort } = machine.project;
+  const { projectId, profileId, model, effort, approvalCode } = machine.project;
   const own = addresses(env);
   const temporal = { TEMPORAL_ADDRESS: `${LOOPBACK}:${stack.temporalPort}`, FACTORY_PROJECTS: projectId };
   // Setup records these, and every other program must be started with the same ones.
@@ -199,6 +201,7 @@ export function plan(
         ...plain,
         FACTORY_API_HOST: LOOPBACK,
         FACTORY_API_PORT: String(own.api),
+        FACTORY_APPROVAL_CODE: String(approvalCode),
         FACTORY_LOGIN_ROOT: logins,
         ...database,
         FACTORY_INSTANCE_ID: INSTANCE_ID,
@@ -326,17 +329,17 @@ const OWNER_STEPS: readonly { file(at: Places): string; how(at: Places): string 
       "with mode 0600. No output of an agent may contain it.",
   },
   {
-    file: ({ secrets }) => join(secrets, "stepup/owner"),
-    how: ({ secrets }) =>
-      "Set up your approval code. Run this in your own terminal, from the repository's folder. Its output is secret: " +
-      `don't let an agent run it or read it.\n     FACTORY_SECRETS_ROOT='${secrets}' node apps/api/src/main.ts stepup enroll`,
-  },
-  {
     file: projectFile,
     how: (at) =>
       `Write the project file ${projectFile(at)}. deploy/local/project.example.yaml shows what goes into it.`,
   },
 ];
+
+/** Asked for as long as the project file wants a code and there is none. */
+const approvalCodeFile = ({ secrets }: Places) => join(secrets, "stepup/owner");
+const enrolment = ({ secrets }: Places) =>
+  "Set up your approval code. Run this in your own terminal, from the repository's folder. Its output is secret: " +
+  `don't let an agent run it or read it.\n     FACTORY_SECRETS_ROOT='${secrets}' node apps/api/src/main.ts stepup enroll`;
 
 /** Reads the lines of the project file that the other programs need. Setup is the one that checks the file. */
 export function readProject(at: Places): Project | string[] {
@@ -350,8 +353,12 @@ export function readProject(at: Places): Project | string[] {
   const value = (name: string) =>
     new RegExp(`^${name}:[ \\t]*["']?([^\\s"'#]+)["']?[ \\t]*(?:#.*)?$`, "m").exec(text)?.[1];
   const [projectId, profileId, model, effort] = ["projectId", "profileId", "model", "effort"].map(value);
+  // Without the line a code is needed: whoever never wrote it has one, and an update must not take it away.
+  const code = /^approvalCode[ \t]*:/m.test(text) ? value("approvalCode") : "true";
+  if (code !== "true" && code !== "false")
+    return [`${file} must say approvalCode: true or approvalCode: false. With false a plain yes approves a merge.`];
   return projectId && profileId && model && effort
-    ? { file, projectId, profileId, model, effort }
+    ? { file, projectId, profileId, model, effort, approvalCode: code === "true" }
     : [`${file} needs the lines projectId, profileId, model and effort, each with its value.`];
 }
 
@@ -371,8 +378,11 @@ export function makeSecrets(at: Places): string {
   return [
     `The secrets folder is ${secrets}`,
     "",
-    "Three things are yours to do before the first start:",
+    "Two things are yours to do before the first start:",
     ...OWNER_STEPS.map(({ how }, index) => `\n${index + 1}. ${how(at)}`),
+    "",
+    "A plain yes approves a merge. If you want a code from an authenticator app instead, write approvalCode: true into " +
+      `the project file. ${enrolment(at)}`,
     "",
     "Then run: pnpm factory:up",
   ].join("\n");
@@ -539,7 +549,13 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   if (account !== undefined) missing.push(account);
   const project = existsSync(projectFile(at)) ? readProject(at) : [];
   if (Array.isArray(project)) missing.push(...project);
-  else missing.push(...(await checkProject(project, env)));
+  else {
+    if (project.approvalCode && !existsSync(approvalCodeFile(at)))
+      missing.push(
+        `${enrolment(at)}\n     Or approve with a plain yes: write the line approvalCode: false into ${project.file}.`,
+      );
+    missing.push(...(await checkProject(project, env)));
+  }
 
   const inspect = ["image", "inspect", "sandbox-base:local", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"];
   const built = docker && !env.FACTORY_SANDBOX_IMAGE ? await ask("docker", inspect, forDocker(env)) : undefined;

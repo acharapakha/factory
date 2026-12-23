@@ -3,12 +3,33 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { factoryEnvironment, terminalServer } from "./terminal-fixture.ts";
 
 const python = spawnSync("python3", ["--version"]);
 assert.equal(python.status, 0, "Approval pseudo-terminal tests require python3 on PATH");
+
+function approveInTerminal(t: TestContext, env: NodeJS.ProcessEnv, answer: string) {
+  const child = spawn(
+    "python3",
+    [
+      fileURLToPath(new URL("./approval-pty.py", import.meta.url)),
+      process.execPath,
+      fileURLToPath(new URL("../src/main.ts", import.meta.url)),
+      "approve",
+      "appr-1",
+      "--command-id",
+      "decision-1",
+    ],
+    { env: { ...process.env, ...env } },
+  );
+  t.after(() => {
+    if (child.exitCode === null) child.kill();
+  });
+  child.stdin.end(answer);
+  return child;
+}
 
 for (const [scenario, answer, status, message] of [
   [
@@ -29,26 +50,10 @@ for (const [scenario, answer, status, message] of [
   test(`approval in a pseudo-terminal: ${scenario}`, { timeout: 12_000 }, async (t) => {
     const server = await terminalServer(t, scenario);
     const env = await factoryEnvironment(t, server.baseUrl);
-    const child = spawn(
-      "python3",
-      [
-        fileURLToPath(new URL("./approval-pty.py", import.meta.url)),
-        process.execPath,
-        fileURLToPath(new URL("../src/main.ts", import.meta.url)),
-        "approve",
-        "appr-1",
-        "--command-id",
-        "decision-1",
-      ],
-      { env: { ...process.env, ...env } },
-    );
-    t.after(() => {
-      if (child.exitCode === null) child.kill();
-    });
+    const child = approveInTerminal(t, env, answer);
     const chunks: Buffer[] = [];
     child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
     child.stderr.on("data", (chunk: Buffer) => chunks.push(chunk));
-    child.stdin.end(answer);
     const [exit]: unknown[] = await once(child, "close");
     const output = Buffer.concat(chunks).toString();
     assert.doesNotMatch(output, /937581|challenge-private/);
@@ -74,3 +79,34 @@ for (const [scenario, answer, status, message] of [
     }
   });
 }
+
+// Why: without a code the typed word is the owner's whole decision. Anything else must leave the change where it is.
+for (const [answer, status, message] of [
+  ["yes\n", 0, /Applied: .*Approved\./],
+  ["y\n", 1, /Approval cancelled/],
+  ["\n", 1, /Approval cancelled/],
+] as const)
+  test(`approval with the code switched off: ${JSON.stringify(answer)}`, { timeout: 12_000 }, async (t) => {
+    const server = await terminalServer(t, "no-code");
+    const child = approveInTerminal(t, await factoryEnvironment(t, server.baseUrl), answer);
+    let output = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      output += chunk.toString();
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      output += chunk.toString();
+    });
+    const [exit]: unknown[] = await once(child, "close");
+    assert.equal(exit, status, output);
+    assert.match(output, message);
+    // Nothing the owner reads may send them to look for a code. The question stands right under the digest.
+    assert.doesNotMatch(output, /\bcode\b/i);
+    assert.match(output, /Digest: sha256:[a-f0-9]{64}\r?\nType yes to approve this digest: /);
+    const { applied, writes } = await server.observed();
+    assert.equal(applied, status === 0 ? 1 : 0);
+    const decisions = writes.filter(({ operationName }) => operationName === "SubmitApprovalDecision");
+    assert.deepEqual(
+      decisions.map(({ stepUp }) => stepUp),
+      status === 0 ? [{ challengeId: "challenge-private", proof: "yes" }] : [],
+    );
+  });

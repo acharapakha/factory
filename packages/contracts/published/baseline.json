@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:7717506a954eda8736f7009ee60bf2e74f0a835882564137573f2a1d8a4841a5",
+    "http/v1/openapi.public.v1.json": "sha256:b4f8d408fbbecfedebd32b6c5379bf818519808585d7be6ecbdebcc413716b15",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:d31eb504b02fcb823212b22458f17fffae3b9a2c372de3ddf0516cc788815395"
+    "compat/v1/openapi.compat.v1.json": "sha256:eb4d754a9ae12b8e466095d29f5811a1aaeb20c780e22d9cf7b0ff1574919ef2"
   },
   "families": {
     "attach/v1": {
@@ -5844,6 +5844,27 @@
               "reportId": { "$ref": "urn:factory:common:Id:1" }
             }
           }
+        },
+        "urn:factory:human-desk:ApprovalQuestion:1": {
+          "name": "ApprovalQuestion",
+          "digest": "sha256:0598c29cbcd554bfc02eb1e575b4f000c312c3b8a546de7afc784039d69a7330",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:human-desk:ApprovalQuestion:1",
+            "title": "ApprovalQuestion",
+            "description": "The open challenge of this approval and session, and how the server wants it answered. `totp` takes a code from the owner's authenticator or a recovery code. `yes` takes the word yes. The answer is never returned.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "approvalId", "challengeId", "method", "expiresAt", "state"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "approvalId": { "$ref": "urn:factory:common:Id:1" },
+              "challengeId": { "$ref": "urn:factory:common:Id:1" },
+              "method": { "type": "string", "enum": ["totp", "yes"] },
+              "expiresAt": { "$ref": "urn:factory:common:Instant:1" },
+              "state": { "type": "string", "enum": ["issued", "verified", "locked", "expired", "cancelled"] }
+            }
+          }
         }
       },
       "declarations": {},
@@ -6214,6 +6235,19 @@
         "urn:factory:human-desk:RemindSchedule:1": [{ "name": "basic", "value": ["1h", "4h", "24h"] }],
         "urn:factory:human-desk:StepReportRef:1": [
           { "name": "basic", "value": { "kind": "report", "stepId": "hs-1", "reportId": "rep-1" } }
+        ],
+        "urn:factory:human-desk:ApprovalQuestion:1": [
+          {
+            "name": "basic",
+            "value": {
+              "projectId": "proj-1",
+              "approvalId": "appr-1",
+              "challengeId": "ch-1",
+              "method": "yes",
+              "state": "issued",
+              "expiresAt": "2026-12-22T10:00:00.000Z"
+            }
+          }
         ]
       }
     },

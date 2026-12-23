@@ -40,7 +40,9 @@ async function machine(t: TestContext) {
     (await run(process.execPath, args, { cwd: repository, env: { ...env, FACTORY_LOGIN_ROOT: at.logins } })).stdout;
   await node("deploy/local/factory.ts", "secrets");
   const { secret, account, approvalCode, project: writeProject } = ownerSteps(at);
-  for (const step of [account, approvalCode, writeProject]) step();
+  account();
+  approvalCode();
+  writeProject(true);
 
   const repo = { owner: "octo", name: "widget", defaultBranch: "main" };
   await seedRepository({ folder: outside, repo }, { "greeting.txt": "Hello\n" }, "sha1");

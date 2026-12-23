@@ -62,8 +62,8 @@ delivery and the closing transaction, including late reports and waiter notifica
 ### Approvals
 
 - **Owns:** the request, the card, the inbox page, the challenge and decision commands, and which stored refusal becomes which answer.
-- **Uses:** the approval and challenge machines of domain-policy, the step-up port for codes, and storage for the transaction that joins decision, receipt, fact and signal.
-- **Relies on:** the gate's stored assessment for what may be asked, and the broker's stored operation for what would be sent. The app names the one person who holds the authenticator.
+- **Uses:** the approval and challenge machines of domain-policy, the step-up port for the owner's answers, and storage for the transaction that joins decision, receipt, fact and signal.
+- **Relies on:** the gate's stored assessment for what may be asked, and the broker's stored operation for what would be sent. The app names the one person who may approve, and says whether that person wants a code.
 - **Left out:** an approval inside a run (`invalid_request`), a step added to an open approval (`invalid_request`), withdrawal by the owner (no operation is bound) and a notice after five wrong codes.
 
 ### Desk conversations
@@ -85,11 +85,11 @@ observation can prove completion. An owner decline or the final withdrawal cance
 - `approvalActivities({ context, actor, servingBuild, clock })` from `./activities` implements `approval.request.v1`. A request that differs from the gate's stored assessment, or whose operation has moved on, is refused for good. A repeat returns the stored state.
 - `voidApproval(context, approvalId, cause)` from `./activities` withdraws an approval that no step has used up. The waiting item gets the signal.
 - `closeItemApprovals(context, itemId)` from `./activities` voids what an item left open that ended or was cancelled, with `item_cancelled`. The app passes it to the pipeline's activities, which call it after they store an end or that the item is stopping. An approval request that arrives later is refused.
-- `approvalApi({ resolve, owner, stepUp, servingBuild })` from `./api` gives `get`, `inbox`, `issueChallenge`, `readChallenge` and `decide`. Each returns a value or a problem code. Unknown, foreign and forbidden approvals all give `access_denied`.
+- `approvalApi({ resolve, owner, approvalCode, stepUp, servingBuild })` from `./api` gives `get`, `inbox`, `issueChallenge`, `readQuestion`, `readChallenge` and `decide`. Each returns a value or a problem code. Unknown, foreign and forbidden approvals all give `access_denied`.
   - The card shows every commit message, because a push publishes them. A long one is shortened, with its length, so that it never prevents a decision. The search for the ticket covers all of it. When the change names its ticket, the title and the first lines of the text say so and where. The owner can still approve.
   - The card names the workflow jobs that the push, the pull request and the merge can start, or says why they are unknown.
   - The card is plain text with one fact per line. It states the rule the merge really follows and names what nobody checked. Text from outside is quoted and its control and direction characters are written out. When the operation, its digests or the complete file list can't be matched to the approval, the card offers no action and an approval is refused.
-  - A decision needs the digest that was shown. An approval also needs the challenge this session asked for and its code. A code is checked last, so a refusal for another reason doesn't spend it. A wrong code is `invalid_request`, a lock is `access_denied`. Both are counted by the step-up connector.
+  - A decision needs the digest that was shown. An approval also needs the challenge this session asked for and its answer: a code, or `yes` for a merge gate when `approvalCode` is false. `readQuestion` says which. `readChallenge` can only name a code and refuses otherwise. The ledger entry says how the owner confirmed. A code is checked last, so a refusal for another reason doesn't spend it. A wrong code is `invalid_request`, a lock is `access_denied`. Both are counted by the step-up connector.
   - A repeated command ID gets the first receipt. The inbox pages are read live: a snapshot ID or a damaged cursor gives `cursor_expired`.
 
 ### Desk conversations

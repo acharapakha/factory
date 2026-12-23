@@ -38,12 +38,20 @@ const MESSAGES = new Map<string, string>([
   ["approval_unavailable", "The decision is unavailable. Review the current request and its evidence."],
   ["approval_cancelled", "Approval cancelled."],
   [
+    "approval_digest_differs",
+    "The digest after --yes is not the digest of this request. Nothing was approved. Read the card above first.",
+  ],
+  [
+    "approval_code_required",
+    "This factory asks for a code, and --yes does not replace it. Nothing was approved. Run the command at a terminal without --yes.",
+  ],
+  [
     "approval_code_refused",
     "The code was refused. Nothing was approved. Wait for the next code, then approve again. If you gave a --command-id, use a new one.",
   ],
   [
     "approval_challenge_expired",
-    "The request for a code has expired after five minutes, or a newer one replaced it. Nothing was approved. Run the same approve command again.",
+    "The question has expired after five minutes, or a newer one replaced it. Nothing was approved. Run the same approve command again.",
   ],
   [
     "approval_challenge_unavailable",

@@ -30,7 +30,7 @@ test("status --json reports a connection lost after discovery", async (t) => {
   assert.equal(JSON.parse(result.stderr).code, "request_failed");
 });
 
-test("a view-only label warns and the quoted title sits below the code requirement", async (t) => {
+test("a view-only label warns and the title stands quoted below the request", async (t) => {
   const { run } = await setup(t, "untrusted-title");
   const result = await run("approve", "appr-1");
   assert.match(result.stderr, /Contains untrusted content/);
@@ -246,6 +246,35 @@ test("approve cannot prompt or issue a challenge through a pipe", async (t) => {
   assert.equal(result.status, 2, result.stderr);
   assert.match(result.stderr, /typed at a terminal/);
   assert.deepEqual((await observed()).writes, []);
+});
+
+// Why: a script has no eyes. The digest it names proves that it means this very change, and where a code is needed no
+// flag may stand in for it.
+test("without a terminal an approval names the digest, and only where the code is switched off", async (t) => {
+  const { run, observed } = await setup(t, "no-code");
+  const asked = await run("approve", "appr-1");
+  assert.equal(asked.status, 2, asked.stderr);
+  const digest = /Digest: (sha256:[a-f0-9]{64})/.exec(asked.stderr)?.[1] ?? "";
+  for (const other of [`sha256:${"0".repeat(64)}`, digest.slice(0, 20), "yes"]) {
+    const { status, stderr } = await run("approve", "appr-1", "--yes", other);
+    assert.equal(status, 1);
+    assert.match(stderr, /approval_digest_differs/);
+  }
+  assert.deepEqual((await observed()).writes, []);
+  const approved = await run("approve", "appr-1", "--yes", digest);
+  assert.equal(approved.status, 0, approved.stderr);
+  assert.match(approved.stdout, /Approved\./);
+  const { applied, writes } = await observed();
+  assert.equal(applied, 1);
+  assert.deepEqual(writes.at(-1)?.payload, { expectedDigest: digest, decision: "approve" });
+  assert.deepEqual(writes.at(-1)?.stepUp, { challengeId: "challenge-private", proof: "yes" });
+  assert.equal((await run("reject", "appr-1", "Not now", "--yes", digest)).status, 2);
+
+  const strict = await setup(t);
+  const refused = await strict.run("approve", "appr-1", "--yes", digest);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /approval_code_required\. This factory asks for a code/);
+  assert.equal((await strict.observed()).applied, 0);
 });
 
 // Snapshot what the executable actually displays, including control characters in an approval title.

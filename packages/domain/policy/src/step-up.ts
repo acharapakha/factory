@@ -26,7 +26,7 @@ export interface StepUpChallenge extends Binding {
 
 // Structural counterparts of the step-up port's two verification outcomes.
 export type StepUpRef = Binding &
-  ({ readonly method: "totp"; readonly timeStep: number } | { readonly method: "recovery" });
+  ({ readonly method: "totp"; readonly timeStep: number } | { readonly method: "recovery" | "yes" });
 export type StepUpError =
   | { readonly kind: "invalid_input" | "challenge_closed" | "challenge_expired" | "unavailable" }
   | { readonly kind: "invalid_code"; readonly attemptsLeft: number }
@@ -78,7 +78,7 @@ function matches(c: StepUpChallenge, proof: StepUpRef): boolean {
     proof.challengeId === c.challengeId &&
     proof.approvalId === c.approvalId &&
     proof.aggregateDigest === c.aggregateDigest &&
-    ((proof.method === "recovery" && !("timeStep" in proof)) ||
+    (((proof.method === "recovery" || proof.method === "yes") && !("timeStep" in proof)) ||
       (proof.method === "totp" && isWithin(proof.timeStep, 0, Number.MAX_SAFE_INTEGER)))
   );
 }
