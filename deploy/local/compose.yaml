@@ -111,6 +111,8 @@ services:
       POSTGRES_USER: temporal
       POSTGRES_PWD: ${TEMPORAL_DB_PASSWORD:-temporal-dev-only}
       BIND_ON_IP: 0.0.0.0
+      # Its services find each other by stored addresses. A container's own changes, and a new start hangs on the old one.
+      TEMPORAL_BROADCAST_ADDRESS: 127.0.0.1
       DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/development-sql.yaml
     ports:
       - "127.0.0.1:${TEMPORAL_PORT:-7233}:7233"
