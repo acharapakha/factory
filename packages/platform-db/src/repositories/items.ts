@@ -14,6 +14,7 @@ import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/items.ts";
 import { item as storedManifest } from "../statements/releases.ts";
+import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import type { LedgerEntry } from "./evidence.ts";
 import { intakeOf } from "./intakes.ts";
@@ -62,7 +63,8 @@ export async function readWork(ctx: ProjectContext, itemId: string) {
   });
 }
 
-const activity = recordActivityWith((tx, project) => ({
+/** The write of an item's state within a transaction that holds the label lock. */
+export const itemArea = (tx: Tx, project: string) => ({
   async projectTransition(
     request: TransitionRecordRequest,
     change: Change,
@@ -169,7 +171,38 @@ const activity = recordActivityWith((tx, project) => ({
     }
     return revision;
   },
-}));
+});
+const activity = recordActivityWith(itemArea);
+
+/** The fact that goes with the change. `statement` says what the request doesn't. */
+export function transitionEntry(
+  request: TransitionRecordRequest,
+  fact: Fact,
+  statement: string,
+  labelCursor: number,
+): LedgerEntry {
+  const { itemId, stageEvidence } = request;
+  const inputs = [...new Set(stageEvidence?.outputs.map((o) => o.outputRef))].map((id) => ({ kind: "artifact", id }));
+  return {
+    eventId: fact.eventId,
+    contexts: fact.contexts,
+    labels: fact.labels,
+    provenance: fact.provenance,
+    servingBuild: fact.servingBuild,
+    causation: request.causation ?? fact.causation,
+    aggregate: { kind: "item", id: itemId },
+    inputs,
+    labelCursor,
+    body: {
+      variant: "fact",
+      factType: "item.transition",
+      subjectId: itemId,
+      statement,
+      data: { schemaId, value: { ...request } },
+      evidence: [],
+    },
+  };
+}
 
 // The workflow supplies the machine decision. Only a new activity may advance the read model.
 export async function recordItemTransition(
@@ -204,7 +237,7 @@ export async function recordItemTransition(
   if (statement.length > 4000) throw new Error("Item change exceeds fact limit");
   if (change.headRevision !== undefined && (!request.stageEvidence || !validateId(change.headRevision)))
     throw new Error("Invalid output head");
-  const { workflowId, effectSeq, itemId, stageEvidence } = request;
+  const { workflowId, effectSeq, itemId } = request;
   const result = await activity(
     ctx,
     {
@@ -217,29 +250,7 @@ export async function recordItemTransition(
       // The project label lock also serializes first inserts, where there is no item row to lock yet.
       const cursor = await labelCursor();
       const revision = await area.projectTransition(request, change, fact.eventId, addWaitForEdge);
-      const inputs = [...new Set(stageEvidence?.outputs.map((o) => o.outputRef))].map((id) => ({
-        kind: "artifact",
-        id,
-      }));
-      const entry: LedgerEntry = {
-        eventId: fact.eventId,
-        contexts: fact.contexts,
-        labels: fact.labels,
-        provenance: fact.provenance,
-        servingBuild: fact.servingBuild,
-        causation: request.causation ?? fact.causation,
-        aggregate: { kind: "item", id: itemId },
-        inputs,
-        labelCursor: cursor,
-        body: {
-          variant: "fact",
-          factType: "item.transition",
-          subjectId: itemId,
-          statement,
-          data: { schemaId, value: { ...request } },
-          evidence: [],
-        },
-      };
+      const entry = transitionEntry(request, fact, statement, cursor);
       return { result: { itemId, revision, recordedAt: fact.provenance.observedAt }, entries: [entry], intents };
     },
   );

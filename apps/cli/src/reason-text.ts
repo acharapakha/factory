@@ -76,6 +76,19 @@ const REASONS = new Map<string, string>([
   ["owner_cancelled", "You cancelled it."],
   ["cancelled_with_ship_operation_in_progress", "You cancelled it while it was shipping. Check the repository."],
   ["cancelled_after_merge", "You cancelled it after the change was merged."],
+  [
+    "workflow_gone",
+    "You ended it after its workflow had stopped without storing an end. What it had done is lost, and nothing was merged.",
+  ],
+  [
+    "workflow_gone_while_shipping",
+    "You ended it after its workflow had stopped without storing an end. It was shipping, so the change may be merged. Check the repository.",
+  ],
+  // Why a cancel was refused.
+  [
+    "workflow_missing",
+    "The workflow server does not know this item, though it was at work less than seven days ago. Nothing was ended. Check that the factory uses the right server, and that the server's data was not deleted.",
+  ],
   // Why a start was refused.
   ["source_update_failed", "The repository could not be updated, so the work had no current state to start from."],
   ["ticket_not_stored", "The text of the ticket could not be stored. Check the factory's file folder."],
