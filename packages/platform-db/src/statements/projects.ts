@@ -132,10 +132,19 @@ export const liveGrant = declare<[string, string, number], boolean>(
      and g.state=${live} and p.state=${live}`,
   () => true,
 );
-/** Whether another identity already owns this installation. A closed owner still counts. */
-export const foreignOwner = declare<[string], boolean>(
+/** Whether an existing principal or grant would keep this member out. Setup never changes such a row. */
+export const closedMember = declare<[string, string], boolean>(
   "private",
-  `select 1 from public.project_grants where target_project_id='${instanceProject}'
+  `select 1 from public.principals where id=decode($1,'hex') and state<>${live}
+   union all
+   select 1 from public.project_grants where principal_id=decode($1,'hex') and target_project_id=$2
+     and (state<>${live} or grant_kind<>${grantKind.member})`,
+  () => true,
+);
+/** Whether another identity already owns this installation or this project. A closed owner still counts. */
+export const foreignOwner = declare<[string, string], boolean>(
+  "private",
+  `select 1 from public.project_grants where target_project_id in ('${instanceProject}',$2)
      and grant_kind=${grantKind.owner} and principal_id<>decode($1,'hex') limit 1`,
   () => true,
 );

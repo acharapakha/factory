@@ -36,6 +36,7 @@ export { readItem, readStageOutputs, recordItemTransition } from "./repositories
 export { readMailbox, readTurnOrigin, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export type { Intent } from "./repositories/outbox.ts";
 export {
+  hasOpenItems,
   type OwnerLayer,
   type ProjectClaim,
   type ProjectDirectory,

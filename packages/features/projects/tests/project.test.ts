@@ -30,7 +30,7 @@ const defaults: ResolutionInputs = {
     ),
   },
 };
-const file = `projectId: example
+const file = `projectId: 0f0e0d0c-0b0a-4908-8706-050403020100
 provider: claude
 profileId: default
 workType: change
@@ -58,6 +58,9 @@ test("resolve a project and report gated changes", () => {
 
 // A diagnostic should point at the offending field without exposing its contents.
 for (const [name, text, line] of [
+  // The database keeps projects by this exact form only.
+  ["short project ID", file.replace(/projectId: .*/, "projectId: example"), 1],
+  ["uppercase project ID", file.replace(/projectId: .*/, (line) => `projectId: ${line.slice(11).toUpperCase()}`), 1],
   ["provider", file.replace("claude", "codex"), 2],
   ["unknown", `${file}\nsecret: hidden`, 17],
   ["duplicate", `${file}\nprovider: claude`, 17],
@@ -70,6 +73,18 @@ for (const [name, text, line] of [
     "conflicting configuration",
     file.replace("project.parallelism.max_sessions: 4", "project.configuration: other"),
     16,
+  ],
+  // The agent's container gets no project secrets, and nothing scans its output for any.
+  [
+    "a project's secret store",
+    file
+      .replace(
+        "  profileImports: []",
+        `    - {port: secret-store, connector: connector-secrets-file, slot: main, requiredCapabilities: [], connectorInstanceId: files, enrollmentGeneration: 1, configDigest: "sha256:${"a".repeat(64)}"}\n  profileImports: []`,
+      )
+      .replace("connectors: [{", "connectors:\n    - {")
+      .replace("}]\n", "}\n"),
+    15,
   ],
   ["alias", file.replace("claude", "*other"), 2],
 ] as const)

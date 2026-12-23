@@ -1,8 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   type ActorRef,
   type SettingsPatchFor,
   type SettingsValues,
   type ToolCatalogueEntry,
+  validateSettingsPatchForMachine,
+  validateSettingsPatchForProject,
   validateSettingsPatchForUser,
 } from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
@@ -17,6 +20,7 @@ import {
   type SetupStep,
 } from "@acharapakha/factory-domain/settings";
 import {
+  hasOpenItems,
   type OwnerLayer,
   type ProjectContext,
   type ProjectDirectory,
@@ -26,11 +30,13 @@ import {
   type ResolvedSettings,
   readActiveRelease,
   readCapacityPools,
+  readRuntimeRelease,
   readSettingsLayer,
   recordCapacityPool,
   recordRuntimeRelease,
   recordSettingsLayer,
   recordSnapshot,
+  type SettingsLayerRevision,
 } from "@acharapakha/factory-platform-db";
 import type { parseProjectFile } from "./api/index.ts";
 import { type Packs, type RuntimeFacts, runtimeManifest, unservedEntries } from "./release.ts";
@@ -49,7 +55,7 @@ type Parsed = Extract<ReturnType<typeof parseProjectFile>, { ok: true }>["value"
 
 /** The file or the host's settings can't be used. Nothing was written. */
 export class SetupRefused extends Error {
-  readonly code: "owner_proof" | "unknown_work_type" | "repository_ids" | "model_profile";
+  readonly code: "owner_proof" | "unknown_work_type" | "needs_validator" | "repository_ids" | "model_profile";
   readonly line: number | undefined;
   constructor(code: SetupRefused["code"], line?: number) {
     super(`Project setup refused: ${code}`);
@@ -125,8 +131,11 @@ function check({ project, packs, model }: SetupInput) {
   // The first configuration is the one thing a new project may choose without a separate proof.
   const gated = project.ownerProof.find(({ key }) => key !== "project.configuration");
   if (gated) throw new SetupRefused("owner_proof", gated.line);
-  if (!packs.workTypes.some(({ definition }) => definition.typeId === project.workType))
-    throw new SetupRefused("unknown_work_type");
+  const workType = packs.workTypes.find(({ definition }) => definition.typeId === project.workType);
+  if (!workType) throw new SetupRefused("unknown_work_type");
+  // A session can't be assembled for a validator yet, so a run of such a type would never finish.
+  if (workType.stageBindings.some(({ primaryRole }) => primaryRole === "validator"))
+    throw new SetupRefused("needs_validator");
   // The disk may not tell upper from lower case, and two repositories must not share one copy.
   const { repos } = project.configuration;
   if (new Set(repos.map(({ repoId }) => repoId.toLowerCase())).size !== repos.length)
@@ -134,53 +143,98 @@ function check({ project, packs, model }: SetupInput) {
   return profileFor(project, model);
 }
 
+type Values = Partial<SettingsValues>;
+
 /** Append a layer only if its values differ from the newest one. */
 async function ensureLayer(
   ctx: ProjectContext,
   layer: "user" | "project",
   subjectId: string,
-  next: (current: Partial<SettingsValues>) => ReturnType<typeof applyLayerPatch>,
+  current: SettingsLayerRevision | undefined,
+  values: Values,
   effectiveFrom: string,
 ) {
-  const current = await readSettingsLayer(ctx, { layer, subjectId });
-  const changed = next(current?.values ?? {});
-  if (!changed.ok) throw new Error(changed.error[0]?.code ?? "Invalid settings");
-  const values = changed.value;
   const hash = digest(json(values));
+  if (current?.hash === hash) return current;
   const expectedRevision = current?.revision ?? 0;
-  if (current?.hash !== hash)
-    await recordSettingsLayer(
-      ctx,
-      { workflowId: `project-setup/${layer}/${subjectId}/${expectedRevision}/${hash.slice(7)}`, effectSeq: 0 },
-      { layer, subjectId, expectedRevision, values, effectiveFrom },
-    );
-  const stored = current?.hash === hash ? current : await readSettingsLayer(ctx, { layer, subjectId });
+  await recordSettingsLayer(
+    ctx,
+    { workflowId: `project-setup/${layer}/${subjectId}/${expectedRevision}/${hash.slice(7)}`, effectSeq: 0 },
+    { layer, subjectId, expectedRevision, values, effectiveFrom },
+  );
+  const stored = await readSettingsLayer(ctx, { layer, subjectId });
   if (stored?.hash !== hash) throw new Error("The settings changed meanwhile");
   return stored;
 }
 
-async function recordSettings(
-  input: SetupInput,
+function settled<T>(result: { ok: true; value: T } | { ok: false; error: readonly { code: string }[] }): T {
+  if (!result.ok) throw new Error(result.error[0]?.code ?? "Invalid settings");
+  return result.value;
+}
+
+/**
+ * The file is the whole project layer, apart from the lists that protect: an entry an earlier try stored stays, even
+ * if the file no longer names it.
+ */
+function projectValues({ settings }: Parsed, stored: Values, unserved: readonly string[] = []) {
+  const patch = { ...settings };
+  for (const key of ["policy.hard_deny", "policy.protected_paths"] as const) {
+    const added = key === "policy.hard_deny" ? unserved : [];
+    const entries = new Set([...(stored[key] ?? []), ...(settings[key] ?? []), ...added]);
+    if (entries.size > 0) patch[key] = [...entries].sort();
+  }
+  return settled(applyLayerPatch("project", {}, patch));
+}
+
+/** Reads the layers and works out their next values. Nothing is written, so everything that can refuse does it here. */
+async function planSettings(
+  { project, owner, machineId, defaults, packs }: SetupInput,
   profile: SettingsPatchFor<"user">,
+  ctx: ProjectContext,
+  instance: ProjectContext,
+) {
+  const machine = await readSettingsLayer(instance, { layer: "machine", subjectId: machineId });
+  const user = await readSettingsLayer(instance, { layer: "user", subjectId: owner.actorId });
+  const stored = await readSettingsLayer(ctx, { layer: "project", subjectId: ctx.projectId });
+  const userValues = settled(applyLayerPatch("user", user?.values ?? {}, profile));
+  const values = projectValues(project, stored?.values ?? {});
+  const machineValues = machine?.values ?? {};
+  if (
+    !validateSettingsPatchForMachine(machineValues) ||
+    !validateSettingsPatchForUser(userValues) ||
+    !validateSettingsPatchForProject(values)
+  )
+    throw new Error("Invalid settings");
+  const layers = {
+    machine: { revision: machine?.revision ?? 0, values: machineValues },
+    user: { revision: 1, values: userValues },
+    project: { revision: 1, values },
+  };
+  const effective = settled(resolve({ ...defaults, layers })).values;
+  const next = projectValues(project, stored?.values ?? {}, unservedEntries(packs, effective));
+  return { machine, user, userValues, stored, next };
+}
+
+async function recordSettings(
+  { owner, machineId, defaults }: SetupInput,
+  plan: Awaited<ReturnType<typeof planSettings>>,
   ctx: ProjectContext,
   instance: ProjectContext,
   at: string,
 ): Promise<ResolvedSettings> {
-  const { project, owner, machineId, defaults, packs } = input;
   const { projectId } = ctx;
-  const user = await ensureLayer(
-    instance,
-    "user",
-    owner.actorId,
-    (current) => applyLayerPatch("user", current, profile),
-    at,
-  );
-  const denied = [...new Set([...(project.settings["policy.hard_deny"] ?? []), ...unservedEntries(packs)])].sort();
-  const values = { ...project.settings, "policy.hard_deny": denied };
-  // The file is the whole layer, so nothing of an earlier file stays.
-  const layer = await ensureLayer(ctx, "project", projectId, () => applyLayerPatch("project", {}, values), at);
+  const { machine } = plan;
+  const user = await ensureLayer(instance, "user", owner.actorId, plan.user, plan.userValues, at);
+  const layer = await ensureLayer(ctx, "project", projectId, plan.stored, plan.next, at);
   const ownerLayer: OwnerLayer = { ...user, layer: "user" };
-  const basis = digest(json({ user: [user.revision, user.hash], project: [layer.revision, layer.hash], defaults }));
+  const basis = digest(
+    json({
+      ...(machine && { machine: [machine.revision, machine.hash] }),
+      user: [user.revision, user.hash],
+      project: [layer.revision, layer.hash],
+      defaults,
+    }),
+  );
   const snapshot = await recordSnapshot(
     ctx,
     {
@@ -190,44 +244,47 @@ async function recordSettings(
       resolvedAt: at,
       provenanceRef: "project-setup",
       labels: { sensitive: false, untrusted: false, sSources: [], uSources: [] },
+      ...(machine && { machine }),
       user,
     },
     { scope: { projectId }, applyPoint: "next_session" },
-    (layers) => {
-      const resolved = resolve({ ...defaults, layers });
-      if (!resolved.ok) throw new Error(resolved.error[0]?.code ?? "Invalid settings");
-      return resolved.value;
-    },
+    (layers) => settled(resolve({ ...defaults, layers })),
   );
   return { snapshot, ownerLayer };
 }
 
-async function recordRelease(input: SetupInput, host: SetupHost, ctx: ProjectContext, at: string) {
+/** The release for what is installed now, if this project may run it. */
+async function planRelease(input: SetupInput, host: SetupHost, ctx: ProjectContext) {
   const manifest = runtimeManifest(input.project.profileId, await host.runtimeFacts(), input.catalogue);
-  const releaseId = manifest.manifestId;
+  if ((await readRuntimeRelease(ctx, manifest.manifestId))?.revoked) throw new Error("runtime_revoked");
   const active = await readActiveRelease(ctx);
-  if (active?.releaseId === releaseId) return;
+  const current = active?.releaseId === manifest.manifestId;
+  if (active && !current && (await hasOpenItems(ctx))) throw new Error("Open items keep their release");
+  return { manifest, current, revision: active?.revision ?? 0 };
+}
+
+async function recordRelease(
+  { manifest, current, revision }: Awaited<ReturnType<typeof planRelease>>,
+  ctx: ProjectContext,
+  at: string,
+) {
+  if (current) return;
+  const releaseId = manifest.manifestId;
   // The active revision belongs to the identity: going back to an earlier release is a change of its own.
   await recordRuntimeRelease(
     ctx,
-    { workflowId: `project-setup/release/${active?.revision ?? 0}/${releaseId}`, effectSeq: 0 },
+    { workflowId: `project-setup/release/${revision}/${releaseId}`, effectSeq: 0 },
     { releaseId, manifest, compatibilityEvidenceRef: "not-tested", createdAt: at },
   );
 }
 
-/** One run at a time on this host. A pool with other values is refused by the storage, never changed. */
-async function ensureSlot({ project, machineId: hostId }: SetupInput, ctx: ProjectContext, at: string) {
+/** One run at a time on this host. Another slot of this profile is refused and never changed. */
+async function planSlot({ project, machineId: hostId }: SetupInput, ctx: ProjectContext) {
   const { profileId, provider } = project;
-  if ((await readCapacityPools(ctx, profileId, hostId)).length > 0) return;
-  await recordCapacityPool(ctx, {
-    poolId: "main",
-    hostId,
-    profileId,
-    provider,
-    providerAccountRef: "host-login",
-    totalSlots: 1,
-    updatedAt: at,
-  });
+  const slot = { poolId: "main", hostId, profileId, provider, providerAccountRef: "host-login", totalSlots: 1 };
+  const pools = await readCapacityPools(ctx, profileId);
+  if (pools.length > 0 && !isDeepStrictEqual(pools, [slot])) throw new Error("The project has another slot");
+  return pools.length > 0 ? undefined : slot;
 }
 
 /**
@@ -236,10 +293,15 @@ async function ensureSlot({ project, machineId: hostId }: SetupInput, ctx: Proje
  */
 export async function setUpProject(input: SetupInput, host: SetupHost): Promise<void> {
   const profile = check(input);
-  await host.directory.exclusively(() => runSteps(input, profile, host));
+  await host.directory.exclusively((held) => runSteps(input, profile, host, held));
 }
 
-async function runSteps(input: SetupInput, profile: SettingsPatchFor<"user">, host: SetupHost) {
+async function runSteps(
+  input: SetupInput,
+  profile: SettingsPatchFor<"user">,
+  host: SetupHost,
+  held: () => Promise<void>,
+) {
   const { project, owner } = input;
   const { provider, profileId, workType, allowedTeamIds, configuration, projectId } = project;
   const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration };
@@ -251,12 +313,13 @@ async function runSteps(input: SetupInput, profile: SettingsPatchFor<"user">, ho
     position = await directory.move(identities, advance({ type: "provision_retried" }));
 
   async function step<T>(name: SetupStep, work: () => Promise<T>): Promise<T> {
+    await held();
     try {
       return await work();
     } catch (cause) {
       // If the failure can't be stored, the project stays in provisioning and the command still names the step.
-      const failed = await directory
-        .move(identities, advance({ type: "self_check_failed", step: name }))
+      const failed = await held()
+        .then(() => directory.move(identities, advance({ type: "self_check_failed", step: name })))
         .catch(() => position);
       throw new SetupStepFailed(name, failed.tag === "active", cause);
     }
@@ -272,10 +335,17 @@ async function runSteps(input: SetupInput, profile: SettingsPatchFor<"user">, ho
   await step("repository_copy", async () => {
     for (const repo of configuration.repos) await host.copyRepository(projectId, repo);
   });
-  const settings = await step("settings", async () =>
-    recordSettings(input, profile, await open(projectId), await open("_instance"), host.now()),
-  );
-  await step("runtime_release", async () => recordRelease(input, host, await open(projectId), host.now()));
-  await step("capacity", async () => ensureSlot(input, await open(projectId), host.now()));
+  // Everything that can refuse comes before the first write, so an active project is never half updated.
+  const release = await step("runtime_release", async () => planRelease(input, host, await open(projectId)));
+  const slot = await step("capacity", async () => planSlot(input, await open(projectId)));
+  const settings = await step("settings", async () => {
+    const [ctx, instance] = [await open(projectId), await open("_instance")];
+    return recordSettings(input, await planSettings(input, profile, ctx, instance), ctx, instance, host.now());
+  });
+  await step("runtime_release", async () => recordRelease(release, await open(projectId), host.now()));
+  if (slot)
+    await step("capacity", async () => {
+      await recordCapacityPool(await open(projectId), { ...slot, updatedAt: host.now() });
+    });
   await step("access", () => directory.move(identities, advance({ type: "all_scopes_self_checked" }), settings));
 }

@@ -19,6 +19,7 @@ import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import {
   type ProjectId,
+  type SettingsValues,
   validateCommonPackDefaults,
   validateItemId,
   validateLaunchContent,
@@ -45,7 +46,9 @@ import {
   readSettingsLayer,
   recordItemTransition,
   recordSettingsLayer,
+  revokeRuntimeRelease,
 } from "@acharapakha/factory-platform-db";
+import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { aFence, aLogicalTurn, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import { parse } from "yaml";
@@ -66,19 +69,26 @@ const command = `
   import { once } from "node:events";
   import { projectCommand, setupMessage } from "./src/bindings/projects.ts";
   const { args, fail, wait, live } = JSON.parse(process.argv[1]);
+  const pause = async () => {
+    process.stdout.write("waiting\\n");
+    process.stdin.resume();
+    await once(process.stdin, "end");
+  };
   const broken = async () => { throw new Error("driver said gho_synthetic_canary"); };
   const outside = {
     async copy({ repo }, branch, path) {
       if (fail === "copy") return broken();
-      if (wait) {
-        process.stdout.write("copying\\n");
-        process.stdin.resume();
-        await once(process.stdin, "end");
-      }
+      if (wait === "copy") await pause();
       if (repo.owner + "/" + repo.name + " " + branch !== "octo/widget main") return broken();
       mkdirSync(path, { recursive: true, mode: 0o700 });
     },
-    ...(fail === "namespace" ? { namespace: broken } : live ? {} : { namespace: async () => {} }),
+    ...(fail === "namespace"
+      ? { namespace: broken }
+      : wait === "namespace"
+        ? { namespace: pause }
+        : live
+          ? {}
+          : { namespace: async () => {} }),
   };
   try {
     console.log(await projectCommand(args, process.env, outside));
@@ -88,7 +98,7 @@ const command = `
   }`;
 interface Conditions {
   fail?: "copy" | "namespace";
-  wait?: boolean;
+  wait?: "copy" | "namespace";
   env?: Record<string, string>;
 }
 function start(args: string[], { env, ...conditions }: Conditions = {}) {
@@ -149,18 +159,18 @@ function project(name: string) {
   const projectId: string = crypto.randomUUID();
   assert.ok(validateProjectId(projectId));
   const file = join(root, `${name}.yaml`);
-  const write = (settings = "project.parallelism.max_sessions: 1", repoId = "repo") =>
+  const write = (settings = "project.parallelism.max_sessions: 1", workType = "ticket_without_validation") =>
     writeFileSync(
       file,
       `projectId: ${projectId}
 provider: claude
 profileId: main
-workType: ticket_without_validation
+workType: ${workType}
 allowedTeamIds: [team]
 configuration:
   configId: config
   repos:
-    - repoId: ${repoId}
+    - repoId: repo
       codeHostInstanceId: github:gh:github.com:octo
       externalRepoId: octo:widget
       baseRef: main
@@ -197,6 +207,13 @@ const tables = [
   "capacity_pools",
   "activity_results",
 ];
+/** Runs one statement inside a project, as the login that owns the schema. */
+async function within(projectId: string, text: string) {
+  await operator.query("begin");
+  await operator.query(`set local app.project_id='${projectId}'`);
+  await operator.query(text);
+  await operator.query("commit");
+}
 /** Every row with the transaction that wrote it last. A row that is written again gets another one. */
 async function rows(...projects: string[]) {
   const all: unknown[] = [];
@@ -215,9 +232,9 @@ async function rows(...projects: string[]) {
 async function lifecycle(projectId: string) {
   return (await operator.query("select lifecycle from public.projects where id=$1", [projectId])).rows[0]?.lifecycle;
 }
-async function open(who: keyof typeof services, projectId: ProjectId) {
+async function open(who: keyof typeof services, projectId: ProjectId, instance = "local") {
   const db = openRepositories(service);
-  const scope = await db.resolveScope(services[who], projectId);
+  const scope = await db.resolveScope(serviceIdentities(instance)[who], projectId);
   return { db, scope };
 }
 
@@ -232,10 +249,18 @@ test("a second run changes nothing, and only the project's own services can read
   assert.deepEqual(await rows(first.projectId), once);
   assert.ok(existsSync(join(data, "sources", first.projectId, "repo")));
 
-  await second.run();
+  await second.run({ env: { FACTORY_INSTANCE_ID: "other" } });
   for (const name of ["worker", "gateway"] as const) {
     const { db, scope } = await open(name, first.projectId);
     assert.ok(scope.ok);
+    for (const [projectId, stranger] of [
+      [first.projectId, "other"],
+      [second.projectId, "local"],
+    ] as const) {
+      const other = await open(name, projectId, stranger);
+      assert.equal(other.scope.ok, false);
+      await other.db.close();
+    }
     assert.equal((await readProjectSetup(scope.value))?.setup.workType, "ticket_without_validation");
     // The reserved project holds every project's shared settings, so no service opens it.
     assert.equal((await db.resolveScope(services[name], "_instance")).ok, false);
@@ -270,13 +295,29 @@ test("a failed step is named, keeps the project closed and can be repeated", asy
   // An outage later on must not close a project that works.
   assert.match(await refused({ fail: "copy" }), /repository_copy.*stays active/);
   assert.equal(await lifecycle(projectId), 2);
+  // Another instance gets access by a setup that finishes, not by one that fails.
+  const env = { FACTORY_INSTANCE_ID: "later" };
+  for (const [conditions, opens] of [
+    [{ env, fail: "namespace" }, false],
+    [{ env }, true],
+  ] as const) {
+    await (opens ? run(conditions) : refused(conditions));
+    const { db, scope } = await open("worker", projectId, "later");
+    assert.equal(scope.ok, opens);
+    await db.close();
+  }
 });
 
 // A crash leaves the rows without the rest, and an impatient operator starts the command twice.
 test("a crash after the rows and two setups at once end in one project", async (t) => {
-  const { projectId, run } = project("twice");
-  await run();
-  await operator.query("update public.projects set lifecycle=1 where id=$1", [projectId]);
+  const { projectId, file, run } = project("twice");
+  const crashed = start(["setup", file], { wait: "namespace" });
+  t.after(() => crashed.child.kill("SIGKILL"));
+  await once(crashed.child.stdout, "data");
+  crashed.child.kill("SIGKILL");
+  await crashed.ended;
+  assert.equal(await lifecycle(projectId), 1);
+  assert.equal(existsSync(join(data, "sources", projectId)), false);
   await run();
   assert.equal(await lifecycle(projectId), 2);
   // A project from before a service existed gets that service's grant by a repetition.
@@ -286,7 +327,7 @@ test("a crash after the rows and two setups at once end in one project", async (
   assert.ok(scope.ok);
   await db.close();
   const other = project("parallel");
-  const slow = start(["setup", other.file], { wait: true });
+  const slow = start(["setup", other.file], { wait: "copy" });
   t.after(() => slow.child.kill());
   await once(slow.child.stdout, "data");
   assert.match(await other.refused(), /Another project setup is running/);
@@ -295,13 +336,126 @@ test("a crash after the rows and two setups at once end in one project", async (
   assert.equal(await lifecycle(other.projectId), 2);
 });
 
+// Without its lock another setup can run beside it, so a setup that lost it must not write on.
+test("a setup that loses its lock stops before the next step", async (t) => {
+  const { projectId, file, run } = project("unlocked");
+  const slow = start(["setup", file], { wait: "copy" });
+  t.after(() => slow.child.kill());
+  await once(slow.child.stdout, "data");
+  const { rows: ended } = await operator.query(
+    "select pg_terminate_backend(pid) from pg_locks where locktype='advisory' and objid=761478834",
+  );
+  assert.equal(ended.length, 1);
+  slow.child.stdin.end();
+  const { ok, output } = await slow.ended;
+  assert.ok(!ok);
+  assert.match(output, /lost its lock/);
+  assert.equal(await lifecycle(projectId), 1);
+  await run();
+});
+
+// A stored protection is a promise. Only the owner's proof may end it, never an edited file and a second try.
+test("a retry keeps every stored protection, and denies what the settings add and nothing serves", async () => {
+  const { projectId, run, write } = project("protected");
+  write(`policy.hard_deny: [effect:git_push]
+  policy.protected_paths: [secret/**]
+  session.skills: [extra_skill]`);
+  // The owner's and the machine's settings are part of what a run gets, wherever they were written.
+  const env = { FACTORY_HOST_ID: "second-mac" };
+  await run({ env });
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const { actor } = login.value;
+  const setup = openSetupRepositories(service);
+  const instance = await setup.resolveScope(actor, "_instance");
+  assert.ok(instance.ok);
+  const additions: ["user" | "machine", string, Partial<SettingsValues>][] = [
+    ["user", actor.actorId, { "session.tools": ["extra_tool"] }],
+    ["machine", "second-mac", { "machine.capabilities": ["gpu"] }],
+  ];
+  for (const [layer, subjectId, added] of additions) {
+    const current = await readSettingsLayer(instance.value, { layer, subjectId });
+    await recordSettingsLayer(
+      instance.value,
+      { workflowId: `test-${layer}`, effectSeq: 0 },
+      {
+        layer,
+        subjectId,
+        expectedRevision: current?.revision ?? 0,
+        values: { ...current?.values, ...added },
+        effectiveFrom: new Date().toISOString(),
+      },
+    );
+  }
+  await setup.close();
+  await run({ env });
+  const stored = async () => {
+    const { db, scope } = await open("worker", projectId);
+    assert.ok(scope.ok);
+    const found = await readProjectSetup(scope.value);
+    await db.close();
+    assert.ok(found?.snapshot);
+    return found.snapshot.values;
+  };
+  const first = await stored();
+  for (const entry of ["effect:git_push", "skill:extra_skill", "tool:extra_tool"])
+    assert.ok(first["policy.hard_deny"].includes(entry), entry);
+  assert.deepEqual(first["machine.capabilities"], ["gpu"]);
+  assert.deepEqual(first["session.skills"], []);
+  assert.deepEqual(
+    first["session.tools"].filter((name) => !SERVED_TOOLS.includes(name)),
+    [],
+  );
+  // A stop before the end leaves the project in provisioning. Then a changed file is allowed.
+  await operator.query("update public.projects set lifecycle=1 where id=$1", [projectId]);
+  write();
+  await run({ env });
+  const second = await stored();
+  assert.deepEqual(second["policy.hard_deny"], first["policy.hard_deny"]);
+  assert.deepEqual(second["policy.protected_paths"], first["policy.protected_paths"]);
+});
+
+// Half an update would run new work with the old settings, so everything that can refuse comes before the first write.
+test("an active project refuses another slot or a revoked release and keeps every row", async (t) => {
+  const { projectId, run, refused } = project("refusing");
+  await run();
+  const unchanged = async (expected: RegExp, conditions?: Conditions) => {
+    const before = await rows(projectId);
+    assert.match(await refused(conditions), expected);
+    assert.deepEqual(await rows(projectId), before);
+  };
+  await unchanged(/capacity.*stays active/, {
+    env: { FACTORY_HOST_ID: "elsewhere", FACTORY_CLAUDE_MODEL: "claude-test-2" },
+  });
+  await within(projectId, "update public.capacity_pools set total_slots=2");
+  await unchanged(/capacity.*stays active/);
+  await within(projectId, "update public.capacity_pools set total_slots=1");
+  await run();
+  const { db, scope } = await open("worker", projectId);
+  t.after(() => db.close());
+  assert.ok(scope.ok);
+  const release = await readActiveRelease(scope.value);
+  assert.ok(release);
+  await revokeRuntimeRelease(
+    scope.value,
+    { workflowId: "revoke", effectSeq: 0 },
+    { releaseId: release.releaseId, reason: "broken", revokedAt: new Date().toISOString() },
+  );
+  await unchanged(/runtime_release.*revoked/);
+});
+
 // Setup hands out access, so it must not serve a delegated or foreign login, reopen closed access or loosen a rule.
 test("setup refuses other logins, closed identities, changed files and loosened settings", async () => {
-  const { projectId, run, refused, write } = project("guarded");
+  const { projectId, file, run, refused, write } = project("guarded");
   const store = deviceLogins(logins, fileSecretStore);
   const delegated = (await store.create("bot", "bridge"))();
   assert.match(await refused({ env: { FACTORY_TOKEN: delegated } }), /not a delegated one/);
   assert.match(await refused({ env: { FACTORY_TOKEN: "wrong" } }), /no valid login/);
+  for (const mode of [0o770, 0o702]) {
+    chmodSync(data, mode);
+    assert.match(await refused(), /FACTORY_DATA_ROOT must be/);
+  }
+  chmodSync(data, 0o700);
   write(`policy.widen.{ruleId}:
     ship:
       widen: true
@@ -311,6 +465,19 @@ test("setup refuses other logins, closed identities, changed files and loosened 
       reason: reviewed
       citationRef: evidence`);
   assert.match(await refused(), /line \d+: .*owner's proof/);
+  assert.equal(await lifecycle(projectId), undefined);
+
+  writeFileSync(
+    file,
+    readFileSync(file, "utf8").replace(
+      "}]",
+      `}, {port: secret-store, connector: connector-secrets-file, slot: main, requiredCapabilities: [], connectorInstanceId: files, enrollmentGeneration: 1, configDigest: "sha256:${"a".repeat(64)}"}]`,
+    ),
+  );
+  assert.match(await refused(), /line 13: configuration\.connectors.*secret-store/);
+
+  write(undefined, "ticket");
+  assert.match(await refused(), /needs a validator/);
   assert.equal(await lifecycle(projectId), undefined);
 
   write();
@@ -344,7 +511,7 @@ function shipped<T>(path: string, valid: (value: unknown) => value is T): T {
 
 // Nothing but this command prepares a project, so what it stores has to be enough for a first run.
 test("a run of the small ticket type is admitted, gets its profile and is assembled from what setup stored", async (t) => {
-  const { projectId, run } = project("runnable");
+  const { projectId, run, refused } = project("runnable");
   // The owner forbids something for all projects before this one is set up.
   const directory = openRepositories(service);
   t.after(() => directory.close());
@@ -377,6 +544,10 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   const digests = Object.fromEntries(
     pinned.filter(({ kind }) => kind === "work_type_pack").map(({ family, digest }) => [family, digest]),
   );
+  // Starting the services needs these three, and nobody should type them twice.
+  assert.equal(setup.setup.profileId, "main");
+  const { model, effort } = setup.snapshot.values["user.model_profiles.{id}"].main ?? {};
+  assert.deepEqual([model, effort], ["claude-test-1", "high"]);
   const pools = await readCapacityPools(context, "main", "mac");
   assert.deepEqual(
     pools.map(({ totalSlots, provider }) => [totalSlots, provider]),
@@ -517,4 +688,8 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     { scope: { ...stage, runId, sessionId: "session" }, applyPoint: "next_turn" },
   );
   assert.ok(values["policy.hard_deny"].includes("skill:owner-denied"));
+  // The open item keeps its release, so another model is refused before anything of it is stored.
+  const kept = await rows(projectId);
+  assert.match(await refused({ env: { FACTORY_CLAUDE_MODEL: "claude-test-3" } }), /runtime_release.*Open items/);
+  assert.deepEqual(await rows(projectId), kept);
 });

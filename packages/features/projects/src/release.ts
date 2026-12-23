@@ -5,6 +5,7 @@ import type {
   Digest,
   RoleDefinition,
   RuntimeManifest,
+  SettingsValues,
   ToolCatalogueEntry,
   WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
@@ -25,17 +26,22 @@ export interface Packs {
   readonly workTypes: readonly WorkTypePackEntry[];
 }
 
-/** Hard-deny entries for what the packs add to a run and nothing serves yet: other tools, and every skill. */
-export function unservedEntries({ common, roles, workTypes }: Packs): string[] {
+/** Hard-deny entries for what the packs and the settings add to a run and nothing serves yet: other tools, every skill. */
+export function unservedEntries(
+  { common, roles, workTypes }: Packs,
+  settings: Pick<SettingsValues, "session.skills" | "session.tools">,
+): string[] {
   const stages = workTypes.flatMap(({ stageBindings }) => stageBindings);
   const from = (lists: readonly (readonly string[])[]) => [...new Set(lists.flat())].sort();
   const skills = from([
     common.commonSkills,
+    settings["session.skills"],
     ...[...roles, ...stages].map((x) => x.skills),
     ...workTypes.map((w) => w.workTypeSkills),
   ]);
   const tools = from([
     common.commonTools,
+    settings["session.tools"],
     ...[...roles, ...stages].map((x) => x.tools),
     ...workTypes.map((w) => w.workTypeTools),
   ]);
