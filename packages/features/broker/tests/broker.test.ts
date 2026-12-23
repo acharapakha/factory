@@ -380,9 +380,12 @@ test("a step whose commits can't be read waits under its approval, and a withdra
   }
   const f = fixture();
   await f.ready();
-  f.store.grant = null;
+  // The step still names its approval, so only the withdrawal can stop it.
+  const request = f.request("push");
+  assert.ok(request.approval && f.store.grant);
+  f.store.grant.state = { tag: "voided", cause: "revoked", scope: f.store.grant.state.scope };
   f.store.unreadable = new host_unreadable("not now");
-  assert.equal((await f.dispatch(f.request("push"))).receiptState, "denied");
+  assert.equal((await f.dispatch(request)).receiptState, "denied");
   assert.equal(f.sends.length, 0);
 });
 

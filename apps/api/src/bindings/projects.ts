@@ -95,21 +95,31 @@ async function copyFromGitHub({ hostname, account, repo }: Repository, branch: s
   }
 }
 
-async function claudeFacts(program: string, profile: { model: string; effort: string }) {
+/**
+ * Refuses a model or an effort that Claude can't start with. The reader it gives answers null when the installed
+ * program can't be read. Whether the project can do without it is decided with its open tickets.
+ */
+function claudeReader(program: string, profile: { model: string; effort: string }) {
   const tools = [
     ...SERVED_TOOLS.map((name) => `mcp__factory__${name}`),
     ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
   ];
   // Only its version is asked for. No session starts here, so no run token is ever needed.
   const runToken = () => Promise.reject(new Error("No session starts during setup"));
-  const { adapterVersion, configDigest, cliVersion, cliDigest } = await claudeRuntime({
-    program,
-    profile,
-    tools,
-    checkFolder: "/nonexistent",
-    runToken,
-  }).pins();
-  return { adapterVersion, configDigest, cliVersion, cliDigest };
+  const open = () => {
+    try {
+      return claudeRuntime({ program, profile, tools, checkFolder: "/nonexistent", runToken });
+    } catch {
+      throw new SetupRefused("model_profile");
+    }
+  };
+  const runtime = open();
+  return async () => {
+    const pins = await runtime.pins().catch(() => null);
+    if (!pins) return null;
+    const { adapterVersion, configDigest, cliVersion, cliDigest } = pins;
+    return { adapterVersion, configDigest, cliVersion, cliDigest };
+  };
 }
 
 function imageDigest(image: string): Digest {
@@ -193,6 +203,7 @@ async function setUp(file: string, env: Env, { namespace, copy, tracker }: Outsi
   const defaults = machineDefaults({ image, dataRoot: folder }, { common: packs.common, presets });
   const { project, tracker: linear } = readProject(text, defaults);
   const { model } = project;
+  const claude = claudeReader(program, model);
 
   const secrets = fileSecretStore({ root: setting(env, "FACTORY_SECRETS_ROOT") });
   const database = async (role: "factory_app" | "factory_migrator") => {
@@ -243,8 +254,7 @@ async function setUp(file: string, env: Env, { namespace, copy, tracker }: Outsi
         if (linear) await askTracker(tracker, linear, project.allowedTeamIds);
       },
       runtimeFacts: async () => ({
-        // Whether the project can do without it is decided with its open tickets.
-        claude: await claudeFacts(program, model).catch(() => null),
+        claude: await claude(),
         sandboxImageDigest,
         workflowBuild,
         packs: shippedPacks,

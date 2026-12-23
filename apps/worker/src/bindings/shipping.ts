@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { publishedTexts } from "@acharapakha/factory-connectors/github";
 import type { ActorRef, ChangeSummary, ProjectId, WorkTypePackEntry } from "@acharapakha/factory-contracts";
@@ -70,7 +69,10 @@ export function shipping({
     return null;
   }
   type Change = NonNullable<Awaited<ReturnType<typeof changeOf>>>;
-  /** Read again each time, so the approval covers what is pushed. A failed read is no answer. The workflow asks again for two hours. */
+  /**
+   * Read again each time, so the approval covers what is pushed. A failed read is no answer, also when the mirror
+   * can't be reached. The workflow asks again for two hours.
+   */
   async function publishedOf({ itemId, ticket, headRevision, baseRevision, mirrorPath }: Change) {
     const texts = await publishedTexts({ mirrorPath, baseSha: baseRevision, headSha: headRevision });
     if (!texts.ok) throw new host_unreadable("The commits of the finished change can't be read now");
@@ -155,7 +157,6 @@ export function shipping({
       const change = await changeOf(itemId, traversalId, read);
       if (!change) throw new StorageRefusal("stale_revision", "the item has no finished change");
       const { headRevision, baseRevision, summary, mirrorPath } = change;
-      const onHost = existsSync(mirrorPath);
       return {
         repo,
         // The project's own repository. What it may receive is decided by its visibility and its readers.
@@ -172,8 +173,8 @@ export function shipping({
         labels: summary.labels,
         provenanceDigest: summary.diffDigest,
         openPr: null,
-        ...(onHost && { published: await publishedOf(change) }),
-        mirror: onHost ? { path: mirrorPath, headSha: headRevision } : null,
+        published: await publishedOf(change),
+        mirror: { path: mirrorPath, headSha: headRevision },
       };
     },
     async access({ scope: { itemId } }, _decision, read) {
