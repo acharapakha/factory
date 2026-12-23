@@ -16,7 +16,7 @@ import {
   liveAnswers,
   Refusal,
   removeEndedMirrors,
-  turnUsed,
+  usageRecorder,
 } from "@acharapakha/factory-features/session/activities/host";
 import { openScanner } from "@acharapakha/factory-platform/scan";
 import type { HostSettings } from "./runner.ts";
@@ -91,6 +91,11 @@ export async function openSessionHost(
     const kept = await files.put(projectId, bytes, digestBytes(bytes));
     if (!kept.ok) throw new Error(`The file store refused the change: ${kept.error.kind}`);
   }
+  const recordUsage = usageRecorder({
+    keep: (journalId, usage) => keep("usage", `${journalId}.json`, JSON.stringify(usage)),
+    send: answers.used,
+    report,
+  });
   /** The digest of the present run's token. The host names it each time it asks for the token's binding. */
   let tokenDigest: string | undefined;
   type Program = { readonly cliDigest: Digest; readonly cliVersion: string | undefined };
@@ -164,11 +169,7 @@ export async function openSessionHost(
     }),
     async facts(execution, usage, journalId) {
       const stagedRequests = await answers.staged(execution);
-      await keep("usage", `${journalId}.json`, JSON.stringify(usage));
-      // The work is done, so a turn never fails for its numbers. The item then says that a turn is not counted.
-      const used = turnUsed(execution, usage);
-      if (used)
-        await answers.used(used).catch(() => report(`The tokens of a turn of run ${used.runId} could not be stored`));
+      recordUsage(execution, usage, journalId);
       // No check of the factory runs on finished work yet, so none can have failed.
       return { stagedRequests, failureObservations: [] };
     },

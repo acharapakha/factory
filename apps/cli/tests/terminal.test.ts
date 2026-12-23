@@ -220,8 +220,8 @@ test("status says what the item used and which turns are not in it", async (t) =
   const without = ". Without 1 of 3 turns: still at work, failed, or no numbers arrived";
   assert.ok((await text("ended")).includes(`\nAgent time: 14 min\n${tokens}${without}\n`));
   assert.match(await text("agent-at-work"), /^Agent time: 2 h 5 min\nTokens: None counted yet\. Without 1 of 1 turns/m);
-  // Nothing has run yet, or this login may not see it: no line, and the rest stands.
-  for (const scenario of ["received", "member"]) {
+  // Nothing has run yet, this login may not see it, or the connection ended: no line, and the rest stands.
+  for (const scenario of ["received", "member", "usage-lost"]) {
     const said = await text(scenario);
     assert.doesNotMatch(said, /Tokens|Agent time/);
     assert.match(said, /^Item: item-1$/m);

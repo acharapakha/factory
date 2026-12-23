@@ -35,13 +35,12 @@ async function waitingApprovals(
   }
 }
 
-/** What the item has used. Only the owner may see it, and the rest of the status stands without it. */
+/** What the item has used. Only the owner may see it. Whatever goes wrong here, the rest of the status stands. */
 async function usageOf(client: Client, itemId: string, call: Parameters<Client["getSpend"]>[2]): Promise<Usage | null> {
   try {
     return await client.getSpend(itemId, "own", call);
-  } catch (error) {
-    if (error instanceof ApiError) return null;
-    throw error;
+  } catch {
+    return null;
   }
 }
 

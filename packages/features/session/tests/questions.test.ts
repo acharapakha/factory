@@ -6,7 +6,7 @@ import { connect } from "node:net";
 import { type TestContext, test } from "node:test";
 import { StorageRefusal } from "@acharapakha/factory-platform-db";
 import { aFence } from "@acharapakha/factory-testkit";
-import { liveAnswers, turnUsed } from "../src/activities/host/index.ts";
+import { liveAnswers, turnUsed, usageRecorder } from "../src/activities/host/index.ts";
 import { type HostQuestions, serveHostQuestions } from "../src/api/index.ts";
 import { execution, hash, scope } from "./host-fixture.ts";
 
@@ -116,7 +116,35 @@ test("the host sends what a turn used as numbers alone", async (t) => {
   assert.equal(await live.used(counted), true);
   assert.deepEqual(got, [counted]);
   assert.equal(turnUsed(execution, []), undefined);
-  assert.equal(turnUsed(execution, [reported, { inputTokens: 5 }]), undefined);
+  for (const missing of ["inputTokens", "cachedTokens", "outputTokens"])
+    assert.equal(turnUsed(execution, [reported, { ...reported, [missing]: undefined }]), undefined, missing);
+});
+
+// Why: the turn is finished work. If it waited for the API or failed with the disk, it would be done and paid for again.
+test("a finished turn neither waits for its numbers nor fails for them", async () => {
+  const reported = [{ inputTokens: 1015, cachedTokens: 1000, outputTokens: 20 }];
+  const lines: string[] = [];
+  const sent: unknown[] = [];
+  const never = usageRecorder({
+    keep: () => new Promise(() => {}),
+    send: (counted) => {
+      sent.push(counted);
+      return new Promise(() => {});
+    },
+    report: (line) => lines.push(line),
+  });
+  assert.equal(never(execution, reported, "journal"), undefined);
+  // The slow disk doesn't hold the numbers back either.
+  assert.deepEqual(sent, [turnUsed(execution, reported)]);
+  const refused = async () => {
+    throw new Error("refused");
+  };
+  usageRecorder({ keep: refused, send: refused, report: (line) => lines.push(line) })(execution, reported, "journal");
+  await new Promise(setImmediate);
+  assert.deepEqual(
+    lines.map((line) => line.replace(/^.* could not be /, "")),
+    ["written to this machine's disk", "stored"],
+  );
 });
 
 // Why: every program of this machine can reach the port, also one that an agent started.

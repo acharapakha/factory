@@ -106,6 +106,10 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
   // Each attempt used tokens of its own, also one that was replaced. A repeat adds nothing.
   const used = { runId: fence.runId, generation: fence.generation, turn: logicalTurn.logicalTurnSeq };
   const numbers = { newInputTokens: 15, cachedInputTokens: 1000, outputTokens: 20 };
+  // Numbers for a turn that this attempt never held would stay and keep the right ones out.
+  for (const wrong of [{ turn: used.turn + 1 }, { generation: next.generation + 1 }])
+    await assert.rejects(host.used({ ...used, ...numbers, ...wrong }), { code: "attempt_superseded" });
+  await assert.rejects(host.used({ ...used, ...numbers, cachedInputTokens: 1e12 }), { code: "invalid_request" });
   await host.used({ ...used, ...numbers });
   await host.used({ ...used, ...numbers, outputTokens: 999 });
   await host.used({ ...used, ...numbers, generation: next.generation });

@@ -170,6 +170,13 @@ export const itemOfRun = declare<[string], C.ItemId>(
     return itemId;
   },
 );
+/** Whether this attempt of the run ever held the turn. */
+export const heldTurn = declare<[string, number, number], boolean>(
+  "callback",
+  `select 1 from public.turns where run_id=$1 and logical_turn_seq=$3
+ and lineage @> jsonb_build_array(jsonb_build_object('generation',$2::bigint))`,
+  () => true,
+);
 /** The first numbers of an attempt at a turn stay. */
 export const saveUsage = declare<[string, string, number, number, number, number, number], void>(
   "callback",

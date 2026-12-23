@@ -20,10 +20,12 @@ import {
   recordCapacityPool,
   recordItemManifest,
   recordItemTransition,
+  recordRunTransition,
   recordRuntimeRelease,
   recordStageRuntime,
   recordTurnUsage,
   relayOnce,
+  reserveTurn,
 } from "@acharapakha/factory-platform-db";
 import { clean, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
@@ -482,6 +484,10 @@ test("the owner sees agent time and tokens of an item, and how many turns have n
       outputTokens,
     });
   const again = await one.replace();
+  await one.resume(again);
+  const adoption = { variant: "adopt_native_resume", turn: one.logicalTurn, priorFence: one.fence } as const;
+  const { assignmentId } = one;
+  await reserveTurn(context, { projectId, assignmentId, fence: again, requestId: "adopt", adoption }, testRunRules);
   await count(one, one.fence.generation, 20);
   await count(one, again.generation, 7);
   await count(other, other.fence.generation, 500);
@@ -519,12 +525,36 @@ test("the owner sees agent time and tokens of an item, and how many turns have n
   assert.equal(spend.unavailableComponents.length, 2);
 
   // The runner of a run that was killed gave no slot back. The run's last fact is its end, not the moment of this look.
+  const causation = { variant: "root", correlationId: "root" } as const;
+  const end = { projectId, runId: silent.runId, workflowId: `run/${silent.runId}`, effectSeq: 1, causation } as const;
+  await recordRunTransition(
+    context,
+    { ...end, fromState: "requested", toState: "cancelled" },
+    () => ({ event: { type: "run_cancelled" } as const }),
+    testRunRules,
+    {
+      eventId: "silent-ends",
+      contexts: [{ kind: "run", id: silent.runId }],
+      labels: clean,
+      provenance: {
+        provenanceId: "silent-ends",
+        sourceKind: "unknown",
+        producer: project.actor,
+        parentRefs: [],
+        observedAt: now,
+        labels: clean,
+      },
+      causation,
+      servingBuild: "test",
+    },
+  );
   await asOwner(
-    `update public.run_fences set run_state=run_state||'{"tag":"cancelled"}'::jsonb where project_id=$1 and run_id=$2`,
+    "update public.fact_feed set committed_at=now()-interval '5 minutes' where project_id=$1 and aggregate_id=$2",
     [projectId, silent.runId],
   );
   const after = await owner.getSpend(one.itemId, "own");
-  assert.ok((after.quantitiesByUnit.find(({ unit }) => unit === "agent_seconds")?.quantity ?? 0) <= seconds);
+  const ended = after.quantitiesByUnit.find(({ unit }) => unit === "agent_seconds")?.quantity ?? 0;
+  assert.ok(ended >= 3900 && ended < 3960, String(ended));
 
   await assert.rejects(member.getSpend(one.itemId, "own"), problem("access_denied"));
   await assert.rejects(owner.getSpend("item-none", "own"), problem("access_denied"));

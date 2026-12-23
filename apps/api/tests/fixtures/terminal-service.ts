@@ -308,6 +308,7 @@ export function terminalFixture(scenario: string) {
       "GetSpend",
       () => {
         if (scenario === "member") return undefined;
+        if (scenario === "usage-lost") throw new Error("The connection ends without an answer");
         const amounts = {
           "agent-at-work": { agent_seconds: 7_500, turns: 1, turns_without_tokens: 1 },
           closed: { agent_seconds: 840, turns: 3, turns_without_tokens: 0, ...TOKENS },

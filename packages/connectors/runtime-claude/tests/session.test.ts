@@ -221,6 +221,22 @@ describe("a result decides only what it says", () => {
       assert.equal(last?.type === "error" ? last.detail : last?.type, detail);
     });
 
+  // Why: a count that is left out must not look like zero, or the sum looks whole and is too small.
+  test("a missing count is missing in the usage as well", async () => {
+    const counts = { input_tokens: 1, cache_creation_input_tokens: 2, cache_read_input_tokens: 3, output_tokens: 4 };
+    for (const [name, left] of [
+      ["cache_creation_input_tokens", { cachedTokens: 3, outputTokens: 4 }],
+      ["cache_read_input_tokens", { outputTokens: 4 }],
+    ] as const) {
+      const usage = { ...counts, [name]: undefined };
+      const events = await play({ scenario: "result_override", result: { usage } });
+      assert.deepEqual(
+        events.find((event) => event.type === "usage"),
+        { type: "usage", ...left, quality: "exact" },
+      );
+    }
+  });
+
   // Why: each comes with a result that says success, so only the frame itself shows that something is wrong.
   for (const [scenario, detail] of [
     ["other_session", "session_mismatch"],

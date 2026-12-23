@@ -151,7 +151,8 @@ export const waitsForSlot = declare<[string], boolean>(
 
 /**
  * For how many seconds the item's runs have held a slot. A run that was killed never gives its slot back itself, so
- * once its stored state is final, its last fact is the end.
+ * once its stored state is final, its last fact is the end. That can be too early, because the end of a lost run is known
+ * to nobody. The times are the worker's, and a run counts only once its first session is assembled.
  */
 export const agentSeconds = declare<[string], number>(
   "callback",

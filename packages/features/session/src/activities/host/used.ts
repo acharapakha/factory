@@ -17,8 +17,9 @@ export function turnUsed(
   reports: readonly Reported[],
 ): TurnUsed | undefined {
   let [newInputTokens, cachedInputTokens, output] = [0, 0, 0];
-  for (const { inputTokens, cachedTokens = 0, outputTokens } of reports) {
-    if (inputTokens === undefined || outputTokens === undefined || cachedTokens > inputTokens) return undefined;
+  for (const { inputTokens, cachedTokens, outputTokens } of reports) {
+    if (inputTokens === undefined || cachedTokens === undefined || outputTokens === undefined) return undefined;
+    if (cachedTokens > inputTokens) return undefined;
     newInputTokens += inputTokens - cachedTokens;
     cachedInputTokens += cachedTokens;
     output += outputTokens;
@@ -32,5 +33,24 @@ export function turnUsed(
     newInputTokens,
     cachedInputTokens,
     outputTokens: output,
+  };
+}
+
+/**
+ * Keeps and sends what a finished turn used, and returns at once: finished work neither waits for its numbers nor fails
+ * for them. What has not arrived when the process stops is lost, and the item then says that a turn is not counted.
+ */
+export function usageRecorder<T extends Reported>(options: {
+  readonly keep: (journalId: string, usage: readonly T[]) => Promise<void>;
+  readonly send: (used: TurnUsed) => Promise<unknown>;
+  readonly report: (line: string) => void;
+}) {
+  const { keep, send, report } = options;
+  return (execution: Pick<TurnExecution, "logicalTurn" | "fence">, usage: readonly T[], journalId: string): void => {
+    const failed = (what: string) => () =>
+      report(`The tokens of a turn of run ${execution.fence.runId} could not be ${what}`);
+    void keep(journalId, usage).catch(failed("written to this machine's disk"));
+    const used = turnUsed(execution, usage);
+    if (used) void send(used).catch(failed("stored"));
   };
 }
