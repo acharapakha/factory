@@ -140,12 +140,22 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 `./activities` exports `sessionActivities(options)`. It takes every dependency as an argument and returns the validated handlers of one project. Each write calls one stored function in one transaction. The runs and channel domains hold the rules.
 
 - `context` is the project's resolved storage scope. `service` names the worker and build recorded with each fact.
-- `files.readJournal(journalId)` returns the journal file as the host wrote it. `files.readSummary(journalId, digest)` returns the change summary stored under the digest in the seal. Return `undefined` when a file is not there, and the call is repeated. Worker and host must share these files.
+- `files.readJournal(journalId)` returns the journal file as the host wrote it. `files.readSummary(journalId, digest)` returns the change summary stored under the digest in the seal. Return `undefined` when a file is not there. The call is repeated for five minutes and then fails for good with `journal_not_found` or `summary_not_found`, which ends the run. Worker and host must share these files.
 - `tokenLifetimeMs` bounds a run token. A new attempt gets a new token.
-- `interruption(request)` answers what the stored command, cancel or fence named by the request asked for: a stop, a cancel, a fence with its reason or a resume. The request itself doesn't say. Without an answer the transition is refused with `invalid_request`.
-- `session.prepareCommit.v1` checks the live reservation, the batch and the seal, stores the change summary, and derives the command from the journal. The checkpoint ID depends only on the turn. `session.commitTurn.v1` reads the seal again.
+- `interruption(request)` answers what the stored command, cancel or fence named by the request asked for: a stop, a cancel, a fence with its reason, a resume or a successor. The request itself doesn't say. Without an answer the transition is refused with `invalid_request` before anything is recorded, so every fence signal needs its `causeRef`. A cancel by Temporal names the run itself and needs no lookup.
+- `session.prepareCommit.v1` checks the live reservation, the batch and the seal, and derives the command from the journal. It stores nothing. The change summary is stored with the commit. It refuses a journal that this attempt neither wrote nor took over. The checkpoint ID covers the turn and the seal, so `session.commitTurn.v1` can't store another completion than the prepared one.
 - A turn that waits, asks for approval or posts messages is refused before anything is written.
-- A new attempt commits a journal that the lost one sealed, under the same turn number. Nothing runs again.
+- Nothing sends messages between runs yet, so a run ends without unread ones and needs no hand-over. A redirect is refused with `invalid_request`.
+- A repeated call gets its stored answer first, before any file or fact is looked up.
+- **A finished turn is committed once, or the run ends with a reason.** A new attempt commits a journal that the lost one sealed, under the same turn number, also after a second crash and at the recovery limit. A stop or fence that arrives before the commit comes after it. If storage is already fenced, the run ends with `attempt_superseded`.
+- A turn that was lost before it finished is given up with its stored reason. The next one has a new number and says that the agent may have seen the input. No turn continues in an old agent session.
+
+Known limits:
+
+- The workflow is a trusted caller. Apart from an interruption, a committed turn and the final result, which must be stored, the handlers take its word for the state it asks for.
+- The link to a predecessor run is not verified. No activity gets it.
+- A failed provision is always recorded as `provision_failed`. The outcome of the run has the exact cause.
+- A stop during a running turn gives the turn up, even if the host finishes it at that moment.
 
 `./activities` also exports `recordAssembly(host)`. It implements `session.recordAssembly.v1` for one project. It builds the session from the stage's pinned release, the item's stage and a settings snapshot. Before it returns the receipt, it writes two files to the project's file store as canonical JSON:
 

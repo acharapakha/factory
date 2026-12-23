@@ -259,3 +259,10 @@ export function recordActivityWith<Area extends object>(
 }
 
 export const recordActivity = recordActivityWith(() => ({}));
+
+/** The stored answer of an identical earlier call, or `undefined`. Changes nothing. */
+export async function priorAnswer(tx: Tx, { workflowId, effectSeq, operation, input }: Request) {
+  const [stored] = await tx.query(priorActivity, workflowId, effectSeq);
+  if (stored && (stored.operation !== operation || stored.digest !== digest(input).slice(7))) conflict();
+  return stored?.result;
+}

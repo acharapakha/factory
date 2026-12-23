@@ -1,6 +1,7 @@
 // The control activities on a real PostgreSQL, run by packages/platform-db/tests/postgres.sh after the storage proofs.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import type { Fence, TurnCommit } from "@acharapakha/factory-contracts";
 import type { AllActivities } from "@acharapakha/factory-contracts/temporal";
 import * as db from "@acharapakha/factory-platform-db";
@@ -24,12 +25,20 @@ const refused = (type: string) => (error: unknown) =>
   (error instanceof ApplicationFailure && error.type === type && error.nonRetryable === true) ||
   assert.fail(`${error}`);
 const turnsOf = ({ rows }: Project) =>
-  rows("select logical_turn_seq::int as seq, generation::int, reserved, checkpoint_id from public.turns order by 1");
+  rows(
+    "select logical_turn_seq::int as seq, generation::int, reserved, checkpoint_id, abandon_reason from public.turns order by 1",
+  );
 function answer<N extends keyof AllActivities>({ answers }: Project, name: N) {
   const inputs = answers.filter((a) => a.name === name);
   assert.ok(inputs.length, `${name} was not called`);
   return inputs.map((a) => a.input as Parameters<AllActivities[N]>[0]);
 }
+/** Walks the causes: the run ended because a call failed for good with this type. */
+const endedBy = (type: string) => (error: unknown) => {
+  for (let e = error; e instanceof Error; e = e.cause)
+    if (e instanceof ApplicationFailure && e.type === type) return true;
+  return assert.fail(`${error}`);
+};
 async function events({ context, f }: Project) {
   const page = await db.readLedger(context, 0, 100);
   return page.flatMap(({ aggregate, body }) =>
@@ -77,8 +86,8 @@ test("a journal sealed before the crash is committed by the next attempt and not
   assert.ok(await db.readChangeSummary(p.context, p.f.start.itemId, head));
 });
 
-// Why: the turn number is part of every message and evidence key of the turn.
-test("a turn with no journal is taken over under the same number", async () => {
+// Why: the lost attempt may have changed files, so nobody may take the second try for the first one.
+test("a turn lost without a finished journal is given up with its reason and starts again marked", async () => {
   const p = await project(database);
   const run = p.f.fakes["session.runTurn.v1"];
   assert.ok(run);
@@ -90,13 +99,40 @@ test("a turn with no journal is taken over under the same number", async () => {
   const { result } = await lab.run(p.f);
   assert.equal(result.variant, "completed");
   assert.deepEqual(
-    p.f.executions.map((e) => [e.logicalTurn.logicalTurnSeq, e.fence.generation]),
+    p.f.executions.map((e) => [e.logicalTurn.logicalTurnSeq, e.fence.generation, e.possiblySeen]),
     [
-      [1, 1],
-      [1, 2],
+      [1, 1, false],
+      [2, 2, true],
     ],
   );
-  assert.deepEqual((await turnsOf(p)).length, 1);
+  assert.deepEqual(
+    (await turnsOf(p)).map((row) => [row.seq, row.reserved, row.abandon_reason, row.checkpoint_id !== null]),
+    [
+      [1, false, "fresh_rehydration", false],
+      [2, false, null, true],
+    ],
+  );
+  assert.deepEqual((await events(p)).slice(3, 7), ["turn_reserved", "turn_lost", "attempt_started", "turn_committed"]);
+});
+
+// Why: a finished turn needs no recovery, so a spent limit must not throw it away. Unfinished work ends the run.
+test("at the recovery limit a sealed turn is still committed, and an unfinished one ends the run", async () => {
+  for (const finished of [true, false]) {
+    const p = await project(database);
+    p.f.snapshot.values["run.max_recoveries"] = 0;
+    p.f.fakes["session.runTurn.v1"] = async (execution) => {
+      p.f.executions.push(execution);
+      if (finished) p.host.seal(execution, { wipCommit: head });
+      return lost();
+    };
+    const { result } = await lab.run(p.f);
+    const { runId } = p.f.start;
+    if (finished) assert.equal(result.variant, "completed");
+    else assert.deepEqual(result, { variant: "failed", runId, cause: "recovery_exhausted" });
+    assert.equal(p.f.executions.length, 1);
+    const [row] = await turnsOf(p);
+    assert.deepEqual([row?.reserved, row?.checkpoint_id !== null], [false, finished]);
+  }
 });
 
 // Why: a worker that was only slow must not write into the run that replaced it.
@@ -104,54 +140,88 @@ test("an attempt that comes late is refused everywhere and changes nothing", asy
   const p = await project(database);
   const run = p.f.fakes["session.runTurn.v1"];
   assert.ok(run);
-  const late = async (old: Fence) => {
+  let prepared: TurnCommit | undefined;
+  let restore = () => {};
+  const late = async (old: Fence, current: Fence) => {
+    const { control } = p;
+    const stale = refused("attempt_superseded");
     const [reservation] = answer(p, "session.reserveTurn.v1");
     const [token] = answer(p, "session.bindRunToken.v1");
+    const [fencing] = answer(p, "session.fenceAttempt.v1");
+    const [transition] = answer(p, "session.recordTransition.v1");
     const [first] = p.f.executions;
-    assert.ok(reservation && token && first && token.fence.attemptId === old.attemptId);
+    assert.ok(reservation && token && fencing && transition && first && prepared);
     const { logicalTurn, batchId } = first;
-    const { result } = p.host.seal(first, { wipCommit: head });
+    const { result } = p.host.seal(first, { wipCommit: "c".repeat(40) });
     assert.ok(result.variant === "completed");
     const { journalRef, journalDigest } = result;
-    const stale = refused("attempt_superseded");
-    const { control } = p;
+    const facts = async () => [
+      await turnsOf(p),
+      await p.rows("select head_revision from public.change_summaries"),
+      await db.readRunState(p.context, p.f.start.runId),
+      await events(p),
+    ];
+    const before = await facts();
     await assert.rejects(control["session.reserveTurn.v1"](reservation), stale);
     await assert.rejects(control["session.bindRunToken.v1"](token), stale);
+    for (const fence of [old, current])
+      await assert.rejects(
+        control["session.prepareCommit.v1"]({ logicalTurn, fence, batchId, journalRef, journalDigest }),
+        stale,
+      );
+    const abandon = { logicalTurn, fence: old, event: "nothing_presented" } as const;
+    await assert.rejects(control["session.abandonTurn.v1"](abandon), refused("IDEMPOTENCY_CONFLICT"));
+    await assert.rejects(control["session.commitTurn.v1"](prepared), refused("IDEMPOTENCY_CONFLICT"));
+    restore();
+    await assert.rejects(control["session.commitTurn.v1"](prepared), stale);
+    // These requests name no attempt. A repeat gets the first answer, and a new one must fit the stored state.
+    assert.deepEqual(await control["session.fenceAttempt.v1"](fencing), old);
     await assert.rejects(
-      control["session.prepareCommit.v1"]({ logicalTurn, fence: old, batchId, journalRef, journalDigest }),
-      stale,
+      control["session.recordTransition.v1"]({ ...transition, effectSeq: 1000 }),
+      refused("stale_revision"),
     );
-    await assert.rejects(
-      control["session.abandonTurn.v1"]({ logicalTurn, fence: old, event: "nothing_presented" }),
-      stale,
-    );
-    const command: TurnCommit = {
-      ...(await control["session.prepareCommit.v1"]({
+    const { checkpointId } = prepared;
+    await assert.rejects(control["session.readTurn.v1"]({ logicalTurn, checkpointId }), refused("invalid_request"));
+    assert.deepEqual(await facts(), before);
+  };
+  p.f.fakes["session.runTurn.v1"] = async (execution) => {
+    const { logicalTurn, fence, batchId } = execution;
+    if (p.f.executions.length === 0) {
+      p.f.executions.push(execution);
+      // It finished and prepared, but nobody can read its journal while it is replaced.
+      const { result } = p.host.seal(execution, { wipCommit: head });
+      assert.ok(result.variant === "completed");
+      const { journalRef, journalDigest } = result;
+      prepared = await p.control["session.prepareCommit.v1"]({
         logicalTurn,
-        fence: { ...old, attemptId: p.f.executions[1]?.fence.attemptId ?? old.attemptId, generation: 2 },
+        fence,
         batchId,
         journalRef,
         journalDigest,
-      })),
-      fence: old,
-    };
-    await assert.rejects(control["session.commitTurn.v1"](command), stale);
-  };
-  p.f.fakes["session.runTurn.v1"] = async (execution) => {
-    if (p.f.executions.length === 0) {
-      p.f.executions.push(execution);
+      });
+      // Work that is given up must not count as the run's change.
+      assert.deepEqual(await p.rows("select from public.change_summaries"), []);
+      const journal = p.host.journals.get(journalRef) ?? assert.fail();
+      const summary = p.host.summaries.get(journalRef) ?? assert.fail();
+      restore = () => {
+        p.host.journals.set(journalRef, journal);
+        p.host.summaries.set(journalRef, summary);
+      };
+      p.host.journals.delete(journalRef);
       return lost();
     }
     const done = await run(execution);
     const [first] = p.f.executions;
     assert.ok(first);
-    await late(first.fence);
+    await late(first.fence, fence);
     return done;
   };
   const { result } = await lab.run(p.f);
   assert.equal(result.variant, "completed");
-  const [row] = await turnsOf(p);
-  assert.deepEqual([row?.seq, row?.generation, row?.reserved], [1, 2, false]);
+  assert.deepEqual(
+    (await turnsOf(p)).map((row) => row.checkpoint_id !== null),
+    [false, true],
+  );
 });
 
 // Why: the request doesn't say which command came, and a guess would record a stop as a cancel.
@@ -185,6 +255,205 @@ test("a cancel during a turn is recorded as what the stored command says", async
   assert.deepEqual((await events(p)).slice(-2), ["run_cancelled", "interrupt_confirmed"]);
   const [row] = await p.rows("select reserved, abandon_reason from public.turns");
   assert.deepEqual(row, { reserved: false, abandon_reason: "stop_or_cancel" });
+});
+
+// Why: the turn is finished and paid for, so a command that arrives before its commit must not make it run again.
+for (const command of ["stop", "revoke"] as const)
+  for (const adopted of [false, true])
+    test(`a ${command} before the commit of a ${adopted ? "taken over" : "finished"} turn comes after it`, async () => {
+      const resumed = crypto.randomUUID();
+      const p = await project(database, {
+        interruption: async ({ commandKey }) => {
+          if (commandKey === resumed) return { type: "resume_explicit" };
+          return command === "stop" ? { type: "stop_authorized" } : { type: "run_fenced", reason: "revoked" };
+        },
+      });
+      const { projectId } = p.f.start;
+      const send = () =>
+        command === "stop"
+          ? lab
+              .handle(p.f)
+              .signal("session.runCommand.v1", { projectId, kind: "stop", commandKey: crypto.randomUUID() })
+          : lab.handle(p.f).signal("session.runFenced.v1", { projectId, reason: "revoked", causeRef: "revocation" });
+      p.f.fakes["session.runTurn.v1"] = async (execution) => {
+        p.f.executions.push(execution);
+        const { result } = p.host.seal(execution, { wipCommit: head });
+        return adopted ? lost() : result;
+      };
+      const step = adopted ? "session.reserveTurn.v1" : "session.prepareCommit.v1";
+      const run = p.f.fakes[step];
+      const record = p.f.fakes["session.recordTransition.v1"];
+      assert.ok(run && record);
+      const signalled = async (request: never) => {
+        const output = await run(request);
+        if (!adopted || "adoption" in request) await send();
+        return output;
+      };
+      Reflect.set(p.f.fakes, step, signalled);
+      p.f.fakes["session.recordTransition.v1"] = async (request) => {
+        const receipt = await record(request);
+        if (request.toState === "stopped")
+          await lab.handle(p.f).signal("session.runCommand.v1", { projectId, kind: "resume", commandKey: resumed });
+        return receipt;
+      };
+      const { result } = await lab.run(p.f);
+      assert.equal(result.variant, "completed");
+      assert.equal(p.f.executions.length, 1);
+      const [row, ...others] = await turnsOf(p);
+      assert.deepEqual([row?.seq, row?.reserved, others.length], [1, false, 0]);
+      assert.ok(row?.checkpoint_id);
+      const told = command === "stop" ? "stop_authorized" : "run_fenced";
+      assert.deepEqual((await events(p)).slice(-4), [
+        "turn_committed",
+        told,
+        "resume_explicit",
+        "task_result_submitted",
+      ]);
+    });
+
+// Why: storage can be fenced before the workflow hears of it. The result can't be stored then, and a resume would
+// do the work again.
+test("a run whose finished turn can't be committed any more ends and says why", async () => {
+  const p = await project(database, { interruption: async () => ({ type: "run_fenced", reason: "revoked" }) });
+  const { projectId, runId } = p.f.start;
+  p.f.fakes["session.runTurn.v1"] = async (execution) => {
+    p.f.executions.push(execution);
+    p.host.seal(execution, { wipCommit: head });
+    return lost();
+  };
+  const reserve = p.f.fakes["session.reserveTurn.v1"];
+  assert.ok(reserve);
+  p.f.fakes["session.reserveTurn.v1"] = async (request) => {
+    const turn = await reserve(request);
+    if (request.adoption) {
+      const fenced = { variant: "fence", fenceReason: "revoked", projectId, runId } as const;
+      await p.control["session.fenceAttempt.v1"]({ ...fenced, requestId: crypto.randomUUID() });
+      await lab.handle(p.f).signal("session.runFenced.v1", { projectId, reason: "revoked", causeRef: "revocation" });
+    }
+    return turn;
+  };
+  await assert.rejects(lab.run(p.f), endedBy("attempt_superseded"));
+  assert.equal(p.f.executions.length, 1);
+  const rows = await turnsOf(p);
+  assert.deepEqual(
+    rows.map((row) => [row.reserved, row.abandon_reason, row.checkpoint_id]),
+    [[false, "stop_or_cancel", null]],
+  );
+});
+
+// Why: a disk may be slow or restart, but a file that never comes must not hold the run and its slot for ever.
+for (const file of ["journal", "summary"] as const)
+  test(`a ${file} that comes late is committed, and one that never comes ends the run`, async () => {
+    for (const missing of [3, Number.POSITIVE_INFINITY]) {
+      let reads = 0;
+      const late = <T>(kind: typeof file, value: T) => (kind === file && ++reads <= missing ? undefined : value);
+      const p: Project = await project(database, {
+        files: {
+          readJournal: async (id) => late("journal", p.host.journals.get(id)),
+          readSummary: async (id) => late("summary", p.host.summaries.get(id)),
+        },
+      });
+      if (missing === 3) assert.equal((await lab.run(p.f)).result.variant, "completed");
+      else await assert.rejects(lab.run(p.f), endedBy(`${file}_not_found`));
+      assert.ok(reads > 3 && reads < 30);
+      assert.equal(p.f.executions.length, 1);
+      const [row] = await turnsOf(p);
+      assert.equal(row?.checkpoint_id !== null, missing === 3);
+      if (missing !== 3) assert.ok(p.f.releases.length);
+    }
+  });
+
+// Why: a reply can be lost after the write. By then the files, the command and the run's old state may be gone.
+test("every repeated call gets its first answer after the run has moved on and its files are gone", async () => {
+  let known = true;
+  const p = await project(database, {
+    interruption: async () => (known ? { type: "stop_authorized" } : undefined),
+  });
+  let turns = 0;
+  p.f.fakes["session.runTurn.v1"] = async (execution) => {
+    p.f.executions.push(execution);
+    if (++turns === 1) return p.host.seal(execution, { turnOutcome: "continue", wipCommit: head }).result;
+    const { result } = p.host.seal(execution, { wipCommit: head });
+    return turns === 2 ? lost() : result;
+  };
+  await lab.run(p.f);
+  assert.equal(p.f.executions.length, 2);
+  p.host.journals.clear();
+  p.host.summaries.clear();
+  known = false;
+  const repeated = [
+    "session.recordTransition.v1",
+    "session.commitTurn.v1",
+    "session.reserveTurn.v1",
+    "session.fenceAttempt.v1",
+    "session.readTurn.v1",
+  ];
+  const current = (await db.readRunState(p.context, p.f.start.runId))?.fence;
+  let adoptions = 0;
+  for (const { name, input, output } of [...p.answers]) {
+    if (!repeated.includes(name) || !input || typeof input !== "object") continue;
+    // A call of a replaced attempt is refused instead.
+    if ("fence" in input && !isDeepStrictEqual(input.fence, current)) continue;
+    const run: (input: unknown) => Promise<unknown> = Reflect.get(p.control, name);
+    assert.deepEqual(await run(input), output, name);
+    if ("adoption" in input) adoptions++;
+  }
+  assert.equal(adoptions, 1);
+});
+
+// Why: a cancel that arrives while a stop is under way must win, or the run stays stopped for ever.
+test("a cancel during stopping is kept, and an unexplained one is refused before it is recorded", async () => {
+  const cancel = crypto.randomUUID();
+  const stop = crypto.randomUUID();
+  const stopping = Promise.withResolvers<void>();
+  const p: Project = await project(database, {
+    interruption: async ({ commandKey }) =>
+      commandKey === stop ? { type: "stop_authorized" } : commandKey === cancel ? { type: "run_cancelled" } : undefined,
+  });
+  const { projectId, runId } = p.f.start;
+  p.f.fakes["session.runTurn.v1"] = async (execution) => {
+    await lab.handle(p.f).signal("session.runCommand.v1", { projectId, kind: "stop", commandKey: stop });
+    await stopping.promise;
+    return completion(execution);
+  };
+  const record = p.f.fakes["session.recordTransition.v1"];
+  assert.ok(record);
+  p.f.fakes["session.recordTransition.v1"] = async (request) => {
+    const receipt = await record(request);
+    if (request.toState === "stopping" && request.fromState === "in_turn") {
+      stopping.resolve();
+      const before = await db.readRunState(p.context, runId);
+      const same = { ...request, fromState: "stopping", effectSeq: 1000, commandKey: crypto.randomUUID() } as const;
+      await assert.rejects(p.control["session.recordTransition.v1"](same), refused("invalid_request"));
+      assert.deepEqual(await db.readRunState(p.context, runId), before);
+      await lab.handle(p.f).signal("session.runCommand.v1", { projectId, kind: "cancel", commandKey: cancel });
+    }
+    return receipt;
+  };
+  assert.equal((await lab.run(p.f)).result.variant, "cancelled");
+  assert.deepEqual((await events(p)).slice(-3), ["stop_authorized", "run_cancelled", "interrupt_confirmed"]);
+});
+
+// Why: the fence stays live after a clean end, so only the run's end can take the gateway away from the sandbox.
+test("the token of an ended run opens nothing, and no new one can be bound", async () => {
+  const p = await project(database);
+  const seen: unknown[] = [];
+  const run = p.f.fakes["session.runTurn.v1"];
+  assert.ok(run);
+  p.f.fakes["session.runTurn.v1"] = async (execution) => {
+    const [token] = answer(p, "session.bindRunToken.v1");
+    assert.ok(token);
+    seen.push(await db.checkRunTokenBinding(p.context, token));
+    return run(execution);
+  };
+  await lab.run(p.f);
+  const [token] = answer(p, "session.bindRunToken.v1");
+  assert.ok(token);
+  seen.push(await db.checkRunTokenBinding(p.context, token));
+  assert.deepEqual(seen, ["bound", "unbound"]);
+  assert.equal(await database.store.lookupRunToken(token.tokenHash), undefined);
+  const next = { ...token, tokenHash: `sha256:${"9".repeat(64)}` as const };
+  await assert.rejects(p.control["session.bindRunToken.v1"](next), refused("attempt_superseded"));
 });
 
 /** The steps of the workflow up to the sealed turn, without Temporal. */
@@ -235,6 +504,91 @@ function steps(p: Project) {
   return { fence, assemble, sealed };
 }
 
+// Why: a crash can hit the attempt that took a finished turn over. The journal is still the first one's.
+test("a finished turn outlives a second crash, and only its own attempt and seal count", async () => {
+  const p = await project(database);
+  const { control, context } = p;
+  const { projectId, runId, assignmentId } = p.f.start;
+  const { fence, assemble, sealed } = steps(p);
+  const [a, stale] = [await fence(), refused("attempt_superseded")];
+  await assemble(a);
+  const request = await sealed(a);
+  const { logicalTurn, batchId, journalRef, journalDigest } = request;
+  const original = p.host.journals.get(journalRef) ?? assert.fail();
+  const { execution } = JSON.parse(original);
+
+  const b = await fence();
+  const read = { projectId, runId, logicalTurn, originalAttemptId: a.attemptId, fence: b };
+  const given = { batchId, turnContentDigest: execution.turnContentDigest };
+  const superseded = { code: "attempt_superseded" };
+  assert.deepEqual(await db.readTurnOrigin(context, read), given);
+  await assert.rejects(db.readTurnOrigin(context, { ...read, fence: a }), superseded);
+  await assert.rejects(db.readTurnOrigin(context, { ...read, originalAttemptId: b.attemptId }), superseded);
+
+  const take = { projectId, assignmentId };
+  const adoption = { variant: "adopt_completed_journal", turn: logicalTurn, priorFence: a, journalDigest } as const;
+  const native = { variant: "adopt_native_resume", turn: logicalTurn, priorFence: a } as const;
+  const reserve = control["session.reserveTurn.v1"];
+  await assert.rejects(
+    reserve({ ...take, requestId: crypto.randomUUID(), fence: b, adoption: native }),
+    /only from its completed journal/,
+  );
+  assert.deepEqual(await reserve({ ...take, requestId: crypto.randomUUID(), fence: b, adoption }), logicalTurn);
+  const c = await fence();
+  // The second attempt only took the turn over. "Missing" would make the finished turn run again.
+  await assert.rejects(db.readTurnOrigin(context, { ...read, fence: c, originalAttemptId: b.attemptId }), superseded);
+  assert.deepEqual(await db.readTurnOrigin(context, { ...read, fence: c }), given);
+  const again = { ...adoption, priorFence: b };
+  assert.deepEqual(await reserve({ ...take, requestId: crypto.randomUUID(), fence: c, adoption: again }), logicalTurn);
+
+  // Another completion under the same journal name is not the one that was taken over.
+  const prepare = control["session.prepareCommit.v1"];
+  const other = p.host.seal(execution, { wipCommit: "c".repeat(40) }).record;
+  await assert.rejects(prepare({ ...request, fence: c, journalDigest: other.digest }), stale);
+  assert.deepEqual(await p.rows("select from public.change_summaries"), []);
+
+  p.host.journals.set(journalRef, original);
+  p.host.summaries.set(journalRef, { ...(p.host.summaries.get(journalRef) ?? assert.fail()), headRevision: head });
+  const command = await prepare({ ...request, fence: c });
+  await control["session.commitTurn.v1"](command);
+  assert.deepEqual(
+    (await turnsOf(p)).map((row) => [row.seq, row.generation, row.checkpoint_id]),
+    [[1, 3, command.checkpointId]],
+  );
+});
+
+// Why: "never presented" lets a run start the turn again, so only a turn without a batch may give it.
+test("only a turn that was never given to its attempt has no origin", async () => {
+  const p = await project(database);
+  const { projectId, runId, assignmentId } = p.f.start;
+  const { fence, assemble } = steps(p);
+  const a = await fence();
+  await assemble(a);
+  const requestId = crypto.randomUUID();
+  const logicalTurn = await p.control["session.reserveTurn.v1"]({ requestId, projectId, assignmentId, fence: a });
+  const read = { projectId, runId, logicalTurn, originalAttemptId: a.attemptId, fence: await fence() };
+  assert.equal(await db.readTurnOrigin(p.context, read), undefined);
+});
+
+// Why: a run that ends with a result nobody stored would ship nothing, or something else.
+test("a run completes only with the result of its own committed turn", async () => {
+  const p = await project(database);
+  let checked = 0;
+  const record = p.f.fakes["session.recordTransition.v1"];
+  assert.ok(record);
+  p.f.fakes["session.recordTransition.v1"] = async (request) => {
+    if (request.toState === "completed")
+      for (const causeRef of ["invented", String((await turnsOf(p))[0]?.checkpoint_id)]) {
+        const invented = { ...request, causeRef, effectSeq: 1000 };
+        await assert.rejects(p.control["session.recordTransition.v1"](invented), refused("invalid_request"));
+        checked++;
+      }
+    return record(request);
+  };
+  assert.equal((await lab.run(p.f)).result.variant, "completed");
+  assert.equal(checked, 2);
+});
+
 // Why: a commit under a lost seal, for another batch or with an open question would be believed for ever.
 test("a journal that isn't the sealed one, or that asks something, is refused before anything is written", async () => {
   for (const asks of ["waiting_for", "approval_requested", "message"] as const) {
@@ -261,27 +615,39 @@ test("a journal that isn't the sealed one, or that asks something, is refused be
   await assert.rejects(prepare({ ...request, journalDigest: `sha256:${"0".repeat(64)}` }), other);
   p.host.journals.set(journalRef, changed);
   await assert.rejects(prepare(request), other);
+  // A journal of this turn, properly sealed, but for a batch that was never bound.
+  const { execution } = JSON.parse(raw);
+  const unbound = p.host.seal({ ...execution, batchId: "other" }, { wipCommit: head }).record;
+  await assert.rejects(prepare({ ...request, batchId: "other", journalDigest: unbound.digest }), other);
   p.host.journals.set(journalRef, raw);
   p.host.summaries.set(journalRef, { ...summary, commitCount: 2 });
-  await assert.rejects(prepare(request), other);
-  // A file store that is away for a while is no refusal: the workflow repeats the call.
-  p.host.summaries.delete(journalRef);
-  await assert.rejects(prepare(request), { message: "summary_not_found" });
-  assert.deepEqual(await p.rows("select from public.change_summaries"), []);
-
-  p.host.summaries.set(journalRef, summary);
   const command = await prepare(request);
   const commit = p.control["session.commitTurn.v1"];
+  await assert.rejects(commit(command), other);
+  p.host.summaries.set(journalRef, summary);
   await assert.rejects(commit({ ...command, checkpointId: "other" }), other);
   p.host.journals.set(journalRef, changed);
   await assert.rejects(commit(command), other);
+  // A valid journal of the same attempt and batch, but not the completion that was prepared.
+  p.host.seal(execution, { turnOutcome: "continue", wipCommit: head });
+  await assert.rejects(commit(command), other);
   const [row] = await turnsOf(p);
   assert.deepEqual([row?.reserved, row?.checkpoint_id], [true, null]);
+  assert.deepEqual(await p.rows("select from public.change_summaries"), []);
 });
 
 // Why: two workers can hold the same commit after a timeout, and a new attempt can start in between.
-test("of two commits one is stored, and a new attempt lets a whole one through or none", async () => {
-  const p = await project(database);
+test("of two commits one is stored, and a new attempt lets a whole one through or none", async (t) => {
+  let onRead = () => {};
+  const p: Project = await project(database, {
+    files: {
+      readJournal: async (id) => {
+        onRead();
+        return p.host.journals.get(id);
+      },
+      readSummary: async (id) => p.host.summaries.get(id),
+    },
+  });
   const { control } = p;
   const { fence, assemble, sealed } = steps(p);
   let current = await fence();
@@ -294,7 +660,15 @@ test("of two commits one is stored, and a new attempt lets a whole one through o
 
     const request = await sealed(current);
     const command = await control["session.prepareCommit.v1"](request);
-    const [commit, next] = await Promise.allSettled([control["session.commitTurn.v1"](command), fence()]);
+    // The first two rounds fix the order, so both ends are always proved. In the others the new attempt starts when
+    // the commit reads its journal, just before the transaction.
+    const read = Promise.withResolvers<void>();
+    onRead = read.resolve;
+    const early = i === 0 ? await fence() : undefined;
+    const committing = control["session.commitTurn.v1"](command);
+    const replaced = early ?? (i === 1 ? committing : read.promise).then(fence);
+    const [commit, next] = await Promise.allSettled([committing, replaced]);
+    onRead = () => {};
     assert.ok(next.status === "fulfilled");
     const { logicalTurn, fence: priorFence, journalDigest } = request;
     if (commit.status === "rejected") {
@@ -303,6 +677,11 @@ test("of two commits one is stored, and a new attempt lets a whole one through o
       const { projectId, assignmentId } = logicalTurn;
       const adoption = { variant: "adopt_completed_journal", turn: logicalTurn, priorFence, journalDigest } as const;
       const take = { requestId: crypto.randomUUID(), projectId, assignmentId, fence: next.value, adoption };
+      const wrong = {
+        ...take,
+        adoption: { ...adoption, journalDigest: `sha256:${"0".repeat(64)}` as const },
+      };
+      await assert.rejects(control["session.reserveTurn.v1"](wrong), refused("invalid_request"));
       assert.deepEqual(await control["session.reserveTurn.v1"](take), logicalTurn);
       const again = await control["session.prepareCommit.v1"]({ ...request, fence: next.value });
       assert.equal(again.checkpointId, command.checkpointId);
@@ -315,5 +694,7 @@ test("of two commits one is stored, and a new attempt lets a whole one through o
   }
   const stored = await turnsOf(p);
   assert.equal(new Set(stored.map((row) => row.checkpoint_id)).size, races * 2);
-  assert.equal(kept.committed + kept.superseded, races);
+  assert.equal(stored.length, races * 2);
+  assert.ok(kept.committed && kept.superseded);
+  t.diagnostic(`committed ${kept.committed}, taken over ${kept.superseded}`);
 });

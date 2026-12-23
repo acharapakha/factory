@@ -50,7 +50,11 @@ export class Turn {
     return loss;
   }
 
-  async present(io: ReturnType<typeof declaredCalls>, interrupted: () => boolean): Promise<TurnExecution | undefined> {
+  async present(
+    io: ReturnType<typeof declaredCalls>,
+    interrupted: () => boolean,
+    unfinished: boolean,
+  ): Promise<TurnExecution | undefined> {
     const { turn: logicalTurn, fence } = this.state;
     const key = { logicalTurn, fence };
     const scan = await io.scanMailbox({ variant: "turn_start", ...key });
@@ -77,7 +81,8 @@ export class Turn {
       objectiveRef,
       turnContentDigest: shown.turnContentDigest,
       deliveryIds: shown.variant === "presented" ? shown.presentedDeliveryIds : [],
-      possiblySeen: this.adopted || batch.possiblySeen || (shown.variant === "objective_only" && shown.possiblySeen),
+      possiblySeen:
+        unfinished || this.adopted || batch.possiblySeen || (shown.variant === "objective_only" && shown.possiblySeen),
       abandonedStagedRequests: scan.abandonedStagedRequests,
     };
   }

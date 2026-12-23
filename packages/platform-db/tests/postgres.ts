@@ -4185,20 +4185,30 @@ test("assemblies pin run identity, launch content and per-head change summaries"
     labels: clear,
   };
   const logicalTurn = await reserve("summary");
-  const turn = { logicalTurn, fence: base.fence };
-  await assert.rejects(session.recordChangeSummary(ctx, turn, { ...summary, baseRevision: "stale" }), /STALE_BASE/);
-  const hash = await session.recordChangeSummary(ctx, turn, summary);
-  assert.equal(await session.recordChangeSummary(ctx, turn, summary), hash);
-  await assert.rejects(
-    session.recordChangeSummary(ctx, turn, { ...summary, diffDigest: digest("changed") }),
-    /IDEMPOTENCY_CONFLICT/,
-  );
-  assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
+  const { batch, command } = turnInput(logicalTurn, base.fence);
+  await session.bindBatch(ctx, { logicalTurn, fence: base.fence }, batch, channelRules, digest("objective"));
+  const commit = (change?: typeof summary, c = command) => {
+    const { completion: open } = completion(command);
+    const result = { ...open, turnOutcome: "result", wipCommit: summary.headRevision } as const;
+    const prepared = { labels: clear, completion: result, resultRef: "result", ...(change && { summary: change }) };
+    return session.commitTurn(ctx, c, prepared, channelRules);
+  };
+  const saved = () => session.readChangeSummary(ctx, request.itemId, summary.headRevision);
+  await assert.rejects(commit(), /invalid_request/);
+  await assert.rejects(commit({ ...summary, headRevision: "c".repeat(40) }), /invalid_request/);
+  await assert.rejects(commit({ ...summary, baseRevision: "stale" }), /STALE_BASE/);
+  // This one fails only after the summary was written, and takes it back.
+  await assert.rejects(commit(summary, { ...command, evidenceIds: ["missing"] }), /Missing evidence/);
+  assert.equal(await saved(), undefined);
+  const head = async () =>
+    (await owner.query("select head_revision from public.runs where run_id=$1", [base.fence.runId])).rows[0]
+      ?.head_revision;
+  assert.equal(await head(), null);
+  const stored = await commit(summary);
+  assert.deepEqual(await commit(summary), stored);
+  assert.deepEqual(await saved(), summary);
   // The stage check finds the work of a run by this link.
-  assert.deepEqual(
-    (await owner.query("select head_revision from public.runs where run_id=$1", [base.fence.runId])).rows,
-    [{ head_revision: summary.headRevision }],
-  );
+  assert.equal(await head(), summary.headRevision);
   const foreign = (await repositories(t)).db;
   const other = await foreign.resolveScope(worker, p2);
   assert.ok(other.ok);
@@ -4462,7 +4472,8 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
   const turn = await reserve("original");
   const { command, batch } = turnInput(turn, base.fence);
   await session.bindBatch(ctx, commandForBatch(command), batch, channelRules, digest("objective"));
-  const { completion: result } = completion(command);
+  const { completion: open } = completion(command);
+  const result = { ...open, turnOutcome: "result", wipCommit: "c".repeat(40) } as const;
   const second = await bump("recovered");
   const journal = {
     variant: "found",
@@ -4515,18 +4526,17 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
     commitCount: 1,
     labels: clear,
   };
-  await session.recordChangeSummary(ctx, { logicalTurn: turn, fence }, summary);
-  assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
   const adopted = { ...command, fence };
+  const prepared = { labels: clear, completion: result, resultRef: "result", summary };
   await assert.rejects(
-    session.commitTurn(ctx, adopted, { labels: clear, completion: { ...result, usageRef: "changed" } }, channelRules),
+    session.commitTurn(ctx, adopted, { ...prepared, completion: { ...result, usageRef: "changed" } }, channelRules),
     /attempt_superseded/,
   );
   await assert.rejects(
     session.commitTurn(
       ctx,
       adopted,
-      { labels: clear, completion: { ...result, journalDigest: digest("wrong") } },
+      { ...prepared, completion: { ...result, journalDigest: digest("wrong") } },
       channelRules,
     ),
     /attempt_superseded/,
@@ -4535,7 +4545,8 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
   await owner.query("select public.raise_labels($1)", [
     JSON.stringify({ kind: "run", id: fence.runId, labels: marked, source: "source" }),
   ]);
-  const stored = await session.commitTurn(ctx, adopted, { labels: clear, completion: result }, channelRules);
+  const stored = await session.commitTurn(ctx, adopted, prepared, channelRules);
+  assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
   assert.deepEqual(stored.committedFence, fence);
   assert.deepEqual(stored.labels, marked);
 });

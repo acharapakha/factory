@@ -66,9 +66,11 @@ function runState(value: unknown): StoredRunState {
   }
   throw new Error("Invalid run state");
 }
+export const hasEnded = ({ tag }: Pick<StoredRunState, "tag">) =>
+  tag === "completed" || tag === "cancelled" || tag === "failed" || tag === "superseded";
 function decodeFence(row: Readonly<Record<string, unknown>>): Held {
   const { reason, terminal, attempt_id } = row;
-  const { tag } = runState(row.run_state);
+  const state = runState(row.run_state);
   const fence = { runId: row.run_id, generation: counter(row.generation), attemptId: row.prior_attempt_id };
   if (
     !C.validateFence(fence) ||
@@ -82,7 +84,7 @@ function decodeFence(row: Readonly<Record<string, unknown>>): Held {
     reason,
     terminal,
     active: attempt_id !== null,
-    ended: tag === "completed" || tag === "cancelled" || tag === "failed" || tag === "superseded",
+    ended: hasEnded(state),
   };
 }
 export const lockCreation = declare<[string], void>(
@@ -215,6 +217,17 @@ export const readTurn = declare<[string, number, string], StoredTurn>(
   `${turn} and checkpoint_id=$3`,
   decodeTurn,
 );
+/** The committed turn of this run that wrote the checkpoint or the result with this reference. */
+export const committedTurn = declare<[string, string], C.CommittedTurn>(
+  "callback",
+  `select checkpoint->'outcome' as outcome from public.turns
+ where run_id=$1 and (checkpoint_id=$2::varchar or checkpoint->'outcome'->>'resultRef'=$2::varchar)`,
+  ({ outcome }) => {
+    if (!C.validateCommittedTurn(outcome)) throw new Error("Invalid checkpoint");
+    return outcome;
+  },
+);
+export const endTokens = declare<[string], void>("callback", "select public.end_run_tokens($1)", () => {});
 export const adopt = declare<[string, number, number, string, string, Buffer | null], boolean>(
   "callback",
   `update public.turns set generation=$3,attempt_id=$4,lineage=$5,sealed_digest=$6
