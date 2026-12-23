@@ -1,5 +1,5 @@
 -- One project with its owner, its control service and two items whose checked change waits in the ship stage.
-\set project '''40000000-0000-4000-8000-000000000004'''
+\set project '''5a000000-0000-4000-8000-000000000001'''
 insert into public.projects values (:project, 1, 2, 1);
 insert into public.principals select sha256(convert_to(who, 'UTF8')), 1, 1 from (values
   ('{"actorId":"ship-owner","instanceId":"local","kind":"human"}'),

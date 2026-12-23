@@ -33,6 +33,7 @@ export { readItem, readStageOutputs, recordItemTransition } from "./repositories
 export type { Intent } from "./repositories/outbox.ts";
 export { type Reads, readApproval, readEffect, readTogether } from "./repositories/reads.ts";
 export { acceptCommand } from "./repositories/receipts.ts";
+export { listRelayProblems, pollRelay, type RelayAnswer, type RelayTargets, relayOnce } from "./repositories/relay.ts";
 export {
   type RuntimeProfile,
   type RuntimeReleaseInput,

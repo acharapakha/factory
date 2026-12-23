@@ -54,6 +54,9 @@ required.push(
   "step-up survives restart and refuses a regressing database clock",
   "step-up conformance: PostgreSQL",
   "approval reservations serialize per step and settle only on definite results",
+  "relay skips locks, polls missed wakes and fences expired claims",
+  "relay isolates dead contracts and requires evidence before retrying",
+  "relay recovers consumer results and commits receipts with delivery",
 );
 
 // Promote the session cases together so a partial run cannot certify this group.
