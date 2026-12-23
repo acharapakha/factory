@@ -948,6 +948,36 @@ for (const system of ["Linux", "macOS"])
     assert.ok(removed && !existsSync(join(f.root, "active.json")));
   });
 
+// The network has no container after a crash, so a clean-up of the engine takes it. The agent's private folders are still
+// there then, and only the sandbox user can delete them.
+test("a restarted worker empties the folders without the run's container and network", async (t) => {
+  const f = fixtureHost(t);
+  const live = engine(f);
+  const a = await f.open();
+  await a.ready();
+  Object.assign(live, { network: "", container: "" });
+  const { remove } = f.options.workspace;
+  const removing = Promise.withResolvers<void>();
+  f.options.workspace.remove = async () => {
+    removing.resolve();
+    return new Promise(() => {});
+  };
+  f.steps.length = 0;
+  void f.open();
+  await removing.promise;
+  assert.deepEqual(f.steps, ["empty", "remove-empty", "network"]);
+  assert.deepEqual(live, { network: "", container: "" });
+
+  // Killed again while the host removed them, the next worker must not mount folders that may be gone.
+  f.options.workspace.remove = remove;
+  f.steps.length = 0;
+  await f.open();
+  assert.deepEqual(f.steps, ["workspace"]);
+  assert.ok(!existsSync(join(f.root, "active.json")));
+  assert.deepEqual(f.errors, []);
+  await a.end();
+});
+
 // Without a proxy nothing could take the entry back either, and the host would refuse every later run.
 test("a repository with allowed hosts needs a proxy before anything is made", async (t) => {
   const f = fixtureHost(t);

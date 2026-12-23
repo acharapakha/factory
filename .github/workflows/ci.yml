@@ -86,7 +86,7 @@ jobs:
           }
           job local-stack 'deploy/local/|apps/migrate/|packages/platform-db/|\.github/dependabot\.yml$'
           # One of its tests installs this repository in a sandbox and runs all tests of the ports.
-          job images 'images/|apps/proxy/|packages/ports/|packages/connectors/(container-docker|workspace-clone)/|packages/features/session/src/activities/host/'
+          job images 'images/|apps/proxy/|packages/ports/|packages/connectors/(container-docker|workspace-clone)/|packages/features/session/(src/activities/host/|tests/host-fixture\.ts$)|scripts/session-host\.live\.ts$'
           job container-runtime 'images/|packages/ports/(src/container-runtime/|package\.json$)|packages/connectors/(container-docker/|package\.json$)'
 
   audit:
@@ -231,6 +231,8 @@ jobs:
       - run: node --test images/test/sandbox.test.ts
       - run: node --test images/test/workspace-tools.test.ts
       - run: node --test images/test/proxy.test.ts
+      # The session host with a stand-in for the provider's CLI: what a crash leaves is cleaned up.
+      - run: node --test scripts/session-host.live.ts
       - name: image size
         if: always()
         run: docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep '^sandbox-' | tee -a "$GITHUB_STEP_SUMMARY"

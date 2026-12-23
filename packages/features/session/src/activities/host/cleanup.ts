@@ -112,6 +112,14 @@ export class Resources {
             scope: { kind: "sandbox-network", runId: scope.runId, projectId: scope.projectId },
           };
       });
+    // The folders can hold what only the sandbox user can delete. Its container needs a network, and something else may
+    // have removed the run's own one since the crash.
+    if (restarting && !this.network && plan.folders === "made")
+      await this.step("network_failed", async () => {
+        const owner = { kind: "sandbox-network", projectId: scope.projectId, runId: scope.runId } as const;
+        const made = await containers.createNetwork({ operationId: this.operationId, scope: owner });
+        this.network = take(made, "network_failed");
+      });
     const { containerId, network, view } = this;
     if (containerId)
       await this.step("container_remove_failed", async () => {
@@ -120,6 +128,8 @@ export class Resources {
     if (network && plan.folders === "made" && (containerId || restarting))
       await this.step("empty_folders_failed", async () => {
         take(await emptyRunFolders(containers, { ...this.base, networkId: network.id }), "empty_failed");
+        // A next try has nothing left to empty, and may find the folders gone.
+        await this.folders("started");
       });
     const key = plan.proxyHash;
     if (key) await this.step("proxy_revoke_failed", () => publish(host, key));

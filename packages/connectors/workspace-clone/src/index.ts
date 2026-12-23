@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, rmdir, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
@@ -112,9 +112,13 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions): Workspace {
   }
   const badScope = () => invalid("scope", "each ID must be one safe path segment");
 
-  async function removeAll(paths: readonly string[]): Promise<WorkspaceResult<void>> {
+  async function removeAll(root: string, paths: readonly string[]): Promise<WorkspaceResult<void>> {
     try {
       for (const path of paths) await rm(path, { recursive: true, force: true });
+      // The run's own folder goes too, unless it holds something else.
+      await rmdir(root).catch((error) => {
+        if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(codeOf(error))) throw error;
+      });
       return { ok: true, value: undefined };
     } catch (error) {
       const code = codeOf(error);
@@ -151,7 +155,7 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions): Workspace {
         if (code === "EEXIST") return fail({ kind: "already_prepared" });
         failed = fail({ kind: "io", code });
       }
-      const removed = await removeAll(owned);
+      const removed = await removeAll(root, owned);
       return removed.ok ? failed : removed;
     },
 
@@ -166,7 +170,7 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions): Workspace {
         const code = codeOf(error);
         if (code !== "ENOENT") return fail({ kind: "io", code });
       }
-      return removeAll(place.owned);
+      return removeAll(place.root, place.owned);
     },
   };
 }
