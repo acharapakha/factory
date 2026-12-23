@@ -33,7 +33,7 @@ identifiers. It cannot supply a path, choose a login or assert a successful obse
 `./activities` exports `brokerActivities({ store, host, clock, repositories, ... })`.
 It returns the four validated activity handlers.
 `brokerStore(context, { resolve, access })` is the store on the project's database. Both functions read
-storage only through the `read` they receive. `publishedChange(texts, ticket, { title, body, branch })` lists where a change names its ticket, for the resolver's `published`, which the approval covers. `readShipment(body)` gives the ship gate the merge proof.
+storage only through the `read` they receive. `publishedChange(texts, ticket, { title, body, branch })` lists where a change names its ticket, for the resolver's `published`, which the approval covers. `pullRequestText(commits)` makes the title and text from the commit messages. A dispatch gives `resolve` the text its operation was approved with, to keep it. `readShipment(body)` gives the ship gate the merge proof.
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
 - `effect.dispatch.v1` checks one approved step and commits its reservation before calling the host.

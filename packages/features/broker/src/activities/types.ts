@@ -38,6 +38,7 @@ import type {
 } from "@acharapakha/factory-ports/code-host";
 
 import type { PublishedChange } from "./published.ts";
+import type { PullRequestText } from "./request-text.ts";
 
 export type BrokerHost = Pick<
   CodeHost,
@@ -113,8 +114,9 @@ export interface BrokerTransaction {
   /** Claim in project scope, rejecting a prior command for a different operation. */
   claim(proposal: EffectProposal): Promise<void>;
   /** Resolve the pinned proposal, rechecking current provenance and the mirror on this host.
-   * Keep openPr pinned to the original target even after a new PR has been proved. */
-  resolve(proposal: EffectProposal): Promise<ShipSource>;
+   * Keep openPr pinned to the original target even after a new PR has been proved.
+   * `recorded` is the text of the operation that is being carried out. It is kept, whatever a new proposal would say. */
+  resolve(proposal: EffectProposal, recorded?: PullRequestText): Promise<ShipSource>;
   /** Only the approval linked to this operation, under the same lock used for withdrawal. */
   lockApproval(approvalId: string): Promise<BrokerApproval | null>;
   /** Check current identity, fence, ACL, policy, cancellation and approver eligibility under lock. */

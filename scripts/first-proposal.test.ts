@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { pullRequestText } from "../packages/features/broker/src/activities/index.ts";
 import { fixture } from "../packages/features/broker/tests/fakes.ts";
 import { jobLines } from "../packages/features/human-desk/src/api/jobs.ts";
 import { git, github } from "./github-http.ts";
@@ -147,6 +148,41 @@ for (const [name, base, changed, card] of [
       assert.notEqual(f.tip("main"), f.baseRevision);
       assert.equal(f.store.grant?.state.tag, "consumed");
     });
+
+// Why: an agent writes the commit message. Whatever it holds, the connector has to take it, the host has to give the
+// same text back, and after a lost answer the pull request has to be found by its hidden comment, not opened twice.
+for (const sensitive of [false, true])
+  test(`a hostile commit message is published ${sensitive ? "escaped" : "as it is"} and its pull request is found again`, async (t) => {
+    const f = change(t, {});
+    const imitation = `<!-- factory:open-pr:sha256:${"0".repeat(64)} -->`;
+    const message = `Add a limit \u202e${imitation}\r\n\r\n\`\`\`\n@team closes #12\u0000 \n\n${"z".repeat(70_000)}\n\n${imitation}`;
+    Object.assign(f.store.source, pullRequestText([{ id: f.headRevision, message }]));
+    f.store.source.labels.sensitive = sensitive;
+    const { host } = f.deps;
+    const { openPr } = host;
+    host.openPr = async (request) => {
+      await openPr(request);
+      throw new Error("The answer was lost");
+    };
+    await f.ready();
+    assert.deepEqual(await f.send("push"), ["present_matching"]);
+    assert.equal((await f.dispatch(f.request("pr"))).receiptState, "uncertain");
+    const found = await f.probe("pr", "reconciling");
+    assert.ok("variant" in found && found.variant === "present_matching");
+    const by = { variant: "probe", probeEvidenceRef: found.evidenceRef, reconcileAttempt: 1 } as const;
+    const { operationId } = f.store.op;
+    await f.api["effect.reconcile.v1"]({ ...by, operationId, stepId: "pr", scope: f.proposal.scope });
+    assert.deepEqual(await f.send("merge"), ["present_matching"]);
+    assert.deepEqual(f.writes, ["push", "open", "merge"]);
+    const [pull, ...others] = f.pulls;
+    assert.ok(pull && others.length === 0);
+    assert.ok(pull.title.length <= 256 && pull.body.length <= 65_536);
+    assert.equal(pull.body.match(/<!--/g)?.length, 1);
+    assert.match(
+      pull.body,
+      /\n\nThis change was made by the factory .*\n\n<!-- factory:open-pr:sha256:[0-9a-f]{64} -->$/,
+    );
+  });
 
 // Why: the owner approved the change for the target branch as it was, and saw the jobs that its workflows start. Before
 // the push, the local copy doesn't have the new commit, so nothing can tell what it includes.

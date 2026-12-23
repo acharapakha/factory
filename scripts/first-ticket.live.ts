@@ -232,6 +232,13 @@ test("a ticket is worked on, approved and merged once, though the runner and the
     writes().map((line) => line.split(" ")[0]),
     ["push", "open", "merge"],
   );
+  // The words came from the commit, and are the ones that the card showed.
+  const { pulls } = JSON.parse(readFileSync(join(outside, "remote.json"), "utf8"));
+  const title = "Say hello to the world";
+  const words = "```\nSay hello to the world\n```\n\nThis change was made by the factory and approved by its owner.";
+  assert.partialDeepStrictEqual(pulls, [{ title, body: words }]);
+  assert.ok(shown.text.includes(`Pull request title: ${JSON.stringify(title)}\n`), shown.text);
+  assert.ok(shown.text.includes(`Pull request text: ${JSON.stringify(words)}\n`), shown.text);
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", join(outside, "repository.git"), ...args], { encoding: "utf8" });
   assert.equal(git("show", "main:greeting.txt"), "Hello, world\n");

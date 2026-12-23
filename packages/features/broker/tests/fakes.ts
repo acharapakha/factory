@@ -116,6 +116,8 @@ export class Memory implements BrokerStore {
   private queue = Promise.resolve();
   private commands = new Map<string, string>();
   failCommit = false;
+  /** As a resolver that makes the text itself. Otherwise the text is always the source's. */
+  keepsText = false;
   /** What reading the change fails with. */
   unreadable?: Error;
   afterCommit?: () => Promise<void>;
@@ -134,9 +136,10 @@ export class Memory implements BrokerStore {
           if (commands.has(commandId) && commands.get(commandId) !== id) throw new Error("idempotency_conflict");
           commands.set(commandId, id);
         },
-        resolve: async () => {
+        resolve: async (_proposal, recorded) => {
           if (this.unreadable) throw this.unreadable;
-          return structuredClone(this.source);
+          const text = this.keepsText && recorded ? { title: recorded.title, body: recorded.body } : {};
+          return structuredClone({ ...this.source, ...text });
         },
         lockApproval: async (approvalId) => (grant?.state.scope.approvalId === approvalId ? grant : null),
         access: async () => this.access,

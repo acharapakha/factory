@@ -602,6 +602,30 @@ test("refreshing planned facts leaves the old approval immutable and voids it on
   assert.equal(f.sends.length, 0);
 });
 
+// An update can word the text anew. What the owner approved still goes out as it was, and new words need a new approval.
+test("an approved item keeps its text when the wording changes, and a new proposal voids the approval", async () => {
+  const f = fixture();
+  f.store.keepsText = true;
+  await f.ready();
+  f.store.source.title = "New title";
+  f.store.source.body = "New body";
+  await f.send("push");
+  await f.send("pr");
+  const [, opened] = f.sends;
+  assert.ok(opened && "title" in opened);
+  assert.deepEqual([opened.title, opened.body], ["Title", "Rendered Body"]);
+
+  const again = fixture();
+  again.store.keepsText = true;
+  await again.ready();
+  again.store.source.title = "New title";
+  await again.propose();
+  assert.equal(again.store.op.source.title, "New title");
+  assert.equal((await again.dispatch(again.request())).receiptState, "denied");
+  assert.equal(again.store.grant?.state.tag, "voided");
+  assert.equal(again.sends.length, 0);
+});
+
 // A different approval must not finish an operation already started under its predecessor.
 test("the PR cannot switch approvals after the push", async () => {
   const f = fixture();
