@@ -33,7 +33,7 @@ export interface Scope {
 type Item = { readonly id: string; readonly url: string; readonly trashed: boolean; readonly team: { id: string } };
 
 export const ID = /^[A-Za-z0-9_-]{1,64}$/;
-const IDENTIFIER = /^[A-Z][A-Z0-9]{0,9}-[1-9]\d{0,8}$/;
+export const IDENTIFIER = /^[A-Z][A-Z0-9]{0,9}-[1-9]\d{0,8}$/;
 /** Whole tickets per list call: a result over the agent's own limit is not returned at all. */
 const PAGE_SIZE = 10;
 const MAX_PAGES = 20;

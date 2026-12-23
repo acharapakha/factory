@@ -30,6 +30,8 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
   - `agent` names the Claude Code executable and the plugin that carries the Linear integration: its folder, its name and the name of the server in it. A Linear integration that is not in a plugin is not supported yet.
   - `run` is the test seam for the process. The default starts a process group without a shell, and ends the whole group on a deadline, too much output or `dispose()`.
 
+  - `listQueue()` starts one process for each 20 tickets that are to do or in progress, 100 at most, and at the same time one that counts up to 50 in triage and backlog. Linear gives the state of a related ticket in the same answer. Completed, canceled and duplicate ones count as closed.
+
 ## What the agent can do
 
 - It starts in a new empty folder, with a fixed environment and without settings files, skills, project instructions or other integrations. Its only built-in tool loads tool descriptions.
@@ -81,6 +83,8 @@ Measured on 2026-12-22 with Claude Code 2.1.356 and the `haiku` model. Each numb
 | --------------- | ---- | ------------------ | ---------- | ---------- |
 | Read one ticket | 7 s  | 30,000 (19,000)    | 620        | $0.003     |
 | List 10 tickets | 7 s  | 39,000 (19,000)    | 750        | $0.004     |
+
+The queue was measured on 2026-12-23 with Claude Code 2.1.357. 26 tickets and the count took three processes, 11 s, 110,000 tokens and $0.012. A page of 25 tickets had 30 KB. One of up to 50 had 63 KB, which Claude Code doesn't return.
 
 A write takes three processes, about 20 s. Its text is also written out by the model, so a long text costs that many more output tokens. A process stops at 60 s, 4 MB of output or $0.25.
 

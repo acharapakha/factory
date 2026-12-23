@@ -22,6 +22,7 @@ import { attempt, Fault, invalid, malformed, notFound } from "./fault.ts";
 import { pollChanges, skipOf } from "./poll.ts";
 import { probe } from "./probe.ts";
 import { type AgentProcess, runAgentProcess } from "./process.ts";
+import { listQueue } from "./queue.ts";
 import { approved, render } from "./render.ts";
 import { ID, id, type Scope, ticketReader } from "./tickets.ts";
 import { ticketWriter } from "./write.ts";
@@ -199,6 +200,8 @@ export function linearAgentWorkSource(given: LinearAgentOptions): WorkSource & {
         );
         return { issues, endCursor: page.next, hasNextPage: page.next !== null };
       }),
+
+    listQueue: () => attempt(() => listQueue(agent, reader, allowedTeamIds)),
 
     listWorkflowStates: (teamId) =>
       attempt(async () => {
