@@ -66,26 +66,43 @@ const CASES: readonly (readonly [string, Partial<ChecksRead>, string])[] = [
   ],
   ["an old failure in changing suites", { entries: [run("a", "failure")], settled: false }, "pending"],
 
-  ["a failure", { entries: [run("a"), run("b", "failure")] }, "failed"],
-  ["a cancelled check", { entries: [run("a"), run("b", "cancelled")] }, "failed"],
-  ["a failure next to a pending status", { entries: [run("a", "failure"), run("b", "pending")] }, "failed"],
-  ["a workflow that could not start", { suites: [done, suite("completed", 0, "startup_failure")] }, "failed"],
-  ["that alone", { entries: [], suites: [suite("completed", 0, "startup_failure")] }, "failed"],
-  ["a failed suite", { suites: [suite("completed", 1, "failure")] }, "failed"],
+  ["a failure", { entries: [run("a"), run("b", "failure")] }, "failed ci_failed:b"],
+  ["a cancelled check", { entries: [run("a"), run("b", "cancelled")] }, "failed ci_failed:b"],
+  ["a failure next to a pending status", { entries: [run("a", "failure"), run("b", "pending")] }, "failed ci_failed:a"],
+  ["a workflow that could not start", { suites: [done, suite("completed", 0, "startup_failure")] }, "failed ci_failed"],
+  ["that alone", { entries: [], suites: [suite("completed", 0, "startup_failure")] }, "failed ci_failed"],
+  ["a failed suite", { suites: [suite("completed", 1, "failure")] }, "failed ci_failed"],
+  [
+    "two failures with names from outside",
+    {
+      entries: [run("package (api) / test", "failure"), run("x:y\u001b[2J", "failure"), run("x:y\u001b[2J", "failure")],
+    },
+    "failed ci_failed:package_api_test:x_y_2J",
+  ],
+  [
+    "a failure whose name has no usable letter",
+    { entries: [run("Größe", "failure"), run("✓", "failure")] },
+    "failed ci_failed:Gr_e",
+  ],
+  [
+    "more failures than a code can hold",
+    { entries: [run("a".repeat(100), "failure"), run("b".repeat(100), "failure"), run("c", "failure")] },
+    `failed ci_failed:${"a".repeat(100)}:c`,
+  ],
   [
     "a skipped check of the project",
     { entries: [run("a"), run("b", "skipped")], required: [byProject("b")] },
-    "failed",
+    "failed ci_failed:b",
   ],
   [
     "a skipped check of the project while another is missing",
     { entries: [run("a", "skipped")], required: [byProject("late"), byProject("a")] },
-    "failed",
+    "failed ci_failed:a",
   ],
   [
     "one of two checks with the project's name",
     { entries: [run("a"), run("a", "neutral")], required: [byProject("a")] },
-    "failed",
+    "failed ci_failed:a",
   ],
 
   ["a missing check of the project", { required: [byProject("ci-ok")] }, "pending ci_check_missing:ci-ok"],
@@ -120,11 +137,9 @@ for (const [name, read, expected] of CASES) {
 }
 
 test("a long name still gives an identifier", () => {
-  const { awaited } = judgeChecks({
-    entries: [run("a")],
-    suites: [],
-    required: [byHost("x".repeat(300))],
-    settled: true,
-  });
-  assert.equal(awaited?.length, 128);
+  const long = "x".repeat(300);
+  for (const read of [{ required: [byHost(long)] }, { entries: [run(long, "failure")] }]) {
+    const { awaited } = judgeChecks({ entries: [run("a")], suites: [], required: [], settled: true, ...read });
+    assert.equal(awaited?.length, 128);
+  }
 });

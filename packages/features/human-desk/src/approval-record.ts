@@ -6,10 +6,19 @@ import type { LedgerEntry } from "@acharapakha/factory-platform-db";
 
 export const approvalPolicy = { approval, issueChallenge, stepUpTransition };
 
+/** Said as what is known. A yes can come from the owner's hand or from a program with their login. */
+const CONFIRMED = {
+  yes: "a yes without a code",
+  totp: "a one-time code",
+  recovery: "a recovery code",
+};
+
 export interface ApprovalChange {
   readonly approvalId: string;
   readonly itemId: string;
   readonly state: "requested" | "approved" | "denied";
+  /** How the owner confirmed an approval. */
+  readonly method?: keyof typeof CONFIRMED | undefined;
   readonly scopeDigest: string;
   readonly labels: Labels;
   readonly actor: ActorRef;
@@ -23,7 +32,8 @@ export interface ApprovalChange {
 export const requestFactId = (approvalId: string) => digest(["approval", approvalId, "requested"]);
 
 export function approvalFact(change: ApprovalChange): LedgerEntry {
-  const { approvalId, itemId, state, scopeDigest, labels, actor, at, servingBuild, causation, labelCursor } = change;
+  const { approvalId, itemId, state, method, scopeDigest, labels, actor, at } = change;
+  const { servingBuild, causation, labelCursor } = change;
   const eventId = digest(["approval", approvalId, state]);
   const aggregate = { kind: "approval", id: approvalId };
   return {
@@ -47,7 +57,7 @@ export function approvalFact(change: ApprovalChange): LedgerEntry {
       variant: "fact",
       factType: `approval.${state}`,
       subjectId: approvalId,
-      statement: `Approval ${approvalId} ${state} for ${scopeDigest}`,
+      statement: `Approval ${approvalId} ${state} for ${scopeDigest}${method ? `, confirmed by ${CONFIRMED[method]}` : ""}`,
       evidence: [],
     },
   };

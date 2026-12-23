@@ -4946,6 +4946,21 @@
           }
         }
       }
+    },
+    "/schemas/human-desk/ApprovalQuestion/v1": {
+      "post": {
+        "operationId": "ApprovalQuestion_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApprovalQuestion_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApprovalQuestion_v1" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6745,6 +6760,21 @@
           "createdAt": { "$ref": "#/components/schemas/Instant_v1" },
           "labels": { "$ref": "#/components/schemas/Labels_v1" },
           "provenanceRef": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "ApprovalQuestion_v1": {
+        "title": "ApprovalQuestion",
+        "description": "The open challenge of this approval and session, and how the server wants it answered. `totp` takes a code from the owner's authenticator or a recovery code. `yes` takes the word yes. The answer is never returned.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "approvalId", "challengeId", "method", "expiresAt", "state"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "approvalId": { "$ref": "#/components/schemas/Id_v1" },
+          "challengeId": { "$ref": "#/components/schemas/Id_v1" },
+          "method": { "type": "string", "enum": ["totp", "yes"] },
+          "expiresAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "state": { "type": "string", "enum": ["issued", "verified", "locked", "expired", "cancelled"] }
         }
       },
       "ApprovalView_v1": {

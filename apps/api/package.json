@@ -17,7 +17,8 @@
     "@acharapakha/factory-platform": "workspace:*",
     "@acharapakha/factory-platform-db": "workspace:*",
     "@acharapakha/factory-ports": "workspace:*",
-    "@temporalio/client": "^1.28.0"
+    "@temporalio/client": "^1.28.0",
+    "qr": "0.7.2"
   },
   "devDependencies": {
     "@acharapakha/factory-testkit": "workspace:*",

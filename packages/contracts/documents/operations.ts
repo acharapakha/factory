@@ -226,6 +226,14 @@ export const operations = [
     input: null,
   },
   {
+    operationId: "GetApprovalQuestion",
+    method: "GET",
+    path: "/v1/projects/{projectId}/approvals/{id}/question",
+    scope: "project",
+    status: 200,
+    input: null,
+  },
+  {
     operationId: "GetAttachInstructions",
     method: "GET",
     path: "/v1/projects/{projectId}/runs/{id}/attach",

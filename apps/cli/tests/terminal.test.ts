@@ -30,7 +30,7 @@ test("status --json reports a connection lost after discovery", async (t) => {
   assert.equal(JSON.parse(result.stderr).code, "request_failed");
 });
 
-test("a view-only label warns and the quoted title sits below the code requirement", async (t) => {
+test("a view-only label warns and the title stands quoted below the request", async (t) => {
   const { run } = await setup(t, "untrusted-title");
   const result = await run("approve", "appr-1");
   assert.match(result.stderr, /Contains untrusted content/);
@@ -116,7 +116,11 @@ test("status says why an item ended and until when it waits for CI", async (t) =
     ],
     [
       "ci-wait",
-      "Item item-1: running\nPull request: https://github.com/example-org/example-repo/pull/12\nWaiting for the checks on the pull request until 2099-01-02 05:04 UTC. The change is merged only when they are green. If they fail or take longer, nothing is merged and the item ends. No check has appeared for the commit yet.\n",
+      "Item item-1: running\nPull request: https://github.com/example-org/example-repo/pull/12\nWaiting for the checks on the pull request until 2099-01-02 05:04 UTC. The change is merged only when they are green. If one fails, there is a short time to run it again. If they are not green in time, nothing is merged and the item ends. No check has appeared for the commit yet.\n",
+    ],
+    [
+      "red-wait",
+      "Item item-1: running\nPull request: https://github.com/example-org/example-repo/pull/12\nA check on the pull request failed: unit_test, ci-ok. The factory waits until 2099-01-02 05:04 UTC for a new run. You can run the failed check again at the code host, or end the item with: ",
     ],
     [
       "host-wait",
@@ -135,8 +139,22 @@ test("status says why an item ended and until when it waits for CI", async (t) =
     const { stdout } = await run("status", "item-1");
     assert.ok(stdout.startsWith(line), stdout);
   }
+  const failed = (await (await setup(t, "red-wait")).run("status", "item-1")).stdout;
+  assert.match(
+    failed,
+    / cancel item-1\n.*only when all checks are green\. If they are not green in time, nothing is merged and the item ends\.$/m,
+  );
   const { run } = await setup(t, "ended");
   assert.equal(JSON.parse((await run("status", "item-1", "--json")).stdout).endReason, "ci_failed");
+});
+
+// Why: the end after a failure and the end of the whole wait come from different moments, an hour or more apart.
+test("status names the end that belongs to the failed check", async (t) => {
+  const { stdout } = await (await setup(t, "red-between")).run("status", "item-1");
+  assert.match(
+    stdout,
+    /^A check on the pull request failed: unit_test\. The factory waits until 2099-01-02 05:04 UTC /m,
+  );
 });
 
 // Why: the merge is known a moment before the item stops waiting. Two lines must not say opposite things.
@@ -300,6 +318,35 @@ test("approve cannot prompt or issue a challenge through a pipe", async (t) => {
   assert.equal(result.status, 2, result.stderr);
   assert.match(result.stderr, /typed at a terminal/);
   assert.deepEqual((await observed()).writes, []);
+});
+
+// Why: a script has no eyes. The digest it names proves that it means this very change, and where a code is needed no
+// flag may stand in for it.
+test("without a terminal an approval names the digest, and only where the code is switched off", async (t) => {
+  const { run, observed } = await setup(t, "no-code");
+  const asked = await run("approve", "appr-1");
+  assert.equal(asked.status, 2, asked.stderr);
+  const digest = /Digest: (sha256:[a-f0-9]{64})/.exec(asked.stderr)?.[1] ?? "";
+  for (const other of [`sha256:${"0".repeat(64)}`, digest.slice(0, 20), "yes"]) {
+    const { status, stderr } = await run("approve", "appr-1", "--yes", other);
+    assert.equal(status, 1);
+    assert.match(stderr, /approval_digest_differs/);
+  }
+  assert.deepEqual((await observed()).writes, []);
+  const approved = await run("approve", "appr-1", "--yes", digest);
+  assert.equal(approved.status, 0, approved.stderr);
+  assert.match(approved.stdout, /Approved\./);
+  const { applied, writes } = await observed();
+  assert.equal(applied, 1);
+  assert.deepEqual(writes.at(-1)?.payload, { expectedDigest: digest, decision: "approve" });
+  assert.deepEqual(writes.at(-1)?.stepUp, { challengeId: "challenge-private", proof: "yes" });
+  assert.equal((await run("reject", "appr-1", "Not now", "--yes", digest)).status, 2);
+
+  const strict = await setup(t);
+  const refused = await strict.run("approve", "appr-1", "--yes", digest);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /approval_code_required\. This factory asks for a code/);
+  assert.equal((await strict.observed()).applied, 0);
 });
 
 // Snapshot what the executable actually displays, including control characters in an approval title.

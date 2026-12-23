@@ -33,8 +33,9 @@ export interface ShipSource {
   mergeMethod: MergeMethod;
   /** The checks the project requires. Without them a skipped one can't be named as the cause of a denied merge. */
   requiredChecks?: readonly string[];
-  /** Classification of the exact branch and the title and body covered by prDigest. */
+  /** Classification of the branch and of the pull request's title and body. */
   textVisibility: Record<"branch" | "title" | "body", "public" | "private">;
+  /** Pins what the title and body are made from. The broker binds the words, and shows them to the owner. */
   prDigest: Digest;
   destinations: Record<"push" | "pr" | "merge", Omit<Destination, "effectClass">>;
 }

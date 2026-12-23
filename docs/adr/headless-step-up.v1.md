@@ -2,11 +2,11 @@
 id: ADR-0037
 feature: headless-step-up
 version: 1
-status: proposed
+status: superseded
 date: 2026-12-22
 repos: [factory]
 supersedes: null
-superseded_by: null
+superseded_by: headless-step-up.v2.md
 related: [ADR-0004, ADR-0009, ADR-0026, ADR-0029]
 knowledge_links: []
 ---

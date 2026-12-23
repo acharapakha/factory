@@ -93,7 +93,8 @@ function isNonNegativeInt(value: unknown): value is number {
 }
 
 function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
+  // Storage takes no zero character and no half of a sign.
+  return typeof value === "string" && value.trim().length > 0 && !value.includes("\0") && value.isWellFormed();
 }
 
 function isPermissionLevel(value: unknown): value is CodeHostPermissionLevel {

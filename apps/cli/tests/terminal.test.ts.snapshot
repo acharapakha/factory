@@ -38,7 +38,7 @@ factory: refused: access_denied. The requested resource is unavailable to this l
 `;
 
 exports[`approval card reads pending 1`] = `
-Ship appr-1  (code required)
+Ship appr-1
 Title: "Changes\\u001b[2J\\nReview"
 Step push: vcs.push
   System: github
@@ -137,7 +137,7 @@ factory: refused: approval_closed. This approval request is closed.
 `;
 
 exports[`approval card reads unreadable 1`] = `
-Ship appr-1  (code required)
+Ship appr-1
 Title: "Changes\\u001b[2J\\nReview"
 Step push: vcs.push
   System: github

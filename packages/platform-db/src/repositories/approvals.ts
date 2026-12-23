@@ -12,7 +12,7 @@ import { enqueueIntent } from "./outbox.ts";
 import { type CommandRequest, disposeWithin } from "./receipts.ts";
 
 type Binding = { challengeId: string; approvalId: string; aggregateDigest: string };
-type Proof = Binding & ({ method: "recovery" } | { method: "totp"; timeStep: number });
+type Proof = Binding & ({ method: "recovery" | "yes" } | { method: "totp"; timeStep: number });
 type Challenge = Binding & { issuedAt: Instant; expiresAt: Instant };
 interface Subject {
   variant: "approval";
@@ -28,7 +28,7 @@ interface Policy {
   issueChallenge(input: Omit<Challenge, "expiresAt">): { tag: string; challenge: Challenge };
   stepUpTransition(
     state: { tag: "issued"; challenge: Challenge },
-    event: { type: "proof_received"; proof: Proof; at: Instant },
+    event: { type: "proof_received"; proof: Proof; at: Instant; scopeKind: C.ApprovalScope["kind"] },
   ): Transition<{ tag: string }>;
 }
 interface Opening {
@@ -75,7 +75,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
       if (!current) refuse("unknown_approval");
       return current.state;
     }
-    async function use(subject: Subject, commandId: string, proof: Proof) {
+    async function use(subject: Subject, scopeKind: C.ApprovalScope["kind"], commandId: string, proof: Proof) {
       const [saved] = await tx.query(
         sql.challenge,
         proof.challengeId,
@@ -93,7 +93,10 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         issuedAt: saved.issuedAt,
         expiresAt: saved.expiresAt,
       };
-      const result = policy.stepUpTransition({ tag: "issued", challenge }, { type: "proof_received", proof, at });
+      const result = policy.stepUpTransition(
+        { tag: "issued", challenge },
+        { type: "proof_received", proof, at, scopeKind },
+      );
       if (!result.ok) refuse(result.error.rejected);
       if (
         result.value.state.tag !== "verified" ||
@@ -185,7 +188,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
             : { type: "deny" },
         );
         if (!result.ok) refuse(result.error.rejected);
-        if (proof) await use({ variant: "approval", approvalId, expectedDigest }, commandId, proof);
+        if (proof) await use({ variant: "approval", approvalId, expectedDigest }, state.scope.kind, commandId, proof);
         await saveApproval(tx, project, result.value.state, repo.actor, response);
         return result.value.state.tag;
       },
