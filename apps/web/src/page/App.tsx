@@ -3,6 +3,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { type ReactNode, useEffect } from "react";
 import type { Board, Critical } from "../reads.ts";
 import { type Problem, useBoard, useNow } from "./connection.ts";
+import { Queue } from "./Queue.tsx";
 import { SignIn } from "./SignIn.tsx";
 import { type ApprovalCard, age, type Card, looks, type State, viewOf } from "./view.ts";
 
@@ -260,6 +261,7 @@ function Shown({ board, problem, now }: { board: Board; problem: Problem | undef
           </>
         )}
         {unknown.length > 0 && <Group title="State unknown" none="" count="" cards={unknown} now={now} />}
+        <Queue board={board} fresh={fresh} now={now} />
         <Ended cards={ended} now={now} />
         {board.older && (
           <p className="quiet">

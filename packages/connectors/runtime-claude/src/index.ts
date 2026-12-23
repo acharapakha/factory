@@ -78,6 +78,8 @@ export interface ClaudeRuntimeOptions {
   readonly runToken: (fence: Fence, signal: AbortSignal) => Promise<string>;
   /** Longest the whole check may take. Default: 3 minutes. */
   readonly checkTimeoutMs?: number;
+  /** Longest one reading of the program's version may take. Default: 10 seconds. */
+  readonly versionTimeoutMs?: number;
 }
 
 /** What a check request must name, and what a passed check is bound to. */
@@ -96,8 +98,8 @@ export interface ClaudeRuntime extends WorkerRuntime<ClaudeValues> {
 export function claudeRuntime(options: ClaudeRuntimeOptions): ClaudeRuntime {
   const settings = fixSettings(options.profile, options.tools);
   const { profile, tools } = settings;
-  const { checkFolder, runToken, checkTimeoutMs = 180_000 } = options;
-  const readProgram = programReader(options.program);
+  const { checkFolder, runToken, checkTimeoutMs = 180_000, versionTimeoutMs = 10_000 } = options;
+  const readProgram = programReader(options.program, versionTimeoutMs);
   /** The program that passed the newest check. In memory: a restarted worker checks again. */
   let pass: Digest | undefined;
   /** Counts what makes an older check worthless: a newer one, or a tool of the host that answered. */

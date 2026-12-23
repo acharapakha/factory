@@ -9,6 +9,8 @@ import {
   type PollBatch,
   type PollCursor,
   type PolledChange,
+  type QueueDependency,
+  type QueueTicket,
   type RenderedWorkSourceFields,
   type RenderedWorkSourcePayload,
   UUID_V4,
@@ -78,7 +80,10 @@ export type StubFault =
   | "accepts_unsigned_issue_remove_webhook"
   | "poll_uses_one_second_overlap"
   | "create_issue_leaks_access_token_on_post_commit_error"
-  | "probe_issue_state_ignores_update_issue_target_id";
+  | "probe_issue_state_ignores_update_issue_target_id"
+  | "queue_calls_every_dependency_open"
+  | "queue_calls_cancelled_closed"
+  | "queue_shows_foreign_tickets";
 
 export interface StubOptions {
   readonly webhooks?: boolean;
@@ -911,6 +916,43 @@ export async function openInMemoryWorkSource(
         endCursor: last !== undefined ? last.id : null,
         hasNextPage,
       });
+    },
+
+    listQueue: async () => {
+      const activeFault = checkFault();
+      if (activeFault !== null) return err(activeFault);
+      const tickets: QueueTicket[] = [];
+      let count = 0;
+      for (const issue of issues.values()) {
+        if (issue.archived || !(allowedTeams.has(issue.teamId) || hasFault("queue_shows_foreign_tickets"))) continue;
+        const state = resolveStateInfo(issue.teamId, issue.stateId);
+        if (!state.ok) return state;
+        const { category } = state.value;
+        if (category === "triage" || category === "backlog") count += 1;
+        if (category !== "unstarted" && category !== "started") continue;
+        const dependsOn = relations.flatMap(({ type, issueId, relatedIssueId }): QueueDependency[] => {
+          const other = issues.get(issueId);
+          if (type !== "blocks" || relatedIssueId !== issue.id || other === undefined) return [];
+          const found = resolveStateInfo(other.teamId, other.stateId);
+          const states: Partial<Record<WorkflowStateCategory, QueueDependency["state"]>> = {
+            completed: hasFault("queue_calls_every_dependency_open") ? "open" : "closed",
+            canceled: hasFault("queue_calls_cancelled_closed") ? "closed" : "cancelled",
+            duplicate: "unknown",
+          };
+          return [{ key: other.identifier, state: found.ok ? (states[found.value.category] ?? "open") : "unknown" }];
+        });
+        const { identifier: key, title, priority, createdAtMs } = issue;
+        tickets.push({
+          key,
+          title,
+          url: `https://tracker.example/${key}`,
+          category,
+          priority,
+          createdAtMs,
+          dependsOn,
+        });
+      }
+      return ok({ tickets, complete: true, backlog: { count, complete: true } });
     },
 
     listWorkflowStates: async (teamId) => {

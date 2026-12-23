@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { linkSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { linkSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -77,9 +77,33 @@ for (const state of ["missing", "damaged"]) {
   test(`list reports a ${state} store`, async (t) => {
     const { file, logins } = setup(t);
     if (state === "damaged") writeFileSync(file, "{");
-    await assert.rejects(logins.list(), { code: "store" });
+    await assert.rejects(logins.list(), { code: state === "damaged" ? "store" : "none" });
   });
 }
+
+// The operator's next step is a first login, so this is not reported as damage.
+test("an empty folder has no login to list or revoke, and stays empty", async (t) => {
+  const { root, logins } = setup(t);
+  await assert.rejects(logins.list(), { code: "none" });
+  await assert.rejects(logins.revoke("desk"), { code: "none" });
+  assert.deepEqual(readdirSync(root), []);
+});
+
+// The file store throws on an unset or relative root and reports other unusable folders in its health.
+test("every command names a folder the store refuses", async (t) => {
+  const { root, store } = setup(t);
+  const refusals = [
+    () => {
+      throw new TypeError("root must be an absolute path");
+    },
+    () => ({ ...store, health: async () => ({ status: "unavailable" }) }),
+  ];
+  for (const files of refusals) {
+    const logins = deviceLogins(root, files);
+    for (const command of [() => logins.list(), () => logins.create("desk"), () => logins.revoke("desk")])
+      await assert.rejects(command(), { code: "folder" });
+  }
+});
 
 // Renewal cannot transfer the device to another intermediary.
 test("a different --via leaves the original delegated login intact", async (t) => {

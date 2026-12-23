@@ -201,6 +201,34 @@ test("invalid commands explain the failure without changing the store", (t) => {
   assert.ok(readFileSync(file, "utf8") === original);
 });
 
+// Each of these needs another step from the operator, so each has its own line.
+test("a wrong login folder and an empty one are named", (t) => {
+  const { env, root, create } = setup(t);
+  const says = (folder: Record<string, string>, message: string, ...args: string[]) => {
+    const result = spawnSync(process.execPath, ["src/main.ts", "login", ...args], {
+      cwd,
+      env: folder,
+      encoding: "utf8",
+      timeout: PROGRAM_LIMIT_MS,
+    });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, `${message}\n`);
+  };
+  const unusable = "FACTORY_LOGIN_ROOT must be an absolute folder of this user with mode 0700, without links.";
+  const none = "No login exists yet. Create one with: login create <device>";
+  const commands = [["list"], ["create", "desk"], ["revoke", "desk"]];
+  says(env, none, "list");
+  says(env, none, "revoke", "desk");
+  create("desk");
+  const link = join(root, "link");
+  symlinkSync(root, link);
+  for (const args of commands) says({}, unusable, ...args);
+  for (const path of ["relative", join(root, "missing"), link]) says({ FACTORY_LOGIN_ROOT: path }, unusable, "list");
+  chmodSync(root, 0o755);
+  for (const args of commands) says(env, unusable, ...args);
+});
+
 // A crashed command must leave the operator a safe way to cut off the device.
 test("following the lock diagnostic restores revocation", async (t) => {
   const { root, create, command, env, run } = setup(t);

@@ -148,7 +148,7 @@ describe("no wait is without an end", () => {
 
   test("a program that never tells its version is killed", async () => {
     fake.set({ leaks: ["versionHangs"] });
-    await assert.rejects(fake.runtime.pins(), refusal("program_version_unknown"));
+    await assert.rejects(fake.open({ versionTimeoutMs: 3_000 }).pins(), refusal("program_version_unknown"));
     assert.equal(fake.children().length, 1);
     assert.deepEqual(fake.children().filter(alive), []);
   });

@@ -20,7 +20,6 @@ export interface Program {
 }
 
 const VERSION = /^(\d+\.\d+\.\d+) \(Claude Code\)\s*$/;
-const VERSION_MS = 10_000;
 
 async function fileDigest(path: string, signal?: AbortSignal): Promise<Digest> {
   const hash = createHash("sha256");
@@ -28,10 +27,10 @@ async function fileDigest(path: string, signal?: AbortSignal): Promise<Digest> {
   return `sha256:${hash.digest("hex")}`;
 }
 
-async function readVersion(path: string): Promise<string> {
+async function readVersion(path: string, timeoutMs: number): Promise<string> {
   const env = sessionEnvironment(process.env, tmpdir());
   const running = await launch({ path, args: ["--version"], env, cwd: "/", input: "" });
-  const late = setTimeout(() => void running.stop().catch(() => {}), VERSION_MS);
+  const late = setTimeout(() => void running.stop().catch(() => {}), timeoutMs);
   try {
     for await (const line of readLines(running.output)) {
       const version = VERSION.exec(line)?.[1];
@@ -63,7 +62,7 @@ export async function confirmProgram(program: Program, signal: AbortSignal): Pro
  * Reads the program behind `launcher`. An unchanged file is hashed once per process. Its version is asked for each
  * time: a small program that starts the real one stays the same file when that one is updated.
  */
-export function programReader(launcher: string): () => Promise<Program> {
+export function programReader(launcher: string, versionTimeoutMs: number): () => Promise<Program> {
   let known: { readonly stamp: string; readonly digest: Digest } | undefined;
   return async () => {
     if (!isAbsolute(launcher)) throw new RuntimeFault("fatal", "program_path_invalid");
@@ -75,7 +74,7 @@ export function programReader(launcher: string): () => Promise<Program> {
       };
       const before = await stamp();
       const digest = known?.stamp === before ? known.digest : await fileDigest(path);
-      const version = await readVersion(path);
+      const version = await readVersion(path, versionTimeoutMs);
       if ((await stamp()) !== before) throw new RuntimeFault("transient", "program_changing");
       known = { stamp: before, digest };
       return Object.freeze({ path, version, digest });

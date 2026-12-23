@@ -34,11 +34,12 @@ What isn't known is said to be unknown. An answer older than a minute, or one th
 - `GET /` and the files of the page need no login. They hold nothing of the project.
 - `POST /login` with `{"code"}` opens a session of 30 days. It needs two values: a cookie that no script can read, and a key that the page keeps for its own origin and sends along. A browser gives the cookie to every port of `factory.localhost`, so the cookie alone opens nothing. Only the page itself may send this request.
 - `GET /data/board` gives the newest items, the open approvals and whether each is critical. It needs a session. All tabs share an answer for 4 seconds, and one question at a time.
+- `GET /data/queue` gives the tracker's tickets as the factory last read them, under the same rules, and `GET /data/queue/now` asks for a new answer. The factory alone decides when the tracker is asked: at most every ten minutes, or once a minute for `now`, for all tabs and programs together. A page out of sight asks nothing.
 - Nothing else is served. Another `Host` is refused, so a foreign name that points at this machine reaches nothing.
 
 ## Limit
 
-The factory has no login yet that can only read. The one this server holds is the owner's, so whoever takes over the server's process could do what the owner can in the terminal: start and cancel work, and approve where no code is asked for. This code calls only three reads: `ListWork`, `GetInbox` and `GetApprovalMark`. The login has a name of its own, `web`, so it can be ended alone.
+The factory has no login yet that can only read. The one this server holds is the owner's, so whoever takes over the server's process could do what the owner can in the terminal: start and cancel work, and approve where no code is asked for. This code calls only four reads: `ListWork`, `GetInbox`, `GetApprovalMark` and `GetTicketQueue`. The login has a name of its own, `web`, so it can be ended alone.
 
 ## State
 

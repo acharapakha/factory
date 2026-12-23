@@ -30,7 +30,10 @@ class Refusal extends Error {
 
 export function environmentBinding(): Binding {
   const { FACTORY_API_URL, FACTORY_STATE_DIR, FACTORY_TOKEN } = process.env;
-  if (!FACTORY_API_URL) throw new Refusal("client_unconfigured");
+  // "localhost:8090" parses, with "localhost:" as its protocol.
+  if (!FACTORY_API_URL || !["http:", "https:"].includes(URL.parse(FACTORY_API_URL)?.protocol ?? "")) {
+    throw new Refusal("client_unconfigured");
+  }
   if (!FACTORY_TOKEN?.trim()) throw new Refusal("unauthenticated");
   return { baseUrl: FACTORY_API_URL, token: FACTORY_TOKEN, stateDir: FACTORY_STATE_DIR || join(homedir(), ".factory") };
 }
@@ -184,7 +187,7 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
       try {
         const { client: makeClient, store } = context();
         const intent = await store.lookup(commandId);
-        if (!intent) return { status: "unknown", commandId };
+        if (!intent) return { status: "unknown", commandId, unsent: true };
         if (project !== undefined && project !== intent.project) throw new Refusal("receipt_mismatch");
         try {
           const { client } = await discover(makeClient, intent.project, ["GetCommand"]);

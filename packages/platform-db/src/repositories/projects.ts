@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   type ActorRef,
   type SettingsSnapshotResult,
@@ -13,6 +14,7 @@ import * as sql from "../statements/projects.ts";
 import { active, hasOpenItem } from "../statements/releases.ts";
 import { connect, type Options, principalKey, type Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
+import { openTicket } from "./intakes.ts";
 
 export type { OwnerLayer, ProjectSetup, StoredSetup } from "../statements/projects.ts";
 
@@ -34,7 +36,9 @@ export async function hasOpenItems(ctx: ProjectContext): Promise<boolean> {
  * - `lock_lost`: the connection that kept other setups out is gone, so this one stops.
  * - `not_owner`: the installation or the project belongs to another login.
  * - `identity_closed`: access of the owner or a service was closed. Setup never opens it again.
- * - `file_changed`: tickets were started with another file, so the project keeps that one.
+ * - `ticket_open`: the file changed while a ticket is at work. `subject` is the ticket, if it can be named.
+ * - `fixed_part`: tickets were started, and the file changed something that they rest on. `subject` is that part.
+ * - `loosened`: tickets were started, and the changed file loosens the setting `subject`, which needs the owner's proof.
  * - `not_available`: a reserved, suspended or archived project, or one that was made another way.
  * - `incomplete`: a stored result is missing, so the project can't become active.
  */
@@ -45,13 +49,17 @@ export class ProvisionError extends Error {
     | "invalid"
     | "not_owner"
     | "identity_closed"
-    | "file_changed"
+    | "ticket_open"
+    | "fixed_part"
+    | "loosened"
     | "not_available"
     | "incomplete";
-  constructor(code: ProvisionError["code"]) {
+  readonly subject: string | undefined;
+  constructor(code: ProvisionError["code"], subject?: string) {
     super(`Project setup ${code}`);
     this.name = "ProvisionError";
     this.code = code;
+    this.subject = subject;
   }
 }
 
@@ -65,6 +73,10 @@ export interface ProjectClaim extends ProjectIdentities {
   readonly setup: sql.ProjectSetup;
   /** Of the whole project file. */
   readonly digest: string;
+  /** Whether the caller found the file usable. One that it didn't look at is only taken if nothing changed. */
+  readonly checked: boolean;
+  /** A setting that needs the owner's proof and is looser in this file than in the settings stored last. */
+  readonly loosened?: string | undefined;
 }
 export type ProjectTag = keyof typeof lifecycle;
 export interface ProjectPosition {
@@ -72,11 +84,22 @@ export interface ProjectPosition {
   readonly tag: ProjectTag;
   readonly step?: string;
 }
+/** What a claim found. `used` says that a ticket was started in this project, so something may rest on its files. */
+export interface ClaimedProject extends ProjectPosition {
+  readonly used: boolean;
+}
 export interface ResolvedSettings {
   readonly snapshot: SettingsSnapshotResult;
   readonly ownerLayer: sql.OwnerLayer;
 }
 export type ProjectDirectory = Omit<ReturnType<typeof openDirectory>, "close">;
+
+/** The parts of a setup that finished tickets still point to, and the run slot that belongs to the profile. */
+function fixedPart(before: sql.ProjectSetup, after: sql.ProjectSetup): string | undefined {
+  for (const part of ["repos", "connectors", "configId", "profileImports"] as const)
+    if (!isDeepStrictEqual(before.configuration[part], after.configuration[part])) return `configuration.${part}`;
+  return before.profileId === after.profileId ? undefined : "profileId";
+}
 
 /** Changes who may open a project. It needs the login that owns the schema, which no service holds. */
 export function openDirectory(options: Options) {
@@ -149,12 +172,13 @@ export function openDirectory(options: Options) {
 
     /**
      * Makes the project with its owner, or finds it. A repeated claim changes nothing. A changed file takes an active
-     * project back into provisioning as long as no ticket was ever started with the earlier one. The services get their access
-     * only from a setup that finishes, but one that was closed is refused here.
+     * project back into provisioning as long as no ticket is open. Every start holds the project's row until its ticket
+     * is stored, so none can begin between this look and the change. Once a ticket was started, some parts of the file
+     * are fixed and no protection gets looser. The services get their access only from a setup that finishes, but one that was closed is refused here.
      */
-    async claim(input: ProjectClaim): Promise<ProjectPosition> {
+    async claim(input: ProjectClaim): Promise<ClaimedProject> {
       const claim = structuredClone(input);
-      const { projectId, setup, digest } = claim;
+      const { projectId, setup, digest, checked, loosened } = claim;
       const { ownerKey, members } = identities(claim);
       if (!sql.validSetup(setup) || !validateDigest(digest)) throw new ProvisionError("invalid");
       rejectNul(setup);
@@ -162,14 +186,21 @@ export function openDirectory(options: Options) {
         if ((await run(sql.foreignOwner, ownerKey, projectId))[0]) throw new ProvisionError("not_owner");
         const [row] = await run(sql.projectRow, projectId);
         const [stored] = await run(sql.storedSetup);
+        const used = (await run(sql.everStarted)).length > 0;
         let tag = row?.tag ?? "provisioning";
         if (row) {
           if (!row.standard || !stored || row.tag === "suspended" || row.tag === "archived")
             throw new ProvisionError("not_available");
-          if (tag === "active" && stored.digest !== digest) {
-            if ((await run(sql.everStarted))[0]) throw new ProvisionError("file_changed");
-            tag = "provisioning";
-            await run(sql.moveProject, projectId, lifecycle[tag]);
+          if (stored.digest !== digest) {
+            if (!checked || (await run(hasOpenItem))[0])
+              throw new ProvisionError("ticket_open", (await openTicket(run))?.ticket.identifier);
+            const fixed = used ? fixedPart(stored.setup, setup) : undefined;
+            if (fixed) throw new ProvisionError("fixed_part", fixed);
+            if (used && loosened) throw new ProvisionError("loosened", loosened);
+            if (tag === "active") {
+              tag = "provisioning";
+              await run(sql.moveProject, projectId, lifecycle[tag]);
+            }
           }
         } else await run(sql.insertProject, projectId);
         await run(sql.addPrincipal, ownerKey);
@@ -179,7 +210,7 @@ export function openDirectory(options: Options) {
           if ((await run(sql.closedMember, member, projectId))[0]) throw new ProvisionError("identity_closed");
         if (stored?.digest !== digest) await run(sql.saveSetup, projectId, JSON.stringify(setup), digest.slice(7));
         const step = stored?.failedStep;
-        return { projectId, tag, ...(step === undefined ? {} : { step }) };
+        return { projectId, tag, used, ...(step === undefined ? {} : { step }) };
       });
     },
 

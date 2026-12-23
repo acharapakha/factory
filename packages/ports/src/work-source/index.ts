@@ -346,6 +346,41 @@ export interface IssuePage {
   readonly hasNextPage: boolean;
 }
 
+/**
+ * Whether a ticket that another one waits for is done. `"cancelled"` is not done: its work never happened. A duplicate
+ * has the state of its original. `"unknown"` when the tracker does not say, or when it is unclear whether the other
+ * one waits at all, never a guess.
+ */
+export type QueueDependencyState = "open" | "closed" | "cancelled" | "unknown";
+
+/** A ticket that must be closed first. It can be in a team that is not allowed, so only its key and state are given. */
+export interface QueueDependency {
+  readonly key: string;
+  readonly state: QueueDependencyState;
+}
+
+/** An open ticket that is marked as to do (`unstarted`) or already being worked on (`started`). */
+export interface QueueTicket {
+  /** The human-facing key, such as `ISS-123`. */
+  readonly key: string;
+  /** Untrusted text. */
+  readonly title: string;
+  readonly url: string;
+  readonly category: Extract<WorkflowStateCategory, "unstarted" | "started">;
+  /** 1 is urgent, 2 high, 3 medium and 4 low. 0 means that the ticket has none. */
+  readonly priority: number;
+  readonly createdAtMs: number;
+  readonly dependsOn: readonly QueueDependency[];
+}
+
+/** What `listQueue` saw. A list or a count that is cut, or that changed while it was read, says that it is not complete. */
+export interface WorkSourceQueue {
+  readonly tickets: readonly QueueTicket[];
+  readonly complete: boolean;
+  /** Open tickets that nobody has marked as to do yet (`triage` and `backlog`), as a number only. */
+  readonly backlog: { readonly count: number; readonly complete: boolean };
+}
+
 /** Raw HTTP webhook request passed to Stage 1 (`authenticateWebhook`). */
 export interface WebhookAuthenticateInput {
   /** Exact raw request bytes; HMAC signature is verified over these bytes before JSON parsing. */
@@ -602,6 +637,8 @@ export interface WorkSource {
   liveFacts(target: WorkSourceFactTarget): Promise<WorkSourceResult<WorkSourceLiveFacts>>;
   getIssue(ref: WorkSourceIssueRef): Promise<WorkSourceResult<WorkSourceIssue>>;
   listIssues(query: ListIssuesQuery): Promise<WorkSourceResult<IssuePage>>;
+  /** The open tickets of the allowed teams, in no promised order, without their texts and comments. */
+  listQueue(): Promise<WorkSourceResult<WorkSourceQueue>>;
   listWorkflowStates(teamId: string): Promise<WorkSourceResult<readonly WorkflowStateInfo[]>>;
   authenticateWebhook(input: WebhookAuthenticateInput): Promise<WorkSourceResult<WebhookAuthOutcome>>;
   resolveWebhookScope(event: AuthenticatedWebhookEvent): Promise<WorkSourceResult<WebhookScopeOutcome>>;

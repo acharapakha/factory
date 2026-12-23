@@ -118,6 +118,9 @@ describe("the conformance suite refuses faulty connectors", () => {
     { fault: "poll_uses_one_second_overlap", expectedCase: "pollChanges drains" },
     { fault: "create_issue_leaks_access_token_on_post_commit_error", expectedCase: "no operation leaks" },
     { fault: "probe_issue_state_ignores_update_issue_target_id", expectedCase: "probe classifies" },
+    { fault: "queue_calls_every_dependency_open", expectedCase: "listQueue gives" },
+    { fault: "queue_calls_cancelled_closed", expectedCase: "listQueue gives" },
+    { fault: "queue_shows_foreign_tickets", expectedCase: "listQueue gives" },
   ];
 
   for (const entry of faultyConnectors) {

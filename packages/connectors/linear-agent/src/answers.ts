@@ -171,6 +171,37 @@ export const COMMENT_TIME_FIELDS = {
 const COMMENT_TIME = { id: text, updatedAt: time };
 const COMMENT_TIMES = { ...SCOPE, comments: window(object({ ...COMMENT_TIME, replies: whole(object(COMMENT_TIME)) })) };
 
+/** What a queue needs of a ticket. The tool gives the state of a related ticket in the same answer. */
+export const QUEUE_FIELDS = {
+  ...SCOPE_FIELDS,
+  identifier: true,
+  title: true,
+  statusType: true,
+  priority: true,
+  createdAt: true,
+  relations: {
+    limit: LIMIT,
+    select: { relationType: true, direction: true, issue: { select: { identifier: true, statusType: true } } },
+  },
+};
+const QUEUE_TICKET = {
+  ...SCOPE,
+  identifier: text,
+  title: text,
+  statusType: text,
+  priority: PRIORITY,
+  createdAt: time,
+  relations: whole(
+    object({
+      relationType: text,
+      direction: text,
+      issue: object({ id: text, identifier: text, statusType: optional(nullable(text)) }),
+    }),
+  ),
+};
+/** Only enough to count tickets of the allowed teams. */
+export const COUNT_FIELDS = SCOPE_FIELDS;
+
 export const TEAM_FIELDS = { url: true, private: true };
 export const TEAM_STATE_FIELDS = { url: true, issueStates: { limit: LIMIT, select: { name: true, stateType: true } } };
 export const USER_FIELDS = { role: true, organization: { select: { slug: true } } };
@@ -193,6 +224,8 @@ export const decodeIssues = entities("Issue", ISSUE);
 export const decodeIssuePage = page(ISSUE);
 export const decodeComments = entities("Issue", { ...SCOPE, comments: COMMENTS });
 export const decodeCommentTimes = page(COMMENT_TIMES);
+export const decodeQueuePage = page(QUEUE_TICKET);
+export const decodeCountPage = page(SCOPE);
 export const decodeTeams = entities("Team", { id: text, url: text, private: flag });
 export const decodeTeamStates = entities("Team", { id: text, url: text, issueStates: whole(STATE) });
 export const decodeMembers = (value: unknown) => {
@@ -223,6 +256,7 @@ export const decodeWrittenComment = (value: unknown) => {
   ).comment;
 };
 
+export type RawQueueTicket = ReturnType<typeof decodeQueuePage>["issues"][number];
 export type RawIssue = ReturnType<typeof decodeIssues>[number] | ReturnType<typeof decodeIssuePage>["issues"][number];
 export type RawComments = RawIssue["comments"];
 

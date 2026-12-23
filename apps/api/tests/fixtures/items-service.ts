@@ -2,13 +2,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { type ClientPrincipal, validateProjectId, validateWorkTypePackEntry } from "@acharapakha/factory-contracts";
-import type { buildWorkItemStart, readTicket } from "@acharapakha/factory-features/intake/api";
+import type { buildWorkItemStart, readQueue, readTicket } from "@acharapakha/factory-features/intake/api";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { parse } from "yaml";
 import { principal } from "./client-sessions.ts";
 
 const file = new URL("../../../../packages/packs/pack-ticket/work-types/ticket-first.yaml", import.meta.url);
-const connectorInstanceId = "tracker";
+const connectorInstanceId = "tracker:workspace-1";
 
 /** The login `token-<name>` belongs to the person `<name>-<project>`. */
 export function clientAuth(projectId: string) {
@@ -34,7 +34,12 @@ export function itemSource(projectId: string) {
     observeWindowMs: 1000,
     values: { "item.history_soft_limit": 10_000 },
   };
-  const reader: Parameters<typeof readTicket>[0] = {
+  const reader: Parameters<typeof readTicket>[0] & Parameters<typeof readQueue>[0] = {
+    async listQueue() {
+      const ticket = { key: "EX-1", title: "Title", url: "https://tracker.example/EX-1", priority: 0, createdAtMs: 1 };
+      const tickets = [{ ...ticket, category: "unstarted" as const, dependsOn: [] }];
+      return { ok: true, value: { tickets, complete: true, backlog: { count: 0, complete: true } } };
+    },
     async getIssue(ref) {
       assert.ok(ref.kind === "identifier");
       const { identifier } = ref;
