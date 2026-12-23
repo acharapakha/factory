@@ -10,12 +10,12 @@ import {
 } from "@acharapakha/factory-contracts";
 import { verifyTurnContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
-import { ApplicationFailure, asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
+import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
 import type { Resume, SessionHostOptions } from "./bindings.ts";
 import { recover } from "./cleanup.ts";
 import { execute, interrupted } from "./execute.ts";
 import { failed, failure, lossOf } from "./failures.ts";
-import { finish } from "./finish.ts";
+import { finish, keepMirror } from "./finish.ts";
 import { journal, readJournal } from "./journal.ts";
 import { type Prepared, prepare } from "./prepare.ts";
 import { hash, privateParent, requireHost } from "./private.ts";
@@ -78,6 +78,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   async function provision(receipt: AssemblyReceipt): Promise<ProvisionDisposition> {
     try {
       if (active) {
+        requireHost(active.receipt.runId === receipt.runId, "host_busy");
         requireHost(isCurrent(active.receipt, receipt), "attempt_superseded");
         requireHost(isDeepStrictEqual(active.receipt, receipt), "receipt_conflict");
         await check.passed();
@@ -93,20 +94,29 @@ export async function createSessionHost(options: SessionHostOptions) {
   async function runTurn(request: TurnExecution) {
     const p = active;
     const record = journal(root, request);
+    /** The program may have got the turn. */
     let started = false;
     let owned = false;
     const context = asyncLocalStorage.getStore();
     const heartbeat = context && setInterval(() => context.heartbeat(), 5_000);
+    async function sealed() {
+      // A record without a result, or one that can't be read, doesn't show that nothing was sent.
+      started = true;
+      const previous = await record.load();
+      started = !!previous;
+      requireHost(!previous || previous.result, "turn_lost");
+      return previous?.result;
+    }
     try {
       context?.heartbeat();
       const { logicalTurn, fence } = request;
       if (!p) {
         requireHost(logicalTurn.projectId === host.projectId, "receipt_mismatch");
-        const prior = await record.load();
-        requireHost(prior?.result, "turn_lost");
+        const result = await sealed();
+        requireHost(result, "turn_lost");
         const authorized = await host.readTurn(structuredClone(request));
         requireHost(isDeepStrictEqual(authorized.execution, request), "attempt_superseded");
-        return prior.result;
+        return result;
       }
       requireHost(isCurrent(p.receipt, fence), "attempt_superseded");
       requireHost(
@@ -123,11 +133,8 @@ export async function createSessionHost(options: SessionHostOptions) {
       ]);
       interrupted(signal);
       await p.bound(fence);
-      const previous = await record.load();
-      if (previous) {
-        requireHost(previous.result, "turn_lost");
-        return previous.result;
-      }
+      const previous = await sealed();
+      if (previous) return previous;
       const stored = await host.readTurn(structuredClone(request));
       requireHost(isDeepStrictEqual(stored.execution, request), "reservation_mismatch");
       const text = verifyTurnContent(request, stored.content);
@@ -141,15 +148,14 @@ export async function createSessionHost(options: SessionHostOptions) {
       interrupted(signal);
       const { result, summaryDigest, final } = await finish(host, p, request, record.journalId, events);
       interrupted(signal);
+      if (summaryDigest) await keepMirror(root, record.journalId);
       await record.write(result.variant, { result, ...resumable(p) }, summaryDigest);
       started = false;
-      if (final) {
-        const errors = await cleanup(p);
-        if (errors.length) throw failure("cleanup_failed", errors);
-      } else p.resources.move("finish");
+      // What fails here is reported, and the next provision or teardown tries again.
+      if (final) await cleanup(p);
+      else p.resources.move("finish");
       return result;
     } catch (error) {
-      if (error instanceof ApplicationFailure && !active && owned) throw error;
       const loss = lossOf(error, started);
       if (started && p)
         await p.resources.step("journal_write_failed", async () => {
@@ -190,6 +196,8 @@ export async function createSessionHost(options: SessionHostOptions) {
         isCurrent(fence, p.receipt);
       if (active && matches(active)) executing?.abort();
       return serial(async () => {
+        // Another run's session: this one is gone already.
+        if (active && active.receipt.runId !== runId) return { sessionId, disposition: "absent" } as const;
         if (!active) {
           try {
             await recover(host);

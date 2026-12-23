@@ -213,6 +213,8 @@ export function fixtureHost(t: TestContext) {
         return ok(undefined);
       },
       createSandbox: async (spec) => {
+        // The connector takes no empty list: a run without skills names none.
+        if (spec.skills?.length === 0) return err({ kind: "invalid_spec", field: "skills", reason: "empty" });
         sandboxes.push(spec);
         const id = spec.oneshotCommand ? "empty" : "sandbox";
         steps.push(id);

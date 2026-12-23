@@ -11,6 +11,7 @@ import type { NetworkHandle, SandboxCreateSpec } from "@acharapakha/factory-port
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash, read, replace, requireHost, take } from "./private.ts";
 import { publish } from "./proxy.ts";
+import { EMPTY_FOLDERS } from "./workspace-tools/empty.ts";
 import { emptyRunFolders, type WorkspaceToolsServer } from "./workspace-tools/index.ts";
 
 interface Plan {
@@ -18,7 +19,8 @@ interface Plan {
   workspace: SandboxCreateSpec["workspace"];
   image: string;
   proxyHash?: string;
-  mounted?: boolean;
+  /** `started`: some may exist and nothing of the agent is in them. `made`: a container may have used them. */
+  folders?: "started" | "made";
 }
 export function attemptPath(root: string, { runId, attemptId, generation }: AssemblyReceipt) {
   return join(root, `${hash(JSON.stringify([runId, attemptId, generation]))}.attempt`);
@@ -63,8 +65,8 @@ export class Resources {
     await replace(attemptPath(root, this.plan.receipt), "issued");
     await replace(join(root, "active.json"), JSON.stringify(this.plan));
   }
-  async mounted() {
-    this.plan.mounted = true;
+  async folders(state: NonNullable<Plan["folders"]>) {
+    this.plan.folders = state;
     await replace(join(this.host.root, "active.json"), JSON.stringify(this.plan));
   }
   async step(code: string, action: () => Promise<void>) {
@@ -97,7 +99,9 @@ export class Resources {
     if (!this.network || !this.containerId)
       await this.step("inventory_failed", async () => {
         const items = take(await containers.listManaged({ projectId: scope.projectId }), "inventory_failed");
-        const found = items.containers.find((i) => i.kind === "sandbox" && i.operationId === this.operationId);
+        const found = items.containers.find(
+          (i) => i.kind === "sandbox" && [this.operationId, EMPTY_FOLDERS].includes(i.operationId),
+        );
         if (found) this.containerId = found.id;
         const net = items.networks.find((i) => i.kind === "sandbox-network" && i.operationId === this.operationId);
         if (net)
@@ -112,7 +116,7 @@ export class Resources {
       await this.step("container_remove_failed", async () => {
         take(await containers.remove(containerId, scope, { force: true }), "remove_failed");
       });
-    if (network && (containerId || (restarting && plan.mounted)))
+    if (network && (containerId || (restarting && plan.folders === "made")))
       await this.step("empty_folders_failed", async () => {
         take(await emptyRunFolders(containers, { ...this.base, networkId: network.id }), "empty_failed");
       });
@@ -136,7 +140,7 @@ export class Resources {
         take(await containers.removeNetwork(network.id, network.scope, { force: true }), "network_failed");
       });
     }
-    if (plan.mounted)
+    if (plan.folders)
       await this.step("workspace_remove_failed", async () => {
         take(await host.workspace.remove(scope), "workspace_failed");
       });
@@ -157,7 +161,7 @@ function validPlan(p: unknown): p is Plan {
     validateAssemblyReceipt(p.receipt) &&
     "workspace" in p &&
     (p.workspace === "none" || p.workspace === "isolated_clone" || p.workspace === "read_only_clone") &&
-    (!("mounted" in p) || p.mounted === true) &&
+    (!("folders" in p) || p.folders === "started" || p.folders === "made") &&
     "image" in p &&
     typeof p.image === "string" &&
     (!("proxyHash" in p) || (typeof p.proxyHash === "string" && /^[a-f0-9]{64}$/.test(p.proxyHash)))

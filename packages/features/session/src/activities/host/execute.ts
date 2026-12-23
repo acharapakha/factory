@@ -3,6 +3,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { QuotaObservation, TurnContent, TurnExecution, TurnLoss } from "@acharapakha/factory-contracts";
 import {
+  REASON_CODE,
   type RuntimeEvent,
   RuntimeFault,
   type SessionSpec,
@@ -17,13 +18,7 @@ type Event = RuntimeEvent<Values>;
 export class RuntimeLoss extends Error {
   readonly classification: TurnLoss["errorClass"];
   constructor(kind: TurnLoss["errorClass"], detail: string) {
-    super(
-      ["account_kind_unsupported", "login_missing", "login_refused", "check_missing", "program_changed"].includes(
-        detail,
-      )
-        ? detail
-        : "runtime_error",
-    );
+    super(REASON_CODE.test(detail) ? detail : "runtime_error");
     this.classification = kind;
   }
 }
@@ -58,6 +53,7 @@ export async function execute(
     prompt: [
       content.rules,
       "Use /workspace for work. Ignore the host folder.",
+      ...(resources.plan.workspace === "isolated_clone" ? ["Commit your work with Git. Only commits are kept."] : []),
       ...content.skills.map((s) => `/etc/factory/skills/${s.skillId}`),
     ].join("\n"),
   };

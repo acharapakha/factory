@@ -1,3 +1,4 @@
+import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import type { Digest, TurnExecution, TurnExecutionResult } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
@@ -10,18 +11,22 @@ import { hash, Refusal, requireHost, take } from "./private.ts";
 import { checkPush } from "./push.ts";
 import { scan } from "./scan.ts";
 
+/** Until the turn is about to be sealed, the mirror is with the turn's other folders, which every end removes. */
+const unsealed = (root: string, id: string) => join(root, "turns", `${id}.git`);
+const kept = (root: string, id: string) => join(root, `${id}.git`);
+export const keepMirror = (root: string, id: string) => rename(unsealed(root, id), kept(root, id));
+
 async function freeze(host: SessionHostOptions, p: Prepared, request: TurnExecution, id: string, revision: string) {
   const { resources, content, folders } = p;
   const { workspace } = content;
   requireHost(workspace && folders.workspace && resources.plan.workspace === "isolated_clone", "workspace_missing");
-  const mirrorPath = join(host.root, `${id}.git`);
   let summaryDigest: Digest | undefined;
   const checked = await checkPush(
     {
       ...p.output,
       stage: async (summary, diff) => {
         summaryDigest = hash(canonicalJson(JSON.parse(JSON.stringify(summary))));
-        await host.stage(id, summary, diff, mirrorPath, summaryDigest);
+        await host.stage(id, summary, diff, kept(host.root, id), summaryDigest);
       },
     },
     {
@@ -30,7 +35,7 @@ async function freeze(host: SessionHostOptions, p: Prepared, request: TurnExecut
       headRevision: revision,
       sourceBranch: "work",
       runPath: folders.workspace,
-      mirrorPath,
+      mirrorPath: unsealed(host.root, id),
     },
   );
   if (!checked.ok) throw new Refusal(checked.error.kind);

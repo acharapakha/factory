@@ -1,7 +1,7 @@
 // Run with node --test scripts/session-host.live.ts after building sandbox-base:local.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { dockerRuntime } from "../packages/connectors/container-docker/src/index.ts";
@@ -10,6 +10,7 @@ import { claudeRuntime } from "../packages/connectors/runtime-claude/src/index.t
 import { workspaceClone } from "../packages/connectors/workspace-clone/src/index.ts";
 import { validateDigest } from "../packages/contracts/src/index.ts";
 import { execution, fixtureHost } from "../packages/features/session/tests/host-fixture.ts";
+import type { ContainerRuntime } from "../packages/ports/src/container-runtime/index.ts";
 
 // The connector's fake answers the check. For the real turn, call the sandbox before replaying its recording.
 function fake(root: string, tools: readonly string[]) {
@@ -49,25 +50,30 @@ if(args.includes("--version")||process.env.CLAUDE_CONFIG_DIR||args.includes("--n
   return program;
 }
 
-for (const live of [false, true]) {
-  // Same program and network protocol on both paths. Docker additionally proves that the pushed objects survive.
-  test(live ? "Docker keeps the checked commit" : "fake Claude calls the workspace server", async (t) => {
+for (const [name, live, restart] of [
+  ["fake Claude calls the workspace server", false, false],
+  ["Docker keeps the checked commit", true, false],
+  ["Docker holds nothing after a restarted worker cleaned up", true, true],
+] as const) {
+  // Same program and network protocol on every path. Docker additionally proves that the pushed objects survive.
+  test(name, async (t) => {
     const f = fixtureHost(t);
     f.options.createRuntime = (options) => {
       t.after(() => rmSync(options.checkFolder, { recursive: true, force: true }));
       return claudeRuntime({ ...options, program: fake(f.root, options.tools) });
     };
     let mirror: string | undefined;
+    let renew: (() => ContainerRuntime) | undefined;
     if (live) {
       const dataRoot = join(f.root, "data");
       mkdirSync(dataRoot, { mode: 0o700 });
-      const made = dockerRuntime({
+      const options = {
         dataRoot,
         socketPath,
         instanceId: `host-${crypto.randomUUID()}`,
         profileDir: resolve(import.meta.dirname, "../images/sandbox-base"),
         imagePolicy: {
-          mode: "local_dev",
+          mode: "local_dev" as const,
           localTrustedImages: {
             "sandbox-base": { tag: "sandbox-base:local" },
             "sandbox-agy": { tag: "sandbox-agy:local" },
@@ -75,11 +81,18 @@ for (const live of [false, true]) {
             "sandbox-claude": { tag: "sandbox-claude:local" },
           },
         },
-      });
-      assert.ok(made.ok);
-      f.options.containers = made.value;
+      };
+      // A new runtime knows none of the containers of the one before, like a restarted worker.
+      const open = () => {
+        const made = dockerRuntime(options);
+        assert.ok(made.ok);
+        f.options.containers = made.value;
+        return made.value;
+      };
+      renew = open;
+      const runtime = open();
       f.options.workspace = workspaceClone({ dataRoot });
-      const image = await made.value.inspectImage(f.options.image);
+      const image = await runtime.inspectImage(f.options.image);
       assert.ok(image.ok && validateDigest(image.value.id));
       f.launch.sandboxImageDigest = image.value.id;
       mkdirSync(f.workspace);
@@ -100,9 +113,24 @@ for (const live of [false, true]) {
         mirror = path;
       };
     }
+    async function nothingLeft() {
+      const inventory = await f.options.containers.listManaged();
+      assert.ok(inventory.ok && !inventory.value.containers.length && !inventory.value.networks.length);
+    }
     const a = await f.open();
     try {
       await a.ready();
+      if (restart) {
+        const { projectId, runId } = f.receipt;
+        const folder = join(f.root, "data/projects", projectId, "runs", runId);
+        assert.ok(readdirSync(join(folder, "workspace")).includes(".git"));
+        renew?.();
+        await f.open();
+        assert.deepEqual(readdirSync(folder), []);
+        await nothingLeft();
+        assert.deepEqual(f.errors, []);
+        return;
+      }
       const result = await a.run(execution);
       assert.equal(result.variant, "completed");
       if (live) {
@@ -113,10 +141,11 @@ for (const live of [false, true]) {
         );
       }
     } finally {
-      await a.end();
+      // The first worker of the restart is gone. This only closes its tool server, and finds nothing else.
+      if (restart) await assert.rejects(a.end(), { type: "cleanup_failed" });
+      else await a.end();
     }
-    const inventory = await f.options.containers.listManaged();
-    assert.ok(inventory.ok && !inventory.value.containers.length && !inventory.value.networks.length);
+    await nothingLeft();
     assert.deepEqual(f.errors, []);
   });
 }

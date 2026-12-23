@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { validateAssemblyReceipt } from "@acharapakha/factory-contracts";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
-import { email, execution, fixtureHost, hash, lookup, raw, scope, turn } from "./host-fixture.ts";
+import { email, execution, fixtureHost, hash, lookup, raw, scope, teardown, turn } from "./host-fixture.ts";
 
 function lost(reason: string) {
   return (error: unknown) =>
@@ -409,3 +411,122 @@ for (const fault of [undefined, "session_unknown", "session_changed", "check_mis
     assert.equal(f.steps.includes("resume"), !fault);
     assert.equal(f.inputs[1]?.possiblySeen, !!fault);
   });
+
+// The turn is sealed and the workflow can commit it. What is left behind is reported and retried, never paid for
+// with finished work.
+test("a completed turn keeps its result when the clean-up fails", async (t) => {
+  const f = fixtureHost(t);
+  const { removeNetwork } = f.options.containers;
+  f.options.containers.removeNetwork = async (id) => err({ kind: "network_in_use", id });
+  const a = await f.open();
+  await a.ready();
+  const result = await a.run(execution);
+  assert.equal(result.variant, "completed");
+  assert.deepEqual(f.errors, ["network_remove_failed"]);
+  const operationId = f.sandboxes[0]?.operationId ?? "";
+  const network = { id: "network", name: "network", projectId: scope.projectId, labels: {}, createdAtMs: 0 };
+  f.options.containers.listManaged = async () =>
+    ok({ containers: [], networks: [{ ...network, kind: "sandbox-network", operationId }] });
+  await assert.rejects(a.end(), { type: "cleanup_failed" });
+  f.options.containers.removeNetwork = removeNetwork;
+  assert.equal((await a.end()).disposition, "absent");
+  assert.ok(!existsSync(join(f.root, "active.json")));
+});
+
+// A killed worker leaves half a clone. Without its removal every later attempt of the run would be refused.
+test("a worker killed while it cloned leaves no folder", async (t) => {
+  const f = fixtureHost(t);
+  const { prepare } = f.options.workspace;
+  const cloning = Promise.withResolvers<void>();
+  f.options.workspace.prepare = () => {
+    cloning.resolve();
+    return new Promise(() => {});
+  };
+  const a = await f.open();
+  void a.calls["session.provision.v1"](f.receipt);
+  await cloning.promise;
+  f.options.workspace.prepare = prepare;
+  await f.open();
+  assert.deepEqual(f.steps, ["workspace"]);
+});
+
+// Folders of a run that this worker did not make are not its own to delete.
+test("folders that were there before are refused and stay", async (t) => {
+  const f = fixtureHost(t);
+  f.options.workspace.prepare = async () => err({ kind: "already_prepared" });
+  const a = await f.open();
+  const result = await a.calls["session.provision.v1"](f.receipt);
+  assert.equal(result.variant === "provision_failed" && result.failingCheck, "already_prepared");
+  assert.deepEqual(f.steps, ["network"]);
+});
+
+// The container that empties the folders has the run's one name, so a left-over one would block every retry.
+test("a worker killed while it emptied the folders can clean up again", async (t) => {
+  const f = fixtureHost(t);
+  const a = await f.open();
+  await a.ready();
+  const item = { name: "old", projectId: scope.projectId, labels: {}, createdAtMs: 0 };
+  const operationId = f.sandboxes[0]?.operationId ?? "";
+  f.options.containers.listManaged = async () =>
+    ok({
+      containers: [{ ...item, id: "old", kind: "sandbox", operationId: "empty-folders" }],
+      networks: [{ ...item, id: "network", kind: "sandbox-network", operationId }],
+    });
+  f.steps.length = 0;
+  await f.open();
+  assert.deepEqual(f.steps, ["remove-old", "empty", "remove-empty", "network", "workspace"]);
+  await a.end();
+});
+
+// Only the host knows that the program was started, so it must not say that nothing was sent.
+test("a turn that was started before a restart may have been seen", async (t) => {
+  const f = fixtureHost(t);
+  const started = Promise.withResolvers<void>();
+  const interrupted = Promise.withResolvers<void>();
+  f.state.interrupted = interrupted.resolve;
+  f.state.turn = async function* () {
+    started.resolve();
+    await interrupted.promise;
+    yield { type: "error", errorClass: "transient", detail: "interrupted_stop" };
+  };
+  const a = await f.open();
+  await a.ready();
+  const running = assert.rejects(a.run(execution));
+  await started.promise;
+  const b = await f.open();
+  await assert.rejects(
+    b.run(execution),
+    (error: unknown) => lost("turn_lost")(error) && JSON.stringify(error).includes('"submissionPhase":"unknown"'),
+  );
+  await Promise.all([running, a.end()]);
+});
+
+// One host holds one run. Neither call may touch the session of the other run.
+test("another run is told that the host is busy, and its teardown finds nothing", async (t) => {
+  const f = fixtureHost(t);
+  const a = await f.open();
+  await a.ready();
+  const { runId } = { ...scope, runId: "run-2" };
+  const other = { ...f.receipt, runId };
+  assert.ok(validateAssemblyReceipt(other));
+  const refused = await a.calls["session.provision.v1"](other);
+  assert.equal(refused.variant === "provision_failed" && refused.failingCheck, "host_busy");
+  const gone = await a.calls["session.teardown.v1"]({
+    ...teardown,
+    runId: other.runId,
+    fence: { ...teardown.fence, runId: other.runId },
+  });
+  assert.equal(gone.disposition, "absent");
+  assert.equal((await a.run(execution)).variant, "completed");
+});
+
+// The connector's codes are fixed words. They name what the owner has to do, so they are passed on.
+test("a fixed code of the connector is the reason of the loss", async (t) => {
+  const f = fixtureHost(t);
+  f.state.turn = async function* () {
+    yield { type: "error", errorClass: "transient", detail: "tool_server_unavailable" };
+  };
+  const a = await f.open();
+  await a.ready();
+  await assert.rejects(a.run(execution), lost("tool_server_unavailable"));
+});

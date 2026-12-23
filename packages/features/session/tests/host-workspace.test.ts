@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { execution, fixtureHost, hash } from "./host-fixture.ts";
 
@@ -22,8 +22,8 @@ export function git(cwd: string, ...args: string[]) {
   ).trim();
 }
 
-// Losing the clone must never lose a checked commit needed for shipping.
-test("freezes the sandbox, checks the commit, and keeps only the mirror after teardown", async (t) => {
+/** A run whose agent committed one change. */
+function changed(t: TestContext) {
   const f = fixtureHost(t);
   mkdirSync(f.workspace);
   git(f.workspace, "init", "--template=", "--initial-branch=work");
@@ -33,8 +33,14 @@ test("freezes the sandbox, checks the commit, and keeps only the mirror after te
     git(f.workspace, "commit", "-qm", "change");
     return git(f.workspace, "rev-parse", "HEAD");
   }
-  const baseRevision = commit("first");
-  f.launch.workspace = { repository: "repo", baseRevision };
+  f.launch.workspace = { repository: "repo", baseRevision: commit("first") };
+  f.state.head = commit("second");
+  return f;
+}
+
+// Losing the clone must never lose a checked commit needed for shipping.
+test("freezes the sandbox, checks the commit, and keeps only the mirror after teardown", async (t) => {
+  const f = changed(t);
   let saved: { mirror: string; summary: ChangeSummary; diff: Uint8Array } | undefined;
   f.options.stage = async (_id, summary, diff, mirror) => {
     saved = { mirror, summary, diff };
@@ -42,8 +48,9 @@ test("freezes the sandbox, checks the commit, and keeps only the mirror after te
   };
   const a = await f.open();
   await a.ready();
-  f.state.head = commit("second");
   const result = await a.run(execution);
+  assert.match(f.specs[0]?.prompt ?? "", /commit/i);
+  assert.ok(f.state.head);
   assert.equal(result.wipCommit, f.state.head);
   await a.end();
   assert.ok(saved);
@@ -128,3 +135,31 @@ test("read-only clone cannot claim a change and is emptied with its own mount po
   );
   assert.ok(!f.steps.includes("stage"));
 });
+
+// Nobody would ever ask for the mirror of a turn that was not sealed, and it can hold unchecked content.
+for (const end of ["stopped", "killed"])
+  test(`a worker ${end} during the check leaves no mirror`, async (t) => {
+    const f = changed(t);
+    const checking = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    f.options.stage = () => {
+      checking.resolve();
+      return held.promise;
+    };
+    const a = await f.open();
+    await a.ready();
+    const lost = assert.rejects(a.run(execution));
+    await checking.promise;
+    async function stop() {
+      const ended = a.end();
+      held.resolve();
+      await Promise.all([lost, ended]);
+    }
+    if (end === "stopped") await stop();
+    else await f.open();
+    assert.deepEqual(
+      readdirSync(f.root, { recursive: true }).filter((name) => String(name).endsWith(".git") && name !== "work/.git"),
+      [],
+    );
+    if (end === "killed") await stop();
+  });

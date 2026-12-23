@@ -67,20 +67,28 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
       "network_failed",
     );
     resources.network = network;
+    await resources.folders("started");
     const prepared = await host.workspace.prepare({
       scope,
       ...(source.repository && { repository: source.repository }),
     });
-    if (!prepared.ok && prepared.error.kind === "already_prepared") {
-      throw new Refusal("workspace_conflict");
+    if (!prepared.ok) {
+      // They are not this attempt's folders, so it doesn't remove them.
+      if (prepared.error.kind === "already_prepared") delete resources.plan.folders;
+      throw new Refusal(prepared.error.kind);
     }
-    const folders = take(prepared, "clone_failed");
-    await resources.mounted();
+    const folders = prepared.value;
+    await resources.folders("made");
     requireHost(!!folders.workspace === !!workspace, "mount_mismatch");
     await stageSkills(host, folders.skills, skills);
     const env = proxyToken ? await attach(host, network, source.hosts, proxyToken) : {};
     const container = take(
-      await containers.createSandbox({ ...resources.base, networkId: network.id, skills, env }),
+      await containers.createSandbox({
+        ...resources.base,
+        networkId: network.id,
+        env,
+        ...(skills.length > 0 && { skills }),
+      }),
       "sandbox_failed",
     );
     resources.containerId = container.id;
