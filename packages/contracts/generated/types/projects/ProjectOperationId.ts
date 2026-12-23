@@ -37,6 +37,7 @@ export type ProjectOperationId =
   | "IssueSettingsChallenge"
   | "ListHumanSteps"
   | "ListLeases"
+  | "ListWork"
   | "PauseWork"
   | "PrepareEnrollment"
   | "RegisterResource"

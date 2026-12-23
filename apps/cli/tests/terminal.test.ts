@@ -166,6 +166,26 @@ test("status says when the item last changed", async (t) => {
   assert.doesNotMatch(stdout, /Last change/);
 });
 
+// Why: the owner looks for what is at work now. A title comes from outside and must not look like a line of ours.
+test("list tells open items as status does, then the ended ones in a line each", async (t) => {
+  const { run } = await setup(t, "ci-wait");
+  const { stdout } = await run("list");
+  assert.ok(stdout.startsWith(`EX-2 "Fix\\n\\u202e${"x".repeat(95)}..."\n  `), stdout);
+  assert.match(stdout, /^ {2}Next: /m);
+  assert.match(stdout, /^ {2}Item: item-2$/m);
+  assert.match(
+    stdout,
+    /\n\nEnded:\n {2}EX-1: Failed \d+ days ago\. Item: item-1\n\nOlder items: .* list --after aXRlbS0x\n$/,
+  );
+  assert.equal(JSON.parse((await run("list", "--json")).stdout).items.length, 2);
+  assert.equal((await run("list", "--after", "no cursor")).status, 2);
+});
+
+test("an empty list names the way to start a ticket", async (t) => {
+  const { stdout } = await (await setup(t, "nothing-started")).run("list");
+  assert.match(stdout, /^No ticket of this project was started yet\. Start one: .* start <ticket>$/m);
+});
+
 // Why: the ID and the command are what the owner needs. Both must stand alone to be copied.
 test("status names the waiting approval, since when it waits and how to decide it", async (t) => {
   const { stdout } = await (await setup(t, "approval-wait")).run("status", "item-1", "--project", "proj-1");

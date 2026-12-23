@@ -303,6 +303,20 @@ export function terminalFixture(scenario: string) {
         return { projectId: "proj-1", itemId: "item-1", pullRequest: { variant: "none" }, ...known[scenario] };
       },
     ],
+    [
+      "ListWork",
+      () => {
+        const page = readFixture("work/WorkList/two-items") as { value: Awaited<ReturnType<Client["listWork"]>> };
+        const { projectId, items, next } = page.value;
+        const [open, failed] = items;
+        if (!open || !failed) throw new Error("The list fixture has too few items");
+        if (scenario === "nothing-started") return { projectId, items: [] };
+        // The newest is over here, so the terminal has to put the open one first.
+        const over = { ...failed, status: { ...failed.status, lastTransitionAt: "2026-01-02T03:04:05.000Z" } };
+        const title = `Fix\n\u202e${"x".repeat(200)}`;
+        return { projectId, items: [over, { ...open, ticket: { ...open.ticket, title } }], next };
+      },
+    ],
     write("StopWork"),
     write("CancelWork"),
     [

@@ -1,0 +1,9 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:WorkListInput:1
+title: WorkListInput
+description: Page through the items of a project. Page size defaults to 25. A cursor comes from the page before.
+type: object
+additionalProperties: false
+properties:
+  limit: { type: integer, minimum: 1, maximum: 100 }
+  cursor: { type: string, pattern: "^[A-Za-z0-9_-]{1,512}$" }

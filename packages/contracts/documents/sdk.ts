@@ -41,6 +41,7 @@ import type {
   VerifySettingsChallenge,
   WithdrawApproval,
   WorkContext,
+  WorkListInput,
 } from "../generated/index.ts";
 import {
   validateAttachClosePayload,
@@ -119,6 +120,8 @@ import {
   validateResumeWork,
   validateStopWork,
   validateSubmitSteer,
+  validateWorkList,
+  validateWorkListInput,
   validateWorkProgress,
   validateWorkReason,
   validateWorkStatus,
@@ -188,6 +191,23 @@ export function createClient(options: ClientOptions) {
           result.operationName === "SubmitIntake",
         body,
         { schemaId: "urn:factory:commands:CommandReceipt:1" },
+      );
+    },
+    async listWork(filters: WorkListInput = {}, call?: CallOptions) {
+      if (!validateWorkListInput(filters)) throw new TypeError("Invalid request");
+      const query = new URLSearchParams();
+      for (const [name, value] of Object.entries(filters)) {
+        if (value !== undefined) query.set(name, String(value));
+      }
+      return request(
+        `/v1/projects/${segment(projectId)}/work${query.size ? `?${query.toString()}` : ""}`,
+        "GET",
+        200,
+        validateWorkList,
+        call,
+        undefined,
+        undefined,
+        { schemaId: "urn:factory:work:WorkList:1" },
       );
     },
     async getWorkStatus(id: string, call?: CallOptions) {

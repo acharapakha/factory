@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:6b7afb08679bd57afb7c3760b8f61422f237104096242eda63252eb72ad7376f",
+    "http/v1/openapi.public.v1.json": "sha256:28023eb2126a909c76800ed90e478c362d344697a0cecd78b7c4cb23c1b52c5a",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:d8e7e9ec1cf81e80e04b5935463a496c08e2f1dcf90aa1af50fd354a170f2a10"
+    "compat/v1/openapi.compat.v1.json": "sha256:f282a0ba45745ba538f7481aed2481c0cd4ef09fe2e3272466df22131961fc8a"
   },
   "families": {
     "attach/v1": {
@@ -22336,6 +22336,66 @@
               }
             }
           }
+        },
+        "urn:factory:work:WorkList:1": {
+          "name": "WorkList",
+          "digest": "sha256:52192f6ea7b0012fd5857fb148073ec6764241f3c5a4339fee74acaa4316f8bd",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:work:WorkList:1",
+            "title": "WorkList",
+            "description": "The items that tickets of the project have started, the newest start first. The place of an item never changes, so pages neither repeat nor skip one. All rows of a page come from the same moment. next is there when older items follow.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "items"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "items": {
+                "type": "array",
+                "maxItems": 100,
+                "items": {
+                  "description": "One item, as its status, reason and progress reads tell it.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["ticket", "startedAt", "status", "reason", "progress"],
+                  "properties": {
+                    "ticket": {
+                      "description": "The ticket as it was read at the start. Its labels apply to the title, too. title is absent for an item that was started before titles were kept.",
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["key", "labels"],
+                      "properties": {
+                        "key": { "$ref": "urn:factory:common:Id:1" },
+                        "title": { "type": "string", "minLength": 1, "maxLength": 500 },
+                        "labels": { "$ref": "urn:factory:common:Labels:1" }
+                      }
+                    },
+                    "startedAt": { "$ref": "urn:factory:common:Instant:1" },
+                    "status": { "$ref": "urn:factory:work:WorkStatus:1" },
+                    "reason": { "$ref": "urn:factory:work:WorkReason:1" },
+                    "progress": { "$ref": "urn:factory:work:WorkProgress:1" }
+                  }
+                }
+              },
+              "next": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
+            }
+          }
+        },
+        "urn:factory:work:WorkListInput:1": {
+          "name": "WorkListInput",
+          "digest": "sha256:4aa238af9144b4cf3e3c7eb7670b30e323912c66bffbcc78963bee4538a2e20c",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:work:WorkListInput:1",
+            "title": "WorkListInput",
+            "description": "Page through the items of a project. Page size defaults to 25. A cursor comes from the page before.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+              "cursor": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
+            }
+          }
         }
       },
       "declarations": {},
@@ -22662,7 +22722,57 @@
               "waitsFor": { "kind": "code_host" }
             }
           }
-        ]
+        ],
+        "urn:factory:work:WorkList:1": [
+          { "name": "empty", "value": { "projectId": "proj-1", "items": [] } },
+          {
+            "name": "two-items",
+            "value": {
+              "projectId": "proj-1",
+              "items": [
+                {
+                  "ticket": {
+                    "key": "EX-2",
+                    "labels": { "untrusted": true, "sensitive": false, "uSources": ["ticket-1"], "sSources": [] },
+                    "title": "Add a health check"
+                  },
+                  "startedAt": "2026-01-02T03:04:05.000Z",
+                  "status": {
+                    "projectId": "proj-1",
+                    "itemId": "item-2",
+                    "revision": "1",
+                    "status": "running",
+                    "tasks": { "variant": "unknown" },
+                    "openSteers": { "variant": "unknown" },
+                    "spend": { "variant": "unknown" }
+                  },
+                  "reason": { "projectId": "proj-1", "itemId": "item-2" },
+                  "progress": { "projectId": "proj-1", "itemId": "item-2", "pullRequest": { "variant": "none" } }
+                },
+                {
+                  "ticket": {
+                    "key": "EX-1",
+                    "labels": { "untrusted": true, "sensitive": false, "uSources": ["ticket-1"], "sSources": [] }
+                  },
+                  "startedAt": "2026-01-02T03:04:05.000Z",
+                  "status": {
+                    "projectId": "proj-1",
+                    "itemId": "item-1",
+                    "revision": "1",
+                    "status": "failed",
+                    "tasks": { "variant": "unknown" },
+                    "openSteers": { "variant": "unknown" },
+                    "spend": { "variant": "unknown" }
+                  },
+                  "reason": { "projectId": "proj-1", "itemId": "item-1", "endReason": "ci_failed" },
+                  "progress": { "projectId": "proj-1", "itemId": "item-1", "pullRequest": { "variant": "none" } }
+                }
+              ],
+              "next": "aXRlbS0x"
+            }
+          }
+        ],
+        "urn:factory:work:WorkListInput:1": [{ "name": "next-page", "value": { "limit": 25, "cursor": "aXRlbS0x" } }]
       }
     }
   },

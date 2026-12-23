@@ -553,6 +553,21 @@ export const operations = [
     },
   },
   {
+    operationId: "ListWork",
+    method: "GET",
+    path: "/v1/projects/{projectId}/work",
+    scope: "project",
+    status: 200,
+    input: {
+      kind: "fields",
+      schemaId: "urn:factory:work:WorkListInput:1",
+      fields: [
+        { name: "limit", in: "query", integer: true },
+        { name: "cursor", in: "query", integer: false },
+      ],
+    },
+  },
+  {
     operationId: "PauseWork",
     method: "POST",
     path: "/v1/projects/{projectId}/work/{id}/commands/pause",

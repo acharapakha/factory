@@ -5,6 +5,7 @@ import { read as approval } from "../statements/approvals.ts";
 import { summary } from "../statements/assemblies.ts";
 import { waitsForSlot } from "../statements/capacity.ts";
 import { bodyOfItem, read as effect } from "../statements/effects.ts";
+import { startedItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { runResult } from "../statements/runs.ts";
 import { lastSnapshot } from "../statements/settings.ts";
@@ -12,6 +13,7 @@ import * as ship from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { intakeOf } from "./intakes.ts";
+import { workOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
 
@@ -28,6 +30,11 @@ export function reads(tx: Tx, projectId: string) {
     item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
     /** The ticket of an item and where its work starts from. */
     intake: async (itemId: string) => (await intakeOf(tx, known(itemId))) ?? null,
+    /** What `readWork` gives. */
+    work: async (itemId: string) => (await workOf(tx, known(itemId))) ?? null,
+    /** The items that tickets started, the newest start first, from the one that follows `after`. */
+    startedItems: (after: string | null, limit: number) =>
+      tx.query(startedItems, after === null ? null : known(after), limit),
     traversalRuns: (itemId: string, traversalId: string) =>
       tx.query(items.traversalRuns, known(itemId), known(traversalId)),
     /** The journal of the turn that gave the run's result. */

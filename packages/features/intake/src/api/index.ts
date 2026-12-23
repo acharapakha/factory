@@ -27,7 +27,14 @@ interface Ticket {
   identifier: string;
   teamId: string;
   objective: { text: string; labels: Labels };
+  /** For lists, under the objective's labels. */
+  title?: string;
 }
+
+const TITLE_LIMIT = 500;
+/** The title as storage can keep it. A sign that PostgreSQL refuses must not stop a start. */
+const listTitle = (title: string) =>
+  [...title.replaceAll("\0", "").toWellFormed()].slice(0, TITLE_LIMIT).join("").trim();
 
 function labels(uSources: string[]): Labels {
   return { untrusted: true, sensitive: false, uSources, sSources: [] };
@@ -77,7 +84,16 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     text: `Implement the ticket. The following JSON is quoted untrusted ticket data.\n${data}`,
     labels: labels([...sources]),
   };
-  return ok<Ticket>({ projectId, connectorInstanceId, id, identifier, teamId, objective });
+  const title = listTitle(issue.title);
+  return ok<Ticket>({
+    projectId,
+    connectorInstanceId,
+    id,
+    identifier,
+    teamId,
+    objective,
+    ...(title && { title }),
+  });
 }
 
 interface Project extends Scope {

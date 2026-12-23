@@ -1,0 +1,36 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:WorkList:1
+title: WorkList
+description: >-
+  The items that tickets of the project have started, the newest start first. The place of an item never changes, so
+  pages neither repeat nor skip one. All rows of a page come from the same moment. next is there when older items follow.
+type: object
+additionalProperties: false
+required: [projectId, items]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  items:
+    type: array
+    maxItems: 100
+    items:
+      description: One item, as its status, reason and progress reads tell it.
+      type: object
+      additionalProperties: false
+      required: [ticket, startedAt, status, reason, progress]
+      properties:
+        ticket:
+          description: >-
+            The ticket as it was read at the start. Its labels apply to the title, too. title is absent for an item
+            that was started before titles were kept.
+          type: object
+          additionalProperties: false
+          required: [key, labels]
+          properties:
+            key: { $ref: "urn:factory:common:Id:1" }
+            title: { type: string, minLength: 1, maxLength: 500 }
+            labels: { $ref: "urn:factory:common:Labels:1" }
+        startedAt: { $ref: "urn:factory:common:Instant:1" }
+        status: { $ref: "urn:factory:work:WorkStatus:1" }
+        reason: { $ref: "urn:factory:work:WorkReason:1" }
+        progress: { $ref: "urn:factory:work:WorkProgress:1" }
+  next: { type: string, pattern: "^[A-Za-z0-9_-]{1,512}$" }
