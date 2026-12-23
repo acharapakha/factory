@@ -8,6 +8,7 @@ import {
   validateApprovalEvidenceBundle,
   validateCommandId,
   validateDigest,
+  validateProjectId,
   validateStageRequest,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -473,7 +474,10 @@ test("a void between the reservation and the call stops the send", async (t) => 
     );
   });
 
-  // Storage's own final refusal reaches the workflow as one it does not retry.
-  const other = { ...f.proposal, operationKey: "another", commandId: f.proposal.commandId };
-  await assert.rejects(f.broker["effect.propose.v1"](other), refused("idempotency_conflict"));
+  // Only storage can tell that a proposal names another project. The workflow must not retry it.
+  const elsewhere = "50000000-0000-4000-8000-000000000005";
+  assert.ok(validateProjectId(elsewhere));
+  const scope = { ...f.proposal.scope, projectId: elsewhere };
+  const foreign = f.broker["effect.propose.v1"]({ ...f.proposal, operationKey: "another", scope });
+  await assert.rejects(foreign, refused("invalid_request"));
 });
