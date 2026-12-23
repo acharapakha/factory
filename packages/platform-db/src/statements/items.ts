@@ -56,7 +56,7 @@ export const factTimes = declare<[readonly string[]], { factRef: string; at: Dat
   },
 );
 const anItem = `
-select item_id,status,depth,work_type,cohort,manifest_id,route,revision,fact_ref,end_reason,ci_wait_until,
+select status,depth,work_type,cohort,manifest_id,route,revision,fact_ref,end_reason,ci_wait_until,item_id,
  array(select jsonb_build_object('edgeId',edge_id,'count',taken,'cap',cap,'revision',e.revision)
  from public.edge_counter_projection e where e.project_id=i.project_id and e.item_id=i.item_id order by edge_id) edges,
  array(select jsonb_build_object('projectId',project_id,'sourceItemId',from_item,'targetItemId',to_item,'kind',kind,'evidenceRef',cause)
