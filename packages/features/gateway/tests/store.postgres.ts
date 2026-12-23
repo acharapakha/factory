@@ -112,7 +112,8 @@ test("a run lists its tools, records evidence and reads it back with its standin
   const project = await openProject(t);
   const run = await startRun(project, "one");
   const { client, record, read, context, code } = await (await serve(t, project)).connect(run.token);
-  assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(), served);
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), served);
 
   const first = await record(claim("The build passes"));
   assert.ok(first.variant === "committed");
@@ -140,10 +141,25 @@ test("a run lists its tools, records evidence and reads it back with its standin
     work.entries.map((e) => e.statement),
     ["The build passes", "The build fails on Linux"],
   );
-  // An empty list that is not named here means there is nothing.
-  for (const field of ["approvals", "latestSummary", "sessionRefs", "spend", "summaryRefs", "transcriptAvailability"])
-    assert.ok(work.unavailable?.includes(field), field);
-  for (const field of ["entries", "artifactRefs", "linkedItems"]) assert.ok(!work.unavailable?.includes(field), field);
+  // The agent reads this with the tool. An empty field it does not name means there is nothing.
+  const about = tools.find((tool) => tool.name === "get_work_context")?.description ?? "";
+  const unknown = /Not provided yet: ([^.]+)\. Empty or missing there means unknown, not none\./
+    .exec(about)?.[1]
+    ?.split(", ");
+  assert.deepEqual(unknown, [
+    "adrRefs",
+    "approvals",
+    "humanSteps",
+    "knowledgeRefs",
+    "latestSummary",
+    "openSteers",
+    "openThreads",
+    "pullRequestRefs",
+    "sessionRefs",
+    "spend",
+    "summaryRefs",
+    "transcriptAvailability",
+  ]);
   assert.equal(await code("pipeline_read", {}), "answered");
 });
 
