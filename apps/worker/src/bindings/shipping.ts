@@ -48,10 +48,9 @@ const REQUIRED_CHECKS: string[] = [];
 const branchOf = (itemId: string) => `factory/${itemId}`;
 
 interface EarlierWork {
-  /** What was finished before this pass, for a stage that is worked on again. Undefined for a stage's first pass. */
+  /** The change that the assignment finished in an earlier pass. Undefined on its first pass. */
   earlier(
-    itemId: string,
-    traversalId: string,
+    scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
     read: Reads,
   ): Promise<{ readonly headRevision: string; readonly journalId: string } | undefined>;
 }
@@ -83,11 +82,23 @@ export function shipping({
 
   /** The change of the last stage that ran before this traversal, and the host's sealed mirror of its commit. */
   async function changeOf(itemId: string | undefined, traversalId: string | undefined, read: Reads) {
-    const [item, intake] = itemId ? await Promise.all([read.item(itemId), read.intake(itemId)]) : [];
-    if (!itemId || !item || intake?.repository !== repoId || !intake.baseRevision) return null;
+    const item = itemId ? await read.item(itemId) : null;
+    if (!itemId || !item) return null;
     const at = item.route.findIndex((step) => step.traversalId === traversalId);
-    for (const step of item.route.slice(0, Math.max(at, 0)).reverse()) {
-      const runs = await read.traversalRuns(itemId, step.traversalId);
+    const before = item.route.slice(0, Math.max(at, 0)).reverse();
+    return changeIn(
+      itemId,
+      item,
+      before.map((step) => step.traversalId),
+      read,
+    );
+  }
+  /** The change of the first of these passes that had a run. */
+  async function changeIn(itemId: string, item: Item, passes: readonly string[], read: Reads) {
+    const intake = await read.intake(itemId);
+    if (intake?.repository !== repoId || !intake.baseRevision) return null;
+    for (const pass of passes) {
+      const runs = await read.traversalRuns(itemId, pass);
       if (runs.length === 0) continue;
       const [run, ...others] = runs.filter(({ phase, headRevision }) => phase === "completed" && headRevision !== null);
       // Two finished changes would need a choice, and nothing says which of them the owner means.
@@ -147,11 +158,11 @@ export function shipping({
   });
 
   return {
-    async earlier(itemId, traversalId, read) {
-      const { route = [] } = (await read.item(itemId)) ?? {};
-      const at = route.findIndex((step) => step.traversalId === traversalId);
-      if (!route.slice(0, Math.max(at, 0)).some(({ stageId }) => stageId === route[at]?.stageId)) return undefined;
-      const change = await changeOf(itemId, traversalId, read);
+    async earlier({ itemId, assignmentId, traversalId }, read) {
+      const pass = await read.earlierPass(itemId, assignmentId, traversalId);
+      if (!pass) return undefined;
+      const item = await read.item(itemId);
+      const change = item && (await changeIn(itemId, item, [pass], read));
       // Begun anew it would lose the change that somebody wants corrected.
       if (!change) throw new StorageRefusal("invalid_request", "the earlier change of this stage can't be found");
       return { headRevision: change.headRevision, journalId: change.journalId };

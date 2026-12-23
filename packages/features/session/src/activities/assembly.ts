@@ -53,7 +53,9 @@ export interface AssemblyHost {
    * The repository and base commit fixed when the item was admitted. Undefined for work without a clone. `start` is the
    * change that was finished before this pass, for a stage that is worked on again.
    */
-  workspace(itemId: string, traversalId: string): Promise<LaunchContent["workspace"]>;
+  workspace(
+    scope: Pick<SessionAssembly, "itemId" | "assignmentId" | "traversalId">,
+  ): Promise<LaunchContent["workspace"]>;
   /** The project's file store, which the session host reads by digest. */
   readonly artifacts: Pick<ArtifactStore, "put">;
 }
@@ -218,7 +220,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   if (original) return original;
 
   const assembly = result.value;
-  const given = await stored(host.workspace(itemId, traversalId));
+  const given = await stored(host.workspace({ itemId, assignmentId, traversalId }));
   // Only a role that writes goes on with an earlier change.
   const workspace =
     given && role.writeAccess !== "task_branch"

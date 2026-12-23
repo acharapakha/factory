@@ -141,11 +141,11 @@ export function controlActivities(options: ControlOptions): readonly Implemented
       catalogue,
       servedTools: SERVED_TOOLS,
       snapshot,
-      workspace: (itemId, traversalId) =>
+      workspace: (scope) =>
         readTogether(context, async (read) => {
-          const { repository, baseRevision } = (await read.intake(itemId)) ?? {};
+          const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
           if (!repository || !baseRevision) return undefined;
-          const start = await resolver.earlier(itemId, traversalId, read);
+          const start = await resolver.earlier(scope, read);
           return { repository, baseRevision, ...(start && { start }) };
         }),
       artifacts: files,
