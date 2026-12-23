@@ -110,7 +110,7 @@ export function dockerProfile(options: DockerProfileOptions) {
   }
   const loaded = loadProfile(profileDir);
   if (!loaded.ok) return loaded;
-  const { profile, strict, agy } = loaded.value;
+  const { profile, seccomp } = loaded.value;
   const check = healthCheck(options);
   const ceiling = {
     pids: profile.limits.pids,
@@ -132,7 +132,7 @@ export function dockerProfile(options: DockerProfileOptions) {
     if (!health.ok) return health;
     if (health.value.status !== "ok" || !health.value.security.seccomp)
       return fail({ kind: "unsupported", capability: "seccomp", reason: "seccomp required" });
-    return ok(health.value.security);
+    return ok(undefined);
   }
 
   async function sandbox(input: SandboxCreateSpec) {
@@ -147,7 +147,7 @@ export function dockerProfile(options: DockerProfileOptions) {
     } catch {
       return invalid("spec");
     }
-    const { scope, profileClass, networkId, oneshotCommand } = spec;
+    const { scope, networkId, oneshotCommand } = spec;
     const requested = { ...ceiling, ...spec.limits };
     if (
       requested.pids > ceiling.pids ||
@@ -181,25 +181,14 @@ export function dockerProfile(options: DockerProfileOptions) {
     if (!image.ok) return image;
     const health = await security(connection.value);
     if (!health.ok) return health;
-    const { appArmor, appArmorProfilesLoaded } = health.value;
-    const exceptions = profileClass === "sandbox-agy";
-    if (exceptions && appArmor && !appArmorProfilesLoaded.includes("sandbox-agy"))
-      return fail({
-        kind: "apparmor_profile_missing",
-        profile: "sandbox-agy",
-        reason: "load with sudo apparmor_parser -r -W images/sandbox-agy/apparmor",
-      });
-    const retain = (path: string) => !exceptions || !path.startsWith("/proc/");
     const binds = await verifyMounts();
     if (!binds.ok) return binds;
-    // Provider entrypoints accept only their launcher, so only the fixed keeper bypasses them.
-    const rewrite = oneshotCommand === undefined && Object.hasOwn(profile.providerLaunch, profileClass);
     return ok({
       ...identity(instanceId, spec, now()),
       Image: image.value,
       Hostname: profile.hostname,
       User: profile.user,
-      Entrypoint: [rewrite ? "/usr/local/bin/sandbox-rewrite" : profile.entrypoint],
+      Entrypoint: [profile.entrypoint],
       Cmd: oneshotCommand ?? [...keeper],
       Env: environment(spec.env),
       HostConfig: {
@@ -210,13 +199,9 @@ export function dockerProfile(options: DockerProfileOptions) {
         CapAdd: [],
         ReadonlyRootfs: profile.readOnlyRootFilesystem,
         Tmpfs: Object.fromEntries(profile.tmpfs.map((m) => [m.target, m.options])),
-        SecurityOpt: [
-          "no-new-privileges:true",
-          `seccomp=${exceptions ? agy : strict}`,
-          ...(exceptions && appArmor ? ["apparmor=sandbox-agy"] : []),
-        ],
-        MaskedPaths: profile.runtimeMounts.masked.filter(retain),
-        ReadonlyPaths: profile.runtimeMounts.readOnly.filter(retain),
+        SecurityOpt: ["no-new-privileges:true", `seccomp=${seccomp}`],
+        MaskedPaths: [...profile.runtimeMounts.masked],
+        ReadonlyPaths: [...profile.runtimeMounts.readOnly],
         LogConfig: { Type: "none" },
         Mounts: binds.value,
       },
@@ -265,7 +250,7 @@ export function dockerProfile(options: DockerProfileOptions) {
         Privileged: false,
         CapDrop: ["ALL"],
         CapAdd: [],
-        SecurityOpt: ["no-new-privileges:true", `seccomp=${strict}`],
+        SecurityOpt: ["no-new-privileges:true", `seccomp=${seccomp}`],
         Mounts: binds.value,
         PortBindings: ports,
       },

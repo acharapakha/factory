@@ -30,7 +30,6 @@ export async function emptyRunFolders(
     profileClass,
     image,
     networkId,
-    authMode: "native_isolated",
     workspace: writable ? "isolated_clone" : "none",
     env: {},
     oneshotCommand: ["sh", "-c", script, "sh", "/home/sandbox", ...(writable ? ["/workspace"] : [])],

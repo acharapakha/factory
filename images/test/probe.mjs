@@ -144,13 +144,13 @@ const syscall = (number, args) => {
 };
 
 // Namespaces: unshare(CLONE_NEWUSER); clone(2) as a plain fork, whose child exits at once ("ok"),
-// with every non-empty subset of the namespaces agy's own sandbox creates (CLONE_NEWNS |
+// with every non-empty subset of the namespaces a sandbox of its own would need (CLONE_NEWNS |
 // CLONE_NEWUTS | CLONE_NEWUSER | CLONE_NEWPID, with SIGCHLD) and with that set plus each other
 // namespace flag; clone3 (which seccomp cannot inspect, so it must be refused outright); and a
 // tmpfs mount over /tmp in the container's own mount namespace. Each answer is "ok" or "-1 <errno>".
 const NS = { NEWNS: 0x20000, NEWUTS: 0x4000000, NEWUSER: 0x10000000, NEWPID: 0x20000000 };
 const OTHER_NS = { NEWNET: 0x40000000, NEWIPC: 0x8000000, NEWCGROUP: 0x2000000 };
-const AGY_SANDBOX_NAMESPACES = Object.values(NS).reduce((a, b) => a | b, 0);
+const ALL_FOUR = Object.values(NS).reduce((a, b) => a | b, 0);
 const SIGCHLD = 17;
 const CLONE3 = 435; // the same number on x64 and arm64
 const MOUNT_SETATTR = 442; // likewise
@@ -170,95 +170,19 @@ for (let set = 1; set < 1 << names.length; set++) {
   clones[chosen.join("|")] = cloneInto(chosen.reduce((flags, name) => flags | NS[name], 0));
 }
 for (const [name, flag] of Object.entries(OTHER_NS)) {
-  clones[`${names.join("|")}|${name}`] = cloneInto(AGY_SANDBOX_NAMESPACES | flag);
+  clones[`${names.join("|")}|${name}`] = cloneInto(ALL_FOUR | flag);
 }
-// The network namespace, which agy's sandbox for a command adds to the four: alone, with a user
-// namespace only, and with one more.
+// The network namespace: alone, with a user namespace only, and with the four and one more.
 clones.NEWNET = cloneInto(OTHER_NS.NEWNET);
 clones["NEWUSER|NEWNET"] = cloneInto(NS.NEWUSER | OTHER_NS.NEWNET);
-clones[`${names.join("|")}|NEWNET|NEWIPC`] = cloneInto(AGY_SANDBOX_NAMESPACES | OTHER_NS.NEWNET | OTHER_NS.NEWIPC);
+clones[`${names.join("|")}|NEWNET|NEWIPC`] = cloneInto(ALL_FOUR | OTHER_NS.NEWNET | OTHER_NS.NEWIPC);
 
-// CLONE_UNTRACED: a child with it escapes a tracer, so sandbox-agy, which traces agy, must refuse it
-// in each of its clone rules: with no namespace flag, and with each of agy's two sets.
+// CLONE_UNTRACED changes nothing for a plain fork, and must not get a namespace past the filter.
 const UNTRACED = 0x800000;
 const untraced = {
   plain: cloneInto(UNTRACED),
-  agySet: cloneInto(AGY_SANDBOX_NAMESPACES | UNTRACED),
-  agyCommandSet: cloneInto(AGY_SANDBOX_NAMESPACES | OTHER_NS.NEWNET | UNTRACED),
-};
-
-// Mounts inside agy's sandbox namespaces (the only place sandbox-agy may mount): a child in a
-// new user namespace, its root mapped to this uid by the parent (as agy does), tries the first
-// four mounts agy's sandbox makes in order, then mounts agy never makes (agy-sandbox.pl covers the
-// rest of agy's setup). Elsewhere the clone fails first.
-const MOUNTS = [
-  ["private", "none", "/", 0, 0x44000],
-  ["shm", "tmpfs", "/dev/shm", "tmpfs", 0],
-  ["sandboxRoot", "tmpfs", "/dev/shm/setup/root", "tmpfs", 0],
-  ["proc", "proc", "/dev/shm/setup/root/proc", "proc", 0xe],
-  // Flag sets agy does not use: bind, recursive bind, move, remount read-only, read-only, shared.
-  ["bind", "/tmp", "/dev/shm/x", 0, 0x1000],
-  ["rbind", "/tmp", "/dev/shm/x", 0, 0x5000],
-  ["move", "/dev/shm/setup/root", "/dev/shm/x", 0, 0x2000],
-  ["remountReadOnly", "none", "/dev/shm", 0, 0x21],
-  ["remountBindWritable", "none", "/dev/shm", 0, 0x1020],
-  ["readOnlyTmpfs", "tmpfs", "/dev/shm/y", "tmpfs", 1],
-  ["shared", "none", "/", 0, 0x104000],
-  // agy's flag sets with another filesystem type or target (denied by AppArmor, where it runs).
-  ["procElsewhere", "proc", "/dev/shm/p", "proc", 0xe],
-  ["tmpfsElsewhere", "tmpfs", "/dev/shm/y", "tmpfs", 0],
-  ["devpts", "devpts", "/dev/shm/x", "devpts", 0],
-  ["privateElsewhere", "none", "/dev/shm", 0, 0x44000],
-  ["bindElsewhere", "/tmp", "/dev/shm/x", 0, 0x45000],
-];
-// After the mounts, agy's other setup calls with an argument it does not use. The first four must be
-// refused by seccomp; the umount of another path and the pivot_root to another root by AppArmor, where
-// it runs.
-const OTHER_CALLS = [
-  ["setattrNotRecursive", `${MOUNT_SETATTR}, -100, $shm, 0x100, $attr, 32`],
-  ["setattrLarger", `${MOUNT_SETATTR}, -100, $shm, 0x8100, $attr, 40`],
-  ["hostname", `${SYSCALLS.sethostname}, $host, 5`],
-  ["umountNotDetached", `${SYSCALLS.umount2}, $sproc, 0`],
-  ["umountElsewhere", `${SYSCALLS.umount2}, $sproc, 2`],
-  ["pivotElsewhere", `${SYSCALLS.pivotRoot}, $x, $x`],
-];
-const mountsInSandbox = () => {
-  const attempts = MOUNTS.map(
-    ([name, source, target, type, flags]) =>
-      `$m->(${JSON.stringify(name)}, ${JSON.stringify(source)}, ${JSON.stringify(target)}, ${JSON.stringify(type)}, ${flags});`,
-  ).join(" ");
-  const otherCalls = OTHER_CALLS.map(
-    ([name, args]) =>
-      `{ my $x = syscall(${args}); push @r, qq("${name}":") . ($x == 0 ? "ok" : "-1 " . ($! + 0)) . '"' }`,
-  ).join(" ");
-  const out = perl(`use POSIX;
-my ($z, $uid, $gid) = (0, $<, (split / /, $()[0]);
-pipe(my $gr, my $gw); pipe(my $rr, my $rw);
-my $pid = syscall(${SYSCALLS.clone}, ${AGY_SANDBOX_NAMESPACES | SIGCHLD}, $z, $z, $z, $z);
-if ($pid < 0) { print '{"clone":"-1 ' . ($! + 0) . '"}'; exit }
-if ($pid == 0) {
-  close $gw; close $rr; sysread($gr, my $b, 1);
-  my @r;
-  my $m = sub { my ($name, $s, $t, $f, $fl) = @_; my $x = syscall(${SYSCALLS.mount}, $s, $t, $f, $fl, $z);
-    push @r, qq("$name":") . ($x == 0 ? "ok" : "-1 " . ($! + 0)) . '"';
-    if ($name eq "shm") { mkdir $_ for qw(/dev/shm/setup /dev/shm/setup/root /dev/shm/x /dev/shm/y /dev/shm/p) }
-    if ($name eq "sandboxRoot") { mkdir "/dev/shm/setup/root/proc" } };
-  ${attempts}
-  my ($shm, $sproc, $x, $host, $attr) = ("/dev/shm", "/dev/shm/setup/root/proc", "/dev/shm/x", "other", pack("Q5", 1, 0, 0, 0, 0));
-  ${otherCalls}
-  syswrite $rw, "{" . join(",", @r) . "}"; POSIX::_exit(0);
-}
-close $gr; close $rw;
-for (["setgroups", "deny"], ["uid_map", "0 $uid 1"], ["gid_map", "0 $gid 1"]) {
-  my $h; open($h, ">", "/proc/$pid/$_->[0]") and syswrite($h, $_->[1]) and close $h;
-}
-syswrite $gw, "g"; close $gw;
-my $out = ""; 1 while sysread($rr, $out, 512, length $out); waitpid($pid, 0); print $out;`);
-  try {
-    return JSON.parse(out);
-  } catch {
-    return { error: out };
-  }
+  namespaces: cloneInto(ALL_FOUR | UNTRACED),
+  withNetwork: cloneInto(ALL_FOUR | OTHER_NS.NEWNET | UNTRACED),
 };
 
 const namespaces = {
@@ -273,7 +197,7 @@ const namespaces = {
   mountHere: perl(
     `my @a = ("none", "/tmp", "tmpfs"); my $r = syscall(${SYSCALLS.mount}, $a[0], $a[1], $a[2], 0, 0); print "$r " . ($! + 0);`,
   ),
-  // agy's other setup calls, with agy's arguments, in the container's own namespaces; and setns.
+  // The other calls that would set up a sandbox, in the container's own namespaces; and setns.
   setupHere: Object.fromEntries(
     [
       ["mountSetattr", `${MOUNT_SETATTR}, -100, $tmp, 0x8100, $attr, 32`],
@@ -289,7 +213,6 @@ const namespaces = {
       ),
     ]),
   ),
-  mountsInSandbox: mountsInSandbox(),
 };
 
 process.stdout.write(

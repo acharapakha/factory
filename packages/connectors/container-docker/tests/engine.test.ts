@@ -26,9 +26,7 @@ const isEngineObject = (value: unknown): value is Record<string, unknown> =>
 const network = { Internal: true, Options: modes, IPAM: { Config: [{ Subnet: "172.20.0.0/16" }] } };
 const version = { Version: "28.0.0", ApiVersion: "1.48" };
 const info = { ID: "engine", SecurityOptions: ["name=seccomp,profile=builtin"], CgroupVersion: "2" };
-const image = `sha256:${"f".repeat(64)}`;
 const netId = "a".repeat(64);
-const probeId = "b".repeat(64);
 function fixture(
   overrides: Record<string, () => docker.EngineResponse> = {},
   options: Partial<docker.DockerEngineOptions> = {},
@@ -42,35 +40,18 @@ function fixture(
     "GET /networks/probe": () => reply(network),
     "DELETE /networks/probe": () => reply(null, 204),
     "GET /networks?label": () => reply([]),
-    "GET /containers/json?label": () => reply([]),
-    "POST /containers/create": () => reply({ Id: probeId }, 201),
-    "POST /containers/probe/start": () => reply(null, 204),
-    "GET /containers/probe/json": () => reply({ AppArmorProfile: "sandbox-agy" }),
-    "DELETE /containers/probe?force=1&v=1": () => reply(null, 204),
     ...overrides,
   };
   const plain = (path: string) =>
-    path
-      .replace(/^\/containers\/create\?name=.+$/, "/containers/create")
-      .replace(/\?.*filters=.+$/, "?label")
-      .replace(/factory-probe-[a-f0-9-]+|[ab]{64}/, "probe");
+    path.replace(/\?.*filters=.+$/, "?label").replace(/factory-probe-[a-f0-9-]+|a{64}/, "probe");
   const engine = docker.dockerEngine({
-    fs: {
-      isSocket: async (path) => !path.endsWith("regular"),
-      readdir: async () => {
-        throw new Error("denied");
-      },
-      readFile: async () => {
-        throw new Error("missing");
-      },
-    },
+    fs: { isSocket: async (path) => !path.endsWith("regular") },
     ...options,
     transport: async (request) => {
       calls.push(request);
-      if (request.path.startsWith("/networks/create") || request.path.startsWith("/containers/create")) {
+      if (request.path === "/networks/create") {
         assert.ok(isEngineObject(request.body));
-        const query = new URL(request.path, "http://local").searchParams;
-        made = { Name: request.body.Name ?? query.get("name"), Labels: request.body.Labels };
+        made = { Name: request.body.Name, Labels: request.body.Labels };
       }
       const route = routes[`${request.method} ${plain(request.path)}`];
       if (!route) throw new Error("unexpected request");
@@ -80,8 +61,7 @@ function fixture(
       // The daemon reports a probe with the name and labels it was created with.
       let text = "";
       for await (const chunk of answer.body) text += Buffer.from(chunk).toString();
-      const Id = request.path.startsWith("/networks") ? netId : probeId;
-      return reply({ Id, ...made, ...JSON.parse(text) });
+      return reply({ Id: netId, ...made, ...JSON.parse(text) });
     },
   });
   return { engine, calls, paths: () => calls.map((call) => `${call.method} ${plain(call.path)}`) };
@@ -124,11 +104,7 @@ describe("local daemon", () => {
       [{}, /\/\.orbstack\/run\/docker\.sock$/],
       [
         {
-          fs: {
-            isSocket: async (p: string) => p === "/var/run/docker.sock",
-            readdir: async () => [],
-            readFile: async () => "",
-          },
+          fs: { isSocket: async (p: string) => p === "/var/run/docker.sock" },
         },
         /^\/var\/run\/docker\.sock$/,
       ],
@@ -161,8 +137,6 @@ describe("local daemon", () => {
       security: {
         isolatedGateway: true,
         appArmor: false,
-        appArmorSource: "absent",
-        appArmorProfilesLoaded: [],
         seccomp: true,
         cgroupVersion: "2",
       },
@@ -206,138 +180,53 @@ describe("local daemon", () => {
   });
 });
 
-const armor = { "GET /info": () => reply({ ...info, SecurityOptions: ["name=apparmor", "name=seccomp-extra"] }) };
 describe("probe recovery", () => {
-  for (const kind of ["network", "container"]) {
-    const resource = `${kind}s`;
-    const create = `POST /${resource}/create`;
-    const suffix = resource === "containers" ? "?force=1&v=1" : "";
-    const remove = `DELETE /${resource}/probe${suffix}`;
-    test(`lost ${kind} create replies are resolved by name and cleaned up by ID`, async () => {
-      const inspect = `GET /${resource}/probe${resource === "containers" ? "/json" : ""}`;
-      for (const [lost, seen, removed] of [
-        [() => assert.fail("dropped"), {}, true],
-        [() => ({ statusCode: 201, body: bytes(Buffer.from("{")) }), {}, true],
-        [() => reply({}, 201), {}, true],
-        // Whatever has the name now, only a probe with this instance's label may go.
-        [() => assert.fail("dropped"), { Labels: {} }, false],
-        [() => assert.fail("dropped"), undefined, false],
-      ] as const) {
-        const { engine, calls } = fixture(
-          { ...armor, [create]: lost, [inspect]: () => (seen ? reply(seen) : reply({}, 404)) },
-          { probeImageId: image },
-        );
-        const result = await engine.health();
-        assert.equal(result.status, "unavailable");
-        assert.notEqual(result.reason, "not_found");
-        const after = calls.slice(calls.findIndex((c) => c.path.startsWith(`/${resource}/create`)) + 1);
-        assert.match(after[0]?.path ?? "", new RegExp(`^/${resource}/factory-probe-[a-f0-9-]{36}`));
-        const id = resource === "networks" ? netId : probeId;
-        assert.deepEqual(
-          after.slice(1).map((c) => `${c.method} ${c.path}`),
-          removed ? [`DELETE /${resource}/${id}${suffix}`] : [],
-        );
-      }
-    });
-    test(`${kind} cleanup failures take precedence over lost create replies`, async () => {
-      const { engine } = fixture(
-        {
-          ...armor,
-          [create]: () => reply({}, 201),
-          [remove]: () => reply({ message: "cleanup failed" }, 500),
-        },
-        { probeImageId: image },
+  const create = "POST /networks/create";
+  test("lost create replies are resolved by name and cleaned up by ID", async () => {
+    for (const [lost, seen, removed] of [
+      [() => assert.fail("dropped"), {}, true],
+      [() => ({ statusCode: 201, body: bytes(Buffer.from("{")) }), {}, true],
+      [() => reply({}, 201), {}, true],
+      // Whatever has the name now, only a probe with this instance's label may go.
+      [() => assert.fail("dropped"), { Labels: {} }, false],
+      [() => assert.fail("dropped"), undefined, false],
+    ] as const) {
+      const { engine, calls } = fixture({
+        [create]: lost,
+        "GET /networks/probe": () => (seen ? reply(seen) : reply({}, 404)),
+      });
+      const result = await engine.health();
+      assert.equal(result.status, "unavailable");
+      assert.notEqual(result.reason, "not_found");
+      const after = calls.slice(calls.findIndex((c) => c.path === "/networks/create") + 1);
+      assert.match(after[0]?.path ?? "", /^\/networks\/factory-probe-[a-f0-9-]{36}$/);
+      assert.deepEqual(
+        after.slice(1).map((c) => `${c.method} ${c.path}`),
+        removed ? [`DELETE /networks/${netId}`] : [],
       );
-      assert.deepEqual(await engine.health(), { status: "unavailable", reason: "Docker request failed" });
+    }
+  });
+  test("cleanup failures take precedence over lost create replies", async () => {
+    const { engine } = fixture({
+      [create]: () => reply({}, 201),
+      "DELETE /networks/probe": () => reply({ message: "cleanup failed" }, 500),
     });
-    test(`${kind} name conflicts never delete someone else's probe`, async () => {
-      const { engine, paths } = fixture({ ...armor, [create]: () => reply({}, 409) }, { probeImageId: image });
-      assert.deepEqual(await engine.health(), { status: "unavailable", reason: "conflict" });
-      assert.ok(paths().at(-1)?.startsWith(create));
-    });
-  }
-  test("a missing probe image is reported without deleting a container", async () => {
-    const { engine, paths } = fixture(
-      { ...armor, "POST /containers/create": () => reply({}, 404) },
-      { probeImageId: image },
-    );
-    assert.deepEqual(await engine.health(), { status: "unavailable", reason: "image_not_found" });
-    assert.ok(paths().at(-1)?.startsWith("POST /containers/create"));
+    assert.deepEqual(await engine.health(), { status: "unavailable", reason: "Docker request failed" });
+  });
+  test("name conflicts never delete someone else's probe", async () => {
+    const { engine, paths } = fixture({ [create]: () => reply({}, 409) });
+    assert.deepEqual(await engine.health(), { status: "unavailable", reason: "conflict" });
+    assert.equal(paths().at(-1), create);
   });
 });
 
-describe("AppArmor detection", () => {
-  test("only enforced names count, regardless of folder suffix or a similar security option", async () => {
-    const { engine, paths } = fixture(armor, {
-      fs: {
-        isSocket: async () => true,
-        readdir: async (path) => {
-          assert.equal(path, "/sys/kernel/security/apparmor/policy/profiles");
-          return ["first.1", "other.2"];
-        },
-        readFile: async (path) =>
-          path.endsWith("/name")
-            ? path.includes("first")
-              ? "sandbox-agy\n"
-              : "ignored"
-            : path.includes("first")
-              ? "enforce\n"
-              : "complain",
-      },
-    });
-    const result = await engine.health();
-    assert.equal(result.status, "ok");
-    assert.partialDeepStrictEqual(result.security, {
-      appArmor: true,
-      appArmorSource: "policy_folder",
-      appArmorProfilesLoaded: ["sandbox-agy"],
-      seccomp: false,
-    });
-    assert.ok(!paths().some((p) => p.startsWith("POST /containers/create")));
+test("a security option counts only under its exact name", async () => {
+  const { engine } = fixture({
+    "GET /info": () => reply({ ...info, SecurityOptions: ["name=apparmor", "name=seccomp-extra"] }),
   });
-  test("an unreadable policy needs an immutable start probe and authoritative profile readback", async () => {
-    for (const [statusCode, profile, loaded] of [
-      [204, "sandbox-agy", true],
-      [400, "sandbox-agy", false],
-      [204, "", false],
-    ] as const) {
-      const { engine, calls, paths } = fixture(
-        {
-          ...armor,
-          "POST /containers/probe/start": () => reply(null, statusCode),
-          "GET /containers/probe/json": () => reply({ AppArmorProfile: profile }),
-        },
-        { probeImageId: image },
-      );
-      const result = await engine.health();
-      assert.equal(result.status, "ok");
-      assert.equal(result.security.appArmorSource, "probe_container");
-      assert.deepEqual(result.security.appArmorProfilesLoaded, loaded ? ["sandbox-agy"] : []);
-      assert.partialDeepStrictEqual(calls.find((c) => c.path.startsWith("/containers/create"))?.body, {
-        Image: image,
-        HostConfig: { SecurityOpt: ["apparmor=sandbox-agy"], NetworkMode: "none" },
-      });
-      assert.ok(paths().includes("DELETE /containers/probe?force=1&v=1"));
-    }
-  });
-  test("a daemon fault during the start probe cannot establish profile absence", async () => {
-    const { engine, paths } = fixture(
-      {
-        ...armor,
-        "POST /containers/probe/start": () => reply({}, 500),
-      },
-      { probeImageId: image },
-    );
-    assert.equal((await engine.health()).status, "unavailable");
-    assert.ok(paths().includes("DELETE /containers/probe?force=1&v=1"));
-  });
-  test("no tag or missing probe image can run when host policy is unreadable", async () => {
-    for (const options of [{}, { probeImageId: "example:latest" }]) {
-      const { engine, paths } = fixture(armor, options);
-      assert.equal((await engine.health()).status, "unavailable");
-      assert.ok(!paths().some((p) => p.startsWith("POST /containers/create")));
-    }
-  });
+  const result = await engine.health();
+  assert.equal(result.status, "ok");
+  assert.partialDeepStrictEqual(result.security, { appArmor: true, seccomp: false });
 });
 
 function frame(type: number, text: string) {
@@ -640,9 +529,9 @@ describe("daemon answers", () => {
     assert.equal(failure(await docker.daemonAnswer("kill", "id", reply(null, 304))).kind, "io");
   });
   test("container create 404 identifies the missing image", async () => {
-    assert.deepEqual(failure(await docker.daemonAnswer("createContainer", image, reply({}, 404))), {
+    assert.deepEqual(failure(await docker.daemonAnswer("createContainer", "base", reply({}, 404))), {
       kind: "image_not_found",
-      image,
+      image: "base",
     });
   });
   test("state, name, attachment, capability and absence errors require distinct recovery", async () => {

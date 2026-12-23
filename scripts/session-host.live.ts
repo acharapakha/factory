@@ -1,15 +1,15 @@
 // Run with node --test scripts/session-host.live.ts after building sandbox-base:local.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { dockerRuntime } from "../packages/connectors/container-docker/src/index.ts";
-import { socketPath } from "../packages/connectors/container-docker/tests/docker.ts";
+import { daemon, removeLabelled, socketPath } from "../packages/connectors/container-docker/tests/docker.ts";
 import { claudeRuntime } from "../packages/connectors/runtime-claude/src/index.ts";
 import { workspaceClone } from "../packages/connectors/workspace-clone/src/index.ts";
 import { validateDigest } from "../packages/contracts/src/index.ts";
-import { execution, fixtureHost } from "../packages/features/session/tests/host-fixture.ts";
+import { execution, fixtureHost, scope } from "../packages/features/session/tests/host-fixture.ts";
 import type { ContainerRuntime } from "../packages/ports/src/container-runtime/index.ts";
 
 // The connector's fake answers the check. For the real turn, call the sandbox before replaying its recording.
@@ -54,10 +54,14 @@ for (const [name, live, restart] of [
   ["fake Claude calls the workspace server", false, false],
   ["Docker keeps the checked commit", true, false],
   ["Docker holds nothing after a restarted worker cleaned up", true, "after"],
+  ["Docker holds nothing after a crash that left only the agent's private folders", true, "alone"],
   ["Docker prepares the run again after a kill before the token", true, "before"],
 ] as const) {
   // Same program and network protocol on every path. Docker additionally proves that the pushed objects survive.
   test(name, async (t) => {
+    const instanceId = `host-${crypto.randomUUID()}`;
+    // First of the hooks, so that a folder that can't be deleted doesn't keep it from running.
+    if (live) t.after(() => removeLabelled(`factory.instance=${instanceId}`));
     const f = fixtureHost(t);
     f.options.createRuntime = (options) => {
       t.after(() => rmSync(options.checkFolder, { recursive: true, force: true }));
@@ -71,15 +75,12 @@ for (const [name, live, restart] of [
       const options = {
         dataRoot,
         socketPath,
-        instanceId: `host-${crypto.randomUUID()}`,
+        instanceId,
         profileDir: resolve(import.meta.dirname, "../images/sandbox-base"),
         imagePolicy: {
           mode: "local_dev" as const,
           localTrustedImages: {
             "sandbox-base": { tag: "sandbox-base:local" },
-            "sandbox-agy": { tag: "sandbox-agy:local" },
-            "sandbox-codex": { tag: "sandbox-codex:local" },
-            "sandbox-claude": { tag: "sandbox-claude:local" },
           },
         },
       };
@@ -147,9 +148,43 @@ for (const [name, live, restart] of [
         const { projectId, runId } = f.receipt;
         const folder = join(f.root, "data/projects", projectId, "runs", runId);
         assert.ok(readdirSync(join(folder, "workspace")).includes(".git"));
-        renew?.();
+        if (restart === "alone") {
+          const { containers } = f.options;
+          const held = await containers.listManaged();
+          assert.ok(held.ok);
+          const [[box], [network]] = [held.value.containers, held.value.networks];
+          assert.ok(box?.kind === "sandbox" && network);
+          const lock = "mkdir -p x/y && touch x/y/z && chmod 700 x/y x";
+          const argv = ["sh", "-ec", `(cd /workspace && ${lock}); cd ~ && ${lock}`];
+          const made = await containers.exec(box.id, { kind: "sandbox", ...scope }, { argv });
+          assert.ok(made.ok);
+          const end = await made.value.wait();
+          assert.ok(end.ok && end.value.exitCode === 0);
+          // On Linux the folders belong to the sandbox user, and the host can't look into them.
+          if (process.platform === "linux")
+            for (const path of ["workspace/x", `home/${scope.assignmentId}/x`])
+              assert.throws(() => readdirSync(join(folder, path)), { code: "EACCES" });
+          await daemon("DELETE", `/containers/${box.id}?force=1`);
+          await daemon("DELETE", `/networks/${network.id}`);
+        }
+        const containers = renew?.();
+        assert.ok(containers);
+        const { createNetwork, createSandbox } = containers;
+        const made: string[] = [];
+        // Where the host can delete the agent's folders itself, only this shows that they were emptied first.
+        Object.assign(containers, {
+          createNetwork: async (spec) => {
+            made.push("network");
+            return createNetwork(spec);
+          },
+          createSandbox: async (spec) => {
+            made.push(spec.operationId);
+            return createSandbox(spec);
+          },
+        } satisfies Partial<ContainerRuntime>);
         await f.open();
-        assert.deepEqual(readdirSync(folder), []);
+        assert.deepEqual(made, restart === "alone" ? ["network", "empty-folders"] : ["empty-folders"]);
+        assert.ok(!existsSync(folder));
         await nothingLeft();
         assert.deepEqual(f.errors, []);
         return;

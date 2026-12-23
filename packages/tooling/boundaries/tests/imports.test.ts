@@ -311,3 +311,92 @@ for (const [key, target, specifier] of [
     });
   });
 }
+
+// Why: helpers may import each other in a circle, and the walk must still end and find the
+// private file behind them. The live proof's allowance holds through a helper for the proof
+// alone: any other test reaching the same files through it fails.
+test("a test cannot reach private files through helpers, cycles included", () => {
+  withTree(undefined, (dir) => {
+    const unit = join(dir, "packages/platform-db");
+    mkdirSync(join(unit, "support"));
+    mkdirSync(join(unit, "tests"), { recursive: true });
+    writeFileSync(join(unit, "src/admin.ts"), "export const admin = 1;\n");
+    writeFileSync(join(unit, "support/a.ts"), 'export type A = 1;\nexport { admin } from "./b.ts";\n');
+    writeFileSync(
+      join(unit, "support/b.ts"),
+      'import type { A } from "./a.ts";\n\nexport type B = A;\nexport { admin } from "../src/admin.ts";\n',
+    );
+    const use = 'import { admin } from "../support/a.ts";\n\nexport const used = admin;\n';
+    writeFileSync(join(unit, "tests/postgres.ts"), use);
+    const proof = boundaries("check", "--only", "C3", "--root", dir);
+    assert.equal(proof.stdout, "boundaries passed: C3 passed (15 units)\n");
+
+    writeFileSync(join(unit, "tests/other.test.ts"), use);
+    const other = boundaries("check", "--only", "C3", "--root", dir);
+    assert.equal(
+      other.stdout,
+      [
+        "C3 tests-through-entry-points packages/platform-db/tests/other.test.ts: reaches packages/platform-db/src/admin.ts through packages/platform-db/support/a.ts → packages/platform-db/support/b.ts. Tests import their unit through its entry points like any caller, helpers included",
+        "boundaries failed: C3 failed",
+        "",
+      ].join("\n"),
+    );
+  });
+});
+
+// Why: each form that passes a name on is a separate branch of the syntax walk, and a helper
+// that only builds on a private file must not be caught with them.
+test("a helper fails for every form that passes a private name on, and only those", () => {
+  withTree(undefined, (dir) => {
+    const unit = join(dir, "packages/domain/alpha");
+    mkdirSync(join(unit, "support"));
+    mkdirSync(join(unit, "tests"), { recursive: true });
+    writeFileSync(join(unit, "src/secret.ts"), "export const secret = 1;\nexport type Secret = number;\n");
+    const from = '"../src/secret.ts"';
+    const passing = {
+      star: `export * from ${from};`,
+      starAs: `export * as ns from ${from};`,
+      namespace: `import * as ns from ${from};\nexport { ns };`,
+      fallback: `import { secret } from ${from};\nexport default secret;`,
+      constant: `import { secret } from ${from};\nconst local = secret;\nexport const other = local;`,
+      member: `import * as ns from ${from};\nexport const other = ns.secret;`,
+      type: `import type { Secret } from ${from};\nexport type Other = Secret;`,
+      typeImport: `export type Other = import(${from}).Secret;`,
+      destructured: `import * as ns from ${from};\nexport const { secret } = ns;`,
+      typeOf: `import { secret } from ${from};\nexport type Other = typeof secret;`,
+      parens: `import type { Secret } from ${from};\nexport type Other = (Secret);`,
+    };
+    const own = {
+      call: `import { secret } from ${from};\nexport const read = (): number => secret;`,
+      wrapper: `import { secret } from ${from};\nexport const wrapped = { secret };`,
+      shape: `import type { Secret } from ${from};\nexport type Shape = { readonly n: Secret };`,
+    };
+    for (const [name, text] of Object.entries({ ...passing, ...own })) {
+      writeFileSync(join(unit, `support/${name}.ts`), `${text}\n`);
+      writeFileSync(join(unit, `tests/${name}.test.ts`), `import "../support/${name}.ts";\n`);
+    }
+    const run = boundaries("check", "--only", "C3", "--root", dir);
+    const failed = [...run.stdout.matchAll(/^C3 tests-through-entry-points \S+\/(\w+)\.test\.ts: /gm)].map((m) => m[1]);
+    assert.deepEqual(failed.sort(), Object.keys(passing).sort());
+  });
+});
+
+// Why: a helper in tests/ is reported for its own import. Meeting the private file there first
+// must not hide the finding a second chain of the same test earns.
+test("a chain already reported does not hide another chain to the same file", () => {
+  withTree(undefined, (dir) => {
+    const unit = join(dir, "packages/domain/alpha");
+    mkdirSync(join(unit, "support"));
+    mkdirSync(join(unit, "tests"), { recursive: true });
+    writeFileSync(join(unit, "src/secret.ts"), "export const secret = 1;\n");
+    writeFileSync(join(unit, "tests/direct.ts"), 'export { secret } from "../src/secret.ts";\n');
+    writeFileSync(join(unit, "support/outer.ts"), 'export * from "./inner.ts";\n');
+    writeFileSync(join(unit, "support/inner.ts"), 'export * from "../src/secret.ts";\n');
+    writeFileSync(join(unit, "tests/two.test.ts"), 'import "./direct.ts";\nimport "../support/outer.ts";\n');
+    const run = boundaries("check", "--only", "C3", "--root", dir);
+    assert.match(
+      run.stdout,
+      /^C3 tests-through-entry-points packages\/domain\/alpha\/tests\/two\.test\.ts: reaches packages\/domain\/alpha\/src\/secret\.ts through packages\/domain\/alpha\/support\/outer\.ts → packages\/domain\/alpha\/support\/inner\.ts\. /m,
+    );
+  });
+});
