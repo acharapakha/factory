@@ -15,13 +15,14 @@ imports:
   - feature-projects
   - feature-session
   - platform-db
+  - platform-packs
   - platform-scan
   - platform-temporal
   - ports
 external:
   - { name: "@temporalio/client", verdict: direct, reason: Connect to register a project's namespace during setup }
   - { name: pg, verdict: direct, dev: true, reason: the live approval proof arranges and reads the database }
-  - { name: yaml, verdict: direct, reason: Read the shipped packs during project setup }
+  - { name: yaml, verdict: direct, dev: true, reason: Reads the shipped work type in the item test }
 ---
 
 # api (app)
@@ -128,4 +129,4 @@ node apps/api/src/main.ts project setup project.yaml
 
 In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login, and only the remote Git calls receive it.
 
-A failed step is named, and the same command repeats it. A second run changes nothing. The output holds fixed text, setting names, line numbers and the project ID. The command loads its parts only when it runs, so the service itself imports neither the database nor Temporal.
+A failed step is named, and the same command repeats it. A second run changes nothing. The output holds fixed text, setting names, line numbers and the project ID. The command loads its parts only when it runs, so the service itself never holds the operator's functions or a Temporal client.

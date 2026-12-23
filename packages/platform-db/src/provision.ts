@@ -7,5 +7,6 @@ export { openDirectory } from "./repositories/projects.ts";
 
 /** Opens a project for its owner while it is being set up. Every other scope refuses it until it is active. */
 export function openSetupRepositories(options: Options) {
-  return openRepositoriesFor(openStore(options, "setup"));
+  const { close, resolveScope } = openRepositoriesFor(openStore(options, "setup"));
+  return { close, resolveScope };
 }

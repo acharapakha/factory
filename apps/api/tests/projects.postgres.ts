@@ -20,15 +20,10 @@ import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import {
   type ProjectId,
   type SettingsValues,
-  validateCommonPackDefaults,
   validateItemId,
   validateLaunchContent,
-  validatePolicyPreset,
   validateProjectId,
-  validateRoleDefinition,
   validateSessionAssembly,
-  validateToolCatalogueEntry,
-  validateWorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { SERVED_TOOLS, serviceIdentities } from "@acharapakha/factory-features/projects/api";
@@ -36,13 +31,13 @@ import { promotionActivities } from "@acharapakha/factory-features/promotion/act
 import { schedulingActivities } from "@acharapakha/factory-features/scheduling/activities";
 import { type AssemblyHost, recordAssembly } from "@acharapakha/factory-features/session/activities";
 import { takeSnapshot } from "@acharapakha/factory-features/settings/activities";
+import { loadPacks } from "@acharapakha/factory-platform/packs";
 import {
   fenceAttempt,
   openRepositories,
   readActiveRelease,
   readCapacityPools,
   readProjectSetup,
-  readRuntimeRelease,
   readSettingsLayer,
   recordItemTransition,
   recordSettingsLayer,
@@ -51,7 +46,6 @@ import {
 import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { aFence, aLogicalTurn, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
-import { parse } from "yaml";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "project-setup-")));
 const data = join(root, "data");
@@ -502,13 +496,6 @@ test("setup refuses other logins, closed identities, changed files and loosened 
   await operator.query("delete from public.project_grants where principal_id=sha256('other')");
 });
 
-const packages = new URL("../../../packages/", import.meta.url);
-function shipped<T>(path: string, valid: (value: unknown) => value is T): T {
-  const value: unknown = parse(readFileSync(new URL(path, packages), "utf8"));
-  assert.ok(valid(value), path);
-  return value;
-}
-
 // Nothing but this command prepares a project, so what it stores has to be enough for a first run.
 test("a run of the small ticket type is admitted, gets its profile and is assembled from what setup stored", async (t) => {
   const { projectId, run, refused } = project("runnable");
@@ -540,10 +527,6 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   const setup = await readProjectSetup(context);
   const release = await readActiveRelease(context);
   assert.ok(setup?.ownerLayer && setup.snapshot && release);
-  const pinned = (await readRuntimeRelease(context))?.manifest.components ?? [];
-  const digests = Object.fromEntries(
-    pinned.filter(({ kind }) => kind === "work_type_pack").map(({ family, digest }) => [family, digest]),
-  );
   // Starting the services needs these three, and nobody should type them twice.
   assert.equal(setup.setup.profileId, "main");
   const { model, effort } = setup.snapshot.values["user.model_profiles.{id}"].main ?? {};
@@ -554,14 +537,11 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     [[1, "claude"]],
   );
 
-  const common = shipped("packs/pack-core/defaults/common.yaml", validateCommonPackDefaults);
-  const lead = shipped("packs/pack-core/roles/lead.yaml", validateRoleDefinition);
-  const ticket = shipped("packs/pack-ticket/work-types/ticket-first.yaml", validateWorkTypePackEntry);
-  const isTools = (value: unknown): value is { tools: unknown[] } =>
-    typeof value === "object" && value !== null && "tools" in value && Array.isArray(value.tools);
-  const catalogue = shipped("contracts/documents/mcp-catalogue.v1.json", isTools).tools.filter(
-    validateToolCatalogueEntry,
-  );
+  // The worker loads the packs the same way and compares them with the release.
+  const { common, presets, roles, workTypes, shippedPacks, catalogue } = await loadPacks();
+  const digests = Object.fromEntries(shippedPacks.map(({ packId, digest }) => [packId, digest]));
+  const ticket = workTypes.find(({ definition }) => definition.typeId === setup.setup.workType);
+  assert.ok(ticket);
   const at = new Date().toISOString();
   const labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
   const disabled = { adapter: "disabled", image: "disabled" };
@@ -573,7 +553,7 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
       localDecisionEndpoint: "http://localhost",
       localDecisionModel: "none",
     },
-    pack: { common, presets: [shipped("packs/pack-core/policy/presets/supervised.yaml", validatePolicyPreset)] },
+    pack: { common, presets },
   };
   // As the worker does it: a service can't open the reserved project that holds the owner's settings.
   const settings = { context, machineId: "mac", workTypes: [ticket], defaults };
@@ -651,7 +631,7 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   const files = new Map<string, unknown>();
   const receipt = await recordAssembly({
     context,
-    packs: { common, roles: [lead], workTypes: [ticket], digests },
+    packs: { common, roles, workTypes, digests },
     catalogue,
     servedTools: SERVED_TOOLS,
     snapshot,
