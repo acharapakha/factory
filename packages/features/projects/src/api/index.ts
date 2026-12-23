@@ -20,6 +20,7 @@ export {
   SERVED_TOOLS,
 } from "../release.ts";
 export {
+  checkWorkType,
   type SetupHost,
   type SetupInput,
   SetupRefused,

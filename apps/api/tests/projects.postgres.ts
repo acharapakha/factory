@@ -43,6 +43,7 @@ import {
   recordItemTransition,
   recordSettingsLayer,
   revokeRuntimeRelease,
+  submitIntake,
 } from "@acharapakha/factory-platform-db";
 import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { aFence, aLogicalTurn, testRunRules } from "@acharapakha/factory-testkit";
@@ -580,6 +581,61 @@ test("a repository that names the address of the Claude account is refused befor
   }
 });
 
+// Why: a project could never get other settings or another work type after its first ticket.
+test("a project takes a changed file once its tickets have ended, but keeps its repository", async (t) => {
+  const { projectId, file, write, run, refused } = project("changing");
+  await run();
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const db = openRepositories(service);
+  t.after(() => db.close());
+  const scope = await db.resolveScope(login.value, projectId);
+  assert.ok(scope.ok);
+  const labels = { sensitive: false, untrusted: true, sSources: [], uSources: ["source"] };
+  const started = await submitIntake(
+    scope.value,
+    {
+      commandId: "start",
+      operationName: "SubmitIntake",
+      target: "EX-7",
+      preconditions: {},
+      payload: { ticketRef: "EX-7" },
+      originalSchemaId: "urn:factory:intake:SubmitIntake:1",
+      causation: { variant: "root", correlationId: "start" },
+      servingBuild: "test",
+    },
+    {
+      connectorInstanceId: "tracker",
+      sourceObjectId: "id-7",
+      ticket: { identifier: "EX-7", objective: { text: "text", labels } },
+      workType: "ticket_without_validation",
+    },
+    () => ({ ok: true, value: { itemId: "item-7" } }),
+    () => ({ code: "invalid_request", recovery: { variant: "none" } }),
+  );
+  assert.equal(started.disposition, "applied");
+  const before = await rows(projectId);
+  write("project.parallelism.max_sessions: 2");
+  assert.match(await refused(), /ticket EX-7 is still open.*Put the earlier values back/);
+  assert.deepEqual(await rows(projectId), before);
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item-7','ticket_without_validation','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+
+  const own = readFileSync(file, "utf8");
+  writeFileSync(file, own.replace("octo:widget", "octo:wrong"));
+  assert.match(await refused(), /changed configuration\.repos\..*new projectId/);
+  assert.deepEqual(await rows(projectId), before);
+  writeFileSync(file, own);
+  // The copy may hold what an ended ticket began from, so a failure on the way never throws it away.
+  assert.match(await refused({ fail: "copy" }), /repository_copy.*isn't open yet/);
+  assert.ok(existsSync(join(data, "sources", projectId, "repo", "origin")));
+  assert.match(await run(), /is active/);
+  const values = (await readProjectSetup(scope.value))?.snapshot?.values;
+  assert.equal(values?.["project.parallelism.max_sessions"], 2);
+});
+
 // Nothing but this command prepares a project, so what it stores has to be enough for a first run.
 test("a run of the small ticket type is admitted, gets its profile and is assembled from what setup stored", async (t) => {
   const { projectId, file, write, run, refused } = project("runnable");
@@ -789,9 +845,9 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     assert.match(await run(), /is active/);
   }
   write(undefined, "retired_type");
-  assert.match(await refused(), /new projectId/);
+  assert.match(await refused(), /a ticket is still open/);
   write("project.parallelism.max_sessions: 2");
-  assert.match(await refused(), /new projectId/);
+  assert.match(await refused(), /a ticket is still open/);
   assert.deepEqual(await rows(projectId), kept);
   // An update of the factory can change how it starts Claude. Nobody changed the model then, so it isn't blamed.
   write();
