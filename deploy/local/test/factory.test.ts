@@ -437,7 +437,15 @@ test("only the owner's own line switches the approval code off, and the API gets
     );
     assert.deepEqual(told, [["API", String(approvalCode)]]);
   }
-  for (const line of ["approvalCode:", "approvalCode: no", "approvalCode: False", "approvalCode : off"])
+  for (const line of [
+    "approvalCode:",
+    "approvalCode: no",
+    "approvalCode: False",
+    "approvalCode : off",
+    'approvalCode: "false"',
+    "approvalCode: 'false'",
+    'approvalCode: "true"',
+  ])
     assert.match(String(read(line)), /approvalCode: true or approvalCode: false/, line);
 });
 
@@ -466,6 +474,7 @@ test("the project file's critical paths reach the worker only, and a wrong line 
     "criticalPaths:",
     "criticalPaths: infra",
     "criticalPaths: [infra]",
+    'criticalPaths:["infra"]',
     'criticalPaths:\n  - "infra"',
   ])
     assert.match(String(read(line)), /criticalPaths on one line/, line);

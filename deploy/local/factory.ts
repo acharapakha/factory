@@ -345,7 +345,7 @@ const enrolment = ({ secrets }: Places) =>
 
 function pathList(text: string): string[] | undefined {
   try {
-    const paths: unknown = JSON.parse(/^criticalPaths:[ \t]*(\[.*\])[ \t]*(?:#.*)?$/m.exec(text)?.[1] ?? "");
+    const paths: unknown = JSON.parse(/^criticalPaths:[ \t]+(\[.*\])[ \t]*(?:#.*)?$/m.exec(text)?.[1] ?? "");
     const named = (path: unknown): path is string => typeof path === "string" && path !== "";
     return Array.isArray(paths) && paths.every(named) ? paths : undefined;
   } catch {
@@ -366,7 +366,10 @@ export function readProject(at: Places): Project | string[] {
     new RegExp(`^${name}:[ \\t]*["']?([^\\s"'#]+)["']?[ \\t]*(?:#.*)?$`, "m").exec(text)?.[1];
   const [projectId, profileId, model, effort] = ["projectId", "profileId", "model", "effort"].map(value);
   // Without the line a code is needed: whoever never wrote it has one, and an update must not take it away.
-  const code = /^approvalCode[ \t]*:/m.test(text) ? value("approvalCode") : "true";
+  // In quotes it would be a text, which setup refuses.
+  const code = /^approvalCode[ \t]*:/m.test(text)
+    ? /^approvalCode:[ \t]+(true|false)[ \t]*(?:#.*)?$/m.exec(text)?.[1]
+    : "true";
   if (code !== "true" && code !== "false")
     return [`${file} must say approvalCode: true or approvalCode: false. With false a plain yes approves a merge.`];
   const criticalPaths = /^criticalPaths[ \t]*:/m.test(text) ? pathList(text) : [];

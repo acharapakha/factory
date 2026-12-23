@@ -63,7 +63,7 @@ const MESSAGES = new Map<string, string>([
   ],
   [
     "approval_challenge_unavailable",
-    "The approval challenge is unavailable. After several wrong codes, wait 15 minutes. Otherwise ask the operator to configure a one-time approval code for your login. Then try again.",
+    "This login can't answer the approval question now. Nothing was approved. If approvals here need a code: after several wrong codes, wait 15 minutes. Otherwise ask the operator to configure a one-time approval code for your login. Then try again.",
   ],
   ["no_open_run", "The item has no such open run. The status command lists its runs."],
   ["request_failed", "The API request failed."],

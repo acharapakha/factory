@@ -50,7 +50,7 @@ export function terminalFixture(scenario: string) {
   let applied = 0;
   let changed = false;
   let answered = false;
-  const withoutCode = ["no-code", "critical", "no-mark", "other-mark"].includes(scenario);
+  const withoutCode = ["no-code", "no-code-refused", "critical", "no-mark", "other-mark"].includes(scenario);
   const receipts = new Map<string, object>();
   type Binding = readonly [
     string,
@@ -281,7 +281,7 @@ export function terminalFixture(scenario: string) {
       }
       answered = true;
       if (scenario === "wrong") return "invalid_request";
-      if (scenario === "expired" || scenario === "replaced") return "access_denied";
+      if (["expired", "replaced", "no-code-refused"].includes(scenario)) return "access_denied";
       if (scenario === "store-down") return "POLICY_STORE_UNAVAILABLE";
       const proof = withoutCode ? "yes" : "937581";
       if (stepUp && JSON.stringify(stepUp) !== JSON.stringify({ challengeId: "challenge-private", proof }))
