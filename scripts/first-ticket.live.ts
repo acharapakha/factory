@@ -216,6 +216,8 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   const shown = await factory(["approve", approvalId, "--full"]);
   assert.match(shown.text, /Commits: 1, published with these messages:\n\s+[0-9a-f]{12} "Say hello to the world"\n/);
   assert.match(shown.text, /ticket's code and address were searched for/);
+  // Were every real change critical, nobody could ever approve for the owner.
+  assert.match(shown.text, /No fixed rule calls this change critical/, shown.text);
   const wrong = await factory(["approve", approvalId], codeOf(randomBytes(20)));
   assert.notEqual(wrong.code, 0, wrong.text);
   assert.deepEqual(writes(), []);
