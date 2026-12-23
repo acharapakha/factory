@@ -116,6 +116,7 @@ While a ticket is open, a problem with Claude stops only the runner: see the nex
 - **`project setup … The project file changed …`** Tickets were already started with the earlier file. Put the earlier values back. For new values, end the open tickets and give the file a new `projectId`.
 - **`database migration … only build … can end the open tickets`** You updated the factory while a ticket was open. Run the `git checkout` in the line, end the ticket, then update again.
 - **`API …` or `worker …` about the database** The database stopped. Look at it with `pnpm stack:logs`.
+- **`worker … Temporal isn't ready …`** Run `pnpm stack:down`, then start again. Your data stays.
 
 ## When something changed while a ticket is open
 

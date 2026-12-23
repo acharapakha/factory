@@ -312,12 +312,16 @@ export async function bundleWorkflows(workflowsPath: string): Promise<WorkflowBu
   return bundleWorkflowCode({ workflowsPath });
 }
 
+/** How long the workers may take to stop after `onReady` failed. */
+const STOP_WITHIN_MS = 10_000;
+
 /**
  * The life of a worker process: check the registrations, connect, run until a shutdown signal or
  * the first failure, then close the connection. The SDK stops the
  * workers on SIGINT and SIGTERM, also when the signal comes before they run. `onReady` is called once, when every
  * worker is connected and starts to take work. It may go on working beside them: when its promise rejects, the workers
- * stop and that error is the reason.
+ * stop and that error is the reason. It is given after `STOP_WITHIN_MS` at the latest, even if a worker still runs then:
+ * the caller ends the process.
  */
 export async function runWorkers(
   address: string,
@@ -333,13 +337,18 @@ export async function runWorkers(
       stopped = true;
     });
     const failures: unknown[] = [];
+    const givenUp = Promise.withResolvers<void>();
+    let limit: NodeJS.Timeout | undefined;
     const beside = (async () => onReady())().catch((error: unknown) => {
       // Work that ends because the workers have stopped is no failure.
       if (stopped) return;
       failures.push(error);
       group.shutdown();
+      // The SDK leaves its open polls to the server to end. A server that is gone never does.
+      limit = setTimeout(givenUp.resolve, STOP_WITHIN_MS);
     });
-    await running;
+    await Promise.race([running, givenUp.promise]);
+    clearTimeout(limit);
     if (failures.length > 0) {
       await beside;
       throw failures[0];
