@@ -19,7 +19,7 @@ Ask and spawn tables are reserved in the registry. Storage refuses those request
 
 ## Interface
 
-The database exposes binding and staging through its scoped repositories. This feature exports no activities yet.
+The database exposes binding and staging through its scoped repositories. Its mailbox scan returns the deliveries of abandoned turns, because the session may only abandon the turn itself. This feature exports no activities yet.
 
 ## State
 

@@ -3347,6 +3347,13 @@ test("an abandoned turn gives its mail back to the next one and ends its staged 
   await session.recordAssembly(ctx, { ...request, fence, resumeFromDigest: receipt.assemblyDigest }, data);
   const two = await bindLetter("two", fence);
   assert.deepEqual(two.found.abandonedStagedRequests, [reply.requestIdentity]);
+  const ended = await sender.owner.query(
+    "select request->>'state' as state from public.staged_messages where assignment_id='mail-to'",
+  );
+  assert.deepEqual(
+    ended.rows.map((row) => row.state),
+    ["abandoned"],
+  );
   const [again] = (await session.readMailbox(ctx, two.input)).bound;
   assert.equal(again?.delivery.possibly_seen, true);
 
