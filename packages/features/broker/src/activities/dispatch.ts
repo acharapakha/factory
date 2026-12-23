@@ -2,10 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import type { StepDispatchRequest, StepDisposition } from "@acharapakha/factory-contracts";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import { operationTransition } from "@acharapakha/factory-domain/effects";
-import type { CodeHostError, CodeHostResult } from "@acharapakha/factory-ports/code-host";
+import { CALL_LEAVES_WITHIN_MS, type CodeHostError, type CodeHostResult } from "@acharapakha/factory-ports/code-host";
 import { CI_NOT_STARTED, check, covers, invalidate, reservation, settleInvocation } from "./authority.ts";
 import { inspect, sourceProblem } from "./facts.ts";
-import { move, operation, Refusal, receipt, required, step } from "./records.ts";
+import { answered, move, operation, Refusal, receipt, required, step } from "./records.ts";
 import type {
   Attempt,
   BrokerApproval,
@@ -17,12 +17,6 @@ import type {
 } from "./types.ts";
 
 type Send = () => Promise<CodeHostResult<WriteReceipt>>;
-
-/**
- * How long after its recorded dispatch a call may still leave. Connectors count their settle time from that record, so
- * a sender that was held up longer must not send any more.
- */
-const HAND_OVER_MS = 60_000;
 
 function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapshot, mirrorPath: string): Send {
   const {
@@ -201,6 +195,13 @@ function rejectWrite(op: BrokerOperation, attempt: Attempt, grant: BrokerApprova
   return attempt.answer;
 }
 
+function succeed(op: BrokerOperation, attempt: Attempt, grant: BrokerApproval) {
+  settleInvocation(grant, attempt, true);
+  move(op, attempt.request.stepId, { type: "call_succeeded" });
+  attempt.answer = answer(attempt.request, "observed");
+  return attempt.answer;
+}
+
 /** Whether the step still waits for this attempt. Once its use was settled, a newer attempt may hold the step. */
 function inFlight(op: BrokerOperation, attempt: Attempt) {
   return receipt(op, attempt.request.stepId).tag === "dispatching" && attempt.authorization?.tag === "authorized";
@@ -228,12 +229,15 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     required(reservation(grant, attempt), "missing_reservation");
     if (grant.state.tag !== "approved" || grant.bindingDigest !== op.bindingDigest || !covers(op, grant, attempt))
       return rejectWrite(op, attempt, grant, "approval_not_usable");
+    // The answer to an earlier attempt came after its use was released. This use stands for that write.
+    if (answered(op, stepId)) return succeed(op, attempt, grant);
     return null;
   });
   if (stopped) return stopped;
 
   let result: CodeHostResult<WriteReceipt> | undefined;
-  const late = deps.clock.now() - startedAt > HAND_OVER_MS;
+  // A sender that was held up must not act once its absence may count as proof.
+  const late = deps.clock.now() - startedAt > CALL_LEAVES_WITHIN_MS;
   try {
     if (!late) result = await send();
   } catch {
@@ -256,9 +260,6 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     }
     const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
     if (!result.ok) return rejectWrite(op, attempt, grant, result.error.kind);
-    settleInvocation(grant, attempt, true);
-    move(op, stepId, { type: "call_succeeded" });
-    attempt.answer = answer(request, "observed");
-    return attempt.answer;
+    return succeed(op, attempt, grant);
   });
 }

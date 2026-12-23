@@ -2,6 +2,7 @@ import type { CodeHostRepo, CodeHostResult } from "@acharapakha/factory-ports/co
 import { type Access, rejected, renewOnce } from "./access.ts";
 import type { ReadSession } from "./facts.ts";
 import { fail, type Reply } from "./http.ts";
+import { WRITE_WITHIN_MS } from "./limits.ts";
 
 export type Writer = (method: "POST" | "PATCH" | "PUT", path: string, body: unknown) => Promise<CodeHostResult<Reply>>;
 export type OpenWriter = (
@@ -14,9 +15,6 @@ export const violation = (rule: string) =>
   fail({ kind: "policy_violation", rule, reason: "GitHub policy refused the request" });
 export const ambiguous = (operation: string) =>
   fail({ kind: "ambiguous", operation, reason: "GitHub write outcome unknown" });
-
-/** How long after its start an operation may still send its write. The settle times in the manifest rely on it. */
-const WRITE_WITHIN_MS = 120_000;
 
 export function writeWith(writer: OpenWriter, now: () => number) {
   return async function run<T>(

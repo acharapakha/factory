@@ -155,13 +155,24 @@ test("void before the last approval read prevents merge", async () => {
   assert.deepEqual(await f.dispatch(req), answer);
 });
 
+// The last check comes before the call. A withdrawal that wins must leave nothing to call back.
+test("a void before the last check sends no merge", async () => {
+  const f = await beforeMerge();
+  f.store.afterCommit = () => voidApproval(f);
+  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
+  assert.equal(f.sends.length, 2);
+  assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
+});
+
 // Withdrawal cannot erase the evidence for a request already in flight.
-test("void during merge still permits proof and consumption", async () => {
+test("a void after the merge was submitted still permits proof and consumption", async () => {
   const f = await beforeMerge();
   const merge = f.host.mergePr;
   f.host.mergePr = async (input) => {
+    const merged = await merge(input);
+    assert.equal(f.sends.length, 3);
     await voidApproval(f);
-    return merge(input);
+    return merged;
   };
   await f.send("merge");
   assert.equal(f.store.grant?.state.tag, "voided");

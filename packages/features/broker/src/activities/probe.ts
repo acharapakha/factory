@@ -5,7 +5,7 @@ import type { CodeHostProbeObservation, CodeHostProbeOutcome } from "@acharapakh
 import { ApplicationFailure } from "@temporalio/activity";
 import { settleInvocation } from "./authority.ts";
 import { listed } from "./facts.ts";
-import { disposition, move, operation, Refusal, receipt, required, step } from "./records.ts";
+import { answered, disposition, move, operation, Refusal, receipt, required, step } from "./records.ts";
 import type { BrokerDependencies, BrokerOperation, BrokerTransaction, Observation } from "./types.ts";
 
 function observe(deps: BrokerDependencies, op: BrokerOperation, stepId: string): Promise<CodeHostProbeOutcome> {
@@ -111,8 +111,8 @@ async function settle(tx: BrokerTransaction, op: BrokerOperation, stepId: string
  * so on any other branch its absence proves nothing either.
  */
 function settleTime(deps: BrokerDependencies, op: BrokerOperation, stepId: string, state: StepState) {
-  const answered = state.tag !== "reconciling" || state.invocation !== "reserved" || openAttempt(op, stepId)?.receipt;
-  if (answered) return { absenceAuthoritativeAfter: "never" };
+  if (state.tag !== "reconciling" || state.invocation !== "reserved" || answered(op, stepId))
+    return { absenceAuthoritativeAfter: "never" };
   const { action } = step(op, stepId);
   const { itemId } = op.proposal.scope;
   if (action === "git_push" && (itemId === undefined || op.source.branch !== `factory/${itemId}`))
@@ -170,12 +170,13 @@ function look(deps: BrokerDependencies, input: StepProbeRequest) {
     if (receipt(op, stepId).tag === "uncertain") move(op, stepId, { type: "reconcile_started" });
     const current = receipt(op, stepId);
     if (current.tag !== "observed" && current.tag !== "reconciling") throw new Refusal("step_not_dispatched");
+    // The whole read has to come after the settle time. What appears while it runs may be missing from it.
+    const at = deps.clock.now();
     const outcome = await observe(deps, op, stepId).catch(() => null);
     const ref = randomUUID();
     const found = outcome
       ? wire(op, stepId, ref, outcome)
       : { code: "probe_unavailable", retryable: true, observationRef: ref };
-    const at = deps.clock.now();
     const { lastDispatchAt } = current;
     const declaration = settleTime(deps, op, stepId, current);
     const type = classifyProbe(found, declaration, { lastDispatchAt, observedAt: at });
@@ -195,7 +196,7 @@ function look(deps: BrokerDependencies, input: StepProbeRequest) {
       const next = move(op, stepId, { type, at }).find((effect) => effect.type === "schedule_probe");
       const settlesAt = absenceSettlesAt(declaration, lastDispatchAt);
       if (next && settlesAt !== null && at < settlesAt && settlesAt < next.at)
-        return { result, retryInMs: settlesAt - at };
+        return { result, retryInMs: Math.max(1, settlesAt - deps.clock.now()) };
     }
     return { result };
   });

@@ -25,6 +25,7 @@ import {
   unavailable,
   validRepo,
 } from "./http.ts";
+import { MAX_REQUEST_MS } from "./limits.ts";
 import { mirrorRepository, type RepositoryMirror } from "./mirror.ts";
 import { pullOperations } from "./pulls.ts";
 import { renderPr } from "./render.ts";
@@ -144,7 +145,7 @@ function configuration(options: GitHubCodeHostOptions | GitHubCliOptions) {
       return invalid(field);
   }
   // A write in flight for longer could still land when its absence already counts as proof.
-  if ((options.timeoutMs ?? 0) > 60_000) return invalid("timeoutMs");
+  if ((options.timeoutMs ?? 0) > MAX_REQUEST_MS) return invalid("timeoutMs");
   if ("gh" in options) {
     if (!options.gh || "apiBaseUrl" in options || "appId" in options || "installationId" in options)
       return invalid("gh");

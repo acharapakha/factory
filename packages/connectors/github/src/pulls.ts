@@ -19,6 +19,7 @@ import {
   type ReadSession,
 } from "./facts.ts";
 import { fail, invalid, ok, record } from "./http.ts";
+import { SETTLE_TIME } from "./limits.ts";
 import { mergeGuard, prepareMerge } from "./merge.ts";
 import { operationMarker } from "./operation.ts";
 import { branch, decodePr, provenance, prUrl, readPr, readWith, sha, validTarget } from "./pr-read.ts";
@@ -42,7 +43,7 @@ const rebaseRefusal = "The GitHub connector cannot verify the base of a rebase. 
  *
  * `update_pr` stays `never`: the request carries no condition, and an update that is missing looks like a conflict.
  */
-const SETTLE_TIME = { git_push: "5m", open_pr: "5m", update_pr: "never", merge: "5m" } as const;
+const ABSENT_AFTER = { git_push: SETTLE_TIME, open_pr: SETTLE_TIME, update_pr: "never", merge: SETTLE_TIME } as const;
 
 function manifest(): CodeHostEffectDeclaration[] {
   const probes = {
@@ -59,7 +60,7 @@ function manifest(): CodeHostEffectDeclaration[] {
     live_facts: [...CODE_HOST_REACH_FACTS],
     triggers_executor: { probe: "workflow_triggers_for_ref", on_unknown: "project_active" },
     probe: probes[effectClass],
-    absenceAuthoritativeAfter: SETTLE_TIME[effectClass],
+    absenceAuthoritativeAfter: ABSENT_AFTER[effectClass],
     tier: effectClass === "merge" ? "T3" : "T1",
   }));
 }

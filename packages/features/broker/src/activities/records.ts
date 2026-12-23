@@ -24,6 +24,11 @@ export function step(op: BrokerOperation, stepId: string) {
   );
 }
 
+/** Whether any attempt of the step was answered as done, also one whose use had been released by then. */
+export function answered(op: BrokerOperation, stepId: string) {
+  return op.attempts.some((a) => a.request.stepId === stepId && a.receipt !== undefined);
+}
+
 export function receipt(op: BrokerOperation, stepId: string) {
   return required(
     op.plan.steps.find((s) => s.stepKey === stepId),

@@ -396,6 +396,45 @@ test("a write that was answered is never released, also when a probe came before
   }
 });
 
+// What appears while a long list is read can be missing from it. Only a read that began after the settle time is proof.
+test("a read that began before the settle time proves nothing, however long it took", async () => {
+  const f = fixture();
+  await dies(f, "pr");
+  f.time.value += 5 * MINUTE - 1;
+  const read = f.host.probePr;
+  f.host.probePr = async (input) => {
+    const found = await read(input);
+    f.time.value += MINUTE;
+    return found;
+  };
+  await assert.rejects(f.probe("pr", "reconciling"), { type: "absence_not_settled", nextRetryDelay: 1 });
+  assert.equal(uses(f), "reserved");
+  await f.probe("pr", "reconciling");
+  assert.equal(uses(f), "released");
+});
+
+// The host's answer can arrive after the absence was proved. The write is then known, so the next attempt sends nothing
+// and its use counts for it.
+test("a success that is answered after the release blocks the next send", async () => {
+  const f = fixture();
+  await f.ready();
+  await f.send("push");
+  const open = f.host.openPr;
+  f.host.openPr = async (input) => {
+    const show = f.hide();
+    f.time.value += 5 * MINUTE;
+    await f.probe("pr", "reconciling");
+    assert.equal(uses(f), "released");
+    show();
+    return open(input);
+  };
+  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "uncertain");
+  assert.equal(f.sends.length, 2);
+  await f.send("pr");
+  assert.equal(f.sends.length, 2);
+  assert.equal(uses(f), "consumed");
+});
+
 // The approval may be gone or the target changed by the time the absence is proved. Then nothing is sent.
 test("after the proof the new attempt passes the whole check again", async () => {
   for (const change of ["void", "head"] as const) {
