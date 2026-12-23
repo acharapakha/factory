@@ -105,7 +105,12 @@ export async function supervise(options: Supervision): Promise<void> {
         report(`[${program.name}] ${line}`);
         if (!NOT_THE_MESSAGE.test(line)) message = line;
         else other = line.trim() || other;
-        if (program.ready?.test(line)) ready.resolve("ready");
+        if (program.ready?.test(line)) {
+          ready.resolve("ready");
+          // Whatever ends the program later, that it was ready is not the reason.
+          message = "";
+          other = "";
+        }
       });
     const drained = new Promise<void>((resolve) => child.once("close", () => resolve()));
     const ended = once(child, "exit").then(

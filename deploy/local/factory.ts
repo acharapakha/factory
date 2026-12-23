@@ -775,7 +775,10 @@ async function boardCode(at: Places, env: NodeJS.ProcessEnv): Promise<string> {
   const said = await ask(process.execPath, [join(REPOSITORY, "apps/web/src/main.ts"), "code"], settings);
   if (!said)
     throw new Error(`No code can be made in ${join(at.home, "board")}. Only you may be able to open that folder.`);
-  return said;
+  // Another program can hold the board's address in the meantime, and would get the code.
+  return (await leftOver(at)).some(({ name }) => name === "board")
+    ? said
+    : `${said}\nThe board doesn't run now. Enter the code only once pnpm factory:up has named the board's address.`;
 }
 
 if (import.meta.main) {

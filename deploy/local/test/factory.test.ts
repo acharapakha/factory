@@ -230,6 +230,12 @@ test("a program that the others don't need can fail or end, and the others go on
   );
   assert.deepEqual(gone.offs, [[]]);
 
+  // Killed from outside, it says no reason. What it said when it was ready is none.
+  const killed = until(/^board was stopped/);
+  await run(t, (log) => [aside(log, 'setTimeout(() => process.kill(process.pid, "SIGKILL"), 50)')], killed.more);
+  const last = "board was stopped by SIGKILL. Everything else goes on. It is started again in 0.01 s";
+  assert.equal(killed.reported.at(-1), last);
+
   // It never gets ready, or there is no such program. The next one starts nevertheless.
   const broken = [
     [{ ready: /^never$/, withinMs: 300 }, "was not ready in 0.3 s"],
@@ -764,6 +770,24 @@ test("a start goes on when another program uses the board's port, and only then"
   assert.doesNotMatch(without, /Another program uses port/);
   await once(api.listen(18_790, "127.0.0.1"), "listening");
   assert.match(problems(), /Another program uses port 18790/);
+});
+
+// Why: a code opens the board. Entered while another program holds the board's address, it is given away.
+test("a code comes with a warning as long as the board doesn't run", (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const code = () => factory("board", user).stdout;
+  const warning = /The board doesn't run now\. Enter the code only once pnpm factory:up has named/;
+  assert.match(code(), warning);
+  const since = execFileSync("ps", ["-o", "lstart=", "-p", String(process.pid)], { encoding: "utf8" }).trim();
+  const runs = (name: string) =>
+    writeFileSync(join(user, ".factory/running.json"), JSON.stringify([{ name, pid: process.pid, since }]));
+  runs("board");
+  const without = code();
+  assert.match(without, /enter this code: [A-Z0-9]{4}-[A-Z0-9]{4}\n/);
+  assert.doesNotMatch(without, warning);
+  runs("API");
+  assert.match(code(), warning);
 });
 
 // Why: the approval secret will lie here, so no other user may read it and the owner has to know the place. The command
