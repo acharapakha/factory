@@ -422,7 +422,7 @@ test("the project file gives the runner's settings, and a missing line is named"
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8");
   const write = (text: string) => writeFileSync(join(user, "project.yaml"), text);
   write(example);
-  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 25, /);
+  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 29, /);
   write(
     example
       .replace("<uuid>", PROJECT)
