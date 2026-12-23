@@ -3,8 +3,18 @@ kind: app
 name: api
 purpose: Start the HTTP service and bind operations to feature handlers.
 imports:
-  [connector-client-auth-file, connector-secrets-file, contracts, feature-gateway, platform-db, platform-scan, ports]
-external: []
+  [
+    connector-client-auth-file,
+    connector-secrets-file,
+    contracts,
+    feature-gateway,
+    feature-intake,
+    platform-db,
+    platform-scan,
+    ports,
+  ]
+external:
+  - { name: yaml, verdict: direct, dev: true, reason: Reads the shipped work type in the item test }
 ---
 
 # api (app)

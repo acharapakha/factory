@@ -1,4 +1,5 @@
 import { startHttp } from "./bindings/http.ts";
+import { openItems } from "./bindings/items.ts";
 import { clientAuth, operator, operatorError } from "./bindings/logins.ts";
 import { startMcp } from "./bindings/mcp.ts";
 
@@ -8,7 +9,8 @@ async function listen() {
   if (!host.trim() || !/^\d+$/.test(port) || Number(port) > 65535) throw new Error("Invalid HTTP address");
 
   const tools = await startMcp(process.env);
-  const server = await startHttp({ host, port: Number(port), clientAuth }, []);
+  const items = await openItems(process.env);
+  const server = await startHttp({ host, port: Number(port), clientAuth }, items?.bindings ?? []);
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("No TCP listener");
   const boundHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
@@ -16,7 +18,7 @@ async function listen() {
   const stop = () => {
     if (stopping) return;
     stopping = true;
-    server.close();
+    server.close(() => items?.close().catch(() => {}));
     tools?.close().catch(() => {});
     server.closeIdleConnections();
     setTimeout(() => server.closeAllConnections(), 500).unref();
@@ -32,5 +34,6 @@ try {
   else await listen();
 } catch (error) {
   process.stderr.write(args.length ? `${operatorError(error)}\n` : "API stopped.\n");
-  process.exitCode = 1;
+  // Not by exit code alone: what was opened before the failure would keep the process alive.
+  process.exit(1);
 }

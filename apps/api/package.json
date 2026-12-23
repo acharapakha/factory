@@ -17,5 +17,8 @@
     "@acharapakha/factory-platform": "workspace:*",
     "@acharapakha/factory-platform-db": "workspace:*",
     "@acharapakha/factory-ports": "workspace:*"
+  },
+  "devDependencies": {
+    "yaml": "2.9.1"
   }
 }
