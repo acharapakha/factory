@@ -26,6 +26,19 @@ test("the runner checks the program before it connects", (t) => {
   assert.match(start(env), /^Runner stopped: .*(connect|transport)/i);
 });
 
+// Why: a session's own listener and a worker that can't stop outlive a failure. The start would wait for this program.
+test("a runner that failed ends, though something is still open", () => {
+  const open = 'data:text/javascript,import{createServer}from"node:net";createServer().listen(0,"127.0.0.1")';
+  const { status, stderr } = spawnSync(process.execPath, ["--import", open, "src/main.ts"], {
+    cwd: new URL("../", import.meta.url),
+    env: {},
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  assert.equal(status, 1, stderr);
+  assert.match(stderr, /^Runner stopped: /);
+});
+
 /** An API that knows only whether work is open. The runner runs beside it, because it has to answer meanwhile. */
 async function startBeside(t: TestContext, open: () => boolean, made: Parameters<typeof machine>[1]) {
   const unasked = async () => assert.fail("not asked at a start");
