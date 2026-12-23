@@ -159,7 +159,8 @@ test("a ticket is started as long as its item can do something, whatever the tra
   // Another tracker can have a ticket with the same key.
   await become("running");
   await asOwner(
-    `update public.intakes set record=jsonb_set(record,'{sourceObject,connectorInstanceId}','"tracker:other"')
+    `update public.intakes set connector_id='tracker:other',
+     record=replace(record::text,'"tracker:workspace-1"','"tracker:other"')::jsonb
      where project_id=$1 and item_id=$2`,
     [projectId, itemId],
   );

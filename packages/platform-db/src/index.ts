@@ -46,7 +46,6 @@ export {
   OPEN_ITEM,
   readIntake,
   readItemIntake,
-  readTicketsAtWork,
   recordAdmission,
   START_NOT_DELIVERED,
   submitIntake,

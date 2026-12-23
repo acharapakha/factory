@@ -11,7 +11,7 @@ import { lastSnapshot } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
-import { intakeOf } from "./intakes.ts";
+import { intakeOf, ticketsAtWork } from "./intakes.ts";
 import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
 
@@ -58,6 +58,8 @@ export function reads(tx: Tx, projectId: string) {
     shipRecord: async (kind: ship.ShipRecordKind, id: string) => (await tx.query(ship.read, kind, id))[0] ?? null,
     /** The bodies stored for a subject: plans by operation key, assessments by approval ID, acceptances by revision. */
     shipRecords: (kind: ship.ShipRecordKind, subject: string) => tx.query(ship.bySubject, kind, subject),
+    /** The keys of the tracker's tickets whose item can still do something. */
+    ticketsAtWork: (connectorInstanceId: string) => ticketsAtWork(tx, known(connectorInstanceId)),
   });
 }
 export type Reads = ReturnType<typeof reads>;

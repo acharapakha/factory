@@ -6,7 +6,7 @@ import {
   validateTicketQueueInput,
 } from "@acharapakha/factory-contracts";
 import { readQueue } from "@acharapakha/factory-features/intake/api";
-import { type ProjectContext, readTicketsAtWork } from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
 import { open, type Repositories } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 
@@ -84,6 +84,14 @@ type Source = (
   { readonly reader: Tracker["reader"]; readonly project: { readonly connectorInstanceId: string } } | undefined
 >;
 
+async function ownWork(context: ProjectContext, tracker: string): Promise<ReadonlySet<string>> {
+  try {
+    return await readTogether(context, (read) => read.ticketsAtWork(tracker));
+  } catch {
+    throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
+  }
+}
+
 /**
  * A ticket that this factory works on is started, whatever the tracker says. The tracker's answer can be ten minutes
  * old, so this is looked up for every caller. Without it nobody could tell what may be started, so a failure is one.
@@ -91,9 +99,7 @@ type Source = (
 async function withOwnWork(context: ProjectContext, tracker: string, queue: TicketQueue): Promise<TicketQueue> {
   const { answer } = queue;
   if (!answer?.list.tickets.length) return queue;
-  const working = await readTicketsAtWork(context, tracker).catch(() => {
-    throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
-  });
+  const working = await ownWork(context, tracker);
   const tickets = answer.list.tickets.map((ticket) =>
     working.has(ticket.key) ? { ...ticket, state: "started" as const } : ticket,
   );

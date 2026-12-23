@@ -109,7 +109,7 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `isOwner(context)` tells an owner of the project from a member. `listProjects(client)` of `openRepositories` gives the projects the client has a grant on, without the reserved one. A connector gets none.
 - A start that the relay gave up counts as ended. **Limit:** when a start arrived, its answer was lost and the history could not be read for 24 hours, that item works on although the next start is accepted. `readWork` reports it as `intake.undelivered`.
 - `readItemIntake(context, itemId)` and `readIntake(context, intakeId)` return the ticket's text with its labels. Never give the text on without them.
-- `readTicketsAtWork(context, connectorInstanceId)` names the tracker's tickets with an item that can still do something, also one that is stopping. A delivered one is done.
+- `ticketsAtWork(connectorInstanceId)`, one of the reads of `readTogether`, names the tracker's tickets with an item that can still do something, also one that is stopping. A delivered one is done.
 - `recordAdmission(context, intakeId, outcome)` ends an intake, with the repository and its base revision or with the reason. The first outcome stays, and every later call gets it.
 
 ### Approvals, invocations and step-up

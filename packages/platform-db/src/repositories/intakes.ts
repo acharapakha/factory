@@ -68,10 +68,8 @@ const over = ({ record, status, undelivered }: ReturnType<typeof sql.latestTry.d
 export const openTicket = async (query: Tx["query"]) => (await query(sql.openTries)).find((found) => !over(found));
 
 /** The tracker's tickets that the project works on, in one read. Unlike for a start, a delivered item is done here. */
-export async function readTicketsAtWork(ctx: ProjectContext, connectorInstanceId: string) {
-  if (!validateId(connectorInstanceId)) throw new Error("Invalid intake source");
-  const tries = await repository(ctx).run((tx) => tx.query(sql.openTries));
-  const working = tries.filter(
+export async function ticketsAtWork(tx: Tx, connectorInstanceId: string): Promise<ReadonlySet<string>> {
+  const working = (await tx.query(sql.openTries)).filter(
     (found) =>
       !over(found) &&
       found.status !== "delivered" &&
