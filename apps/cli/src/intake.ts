@@ -18,7 +18,7 @@ export function startVerb(commands: ReturnType<typeof createCommands>): Verb {
           message: "use factory start <ticket> [--work-type <type>] [--command-id <id>]",
         };
       }
-      return commands.submit({
+      const outcome = await commands.submit({
         commandId,
         project,
         operation: "SubmitIntake",
@@ -26,6 +26,11 @@ export function startVerb(commands: ReturnType<typeof createCommands>): Verb {
         send: (client, id, payload, call) =>
           client.submitIntake({ commandId: id, schemaId: "urn:factory:intake:SubmitIntake:1", payload }, call),
       });
+      if (outcome.status !== "applied" || outcome.result.kind !== "running_item") return outcome;
+      return {
+        ...outcome,
+        note: `This ticket is already at work as item ${outcome.result.id}. Nothing new was started.`,
+      };
     },
   };
 }

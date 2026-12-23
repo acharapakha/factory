@@ -13,6 +13,7 @@ import * as relay from "../statements/relay.ts";
 import type { Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { enqueueIntent } from "./outbox.ts";
+import { conflict } from "./refusal.ts";
 
 export type CommandRequest = Pick<
   CommandReceipt,
@@ -75,7 +76,7 @@ async function lookup(tx: Tx, proposed: CommandReceipt): Promise<CommandReceipt 
       ? previous.normalizedInputDigest !== normalizedInputDigest
       : guard === "existing_match_disclosure_ok",
   );
-  if (next?.to !== "replayed") throw new Error("IDEMPOTENCY_CONFLICT");
+  if (next?.to !== "replayed") conflict();
   return previous;
 }
 

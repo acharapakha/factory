@@ -33,6 +33,7 @@ export {
   DUPLICATE_START,
   type Intake,
   type IntakeTicket,
+  OPEN_ITEM,
   readIntake,
   readItemIntake,
   recordAdmission,

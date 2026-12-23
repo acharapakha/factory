@@ -64,7 +64,8 @@ function decode(row: Readonly<Record<string, unknown>>): Intake {
   return { record, ticket, itemId, tryNumber, workType, repository, baseRevision };
 }
 
-export const lockSource = declare<[string], void>(
+/** One start of a project is decided at a time. */
+export const lockStarts = declare<[string], void>(
   "callback",
   "select pg_advisory_xact_lock(hashtextextended($1, 3))",
   () => {},
@@ -89,6 +90,13 @@ function decodeTry(row: Readonly<Record<string, unknown>>): LatestTry {
 export const latestTry = declare<[string, string], LatestTry>(
   "callback",
   `${latest} i.connector_id=$1 and i.source_object_id=$2 order by i.try_number desc limit 1`,
+  decodeTry,
+);
+/** Every try of the project that may still be at work. */
+export const openTries = declare<[], LatestTry>(
+  "callback",
+  `${latest} coalesce(p.status,'received') not in ('closed','failed','cancelled')
+   and not (p.status is null and i.record->>'disposition'='dismissed') order by i.received_at,i.intake_id`,
   decodeTry,
 );
 export const tryOfItem = declare<[string], LatestTry>("callback", `${latest} i.item_id=$1`, decodeTry);

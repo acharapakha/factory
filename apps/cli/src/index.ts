@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
+import { reasonText } from "./reason-text.ts";
 import { refusalMessage } from "./refusal-message.ts";
 
 export { commandVerb, createCommands, environmentBinding } from "./commands.ts";
@@ -24,8 +25,16 @@ export type Outcome =
       readonly commandId: string;
       readonly project: string;
       readonly result: { readonly kind: string; readonly id: string };
+      /** Said instead of naming the result, when the command came to something else than asked. */
+      readonly note?: string;
     }
-  | { readonly status: "declined"; readonly code: string; readonly commandId: string }
+  | {
+      readonly status: "declined";
+      readonly code: string;
+      readonly commandId: string;
+      /** The exact reason, as a code. */
+      readonly reason?: string | undefined;
+    }
   | {
       readonly status: "refused";
       readonly code: string;
@@ -216,12 +225,13 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
               commandId,
               project,
               result: { kind, id },
+              note,
             } = outcome;
             writeLine(
               io.out,
               json
                 ? JSON.stringify({ status, commandId, project, result: { kind, id } })
-                : `Applied: ${commandId} (${project}). Result: ${kind} ${id}.`,
+                : `Applied: ${commandId} (${project}). ${note ?? `Result: ${kind} ${id}.`}`,
             );
             break;
           }
@@ -244,12 +254,13 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
           case "declined": {
             const { status, code, commandId } = outcome;
             const projects = status === "refused" ? outcome.projects : undefined;
-            const message = refusalMessage(code);
+            const reason = status === "declined" ? outcome.reason : undefined;
+            const message = reason === undefined ? refusalMessage(code) : reasonText(reason);
             const details = [commandId && `Command ${commandId}.`, projects && `Projects: ${projects.join(", ")}.`];
             writeLine(
               io.err,
               json
-                ? JSON.stringify({ status, commandId, code, message, projects })
+                ? JSON.stringify({ status, commandId, code, reason, message, projects })
                 : [`factory: ${status}: ${code}. ${message}`, ...details].filter(Boolean).join(" "),
             );
             break;

@@ -17,6 +17,7 @@ import { recordActivityWith, repository } from "./activity.ts";
 import type { LedgerEntry } from "./evidence.ts";
 import { intakeOf } from "./intakes.ts";
 import type { Intent } from "./outbox.ts";
+import { conflict, invalid, stale } from "./refusal.ts";
 
 type AddWaitForEdge = (
   graph: readonly sql.WaitForEdge[],
@@ -70,7 +71,7 @@ const activity = recordActivityWith((tx, project) => ({
     const [prior] = await tx.query(sql.item, itemId);
     const current = prior?.revision ?? 0;
     if ((change.expectedRevision ?? current) !== current || (prior?.status ?? "received") !== fromState)
-      throw new Error("STALE_ITEM");
+      stale("STALE_ITEM");
     const revision = current + 1;
     let waits: readonly sql.WaitForEdge[] | undefined;
     let depth = prior?.depth ?? 0;
@@ -100,7 +101,7 @@ const activity = recordActivityWith((tx, project) => ({
     if (stageEvidence) {
       const { traversalId, stageId, outputs } = stageEvidence;
       const active = route.at(-1);
-      if (active?.traversalId !== traversalId || active.stageId !== stageId) throw new Error("STALE_TRAVERSAL");
+      if (active?.traversalId !== traversalId || active.stageId !== stageId) stale("STALE_TRAVERSAL");
       if (new Set(outputs.map((o) => o.outputId)).size !== outputs.length) throw new Error("Duplicate stage output");
       for (const { outputId, outputRef } of outputs) {
         const fields = [itemId, traversalId, outputId, outputRef, change.headRevision ?? null] as const;
@@ -108,7 +109,7 @@ const activity = recordActivityWith((tx, project) => ({
           !(await tx.query(sql.saveOutput, project, ...fields))[0] &&
           !(await tx.query(sql.matchingOutput, ...fields))[0]
         )
-          throw new Error("IDEMPOTENCY_CONFLICT");
+          conflict();
       }
     }
     const enter = change.enter ?? request.enteredStage;
@@ -120,7 +121,7 @@ const activity = recordActivityWith((tx, project) => ({
         route.some((r) => r.traversalId === enter.traversalId) ||
         (await tx.query(sql.usedTraversal, itemId, enter.traversalId))[0]
       )
-        throw new Error("Invalid traversal");
+        invalid("Invalid traversal");
       const traversalSeq = (route.at(-1)?.traversalSeq ?? route.length) + 1;
       const previous = route.findIndex((r) => r.stageId === enter.stageId);
       if (previous >= 0) route.splice(previous);
@@ -179,7 +180,7 @@ export async function recordItemTransition(
     request.projectId !== ctx.projectId ||
     checkRules(request, { projectId: ctx.projectId }).length
   )
-    throw new Error("Invalid item transition");
+    invalid("Invalid item transition");
   if (
     Object.keys(change).some(
       (key) =>

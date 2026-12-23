@@ -10,6 +10,7 @@ test("no package entry opens a transaction", () => {
   assert.deepEqual(manifest.exports, { ".": "./src/index.ts", "./migrate": "./src/migrate.ts" });
   assert.deepEqual(Object.keys(root), [
     "DUPLICATE_START",
+    "OPEN_ITEM",
     "START_NOT_DELIVERED",
     "StorageRefusal",
     "abandonTurn",

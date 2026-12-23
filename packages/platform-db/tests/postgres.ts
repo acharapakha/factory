@@ -1024,24 +1024,31 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
     ["dismissed", "duplicate_start", null],
   );
 
+  // Another ticket waits for the end of this one, and its refusal names the open item.
+  const early = await start("Early", "ticket-2");
+  assert.deepEqual(early.decline?.recovery, { variant: "ref", recoveryRef: "open_item:item-ticket-1-1" });
+
   // Only an end opens the ticket again.
   const itemId = "item-ticket-1-1";
   assert.ok(validateItemId(itemId));
-  const move = (effectSeq: number, fromState: "received" | "running", toState: "running" | "failed") =>
-    recordItemTransition(
+  type State = "received" | "running" | "delivered" | "closed" | "failed";
+  const move = (effectSeq: number, fromState: State, toState: State, item: string = itemId) => {
+    assert.ok(validateItemId(item));
+    return recordItemTransition(
       control,
       {
         projectId,
-        itemId,
-        workflowId: `wi/${itemId}`,
+        itemId: item,
+        workflowId: `wi/${item}`,
         effectSeq,
         fromState,
         toState,
         causation: observation.causation,
       },
       {},
-      { ...observation, eventId: `ticket-1-${effectSeq}` },
+      { ...observation, eventId: `${item}-${effectSeq}` },
     );
+  };
   await move(1, "received", "running");
   assert.deepEqual(item(await start("Three")), ["applied", "running_item", itemId]);
   await move(2, "running", "failed");
@@ -1069,6 +1076,18 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
   assert.equal((await readItemIntake(control, "item-ticket-1-3"))?.baseRevision, "base");
   assert.deepEqual(item(await start("Six")), ["applied", "running_item", "item-ticket-1-3"]);
 
+  // A delivered item is still observed.
+  await move(1, "received", "running", "item-ticket-1-3");
+  await move(2, "running", "delivered", "item-ticket-1-3");
+  assert.equal((await start("Still", "ticket-2")).disposition, "declined");
+  await move(3, "delivered", "closed", "item-ticket-1-3");
+  // Two tickets at the same moment: one gets in, and a repeat of the other still gets its first answer.
+  const pair = await Promise.all([start("Left", "ticket-4"), start("Right", "ticket-5")]);
+  assert.deepEqual(pair.map(({ disposition }) => disposition).sort(), ["applied", "declined"]);
+  const winner = pair.find(({ disposition }) => disposition === "applied")?.resultingRef?.id ?? "";
+  await move(1, "received", "failed", winner);
+  assert.deepEqual([await start("Left", "ticket-4"), await start("Right", "ticket-5")], pair);
+
   // A start that the relay gave up never ran.
   await start("Seven", "ticket-2");
   await owner.query("update public.outbox set next_try=now()+interval '1 day' where target_ref<>'item-ticket-2-1'");
@@ -1081,6 +1100,7 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
   assert.equal((await readWork(control, "item-ticket-2-1"))?.intake?.undelivered, true);
   assert.deepEqual(item(await start("Eight", "ticket-2")), ["applied", "item", "item-ticket-2-2"]);
 
+  await move(1, "received", "failed", "item-ticket-2-2");
   // A start that can't be built is a stored refusal and leaves the ticket open.
   const declined = await start("Nine", "ticket-3", "unsupported_work_type");
   assert.deepEqual(declined.decline?.recovery, { variant: "ref", recoveryRef: "unsupported_work_type" });
