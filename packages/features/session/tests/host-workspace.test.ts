@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { removeEndedMirrors } from "../src/activities/host/index.ts";
-import { execution, fixtureHost, hash } from "./host-fixture.ts";
+import { email, execution, fixtureHost, hash } from "./host-fixture.ts";
 
 export function git(cwd: string, ...args: string[]) {
   return execFileSync(
@@ -25,7 +25,7 @@ export function git(cwd: string, ...args: string[]) {
 }
 
 /** A run whose agent committed one change. */
-function changed(t: TestContext) {
+function changed(t: TestContext, second = "second") {
   const f = fixtureHost(t);
   mkdirSync(f.workspace);
   git(f.workspace, "init", "--template=", "--initial-branch=work");
@@ -36,7 +36,7 @@ function changed(t: TestContext) {
     return git(f.workspace, "rev-parse", "HEAD");
   }
   f.launch.workspace = { repository: "repo", baseRevision: commit("first") };
-  f.state.head = commit("second");
+  f.state.head = commit(second);
   return f;
 }
 
@@ -71,6 +71,18 @@ test("freezes the sandbox, checks the commit, and keeps only the mirror after te
     "view",
   ]);
   assert.equal(f.sandboxes[1]?.workspace, "isolated_clone");
+});
+
+// Why: the agent wrote the address into its commit, so it has it. Another try could commit it in another form.
+test("a commit with the account address ends the turn for good", async (t) => {
+  const f = changed(t, email);
+  const a = await f.open();
+  await a.ready();
+  await assert.rejects(a.run(execution), (error: { details?: { reason?: string }[] }) => {
+    assert.equal(error.details?.[0]?.reason, "protected_value_shown");
+    return true;
+  });
+  assert.ok(!f.steps.includes("stage"));
 });
 
 // Why: a push still reads the mirror of an item at work. Deleting that one loses the change, and deleting none fills the disk.

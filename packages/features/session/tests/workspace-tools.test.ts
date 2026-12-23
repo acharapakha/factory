@@ -28,6 +28,8 @@ interface Script {
    */
   readonly breaks?: "quietly" | "throws";
   readonly stopFails?: boolean;
+  /** The first sweep isn't confirmed: the engine doesn't answer its start, or it never ends. */
+  readonly firstSweep?: "unanswered" | "endless";
 }
 const broken = { ok: false, error: { kind: "io", statusCode: null, message: "exec stream failed" } } as const;
 
@@ -40,6 +42,16 @@ async function serve(t: TestContext, script: Script = {}, scan: WorkspaceToolsOp
       const sweep = argv.some((part) => part.includes("kill -KILL"));
       const command = sweep ? "sweep" : argv[0] === "node" ? "file" : String(argv.at(-1));
       log.push(command);
+      if (sweep && script.firstSweep && log.filter((entry) => entry === "sweep").length === 1) {
+        if (script.firstSweep === "unanswered") return broken;
+        const wait = () => {
+          setImmediate(() => t.mock.timers.tick(10_000));
+          return new Promise<never>(() => {});
+        };
+        const nothing = async function* () {};
+        const cancel = async () => assert.fail("cancelling through the port stops the container");
+        return { ok: true, value: { id: "s", stdout: nothing(), stderr: nothing(), wait, cancel } };
+      }
       const swept = new Promise<string>((resolve) => {
         if (!sweep) end = () => resolve("");
       });
@@ -260,6 +272,15 @@ test("a command that starts after its own end was asked for is ended by a later 
   assert.match(await never2.call("run", { command: "one", timeout_seconds: 1 }), /container is stopped/);
   assert.deepEqual(never2.log, ["one", "sweep", "sweep", "sweep", "stop"]);
 });
+
+// Why: a sweep that nobody saw end can still start later. It would kill the next command.
+for (const firstSweep of ["unanswered", "endless"] as const)
+  test(`a sweep that is ${firstSweep} ends the container, so it can't reach a later command`, async (t) => {
+    if (firstSweep === "endless") t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { call, log } = await serve(t, { firstSweep });
+    assert.match(await call("run", { command: "one" }), /container is stopped/);
+    assert.deepEqual(log, ["one", "sweep", "stop"]);
+  });
 
 // Why: only the caller can still remove the container by force, so it must know.
 test("closing reports a container that could not be stopped", async (t) => {

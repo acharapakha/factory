@@ -103,7 +103,7 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
     const tokenHash = hash(token);
     resources.move("issue");
     const sink = host.output(structuredClone(receipt));
-    /** Aborted once a protected value came out of the container. The turn that did it ends as failed. */
+    /** Aborted once an output held a protected value. The agent has it, so the turn ends as failed for good. */
     const exposed = new AbortController();
     const values = (proxy: boolean) => ({
       provider: [],
@@ -114,7 +114,16 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
     const output = {
       store: sink.store,
       scanner: sink.scanner,
-      quarantine: sink.quarantine.bind(sink),
+      // Everything that is withheld comes through here: answers, the agent's text, its commits and the result.
+      quarantine: async (bytes: Uint8Array) => {
+        // The proxy's login is in the container's environment, so a list of that shows nothing new.
+        const reason = await scan(output, bytes);
+        if (reason === "exact_match" && (await scan({ ...output, activeValues: () => values(false) }, bytes))) {
+          host.report("protected_value_shown", "The agent had a value that no output may contain. The turn failed");
+          exposed.abort(new Refusal("protected_value_shown"));
+        }
+        await sink.quarantine(bytes);
+      },
       contain: sink.contain.bind(sink),
       release: sink.release.bind(sink),
       projectId,
@@ -128,14 +137,6 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
         scan: async (bytes) => {
           const reason = await scan(output, bytes);
           if (reason) await withhold(output, bytes, reason);
-          // The proxy's login is in the container's environment, so a list of that shows nothing new.
-          if (reason === "exact_match" && (await scan({ ...output, activeValues: () => values(false) }, bytes))) {
-            host.report(
-              "protected_value_shown",
-              "The container held a value that no output may contain. The turn failed",
-            );
-            exposed.abort(new Refusal("protected_value_shown"));
-          }
           return reason;
         },
       }),
