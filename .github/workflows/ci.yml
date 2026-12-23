@@ -10,7 +10,7 @@ name: ci
 #   prepare ── local-stack (stack, migration or workflow changes)
 #   prepare ── trace-storage (same changes as local-stack: expiry, purge and overload of the local traces)
 #   prepare ── images (only when images/, the proxy, the Docker connector, the workspace tools, their ports, their toolchain inputs or this file changed):
-#              build the sandbox images, start each with its container profile and check it from inside
+#              build the sandbox image, start it with its container profile and check it from inside
 #   prepare ── container-runtime (only when images/, the Docker connector, its port, their toolchain inputs or this file changed):
 #              run the port's conformance suite and the sandbox protections on this runner's Docker Engine and AppArmor
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
@@ -212,8 +212,8 @@ jobs:
       - run: node deploy/local/test/jaeger.test.mjs
 
   images:
-    # Sandbox images (container profile requirements): build all four locally on the runner (nothing is pushed),
-    # then start each with images/sandbox-base/profile.json and check it from inside.
+    # Sandbox image (container profile requirements): build it locally on the runner (nothing is pushed),
+    # then start it with images/sandbox-base/profile.json and check it from inside.
     # No credential of any kind is used: the test supplies placeholders only.
     needs: prepare
     if: needs.prepare.outputs.images == 'true'
@@ -226,27 +226,19 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           mode: restore
-      - run: shellcheck images/build.sh images/sandbox-base/sandbox-entry images/sandbox-claude/claude images/sandbox-codex/codex
-      - run: for f in images/sandbox-agy/agy images/sandbox-agy/guard images/test/agy-sandbox.pl; do perl -cw "$f"; done
+      - run: shellcheck images/build.sh images/sandbox-base/sandbox-entry
       - run: pnpm exec tsc -p images
-      - name: audit the pinned CLI lockfiles
-        run: |
-          for dir in images/sandbox-claude images/sandbox-codex; do
-            (cd "$dir" && npm audit --audit-level low)
-          done
       - run: images/build.sh
-      - name: load sandbox-agy's AppArmor profile (profile.json exceptions)
-        run: sudo apparmor_parser -r -W images/sandbox-agy/apparmor
       - run: node --test images/test/sandbox.test.ts
       - run: node --test images/test/workspace-tools.test.ts
       - run: node --test images/test/proxy.test.ts
-      - name: image sizes
+      - name: image size
         if: always()
         run: docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep '^sandbox-' | tee -a "$GITHUB_STEP_SUMMARY"
 
   container-runtime:
     # The only place where the connector meets AppArmor and Linux file permissions (docs/adr/container-runtime.v1.md).
-    # No login and no provider CLI is used: every credential in these suites is made up.
+    # No login and no provider CLI is used: every secret in these suites is made up.
     needs: prepare
     if: needs.prepare.outputs.container-runtime == 'true'
     runs-on: ubuntu-latest
@@ -259,8 +251,6 @@ jobs:
         with:
           mode: restore
       - run: images/build.sh
-      - name: load sandbox-agy's AppArmor profile (profile.json exceptions)
-        run: sudo apparmor_parser -r -W images/sandbox-agy/apparmor
       - run: pnpm --filter @acharapakha/factory-connectors run conformance
       - run: pnpm --filter @acharapakha/factory-connectors run sandbox
 
