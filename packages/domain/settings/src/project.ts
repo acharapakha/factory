@@ -14,6 +14,7 @@ export const SETUP_STEPS = [
   "repository_copy",
   "settings",
   "runtime_release",
+  "capacity",
   "access",
 ] as const;
 export type SetupStep = (typeof SETUP_STEPS)[number];

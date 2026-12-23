@@ -53,6 +53,10 @@ export interface RuntimeFacts {
   readonly cliVersion: string;
   readonly cliDigest: Digest;
   readonly sandboxImageDigest: Digest;
+  /** The build the control worker runs. Its ID stands for its bytes. */
+  readonly workflowBuild: string;
+  /** Every shipped pack, with the digest of its files. */
+  readonly packs: readonly { readonly packId: string; readonly version: string; readonly digest: Digest }[];
 }
 
 /** The same facts give the same release ID. */
@@ -85,9 +89,12 @@ export function runtimeManifest(
   );
   const adapter = component("adapter", "runtime-claude", facts.adapterVersion, facts.configDigest);
   const cli = component("cli", "claude", facts.cliVersion, facts.cliDigest);
+  const { workflowBuild: build } = facts;
+  const workflowBuild = component("workflow_build", "worker", build, digest(["workflow_build", build]));
+  const packs = facts.packs.map((pack) => component("work_type_pack", pack.packId, pack.version, pack.digest));
   const content = {
     cohort: { variant: "stable" as const },
-    components: [sandboxImage, adapter, cli, ...tools],
+    components: [workflowBuild, ...packs, sandboxImage, adapter, cli, ...tools],
     skills: [],
     tools,
     sandboxImage,

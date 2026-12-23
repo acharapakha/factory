@@ -81,7 +81,9 @@ node apps/api/src/main.ts project setup project.yaml
 | `PGHOST`, `PGPORT` (`5432`), `PGDATABASE`                                 | The migrated database.                                                                                             |
 | `TEMPORAL_ADDRESS` (`127.0.0.1:7233`)                                     | Where the project's namespace is registered.                                                                       |
 | `FACTORY_DATA_ROOT`                                                       | Absolute folder with mode 0700 for artifacts and repository copies.                                                |
-| `FACTORY_HOST_ID` (the host name)                                         | The machine the settings are resolved for.                                                                         |
+| `FACTORY_INSTANCE_ID`                                                     | Names the instance. Its `worker` and `gateway` get access to the project.                                          |
+| `FACTORY_HOST_ID`                                                         | The same as the runner's. The project gets one run slot on this machine.                                           |
+| `FACTORY_WORKFLOW_BUILD`                                                  | The same as the worker's. The release names this build.                                                            |
 | `FACTORY_CLAUDE_PROGRAM`, `FACTORY_CLAUDE_MODEL`, `FACTORY_CLAUDE_EFFORT` | The installed program and the one model profile. The program is asked for its version only.                        |
 | `FACTORY_SANDBOX_IMAGE`                                                   | `<name>@sha256:<digest>`.                                                                                          |
 | `FACTORY_DECISION_ENDPOINT`, `FACTORY_DECISION_MODEL`                     | Optional. Nothing uses them yet.                                                                                   |

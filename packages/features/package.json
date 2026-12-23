@@ -21,6 +21,7 @@
     "./resources/activities": "./resources/src/activities/index.ts",
     "./scheduling/activities": "./scheduling/src/activities/index.ts",
     "./settings/activities": "./settings/src/activities/index.ts",
+    "./session/activities": "./session/src/activities/index.ts",
     "./session/activities/host": "./session/src/activities/host/index.ts",
     "./session/workflows": "./session/src/workflows/index.ts",
     "./ship/activities": "./ship/src/activities/index.ts"

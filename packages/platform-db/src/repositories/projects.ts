@@ -8,6 +8,7 @@ import {
 import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import { grantKind, instanceProject, lifecycle } from "../directory.ts";
+import { claimSetup } from "../runner.ts";
 import * as sql from "../statements/projects.ts";
 import { active } from "../statements/releases.ts";
 import { connect, type Options, principalKey, type Tx } from "../transaction.ts";
@@ -25,6 +26,7 @@ export async function readActiveRelease(ctx: ProjectContext) {
 }
 
 /**
+ * - `busy`: another setup is running.
  * - `not_owner`: the installation or the project belongs to another login.
  * - `identity_closed`: access of the owner or a service was closed. Setup never opens it again.
  * - `file_changed`: the project is active and was set up from another file.
@@ -32,7 +34,7 @@ export async function readActiveRelease(ctx: ProjectContext) {
  * - `incomplete`: a stored result is missing, so the project can't become active.
  */
 export class ProvisionError extends Error {
-  readonly code: "invalid" | "not_owner" | "identity_closed" | "file_changed" | "not_available" | "incomplete";
+  readonly code: "busy" | "invalid" | "not_owner" | "identity_closed" | "file_changed" | "not_available" | "incomplete";
   constructor(code: ProvisionError["code"]) {
     super(`Project setup ${code}`);
     this.name = "ProvisionError";
@@ -113,6 +115,17 @@ export function openDirectory(options: Options) {
 
   return {
     close,
+
+    /** Runs a whole setup while no other one runs. Two at once would fail each other's steps. */
+    async exclusively<T>(work: () => Promise<T>): Promise<T> {
+      const release = await claimSetup(options);
+      if (!release) throw new ProvisionError("busy");
+      try {
+        return await work();
+      } finally {
+        await release();
+      }
+    },
 
     /** Makes the project with its identities, or finds it. A repeated claim changes nothing. */
     async claim(input: ProjectClaim): Promise<ProjectPosition> {

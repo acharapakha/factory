@@ -1,4 +1,5 @@
 import {
+  type Digest,
   type ProjectConfiguration,
   type SettingsSnapshotResult,
   type SettingsValues,
@@ -26,7 +27,7 @@ export interface OwnerLayer {
   readonly subjectId: string;
   readonly values: Partial<SettingsValues>;
   readonly revision: number;
-  readonly hash: string;
+  readonly hash: Digest;
 }
 
 const mapping = (value: unknown): value is Record<string, unknown> =>

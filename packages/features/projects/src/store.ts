@@ -25,7 +25,9 @@ import {
   ProvisionError,
   type ResolvedSettings,
   readActiveRelease,
+  readCapacityPools,
   readSettingsLayer,
+  recordCapacityPool,
   recordRuntimeRelease,
   recordSettingsLayer,
   recordSnapshot,
@@ -33,11 +35,15 @@ import {
 import type { parseProjectFile } from "./api/index.ts";
 import { type Packs, type RuntimeFacts, runtimeManifest, unservedEntries } from "./release.ts";
 
-/** The identities the factory's own processes act as. Each project grants them member access to itself. */
-export const serviceIdentities = {
-  worker: { instanceId: "factory", kind: "service", actorId: "worker" },
-  api: { instanceId: "factory", kind: "service", actorId: "api" },
-} as const satisfies Record<string, ActorRef>;
+/**
+ * The processes of one instance that act for themselves: the control worker and the server of the run's tools. Each
+ * project grants them member access to itself, the lowest right that opens a project.
+ */
+export const serviceIdentities = (instanceId: string) =>
+  ({
+    worker: { instanceId, kind: "service", actorId: "worker" },
+    gateway: { instanceId, kind: "service", actorId: "gateway" },
+  }) as const satisfies Record<string, ActorRef>;
 
 type Parsed = Extract<ReturnType<typeof parseProjectFile>, { ok: true }>["value"];
 
@@ -66,6 +72,8 @@ export class SetupStepFailed extends Error {
 export interface SetupInput {
   readonly project: Parsed;
   readonly owner: ActorRef;
+  /** Names the instance in the identity of each of its services. */
+  readonly instanceId: string;
   readonly machineId: string;
   readonly model: { readonly model: string; readonly effort: string };
   readonly defaults: Omit<ResolutionInputs, "layers">;
@@ -95,7 +103,7 @@ function stateOf({ projectId, tag, step }: ProjectPosition): ProjectState {
   return { projectId, tag, step: known };
 }
 
-/** Another setup of the same project may have moved it meanwhile. An active project stays as it is. */
+/** An active project stays as it is. */
 const advance = (event: ProjectEvent) => (position: ProjectPosition) => {
   if (position.tag === "active") return position;
   const moved = projectTransition(stateOf(position), event);
@@ -207,16 +215,35 @@ async function recordRelease(input: SetupInput, host: SetupHost, ctx: ProjectCon
   );
 }
 
+/** One run at a time on this host. A pool with other values is refused by the storage, never changed. */
+async function ensureSlot({ project, machineId: hostId }: SetupInput, ctx: ProjectContext, at: string) {
+  const { profileId, provider } = project;
+  if ((await readCapacityPools(ctx, profileId, hostId)).length > 0) return;
+  await recordCapacityPool(ctx, {
+    poolId: "main",
+    hostId,
+    profileId,
+    provider,
+    providerAccountRef: "host-login",
+    totalSlots: 1,
+    updatedAt: at,
+  });
+}
+
 /**
  * Sets up a project, or finishes a setup that stopped. Each step can be repeated, and a repeated setup with the same
  * file on the same host writes nothing. The project opens for its services only after the last step.
  */
 export async function setUpProject(input: SetupInput, host: SetupHost): Promise<void> {
   const profile = check(input);
+  await host.directory.exclusively(() => runSteps(input, profile, host));
+}
+
+async function runSteps(input: SetupInput, profile: SettingsPatchFor<"user">, host: SetupHost) {
   const { project, owner } = input;
   const { provider, profileId, workType, allowedTeamIds, configuration, projectId } = project;
   const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration };
-  const identities = { projectId, owner, services: Object.values(serviceIdentities) };
+  const identities = { projectId, owner, services: Object.values(serviceIdentities(input.instanceId)) };
   const claim = { ...identities, setup, digest: digest(json({ setup, settings: project.settings })) };
   const { directory } = host;
   let position = await directory.claim(claim);
@@ -249,5 +276,6 @@ export async function setUpProject(input: SetupInput, host: SetupHost): Promise<
     recordSettings(input, profile, await open(projectId), await open("_instance"), host.now()),
   );
   await step("runtime_release", async () => recordRelease(input, host, await open(projectId), host.now()));
+  await step("capacity", async () => ensureSlot(input, await open(projectId), host.now()));
   await step("access", () => directory.move(identities, advance({ type: "all_scopes_self_checked" }), settings));
 }

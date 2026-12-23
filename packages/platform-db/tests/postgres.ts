@@ -13,6 +13,7 @@ import {
   type SettingsSnapshotResult,
   type TransitionRecordRequest,
   validateItemId,
+  validateProjectId,
   validateTransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
@@ -40,11 +41,13 @@ import {
   listPositions,
   openRepositories,
   type ProjectContext,
+  ProvisionError,
   readCapacityPools,
   readItem,
   readItemManifest,
   readiness,
   readLedger,
+  readProjectSetup,
   readRuntimeProfile,
   readSettingsLayer,
   readStageOutputs,
@@ -64,6 +67,7 @@ import {
   type SnapshotPlacement,
 } from "../src/index.ts";
 import { type Expansion, migrationPlan } from "../src/migrate.ts";
+import { openDirectory, openSetupRepositories } from "../src/provision.ts";
 import { authorities, declareForLiveProofOnly, recordAudit } from "../src/statements.ts";
 
 const [first, second] = aProjectPair();
@@ -3661,4 +3665,112 @@ test("bound activity writes commit and roll back with facts and close before pub
   assert.ok(late);
   await late;
   assert.deepEqual(await notes(), [{ id: -100 }]);
+});
+
+// Setup hands out access to projects. Only the operator's login may do it, and it may never undo a closed right.
+test("a project is set up by the operator alone and opens for its services only when it is active", async (t) => {
+  const raw = await login("factory_migrator");
+  t.after(() => raw.end());
+  // Earlier proofs opened the reserved project to identities of their own.
+  await raw.query("delete from public.project_grants where grant_kind=1 and target_project_id=$1", [instance]);
+  const migrator = { ...appConfig, password: { revealText: () => password("factory_migrator") } };
+  const options = (at: typeof appConfig) => ({ ...at, max: 2, ready: { open: true } });
+  const directory = openDirectory(options(migrator));
+  const setup = openSetupRepositories(options(appConfig));
+  const db = openRepositories(options(appConfig));
+  t.after(() => Promise.all([directory.close(), setup.close(), db.close()]));
+  const project = () => {
+    const id = crypto.randomUUID();
+    assert.ok(validateProjectId(id));
+    return id;
+  };
+  const owner = actor("setup-owner");
+  const worker = actor("setup-worker", "service");
+  const claim = (projectId: ReturnType<typeof project>, file = "file") => ({
+    projectId,
+    owner,
+    services: [worker],
+    setup: {
+      provider: "claude" as const,
+      profileId: "main",
+      workType: "ticket",
+      allowedTeamIds: ["team"],
+      configuration: { configId: "config", repos: [], connectors: [], profileImports: [] },
+    },
+    digest: digest(file),
+  });
+  const refused = (expected: string) => (error: unknown) => error instanceof ProvisionError && error.code === expected;
+  const a = project();
+  const b = project();
+  const absent = project();
+  const rows = async () =>
+    Promise.all(
+      ["projects", "principals", "project_grants"].map(
+        async (table) => (await raw.query(`select xmin::text,t::text as row from public.${table} t order by 2`)).rows,
+      ),
+    );
+
+  // Two setups at once wait for each other and find one project.
+  assert.deepEqual(
+    (await Promise.all([directory.claim(claim(a)), directory.claim(claim(a))])).map(({ tag }) => tag),
+    ["provisioning", "provisioning"],
+  );
+  const before = await rows();
+  await directory.claim(claim(a));
+  assert.deepEqual(await rows(), before);
+  await directory.claim(claim(b));
+
+  for (const who of [owner, worker]) assert.equal((await db.resolveScope(who, a)).ok, false);
+  assert.equal((await setup.resolveScope(worker, a)).ok, false);
+  const inside = await setup.resolveScope(owner, a);
+  assert.ok(inside.ok);
+  assert.equal((await readProjectSetup(inside.value))?.setup.workType, "ticket");
+  const activate = () => directory.move(claim(a), ({ projectId }) => ({ projectId, tag: "active" }));
+  await assert.rejects(activate(), refused("incomplete"));
+  await assert.rejects(directory.claim({ ...claim(a), owner: actor("intruder") }), refused("not_owner"));
+  await assert.rejects(directory.claim({ ...claim(a), owner: worker }), refused("invalid"));
+  await assert.rejects(directory.claim({ ...claim(a), services: [owner] }), refused("invalid"));
+
+  // The services' own login may read a setup and change nothing about who opens what.
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  for (const [scope, seen] of [
+    [a, 1],
+    [absent, 0],
+  ] as const) {
+    await app.query("begin");
+    await app.query(`set local app.project_id='${scope}'`);
+    assert.equal((await app.query("select 1 from public.project_setups")).rows.length, seen);
+    await app.query("rollback");
+  }
+  for (const text of [
+    `insert into public.projects values ('${absent}',1,2,1)`,
+    "insert into public.principals values (sha256('x'),1,1)",
+    `insert into public.project_grants values (sha256('x'),'${a}',1,1,1)`,
+    `update public.projects set lifecycle=2 where id='${a}'`,
+    "update public.project_grants set state=1",
+    "update public.project_setups set failed_step=null",
+    "delete from public.project_setups",
+  ]) {
+    await app.query("begin");
+    await app.query(`set local app.project_id='${a}'`);
+    await assert.rejects(app.query(text), (e: unknown) => e instanceof DatabaseError && e.code === "42501", text);
+    await app.query("rollback");
+  }
+
+  await raw.query("update public.projects set lifecycle=2 where id=$1", [a]);
+  assert.ok((await db.resolveScope(worker, a)).ok);
+  assert.equal((await db.resolveScope(worker, instance)).ok, false);
+  await assert.rejects(directory.claim(claim(a, "changed")), refused("file_changed"));
+  await raw.query(
+    "update public.project_grants set state=2,revision=revision+1 where target_project_id=$1 and grant_kind=2",
+    [a],
+  );
+  await assert.rejects(directory.claim(claim(a)), refused("identity_closed"));
+  await raw.query("update public.projects set lifecycle=3 where id=$1", [a]);
+  await assert.rejects(directory.claim(claim(a)), refused("not_available"));
+  await raw.query("insert into public.projects values ($1,2,1,1)", [absent]);
+  await assert.rejects(directory.claim({ ...claim(a), projectId: absent }), refused("not_available"));
+  await raw.query("delete from public.projects where id=$1", [absent]);
+  await raw.query("delete from public.project_grants where grant_kind=1 and target_project_id=$1", [instance]);
 });

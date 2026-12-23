@@ -28,7 +28,7 @@ external:
   - { name: "@temporalio/workflow", verdict: direct, reason: Temporal workflow runtime and generated calls }
   - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Time-skipping workflow tests }
   - { name: "@temporalio/worker", verdict: direct, dev: true, reason: Test workers and history replay }
-entries: ["./activities/host", "./workflows"]
+entries: ["./activities", "./activities/host", "./workflows"]
 workflow:
   imports: [contracts, domain-runs, kernel]
   types: [RunWorkflow]

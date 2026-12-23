@@ -1,5 +1,4 @@
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
-import { hostname } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
@@ -15,6 +14,7 @@ import {
   validateToolCatalogueEntry,
   validateWorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
+import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import {
   parseProjectFile,
   repositoryPath,
@@ -53,18 +53,26 @@ async function shipped<T>(path: string, valid: (value: unknown) => value is T): 
   return value;
 }
 
-type Pack = { contents: Partial<Record<"roles" | "policyPresets" | "workTypes", string[]>> };
-const isPack = (value: unknown): value is Pack => typeof value === "object" && value !== null && "contents" in value;
+type Pack = {
+  packId: string;
+  version: string;
+  contents: Partial<Record<"roles" | "policyPresets" | "workTypes", string[]>>;
+};
+const isPack = (value: unknown): value is Pack =>
+  typeof value === "object" && value !== null && "packId" in value && "version" in value && "contents" in value;
 const isCatalogue = (value: unknown): value is { tools: unknown[] } =>
   typeof value === "object" && value !== null && "tools" in value && Array.isArray(value.tools);
 
 async function loadPacks() {
   const load = async (name: string) => {
     const folder = `packages/packs/${name}/`;
-    const { contents } = await shipped(`${folder}pack.yaml`, isPack);
+    const { packId, version, contents } = await shipped(`${folder}pack.yaml`, isPack);
     const all = <T>(paths: string[] | undefined, valid: (value: unknown) => value is T) =>
       Promise.all((paths ?? []).map((path) => shipped(`${folder}${path}`, valid)));
+    const files = ["pack.yaml", ...Object.values(contents).flat()].sort();
+    const digests = files.map(async (path) => [path, digestBytes(await readFile(new URL(`${folder}${path}`, root)))]);
     return {
+      shipped: { packId, version, digest: digest(await Promise.all(digests)) },
       roles: await all(contents.roles, validateRoleDefinition),
       presets: await all(contents.policyPresets, validatePolicyPreset),
       workTypes: await all(contents.workTypes, validateWorkTypePackEntry),
@@ -75,6 +83,7 @@ async function loadPacks() {
   return {
     common: await shipped("packages/packs/pack-core/defaults/common.yaml", validateCommonPackDefaults),
     presets: packs.flatMap(({ presets }) => presets),
+    shippedPacks: packs.map((pack) => pack.shipped),
     roles: packs.flatMap(({ roles }) => roles),
     workTypes: packs.flatMap(({ workTypes }) => workTypes),
     catalogue: tools.filter(validateToolCatalogueEntry),
@@ -165,13 +174,22 @@ function imageDigest(image: string): Digest {
   return digest;
 }
 
-/** The outside world of the command. A test replaces the parts that need GitHub or Claude. */
-export interface Outside {
-  copy: typeof copyFromGitHub;
-  claude: typeof claudeFacts;
+async function ensureNamespace(address: string, projectId: string) {
+  const connection = await Connection.connect({ address, connectTimeout: "10s" });
+  try {
+    await ensureProjectNamespace(connection, projectId);
+  } finally {
+    await connection.close();
+  }
 }
 
-async function setUp(file: string, env: Env, { copy, claude }: Outside): Promise<string> {
+/** The outside world of the command. A test replaces the parts it can't reach. */
+export interface Outside {
+  namespace: typeof ensureNamespace;
+  copy: typeof copyFromGitHub;
+}
+
+async function setUp(file: string, env: Env, { namespace, copy }: Outside): Promise<string> {
   const text = await readProjectFile(file);
   const owner = await ownerLogin(env);
   const folder = await dataRoot(env);
@@ -179,9 +197,14 @@ async function setUp(file: string, env: Env, { copy, claude }: Outside): Promise
   const sandboxImageDigest = imageDigest(image);
   const program = setting(env, "FACTORY_CLAUDE_PROGRAM");
   const model = { model: setting(env, "FACTORY_CLAUDE_MODEL"), effort: setting(env, "FACTORY_CLAUDE_EFFORT") };
-  const machineId = setting(env, "FACTORY_HOST_ID", hostname());
+  const machineId = setting(env, "FACTORY_HOST_ID");
   if (!validateId(machineId)) throw new SetupProblem("FACTORY_HOST_ID must be a valid host identifier.");
-  const { catalogue, presets, ...packs } = await loadPacks();
+  const instanceId = setting(env, "FACTORY_INSTANCE_ID");
+  if (!validateId(instanceId)) throw new SetupProblem("FACTORY_INSTANCE_ID must be a valid identifier.");
+  const workflowBuild = setting(env, "FACTORY_WORKFLOW_BUILD");
+  if (!/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/.test(workflowBuild))
+    throw new SetupProblem("FACTORY_WORKFLOW_BUILD must be a version of letters, digits, dots, plus, hyphens.");
+  const { catalogue, presets, shippedPacks, ...packs } = await loadPacks();
   const defaults = {
     host: {
       providers: {
@@ -227,15 +250,7 @@ async function setUp(file: string, env: Env, { copy, claude }: Outside): Promise
     const host: SetupHost = {
       directory,
       repositories,
-      async ensureNamespace(projectId) {
-        const address = setting(env, "TEMPORAL_ADDRESS", "127.0.0.1:7233");
-        const connection = await Connection.connect({ address, connectTimeout: "10s" });
-        try {
-          await ensureProjectNamespace(connection, projectId);
-        } finally {
-          await connection.close();
-        }
-      },
+      ensureNamespace: (projectId) => namespace(setting(env, "TEMPORAL_ADDRESS", "127.0.0.1:7233"), projectId),
       async ensureFolders(projectId) {
         for (const path of [join(folder, "artifacts"), join(folder, "sources", projectId)])
           await mkdir(path, { recursive: true, mode: 0o700 });
@@ -246,10 +261,15 @@ async function setUp(file: string, env: Env, { copy, claude }: Outside): Promise
           repo.baseRef,
           repositoryPath(folder, projectId, repo.repoId),
         ),
-      runtimeFacts: async () => ({ ...(await claude(program, model)), sandboxImageDigest }),
+      runtimeFacts: async () => ({
+        ...(await claudeFacts(program, model)),
+        sandboxImageDigest,
+        workflowBuild,
+        packs: shippedPacks,
+      }),
       now: () => new Date().toISOString(),
     };
-    await setUpProject({ project, owner, machineId, model, defaults, packs, catalogue }, host);
+    await setUpProject({ project, owner, instanceId, machineId, model, defaults, packs, catalogue }, host);
     return project.projectId;
   } finally {
     for (const close of closing.reverse()) await close().catch(() => {});
@@ -264,6 +284,7 @@ const refusals: Record<SetupRefused["code"], string> = {
 };
 const provisions: Record<ProvisionError["code"], string> = {
   invalid: "The project or its identities aren't valid.",
+  busy: "Another project setup is running. Wait until it ends.",
   not_owner: "This installation belongs to another login. Use the login of its owner.",
   identity_closed: "Access of the owner or a service was closed. Setup never opens it again.",
   file_changed: "The project is active, and its file changed. Changing an active project isn't supported yet.",
@@ -276,6 +297,7 @@ const steps: Partial<Record<SetupStepFailed["step"], string>> = {
   repository_copy: "Check the repository, its branch and the login of gh.",
   settings: "The settings couldn't be resolved or stored.",
   runtime_release: "Check FACTORY_CLAUDE_PROGRAM. Open items keep the release they started with.",
+  capacity: "The project has a run slot with other values, such as another FACTORY_HOST_ID.",
   access: "An identity, the settings or the release is missing.",
 };
 
@@ -296,12 +318,16 @@ export function setupMessage(error: unknown): string {
 export async function projectCommand(
   args: readonly string[],
   env: Env = process.env,
-  outside: Outside = { copy: copyFromGitHub, claude: claudeFacts },
+  outside: Partial<Outside> = {},
 ): Promise<string> {
   const [verb, file] = args;
   if (verb === "archive" || verb === "delete")
     throw new SetupProblem("Archiving or deleting a project isn't supported yet.");
   if (verb !== "setup" || !file || args.length !== 2) throw new SetupProblem("Use: project setup <file>");
-  const projectId = await setUp(file, env, outside);
+  const projectId = await setUp(file, env, {
+    namespace: ensureNamespace,
+    copy: copyFromGitHub,
+    ...outside,
+  });
   return `Project ${projectId} is active. Add it to FACTORY_PROJECTS and restart the worker and the runner: they read it only at their start.`;
 }
