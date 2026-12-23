@@ -204,6 +204,7 @@ export function plan(
         FACTORY_MCP_PORT: String(own.tools),
         FACTORY_RUNNER_PORT: String(own.runner),
         FACTORY_SCANNER: machine.scanner,
+        FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
         FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
       },

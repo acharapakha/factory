@@ -59,6 +59,7 @@ Set `FACTORY_MCP_PORT` to serve the factory tools of running agents at `http://1
 - `PGHOST`, `PGPORT` and `PGDATABASE` name the migrated database.
 - `FACTORY_SECRETS_ROOT` holds `postgres/factory_app`.
 - `FACTORY_SCANNER` is the absolute path of the pinned scanner binary.
+- `runner/key` in `FACTORY_SECRETS_ROOT` and the address in `FACTORY_ACCOUNT_FILE` (mode 0600) can be read. No tool call may contain one of them.
 - `FACTORY_INSTANCE_ID` names the instance. The service identity `gateway` of that instance needs a grant on each project.
 
 While the database is down every tool call is refused. The service connects again by itself.
