@@ -34,18 +34,18 @@ function findUp(from: string, name: string): string {
 export function formatText(input: string, file: string): string {
   const biome = createRequire(import.meta.url).resolve("@biomejs/biome/bin/biome");
   const config = findUp(import.meta.dirname, "biome.json");
-  const r = spawnSync(
-    process.execPath,
-    [biome, "check", "--write", "--config-path", config, `--stdin-file-path=${file}`],
-    {
+  const format = () =>
+    spawnSync(process.execPath, [biome, "check", "--write", "--config-path", config, `--stdin-file-path=${file}`], {
       input,
       encoding: "utf8",
-      // Biome once waited forever for the end of its input.
-      timeout: 30_000,
+      timeout: 10_000,
       // The compatibility baseline is larger than the default 1 MiB.
       maxBuffer: 64 * 1024 * 1024,
-    },
-  );
+    });
+  let r = format();
+  // Now and then Biome waits forever for the end of its input. The same call then works.
+  for (let retry = 0; retry < 2 && r.error && "code" in r.error && r.error.code === "ETIMEDOUT"; retry += 1)
+    r = format();
   if (r.error !== undefined) throw new Error(`biome format failed on ${file}`, { cause: r.error });
   if (r.status !== 0) throw new Error(`biome format failed on ${file}: ${r.stderr || r.stdout}`);
   return r.stdout;
