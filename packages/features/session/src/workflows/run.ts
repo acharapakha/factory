@@ -30,7 +30,8 @@ interface Continued {
   settings: wire.SettingsSnapshotResult;
   session: Session;
   fenceState?: runs.RunFenceState;
-  unread?: true;
+  /** Every turn so far is known to have shown no protected value. Without it nobody knows. */
+  allRead?: true;
 }
 type Cause = Pick<wire.RunTransitionRequest, "commandKey" | "causeRef" | "causation">;
 
@@ -41,8 +42,8 @@ const UNKNOWN_FRAME = "unknown_frame";
 const PROGRAM_MISMATCH = "program_mismatch";
 /** How long the run waits for what the host wrote down about a turn, before it gives the turn or its fence up. */
 const JOURNAL_READ_MS = 2 * 60_000;
-/** How long a cancelled run may take to come to its end by itself. */
-const CANCEL_MS = 5 * 60_000;
+/** How long a run may take to come to its end by itself, once it has to. */
+const END_MS = 5 * 60_000;
 /** Then every run, however it ended, has this long to store its fence, to clear up, and to leave its records. */
 const FENCE_MS = 3 * 60_000;
 const CLEAR_MS = 2 * 60_000;
@@ -140,7 +141,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   /** The turn that a host was asked to run and that nobody has the end of yet. */
   let handed: { logicalTurn: wire.LogicalTurn; attemptId: wire.AttemptId; hostId: string } | undefined;
   /** No journal says how one of the turns ended, so it may have shown a protected value. */
-  let unread = carried?.unread ?? false;
+  let unread = carried !== undefined && carried.allRead !== true;
   /** No attempt of the run can write any more. */
   let fenced = !carried;
   let cancelled = false;
@@ -294,8 +295,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (fenceState && (event.type === "stop_authorized" || event.type === "run_cancelled"))
       await bump({ type: "fence_stop" });
     if (fenceState && event.type === "successor_started") await bump({ type: "successor_created" });
-    // A run that ends gives its slot back as it closes, where that has a limit and stops nothing else.
-    const ending =
+    // A run that is stopped or ends gives its slot back on its own, where that has a limit and stops nothing else.
+    const leaves =
+      state.tag === "stopped" ||
       state.tag === "cancelled" ||
       state.tag === "failed" ||
       state.tag === "superseded" ||
@@ -304,19 +306,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     for (const effect of next.value.effects) {
       switch (effect.type) {
         case "release_turn_slot":
-          if (!ending)
+          if (!leaves)
             await release(
-              event.type === "turn_limit"
-                ? "limit"
-                : event.type === "turn_abandoned"
-                  ? "turn_abandoned"
-                  : state.tag === "stopped"
-                    ? "interrupted"
-                    : "wait",
+              event.type === "turn_limit" ? "limit" : event.type === "turn_abandoned" ? "turn_abandoned" : "wait",
             );
           break;
         case "withdraw_slot_request":
-          if (!ending) await release("interrupted");
+          if (!leaves) await release("interrupted");
           break;
         case "interrupt_turn": {
           if (!turn) break;
@@ -626,11 +622,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       "An output of the agent contained a protected value, such as a login or the address of the account. It was withheld, and the run was ended",
       PROTECTED_VALUE,
     );
-  const shown = () => {
-    handed = undefined;
-    told = exposure();
-    return exhausted();
-  };
 
   /** Does the work, and gives it up after this time. False when it failed or was given up. */
   async function within(ms: number, work: () => Promise<unknown>) {
@@ -836,8 +827,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     } catch (error) {
       if (interrupted() && isCancellation(error)) return;
       const loss = turn.lose(error);
+      if (loss.reason === PROTECTED_VALUE) {
+        // Noted first: whatever fails from here on, this stays the reason.
+        handed = undefined;
+        told = exposure();
+      }
       await move({ type: "turn_lost" });
-      if (loss.reason === PROTECTED_VALUE && patched(PROTECTED_VALUE)) return shown();
+      if (told && patched(PROTECTED_VALUE)) return exhausted();
       // Another attempt would meet the same line, and another provider is not what is missing.
       const unknown = /^unknown_frame(?:_(.+))?$/.exec(loss.reason ?? "");
       if (unknown && !interrupted() && patched(UNKNOWN_FRAME))
@@ -962,8 +958,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
             : { variant: "superseded", runId, cause: "failover_decided" };
       }
       if (state.tag === "stopped") {
-        await release("interrupted");
-        await teardown(true);
+        // What fails here is tried again before the run goes on, and once more when it ends.
+        await within(CLEAR_MS, () => release("interrupted"));
+        await within(CLEAR_MS, () => teardown(true));
         if (told) throw told;
       }
       const next = pending.commands.shift();
@@ -1008,7 +1005,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
               pending,
               effectSeq,
               fenceState,
-              ...(unread ? { unread } : {}),
+              ...(unread ? {} : { allRead: true }),
             } satisfies Continued);
           }
           const runnable = () => (pending.due.length ? !!offer() : pending.mailbox);
@@ -1070,11 +1067,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       });
     return safe;
   }
-  /** A cancelled run comes to its end in time, whatever it hangs on. */
+  /** A run that has nothing left to hand in comes to its end in time, whatever it hangs on. */
   async function overdue(): Promise<never> {
-    await condition(() => cancelled);
-    await sleep(CANCEL_MS);
-    throw ApplicationFailure.nonRetryable("The run was cancelled and didn't end in time", "cancel_overdue");
+    await condition(() => cancelled || told !== undefined || state.tag === "failed" || state.tag === "superseded");
+    await sleep(END_MS);
+    throw ApplicationFailure.nonRetryable("The run had to end and didn't in time", "end_overdue");
   }
   return CancellationScope.nonCancellable(async () => {
     cancelled ||= pending.commands.some((c) => "kind" in c && c.kind === "cancel");

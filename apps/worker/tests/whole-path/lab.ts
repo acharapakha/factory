@@ -12,7 +12,6 @@ import {
   implementActivity,
   type OwnerCommand,
   type PipelineApprovalResolved,
-  type RunId,
   validateAssignmentId,
   validateCommandId,
   validateItemId,
@@ -241,8 +240,9 @@ export class Ticket {
     return asked;
   }
 
-  /** What an owner's command to cancel one run does. The item itself stays active. */
-  async cancelRun(runId: RunId): Promise<void> {
+  /** The owner cancels the run of the next turn that is held open. The item itself stays active. */
+  async cancelTurn(): Promise<void> {
+    const runId = await this.#within(this.world.turnStarted.next());
     const { projectId } = this.world;
     const commandKey: string = randomUUID();
     assert.ok(validateCommandId(commandKey));
