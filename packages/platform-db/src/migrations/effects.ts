@@ -1,0 +1,98 @@
+import type { Expansion } from "../schema.ts";
+import { id, key, scoped } from "./scoped.ts";
+
+const broker = "platform";
+// Only this primitive can change a count. The caller has persisted the new receipt in this transaction.
+const apply = `
+declare
+ p uuid := current_setting('app.project_id')::uuid;
+ a public.approvals%rowtype;
+ s public.steps%rowtype;
+begin
+ select * into strict a from public.approvals where project_id=p and approval_id=$1 for update;
+ select * into strict s from public.steps where project_id=p and operation_id=$3 and step_id=$4 for update;
+ if $5='reserved' then
+   insert into public.step_invocations
+   select p,$1,$2,$3,$4,$5,$6 where a.state='approved' and s.receipt->>'tag'='dispatching'
+     and exists(select from jsonb_array_elements(a.scope->'steps') e where e->>'stepScopeDigest'=$2
+       and e->>'stepId'=$4 and e->>'operationKey'=s.facts->>'operationKey')
+     and (select count(*) from public.step_invocations where project_id=p and approval_id=$1 and state<>'released')
+       < jsonb_array_length(a.scope->'steps')
+   on conflict(project_id,approval_id,step_scope_digest) do update set state='reserved',attempt_ref=excluded.attempt_ref
+   where step_invocations.state='released' and step_invocations.operation_id=$3 and step_invocations.step_id=$4
+     and step_invocations.attempt_ref<>$6;
+ else
+   update public.step_invocations set state=$5 where project_id=p and approval_id=$1 and step_scope_digest=$2
+     and operation_id=$3 and step_id=$4 and state='reserved' and attempt_ref=$6
+     and (($5='consumed' and s.receipt->>'tag' in ('observed','verified'))
+       or ($5='released' and s.receipt->>'applied'='not_applied'
+         and (s.receipt->>'tag' in ('proposed','denied') or s.receipt->>'invocation'='released')));
+ end if;
+ return found;
+end;`;
+const args = "text, text, text, text, text, text";
+export const effects: Expansion = {
+  tables: {
+    operations: scoped(
+      broker,
+      {
+        operation_id: id,
+        operation_key: id,
+        input_digest: id,
+        proposal: "jsonb",
+        state: id,
+        binding_digest: id,
+        body: "jsonb",
+      },
+      ["operation_id"],
+      { unique: [{ columns: key("operation_key") }] },
+      ["proposal", "state", "binding_digest", "body"],
+    ),
+    effect_commands: scoped(broker, { command_id: id, operation_id: id }, ["command_id"], {
+      references: { operations: key("operation_id") },
+    }),
+    steps: scoped(
+      broker,
+      {
+        operation_id: id,
+        step_id: id,
+        ordinal: "integer",
+        facts: "jsonb",
+        receipt: "jsonb",
+      },
+      ["operation_id", "step_id"],
+      { references: { operations: key("operation_id") }, unique: [{ columns: key("operation_id", "ordinal") }] },
+      ["facts", "receipt"],
+    ),
+    step_invocations: scoped(
+      broker,
+      {
+        approval_id: id,
+        step_scope_digest: id,
+        operation_id: id,
+        step_id: id,
+        state: id,
+        attempt_ref: id,
+      },
+      ["approval_id", "step_scope_digest"],
+      {
+        rights: [
+          {
+            feature: broker,
+            select: key("approval_id", "step_scope_digest", "operation_id", "step_id", "state", "attempt_ref"),
+          },
+        ],
+        unique: [{ columns: key("operation_id", "attempt_ref") }],
+        references: { approvals: key("approval_id"), steps: key("operation_id", "step_id") },
+      },
+    ),
+  },
+  sql: [
+    `CREATE FUNCTION public.apply_invocation(${args}) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$${apply}$$`,
+    `GRANT EXECUTE ON FUNCTION public.apply_invocation(${args}) TO factory_app`,
+  ],
+  facts: [
+    ["routine", "public", "apply_invocation", args, "boolean", apply],
+    ["grant", "function", "public", "apply_invocation", args, "factory_app", "EXECUTE"],
+  ],
+};

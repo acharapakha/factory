@@ -13,6 +13,12 @@ export function fingerprint(value: unknown) {
   return digest(value);
 }
 
+// This failure type stops retries even when the approval was already consumed.
+export class IDEMPOTENCY_CONFLICT extends Error {
+  readonly code = "IDEMPOTENCY_CONFLICT";
+  readonly nonRetryable = true;
+}
+
 // UUIDv5 in a private namespace for stable ship record IDs.
 const namespace = Buffer.from("d0c4ef52fb084c089c6a9cbea8adc873", "hex");
 

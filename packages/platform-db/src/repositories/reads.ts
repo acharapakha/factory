@@ -1,0 +1,60 @@
+import { validateId, validateItemId } from "@acharapakha/factory-contracts";
+import type { ProjectContext } from "../bindings.ts";
+import { read as approval } from "../statements/approvals.ts";
+import { summary } from "../statements/assemblies.ts";
+import { read as effect } from "../statements/effects.ts";
+import * as items from "../statements/items.ts";
+import { lastSnapshot } from "../statements/settings.ts";
+import * as ship from "../statements/ship.ts";
+import type { Tx } from "../transaction.ts";
+import { page, repository } from "./activity.ts";
+import { latest, type Source, snapshotId } from "./settings.ts";
+
+/**
+ * The project's reads on an open transaction. Storage hands them to a callback that may open no transaction of its own.
+ * Each gives null or an empty list on a miss.
+ */
+export function reads(tx: Tx, projectId: string) {
+  const known = (id: string) => {
+    if (!validateId(id)) throw new Error("Invalid ID");
+    return id;
+  };
+  return Object.freeze({
+    item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
+    stageOutputs: (itemId: string) => tx.query(items.outputs, known(itemId)),
+    settingsLayer: async (source: Source) => (await latest(tx, projectId, source)) ?? null,
+    /** The settings last resolved for the project on this machine. */
+    async settingsSnapshot(machineId: string) {
+      const [snapshot] = await tx.query(lastSnapshot, known(machineId));
+      return snapshot ? { snapshotId: snapshotId(snapshot), snapshot } : null;
+    },
+    ledger: (after: number, limit: number) => page(tx, after, limit),
+    async changeSummary(itemId: string, headRevision: string) {
+      if (!validateItemId(itemId)) throw new Error("Invalid ID");
+      return (await tx.query(summary, itemId, known(headRevision)))[0] ?? null;
+    },
+    approval: async (approvalId: string) => (await tx.query(approval, approvalId))[0] ?? null,
+    async effect(ref: string | { operationKey: string }) {
+      const byId = typeof ref === "string";
+      const [saved] = await tx.query(effect, byId ? ref : null, byId ? null : ref.operationKey);
+      if (saved && saved.proposal.scope.projectId !== projectId) throw new Error("Invalid operation scope");
+      return saved ?? null;
+    },
+    /** The bodies stored under a record ID. */
+    shipRecord: async (kind: ship.ShipRecordKind, id: string) => (await tx.query(ship.read, kind, id))[0] ?? null,
+    /** The bodies stored for a subject: plans by operation key, assessments by approval ID. */
+    shipRecords: (kind: ship.ShipRecordKind, subject: string) => tx.query(ship.bySubject, kind, subject),
+  });
+}
+export type Reads = ReturnType<typeof reads>;
+
+/** Runs `work` on one read-only snapshot: all its reads see the same commit. */
+export function readTogether<T>(ctx: ProjectContext, work: (read: Reads) => Promise<T>): Promise<T> {
+  return repository(ctx).snapshot((tx) => work(reads(tx, ctx.projectId)));
+}
+export function readApproval(ctx: ProjectContext, approvalId: string) {
+  return repository(ctx).run((tx) => reads(tx, ctx.projectId).approval(approvalId));
+}
+export function readEffect(ctx: ProjectContext, ref: string | { operationKey: string }) {
+  return repository(ctx).run((tx) => reads(tx, ctx.projectId).effect(ref));
+}
