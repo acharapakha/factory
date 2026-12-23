@@ -72,6 +72,10 @@ const REASONS = new Map<string, string>([
   ["still_active", "The problem still exists."],
   ["cleared_false_positive", "The problem turned out to be none."],
   ["run_needs_another_provider", "The run had to change its provider, which is not supported yet."],
+  [
+    "unknown_frame",
+    "The agent's program printed something this factory doesn't know. Update the factory, then start the ticket again.",
+  ],
   ["workflow_failed", "The factory failed while it worked on this item."],
   ["owner_cancelled", "You cancelled it."],
   ["cancelled_with_ship_operation_in_progress", "You cancelled it while it was shipping. Check the repository."],

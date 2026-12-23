@@ -417,6 +417,12 @@ export class ItemRun {
       this.state.unfinishable = "protected_value_shown";
       return;
     }
+    // Every new run would meet the same line. The name of the line tells what the factory has to learn.
+    const line = endedBy(error, "unknown_frame")?.details?.[0];
+    if (task && "runId" in task && task.runId === runId && typeof line === "string") {
+      this.state.unfinishable = `unknown_frame:${line}`;
+      return;
+    }
     // A run that ended while its task waits is succeeded when the wait ends.
     if (task?.tag === "running" && task.runId === runId) await this.task(task.assignmentId, runEnded(outcome));
   }
@@ -640,10 +646,10 @@ export function reasonOf(error: unknown): string {
   return error.cause instanceof Error ? reasonOf(error.cause) : error.message;
 }
 
-/** Whether a run failed for this fixed reason, which its first cause names. */
-function endedBy(error: unknown, type: string): boolean {
-  if (!(error instanceof Error)) return false;
-  return (error instanceof ApplicationFailure && error.type === type) || endedBy(error.cause, type);
+/** The cause of a failed run that carries this fixed reason, if one does. */
+function endedBy(error: unknown, type: string): ApplicationFailure | undefined {
+  if (!(error instanceof Error)) return undefined;
+  return error instanceof ApplicationFailure && error.type === type ? error : endedBy(error.cause, type);
 }
 
 function isNotFound(error: unknown): boolean {

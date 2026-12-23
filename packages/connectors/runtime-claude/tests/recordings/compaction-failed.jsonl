@@ -1,0 +1,10 @@
+{"type":"system","subtype":"init","permissionMode":"dontAsk","apiKeySource":"none","claude_code_version":"2.1.357","tools":["mcp__factory__record_evidence","mcp__sandbox__read_file"],"skills":[],"slash_commands":[],"model":"claude-haiku-5-5","session_id":"{{session}}","mcp_servers":[{"name":"factory","status":"connected","source":"dynamic"},{"name":"sandbox","status":"connected","source":"dynamic"}]}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"call_2","name":"mcp__sandbox__read_file","input":{}}]},"parent_tool_use_id":null,"session_id":"{{session}}"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"call_2","type":"tool_result","content":[{"type":"text","text":"ok"}]}]},"parent_tool_use_id":null,"session_id":"{{session}}"}
+{"type":"system","subtype":"status","status":"compacting","compact_output_chars":0,"session_id":"{{session}}"}
+{"type":"system","subtype":"status","status":null,"compact_result":"failed","session_id":"{{session}}"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"call_3","name":"mcp__sandbox__read_file","input":{}}]},"parent_tool_use_id":null,"session_id":"{{session}}"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"call_3","type":"tool_result","content":[{"type":"text","text":"ok"}]}]},"parent_tool_use_id":null,"session_id":"{{session}}"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"finished"}]},"parent_tool_use_id":null,"session_id":"{{session}}"}
+{"stop_reason":"end_turn","session_id":"{{session}}","usage":{"input_tokens":940004,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":5},"terminal_reason":"completed","is_error":false,"num_turns":5,"subtype":"success","api_error_status":null,"type":"result","result":"(removed)"}
+{"exit":0}

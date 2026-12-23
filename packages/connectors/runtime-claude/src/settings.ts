@@ -9,7 +9,7 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import { RuntimeFault, type SessionProfile } from "@acharapakha/factory-ports/worker-runtime";
 
 /** Changes when this connector starts or reads the program differently. */
-export const ADAPTER_VERSION = "claude-host-2";
+export const ADAPTER_VERSION = "claude-host-3";
 
 /** The two tool servers of a session. Tool names carry the server: `mcp__<server>__<tool>`. */
 export const SERVERS = ["factory", "sandbox"] as const;

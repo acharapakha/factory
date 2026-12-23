@@ -57,7 +57,7 @@ The time before a start, with the wait for the token, is one minute. A turn may 
 - Another account kind, such as an API key: `account_kind_unsupported`.
 - A fixed answer shape: `output_schema_unsupported`.
 - A stop reason other than a finished answer: `stop_reason_unsupported`.
-- A frame this connector doesn't know: `unknown_frame`. A new program version may need a new adapter version.
+- A frame this connector doesn't know: `unknown_frame_<type>_<subtype>`, or `unknown_frame` when the line has no usable name. Only letters, digits and `_` are taken over, never anything else of the line. A new program version may need a new adapter version. The check refuses such a frame with the same code, but it makes no long call: lines that come only then are met by `pnpm run live-claude`, which should run for every new version.
 - The reset time and kind of a usage limit. A limit is reported as `rate` with no reset time, and no quota is observed.
 - A child process that leaves the process group on purpose. It is noticed only when it keeps the output open (`process_left_behind`), and it isn't ended. The program's own tools, which could start one, are off.
 

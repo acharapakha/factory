@@ -150,6 +150,8 @@ async function work(prompt: string): Promise<void> {
     skills: [],
   });
   const model = env.ANTHROPIC_BASE_URL;
+  // The open start may print anything; only the closed one is read as a session.
+  if (model !== undefined && leaks("newLine")) await line({ type: "system", subtype: "mystery", session_id: session });
   if (model === undefined) {
     // The model of the live turns: it does as it is told.
     const [tool = ""] = /mcp__\w+/.exec(prompt) ?? [];
@@ -254,7 +256,7 @@ async function play(): Promise<number> {
       await frames([start, said(control.text ?? ""), call, answer, result]);
       return 0;
     case "unknown_frame":
-      await frames([start, { type: "mystery" }, result]);
+      await frames([start, control.frame ?? { type: "mystery" }, result]);
       return 0;
     case "truncated":
       await frames([start, text]);

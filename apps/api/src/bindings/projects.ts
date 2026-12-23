@@ -315,8 +315,12 @@ const goBack: Record<ReleaseChange["part"], (change: ReleaseChange, image: strin
   sandbox_image: ({ needed }, image) =>
     "The sandbox image is another one. To let their agents go on, set " +
     `FACTORY_SANDBOX_IMAGE=${image.slice(0, image.indexOf("@"))}@${needed}, if Docker still has it.`,
-  session: () =>
-    "The model, its effort or the tools are different. To let their agents go on, put the earlier model and effort back.",
+  // The version stands for how the factory starts Claude and comes with its build. It says nothing about the model.
+  session: ({ needed, installed }) =>
+    needed === installed
+      ? "The model, its effort or the tools are different. To let their agents go on, put the earlier model and effort back."
+      : `This factory starts Claude in another way (${installed}) than they began with (${needed}). To let their agents ` +
+        "go on, go back to the earlier build of the factory.",
   factory: ({ needed, installed }) =>
     `The factory is build ${installed}, and only build ${needed} can go on with them. The worker doesn't start. To let ` +
     `them go on, run: git checkout ${needed.split("-")[0]}${needed.includes("-") ? " (it also had changes of its own)" : ""}`,
