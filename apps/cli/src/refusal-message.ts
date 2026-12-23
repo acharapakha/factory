@@ -37,6 +37,11 @@ const MESSAGES = new Map<string, string>([
   ["approval_closed", "This approval request is closed."],
   ["approval_unavailable", "The decision is unavailable. Review the current request and its evidence."],
   ["approval_cancelled", "Approval cancelled."],
+  ["approval_not_given", "This request is not approved, so there is nothing to take back."],
+  [
+    "approval_already_started",
+    "A step of this approval was already sent, so it can't be taken back. To end the work, cancel its item.",
+  ],
   [
     "approval_digest_differs",
     "The digest after --yes is not the digest of this request. Nothing was approved. Read the card above first.",

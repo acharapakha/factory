@@ -93,7 +93,7 @@ If a command crashes, first confirm that no login command is running. Then remov
 
 ### Approvals
 
-`approvalBindings({ repositories, owner, approvalCode, credentials, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge`, `GetApprovalMark`, `GetApprovalQuestion` and `SubmitApprovalDecision`. `owner` is the person with the first login. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
+`approvalBindings({ repositories, owner, approvalCode, passthrough, credentials, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge`, `GetApprovalMark`, `GetApprovalQuestion`, `SubmitApprovalDecision` and `WithdrawApproval`. `owner` is the person with the first login. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
 
 `FACTORY_APPROVAL_CODE` says whether approving a merge needs a code. The local launcher takes it from the project file.
 
@@ -104,6 +104,8 @@ If a command crashes, first confirm that no login command is running. Then remov
 | `false` | The owner answers the challenge with `yes`. So can every program with the owner's own login, but no delegated login and no run of an agent. `FACTORY_API_HOST` must be `127.0.0.1` or `::1`, not a name. |
 
 Any other value stops the start. The state of the secrets file never decides. The service can't see a tunnel or a proxy that forwards to its address: with `false`, don't set one up.
+
+`FACTORY_PASSTHROUGH=true` lets a program with a login of its own (`login create <device> --via <program>`) approve a merge that no rule calls critical. The default is `false`. The service doesn't start with `true` while a code is needed. `src/bindings/items.ts` opens the owner's projects for such a login only to the approval operations, `GetCommand` and the list of projects. Everything else stays `access_denied`. A login that is revoked is refused with its next request.
 
 ## State
 

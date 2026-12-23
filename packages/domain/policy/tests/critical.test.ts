@@ -205,6 +205,7 @@ test("a change to the rules themselves needs the owner, and says that it can be 
     "packages/features/ship/src/activities/mark.ts",
     "packages/features/broker/src/activities/ticket-named.ts",
     "packages/features/human-desk/src/api/mark.ts",
+    "packages/features/human-desk/src/api/who-approves.ts",
     "packages/connectors/github/src/changed-files.ts",
     "apps/worker/src/bindings/critical.ts",
     "apps/cli/src/critical.ts",

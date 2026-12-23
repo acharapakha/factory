@@ -21,6 +21,7 @@ interface Subject {
 }
 type Event =
   | { type: "approve"; expectedDigest: C.Digest; approver: { eligible: boolean; stepUpVerified: boolean } }
+  | { type: "approve_without_owner"; expectedDigest: C.Digest; nothingCritical: boolean }
   | { type: "deny" | "ttl_elapsed" | NonNullable<C.ApprovalView["voidCause"]> };
 type Transition<S> = Result<{ state: S }, { rejected: RefusalCode }>;
 interface Policy {
@@ -190,6 +191,41 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         if (!result.ok) refuse(result.error.rejected);
         if (proof) await use({ variant: "approval", approvalId, expectedDigest }, state.scope.kind, commandId, proof);
         await saveApproval(tx, project, result.value.state, repo.actor, response);
+        return result.value.state.tag;
+      },
+      /** The answer of a program under its own login. The record then names that program, and no challenge is involved. */
+      async approveWithoutOwner(input: C.ApprovalResponse, nothingCritical: boolean) {
+        const response = structuredClone(input);
+        const { approvalId, expectedDigest, decision } = response;
+        if (
+          repo.actor.onBehalfOf === undefined ||
+          repo.actor.via === undefined ||
+          !C.validateApprovalResponse(response) ||
+          decision !== "approve" ||
+          response.citationRef !== undefined ||
+          response.stepUpEvidenceRef !== undefined
+        )
+          refuse("invalid_request", "decision");
+        const result = policy.approval(await lockApproval(approvalId), {
+          type: "approve_without_owner",
+          expectedDigest,
+          nothingCritical,
+        });
+        if (!result.ok) refuse(result.error.rejected);
+        await saveApproval(tx, project, result.value.state, repo.actor, response);
+        return result.value.state.tag;
+      },
+      /** Takes an approval back. The broker locks the same row before it sends a step, so one of the two comes first. */
+      async withdraw(approvalId: string, expectedDigest: C.Digest) {
+        const state = await lockApproval(approvalId);
+        if (state.tag !== "approved") refuse("late_answer", "withdrawal");
+        if (state.scope.scopeDigest !== expectedDigest) refuse("digest_mismatch", "withdrawal");
+        // Read again: what the locking statement saw of other tables can be older than the lock.
+        const [now] = await tx.query(sql.read, approvalId);
+        if (now?.startedSteps.length !== 0) refuse("operation_already_started");
+        const result = policy.approval(state, { type: "revoked" });
+        if (!result.ok) refuse(result.error.rejected);
+        await saveApproval(tx, project, result.value.state);
         return result.value.state.tag;
       },
       async close(approvalId: string, type: "ttl_elapsed" | NonNullable<C.ApprovalView["voidCause"]>) {

@@ -214,7 +214,7 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
       "taken_back",
       takenBack === "unknown"
         ? "Nobody can tell whether you already said no to this change."
-        : "You already said no to this change or took its approval back.",
+        : "You already said no to this change, or its approval was taken back.",
       takenBack ? ["An earlier answer"] : [],
     ),
     ...hit("open_finding", "The gate found something that only you can answer.", open),

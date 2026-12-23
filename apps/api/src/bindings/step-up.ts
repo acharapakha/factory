@@ -310,6 +310,20 @@ export async function approvalNeedsCode(env: NodeJS.ProcessEnv, host: string): P
   return true;
 }
 
+/**
+ * Whether a program with its own login may approve what no rule calls critical. Off unless `FACTORY_PASSTHROUGH` says
+ * so. Together with a code it is refused, because a line in a file would then replace the code.
+ */
+export function programsMayApprove(env: NodeJS.ProcessEnv, needsCode: boolean): boolean {
+  const setting = env.FACTORY_PASSTHROUGH ?? "false";
+  if (setting !== "true" && setting !== "false") throw new StartError("FACTORY_PASSTHROUGH must be true or false");
+  if (setting === "true" && needsCode)
+    throw new StartError(
+      "Programs can't approve while each approval needs a code: passthrough needs approvalCode: false",
+    );
+  return setting === "true";
+}
+
 export function createProcessTerminal(
   input: HiddenInputStream = process.stdin,
   output: OutputStream = process.stdout,

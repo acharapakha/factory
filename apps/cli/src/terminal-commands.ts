@@ -8,6 +8,7 @@ import { startVerb } from "./intake.ts";
 import { commandLine, PROGRAM } from "./program.ts";
 import { reasonText } from "./reason-text.ts";
 import { ID } from "./receipt-store.ts";
+import { withdrawVerb } from "./withdraw.ts";
 
 type Commands = ReturnType<typeof createCommands>;
 type Work = Awaited<ReturnType<Client["getWorkStatus"]>>;
@@ -30,6 +31,22 @@ async function waitingApprovals(client: Client, itemId: string, call: Parameters
     );
     // More pages may hold more of them.
     return ids.length === 0 && next !== undefined ? null : ids;
+  } catch (error) {
+    if (error instanceof ApiError) return null;
+    throw error;
+  }
+}
+
+/** What was approved for the item so far, newest first. Null when that can't be read. */
+async function givenApprovals(client: Client, itemId: string, call: Parameters<Client["getInbox"]>[1]) {
+  try {
+    const { entries } = await client.getInbox({ state: "all", limit: 100 }, call);
+    return entries.flatMap(({ thread, body: { value } }) => {
+      if (thread?.itemId !== itemId || value.variant !== "inline" || value.data.variant !== "approval") return [];
+      const { state, title, scope, actions } = value.data.view;
+      const canTakeBack = actions.some(({ operationId }) => operationId === "WithdrawApproval");
+      return state === "approved" || state === "consumed" ? [{ approvalId: scope.approvalId, title, canTakeBack }] : [];
+    });
   } catch (error) {
     if (error instanceof ApiError) return null;
     throw error;
@@ -260,12 +277,12 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
         const critical = criticalOf(view, read);
         show(approvalCard(view, project, full), { critical });
         if (view.state !== "pending") return { status: "refused", code: "approval_closed" };
-        if (!view.actions.some(({ operationId }) => operationId === operation))
-          return { status: "refused", code: "approval_unavailable" };
-        const { yes } = options;
-        if (yes !== undefined && yes !== expectedDigest) return { status: "refused", code: "approval_digest_differs" };
         const refusal = options["unless-critical"] === true ? criticalRefusal(critical) : undefined;
         if (refusal) return refusal;
+        const offers = (wanted: string) => view.actions.some(({ operationId }) => operationId === wanted);
+        if (!offers(operation)) return { status: "refused", code: "approval_unavailable" };
+        const { yes } = options;
+        if (yes !== undefined && yes !== expectedDigest) return { status: "refused", code: "approval_digest_differs" };
         const confirmed = async () =>
           yes === expectedDigest || (await ask("Type yes to approve this digest:")) === "yes";
 
@@ -286,7 +303,8 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
 
         let stepUp: StepUpOptions["stepUp"] | undefined;
         let coded = false;
-        if (!reject && view.stepUpRequired) {
+        // A program with its own login is asked no question. The service offers it only what it may approve alone.
+        if (!reject && offers("IssueApprovalChallenge")) {
           if (["IssueApprovalChallenge", "GetApprovalQuestion"].some((op) => !scope.operations.includes(op)))
             return { status: "refused", code: "operation_unavailable" };
           if (yes === undefined) requireHiddenInput();
@@ -479,10 +497,17 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
             }
           }
           const approvals = operations.includes("GetInbox") ? await waitingApprovals(client, id, call) : null;
+          const given = operations.includes("GetInbox") ? await givenApprovals(client, id, call) : null;
+          const givenLines = (given ?? []).map(
+            ({ approvalId, title, canTakeBack }) =>
+              `Approved: ${approvalId} ${JSON.stringify(title)}${canTakeBack ? `. Take it back with: ${commandLine(project, "withdraw", approvalId)}` : ""}`,
+          );
           return {
             status: "ok",
-            data: { ...work, ...reason, ...progress, waitingApprovals: approvals },
-            text: workText(work, reason, progress, approvals, commandLine(project, "cancel", id)),
+            data: { ...work, ...reason, ...progress, waitingApprovals: approvals, approved: given },
+            text: [workText(work, reason, progress, approvals, commandLine(project, "cancel", id)), ...givenLines].join(
+              "\n",
+            ),
           };
         });
       },
@@ -491,5 +516,6 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     cancelVerb(commands),
     decisionVerb(commands, "approve"),
     decisionVerb(commands, "reject"),
+    withdrawVerb(commands),
   ];
 }

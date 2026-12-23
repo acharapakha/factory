@@ -36,6 +36,8 @@ export interface StoredApproval {
   /** Database time in milliseconds. Set exactly when the state is `voided`, whose cause is in the state. */
   voidedAt: number | null;
   approver: ActorRef | null;
+  /** The steps that were sent or are being sent under it. While there is none it can be taken back. */
+  startedSteps: readonly string[];
   bundle: ApprovalEvidenceBundle | null;
   openedAt: number;
   changedAt: number;
@@ -85,6 +87,7 @@ function decode(r: Readonly<Record<string, unknown>>): StoredApproval {
     successor: successorApprovalId,
     binding_digest: bindingDigest,
     approver,
+    started: startedSteps,
     bundle,
   } = r;
   if (
@@ -95,6 +98,7 @@ function decode(r: Readonly<Record<string, unknown>>): StoredApproval {
     !(previousApprovalId === null || validateId(previousApprovalId)) ||
     !(successorApprovalId === null || validateId(successorApprovalId)) ||
     !(approver === null || validateActorRef(approver)) ||
+    !(Array.isArray(startedSteps) && startedSteps.every(validateId)) ||
     !(bundle === null || (typeof r.project_id === "string" && validBundle(bundle, scope, r.project_id)))
   )
     throw new Error("Invalid stored approval");
@@ -108,13 +112,16 @@ function decode(r: Readonly<Record<string, unknown>>): StoredApproval {
     successorApprovalId,
     bindingDigest,
     approver,
+    startedSteps,
     bundle,
     openedAt: counter(r.opened_at),
     changedAt: counter(r.changed_at),
   };
 }
 const ms = "floor(extract(epoch from clock_timestamp())*1000)::bigint";
-const columns = `a.*, (select approval_id from public.approvals where previous_approval_id=a.approval_id) as successor`;
+const columns = `a.*, (select approval_id from public.approvals where previous_approval_id=a.approval_id) as successor,
+ (select coalesce(jsonb_agg(i.step_id order by i.step_id),'[]') from public.step_invocations i
+  where i.approval_id=a.approval_id and i.state<>'released') as started`;
 const lookup = `select ${columns}
  from public.approvals a where a.approval_id=$1`;
 export const read = declare<[string], StoredApproval>("callback", lookup, decode);

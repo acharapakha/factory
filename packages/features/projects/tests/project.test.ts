@@ -61,7 +61,13 @@ test("resolve a project and report gated changes", () => {
 // Why: every start reads this line for itself. A project that stored it would refuse the change after its first ticket.
 test("the lines about approvals are checked and aren't part of what the project stores", () => {
   const without = parseProjectFile(file, defaults);
-  for (const line of ["approvalCode: true", "approvalCode: false # a plain yes", 'criticalPaths: ["infra/**"]'])
+  for (const line of [
+    "approvalCode: true",
+    "approvalCode: false # a plain yes",
+    'criticalPaths: ["infra/**"]',
+    "passthrough: false",
+    "approvalCode: false\npassthrough: true",
+  ])
     assert.deepEqual(parseProjectFile(`${file}\n${line}`, defaults), without);
 });
 
@@ -74,6 +80,9 @@ for (const [name, text, line] of [
   ["unknown", `${file}\nsecret: hidden`, 19],
   ["approval code in words", `${file}\napprovalCode: "false"`, 19],
   ["approval code without a value", `${file}\napprovalCode:`, 19],
+  ["passthrough in words", `${file}\npassthrough: "true"`, 19],
+  // Without the other line a code is needed, and a line in a file must not replace it.
+  ["passthrough beside a code", `${file}\npassthrough: true`, 19],
   ["critical paths without a list", `${file}\ncriticalPaths: infra/**`, 19],
   ["critical paths with a number", `${file}\ncriticalPaths: [1]`, 19],
   ["duplicate", `${file}\nprovider: claude`, 19],
