@@ -2,7 +2,7 @@ import { validateId, validateItemId } from "@acharapakha/factory-contracts";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
 import { read as approval } from "../statements/approvals.ts";
-import { summary } from "../statements/assemblies.ts";
+import { lastReview, summary } from "../statements/assemblies.ts";
 import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
 import { head } from "../statements/core.ts";
 import { bodiesOfItems, read as effect } from "../statements/effects.ts";
@@ -59,6 +59,8 @@ export function reads(tx: Tx, projectId: string) {
       if (!validateItemId(itemId)) invalid("Invalid ID");
       return (await tx.query(summary, itemId, known(headRevision)))[0] ?? null;
     },
+    /** The last review of the item's finished change, if one has started. */
+    review: async (itemId: string) => (await tx.query(lastReview, known(itemId)))[0] ?? null,
     approval: async (approvalId: string) => (await tx.query(approval, approvalId))[0] ?? null,
     async effect(ref: string | { operationKey: string }) {
       const byId = typeof ref === "string";

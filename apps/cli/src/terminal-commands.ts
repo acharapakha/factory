@@ -10,6 +10,7 @@ import { listVerb } from "./list-verb.ts";
 import { openApprovals } from "./open-approvals.ts";
 import { commandLine, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
+import type { Review } from "./review-text.ts";
 import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
 import { withdrawVerb } from "./withdraw.ts";
 
@@ -370,6 +371,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
           let work = await client.getWorkStatus(id, call);
           let reason: Partial<Reason> = {};
           let progress: Partial<Progress> = {};
+          let review: Partial<Review> = {};
           // A server from before this read says nothing about reasons.
           if (operations.includes("GetWorkReason")) {
             // The reason names no revision. It belongs to the status only when the item did not move around it.
@@ -382,6 +384,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
                 // A check that fails moves the end of the wait, but not the item.
                 ({ ciWaitUntil: until } = await client.getWorkReason(id, call));
               }
+              if (operations.includes("GetWorkReview")) review = await client.getWorkReview(id, call);
               work = await client.getWorkStatus(id, call);
               // A start that is refused has no transition, so its revision stays and only the status changes.
               if (work.revision === before.revision && work.status === before.status && until === reason.ciWaitUntil)
@@ -402,6 +405,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
               ...work,
               ...reason,
               ...progress,
+              ...review,
               waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
               usage,
               approved: given,
@@ -411,6 +415,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
                 work,
                 reason,
                 progress,
+                review,
                 approvals,
                 usage,
                 readable: operations.includes(READ_CHANGE),

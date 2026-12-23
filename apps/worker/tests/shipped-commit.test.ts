@@ -24,7 +24,7 @@ const SCRIPT = `
     changeSummary: async () => ({ baseRevision: base }),
     runResult: async (runId) => "journal-" + runId,
   };
-  const { source } = shipping({
+  const { source, reviewed } = shipping({
     projectId: "11111111-aaaa-4111-8111-000000000001",
     machineId: "machine",
     dataRoot: "/data",
@@ -41,7 +41,9 @@ const SCRIPT = `
     passthrough: false,
   });
   const ship = { itemId: "item-1", traversalId: "t" + (stages.length - 1), stageId: "ship", requestId: "req-1" };
-  console.log(JSON.stringify((await source(ship, read))?.headRevision ?? null));
+  const review = await reviewed("item-1", "t" + (stages.length - 2), read);
+  const ships = (await source(ship, read))?.headRevision ?? null;
+  console.log(JSON.stringify({ ships, reviewed: review?.workspace.baseRevision ?? null }));
 `;
 type Run = { phase: string; headRevision: string | null };
 const ended = (phase: string, headRevision: string | null = null): Run => ({ phase, headRevision });
@@ -65,30 +67,29 @@ for (const [name, review] of [
   ["ends well", ended("completed")],
   ["names a commit of its own", ended("completed", read)],
 ] as const)
-  test(`the commit that was built last is the one that ships when its review ${name}`, () => {
+  test(`the commit that was built last is the one that is read and ships when its review ${name}`, () => {
     const earlier = [
       ["implement", ended("completed", replaced)],
       ["review", ended("completed")],
     ] as const;
-    assert.equal(
+    assert.deepEqual(
       shipped(
         [...earlier[0]],
         [...earlier[1]],
         ["implement", ended("failed", read), ended("completed", built)],
         ["review", review],
       ),
-      built,
+      { ships: built, reviewed: built },
     );
   });
 
 // Why: a later try that should have changed something and didn't must not fall back to an older commit in silence.
-test("no commit ships when the last work has none", () => {
-  assert.equal(
-    shipped(
-      ["implement", ended("completed", replaced)],
-      ["review", ended("completed")],
-      ["implement", ended("failed")],
-    ),
-    null,
+test("no commit is read or ships when the last work has none", () => {
+  const found = shipped(
+    ["implement", ended("completed", replaced)],
+    ["review", ended("completed")],
+    ["implement", ended("failed")],
+    ["review", ended("completed")],
   );
+  assert.deepEqual(found, { ships: null, reviewed: null });
 });

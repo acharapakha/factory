@@ -1,0 +1,22 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "review": {
+      "variant": "answered",
+      "runId": "run-1",
+      "headRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "diffDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "answer": "ask_owner",
+      "summary": "Refuses an empty name.",
+      "reasons": [
+        {
+          "code": "weaker_test",
+          "text": "The test no longer checks the text.",
+          "paths": ["name.test.js"]
+        }
+      ],
+      "lookedAt": ["name.js: the new check"]
+    }
+  }
+}

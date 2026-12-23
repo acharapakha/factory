@@ -831,6 +831,53 @@ test("a program with its own login approves what is not critical, and nothing el
   assert.equal(await state(owners), "approved");
 });
 
+// Why: a reviewer is an agent, too. Its yes must approve nothing, and without its yes the mode must work as it did.
+test("what a reviewer said changes nothing about who may approve", async (t) => {
+  const { admin, as, ask, ctx, decide, state, signals } = await open(t, { approvalCode: false, passthrough: p1 });
+  const asOwner = async (sql: string, values: unknown[]) => (await admin.query(sql, values)).rows;
+  for (const said of ["approve", "ask_owner", "nothing"])
+    for (const [rule, marked] of [
+      ["harmless", harmless],
+      ["critical", { mark: lost, covered: digest(lost) }],
+    ] as const) {
+      const asked = await ask(`${said.replace("_", "-")}-${rule}`, false, ["test"], undefined, marked);
+      const { runId, logicalTurn } = await startRun({ projectId: p1, context: ctx, asOwner }, `review-${asked.id}`, {
+        item: asked.id,
+        reviews: head,
+      });
+      const reasons = said === "approve" ? [] : [{ code: "unsure", text: "Look at it.", paths: [] }];
+      const review = { headRevision: head, diffDigest: digest("diff"), summary: "Read.", reasons, lookedAt: ["all"] };
+      const checkpoint = said === "nothing" ? {} : { review: { schemaVersion: 1, answer: said, ...review } };
+      await asOwner(
+        `update public.turns set reserved=false,checkpoint_id='checkpoint',command_digest=$3,checkpoint=$4
+         where project_id=$1 and run_id=$2 and logical_turn_seq=$5`,
+        [p1, runId, Buffer.alloc(32), JSON.stringify(checkpoint), logicalTurn.logicalTurnSeq],
+      );
+      await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where project_id=$1 and run_id=$2`, [
+        p1,
+        runId,
+      ]);
+      await asOwner("update public.items_projection set route=$3 where project_id=$1 and item_id=$2", [
+        p1,
+        asked.itemId,
+        JSON.stringify([{ stageId: "ship", traversalId: "pass" }]),
+      ]);
+      const shown = (await as("owner").getWorkReview(asked.itemId)).review;
+      assert.deepEqual(
+        shown.variant === "answered" ? [shown.answer, shown.headRevision] : shown.variant,
+        said === "nothing" ? "unanswered" : [said, head],
+      );
+      // A program approves by the fixed rules alone, and what a reviewer said is no part of that.
+      await assert.rejects(as("program").getWorkReview(asked.itemId), refused("access_denied"));
+      assert.deepEqual([await state(asked), await signals(asked)], ["pending", []]);
+      const { actions } = await as("program").getApproval(asked.approvalId);
+      assert.equal(actions.length, rule === "harmless" ? 1 : 0);
+      if (rule === "critical") await assert.rejects(decide(asked, { token: "program" }), refused("access_denied"));
+      else await decide(asked, { token: "program" });
+      assert.equal(await state(asked), rule === "harmless" ? "approved" : "pending");
+    }
+});
+
 // Why: the owner turns the mode off to be asked again. A login that was issued before must then open nothing.
 for (const [when, passthrough, grant] of [
   ["with the mode off", undefined, 1],

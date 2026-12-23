@@ -1,8 +1,9 @@
 import { isDeepStrictEqual as equal } from "node:util";
 import * as C from "@acharapakha/factory-contracts";
-import { digest, sortSet } from "@acharapakha/factory-contracts/digest";
+import { digest, sortSet, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
+import { launchOf } from "../statements/assemblies.ts";
 import * as sql from "../statements/channel.ts";
 import * as turns from "../statements/runs.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
@@ -216,6 +217,8 @@ interface Checkpoint {
   resultRef?: string;
   /** What the result changed. A result with a commit needs it, and nothing else has one. */
   summary?: C.ChangeSummary;
+  /** What a review answered. It has to be about the change that its run was started for. */
+  review?: C.ReviewAnswer;
   labels: C.Labels;
   publication?: {
     pipelineId: string;
@@ -233,7 +236,8 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
     c.turnOutcome === "waiting_for" ||
     publication?.proposals.some((p) => "wait" in p || p.message.kind === "question" || "spawn" in p || "ask" in p) ||
     Object.keys(data).some(
-      (k) => !["completion", "resultRef", "summary", "labels", "publication", "entries", "intents"].includes(k),
+      (k) =>
+        !["completion", "resultRef", "summary", "review", "labels", "publication", "entries", "intents"].includes(k),
     ) ||
     data.intents?.some((i) => i.kind === "dispatch" && i.contract === "pipeline.spawnRequested.v1")
   )
@@ -254,6 +258,7 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
   if (summary && (!C.validateChangeSummary(summary) || C.checkRules(summary).length)) invalid("change summary");
   if (summary?.headRevision !== (c.turnOutcome === "result" ? c.wipCommit : undefined))
     invalid("A change summary belongs to every result with a commit, and to nothing else");
+  if (data.review && (summary || c.turnOutcome !== "result")) invalid("Only a result without a commit can be a review");
   const outcome: C.CommittedTurn = {
     logicalTurn: command.logicalTurn,
     checkpointId: command.checkpointId,
@@ -356,6 +361,10 @@ async function checkpoint(
     invalid("Missing evidence");
   const labels = await joinedLabels(tx, fence.runId, data.labels, channel.joinLabels);
   if (data.summary) await saveChangeSummary(tx, t.projectId, row.lineage, data.summary);
+  if (data.review) {
+    const [launch] = await tx.query(launchOf, fence.runId);
+    if (!launch || !verifyReviewAnswer(launch, data.review)) invalid("The answer is not about the reviewed change");
+  }
   const posts = await publications(tx, command, data, staged, labels, channel);
   const disposition: C.TurnDisposition = {
     logicalTurn: t,
@@ -377,7 +386,7 @@ async function checkpoint(
         ...key(t),
         checkpointId,
         bytes(hash),
-        JSON.stringify({ command, completion: data.completion, disposition, outcome }),
+        JSON.stringify({ command, completion: data.completion, disposition, outcome, review: data.review }),
       )
     )[0]
   )

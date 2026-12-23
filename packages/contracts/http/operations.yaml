@@ -114,6 +114,17 @@ operations:
     status: 200
     outputSchemaId: urn:factory:work:WorkProgress:1
 
+  - operationId: GetWorkReview
+    method: GET
+    path: /v1/projects/{projectId}/work/{id}/review
+    actors: [reader]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:work:WorkReview:1
+
   - operationId: GetWorkContext
     method: GET
     path: /v1/projects/{projectId}/work/{id}/context

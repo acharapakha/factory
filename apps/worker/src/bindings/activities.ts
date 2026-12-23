@@ -40,7 +40,7 @@ import {
   shipStore,
 } from "@acharapakha/factory-features/ship/activities";
 import type { loadPacks } from "@acharapakha/factory-platform/packs";
-import { type ProjectContext, readItemIntake } from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readItemIntake, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { type ShippingOptions, shipping, writesIn } from "./shipping.ts";
 
@@ -73,6 +73,14 @@ const clock: Clock = {
 
 /** The host wrote these on this machine. The worker only reads them. */
 function journalFiles({ dataRoot, projectId, files }: ControlOptions): JournalFiles {
+  async function stored(digest: string): Promise<unknown> {
+    const found = await files.get(projectId, digest);
+    if (!found.ok) {
+      if (found.error.kind === "not_found") return undefined;
+      throw new Error(`The file store gave no file: ${found.error.kind}`);
+    }
+    return JSON.parse(Buffer.from(found.value).toString("utf8"));
+  }
   return {
     async readJournal(journalId) {
       if (!/^journal-[0-9a-f]{64}$/.test(journalId)) throw new Error("Invalid journal ID");
@@ -83,14 +91,8 @@ function journalFiles({ dataRoot, projectId, files }: ControlOptions): JournalFi
         throw error;
       }
     },
-    async readSummary(_journalId, digest) {
-      const found = await files.get(projectId, digest);
-      if (!found.ok) {
-        if (found.error.kind === "not_found") return undefined;
-        throw new Error(`The file store gave no summary: ${found.error.kind}`);
-      }
-      return JSON.parse(Buffer.from(found.value).toString("utf8"));
-    },
+    readSummary: (_journalId, digest) => stored(digest),
+    readAnswer: stored,
   };
 }
 
@@ -148,6 +150,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
           ? { repository: intake.repository, baseRevision: intake.baseRevision }
           : undefined;
       },
+      reviewed: (itemId, traversalId) => readTogether(context, (read) => resolver.reviewed(itemId, traversalId, read)),
       artifacts: files,
     }),
     ...listed(

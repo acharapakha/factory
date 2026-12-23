@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import type { JournalRef } from "@acharapakha/factory-contracts";
+import type { JournalRef, RunId } from "@acharapakha/factory-contracts";
 import { validateAssignmentId, validateItemId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
@@ -40,17 +40,29 @@ const refusedFence = fails("session.fenceAttempt.v1", "for good", (input) => !ha
 const refusedEnd = fails("session.recordTransition.v1", "for good", (input) => has(input, "toState", "cancelled"));
 
 type Journal = "lost" | "exposed" | "started" | "missing" | "unreadable";
+type End = "cut off" | "well" | "lost" | "at once";
 /**
  * The review's turn works until its journal is asked for, and is then cut off, or ends `well` all the same. The host
- * can also `lose` it at once. Each read of the journal gets the next of these answers, and the last one again.
+ * can also `lose` it at once. Each read of the journal gets the next of these answers, and the last one again. A run
+ * that is stopped and resumed has a `second` turn.
  */
-function turn(journals: readonly [Journal, ...Journal[]], end: "cut off" | "well" | "lost" = "cut off"): Line[] {
-  const asked = Promise.withResolvers<void>();
-  let reads = 0;
+function turn(
+  journals: readonly [Journal, ...Journal[]],
+  end: End = "cut off",
+  second?: { readonly journal: Journal; readonly end: End },
+): Line[] {
+  const plans = [{ journals, end }, ...(second ? [{ journals: [second.journal], end: second.end }] : [])].map(
+    (plan) => ({ ...plan, asked: Promise.withResolvers<void>(), reads: 0 }),
+  );
+  let turns = 0;
+  const present = () => plans[Math.max(0, Math.min(turns, plans.length) - 1)] ?? assert.fail();
   return [
     standIn("session.runTurn.v1", (world) => async (input) => {
       if (!reviewing(world)) return run.runTurn(world)(input);
+      turns += 1;
+      const { end, asked } = present();
       world.turnStarted.push(input.fence.runId);
+      if (end === "at once") return run.runTurn(world)(input);
       if (end === "lost") {
         const loss = { kind: "process_killed", errorClass: "transient", submissionPhase: "submitted", reason: "lost" };
         throw ApplicationFailure.nonRetryable("lost", "turn_lost", loss);
@@ -65,9 +77,10 @@ function turn(journals: readonly [Journal, ...Journal[]], end: "cut off" | "well
     standIn("session.readJournal.v1", (world) => async (input): Promise<JournalRef> => {
       const { projectId, runId, logicalTurn, fence } = input;
       world.live(fence);
-      const journal = journals[Math.min(reads, journals.length - 1)];
-      reads += 1;
-      asked.resolve();
+      const plan = present();
+      const journal = plan.journals[Math.min(plan.reads, plan.journals.length - 1)];
+      plan.reads += 1;
+      plan.asked.resolve();
       if (journal === "unreadable") throw ApplicationFailure.nonRetryable("unreadable", "journal_unavailable");
       if (journal === "missing") return { variant: "missing", projectId, runId, logicalTurn };
       const row = world.turn(logicalTurn);
@@ -97,8 +110,11 @@ const SHOWN = "protected_value_shown";
 /** The item goes on to its owner: with what the review said, or without it. */
 const IN_TIME = "review_passed";
 const WITHOUT = "review_failed";
-/** What the review meets, who ends it, and by which way the item goes on, or the reason why it ends. */
-type Row = readonly [name: string, lines: readonly Line[], end: string, by?: "owner"];
+/** What the owner does with the run alone. The item stays active. `turn` waits for the run's next turn. */
+type Step = "turn" | "stop" | "resume" | "cancel";
+const CANCELS: readonly Step[] = ["turn", "cancel"];
+/** What the review meets, by which way the item goes on, or the reason why it ends, and what the owner does. */
+type Row = readonly [name: string, lines: readonly Line[], end: string, steps?: readonly Step[]];
 const ROWS: readonly Row[] = [
   ["nothing", [], IN_TIME],
   ["a cut off turn with its journal", turn(["lost"]), WITHOUT],
@@ -114,9 +130,9 @@ const ROWS: readonly Row[] = [
   ["a refused fence", [...turn(["lost"]), refusedFence], UNPROVEN],
 
   // The owner cancels the run alone, and the item stays active.
-  ["a cut off turn with its journal, by the owner", turn(["lost"]), WITHOUT, "owner"],
-  ["a cut off turn that showed a protected value, by the owner", turn(["exposed"]), SHOWN, "owner"],
-  ["no journal, by the owner", turn(["missing"]), UNPROVEN, "owner"],
+  ["a cut off turn with its journal, by the owner", turn(["lost"]), WITHOUT, CANCELS],
+  ["a cut off turn that showed a protected value, by the owner", turn(["exposed"]), SHOWN, CANCELS],
+  ["no journal, by the owner", turn(["missing"]), UNPROVEN, CANCELS],
 
   // The turn is lost, and its recovery fails.
   ["a lost turn whose journal is read only at the second try", turn(["unreadable", "exposed"], "lost"), SHOWN],
@@ -160,12 +176,68 @@ const ENDLESS: readonly Row[] = [
   ["a call without an end", [...turn(["lost"]), fails("session.abandonTurn.v1", "for ever")], UNPROVEN],
 ];
 
+/** Counts the calls of the review: true from the second one on. */
+const afterFirst = () => {
+  let calls = 0;
+  return () => ++calls > 1;
+};
+/** The first session of the review opens, and no later one. */
+function noSandbox(): Line {
+  const later = afterFirst();
+  return standIn("session.provision.v1", (world) => async (input) => {
+    if (!reviewing(world) || !later()) return run.provision(world)(input);
+    return { variant: "auth_isolation_unsupported", credentialIsolationEvidenceRef: "isolation-2" };
+  });
+}
+/** The assembly of a later session never answers. The owner acts when it is asked for. */
+function noAssembly(): Line {
+  const later = afterFirst();
+  return standIn("session.recordAssembly.v1", (world) => async (input) => {
+    if (!reviewing(world) || !later()) return run.recordAssembly(world)(input);
+    world.turnStarted.push(input.fence.runId);
+    throw new Error("no answer");
+  });
+}
+const STOP: readonly Step[] = ["turn", "stop"];
+/** The time of the review is long here, so it is the owner who ends it. */
+const STOPPED: readonly Row[] = [
+  ["a stop, then a cancel", turn(["lost"]), WITHOUT, [...STOP, "cancel"]],
+  ["a stop without a journal, then a cancel", turn(["missing"]), UNPROVEN, [...STOP, "cancel"]],
+  ["a stop that finds a shown value", turn(["exposed"]), SHOWN, ["turn", "stop"]],
+  // A later turn gave the result, so the stopped one is not needed.
+  ...(["lost", "missing"] as const).map(
+    (journal): Row => [
+      `a stop with the journal ${journal}, a resume, and a good end`,
+      turn([journal], "cut off", { journal: "lost", end: "at once" }),
+      IN_TIME,
+      [...STOP, "resume"],
+    ],
+  ),
+  ...(["lost", "missing"] as const).map(
+    (journal): Row => [
+      `a stop with the journal ${journal}, a resume, and a cancel`,
+      turn([journal], "cut off", { journal: "lost", end: "cut off" }),
+      journal === "lost" ? WITHOUT : UNPROVEN,
+      [...STOP, "resume", "turn", "cancel"],
+    ],
+  ),
+  ["a resume without a sandbox", [...turn(["lost"]), noSandbox()], WITHOUT, [...STOP, "resume"]],
+  [
+    "a resume that gets no answer, and a cancel",
+    [...turn(["lost"]), noAssembly()],
+    UNPROVEN,
+    [...STOP, "resume", "turn", "cancel"],
+  ],
+  ["a resume without a sandbox or a journal", [...turn(["missing"]), noSandbox()], UNPROVEN, [...STOP, "resume"]],
+];
+
 // Why: the item goes on without a review that was ended, so a protected value that it met, or an agent that still works,
 // would be passed over in silence. Only the run's own word lets it go on, so a new way to fail ends the item.
 // The server skips no time any more once a turn outlived its workflow, so the rows that need that have their own.
 for (const [title, rows] of [
   ["the end of a review's run", ROWS],
   ["the end of a review's run that waits for its limits", ENDLESS],
+  ["the end of a review's run that was stopped", STOPPED],
 ] as const)
   describe(title, () => {
     let lab: Lab;
@@ -185,11 +257,11 @@ for (const [title, rows] of [
         ...usual,
         observeWindowMs: 100,
         workDefinition: shippedType("ticket-with-review"),
-        stagePlans: { implement, review: { ...review, timeLimitMs: LIMIT_MS }, ship },
+        stagePlans: { implement, review: { ...review, timeLimitMs: rows === STOPPED ? 3_600_000 : LIMIT_MS }, ship },
       };
     }
 
-    for (const [name, lines, end, by] of rows)
+    for (const [name, lines, end, steps = []] of rows)
       test(`${name}: ${end}`, async () => {
         const named = new Set(lines.map((line) => line.name));
         const table = [...TABLE.filter((line) => !named.has(line.name)), ...lines];
@@ -199,7 +271,13 @@ for (const [title, rows] of [
             // The merge then waits for nothing: the server skips no time once a turn outlived its workflow.
             ticket.world.ciPending = 0;
             await ticket.start();
-            if (by === "owner") await ticket.cancelTurn();
+            let runId: RunId | undefined;
+            for (const step of steps) {
+              if (step === "turn") runId = await ticket.turnHeld();
+              else assert.equal(await ticket.command(step, runId), null, step);
+              // A run that is given up at its stop never comes to that state.
+              if (step === "stop" && end !== SHOWN) await ticket.runIs("stopped");
+            }
             if (end === IN_TIME || end === WITHOUT) {
               await ticket.resolve(await ticket.askedAfterLimits(4 * LIMIT_MS), "approved");
               const { item, edgeCounters } = await ticket.end();

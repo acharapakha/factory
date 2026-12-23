@@ -1,0 +1,18 @@
+{
+  "value": {
+    "model": "model-a",
+    "effort": "medium",
+    "sandboxImageDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "skills": [],
+    "rules": "Run the project checks.",
+    "workspace": {
+      "repository": "repo-1",
+      "baseRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "review": {
+      "baseRevision": "cccccccccccccccccccccccccccccccccccccccc",
+      "diffDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "journalId": "journal-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  }
+}

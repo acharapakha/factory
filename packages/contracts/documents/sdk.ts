@@ -125,6 +125,7 @@ import {
   validateWorkListInput,
   validateWorkProgress,
   validateWorkReason,
+  validateWorkReview,
   validateWorkStatus,
 } from "../generated/validators/work.js";
 import type { Command, MachineCommand } from "../src/generics.ts";
@@ -262,6 +263,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.itemId === id,
         undefined,
         { schemaId: "urn:factory:work:WorkProgress:1" },
+      );
+    },
+    async getWorkReview(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/review`,
+        "GET",
+        200,
+        validateWorkReview,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:work:WorkReview:1" },
       );
     },
     async getWorkContext(id: string, depth: WorkContext["depth"], call?: CallOptions) {

@@ -89,7 +89,7 @@ export async function openSessionHost(
   }
   async function put(bytes: Uint8Array) {
     const kept = await files.put(projectId, bytes, digestBytes(bytes));
-    if (!kept.ok) throw new Error(`The file store refused the change: ${kept.error.kind}`);
+    if (!kept.ok) throw new Error(`The file store refused a file: ${kept.error.kind}`);
   }
   const recordUsage = usageRecorder({
     keep: (journalId, usage) => keep("usage", `${journalId}.json`, JSON.stringify(usage)),
@@ -183,6 +183,7 @@ export async function openSessionHost(
       await put(Buffer.from(canonicalJson(value)));
       await put(diff);
     },
+    keepAnswer: put,
     report(code, next) {
       if (next) advice.push(next);
       report(`Session host: ${code}${next ? `. ${next}` : ""}`);

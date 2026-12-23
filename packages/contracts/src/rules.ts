@@ -100,6 +100,7 @@ export const RULES = [
   "summary-run-bound",
   "run-transition-bound",
   "run-transition-source",
+  "review-workspace",
   "run-start-bound",
   "successor-run-bound",
   "slot-grant",
@@ -3024,6 +3025,10 @@ function sessionRules(node: Readonly<Record<string, unknown>>, schemaId: string 
             ];
         }
       }
+      break;
+    case "urn:factory:session:LaunchContent:1":
+      if (node.review !== undefined && node.workspace === undefined)
+        return [{ rule: "review-workspace", path: "/workspace", what: "a review requires the commit under review" }];
       break;
     case "urn:factory:scheduling:SlotRelease:1":
       if ((node.reservationIds === undefined) !== (node.generation === undefined))

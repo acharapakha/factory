@@ -5,8 +5,6 @@ modelClass: review
 writeAccess: none
 independentContext: true
 quorumEligible: true
-distinctProviderFrom:
-  - lead
 discretionaryEgress: forbidden
 modes:
   - default

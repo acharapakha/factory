@@ -1,0 +1,11 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "review": {
+      "variant": "running",
+      "runId": "run-1",
+      "headRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+}

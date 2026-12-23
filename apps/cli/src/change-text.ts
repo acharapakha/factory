@@ -16,6 +16,11 @@ const SHORT = new Map([
 /** Control and direction characters, and every other sign that Unicode lets a terminal leave out. */
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
 
+const code = (sign: string) => `\\u{${sign.codePointAt(0)?.toString(16) ?? ""}}`;
+
+/** Somebody else's words in quotes and on one line, so they can't pass for a line of this program. */
+export const quoted = (text: string) => JSON.stringify(text).replace(UNSEEN, code);
+
 /**
  * One line without its end. Bytes that are no UTF-8 are written out too, because a replacement sign would hide them.
  * A line with something written out starts with `!`, and its own backslashes are doubled. So the text `\t` never looks
@@ -23,8 +28,7 @@ const UNSEEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
  */
 function written(line: Uint8Array): { readonly text: string; readonly changed: boolean } {
   const double = (text: string) => text.replaceAll("\\", "\\\\");
-  const plain = (text: string) =>
-    text.replace(UNSEEN, (sign) => SHORT.get(sign) ?? `\\u{${sign.codePointAt(0)?.toString(16) ?? ""}}`);
+  const plain = (text: string) => text.replace(UNSEEN, (sign) => SHORT.get(sign) ?? code(sign));
   try {
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(line);
     return text.search(UNSEEN) < 0 ? { text, changed: false } : { text: `!${plain(double(text))}`, changed: true };

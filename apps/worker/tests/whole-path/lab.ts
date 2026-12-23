@@ -10,10 +10,8 @@ import {
   ActivityContractError,
   type ImplementedActivity,
   implementActivity,
-  type OwnerCommand,
   type PipelineApprovalResolved,
   validateAssignmentId,
-  validateCommandId,
   validateItemId,
   validateProjectId,
   validateRunId,
@@ -244,15 +242,9 @@ export class Ticket {
     return asked;
   }
 
-  /** The owner cancels the run of the next turn that is held open. The item itself stays active. */
-  async cancelTurn(): Promise<void> {
-    const runId = await this.#within(this.world.turnStarted.next());
-    const { projectId } = this.world;
-    const commandKey: string = randomUUID();
-    assert.ok(validateCommandId(commandKey));
-    const command: OwnerCommand = { variant: "cancel", commandKey, projectId, itemId: this.itemId, runId };
-    const { state } = await this.#client.update(this.#route, "pipeline.ownerCommand.v1", command);
-    assert.equal(state, "completed");
+  /** The run of the next turn that a test holds open. */
+  turnHeld(): Promise<RunId> {
+    return this.#within(this.world.turnStarted.next());
   }
 
   /** The next turn a run commits. */
