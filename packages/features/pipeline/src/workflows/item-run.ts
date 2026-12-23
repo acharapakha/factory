@@ -16,6 +16,7 @@ import type {
   RunCommandSignal,
   RunOutcome,
   StageEvidence,
+  TransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
 import type { AssignmentId, CommandId, Result, RunId } from "@acharapakha/factory-contracts/kernel";
 import {
@@ -174,20 +175,66 @@ export class ItemRun {
     const from = state.item.tag;
     const { state: next, effects } = accepted<ItemState>(itemTransition(state.item, event));
     state.item = next;
-    const { projectId, itemId, correlationId } = state;
-    const receipt = await this.call.recordTransition({
-      projectId,
-      itemId,
-      fromState: from,
-      toState: next.tag,
+    const reasonRef =
+      event.type === "pipeline_stopped"
+        ? event.reasonRef
+        : event.type === "human_cancel" && cause && "commandKey" in cause
+          ? cause.reason
+          : undefined;
+    await this.#record(from, {
       // The stored command holds its own causation.
       ...(cause && "commandKey" in cause
         ? { commandKey: cause.commandKey }
-        : { causation: { variant: "root", correlationId } as const }),
+        : { causation: { variant: "root", correlationId: state.correlationId } as const }),
       ...(stageEvidence === undefined ? {} : { stageEvidence }),
+      ...(reasonRef === undefined ? {} : { reasonRef }),
+    });
+    await this.#perform(effects, cause);
+  }
+
+  /** Stores the move to the item's present state. Until when it waits for CI is stored with every move, so none outlives it. */
+  async #record(
+    fromState: ItemState["tag"],
+    what: Pick<TransitionRecordRequest, "commandKey" | "causation" | "stageEvidence" | "reasonRef" | "enteredStage">,
+  ): Promise<void> {
+    const { state } = this;
+    const { projectId, itemId, item, ciWaitUntil } = state;
+    const receipt = await this.call.recordTransition({
+      projectId,
+      itemId,
+      fromState,
+      toState: item.tag,
+      ...what,
+      ...(ciWaitUntil === null || hasEnded(item) ? {} : { ciWaitUntil: new Date(ciWaitUntil).toISOString() }),
     });
     state.revision = receipt.revision;
-    await this.#perform(effects, cause);
+  }
+
+  /** The running item goes into a stage. Its owner sees which, and the stage's evidence is checked against it. */
+  enterStage(enteredStage: NonNullable<TransitionRecordRequest["enteredStage"]>): Promise<void> {
+    return this.#record("running", {
+      causation: { variant: "root", correlationId: this.state.correlationId },
+      enteredStage,
+    });
+  }
+
+  /** Sets until when the item waits for CI, or null. A pause or an end in the meantime is stored on its own. */
+  async waitsForCi(until: WorkItemState["ciWaitUntil"]): Promise<void> {
+    const { state } = this;
+    if (state.ciWaitUntil === until) return;
+    state.ciWaitUntil = until;
+    if (state.item.tag === "running")
+      await this.#record("running", { causation: { variant: "root", correlationId: state.correlationId } });
+  }
+
+  /** Adds why a cancelled item left something behind to the end that its cancel stored. */
+  async leftBehind(reasonRef: Id): Promise<void> {
+    const { commands, item } = this.state;
+    this.state.lastEscalation = reasonRef;
+    const cancel = Object.values(commands).find(
+      (known) => known?.command.variant === "cancel" && known.answer?.variant === "applied",
+    );
+    if (cancel) await this.#record(item.tag, { commandKey: cancel.command.commandKey, reasonRef });
   }
 
   async stage(event: StageEvent): Promise<StageState> {

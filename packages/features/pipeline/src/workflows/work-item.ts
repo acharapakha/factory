@@ -180,6 +180,9 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
         () => null,
         (cleanup: Error) => cleanup.message,
       );
+      // Without a stored end the item would look at work for ever. The first error is the one to report.
+      if (state.item.tag === "running")
+        await run.item({ type: "pipeline_stopped", reasonRef: "workflow_failed" }).catch(() => {});
       if (left !== null && error instanceof Error) {
         throw ApplicationFailure.create({
           message: `${reasonOf(error)}; ${left}`,
@@ -197,7 +200,8 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   }
   if (state.item.tag === "cancelled") {
     state.ciWaitUntil = null;
-    state.lastEscalation = cancelledShip(state) ?? state.lastEscalation;
+    const left = cancelledShip(state);
+    if (left !== null) await run.leftBehind(left);
   }
   // The item has ended for everyone else; it stays only to close its runs and withdraw a step the desk still opens.
   await run.settle(() => run.openRuns().length === 0 && !run.asksForSetup() && allHandlersFinished());

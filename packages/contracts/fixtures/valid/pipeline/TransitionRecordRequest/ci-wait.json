@@ -1,0 +1,15 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "workflowId": "wi/item-1",
+    "effectSeq": 7,
+    "fromState": "running",
+    "toState": "running",
+    "causation": {
+      "variant": "root",
+      "correlationId": "cor-1"
+    },
+    "ciWaitUntil": "2026-01-02T05:04:05.000Z"
+  }
+}

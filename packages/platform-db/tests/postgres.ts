@@ -41,15 +41,20 @@ import {
   openRepositories,
   type ProjectContext,
   readCapacityPools,
+  readIntake,
   readItem,
+  readItemIntake,
   readItemManifest,
   readiness,
   readLedger,
+  readReceipt,
   readRuntimeProfile,
   readSettingsLayer,
   readStageOutputs,
   readStageRuntime,
+  readWork,
   recordActivity,
+  recordAdmission,
   recordCapacityPool,
   recordCitation,
   recordItemManifest,
@@ -62,6 +67,7 @@ import {
   revokeRuntimeRelease,
   type SettingsLayerRevision,
   type SnapshotPlacement,
+  submitIntake,
 } from "../src/index.ts";
 import { type Expansion, migrationPlan } from "../src/migrate.ts";
 import { authorities, declareForLiveProofOnly, recordAudit } from "../src/statements.ts";
@@ -930,6 +936,157 @@ async function repositories(t: TestContext) {
   t.after(() => owner.end());
   return { db, owner };
 }
+
+// A ticket with two items at work would be built twice and merged twice. An ended one must be startable again.
+test("a ticket has one item at work, and a new try after its end", async (t) => {
+  const { relayOnce } = await import("../src/index.ts");
+  const { db, owner } = await repositories(t);
+  const project = "40000000-0000-4000-8000-0000000000a1";
+  await owner.query("insert into public.projects values ($1,1,2,1)", [project]);
+  const who = actor("starter", "human");
+  await enrol(owner, who, [[project, "owner"]]);
+  await enrol(owner, actor("item-writer", "service"), [[project, "member"]]);
+  const client = {
+    kind: "client",
+    actor: { ...who, kind: "human" },
+    principalScopeId: "starter",
+    accountId: "starter",
+    clientId: "starter",
+    sessionId: "session",
+    verifiedOwnerChannel: false,
+    origin: "human",
+  } as const;
+  const scope = await db.resolveScope(client, project);
+  const service = await db.resolveScope(actor("item-writer", "service"), project);
+  assert.ok(scope.ok && service.ok);
+  const [ctx, control] = [scope.value, service.value];
+  const { projectId } = ctx;
+  await owner.query(`set app.project_id='${project}'`);
+
+  const builds: number[] = [];
+  const start = (commandId: string, sourceObjectId = "ticket-1", refusal?: string) =>
+    submitIntake(
+      ctx,
+      {
+        commandId,
+        operationName: "SubmitIntake",
+        target: sourceObjectId,
+        preconditions: {},
+        payload: { ticketRef: sourceObjectId },
+        originalSchemaId: "urn:factory:intake:SubmitIntake:1",
+        causation: observation.causation,
+        servingBuild: "test",
+      },
+      {
+        connectorInstanceId: "tracker",
+        sourceObjectId,
+        ticket: { identifier: sourceObjectId, objective: { text: "quoted text", labels: marked } },
+        workType: "task",
+      },
+      (tryNumber) => {
+        builds.push(tryNumber);
+        return refusal === undefined
+          ? { ok: true, value: { itemId: `item-${sourceObjectId}-${tryNumber}`, kind: "start" } }
+          : { ok: false, error: refusal };
+      },
+      (reason) => ({ code: "invalid_request", recovery: { variant: "ref", recoveryRef: reason } }),
+    );
+  const item = ({ disposition, resultingRef }: Awaited<ReturnType<typeof start>>) => [
+    disposition,
+    resultingRef?.kind,
+    resultingRef?.id,
+  ];
+  const intents = async () =>
+    (await owner.query("select target_ref as target,receipt_key,preconditions from public.outbox order by created_at"))
+      .rows;
+
+  const [one, two] = await Promise.all([start("One"), start("Two")]);
+  assert.deepEqual([item(one), item(two)].sort(), [
+    ["applied", "item", "item-ticket-1-1"],
+    ["applied", "running_item", "item-ticket-1-1"],
+  ]);
+  assert.deepEqual(await intents(), [
+    {
+      target: "item-ticket-1-1",
+      receipt_key: null,
+      preconditions: { start: { itemId: "item-ticket-1-1", kind: "start" } },
+    },
+  ]);
+  // The same command gives the same receipt and starts nothing.
+  assert.deepEqual(await start("One"), one);
+  assert.deepEqual(await readReceipt(ctx, { commandId: "One" }), one);
+  await assert.rejects(start("One", "ticket-2"), /IDEMPOTENCY_CONFLICT/);
+  assert.deepEqual(builds, [1]);
+  const second = item(one)[1] === "item" ? two : one;
+  const duplicate = await readIntake(control, second.resultingRef?.provenanceRef ?? "");
+  assert.deepEqual(
+    [duplicate?.record.disposition, duplicate?.record.rejectionRef, duplicate?.tryNumber],
+    ["dismissed", "duplicate_start", null],
+  );
+
+  // Only an end opens the ticket again.
+  const itemId = "item-ticket-1-1";
+  assert.ok(validateItemId(itemId));
+  const move = (effectSeq: number, fromState: "received" | "running", toState: "running" | "failed") =>
+    recordItemTransition(
+      control,
+      {
+        projectId,
+        itemId,
+        workflowId: `wi/${itemId}`,
+        effectSeq,
+        fromState,
+        toState,
+        causation: observation.causation,
+      },
+      {},
+      { ...observation, eventId: `ticket-1-${effectSeq}` },
+    );
+  await move(1, "received", "running");
+  assert.deepEqual(item(await start("Three")), ["applied", "running_item", itemId]);
+  await move(2, "running", "failed");
+  assert.deepEqual(item(await start("Four")), ["applied", "item", "item-ticket-1-2"]);
+
+  // An admission that was refused starts no work, and its first outcome stays.
+  const refused = await readItemIntake(control, "item-ticket-1-2");
+  assert.ok(refused);
+  assert.deepEqual(refused.ticket.objective, { text: "quoted text", labels: marked });
+  const { intakeId } = refused.record;
+  await recordAdmission(control, intakeId, { variant: "dismissed", reason: "source_update_failed" });
+  const late = await recordAdmission(control, intakeId, {
+    variant: "admitted",
+    repository: "repo",
+    baseRevision: "base",
+  });
+  assert.deepEqual([late.record.disposition, late.baseRevision], ["dismissed", null]);
+  assert.deepEqual(item(await start("Five")), ["applied", "item", "item-ticket-1-3"]);
+  const admitted = await readItemIntake(control, "item-ticket-1-3");
+  await recordAdmission(control, admitted?.record.intakeId ?? "", {
+    variant: "admitted",
+    repository: "repo",
+    baseRevision: "base",
+  });
+  assert.equal((await readItemIntake(control, "item-ticket-1-3"))?.baseRevision, "base");
+  assert.deepEqual(item(await start("Six")), ["applied", "running_item", "item-ticket-1-3"]);
+
+  // A start that the relay gave up never ran.
+  await start("Seven", "ticket-2");
+  await owner.query("update public.outbox set next_try=now()+interval '1 day' where target_ref<>'item-ticket-2-1'");
+  const target = {
+    check: async () => "absent" as const,
+    dispatch: async () => "target_rejected" as const,
+    publishWake: async () => {},
+  };
+  assert.equal((await relayOnce(control, target))?.state, "dead");
+  assert.equal((await readWork(control, "item-ticket-2-1"))?.intake?.undelivered, true);
+  assert.deepEqual(item(await start("Eight", "ticket-2")), ["applied", "item", "item-ticket-2-2"]);
+
+  // A start that can't be built is a stored refusal and leaves the ticket open.
+  const declined = await start("Nine", "ticket-3", "unsupported_work_type");
+  assert.deepEqual(declined.decline?.recovery, { variant: "ref", recoveryRef: "unsupported_work_type" });
+  assert.deepEqual(await start("Nine", "ticket-3"), declined);
+  assert.deepEqual(item(await start("Ten", "ticket-3")), ["applied", "item", "item-ticket-3-1"]);
+});
 
 // A lost response or competing writer must never publish a second intent or reuse another principal's receipt.
 test("command receipts and dispatch are atomic and scoped to the principal", async (t) => {
@@ -2048,10 +2205,12 @@ async function rebuild(ctx: ProjectContext) {
         stages.set(request.itemId, recorded);
       }
       const route = previous?.route ?? [];
-      if (delta.enter) {
-        const cut = route.findIndex((r) => r.stageId === delta.enter?.stageId);
+      const enter = delta.enter ?? request.enteredStage;
+      if (enter) {
+        const traversalSeq = (route.at(-1)?.traversalSeq ?? 0) + 1;
+        const cut = route.findIndex((r) => r.stageId === enter.stageId);
         if (cut !== -1) route.length = cut;
-        route.push(delta.enter);
+        route.push({ ...enter, traversalSeq });
       }
       const edges = previous?.edges ?? [];
       if (delta.edge) {
@@ -2073,6 +2232,8 @@ async function rebuild(ctx: ProjectContext) {
         factRef: eventId,
         edges,
         links,
+        endReason: request.reasonRef ?? previous?.endReason ?? null,
+        ciWaitUntil: request.ciWaitUntil ?? null,
       });
     }
   }
@@ -2277,6 +2438,25 @@ test("item facts rebuild the route, lineage and edge counts within each project"
       { outputId: "code", outputRef: proof, traversalId: "verify1", headRevision: "verified-head" },
       { outputId: "report", outputRef, traversalId: "build2", headRevision: null },
     ]);
+    // One writer in order needs no expected revision. The wait for CI ends with the next record, the reason stays.
+    const again = { stageId: "build", traversalId: "build3" };
+    const move = (effectSeq: number, change: Partial<TransitionRecordRequest>) =>
+      recordItemTransition(ctx, { ...rework, effectSeq, ...change }, {}, fact(`move-${effectSeq}`));
+    assert.equal((await move(8, { enteredStage: again })).revision, 8);
+    const ciWaitUntil = "2030-01-01T00:00:00.000Z";
+    await move(9, { ciWaitUntil });
+    const waiting = await readWork(ctx, itemId);
+    assert.deepEqual(waiting?.traversal, { ...again, traversalSeq: 4 });
+    assert.deepEqual([waiting.item?.ciWaitUntil, waiting.item?.endReason], [ciWaitUntil, null]);
+    const end = () => move(10, { toState: "failed", reasonRef: "ci_failed" });
+    assert.deepEqual(await end(), await end());
+    await move(11, { fromState: "failed", toState: "failed" });
+    const over = (await readWork(ctx, itemId))?.item;
+    assert.deepEqual(
+      [over?.status, over?.ciWaitUntil, over?.endReason, over?.revision],
+      ["failed", null, "ci_failed", 11],
+    );
+    await assert.rejects(move(12, {}), /STALE_ITEM/);
     const rebuilt = await rebuild(ctx);
     assert.equal(rebuilt.size, 3);
     for (const [id, { item, outputs }] of rebuilt) {

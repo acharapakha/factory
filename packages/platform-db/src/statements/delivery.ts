@@ -7,14 +7,20 @@ export const accept = declare<[string, string, string, string, string, string], 
  values ($1,$2,$3,$4,decode($5,'hex'),$6) on conflict do nothing returning true`,
   () => true,
 );
+function decodeReceipt({ receipt }: Readonly<Record<string, unknown>>): CommandReceipt {
+  if (!validateCommandReceipt(receipt) || !validateContract("urn:factory:commands:CommandReceipt:1", receipt).ok)
+    throw new Error("Invalid receipt");
+  return receipt;
+}
 export const receipt = declare<[string, string], CommandReceipt>(
   "callback",
   "select receipt from public.command_receipts where principal_scope_id=$1 and command_id=$2",
-  ({ receipt }) => {
-    if (!validateCommandReceipt(receipt) || !validateContract("urn:factory:commands:CommandReceipt:1", receipt).ok)
-      throw new Error("Invalid receipt");
-    return receipt;
-  },
+  decodeReceipt,
+);
+export const receiptByKey = declare<[string], CommandReceipt>(
+  "callback",
+  "select receipt from public.command_receipts where command_key=$1",
+  decodeReceipt,
 );
 type Delivery = [
   string,

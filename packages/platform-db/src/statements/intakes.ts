@@ -1,0 +1,109 @@
+import {
+  type IntakeRecord,
+  type ItemState,
+  type Labels,
+  validateContract,
+  validateId,
+  validateIntakeRecord,
+  validateItemState,
+  validateLabels,
+} from "@acharapakha/factory-contracts";
+import { declare } from "./declare.ts";
+
+/** The ticket as it was read at the start. Its text is untrusted, and its labels must go wherever the text goes. */
+export interface IntakeTicket {
+  readonly identifier: string;
+  readonly objective: { readonly text: string; readonly labels: Labels };
+}
+export interface Intake {
+  readonly record: IntakeRecord;
+  readonly ticket: IntakeTicket;
+  readonly itemId: string;
+  readonly tryNumber: number | null;
+  readonly workType: string;
+  /** Where the work starts from. Both are set when the intake is admitted. */
+  readonly repository: string | null;
+  readonly baseRevision: string | null;
+}
+
+function isTicket(v: unknown): v is IntakeTicket {
+  if (!v || typeof v !== "object" || !("identifier" in v) || !("objective" in v)) return false;
+  const { identifier, objective } = v;
+  if (!validateId(identifier) || !objective || typeof objective !== "object") return false;
+  return (
+    "text" in objective &&
+    typeof objective.text === "string" &&
+    "labels" in objective &&
+    validateLabels(objective.labels)
+  );
+}
+const optional = (v: unknown): v is string | null => v === null || validateId(v);
+
+const columns = "record,ticket,item_id,try_number,work_type,repository,base_revision";
+function decode(row: Readonly<Record<string, unknown>>): Intake {
+  const {
+    record,
+    ticket,
+    item_id: itemId,
+    try_number: tryNumber,
+    work_type: workType,
+    repository,
+    base_revision: baseRevision,
+  } = row;
+  if (
+    !validateIntakeRecord(record) ||
+    !validateContract("urn:factory:intake:IntakeRecord:1", record).ok ||
+    !isTicket(ticket) ||
+    !validateId(itemId) ||
+    (tryNumber !== null && (typeof tryNumber !== "number" || !Number.isSafeInteger(tryNumber) || tryNumber < 1)) ||
+    !validateId(workType) ||
+    !optional(repository) ||
+    !optional(baseRevision)
+  )
+    throw new Error("Invalid stored intake");
+  return { record, ticket, itemId, tryNumber, workType, repository, baseRevision };
+}
+
+export const lockSource = declare<[string], void>(
+  "callback",
+  "select pg_advisory_xact_lock(hashtextextended($1, 3))",
+  () => {},
+);
+
+interface LatestTry extends Intake {
+  readonly status: ItemState | null;
+  /** The relay gave the start up, so the item's workflow never ran. */
+  readonly undelivered: boolean;
+}
+const latest = `select i.${columns.replaceAll(",", ",i.")},p.status,
+ exists(select from public.outbox o where o.project_id=i.project_id and o.kind=1 and o.state=3
+  and o.target_ref=i.item_id and o.dedupe_key=i.intake_id) as undelivered
+ from public.intakes i left join public.items_projection p on (p.project_id,p.item_id)=(i.project_id,i.item_id)
+ where i.try_number is not null and`;
+function decodeTry(row: Readonly<Record<string, unknown>>): LatestTry {
+  const { status, undelivered } = row;
+  if ((status !== null && !validateItemState(status)) || typeof undelivered !== "boolean")
+    throw new Error("Invalid stored intake");
+  return { ...decode(row), status, undelivered };
+}
+export const latestTry = declare<[string, string], LatestTry>(
+  "callback",
+  `${latest} i.connector_id=$1 and i.source_object_id=$2 order by i.try_number desc limit 1`,
+  decodeTry,
+);
+export const tryOfItem = declare<[string], LatestTry>("callback", `${latest} i.item_id=$1`, decodeTry);
+
+export const byIntake = declare<[string], Intake>(
+  "callback",
+  `select ${columns} from public.intakes where intake_id=$1 for update`,
+  decode,
+);
+export const insertIntake = declare<
+  [string, string, string, string, number | null, string, string, string, string, string],
+  void
+>("callback", "insert into public.intakes values ($1,$2,$3,$4,$5,$6,$7,$8,$9,null,null,$10)", () => {});
+export const settleIntake = declare<[string, string, string | null, string | null], void>(
+  "callback",
+  "update public.intakes set record=$2,repository=$3,base_revision=$4 where intake_id=$1",
+  () => {},
+);

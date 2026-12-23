@@ -56,8 +56,11 @@ describe("WorkItemWorkflow", () => {
           const { item: end, intake } = await item.result();
           assert.equal(intake.tag, "admitted");
           assert.equal(end.tag, "closed");
-          const steps = (item.inputs("pipeline.recordTransition.v1") as { toState: string }[]).map((t) => t.toState);
-          assert.deepEqual(steps, ["triaging", "ready", "running", "delivered", "closed"]);
+          const steps = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+          assert.deepEqual(
+            steps.map(({ toState, enteredStage }) => enteredStage?.stageId ?? toState),
+            ["triaging", "ready", "running", "build", "delivered", "closed"],
+          );
         },
       );
     });
@@ -353,6 +356,9 @@ describe("WorkItemWorkflow", () => {
         async (item) => {
           await assert.rejects(item.result());
           assert.equal(item.inputs("pipeline.assessStage.v1").length, 1);
+          // Without a stored end the ticket could never be started again.
+          const last = item.inputs("pipeline.recordTransition.v1").at(-1);
+          assert.partialDeepStrictEqual(last, { toState: "failed", reasonRef: "workflow_failed" });
         },
       );
     });
@@ -694,6 +700,20 @@ describe("WorkItemWorkflow", () => {
         const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
         const delivered = records.find(({ toState }) => toState === "delivered");
         assert.equal(delivered?.stageEvidence?.assessmentRef, "sa-1");
+      });
+    });
+
+    test("a finding without a way back ends the item with the finding's reason", async () => {
+      const assess: Assess = async () => ({
+        variant: "finding",
+        findingId: "find-1",
+        kind: "local_fix",
+        reasonRef: "no_change_summary",
+      });
+      await lab.item({ stagePlans }, { "pipeline.assessStage.v1": assess }, async (item) => {
+        await item.result();
+        const last = item.inputs("pipeline.recordTransition.v1").at(-1);
+        assert.partialDeepStrictEqual(last, { toState: "failed", reasonRef: "no_change_summary" });
       });
     });
 
