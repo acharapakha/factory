@@ -16,7 +16,7 @@ interface Tracker {
 }
 interface Known {
   readonly reader: Tracker["reader"];
-  askedAt: number;
+  asked?: { readonly wall: number; readonly steady: number };
   running?: Promise<void> | undefined;
   answer?: { readonly at: number; readonly list: TicketList };
   failure?: { readonly at: number; readonly reason: string } | undefined;
@@ -24,17 +24,23 @@ interface Known {
 
 /** A look at the tracker can cost its owner part of a plan, so an answer serves everybody for this long. */
 const FRESH_MS = 600_000;
+/** The least time between two questions, whoever wants them. Without it one caller could use up the owner's plan. */
+const GAP_MS = 60_000;
 /** Shorter than the time that a client waits for an answer. */
 const PATIENCE_MS = 20_000;
 
 const instant = (at: number) => new Date(at).toISOString();
 
 /** The last answer of each project's tracker. It is gone after a restart, and the next caller asks again. */
-export function ticketQueues({ now = Date.now, patienceMs = PATIENCE_MS } = {}) {
+export function ticketQueues({ now = Date.now, steady = () => performance.now(), patienceMs = PATIENCE_MS } = {}) {
   const projects = new Map<ProjectId, Known>();
 
+  /** The normal clock can be set back, and the steady one may stand still while the machine sleeps. */
+  const sinceAsked = ({ asked }: Known) =>
+    asked ? Math.max(now() - asked.wall, steady() - asked.steady) : Number.POSITIVE_INFINITY;
+
   async function ask(known: Known) {
-    known.askedAt = now();
+    known.asked = { wall: now(), steady: steady() };
     // A reader that throws is broken, and the caller learns no more than that nothing came.
     const result = await readQueue(known.reader).catch(() => ({ ok: false, error: "unavailable" }) as const);
     const at = now();
@@ -48,10 +54,12 @@ export function ticketQueues({ now = Date.now, patienceMs = PATIENCE_MS } = {}) 
     const { reader } = tracker;
     const last = projects.get(projectId);
     // A changed project file gives another reader. It may no longer allow the teams of the old answer.
-    const known = last?.reader === reader ? last : { reader, askedAt: Number.NEGATIVE_INFINITY };
+    const known: Known = last?.reader === reader ? last : { reader };
     projects.set(projectId, known);
     // A failed question counts too: a tracker that is down must not be asked again by every caller.
-    if (!known.running && (askNow || now() - known.askedAt >= FRESH_MS)) known.running = ask(known);
+    const since = sinceAsked(known);
+    const tooEarly = askNow && !known.running && since < GAP_MS;
+    if (!known.running && since >= (askNow ? GAP_MS : FRESH_MS)) known.running = ask(known);
     if (known.running) {
       const patience = Promise.withResolvers<void>();
       const timer = setTimeout(patience.resolve, patienceMs);
@@ -63,6 +71,7 @@ export function ticketQueues({ now = Date.now, patienceMs = PATIENCE_MS } = {}) 
       projectId,
       source: tracker.name,
       asking: running !== undefined,
+      ...(tooEarly && { refreshFrom: instant(now() + GAP_MS - since) }),
       ...(answer && { answer: { at: instant(answer.at), list: answer.list } }),
       ...(failure && { failure: { at: instant(failure.at), reason: failure.reason } }),
     };
@@ -87,7 +96,10 @@ export function ticketBindings(db: Repositories, source: Source, queue = ticketQ
         const setup = await source(context);
         // The rest of the instance's name says whose workspace it is, which a reader has no need to know.
         const [name = ""] = setup?.project.connectorInstanceId.split(":") ?? [];
-        return queue(context.projectId, setup && { name, reader: setup.reader }, input.refresh === "now");
+        const answer = await queue(context.projectId, setup && { name, reader: setup.reader }, input.refresh === "now");
+        // The project file may have changed meanwhile and not allow these tickets any more. The next call asks anew.
+        const same = (await source(context))?.reader === setup?.reader;
+        return same ? answer : { projectId: context.projectId, source: name, asking: true };
       },
     ],
   ];

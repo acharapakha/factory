@@ -322,6 +322,7 @@ export function terminalFixture(scenario: string) {
           { key: "EX-3", state: "open" },
           { key: "EX-4", state: "unknown" },
           { key: "EX-5", state: "closed" },
+          { key: "EX-6", state: "cancelled" },
         ];
         const tickets = [
           ticket("EX-1", { priority: "urgent", title: "Fix\x1b[2J it\nReady: None" }),
@@ -333,6 +334,8 @@ export function terminalFixture(scenario: string) {
         const queue = { projectId: "proj-1", source: "tracker", asking: false };
         if (scenario === "no-tracker") return { projectId: "proj-1", asking: false };
         if (scenario === "tracker-slow") return { ...queue, asking: true };
+        if (scenario === "too-early")
+          return { ...queue, refreshFrom: "2026-01-02T03:05:00.000Z", answer: { at, list } };
         if (refresh === "now") return { ...queue, answer: { at, list }, failure: { at, reason: "timeout" } };
         return { ...queue, answer: { at, list } };
       },

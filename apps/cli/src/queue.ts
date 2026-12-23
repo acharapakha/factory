@@ -16,10 +16,16 @@ function quoted(title: string): string {
 
 function ticketLines({ key, title, url, priority, createdAt, dependsOn }: Ticket): string[] {
   const open = dependsOn.filter(({ state }) => state !== "closed");
+  const cancelled = open.filter(({ state }) => state === "cancelled").map(({ key }) => key);
   return [
     `  ${key}: ${quoted(title)}`,
     `    Priority: ${priority}. Created ${age(createdAt)} ago. ${url}`,
     ...(open.length ? [`    Waits for: ${open.map(({ key, state }) => `${key} (${state})`).join(", ")}`] : []),
+    ...(cancelled.length
+      ? [
+          `    Cancelled, so never done: ${cancelled.join(", ")}. Somebody should look whether this ticket still needs it.`,
+        ]
+      : []),
   ];
 }
 
@@ -28,10 +34,15 @@ const group = (name: string, tickets: readonly Ticket[]) => [
   ...tickets.flatMap(ticketLines),
 ];
 
-function queueText({ source, asking, answer, failure }: Queue, project: string | undefined): string {
+function queueText({ source, asking, refreshFrom, answer, failure }: Queue, project: string | undefined): string {
   if (source === undefined) return "This project has no ticket tracker that the factory can read.";
   const again = commandLine(project, "queue");
   const lines = [
+    ...(refreshFrom === undefined
+      ? []
+      : [
+          `Not asked again: the last question is less than a minute old. --refresh asks again from ${refreshFrom.slice(11, 19)} UTC on.`,
+        ]),
     ...(failure ? [`The tracker (${source}) gave no answer ${age(failure.at)} ago. Reason: ${failure.reason}.`] : []),
     ...(asking ? [`The tracker (${source}) is being asked. See its answer in a moment with: ${again}`] : []),
   ];
@@ -42,7 +53,11 @@ function queueText({ source, asking, answer, failure }: Queue, project: string |
     ...lines,
     `Tickets in ${source}, as of ${age(answer.at)} ago. Ask again now with: ${again} --refresh`,
     "Order: by priority, then the oldest first. The factory starts none of them by itself.",
-    ...(complete ? [] : ["The list is cut. The tracker has more tickets than are shown here."]),
+    ...(complete
+      ? []
+      : [
+          "The list is not complete. The tracker has more tickets than are shown here, or it changed while it was read.",
+        ]),
     ...group(
       "Ready",
       todo.filter(({ ready }) => ready),
@@ -60,7 +75,8 @@ function queueText({ source, asking, answer, failure }: Queue, project: string |
 export function queueVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {
     name: "queue",
-    summary: "Show the tickets to do in the tracker, and what each waits for. --refresh asks the tracker now.",
+    summary:
+      "Show the tickets to do in the tracker, and what each waits for. --refresh asks the tracker now, at most once a minute.",
     options: { refresh: { type: "boolean" } },
     async run({ args, options, project }) {
       if (args.length !== 0) return { status: "usage", message: `use ${PROGRAM} queue [--refresh]` };

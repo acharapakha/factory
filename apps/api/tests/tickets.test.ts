@@ -15,6 +15,7 @@ async function setup(t: TestContext, patienceMs = 10_000) {
     import { ticketBindings, ticketQueues } from "./src/bindings/tickets.ts";
     import { clientAuth } from "./tests/fixtures/items-service.ts";
     let now = Date.parse("2026-01-02T03:00:00.000Z");
+    let steady = 0;
     let callers = 0;
     const questions = [];
     const open = () => ({ listQueue: () => {
@@ -29,11 +30,12 @@ async function setup(t: TestContext, patienceMs = 10_000) {
     } };
     const source = async ({ projectId }) =>
       projectId === "no-tracker" ? undefined : { reader, project: { connectorInstanceId: "tracker:workspace-1" } };
-    const queue = ticketQueues({ now: () => now, patienceMs: ${patienceMs} });
+    const queue = ticketQueues({ now: () => now, steady: () => steady, patienceMs: ${patienceMs} });
     const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth: clientAuth("proj-1") },
       ticketBindings(db, source, queue));
-    process.on("message", ({ passed = 0, reply, changed }) => {
-      now += passed;
+    process.on("message", ({ passed = 0, slept = 0, reply, changed }) => {
+      steady += passed;
+      now += passed + slept;
       if (changed) reader = open();
       if (reply !== undefined) questions.at(-1).resolve(reply === "timeout"
         ? { ok: false, error: { kind: "timeout", operation: "listQueue", timeoutMs: 1 } }
@@ -53,7 +55,7 @@ async function setup(t: TestContext, patienceMs = 10_000) {
   });
   const [port]: unknown[] = await Promise.race([once(child, "message"), closed]);
   assert.equal(typeof port, "number");
-  const tell = async (message: { passed?: number; reply?: Reply; changed?: true }) => {
+  const tell = async (message: { passed?: number; slept?: number; reply?: Reply; changed?: true }) => {
     const answered = once(child, "message");
     child.send(message);
     const [state]: { callers: number; asked: number }[] = await answered;
@@ -85,6 +87,8 @@ async function setup(t: TestContext, patienceMs = 10_000) {
     askedLook,
     asked,
     pass: (passed: number) => tell({ passed }),
+    /** Moves only the clock that shows the time, as a correction or the machine's sleep does. */
+    set: (slept: number) => tell({ slept }),
     change: () => tell({ changed: true }),
   };
 }
@@ -105,11 +109,31 @@ test("callers share one question, and its answer serves for ten minutes", limit,
   assert.equal(count(await askedLook(2)), 2);
 });
 
-// Why: the owner has just changed a ticket and wants to see it.
-test("an explicit refresh asks at once", limit, async (t) => {
-  const { askedLook } = await setup(t);
+// Why: the owner has just changed a ticket and wants to see it, but no caller may use up the owner's plan.
+test("a refresh asks at once, but only once a minute for all callers", limit, async (t) => {
+  const { look, askedLook, asked, pass } = await setup(t);
   await askedLook(1);
-  assert.equal(count(await askedLook(2, "now")), 2);
+  await pass(MINUTE - 1);
+  const early = await look("now");
+  assert.deepEqual([count(early), early.answer?.at], [1, "2026-01-02T03:00:00.000Z"]);
+  assert.equal(early.refreshFrom, "2026-01-02T03:01:00.000Z");
+  assert.equal((await look()).refreshFrom, undefined);
+  assert.equal(await asked(), 1);
+  await pass(1);
+  const refreshed = await askedLook(2, "now");
+  assert.deepEqual([count(refreshed), refreshed.refreshFrom], [2, undefined]);
+});
+
+// Why: a clock that is set back would keep an old answer for hours, and so would a clock that stops while the machine
+// sleeps.
+test("an answer grows old although the clock is set back or the machine sleeps", limit, async (t) => {
+  const { askedLook, pass, set } = await setup(t);
+  await askedLook(1);
+  await set(-60 * MINUTE);
+  await pass(10 * MINUTE);
+  assert.equal(count(await askedLook(2)), 2);
+  await set(10 * MINUTE);
+  assert.equal(count(await askedLook(3)), 3);
 });
 
 // Why: an old list is still useful, but only if it says how old it is. A tracker that is down must not be asked by
@@ -123,6 +147,7 @@ test("an old answer stays with its time while the tracker fails, and the failure
   assert.deepEqual(old.failure, { at: "2026-01-02T03:10:00.000Z", reason: "timeout" });
   assert.deepEqual(await look(), old);
   assert.equal(await asked(), 2);
+  await pass(MINUTE);
   assert.equal((await askedLook(3, "now")).failure, undefined);
 });
 
@@ -154,4 +179,17 @@ test("an answer is not shown any more once the project's file has changed", limi
   await askedLook(1);
   await change();
   assert.deepEqual(await look(), { projectId: "proj-1", source: "tracker", asking: true });
+});
+
+// Why: the same must hold for a caller who was already waiting when the file changed.
+test("an answer is not shown when the project's file changed during the question", limit, async (t) => {
+  const { look, reply, change } = await setup(t);
+  const looking = look();
+  await reply(1);
+  await looking;
+  await change();
+  const waiting = look();
+  while ((await change()).asked < 2);
+  await reply(2);
+  assert.deepEqual(await waiting, { projectId: "proj-1", source: "tracker", asking: true });
 });
