@@ -841,6 +841,11 @@ test("what a reviewer said changes nothing about who may approve", async (t) => 
       ["critical", { mark: lost, covered: digest(lost) }],
     ] as const) {
       const asked = await ask(`${said.replace("_", "-")}-${rule}`, false, ["test"], undefined, marked);
+      // A run is assembled only for the manifest of its item.
+      await asOwner("update public.items_projection set manifest_id='manifest' where project_id=$1 and item_id=$2", [
+        p1,
+        asked.itemId,
+      ]);
       const { runId, logicalTurn } = await startRun({ projectId: p1, context: ctx, asOwner }, `review-${asked.id}`, {
         item: asked.id,
         reviews: head,

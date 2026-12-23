@@ -301,7 +301,13 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
     ["GetWorkStatus", read(statusOf)],
     ["GetWorkReason", read(reasonOf)],
     ["GetWorkProgress", read(progressOf)],
-    ["GetWorkReview", read(reviewOf)],
+    [
+      "GetWorkReview",
+      async (caller, _input, { projectId, id }) => {
+        const context = await open(db, caller, projectId);
+        return context && validateItemId(id) ? reviewOf(context, id) : undefined;
+      },
+    ],
     ["StopWork", control("StopWork", "stop")],
     ["ResumeWork", control("ResumeWork", "resume")],
     ["CancelWork", control("CancelWork", "cancel")],

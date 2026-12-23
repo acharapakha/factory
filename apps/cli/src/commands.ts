@@ -50,6 +50,16 @@ function knownFailure(error: unknown, commandId?: string): Outcome | undefined {
   if (error instanceof IntentConflict) return { status: "refused", code: "IDEMPOTENCY_CONFLICT", ...id };
 }
 
+/** Codes of a connection that was never made. A dropped one has others. */
+const NOT_CONNECTED: readonly unknown[] = ["ECONNREFUSED", "ENOTFOUND"];
+
+function nothingAnswers(error: unknown): boolean {
+  if (!(error instanceof TypeError)) return false;
+  // A name with several addresses, such as localhost, fails with one error for each.
+  const causes: unknown[] = error.cause instanceof AggregateError ? error.cause.errors : [error.cause];
+  return causes.every((cause) => NOT_CONNECTED.includes((cause as NodeJS.ErrnoException | undefined)?.code));
+}
+
 function receiptOutcome(receipt: Awaited<ReturnType<Client["awaitDisposition"]>>, intent: Intent): Outcome {
   if (!("projectId" in receipt) || receipt.operationName !== intent.operation || receipt.projectId !== intent.project) {
     return { status: "refused", code: "receipt_mismatch", commandId: intent.commandId };
@@ -73,6 +83,14 @@ function receiptOutcome(receipt: Awaited<ReturnType<Client["awaitDisposition"]>>
 export function createCommands(binding: () => Binding, { requestMs = 30_000, dispositionMs = 2_000 } = {}) {
   const request = { timeoutMs: requestMs };
   const wait = { timeoutMs: dispositionMs };
+  // Counts the commands about to be sent, so that a read can tell whether one went out during it.
+  let sends = 0;
+
+  /** Only for a failure before a command was sent: `knownFailure` also serves after that. */
+  function unreachable(error: unknown): Outcome | undefined {
+    if (!nothingAnswers(error)) return;
+    return { status: "refused", code: "api_unreachable", origin: new URL(binding().baseUrl).origin };
+  }
 
   function context() {
     const { stateDir, baseUrl, token } = binding();
@@ -126,12 +144,14 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
       operations: readonly string[],
       run: (scope: Awaited<ReturnType<typeof discover>>, call: CallOptions) => Promise<Outcome>,
     ): Promise<Outcome> {
+      const before = sends;
       try {
         const scope = await discover(context().client, project, operations);
         return await run(scope, request);
       } catch (error) {
         if (error instanceof NoTerminal || error instanceof InputCancelled) throw error;
-        return knownFailure(error) ?? { status: "refused", code: "request_failed" };
+        const stopped = sends === before ? unreachable(error) : undefined;
+        return knownFailure(error) ?? stopped ?? { status: "refused", code: "request_failed" };
       }
     },
     async submit<Input extends Json>(command: {
@@ -162,6 +182,7 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
         const submission = makeClient(project, async () => {
           await store.remember(intent);
           recorded = true;
+          sends += 1;
         });
         try {
           // A repeat invocation explicitly retries this same ID and input. The server owns deduplication.
@@ -178,7 +199,9 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
           };
         }
       } catch (error) {
-        return knownFailure(error, commandId) ?? { status: "refused", code: "request_failed", commandId };
+        // The inner catch handles all that follows the send, so this command was not sent.
+        const failure = knownFailure(error, commandId) ?? unreachable(error);
+        return failure ?? { status: "refused", code: "request_failed", commandId };
       }
     },
 

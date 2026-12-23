@@ -11,11 +11,14 @@ case "$cmd" in
 esac
 shift
 [[ ${COMPOSE_PROJECT_NAME-unset} != "" ]] || fail "empty COMPOSE_PROJECT_NAME"
+command -v docker >/dev/null || fail "the docker program is not installed"
+unreadable="Docker Compose can't read the stack's settings. Its message is above."
 # An overlay's name can hide an empty project name from an env file.
-if [[ -f .env || -n ${COMPOSE_ENV_FILES:-} ]]; then docker compose -f compose.yaml config -q; fi
+if [[ -f .env || -n ${COMPOSE_ENV_FILES:-} ]]; then docker compose -f compose.yaml config -q || fail "$unreadable"; fi
 
 # Compose owns file selection and interpolation. Keep credentials out of argv.
-plan=$(docker compose config --format json | node -e '
+config=$(docker compose config --format json) || fail "$unreadable"
+plan=$(printf '%s' "$config" | node -e '
   const {name, services, volumes = {}} = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
   const fail = reason => { console.error("FAIL  stack: " + reason); process.exit(1); };
   if (typeof name !== "string" || !/^[a-z0-9][a-z0-9_-]*$/.test(name)) fail("invalid project name");
