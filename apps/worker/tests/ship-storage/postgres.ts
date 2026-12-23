@@ -30,7 +30,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { approvalPolicy, resolveTestSettings } from "@acharapakha/factory-testkit";
 
-const projectId = "50000000-0000-4000-8000-000000000005";
+const projectId = "5a000000-0000-4000-8000-000000000001";
 const head = "1".repeat(40);
 const base = "2".repeat(40);
 const merged = "3".repeat(40);

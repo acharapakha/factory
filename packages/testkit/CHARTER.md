@@ -7,14 +7,13 @@ imports:
     connector-stepup-local,
     contracts,
     domain-effects,
-    domain-policy,
     domain-releases,
     domain-settings,
     domain-work,
     platform-fault-hook,
     ports,
   ]
-domains: [domain-runs, domain-channel]
+domains: [domain-runs, domain-channel, domain-policy]
 external: []
 entries: [".", "./isolation-manifest"]
 ---

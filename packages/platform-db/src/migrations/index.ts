@@ -27,6 +27,6 @@ export const migrations: readonly Expansion[] = [
   channel,
   releases,
   capacity,
-  relay,
   ship,
+  relay,
 ];

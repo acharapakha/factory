@@ -3,7 +3,9 @@ type TransactionCode = "not_found" | "unavailable" | "conflict" | "rejected" | "
 /** Refusals that the caller's own request or the stored state decides. The same call gets the same answer. */
 export type RefusalCode =
   | "invalid_request"
-  | "idempotency_conflict"
+  | "attempt_superseded"
+  | "stale_revision"
+  | "IDEMPOTENCY_CONFLICT"
   | "operation_already_started"
   | "scope_mismatch"
   | "invocation_conflict"

@@ -78,7 +78,7 @@ const PLAIN: Labels = { untrusted: false, sensitive: false, uSources: [], sSourc
 
 /** What storage says when it refuses. Anything else is a fault and is thrown on. */
 const PROBLEMS = new Map<string, ApprovalProblem>([
-  ["idempotency_conflict", "IDEMPOTENCY_CONFLICT"],
+  ["IDEMPOTENCY_CONFLICT", "IDEMPOTENCY_CONFLICT"],
   ["late_answer", "stale_revision"],
   ["digest_mismatch", "stale_revision"],
   ["invalid_transition", "stale_revision"],

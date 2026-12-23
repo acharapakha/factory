@@ -189,7 +189,7 @@ export function effectTransaction<T extends Operation, R>(
       (claimed && !same(claimed, proposal)) ||
       (prior && !same({ ...prior.proposal, commandId: proposal.commandId }, proposal))
     )
-      throw new StorageRefusal("idempotency_conflict");
+      throw new StorageRefusal("IDEMPOTENCY_CONFLICT");
     if (
       prior &&
       prior.plan.tag !== "planned" &&
@@ -215,13 +215,13 @@ export function effectTransaction<T extends Operation, R>(
         )
       )[0]
     )
-      throw new StorageRefusal("idempotency_conflict");
+      throw new StorageRefusal("IDEMPOTENCY_CONFLICT");
     if (
       claimed &&
       !(await tx.query(sql.claim, project, claimed.commandId, id))[0] &&
       !(await tx.query(sql.claimed, claimed.commandId, id))[0]
     )
-      throw new StorageRefusal("idempotency_conflict");
+      throw new StorageRefusal("IDEMPOTENCY_CONFLICT");
     for (const [i, { facts }] of steps.entries()) {
       const receipt = plan.steps.find((s) => s.stepKey === facts.stepId)?.receipt;
       if (!receipt) throw invalid("missing receipt");

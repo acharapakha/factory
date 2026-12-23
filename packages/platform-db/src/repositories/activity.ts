@@ -1,12 +1,15 @@
 import {
   type ActorRef,
   type ClientPrincipal,
+  type Digest,
   validateClientPrincipal,
+  validateDigest,
   validateId,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { err } from "@acharapakha/factory-contracts/kernel";
 import { StorageRefusal, TransactionError } from "../errors.ts";
+import { lookupToken } from "../statements/assemblies.ts";
 import {
   advance,
   claimActivity,
@@ -22,6 +25,7 @@ import { openStore, type ProjectContext } from "../store.ts";
 import type { Options, ProjectTx, Tx } from "../transaction.ts";
 import { type Artifact, appendEntries, type LedgerEntry, labelCursor, raise } from "./evidence.ts";
 import { enqueueIntent, type Intent } from "./outbox.ts";
+import { conflict } from "./refusal.ts";
 
 interface Repository {
   ownerChannel: string | undefined;
@@ -42,6 +46,11 @@ export function openRepositories(options: Options) {
   const store = openStore(options);
   return {
     close: store.close,
+    /** Before a project is known. Recheck the live fence with `checkRunTokenBinding` in the scope it names. */
+    lookupRunToken: async (tokenHash: Digest) =>
+      validateDigest(tokenHash)
+        ? (await store.withMachineTx((tx) => tx.query(lookupToken, Buffer.from(tokenHash.slice(7), "hex"))))[0]
+        : undefined,
     async resolveScope(principal: ActorRef | ClientPrincipal, ref: string) {
       if (!principal || typeof principal !== "object") return err("not_found" as const);
       const identity = structuredClone(principal);
@@ -198,8 +207,7 @@ export function recordActivityWith<Area extends object>(
         // A concurrent insert waits. READ COMMITTED gives the second lookup a fresh snapshot.
         const stored = prior ?? (await lookup());
         if (!stored) throw new Error("Activity result missing");
-        if (stored.operation !== operation || stored.digest !== hash)
-          throw new StorageRefusal("idempotency_conflict", "IDEMPOTENCY_CONFLICT");
+        if (stored.operation !== operation || stored.digest !== hash) conflict();
         return stored.result;
       }
       const output = await tx.duringWrite((scoped) => {
