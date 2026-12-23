@@ -165,6 +165,9 @@ function leave(run: ItemRun, event: ShipEvent, exit: GateExit): GateExit {
   return exit;
 }
 
+/** Whether the broker's reason is a failed check. It may go on with the names of the checks. */
+const isCiFailure = (reason: Id) => reason.split(":")[0] === "ci_failed";
+
 const escalated = (reason: EndReason, findingId: Id): GateExit => ({ result: "escalated", findingId, reason });
 
 type Unread = typeof HOST_UNREADABLE;
@@ -239,6 +242,8 @@ async function dispatchAll(
 
   // What the last answer waited for. The broker names it unless a check simply still runs.
   let awaited: Id | undefined;
+  // Until when the step may wait. It also holds when a call turns out never to have happened.
+  let deadline: { readonly stepId: Id; readonly at: Instant } | undefined;
   for (let next = nextStep(plan); next !== "done"; next = nextStep(plan)) {
     if (next === "blocked") return leave(run, "operation_stopped", escalated(`operation_${plan.tag}`, approvalId));
     // A pause holds the next step back, but not what a void means for the stage.
@@ -247,9 +252,12 @@ async function dispatchAll(
     const digest = authority.digestOf(stepId);
     const targetRef = proposal.steps.find((step) => step.stepId === stepId)?.targetRef;
     if (state.approval?.state !== "approved" || digest === undefined || targetRef === undefined) return lost();
-    if (state.ciWaitUntil !== null && now() >= state.ciWaitUntil) {
+    const until = deadline?.stepId === stepId ? deadline.at : undefined;
+    if (until !== undefined && now() >= until) {
       return leave(run, "wait_exhausted", escalated(awaited ? reported(awaited) : "ci_wait_exhausted", approvalId));
     }
+    // Stored again after a call that never left: the broker reads there until when it may send.
+    if (until !== undefined) await run.waitsForCi(until);
     // Not `during`: a cancel must not leave between the dispatch and what is known of it.
     const dispatched = await orFailure(
       run.call.dispatchStep({
@@ -274,9 +282,10 @@ async function dispatchAll(
       apply(stepId, { type: "final_check_reassessment_required" });
       move(run, "ci_pending");
       awaited = answer.recoveryRef;
-      const until = state.ciWaitUntil ?? ((now() + CI_WAIT.maxMs) as Instant);
-      await run.waitsForCi(until);
-      const wait = Math.min(CI_WAIT.pollMs, until - now());
+      const at = until ?? ((now() + CI_WAIT.maxMs) as Instant);
+      deadline = { stepId, at };
+      await run.waitsForCi(at);
+      const wait = Math.min(CI_WAIT.pollMs, at - now());
       await run.waitUntil(() => state.approval?.state !== "approved", wait);
       move(run, "wait_ended");
       continue;
@@ -291,8 +300,19 @@ async function dispatchAll(
       });
     }
     if (stepId === mergeStepId && receipt === "denied") {
-      // The receipt has no reason, so the gate is asked what changed since the approval.
       move(run, "merge_denied");
+      const failed = answer.recoveryRef;
+      if (failed !== undefined && isCiFailure(failed)) {
+        // By now the check may run again, so nobody else could say why.
+        apply(stepId, { type: "final_check_condition_unmet" });
+        return leave(run, "ci_failed", {
+          result: "finding",
+          findingId: approvalId,
+          kind: "ship_condition_unmet",
+          reason: reported(failed),
+        });
+      }
+      // The broker gave no reason, so the gate is asked what changed since the approval.
       const assessed = await assessGate(run, scope, operationKey, approvalId);
       const verdict = assessed === HOST_UNREADABLE ? null : assessed;
       const reason = verdict?.variant === "failed" ? verdict.reasonCode : null;
@@ -312,6 +332,7 @@ async function dispatchAll(
     if (events.length === 0)
       return leave(run, "operation_stopped", escalated(`dispatch_answer_${receipt}`, approvalId));
     for (const event of events) apply(stepId, event);
+    awaited = undefined;
     await run.waitsForCi(null);
     await prove(run, scope, operationId, { stepId, targetRef }, () => plan, apply);
   }

@@ -104,6 +104,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 
 Other messages before anything starts:
 
+- **`GitHub requires no check …`** or **`GitHub doesn't require a branch to be up to date …`** The factory starts anyway and looks at the checks and the branch before each merge. GitHub alone can still refuse a merge if something changes after that look. In the settings of the repository, add a rule for the target branch that requires its checks and an up-to-date branch.
 - **`Another start of the factory runs …`** Use the terminal where it runs, or stop it there.
 - **`The local stack runs only in part …`** Run `pnpm stack:down`, then start again.
 - **`No login can be made in …`** Run the command in the line. It says what is wrong with that folder.
@@ -154,7 +155,7 @@ export FACTORY_TOKEN="$(FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api
 node apps/cli/src/main.ts --project <projectId> start <ticket>
 ```
 
-`status <item>` tells how far it is, and at the end whether it was delivered, failed (and why) or cancelled. `diff <approval>` prints the exact change before anything is pushed. `approve <approval>` shows what would be done and asks for your yes, or for your code if you want one. Nothing is merged before that. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. After it the change is shipped: it is merged when the checks are green. If a check fails, the item waits up to 30 minutes for a new run of it: `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
+`status <item>` tells how far it is, and at the end whether it was delivered, failed (and why) or cancelled. `diff <approval>` prints the exact change before anything is pushed. `approve <approval>` shows what would be done and asks for your yes, or for your code if you want one. Nothing is merged before that. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. After it the change is shipped: it is merged when the checks are green. If a check fails, the item waits up to 30 minutes for a new run of it: `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. The whole wait ends after two hours. A merge that is already being sent then can still land up to two minutes later, and `status` says so. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
 
 ## Good to know
 

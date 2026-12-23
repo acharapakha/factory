@@ -617,7 +617,12 @@ for (const [name, login_] of [
         total_count: 2,
         // Some apps are given a suite and never start it.
         check_suites: [
-          suite(1, "reviewer", { status: "queued", conclusion: null, latest_check_runs_count: 0 }),
+          suite(1, "reviewer", {
+            status: "queued",
+            conclusion: null,
+            latest_check_runs_count: 0,
+            created_at: "2000-01-01T00:00:00Z",
+          }),
           suite(2, "github-actions", { status, conclusion, latest_check_runs_count: runs }),
         ],
       });

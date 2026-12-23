@@ -428,6 +428,27 @@ for (const when of ["the first call", "a call before the second check", "a call 
   });
 }
 
+// Why: the merge is done. Neither the end of the wait nor a check that is run again may end the item as not merged.
+for (const late of ["the end of the wait", "a running check", "a failed check"]) {
+  test(`a merge that landed after all is adopted in spite of ${late}`, async () => {
+    const f = fixture();
+    const { show } = await dies(f, "merge");
+    f.time.value += 5 * MINUTE;
+    await f.probe("merge", "reconciling");
+    show();
+    mergeLands(f);
+    if (late === "the end of the wait") f.store.waitsUntil = new Date(f.time.value).toISOString();
+    else f.remote.ci = late === "a running check" ? "pending" : "failed";
+    f.host.mergePr = async () => ({
+      ok: false,
+      error: { kind: "precondition_failed", reason: "pr_not_open", expected: "a", actual: "b" },
+    });
+    assert.equal((await f.dispatch(f.request("merge"))).receiptState, "uncertain");
+    const found = await f.probe("merge", "reconciling");
+    assert.ok("variant" in found && found.variant === "present_matching");
+  });
+}
+
 // Before anything was sent, nobody here can have put the commit there. That is a changed target like any other.
 test("a first push does not take over a branch that already has the commit", async () => {
   const f = fixture();

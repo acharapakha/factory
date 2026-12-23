@@ -8,7 +8,6 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { TestContext } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { type Places, places } from "../deploy/local/factory.ts";
 
@@ -53,9 +52,10 @@ async function isFree(port: number) {
 }
 
 /** An empty home, and variables that keep the local stack apart from every other one. */
-export async function emptyHome(t: TestContext) {
+export async function emptyHome() {
   const user = realpathSync(mkdtempSync(join(tmpdir(), "first-ticket-")));
-  t.after(() => rmSync(user, { recursive: true, force: true }));
+  // At the end of the process, because a hook would come before the ones that stop the stack and the programs.
+  process.once("exit", () => rmSync(user, { recursive: true, force: true }));
   const names = ["POSTGRES", "TEMPORAL", "TEMPORAL_UI", "NATS", "OTLP_GRPC", "OTLP_HTTP", "JAEGER_UI"];
   // The factory uses three ports from its first one on.
   const first = await freePorts(names.length + 3);
