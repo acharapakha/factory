@@ -2880,9 +2880,14 @@ test("step-up survives restart and refuses a regressing database clock", async (
 });
 
 /** Queues the calls behind a held approval row in the given order, then lets them go. */
-async function raceOnApproval(owner: Client, approvalId: string, calls: readonly (() => Promise<unknown>)[]) {
+async function raceOnApproval(
+  owner: Client,
+  projectId: string,
+  approvalId: string,
+  calls: readonly (() => Promise<unknown>)[],
+) {
   await owner.query("begin");
-  await owner.query(`set local app.project_id='${p1}'`);
+  await owner.query(`set local app.project_id='${projectId}'`);
   await owner.query("select from public.approvals where approval_id=$1 for update", [approvalId]);
   const running = [];
   try {
@@ -2939,7 +2944,7 @@ test("approval storage locks in one order and lets one of two racing decisions w
     await write(issue);
     const close = () => write(async ({ area }) => ({ result: await area.close(id, "revoked") }));
     const answer = () => write(approve);
-    const [first, second] = await raceOnApproval(owner, id, withdrawFirst ? [close, answer] : [answer, close]);
+    const [first, second] = await raceOnApproval(owner, p1, id, withdrawFirst ? [close, answer] : [answer, close]);
     assert.ok(first?.ok);
     if (withdrawFirst) assert.ok(!second?.ok && second?.error instanceof StorageRefusal);
     if (withdrawFirst && !second?.ok) assert.match(String(second?.error), /late_answer/);
@@ -3018,7 +3023,7 @@ function moveProof(op: ProofOperation, stepId: string, event: ProofEvent) {
 
 // Independent connections contend for one step, release on definite failure and retain uncertain calls.
 test("approval reservations serialize per step and settle only on definite results", async (t) => {
-  const { client, context } = await desk(t, "broker-owner");
+  const { client, owner, context } = await desk(t, "broker-owner");
   const ctx = await context(p1);
   const foreign = await context(p2);
   const write = deskWrite(ctx, client);
@@ -3208,6 +3213,43 @@ test("approval reservations serialize per step and settle only on definite resul
     foreign,
   );
   assert.equal((await readEffect(foreign, { operationKey }))?.state, "refused");
+
+  // A withdrawal that comes first leaves nothing to reserve. One that comes second finds the use already taken.
+  for (const withdrawFirst of [true, false]) {
+    const project = crypto.randomUUID();
+    await owner.query("insert into public.projects values ($1,1,2,1)", [project]);
+    await owner.query("insert into public.project_grants values (decode($2,'hex'),$1,1,1,1)", [
+      project,
+      key(client.actor),
+    ]);
+    const racing = await context(project);
+    const desk = deskWrite(racing, client);
+    await start(racing, proposed(racing.projectId, scope));
+    await desk(async ({ area }) => {
+      await area.open({ scope, waiter: itemWait, bindingDigest });
+      return { result: true };
+    });
+    await desk(issue);
+    await desk(approve);
+    const close = () => desk(async ({ area }) => ({ result: await area.close(approvalId, "item_cancelled") }));
+    const take = () => reserve("first", false, racing);
+    const [first, second] = await raceOnApproval(
+      owner,
+      project,
+      approvalId,
+      withdrawFirst ? [close, take] : [take, close],
+    );
+    assert.ok(first?.ok);
+    if (withdrawFirst) assert.ok(!second?.ok && /invocation_conflict/.test(String(second?.error)));
+    else assert.ok(second?.ok);
+    await change((_, grant) => {
+      assert.equal(grant.state.tag, "voided");
+      assert.deepEqual(
+        grant.rows.map((row) => row.state),
+        withdrawFirst ? [] : ["reserved"],
+      );
+    }, racing);
+  }
   assert.equal(await readEffect(ctx, { operationKey: "missing" }), null);
   const app = await login("factory_app");
   t.after(() => app.end());

@@ -80,12 +80,14 @@ export function readShipment(body: unknown) {
   const last = attempts.findLast((a) => a.request.stepId === mergeStep?.stepId);
   const before = proposal.steps.filter((s) => s !== mergeStep);
   const proof = observations.findLast((o) => o.stepId === mergeStep?.stepId);
-  const merge = proof?.observation?.evidence;
+  const seen = proof?.observation;
+  const merge =
+    seen?.variant === "present_matching" && seen.evidence.probe === "pr_merged_at_sha" ? seen.evidence : null;
   return {
     /** The merge was refused after everything before it had been proved. */
     mergeDenied: last?.answer?.receiptState === "denied" && before.every((s) => proved(s.stepId)),
     completion:
-      mergeStep && approvalId && proof && proved(mergeStep.stepId) && merge?.probe === "pr_merged_at_sha"
+      mergeStep && approvalId && proof && proved(mergeStep.stepId) && merge
         ? {
             evidenceRef: proof.ref,
             stepId: mergeStep.stepId,

@@ -1,4 +1,5 @@
 import {
+  type AcceptedRevision,
   ActivityContractError,
   type GateAssessmentInput,
   type ShipPlan,
@@ -43,6 +44,11 @@ const record = (value: unknown): value is Record<string, unknown> => typeof valu
 // Only this feature writes plans, and a plan is built from its source, so the source needs no second check.
 const isPinned = (body: unknown): body is Pinned =>
   record(body) && validateStageRequest(body.request) && record(body.source) && validateShipPlan(body.plan);
+
+function accepted(body: unknown): AcceptedRevision {
+  if (!validateAcceptedRevision(body)) throw new Error("Invalid stored revision");
+  return body;
+}
 
 type GateActivity = "gate.planShip.v1" | "gate.assess.v1" | "gate.recordAccepted.v1";
 async function final<T>(activity: GateActivity, call: Promise<T>): Promise<T> {
@@ -129,8 +135,8 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           const { assessment } = assessed;
           if (!completion || !validateGateAssessment(assessment)) return null;
           const target = branchTarget(source, completion.firstParent);
-          const parent = target && (await read.shipRecord("accepted", digest(target)))?.body;
-          if (parent && !validateAcceptedRevision(parent)) throw new Error("Invalid stored revision");
+          const before = target && (await read.shipRecord("accepted", digest(target)));
+          const parent = before ? accepted(before.body) : null;
           return {
             proposal: effect.proposal,
             source,
@@ -149,8 +155,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
         "gate.recordAccepted.v1",
         keepShipRecord(context, "accepted", revision.revisionDigest, async () => ({ body: revision })),
       );
-      if (!validateAcceptedRevision(stored)) throw new Error("Invalid stored revision");
-      return stored;
+      return accepted(stored);
     },
   };
 }

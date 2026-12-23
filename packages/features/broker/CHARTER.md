@@ -31,6 +31,8 @@ identifiers. It cannot supply a path, choose a login or assert a successful obse
 
 `./activities` exports `brokerActivities({ store, host, clock, repositories, ... })`.
 It returns the four validated activity handlers.
+`brokerStore(context, { resolve, access })` is the store on the project's database. Both functions read
+storage only through the `read` they receive. `readShipment(body)` gives the ship gate the merge proof.
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
 - `effect.dispatch.v1` checks one approved step and commits its reservation before calling the host.
@@ -41,7 +43,9 @@ It returns the four validated activity handlers.
 ## State
 
 The store serializes changes to an operation and locks its approval together with invocation rows.
-It commits the changed records and approval notifications together, rolling back on error.
+It commits the changed records together, rolling back on error. It drops approval notifications,
+because nothing receives them yet. The approval keeps its cause and time.
+A storage error that is final becomes a refusal the workflow does not retry.
 After committing the reservation, the broker locks the approval again immediately before the write.
 A withdrawal before that check stops the write. Once the check passes, the call is in flight.
 A withdrawal between the check and the host receiving the call cannot recall it.
