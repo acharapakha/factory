@@ -2,12 +2,13 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import type { Fence, TurnCommit } from "@acharapakha/factory-contracts";
+import type { Fence, ReviewAnswer, TurnCommit } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import type { AllActivities } from "@acharapakha/factory-contracts/temporal";
 import * as db from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
 import { head, lost, openDatabase, type Project, project, untrusted } from "./control-lab.ts";
-import { completion, Lab } from "./harness.ts";
+import { Lab } from "./harness.ts";
 
 const races = Number(process.env.CONTROL_RACES ?? 50);
 const lab = new Lab();
@@ -125,10 +126,12 @@ test("at the recovery limit a sealed turn is still committed, and an unfinished 
       if (finished) p.host.seal(execution, { wipCommit: head });
       return lost();
     };
-    const { result } = await lab.run(p.f);
-    const { runId } = p.f.start;
-    if (finished) assert.equal(result.variant, "completed");
-    else assert.deepEqual(result, { variant: "failed", runId, cause: "recovery_exhausted" });
+    if (finished) assert.equal((await lab.run(p.f)).result.variant, "completed");
+    else {
+      // The lost turn left no journal, so the run can't show what the agent saw in it.
+      await assert.rejects(lab.run(p.f), endedBy("run_end_unproven"));
+      assert.equal((await events(p)).at(-1), "recovery_exhausted");
+    }
     assert.equal(p.f.executions.length, 1);
     const [row] = await turnsOf(p);
     assert.deepEqual([row?.reserved, row?.checkpoint_id !== null], [false, finished]);
@@ -268,9 +271,9 @@ test("a cancel during a turn is recorded as what the stored command says", async
       refused("invalid_request"),
     );
     await lab.handle(p.f).signal("session.runCommand.v1", { projectId, kind: "cancel", commandKey });
-    // Like a real host, it ends only once the workflow has asked it to.
+    // Like a real host, it ends only once the workflow has asked it to, and its journal says how.
     await cancelled.promise;
-    return completion(execution);
+    return p.host.seal(execution, { wipCommit: head }).result;
   };
   const { result } = await lab.run(p.f);
   assert.equal(result.variant, "cancelled");
@@ -395,6 +398,40 @@ test("a run whose finished turn can't be committed any more ends and says why", 
   );
 });
 
+// Why: what a reviewer said has to be about the change it was started for, and must be there as soon as its run is over.
+test("a review's answer is stored with its turn, and one about another change ends the run", async () => {
+  const review = { baseRevision: "c".repeat(40), diffDigest: digest("diff"), journalId: `journal-${"d".repeat(64)}` };
+  const answer: ReviewAnswer = {
+    schemaVersion: 1,
+    headRevision: "a".repeat(40),
+    diffDigest: review.diffDigest,
+    answer: "ask_owner",
+    summary: "It refuses an empty name.",
+    reasons: [{ code: "weaker_test", text: "The test checks less.", paths: ["name.test.js"] }],
+    lookedAt: ["name.js"],
+  };
+  for (const given of [answer, undefined, { ...answer, headRevision: head }]) {
+    const p = await project(database);
+    const { itemId, runId } = p.f.start;
+    const stored = () => db.readTogether(p.context, (read) => read.review(itemId));
+    assert.equal(await stored(), null);
+    p.launch.review = review;
+    p.f.fakes["session.runTurn.v1"] = async (execution) => {
+      p.f.executions.push(execution);
+      assert.deepEqual((await stored())?.answer, null);
+      return p.host.seal(execution, {}, given).result;
+    };
+    const wrong = given !== undefined && given !== answer;
+    if (wrong) await assert.rejects(lab.run(p.f), endedBy("invalid_request"));
+    else assert.equal((await lab.run(p.f)).result.variant, "completed");
+    const { phase, traversalId, ...rest } = (await stored()) ?? assert.fail();
+    assert.equal(traversalId, p.f.start.traversalId);
+    assert.deepEqual(rest, { runId, headRevision: answer.headRevision, answer: given === answer ? answer : null });
+    // A run that ends with an error keeps its phase.
+    assert.equal(phase, wrong ? "in_turn" : "completed");
+  }
+});
+
 // Why: a disk may be slow or restart, but a file that never comes must not hold the run and its slot for ever.
 for (const file of ["journal", "summary"] as const)
   test(`a ${file} that comes late is committed, and one that never comes ends the run`, async () => {
@@ -405,6 +442,7 @@ for (const file of ["journal", "summary"] as const)
         files: {
           readJournal: async (id) => late("journal", p.host.journals.get(id)),
           readSummary: async (id) => late("summary", p.host.summaries.get(id)),
+          readAnswer: async () => undefined,
         },
       });
       if (missing === 3) assert.equal((await lab.run(p.f)).result.variant, "completed");
@@ -435,6 +473,7 @@ test("only repeated misses count as a missing file, not read errors or a break",
         return reads === 1 || reads === 18 ? undefined : p.host.journals.get(id);
       },
       readSummary: async (id) => p.host.summaries.get(id),
+      readAnswer: async () => undefined,
     },
   });
   assert.equal((await lab.run(p.f)).result.variant, "completed");
@@ -515,31 +554,46 @@ test("every repeated call gets its first answer after the run has moved on and i
     const { result } = p.host.seal(execution, { wipCommit: head });
     return turns === 2 ? lost() : result;
   };
+  const repeat = async () => {
+    assert.equal(p.f.executions.length, 2);
+    p.host.journals.clear();
+    p.host.summaries.clear();
+    known = false;
+    const repeated = [
+      "session.recordTransition.v1",
+      "session.commitTurn.v1",
+      "session.reserveTurn.v1",
+      "session.fenceAttempt.v1",
+      "session.readTurn.v1",
+    ];
+    const current = (await db.readRunState(p.context, p.f.start.runId))?.fence;
+    let adoptions = 0;
+    let commands = 0;
+    for (const { name, input, output } of [...p.answers]) {
+      if (!repeated.includes(name) || !input || typeof input !== "object") continue;
+      // A call of a replaced attempt is refused instead.
+      if ("fence" in input && !isDeepStrictEqual(input.fence, current)) continue;
+      const run: (input: unknown) => Promise<unknown> = Reflect.get(p.control, name);
+      assert.deepEqual(await run(input), output, name);
+      if ("adoption" in input) adoptions++;
+      if ("commandKey" in input) commands++;
+    }
+    assert.deepEqual([adoptions, commands], [1, 2]);
+  };
+  // The run is over then, but its last attempt still counts. After its last fence each of these calls is refused.
+  let checked: Promise<void> | undefined;
+  const fence = p.f.fakes["session.fenceAttempt.v1"];
+  assert.ok(fence);
+  p.f.fakes["session.fenceAttempt.v1"] = async (request) => {
+    if (request.variant === "stop" && turns === 2) {
+      checked ??= repeat();
+      await checked.catch(() => {});
+    }
+    return fence(request);
+  };
   await lab.run(p.f);
-  assert.equal(p.f.executions.length, 2);
-  p.host.journals.clear();
-  p.host.summaries.clear();
-  known = false;
-  const repeated = [
-    "session.recordTransition.v1",
-    "session.commitTurn.v1",
-    "session.reserveTurn.v1",
-    "session.fenceAttempt.v1",
-    "session.readTurn.v1",
-  ];
-  const current = (await db.readRunState(p.context, p.f.start.runId))?.fence;
-  let adoptions = 0;
-  let commands = 0;
-  for (const { name, input, output } of [...p.answers]) {
-    if (!repeated.includes(name) || !input || typeof input !== "object") continue;
-    // A call of a replaced attempt is refused instead.
-    if ("fence" in input && !isDeepStrictEqual(input.fence, current)) continue;
-    const run: (input: unknown) => Promise<unknown> = Reflect.get(p.control, name);
-    assert.deepEqual(await run(input), output, name);
-    if ("adoption" in input) adoptions++;
-    if ("commandKey" in input) commands++;
-  }
-  assert.deepEqual([adoptions, commands], [1, 2]);
+  assert.ok(checked);
+  await checked;
 });
 
 // Why: a cancel that arrives while a stop is under way must win, or the run stays stopped for ever.
@@ -555,7 +609,7 @@ test("a cancel during stopping is kept, and an unexplained one is refused before
   p.f.fakes["session.runTurn.v1"] = async (execution) => {
     await lab.handle(p.f).signal("session.runCommand.v1", { projectId, kind: "stop", commandKey: stop });
     await stopping.promise;
-    return completion(execution);
+    return p.host.seal(execution, { wipCommit: head }).result;
   };
   const record = p.f.fakes["session.recordTransition.v1"];
   assert.ok(record);
@@ -575,7 +629,7 @@ test("a cancel during stopping is kept, and an unexplained one is refused before
   assert.deepEqual((await events(p)).slice(-3), ["stop_authorized", "run_cancelled", "interrupt_confirmed"]);
 });
 
-// Why: the fence stays live after a clean end, so only the run's end can take the gateway away from the sandbox.
+// Why: a clean end has to take the gateway away from the sandbox, too.
 test("the token of an ended run opens nothing, and no new one can be bound", async () => {
   const p = await project(database);
   const seen: unknown[] = [];
@@ -591,7 +645,7 @@ test("the token of an ended run opens nothing, and no new one can be bound", asy
   const [token] = answer(p, "session.bindRunToken.v1");
   assert.ok(token);
   seen.push(await db.checkRunTokenBinding(p.context, token));
-  assert.deepEqual(seen, ["bound", "unbound"]);
+  assert.deepEqual(seen, ["bound", "attempt_superseded"]);
   assert.equal(await database.store.lookupRunToken(token.tokenHash), undefined);
   const next = { ...token, tokenHash: `sha256:${"9".repeat(64)}` as const };
   await assert.rejects(p.control["session.bindRunToken.v1"](next), refused("attempt_superseded"));
@@ -787,6 +841,7 @@ test("of two commits one is stored, and a new attempt lets a whole one through o
         return p.host.journals.get(id);
       },
       readSummary: async (id) => p.host.summaries.get(id),
+      readAnswer: async () => undefined,
     },
   });
   const { control } = p;

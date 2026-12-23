@@ -90,6 +90,7 @@ export function fixtureHost(t: TestContext) {
   const errors: string[] = [];
   const advice: (string | undefined)[] = [];
   const released: string[] = [];
+  const kept: string[] = [];
   const state: {
     bound?: BindRunTokenRequest;
     token?: string;
@@ -282,7 +283,7 @@ export function fixtureHost(t: TestContext) {
     },
     repository: async () => ({ path: workspace, hosts: [] }),
     skill: async () => [],
-    readLaunch: async () => ({ receipt, profileId: "profile", content: launch, validator: false }),
+    readLaunch: async () => ({ receipt, profileId: "profile", content: launch }),
     readTurn: async (input) => ({ execution: input, content: text }),
     original: async ({ originalAttemptId }) => {
       assert.equal(originalAttemptId, fence.attemptId, "another attempt held the turn");
@@ -315,6 +316,9 @@ export function fixtureHost(t: TestContext) {
     }),
     stage: async () => {
       steps.push("stage");
+    },
+    keepAnswer: async (bytes) => {
+      kept.push(Buffer.from(bytes).toString());
     },
     report: (code, next) => {
       errors.push(code);
@@ -370,6 +374,7 @@ export function fixtureHost(t: TestContext) {
     inputs,
     sandboxes,
     released,
+    kept,
     pins,
     launch,
     receipt,

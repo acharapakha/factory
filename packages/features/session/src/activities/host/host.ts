@@ -14,7 +14,7 @@ import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
 import type { Resume, SessionHostOptions } from "./bindings.ts";
 import { reportCause } from "./check-cause.ts";
 import { recover } from "./cleanup.ts";
-import { execute, interrupted } from "./execute.ts";
+import { execute, interrupted, WORKSPACE_TOOLS } from "./execute.ts";
 import { failed, failure, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
 import { journal, readJournal } from "./journal.ts";
@@ -22,7 +22,6 @@ import { removeMirrors } from "./mirrors.ts";
 import { type Prepared, prepare } from "./prepare.ts";
 import { hash, privateParent, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
-import { WORKSPACE_TOOL_NAMES } from "./workspace-tools/index.ts";
 
 /** One host slot. A teardown can interrupt a running turn even while the worker is awaiting it. */
 export async function createSessionHost(options: SessionHostOptions) {
@@ -40,10 +39,7 @@ export async function createSessionHost(options: SessionHostOptions) {
     );
     return next;
   }
-  const tools = [
-    ...host.factoryTools.map((name) => `mcp__factory__${name}`),
-    ...WORKSPACE_TOOL_NAMES.map((name) => `mcp__sandbox__${name}`),
-  ];
+  const tools = [...host.factoryTools.map((name) => `mcp__factory__${name}`), ...WORKSPACE_TOOLS];
   const checkFolder = join(tmpdir(), `factory-check-${hash(root).slice(7)}`);
   try {
     await privateParent(root);
@@ -151,10 +147,10 @@ export async function createSessionHost(options: SessionHostOptions) {
       // A call can outlive the program that made it, and what its output shows decides about the turn.
       await p.tools.endCalls();
       interrupted(signal);
-      const { result, summaryDigest, final } = await finish(host, p, request, record.journalId, events);
+      const { result, sealed: files, final } = await finish(host, p, request, record.journalId, events);
       interrupted(signal);
-      if (summaryDigest) await keepMirror(root, record.journalId);
-      await record.write(result.variant, { result, ...resumable(p) }, summaryDigest);
+      if (files.summaryDigest) await keepMirror(root, record.journalId);
+      await record.write(result.variant, { result, ...resumable(p) }, files);
       started = false;
       // What fails here is reported, and the next provision or teardown tries again.
       if (final) await cleanup(p);
@@ -190,11 +186,14 @@ export async function createSessionHost(options: SessionHostOptions) {
     implementActivity("session.provision.v1", (request) => serial(() => provision(request))),
     implementActivity("session.runTurn.v1", (request) => serial(() => runTurn(request))),
     // Control can give a turn up while it still ends here. Only its end shows whether another try is allowed.
-    implementActivity("session.readJournal.v1", (request) => {
+    implementActivity("session.readJournal.v1", async (request) => {
       const { runId, fence, originalAttemptId } = request;
       // Only a stop asks under the turn's own attempt. The activity's cancel comes with a heartbeat, so it can be late.
       if (active?.receipt.runId === runId && fence.attemptId === originalAttemptId && isCurrent(active.receipt, fence))
         executing?.abort();
+      // A sealed journal never changes again, so nobody has to wait until the turn is cleared away.
+      const sealed = await readJournal(host, request).catch(() => undefined);
+      if (sealed?.variant === "found" && sealed.phase !== "started") return sealed;
       return serial(async () => {
         try {
           return await readJournal(host, request);

@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { validateAssemblyReceipt, validateJournalRequest } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
@@ -376,6 +377,33 @@ test("a journal read during a turn that still ends waits for how it ends", async
   await Promise.all([run, ended]);
 });
 
+// Why: clearing a sandbox away can take longer than a run waits for the journal, and the turn has ended well before.
+test("a sealed journal is read while its turn is still cleared away", async (t) => {
+  const f = fixtureHost(t);
+  const clearing = Promise.withResolvers<void>();
+  const cleared = Promise.withResolvers<void>();
+  const { remove } = f.options.containers;
+  f.options.containers.remove = async (id, ...rest) => {
+    if (id === "sandbox") {
+      clearing.resolve();
+      await Promise.race([cleared.promise, setTimeout(3_000, undefined, { ref: false })]);
+    }
+    return remove(id, ...rest);
+  };
+  const a = await f.open();
+  await a.ready();
+  let over = false;
+  const run = a.run(execution).finally(() => {
+    over = true;
+  });
+  await clearing.promise;
+  const found = await a.read();
+  assert.ok(found.variant === "found");
+  assert.deepEqual([found.phase, over], ["completed", false]);
+  cleared.resolve();
+  await run;
+});
+
 // Why: the cancel of the activity comes with a heartbeat, so many seconds late. Until then the agent would work on. A
 // recovery reads under a new attempt, and may still take over a turn that finishes.
 for (const reader of ["stop", "recovery"] as const)
@@ -390,7 +418,8 @@ for (const reader of ["stop", "recovery"] as const)
     f.state.turn = async function* () {
       yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
       reading = read();
-      if (reader === "stop") await interrupted.promise;
+      // Without the end that is tested here, the turn completes and the test fails.
+      if (reader === "stop") await Promise.race([interrupted.promise, setTimeout(3_000, undefined, { ref: false })]);
       yield { type: "turn.completed", stopReason: "end" };
     };
     await a.ready();
@@ -566,37 +595,25 @@ test("host exceptions and provider diagnostics stay out of activity failures and
   }
 });
 
-// The trusted check, never the assistant's text, contributes failure observations and bounded evidence.
-for (const size of [65536, 65537]) {
-  test(`validator output bound ${size}`, async (t) => {
-    const f = fixtureHost(t);
-    const finding = {
-      logicalTurn: execution.logicalTurn,
-      checkId: "tests",
-      targetId: "target",
-      failureClass: "failed",
-      resultRef: "result",
-    };
-    f.options.facts = async () => ({
-      failureObservations: [finding],
-      stagedRequests: [],
-      validatorOutput: Buffer.alloc(size, 65),
-    });
-    const a = await f.open();
-    await a.ready();
-    if (size > 65536) {
-      await assert.rejects(a.run(execution), lost("validator_output_too_large"));
-      assert.equal(f.released.length, 1);
-    } else {
-      const result = await a.run(execution);
-      assert.equal(result.variant, "completed");
-      assert.deepEqual(result.failureObservations, [finding]);
-      assert.equal(f.released[1]?.length, size);
-      assert.deepEqual(await a.run(execution), result);
-      assert.equal(f.specs.length, 1);
-    }
-  });
-}
+// The trusted check, never the assistant's text, contributes failure observations.
+test("the result carries the failures that the host observed", async (t) => {
+  const f = fixtureHost(t);
+  const finding = {
+    logicalTurn: execution.logicalTurn,
+    checkId: "tests",
+    targetId: "target",
+    failureClass: "failed",
+    resultRef: "result",
+  };
+  f.options.facts = async () => ({ failureObservations: [finding], stagedRequests: [] });
+  const a = await f.open();
+  await a.ready();
+  const result = await a.run(execution);
+  assert.equal(result.variant, "completed");
+  assert.deepEqual(result.failureObservations, [finding]);
+  assert.deepEqual(await a.run(execution), result);
+  assert.equal(f.specs.length, 1);
+});
 
 async function callTool(f: ReturnType<typeof fixtureHost>, command: string) {
   const url = f.specs[0]?.workspaceToolsUrl;

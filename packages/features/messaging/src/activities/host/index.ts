@@ -17,8 +17,6 @@ export interface LaunchBinding {
   readonly cliDigest: Digest;
   /** Its bytes can stay the same when it only starts another program. */
   readonly cliVersion: string | undefined;
-  /** No session is assembled as a validator yet. */
-  readonly validator: false;
 }
 
 /**
@@ -54,7 +52,7 @@ export function contentReaders(files: Pick<ArtifactStore, "get">) {
         throw new Error("The assembly does not match its receipt");
       const { profileId, cliDigest, resolvedComponents } = assembly;
       const cliVersion = resolvedComponents.find(({ kind }) => kind === "cli")?.version;
-      return { receipt, content, profileId, cliDigest, cliVersion, validator: false };
+      return { receipt, content, profileId, cliDigest, cliVersion };
     },
     async readTurn(execution: TurnExecution): Promise<{ execution: TurnExecution; content: TurnContent }> {
       const content = verifyTurnContent(

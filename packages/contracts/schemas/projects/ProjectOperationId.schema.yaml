@@ -36,6 +36,7 @@ enum:
   - GetWorkContext
   - GetWorkProgress
   - GetWorkReason
+  - GetWorkReview
   - GetWorkStatus
   - HumanReport
   - IssueApprovalChallenge

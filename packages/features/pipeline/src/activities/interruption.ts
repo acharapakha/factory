@@ -7,10 +7,10 @@ import {
 } from "@acharapakha/factory-platform-db";
 
 /**
- * Why an item ends its runs without a command: its workflow failed, or its stage can't be finished. The item stores
- * its own end only after its runs have closed, so nothing stored can confirm these two.
+ * Why an item ends its runs without a command: its workflow failed, its stage can't be finished, or the stage's time
+ * is over. The item stores what follows only after its runs have closed, so nothing stored can confirm these.
  */
-const ITEM_REASONS: readonly string[] = ["unfinishable", "workflow_failed"];
+const ITEM_REASONS: readonly string[] = ["stage_time_over", "unfinishable", "workflow_failed"];
 /** An item and its tasks share this part of their names. */
 const ITEM_OR_TASK = /^(?:item-([0-9a-f]{64})|task-([0-9a-f]{64})-\d+)$/;
 

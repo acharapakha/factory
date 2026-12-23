@@ -40,9 +40,9 @@ import {
   shipStore,
 } from "@acharapakha/factory-features/ship/activities";
 import type { loadPacks } from "@acharapakha/factory-platform/packs";
-import { type ProjectContext, readItemIntake } from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readItemIntake, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
-import { type ShippingOptions, shipping } from "./shipping.ts";
+import { type ShippingOptions, shipping, writesIn } from "./shipping.ts";
 
 type Handlers = { readonly [N in ActivityName]?: ActivityHandler<N> };
 type Packs = Awaited<ReturnType<typeof loadPacks>>;
@@ -50,7 +50,7 @@ type Packs = Awaited<ReturnType<typeof loadPacks>>;
 /** A run's token must outlast its longest attempt. */
 const TOKEN_LIFETIME_MS = 24 * 60 * 60_000;
 
-export interface ControlOptions extends Omit<ShippingOptions, "workTypes"> {
+export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "writes"> {
   readonly context: ProjectContext;
   /** The broker's own connections, so a slow code host can't use up those of everything else. */
   readonly brokerContext: ProjectContext;
@@ -73,6 +73,14 @@ const clock: Clock = {
 
 /** The host wrote these on this machine. The worker only reads them. */
 function journalFiles({ dataRoot, projectId, files }: ControlOptions): JournalFiles {
+  async function stored(digest: string): Promise<unknown> {
+    const found = await files.get(projectId, digest);
+    if (!found.ok) {
+      if (found.error.kind === "not_found") return undefined;
+      throw new Error(`The file store gave no file: ${found.error.kind}`);
+    }
+    return JSON.parse(Buffer.from(found.value).toString("utf8"));
+  }
   return {
     async readJournal(journalId) {
       if (!/^journal-[0-9a-f]{64}$/.test(journalId)) throw new Error("Invalid journal ID");
@@ -83,14 +91,8 @@ function journalFiles({ dataRoot, projectId, files }: ControlOptions): JournalFi
         throw error;
       }
     },
-    async readSummary(_journalId, digest) {
-      const found = await files.get(projectId, digest);
-      if (!found.ok) {
-        if (found.error.kind === "not_found") return undefined;
-        throw new Error(`The file store gave no summary: ${found.error.kind}`);
-      }
-      return JSON.parse(Buffer.from(found.value).toString("utf8"));
-    },
+    readSummary: (_journalId, digest) => stored(digest),
+    readAnswer: stored,
   };
 }
 
@@ -123,7 +125,8 @@ export function controlActivities(options: ControlOptions): readonly Implemented
   const { catalogue, common, roles, workTypes, shippedPacks } = packs;
   const settings = { context, machineId, workTypes, defaults };
   const snapshot: AssemblyHost["snapshot"] = (identity, request) => takeSnapshot(settings, identity, request);
-  const resolver = shipping({ ...options, workTypes });
+  const writes = writesIn(workTypes, roles);
+  const resolver = shipping({ ...options, workTypes, writes });
   return [
     assessCheckInActivity,
     ingestJournalActivity,
@@ -147,6 +150,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
           ? { repository: intake.repository, baseRevision: intake.baseRevision }
           : undefined;
       },
+      reviewed: (itemId, traversalId) => readTogether(context, (read) => resolver.reviewed(itemId, traversalId, read)),
       artifacts: files,
     }),
     ...listed(
@@ -167,6 +171,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         servingBuild: build,
         closeApprovals: (itemId) => closeItemApprovals(context, itemId),
         isAccepted: acceptedLookup(context),
+        writes,
       }),
     ),
     ...approvalActivities({

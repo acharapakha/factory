@@ -22,7 +22,8 @@ criticalPaths: []
 # then names that program. Only together with approvalCode: false. Without this line it is false.
 passthrough: false
 
-# Implement a ticket and ship it after your approval. No second agent validates the work.
+# Implement a ticket and ship it after your approval. No second agent validates the work. With ticket_with_review a second
+# agent reads the finished change before you are asked. "status" shows what it says, and it decides nothing.
 workType: ticket_without_validation
 
 # The Linear teams whose tickets may be started, by their IDs.

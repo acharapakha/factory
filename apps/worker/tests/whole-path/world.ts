@@ -141,6 +141,8 @@ export class World {
   readonly turnBegun = new Events<TurnRow>();
   /** Every state a run came to, in order. */
   readonly runStates = new Events<{ readonly runId: string; readonly state: string }>();
+  /** The run of each turn that a test holds open. */
+  readonly turnStarted = new Events<Fence["runId"]>();
   /** The fake code host: one repository with one branch besides main. */
   readonly codeHost: { main: string; branch: string | null; pullRequest: "none" | "open" | "merged" } = {
     main: commit("0"),

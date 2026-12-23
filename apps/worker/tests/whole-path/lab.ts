@@ -38,7 +38,7 @@ import { HOST, PROFILE, PROVIDER } from "./run-stand-ins.ts";
 import type { Line } from "./table.ts";
 import { type ApprovalRow, type TurnRow, World } from "./world.ts";
 
-function checked<T extends string>(id: string, valid: (value: unknown) => value is T): T {
+export function checked<T extends string>(id: string, valid: (value: unknown) => value is T): T {
   assert.ok(valid(id), `${id} is not a valid ID`);
   return id;
 }
@@ -47,15 +47,15 @@ function checked<T extends string>(id: string, valid: (value: unknown) => value 
 const LIMIT_MS = 20_000;
 
 /** The type the first real tickets run with, as the ticket pack ships it. */
-function shippedType(): WorkDefinition {
-  const file = new URL("../../../../packages/packs/pack-ticket/work-types/ticket-first.yaml", import.meta.url);
+export function shippedType(name = "ticket-first"): WorkDefinition {
+  const file = new URL(`../../../../packages/packs/pack-ticket/work-types/${name}.yaml`, import.meta.url);
   const entry: unknown = parse(readFileSync(file, "utf8"));
   assert.ok(validateWorkTypePackEntry(entry));
   return entry.definition;
 }
 const WORK_TYPE = shippedType();
 
-const itemStart = (projectId: ProjectId, itemId: ItemId): WorkItemStart => ({
+export const itemStart = (projectId: ProjectId, itemId: ItemId): WorkItemStart => ({
   kind: "start",
   projectId,
   itemId,
@@ -169,6 +169,7 @@ export class Ticket {
   readonly world: World;
   readonly itemId: ItemId;
   readonly #start: WorkItemStart;
+  readonly #env: TestWorkflowEnvironment;
   readonly #client: ProjectTemporalClient;
   readonly #skipping: TimeSkippingWorkflowClient;
 
@@ -176,6 +177,7 @@ export class Ticket {
     this.world = world;
     this.itemId = start.itemId;
     this.#start = start;
+    this.#env = env;
     this.#client = clientFor(env.connection, world.projectId);
     this.#skipping = new TimeSkippingWorkflowClient({
       connection: env.connection,
@@ -227,6 +229,22 @@ export class Ticket {
       assert.fail(`still waiting after ${LIMIT_MS} ms; last calls: ${this.world.calls.slice(-6).join(", ")}`),
     );
     return Promise.race([answer, late]);
+  }
+
+  /** `asked` for an item that first waits for limits of its own: once nothing works any more, minutes are skipped. */
+  async askedAfterLimits(quietMs: number): Promise<ApprovalRow> {
+    let there = false;
+    const asked = this.asked().finally(() => {
+      there = true;
+    });
+    await Promise.race([asked, new Promise((resolve) => setTimeout(resolve, quietMs))]);
+    while (!there) await this.#env.sleep("1 minute");
+    return asked;
+  }
+
+  /** The run of the next turn that a test holds open. */
+  turnHeld(): Promise<RunId> {
+    return this.#within(this.world.turnStarted.next());
   }
 
   /** The next turn a run commits. */

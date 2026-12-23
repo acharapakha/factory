@@ -148,9 +148,10 @@ function profileFor({ profileId }: Parsed, { model, effort }: SetupInput["model"
 }
 
 type WorkTypes = Pick<Packs, "workTypes">["workTypes"];
-// A session can't be assembled for a validator yet, so a run of such a type would never finish.
-const needsValidator = ({ stageBindings }: WorkTypes[number]) =>
-  stageBindings.some(({ primaryRole }) => primaryRole === "validator");
+// A validator can review a change and say what it found. Nothing records that as the output of a stage yet, so a type
+// that requires outputs from one would never finish.
+const needsValidator = ({ definition, stageBindings }: WorkTypes[number]) =>
+  definition.requiredOutputs.length > 0 && stageBindings.some(({ primaryRole }) => primaryRole === "validator");
 
 /** Refuses a work type that no pack has or that can't run yet. */
 export function checkWorkType(name: string, workTypes: WorkTypes): void {

@@ -1,6 +1,12 @@
 import { join } from "node:path";
 import { publishedTexts } from "@acharapakha/factory-connectors/github";
-import type { ActorRef, ChangeSummary, ProjectId, WorkTypePackEntry } from "@acharapakha/factory-contracts";
+import type {
+  ActorRef,
+  ChangeSummary,
+  ProjectId,
+  RoleDefinition,
+  WorkTypePackEntry,
+} from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import {
   type BrokerResolver,
@@ -10,6 +16,7 @@ import {
   pullRequestText,
 } from "@acharapakha/factory-features/broker/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
+import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
 import type { ShipResolver } from "@acharapakha/factory-features/ship/activities";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
 import { approverStillCounts, criticalFacts } from "./critical.ts";
@@ -27,6 +34,8 @@ export interface ShippingOptions {
   };
   readonly workTypes: readonly WorkTypePackEntry[];
   readonly service: ActorRef;
+  /** Whether the agents of a stage change the repository. */
+  readonly writes: (workType: string | null | undefined, stageId: string) => boolean;
   /** Paths of the repository whose change always waits for the owner, as the project file names them. */
   readonly criticalPaths: readonly string[];
   /** Whether a program with its own login may approve what no rule calls critical. */
@@ -45,6 +54,15 @@ const REQUIRED_CHECKS: string[] = [];
 /** The same name that the run was told to use. */
 const branchOf = (itemId: string) => `factory/${itemId}`;
 
+/** Answers whether a stage's agents change the repository, by the role that its work type gives the stage. */
+export const writesIn =
+  (workTypes: readonly WorkTypePackEntry[], roles: readonly RoleDefinition[]): ShippingOptions["writes"] =>
+  (workType, stageId) => {
+    const type = workTypes.find(({ definition }) => definition.typeId === workType);
+    const role = type?.stageBindings.find((binding) => binding.stageId === stageId)?.primaryRole;
+    return roles.find(({ roleId }) => roleId === role)?.writeAccess !== "none";
+  };
+
 /**
  * What the ship gate and the broker need to know of a change. Everything comes from storage and from the files of the
  * host on this machine, and nothing from the workflow.
@@ -56,18 +74,27 @@ export function shipping({
   repository,
   workTypes,
   service,
+  writes,
   criticalPaths,
   passthrough,
-}: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts"> {
+}: ShippingOptions): BrokerResolver &
+  Pick<ShipResolver, "source" | "facts"> & {
+    /** What a review in this stage is about: the same finished change that would be shipped. */
+    reviewed(itemId: string, traversalId: string, read: Reads): ReturnType<AssemblyHost["reviewed"]>;
+  } {
   const { repoId, baseRef, connectorInstanceId, place } = repository;
   const repo = { ...place.repo, defaultBranch: baseRef };
 
-  /** The change of the last stage that ran before this traversal, and the host's sealed mirror of its commit. */
+  /**
+   * The change of the last stage that ran before this traversal, and the host's sealed mirror of its commit. A stage
+   * that only reads, such as a review, is passed over.
+   */
   async function changeOf(itemId: string | undefined, traversalId: string | undefined, read: Reads) {
     const [item, intake] = itemId ? await Promise.all([read.item(itemId), read.intake(itemId)]) : [];
     if (!itemId || !item || intake?.repository !== repoId || !intake.baseRevision) return null;
     const at = item.route.findIndex((step) => step.traversalId === traversalId);
     for (const step of item.route.slice(0, Math.max(at, 0)).reverse()) {
+      if (!writes(item.workType, step.stageId)) continue;
       const runs = await read.traversalRuns(itemId, step.traversalId);
       if (runs.length === 0) continue;
       const [run, ...others] = runs.filter(({ phase, headRevision }) => phase === "completed" && headRevision !== null);
@@ -82,7 +109,17 @@ export function shipping({
       const named = { identifier: ticket.identifier, id: record.sourceObject.sourceObjectId };
       const { uSources: ownSources } = ticket.objective.labels;
       const { baseRevision } = intake;
-      return { item, itemId, ticket: named, ownSources, summary, headRevision, baseRevision, mirrorPath: path };
+      return {
+        item,
+        itemId,
+        ticket: named,
+        ownSources,
+        summary,
+        headRevision,
+        baseRevision,
+        journalId,
+        mirrorPath: path,
+      };
     }
     return null;
   }
@@ -118,6 +155,15 @@ export function shipping({
   });
 
   return {
+    async reviewed(itemId, traversalId, read) {
+      const change = await changeOf(itemId, traversalId, read);
+      if (!change) return undefined;
+      const { headRevision, baseRevision, journalId, summary } = change;
+      return {
+        workspace: { repository: repoId, baseRevision: headRevision },
+        review: { baseRevision, diffDigest: summary.diffDigest, journalId },
+      };
+    },
     async source({ itemId, traversalId }, read) {
       const change = await changeOf(itemId, traversalId, read);
       if (!change) return null;

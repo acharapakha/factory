@@ -31,15 +31,11 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
     "account_email_required",
   );
   const binding = await host.readLaunch(structuredClone(receipt));
-  requireHost(
-    isDeepStrictEqual(receipt, binding.receipt) &&
-      binding.profileId === host.profileId &&
-      typeof binding.validator === "boolean",
-    "receipt_mismatch",
-  );
+  requireHost(isDeepStrictEqual(receipt, binding.receipt) && binding.profileId === host.profileId, "receipt_mismatch");
   const content = verifyLaunchContent(receipt, binding.content);
   requireHost(content, "launch_content_mismatch");
-  const { model, effort, sandboxImageDigest, skills, workspace } = content;
+  const { model, effort, sandboxImageDigest, skills, workspace, review } = content;
+  requireHost(workspace || !review, "launch_content_mismatch");
   requireHost(model === host.profile.model && effort === host.profile.effort, "profile_mismatch");
   const { pins, evidence } = await check.passed();
   const { containers, image, root } = host;
@@ -50,13 +46,13 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
     "image_mismatch",
   );
   requireHost((await read(attemptPath(root, receipt))) === undefined, "turn_lost");
-  const source = await localSource(host, workspace);
+  const source = await localSource(host, content);
   const proxyToken = source.hosts.length ? randomBytes(32).toString("hex") : undefined;
   requireHost(!proxyToken || host.proxy, "proxy_missing");
   const resources = new Resources(host, {
     receipt,
     image,
-    workspace: !workspace ? "none" : binding.validator ? "read_only_clone" : "isolated_clone",
+    workspace: !workspace ? "none" : review ? "read_only_clone" : "isolated_clone",
     ...(proxyToken && { proxyHash: hash(proxyToken).slice(7) }),
   });
   const { scope, operationId } = resources;

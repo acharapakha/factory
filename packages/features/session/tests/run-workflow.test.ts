@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, type TestContext, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import type { ProfileChoiceRequest, RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
-import { ApplicationFailure } from "@temporalio/workflow";
+import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
 import { at, completion, exhausted, fixture, Lab, projectId, selected, turnContentDigest } from "./harness.ts";
 
 const lab = new Lab();
@@ -398,7 +399,11 @@ test("host isolation failure is final and never binds a token", async () => {
     throw ApplicationFailure.nonRetryable("isolation", "AUTH_ISOLATION_UNSUPPORTED");
   };
   const { result } = await lab.run(f);
-  assert.deepEqual(result, { variant: "failed", runId: f.start.runId, cause: "auth_isolation_unsupported" });
+  assert.deepEqual(result, {
+    variant: "failed",
+    runId: f.start.runId,
+    cause: "auth_isolation_unsupported",
+  });
   assert.equal(bound, false);
   assert.equal(f.releases.length, 1);
 });
@@ -781,7 +786,8 @@ test("a cancel and a fence win over a resume in every order", async () => {
   }
 });
 
-// Why: a host on which the turn never ends must not keep the owner from a run that is stopped, or cancelled at once.
+// Why: a host on which the turn never ends must not keep the owner from a run that is stopped or cancelled. A cancel
+// waits just as long, because an item may go on after it, and then it matters what the agent saw.
 for (const then of ["resume", "cancel"] as const)
   test(`a stop waits for a host that never answers only up to a limit, then ${then}`, async () => {
     const f = fixture();
@@ -793,19 +799,21 @@ for (const then of ["resume", "cancel"] as const)
       // The test server skips time only while no activity runs, so the silence lies between two tries.
       throw ApplicationFailure.create({ message: "silent", nextRetryDelay: "1 day" });
     };
-    const { result } = await lab.run(f, async () => {
+    const during = async () => {
       await asked.promise;
       assert.equal(await lab.handle(f).query("runState"), "stopping");
-      const since = await lab.env.currentTimeMs();
       if (then === "resume") {
         await lab.env.sleep("3 minutes");
         assert.equal(await lab.handle(f).query("runState"), "stopped");
       }
       await command(f, then);
-      await lab.handle(f).result();
-      if (then === "cancel") assert.ok((await lab.env.currentTimeMs()) - since < 60_000, "the cancel waited");
-    });
-    assert.equal(result.variant, then === "resume" ? "completed" : "cancelled");
+    };
+    const outcome = then === "resume" ? (await lab.run(f, during)).result : await unproven(f, during);
+    assert.partialDeepStrictEqual(outcome, { variant: then === "resume" ? "completed" : "cancelled" });
+    if (then === "cancel") {
+      const { startTime, closeTime } = await lab.handle(f).describe();
+      assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 4 * 60_000, "the cancel waited too long");
+    }
     assert.equal(f.executions.length, then === "resume" ? 2 : 1);
   });
 
@@ -1167,11 +1175,7 @@ test("ignores an early successor before provider failover", async () => {
   winner(f);
   f.fakes["scheduling.chooseProfile.v1"] = async ({ fence }) =>
     fence.generation === 1 ? { ...selected, skipped: [] } : { variant: "no_eligible_profile", skipped: [] };
-  assert.deepEqual((await lab.run(f)).result, {
-    variant: "superseded",
-    cause: "failover_decided",
-    runId: f.start.runId,
-  });
+  assert.deepEqual(await unproven(f), { variant: "superseded", cause: "failover_decided", runId: f.start.runId });
 });
 
 // Why: the agent has the value, so trying again would show it again. The owner has to learn that this was the reason.
@@ -1204,6 +1208,218 @@ for (const told of ["by the turn", "by its journal only"])
     assert.equal(states(f).at(-1), "failed");
     assert.equal(f.abandonments.length, 1);
     assert.ok(f.releases.length);
+  });
+
+/** A turn that works until the run asks for its journal, which then says how the turn ended. Gives what was asked. */
+function cutOff(
+  f: Fixture,
+  journal: "shown" | "lost" | "started" | "missing" | "unreadable",
+  ends: () => Promise<void>,
+) {
+  const read = Promise.withResolvers<void>();
+  const asked: string[] = [];
+  f.fakes["session.runTurn.v1"] = async (i) => {
+    f.executions.push(i);
+    if (f.executions.length > 1) return completion(i);
+    await ends();
+    // A run that never asks ends its turn all the same, so the test fails and doesn't hang.
+    await Promise.race([read.promise, setTimeout(5_000, undefined, { ref: false })]);
+    throw new CancelledFailure("cut off");
+  };
+  f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn, originalAttemptId, fence }) => {
+    const [cut] = f.executions;
+    assert.ok(cut);
+    asked.push(f.abandonments.length ? "after the turn was given up" : "while control answers for it");
+    assert.deepEqual([originalAttemptId, fence], [cut.fence.attemptId, cut.fence]);
+    read.resolve();
+    if (journal === "unreadable") throw ApplicationFailure.nonRetryable("unreadable", "journal_unavailable");
+    if (journal === "missing") return { variant: "missing", projectId, runId, logicalTurn };
+    const { journalRef: journalId, journalDigest: digest } = completion(cut);
+    const { batchId } = cut;
+    const found = {
+      variant: "found",
+      projectId,
+      runId,
+      logicalTurn,
+      fence: cut.fence,
+      batchId,
+      journalId,
+      digest,
+    } as const;
+    if (journal === "started") return { ...found, phase: "started" };
+    const reason = journal === "shown" ? "protected_value_shown" : "interrupted";
+    const loss = { kind: "runtime_error", errorClass: "fatal", submissionPhase: "unknown", reason } as const;
+    return { ...found, phase: "lost", loss };
+  };
+  return asked;
+}
+/** Every fence that was stored. */
+function fencesOf(f: Fixture) {
+  const stored: string[] = [];
+  const fence = f.fakes["session.fenceAttempt.v1"];
+  f.fakes["session.fenceAttempt.v1"] = async (i) => {
+    assert.ok(fence);
+    const next = await fence(i);
+    stored.push(i.variant);
+    return next;
+  };
+  return stored;
+}
+const giveUp = (f: Fixture) =>
+  lab.handle(f).signal("session.runCommand.v1", { kind: "cancel", projectId, causeRef: "stage_time_over" });
+
+// Why: work may go on without a cancelled run. A value that its agent met would then be passed over in silence, so the
+// run returns its outcome only after it read a journal that names none, and stored its fence.
+for (const [journal, safe] of [
+  ["lost", true],
+  ["unreadable", false],
+  ["started", false],
+  ["missing", false],
+] as const)
+  for (const paused of [false, true])
+    test(`a run cancelled ${paused ? "after a pause " : ""}in a turn whose journal is "${journal}" ${safe ? "returns its outcome" : "fails, because it can't show that it is safe"}`, async () => {
+      const f = fixture();
+      const fences = fencesOf(f);
+      const asked = cutOff(f, journal, () => (paused ? command(f, "stop") : giveUp(f)));
+      if (paused)
+        f.hooks.transition = async (i) => {
+          if (i.toState === "stopped") await giveUp(f);
+        };
+      if (safe) assert.equal((await lab.run(f)).result.variant, "cancelled");
+      else await assert.rejects(lab.run(f), endedWith("run_end_unproven", /isn't shown/));
+      assert.deepEqual(asked, ["while control answers for it"]);
+      assert.equal(fences.at(-1), "stop");
+      assert.equal(f.executions.length, 1);
+    });
+
+for (const kind of ["stop", "cancel"] as const)
+  test(`a ${kind} in a turn that showed a protected value ends the run with that reason`, async () => {
+    const f = fixture();
+    const asked = cutOff(f, "shown", () => command(f, kind));
+    await assert.rejects(lab.run(f), endedWith("protected_value_shown", /protected value/));
+    assert.equal(asked.length, 1);
+    assert.equal(f.executions.length, 1);
+  });
+
+// Why: the item waits for this end. A call that is tried again for ever would hold it for ever, and a run that is
+// merely left alone could still write, so it is fenced first.
+for (const [name, handed] of [
+  ["messaging.bindBatch.v1", false],
+  ["session.abandonTurn.v1", true],
+] as const)
+  test(`a run cancelled while ${name} never succeeds is fenced and ends within minutes`, async () => {
+    const f = fixture();
+    const fences = fencesOf(f);
+    if (handed) cutOff(f, "lost", () => giveUp(f));
+    let calls = 0;
+    f.fakes[name] = async () => {
+      if (++calls === 1 && !handed) await giveUp(f);
+      throw new Error("no connection");
+    };
+    await assert.rejects(lab.run(f), endedWith("end_overdue", /didn't in time/));
+    const { startTime, closeTime } = await lab.handle(f).describe();
+    assert.ok(closeTime);
+    const minutes = (closeTime.getTime() - startTime.getTime()) / 60_000;
+    assert.ok(minutes >= 5 && minutes < 13, `${minutes} minutes`);
+    assert.ok(calls > 1);
+    assert.equal(fences.at(-1), "stop");
+    assert.ok(f.releases.length);
+  });
+
+// Why: nobody cancelled these runs, so without a limit of their own they would hold the item and its slot for ever.
+test("a run whose lost turn can never be given up ends within minutes", async () => {
+  const f = fixture();
+  const fences = fencesOf(f);
+  f.snapshot.values["run.max_recoveries"] = 0;
+  loseTurn(f);
+  f.fakes["session.abandonTurn.v1"] = async () => {
+    throw new Error("no connection");
+  };
+  await assert.rejects(lab.run(f), endedWith("end_overdue", /didn't in time/));
+  const { startTime, closeTime } = await lab.handle(f).describe();
+  assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 13 * 60_000);
+  assert.equal(fences.at(-1), "stop");
+});
+test("a stopped run whose slot can never be given back still answers the owner", async () => {
+  const f = fixture();
+  cutOff(f, "lost", () => command(f, "stop"));
+  const release = f.fakes["scheduling.release.v1"];
+  assert.ok(release);
+  let refused = 0;
+  f.fakes["scheduling.release.v1"] = async (i) => {
+    if (i.reason !== "interrupted") return release(i);
+    refused++;
+    throw new Error("no connection");
+  };
+  f.hooks.transition = async (i) => {
+    if (i.toState === "stopped") await command(f, "cancel");
+  };
+  assert.equal((await lab.run(f)).result.variant, "cancelled");
+  const { startTime, closeTime } = await lab.handle(f).describe();
+  assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 10 * 60_000);
+  assert.ok(refused > 1);
+});
+
+// Why: the host told of the value only once. If the run forgets it when storage fails, the owner never learns of it.
+test("a shown value stays the reason when its turn can't be recorded and its journal can't be read", async () => {
+  const f = fixture();
+  const loss = {
+    kind: "runtime_error",
+    errorClass: "fatal",
+    submissionPhase: "unknown",
+    reason: "protected_value_shown",
+  };
+  f.fakes["session.runTurn.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("lost", "turn_lost", loss);
+  };
+  f.fakes["session.readJournal.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("unreadable", "journal_unavailable");
+  };
+  f.hooks.transition = async (i) => {
+    if (i.toState === "recovering") throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+  };
+  await assert.rejects(lab.run(f), endedWith("protected_value_shown", /protected value/));
+});
+
+// Why: a run goes on in a new history after some turns, and must not forget there that one of them left no journal.
+for (const known of [true, false])
+  test(`a run cancelled in a later history ${known ? "returns its outcome" : "still knows of a turn without a journal"}`, async (t) => {
+    const lab = await ownLab(t);
+    const f = fixture();
+    f.snapshot.values["run.turns_per_history"] = 1;
+    keepWorking(f);
+    nonNative(f);
+    const last = known ? 2 : 3;
+    const asked = Promise.withResolvers<void>();
+    f.fakes["session.runTurn.v1"] = async (i) => {
+      f.executions.push(i);
+      if (f.executions.length === last) {
+        await lab.handle(f).signal("session.runCommand.v1", { kind: "cancel", projectId, causeRef: "stage_time_over" });
+        await Promise.race([asked.promise, setTimeout(5_000, undefined, { ref: false })]);
+        throw new CancelledFailure("cut off");
+      }
+      if (known || f.executions.length === 2) return completion(i, "continue");
+      const lost = { kind: "process_killed", errorClass: "transient", submissionPhase: "submitted", reason: "lost" };
+      throw ApplicationFailure.nonRetryable("lost", "turn_lost", lost);
+    };
+    f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
+      const cut = f.executions.at(-1);
+      assert.ok(cut);
+      if (f.executions.length !== last) return { variant: "missing", projectId, runId, logicalTurn };
+      asked.resolve();
+      const { journalRef: journalId, journalDigest: digest } = completion(cut);
+      const loss = {
+        kind: "runtime_error",
+        errorClass: "fatal",
+        submissionPhase: "unknown",
+        reason: "stopped",
+      } as const;
+      const turn = { projectId, runId, logicalTurn, fence: cut.fence, batchId: cut.batchId };
+      return { variant: "found", ...turn, journalId, digest, phase: "lost", loss };
+    };
+    if (known) assert.equal((await lab.run(f)).result.variant, "cancelled");
+    else await assert.rejects(lab.run(f), endedWith("run_end_unproven", /isn't shown/));
+    assert.equal(f.executions.length, last);
   });
 
 // Why: control owns the deadline decision even when its clock lags behind workflow time.
@@ -1244,8 +1460,7 @@ test("fails over when the journal host disappears", async () => {
   f.hooks.transition = async (i) => {
     if (i.toState === "recovering") lab.stopHost();
   };
-  const { result } = await lab.run(f);
-  assert.deepEqual(result, { variant: "superseded", cause: "failover_decided", runId: f.start.runId });
+  assert.deepEqual(await unproven(f), { variant: "superseded", cause: "failover_decided", runId: f.start.runId });
   assert.equal(f.executions.length, 1);
 });
 
@@ -1403,7 +1618,7 @@ test("reports recovery failure once after fresh abandonment", async () => {
     i.generation === 1
       ? provision(i)
       : { variant: "auth_isolation_unsupported", credentialIsolationEvidenceRef: "proof" };
-  assert.deepEqual((await lab.run(f)).result, { variant: "failed", cause: "recovery_exhausted", runId: f.start.runId });
+  assert.deepEqual(await unproven(f), { variant: "failed", cause: "recovery_exhausted", runId: f.start.runId });
   assert.equal(f.abandonments.length, 1);
 });
 
@@ -1451,9 +1666,9 @@ for (const cause of ["failover_decided", "auth_isolation_unsupported", "provisio
     f.hooks.transition = async (i) => {
       if (i.toState === "stopped") await command(f, "cancel");
     };
-    const { result } = await lab.run(f);
+    const outcome = await unproven(f);
     assert.ok(!states(f).includes("stopped"));
-    assert.deepEqual(result, {
+    assert.deepEqual(outcome, {
       variant: cause === "failover_decided" ? "superseded" : "failed",
       cause,
       runId: f.start.runId,
@@ -1479,13 +1694,15 @@ for (const route of ["recovery", "empty disclosure", "stop and resume"])
       if (i.toState === "stopped") await command(f, "resume");
       if (i.fromState === "stopped" && i.toState === "idle") resumed.resolve();
     };
-    const { result } = await lab.run(f, async () => {
+    const during = async () => {
       if (route !== "stop and resume") return;
       await resumed.promise;
       await lab.env.sleep("1 minute");
       if (!f.commits.length) await command(f, "cancel");
-    });
-    assert.equal(result.variant, "cancelled");
+    };
+    // Only the turn that was lost has no journal.
+    const outcome = route === "recovery" ? await unproven(f) : (await lab.run(f, during)).result;
+    assert.partialDeepStrictEqual(outcome, { variant: "cancelled" });
     assert.equal(states(f).filter((s) => s === "admitting").length, 1);
     if (route !== "stop and resume") assert.ok(states(f).includes("awaiting_approval"));
   });
@@ -1524,6 +1741,17 @@ test("rechecks an ineligible initial profile on settings activation", async () =
 });
 
 /** The run failed, and its first cause carries this code and message. */
+/** How a run ended whose lost turn left no journal, so that it can't show that work may go on without it. */
+async function unproven(f: Fixture, during?: () => Promise<void>): Promise<unknown> {
+  let details: unknown[] = [];
+  await assert.rejects(lab.run(f, during), (error) => {
+    for (let e = error; e instanceof Error; e = e.cause)
+      if (e instanceof ApplicationFailure && e.type === "run_end_unproven") details = e.details ?? [];
+    return details.length === 1;
+  });
+  return details[0];
+}
+
 function endedWith(type: string, message: RegExp) {
   return (error: unknown) => {
     assert.ok(error instanceof Error && error.name === "WorkflowFailedError", String(error));
