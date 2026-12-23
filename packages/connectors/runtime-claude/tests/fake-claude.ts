@@ -370,6 +370,8 @@ const launch: Launch = {
 appendFileSync(`${controlFile}.launches`, `${JSON.stringify(launch)}\n`);
 if (checking) {
   if (leaks("hangs")) await delay(60_000);
+  // The turns of the check with the installed login end as the scenario says.
+  if (leaks("liveScenario") && env.ANTHROPIC_BASE_URL === undefined) process.exit(await play());
   await work(JSON.stringify(JSON.parse(input)));
   process.exit(0);
 }

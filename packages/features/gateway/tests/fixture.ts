@@ -24,6 +24,8 @@ function identity() {
 const { projectId, itemId, fence } = identity();
 export const token = randomBytes(32).toString("base64url");
 const hash = digestBytes(Buffer.from(token));
+/** Stands for the runner's key and the address of the account. */
+export const held = "owner@example.invalid";
 export const superseded = randomBytes(32).toString("base64url");
 
 const schemas = new Map<string, [RegisteredSchemaId, RegisteredSchemaId]>([
@@ -128,6 +130,7 @@ export function options(current = run()) {
     },
     catalogue: [...names, "pipeline_send"].map(entry),
     scanner: { scan: async () => ok([]) },
+    protectedValues: [held],
     handlers: {
       get_work_context: async () => ok(briefing),
       pipeline_read: async () => ok({ items: [] }),

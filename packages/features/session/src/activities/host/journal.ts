@@ -69,6 +69,8 @@ async function open(root: string, journalId: string) {
   requireHost(seal(record, execution, summary) === record.digest, "journal_invalid");
   return { execution, record };
 }
+/** The run that a stored journal is of, or `undefined` when there is none under this name. */
+export const runOf = async (root: string, journalId: string) => (await open(root, journalId))?.record.runId;
 export function journal(root: string, execution: TurnExecution) {
   const { logicalTurn, fence, batchId } = execution;
   const { projectId } = logicalTurn;

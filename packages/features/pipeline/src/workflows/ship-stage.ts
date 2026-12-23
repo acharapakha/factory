@@ -13,7 +13,7 @@ import type {
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
   applyStepEvent,
-  classifyProbe,
+  judgedProbe,
   nextStep,
   type OperationPlan,
   planOperation,
@@ -219,6 +219,8 @@ async function dispatchAll(
       : leave(run, "approval_lost", escalated("approval_lost_midway", approvalId));
   };
 
+  // Why the last answer about CI was no result. The broker names it only when no check exists at all.
+  let noCi: Id | undefined;
   for (let next = nextStep(plan); next !== "done"; next = nextStep(plan)) {
     if (next === "blocked") return leave(run, "operation_stopped", escalated(`operation_${plan.tag}`, approvalId));
     // A pause holds the next step back, but not what a void means for the stage.
@@ -228,7 +230,7 @@ async function dispatchAll(
     const targetRef = proposal.steps.find((step) => step.stepId === stepId)?.targetRef;
     if (state.approval?.state !== "approved" || digest === undefined || targetRef === undefined) return lost();
     if (state.ciWaitUntil !== null && now() >= state.ciWaitUntil) {
-      return leave(run, "wait_exhausted", escalated("ci_wait_exhausted", approvalId));
+      return leave(run, "wait_exhausted", escalated(noCi ?? "ci_wait_exhausted", approvalId));
     }
     // Not `during`: a cancel must not leave between the dispatch and what is known of it.
     const dispatched = await orFailure(
@@ -253,6 +255,7 @@ async function dispatchAll(
       // Nothing was sent: CI has not finished. The same approval is asked for again until it has.
       apply(stepId, { type: "final_check_reassessment_required" });
       move(run, "ci_pending");
+      noCi = answer.recoveryRef;
       const until = state.ciWaitUntil ?? ((now() + CI_WAIT.maxMs) as Instant);
       await run.waitsForCi(until);
       const wait = Math.min(CI_WAIT.pollMs, until - now());
@@ -286,7 +289,8 @@ async function dispatchAll(
 }
 
 /**
- * Probes a dispatched step until it is verified or only the owner can say. Only an answer about it counts. A cancel
+ * Probes a dispatched step until it is verified, proved never to have happened, or only the owner can say. After such
+ * a proof the step is dispatched like the first time. Only an answer about it counts. A cancel
  * does not leave: what was sent has to be known before the item closes.
  */
 async function prove(
@@ -302,13 +306,9 @@ async function prove(
     if (receipt?.tag !== "observed" && receipt?.tag !== "reconciling") return;
     const probed = await run.finish(orNull(run.call.probeStep({ operationId, stepId, scope, from: receipt.tag })));
     const at = now();
-    // The workflow is not told the effect's settle time, so no absence counts as proof and nothing is sent twice.
+    // The broker alone judges an absence: it knows the connector's settle time and when the call was allowed to leave.
     const ours = probed !== null && (!("targetRef" in probed) || probed.targetRef === targetRef);
-    let outcome = classifyProbe(
-      ours ? probed : { code: "no_probe_of_this_target", retryable: true },
-      { absenceAuthoritativeAfter: "never" },
-      { lastDispatchAt: receipt.lastDispatchAt, observedAt: at },
-    );
+    let outcome = judgedProbe(ours ? probed : { code: "no_probe_of_this_target", retryable: true });
     if (
       receipt.tag === "reconciling" &&
       probed !== null &&

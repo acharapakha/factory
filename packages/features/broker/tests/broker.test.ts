@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import type { ChecksSummary } from "@acharapakha/factory-ports/code-host";
 import { brokerActivities } from "../src/activities/index.ts";
 import { base, fixture, head, old } from "./fakes.ts";
 
@@ -20,7 +21,7 @@ test("push, open, wait, merge and verify with one invocation per step", async ()
   await f.send("pr");
   assert.deepEqual(sends[0], {
     repo: store.source.repo,
-    branch: "work/topic",
+    branch: "factory/item",
     headSha: head,
     expectedOldSha: null,
     mirrorPath: "/checked/mirror",
@@ -141,7 +142,7 @@ test("repository allowlist, checked mirror and base branch are mandatory", async
   for (const [code, change] of [
     ["repository_not_allowed", { repo: { owner: "org", name: "other" } }],
     ["base_branch_push", { branch: "main" }],
-    ["base_branch_push", { baseBranch: "work/topic" }],
+    ["base_branch_push", { baseBranch: "factory/item" }],
     ["mirror_not_on_host", { mirror: null }],
     ["mirror_not_on_host", { mirror: { path: "/mirror", headSha: old } }],
   ] as const) {
@@ -276,9 +277,111 @@ test("drift voids the decision and records the notification without a send", asy
   }
 });
 
+// Right after the pull request was opened, the host knows no check yet. A refusal would be final, and a merge unchecked.
+test("a merge waits while no check is registered and says so", async () => {
+  const f = fixture();
+  await f.ready();
+  await f.send("push");
+  await f.send("pr");
+  f.remote.ci = "none";
+  const request = f.request("merge");
+  const waiting = await f.dispatch(request);
+  assert.partialDeepStrictEqual(waiting, { receiptState: "proposed", recoveryRef: "ci_never_started" });
+  assert.equal(f.sends.length, 2);
+  f.remote.ci = "green";
+  assert.deepEqual(await f.dispatch(request), waiting);
+  await f.send("merge");
+});
+
+const passedCheck = (name: string) =>
+  ({ name, kind: "check_run", status: "completed", conclusion: "success" }) as const;
+const checksOf = (checks: Partial<ChecksSummary>) => ({
+  status: "known" as const,
+  checks: { headSha: head, overall: "green" as const, entries: [passedCheck("test")], ...checks },
+});
+async function atMerge(requiredChecks = ["test"]) {
+  const f = fixture();
+  f.store.source.requiredChecks = requiredChecks;
+  await f.ready();
+  await f.send("push");
+  await f.send("pr");
+  return f;
+}
+
+// A required check can register after all others are done. The owner must learn which one never came.
+test("a merge waits for a required check that is not there yet and names it", async () => {
+  for (const [checks, recoveryRef] of [
+    [{ entries: [passedCheck("lint")] }, "ci_check_missing:test"],
+    [{ overall: "pending", missingRequired: ["ci-ok"] }, "ci_check_missing:ci-ok"],
+    [{ overall: "pending", missingRequired: ["Build / Größe"] }, "ci_check_missing:Build_Gr_e"],
+    [{ overall: "pending" }, undefined],
+  ] as const) {
+    const f = await atMerge();
+    f.remote.facts.checks_on_head = checksOf(checks);
+    const waiting = await f.dispatch(f.request("merge"));
+    assert.equal(waiting.receiptState, "proposed");
+    assert.equal(waiting.recoveryRef, recoveryRef);
+    assert.equal(f.sends.length, 2);
+    delete f.remote.facts.checks_on_head;
+    await f.send("merge");
+  }
+});
+
+// Waiting for one check is pointless when another has already said no.
+test("a failed required check refuses the merge although another one is missing", async () => {
+  const f = await atMerge(["test", "late"]);
+  f.remote.facts.checks_on_head = checksOf({ entries: [{ ...passedCheck("test"), conclusion: "skipped" }] });
+  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
+});
+
+// Between the final check and the merge a check can register. The host refuses then without saying why.
+test("a refused merge keeps its approval only while the checks are awaited", async () => {
+  for (const [after, kind, state] of [
+    [{ overall: "pending", missingRequired: ["ci-ok"] }, "precondition_failed", "proposed"],
+    [{ overall: "pending" }, "precondition_failed", "proposed"],
+    [{}, "precondition_failed", "denied"],
+    [{ overall: "failed" }, "precondition_failed", "denied"],
+    [{ overall: "pending" }, "conflict", "denied"],
+  ] as const) {
+    const f = await atMerge();
+    const { mergePr } = f.host;
+    f.host.mergePr = async () => {
+      f.remote.facts.checks_on_head = checksOf(after);
+      return kind === "conflict"
+        ? { ok: false, error: { kind, resource: "merge", reason: "changed" } }
+        : { ok: false, error: { kind, reason: "github_refused_write", expected: "a", actual: "b" } };
+    };
+    const request = f.request("merge");
+    const answer = await f.dispatch(request);
+    assert.equal(answer.receiptState, state);
+    assert.deepEqual(await f.dispatch(request), answer);
+    assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
+    f.host.mergePr = mergePr;
+    delete f.remote.facts.checks_on_head;
+    if (state === "proposed") await f.send("merge");
+    else assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
+    assert.equal(f.sends.length, state === "proposed" ? 3 : 2);
+  }
+});
+
+// Each refused call costs one of the step's attempts, so refusals can't go on without end.
+test("a merge refused too often goes to the owner", async () => {
+  const f = await atMerge();
+  f.host.mergePr = async () => {
+    f.remote.facts.checks_on_head = checksOf({ overall: "pending" });
+    return { ok: false, error: { kind: "precondition_failed", reason: "refused", expected: "a", actual: "b" } };
+  };
+  const answers: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    delete f.remote.facts.checks_on_head;
+    answers.push((await f.dispatch(f.request("merge"))).receiptState);
+  }
+  assert.deepEqual(answers, ["proposed", "proposed", "denied"]);
+});
+
 // Only pending checks on the approved head justify waiting.
-test("red, missing or wrong-head CI refuses merge and a moved branch or edited PR voids approval", async () => {
-  for (const field of ["failed", "none", "checksHead", "branch", "body"] as const) {
+test("red or wrong-head CI refuses merge and a moved branch or edited PR voids approval", async () => {
+  for (const field of ["failed", "checksHead", "branch", "body"] as const) {
     const f = fixture();
     await f.ready();
     await f.send("push");
@@ -286,7 +389,7 @@ test("red, missing or wrong-head CI refuses merge and a moved branch or edited P
     if (field === "checksHead") f.remote.checksHead = old;
     if (field === "branch") f.remote.facts.ref_state = { status: "known", state: "present", sha: old };
     if (field === "body") f.remote.bodyDigest = digest("edit");
-    if (field === "none" || field === "failed") f.remote.ci = field;
+    if (field === "failed") f.remote.ci = field;
     assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied", field);
     assert.equal(f.store.grant?.state.tag, field === "branch" || field === "body" ? "voided" : "approved");
     assert.equal(f.sends.length, 2);

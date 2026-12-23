@@ -102,6 +102,29 @@ export async function readMailbox(ctx: ProjectContext, input: C.BatchRequest) {
   });
 }
 
+/** What the live attempt was given to run in this turn. A turn with bound messages is refused: none are delivered yet. */
+export async function readPresentation(ctx: ProjectContext, input: C.BatchRequest) {
+  const request = structuredClone(input);
+  if (!C.validateBatchRequest(request)) invalid("turn");
+  const { logicalTurn, fence } = request;
+  return repository(ctx).run(async (tx) => {
+    await reserved(tx, ctx.projectId, logicalTurn, fence, { shared: true, sealed: true });
+    const [bound] = await tx.query(sql.binding, ...key(logicalTurn));
+    if (bound?.batch.variant !== "objective_only" || !bound.objectiveDigest)
+      invalid("the turn has no stored objective");
+    const { batchId, objectiveRef, possiblySeen } = bound.batch;
+    const abandoned = await tx.query(sql.abandonedSlots, logicalTurn.assignmentId);
+    return {
+      batchId,
+      objectiveRef,
+      possiblySeen,
+      deliveryIds: [],
+      turnContentDigest: bound.objectiveDigest,
+      abandonedStagedRequests: abandoned.map((row) => row.request.requestIdentity),
+    };
+  });
+}
+
 /** No redirect, hold or bounce exists yet. Refuse before any statement could meet the one-delivery key. */
 export async function redirectDelivery(_ctx: ProjectContext, _request: C.RedirectRequest): Promise<never> {
   return invalid("redirects are not supported yet");

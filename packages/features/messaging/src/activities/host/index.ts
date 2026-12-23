@@ -1,5 +1,6 @@
 import {
   type AssemblyReceipt,
+  type Digest,
   type LaunchContent,
   type TurnContent,
   type TurnExecution,
@@ -12,6 +13,8 @@ export interface LaunchBinding {
   readonly receipt: AssemblyReceipt;
   readonly content: LaunchContent;
   readonly profileId: string;
+  /** The program that the approved release names. */
+  readonly cliDigest: Digest;
   /** No session is assembled as a validator yet. */
   readonly validator: false;
 }
@@ -47,7 +50,7 @@ export function contentReaders(files: Pick<ArtifactStore, "get">) {
         assembly.provider !== provider
       )
         throw new Error("The assembly does not match its receipt");
-      return { receipt, content, profileId: assembly.profileId, validator: false };
+      return { receipt, content, profileId: assembly.profileId, cliDigest: assembly.cliDigest, validator: false };
     },
     async readTurn(execution: TurnExecution): Promise<{ execution: TurnExecution; content: TurnContent }> {
       const content = verifyTurnContent(

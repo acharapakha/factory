@@ -675,6 +675,35 @@ function collectClassicBypassActors(classic: Record<string, unknown>, out: Set<s
   return true;
 }
 
+/** The names a `required_status_checks` rule or a classic protection asks for. */
+function requiredNames(source: unknown): string[] {
+  if (!record(source)) return [];
+  const { contexts, checks, required_status_checks: rule } = source;
+  return [contexts, checks, rule]
+    .flatMap((list: unknown): unknown[] => (Array.isArray(list) ? list : []))
+    .map((entry) => (record(entry) ? entry.context : entry))
+    .filter(isNonEmptyString);
+}
+
+/**
+ * The checks the host requires before a merge into `branch`, read without administration rights. What can't be read
+ * is left out: the host enforces its own rules, so a name missing here can cost a refusal but never let a merge pass.
+ */
+async function fetchRequiredChecks(session: ReadSession, branch: string): Promise<readonly string[]> {
+  const path = encodeRefPath(branch);
+  const [rules, classic] = await Promise.all([
+    session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`),
+    session.get(`${session.repoUrl}/branches/${path}`),
+  ]);
+  const names = (rules.ok ? rules.value : [])
+    .flatMap((page): unknown[] => (Array.isArray(page) ? page : []))
+    .flatMap((rule) => (record(rule) && rule.type === "required_status_checks" ? requiredNames(rule.parameters) : []));
+  const body = classic.ok ? classic.value.body : null;
+  if (record(body) && body.name === branch && record(body.protection))
+    names.push(...requiredNames(body.protection.required_status_checks));
+  return [...new Set(names)];
+}
+
 async function fetchBranchProtection(
   session: ReadSession,
   owner: string,
@@ -742,11 +771,7 @@ async function fetchBranchProtection(
 
     if (rule.type === "required_status_checks" && record(rule.parameters)) {
       if (rule.parameters.strict_required_status_checks_policy === true) strictRequiredStatusChecks = true;
-      if (Array.isArray(rule.parameters.required_status_checks)) {
-        for (const check of rule.parameters.required_status_checks) {
-          if (record(check) && isNonEmptyString(check.context)) requiredChecks.add(check.context);
-        }
-      }
+      for (const context of requiredNames(rule.parameters)) requiredChecks.add(context);
     }
     if (rule.type === "pull_request") {
       requirePullRequest = true;
@@ -794,16 +819,7 @@ async function fetchBranchProtection(
     if (!collectClassicBypassActors(classic, bypassActorIds)) return unknownFact("upstream_error");
     if (record(classic.required_status_checks)) {
       if (classic.required_status_checks.strict === true) strictRequiredStatusChecks = true;
-      if (Array.isArray(classic.required_status_checks.contexts)) {
-        for (const ctx of classic.required_status_checks.contexts) {
-          if (isNonEmptyString(ctx)) requiredChecks.add(ctx);
-        }
-      }
-      if (Array.isArray(classic.required_status_checks.checks)) {
-        for (const check of classic.required_status_checks.checks) {
-          if (record(check) && isNonEmptyString(check.context)) requiredChecks.add(check.context);
-        }
-      }
+      for (const context of requiredNames(classic.required_status_checks)) requiredChecks.add(context);
     }
     if (record(classic.required_pull_request_reviews)) {
       requirePullRequest = true;
@@ -825,9 +841,53 @@ async function fetchBranchProtection(
   };
 }
 
+type SuitesOutcome =
+  | { readonly ok: true; readonly completed: boolean; readonly state: string }
+  | { readonly ok: false; readonly fact: CodeHostUnknownFact };
+
+/**
+ * A job that waits for others gets its check run only when they are done, so between two jobs all known runs can be
+ * finished and successful. The suite stays open until its last job. Some apps never start the suite they are given;
+ * one without any run is therefore left out.
+ */
+async function fetchSuites(session: ReadSession, sha: string): Promise<SuitesOutcome> {
+  const failed = (reason: CodeHostUnknownFactReason) => ({ ok: false, fact: unknownFact(reason) }) as const;
+  const res = await session.getPages(`${session.repoUrl}/commits/${sha}/check-suites?per_page=100`);
+  if (!res.ok) return failed(mapErrorReason(res.error, "truncated_checks"));
+  const seen = new Set<number>();
+  const started: string[] = [];
+  let completed = true;
+  let total: number | undefined;
+  for (const page of res.value) {
+    if (!record(page) || !isNonNegativeInt(page.total_count) || !Array.isArray(page.check_suites))
+      return failed("upstream_error");
+    total ??= page.total_count;
+    if (total !== page.total_count) return failed("upstream_error");
+    for (const suite of page.check_suites) {
+      if (
+        !record(suite) ||
+        !isPositiveInt(suite.id) ||
+        seen.has(suite.id) ||
+        !entity(suite, session.repoUrl, `/check-suites/${suite.id}`) ||
+        suite.head_sha !== sha ||
+        (suite.status !== null && typeof suite.status !== "string") ||
+        !isNonNegativeInt(suite.latest_check_runs_count)
+      )
+        return failed("upstream_error");
+      seen.add(suite.id);
+      if (suite.latest_check_runs_count === 0) continue;
+      if (suite.status !== "completed") completed = false;
+      started.push([suite.id, suite.status, suite.latest_check_runs_count].join());
+    }
+  }
+  if (seen.size !== total)
+    return failed(total !== undefined && seen.size < total ? "truncated_checks" : "upstream_error");
+  return { ok: true, completed, state: started.sort().join(";") };
+}
+
 async function fetchChecksOnHead(
   session: ReadSession,
-  target: Pick<CodeHostLiveFactsTarget, "repo" | "effectClass" | "headSha">,
+  target: Pick<CodeHostLiveFactsTarget, "repo" | "effectClass" | "headSha" | "baseBranch">,
   evidenceIds?: (number | null)[],
 ): Promise<ChecksOnHeadFact> {
   if (target.headSha === undefined) {
@@ -841,6 +901,8 @@ async function fetchChecksOnHead(
   const { owner, name } = target.repo;
   const sha = target.headSha;
 
+  const suites = await fetchSuites(session, sha);
+  if (!suites.ok) return suites.fact;
   const runsRes = await session.getPages(`${session.repoUrl}/commits/${sha}/check-runs?per_page=100`);
   if (!runsRes.ok) return unknownFact(mapErrorReason(runsRes.error, "truncated_checks"));
 
@@ -950,8 +1012,20 @@ async function fetchChecksOnHead(
     overall = "green";
   }
 
-  if (overall === "green" && !statusGreen) return unknownFact("upstream_error");
-  return { status: "known", checks: { headSha: sha, overall, entries } };
+  if (overall !== "green") return { status: "known", checks: { headSha: sha, overall, entries } };
+  if (!statusGreen) return unknownFact("upstream_error");
+  // The runs were read between two reads of the suites. Only if nothing moved meanwhile are they all there is.
+  const after = await fetchSuites(session, sha);
+  if (!after.ok) return after.fact;
+  if (!suites.completed || after.state !== suites.state)
+    return { status: "known", checks: { headSha: sha, overall: "pending", entries } };
+  const { effectClass, baseBranch } = target;
+  const required =
+    effectClass === "merge" && baseBranch !== undefined ? await fetchRequiredChecks(session, baseBranch) : [];
+  const missingRequired = required.filter((context) => !entries.some((e) => e.name === context));
+  return missingRequired.length
+    ? { status: "known", checks: { headSha: sha, overall: "pending", entries, missingRequired } }
+    : { status: "known", checks: { headSha: sha, overall, entries } };
 }
 
 async function fetchPrState(session: ReadSession, target: CodeHostLiveFactsTarget): Promise<PrStateFact> {
@@ -1203,7 +1277,7 @@ async function readFacts(
       fetchIntegrations(session, owner, repo_visibility, orgInstallations),
       fetchTriggersExecutor(session, subject, baseBranch, defaultBranch, ref_state, lookup),
       fetchBranchProtection(session, owner, name, protectionBranch, repo_visibility, ref_state),
-      fetchChecksOnHead(session, subject),
+      fetchChecksOnHead(session, baseBranch === undefined ? subject : { ...subject, baseBranch }),
       fetchPrState(session, target),
       fetchHeadIncludesBase(session, subject, baseBranch, baseRefLookup, runner),
     ]);

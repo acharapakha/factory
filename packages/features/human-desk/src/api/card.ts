@@ -107,8 +107,10 @@ function describe(op: Operation, summary: ChangeSummary, checks: StepScopeFacts[
       ? `2. Open a pull request into ${quoted(op.baseBranch)}.`
       : `2. Update pull request #${openPr} into ${quoted(op.baseBranch)}.`,
     `3. Merge it into ${quoted(op.baseBranch)} at ${op.baseRevision} (method: ${op.mergeMethod}).`,
-    `Checks before the merge: ${names.length ? `these must pass: ${names.map(quoted).join(", ")}` : "every check on the commit must pass"}.`,
+    `Checks before the merge: ${names.length ? `these must pass: ${names.map(quoted).join(", ")}` : "at least one must pass"}. No check may fail or still be running. Others may be skipped or neutral.`,
     `Checks now: ${checks ? CHECKS[checks.status] : "unknown"}.`,
+    // The check before the push gets no list for any of these yet, so it can't find them.
+    "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
     // No work type with a validating agent can reach this gate yet.
     "No second agent checked this change. Only you and the repository's checks stand before the merge.",
   ].join("\n");

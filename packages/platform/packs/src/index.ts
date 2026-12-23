@@ -66,6 +66,10 @@ export async function loadPacks(root = new URL("../../../../", import.meta.url))
     shippedPacks: packs.map((pack) => pack.shipped),
     roles: packs.flatMap(({ roles }) => roles),
     workTypes: packs.flatMap(({ workTypes }) => workTypes),
+    /** Each work type with the pack it comes from, as the release pins it. */
+    packedWorkTypes: packs.flatMap(({ shipped: { packId }, workTypes }) =>
+      workTypes.map((entry) => ({ packId, entry })),
+    ),
     catalogue: tools.filter(validateToolCatalogueEntry),
   };
 }

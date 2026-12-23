@@ -149,6 +149,11 @@ export const foreignOwner = declare<[string, string], boolean>(
   () => true,
 );
 export const storedSetup = declare<[], StoredSetup>("private", `${read} for update`, stored);
+export const everStarted = declare<[], boolean>(
+  "private",
+  "select from (select from public.intakes union all select from public.items_projection) as started limit 1",
+  () => true,
+);
 export const saveSetup = declare<[string, string, string], void>(
   "private",
   `insert into public.project_setups values ($1,$2,decode($3,'hex'),null,null,null,clock_timestamp())

@@ -2,7 +2,7 @@
 
 import type { EffectDeclaration, FinalCheck, ProbeFailure, ProbeResult } from "@acharapakha/factory-contracts";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
-import { DEFAULT_BUDGET } from "./budget.ts";
+import { DEFAULT_BUDGET, later } from "./budget.ts";
 import type { StepKey } from "./effects.ts";
 import type { OperationPlan } from "./operation.ts";
 
@@ -37,28 +37,44 @@ function settleMs(after: string): number | null {
   return Number(amount) * UNIT_MS[unit];
 }
 
-/**
- * What a probe result means for the step. An absence is authoritative only when the probe says so, the
- * effect class declares a settle time other than `never`, and that time has passed since the last dispatch.
- * A probe that could not observe is never an absence.
- */
-export function classifyProbe(
-  result: ProbeResult | ProbeFailure,
+/** When an absence of the effect dispatched at `lastDispatchAt` starts to count as proof, or null for never. */
+export function absenceSettlesAt(
   declaration: Pick<EffectDeclaration, "absenceAuthoritativeAfter">,
-  timing: ProbeTiming,
-): ProbeOutcome {
+  lastDispatchAt: Instant,
+): Instant | null {
+  const settle = settleMs(declaration.absenceAuthoritativeAfter);
+  return settle === null ? null : later(lastDispatchAt, settle);
+}
+
+/**
+ * What a probe result means for the step when whoever answered has already judged the absence. A probe that
+ * could not observe is never an absence.
+ */
+export function judgedProbe(result: ProbeResult | ProbeFailure): ProbeOutcome {
   if (!("variant" in result)) return "probe_absent_nonauth_or_unavailable";
   switch (result.variant) {
     case "present_matching":
       return "probe_present_matching";
     case "present_conflicting":
       return "probe_present_conflicting";
-    case "absent": {
-      const settle = settleMs(declaration.absenceAuthoritativeAfter);
-      const settled = settle !== null && timing.observedAt - timing.lastDispatchAt >= settle;
-      return result.authoritative && settled ? "probe_absent_authoritative" : "probe_absent_nonauth_or_unavailable";
-    }
+    case "absent":
+      return result.authoritative ? "probe_absent_authoritative" : "probe_absent_nonauth_or_unavailable";
   }
+}
+
+/**
+ * Judges what the connector's probe found. An absence is authoritative only when the probe says so, the
+ * effect class declares a settle time other than `never`, and that time has passed since the last dispatch.
+ */
+export function classifyProbe(
+  result: ProbeResult | ProbeFailure,
+  declaration: Pick<EffectDeclaration, "absenceAuthoritativeAfter">,
+  timing: ProbeTiming,
+): ProbeOutcome {
+  const outcome = judgedProbe(result);
+  if (outcome !== "probe_absent_authoritative") return outcome;
+  const settlesAt = absenceSettlesAt(declaration, timing.lastDispatchAt);
+  return settlesAt !== null && timing.observedAt >= settlesAt ? outcome : "probe_absent_nonauth_or_unavailable";
 }
 
 /**

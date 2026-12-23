@@ -69,6 +69,18 @@ test("starts and shuts down cleanly", { timeout: 5000 }, async (t) => {
   await assert.rejects(fetch(`${baseUrl}/versions`));
 });
 
+// Why: the public address already answers when a later part fails. Left open, it would look like a working service.
+test("a start that fails half-way ends the process and frees its address", { timeout: 10_000 }, () => {
+  const { status, stderr } = spawnSync(process.execPath, ["src/main.ts"], {
+    cwd,
+    env: { FACTORY_API_PORT: "0", FACTORY_MCP_PORT: "0" },
+    encoding: "utf8",
+    timeout: 5_000,
+  });
+  assert.equal(status, 1, stderr);
+  assert.match(stderr, /^API stopped\. /);
+});
+
 test("shuts down with idle and active connections and handles a repeated signal", { timeout: 5000 }, async (t) => {
   const { child, closed, baseUrl } = await listening(t);
   const idle = await openConnection(t, baseUrl);

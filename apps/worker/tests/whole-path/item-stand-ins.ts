@@ -102,19 +102,6 @@ export const assessStage: StandIn<"pipeline.assessStage.v1"> = (world: World) =>
   return { variant: "passed", evidence: { ...stage, assessmentRef: row.assessmentRef, outputs: [], checkpoints: [] } };
 };
 
-export const releaseLeases: StandIn<"lease.release.v1"> =
-  (world: World) =>
-  async ({ runId }) => {
-    world.known(world.runs.get(runId ?? ""), `run ${runId}`);
-    return {
-      releasedLeaseIds: [],
-      alreadyReleasedLeaseIds: [],
-      heldForVerificationLeaseIds: [],
-      cancelledRequestIds: [],
-      quarantinedResourceIds: [],
-    };
-  };
-
 /** The ship operation for the run's commit on the present base, which its key and digest are of. */
 export const planShip: StandIn<"gate.planShip.v1"> =
   (world: World) =>

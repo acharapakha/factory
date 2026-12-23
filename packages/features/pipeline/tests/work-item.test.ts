@@ -13,6 +13,7 @@ import type {
   RunStart,
   TransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
+import { activityInfo } from "@temporalio/activity";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { WORK_ITEM_CURSOR_QUERY, type WorkflowCursor, type WorkItemSnapshot } from "../src/workflows/index.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -95,6 +96,25 @@ describe("WorkItemWorkflow", () => {
         assert.partialDeepStrictEqual(records(item), [NEVER_RAN]);
         assert.equal(item.calls.length, 1);
       });
+    });
+
+    // Why: a first copy of a large repository takes many minutes. A try that is given up meanwhile starts it again and
+    // again, and without a heartbeat a killed worker would be noticed only when all that time is over.
+    test("the admission has the time that two Git steps take, and shows that it is alive", async () => {
+      let given: { total: number; silent: number | undefined } | undefined;
+      const admit = async () => {
+        const { startToCloseTimeoutMs, heartbeatTimeoutMs } = activityInfo();
+        given = { total: startToCloseTimeoutMs, silent: heartbeatTimeoutMs };
+        return { variant: "admit" } as const;
+      };
+      await lab.item(
+        { stagePlans: { build: stage(task("t1")) } },
+        { "intake.prepareAdmission.v1": admit },
+        async (item) => {
+          await item.result();
+        },
+      );
+      assert.deepEqual(given, { total: 1_800_000, silent: 60_000 });
     });
 
     // Why: one item is open in a project at a time. One that failed before it ran would keep every ticket from starting.

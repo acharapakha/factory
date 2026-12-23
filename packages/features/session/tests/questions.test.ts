@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { createServer, request } from "node:http";
+import { connect } from "node:net";
+import { type TestContext, test } from "node:test";
+import { StorageRefusal } from "@acharapakha/factory-platform-db";
+import { aFence } from "@acharapakha/factory-testkit";
+import { liveAnswers } from "../src/activities/host/index.ts";
+import { type HostQuestions, serveHostQuestions } from "../src/api/index.ts";
+import { execution, hash, scope } from "./host-fixture.ts";
+
+const { fence } = execution;
+const key = randomBytes(32).toString("base64url");
+const labels = { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] };
+const identity = { logicalTurn: execution.logicalTurn, publicationSlot: 0 };
+const bind = {
+  projectId: scope.projectId,
+  fence,
+  assemblyDigest: hash("assembly"),
+  tokenHash: hash("token"),
+} as const;
+const journal = {
+  projectId: scope.projectId,
+  runId: fence.runId,
+  logicalTurn: execution.logicalTurn,
+  originalAttemptId: fence.attemptId,
+  fence,
+};
+const origin = { batchId: execution.batchId, turnContentDigest: execution.turnContentDigest };
+const policy = { protectedPaths: ["**/policy/**"], labels, branch: "factory/item" };
+
+async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerMs = 5_000) {
+  const asked: string[] = [];
+  const host: HostQuestions = {
+    binding: async () => "bound",
+    original: async () => origin,
+    policy: async () => policy,
+    turn: async () => execution,
+    staged: async () => [identity],
+    ended: async ({ runIds }) => runIds.slice(0, 1),
+    ...change,
+  };
+  const noting = <Q, A>(name: string, answer: (question: Q) => Promise<A>) => {
+    return (question: Q) => {
+      asked.push(name);
+      return answer(question);
+    };
+  };
+  const server = await serveHostQuestions(
+    {
+      binding: noting("binding", host.binding),
+      original: noting("original", host.original),
+      policy: noting("policy", host.policy),
+      turn: noting("turn", host.turn),
+      staged: noting("staged", host.staged),
+      ended: noting("ended", host.ended),
+    },
+    key,
+    0,
+    { headers: 5_000, request: 5_000, answer: answerMs },
+  );
+  t.after(() => server.close());
+  return { ...server, asked, live: liveAnswers({ url: server.url, key }) };
+}
+const post = (url: string, body: unknown, headers: Record<string, string> = {}) =>
+  fetch(url, {
+    method: "POST",
+    headers: { authorization: `Bearer ${key}`, ...headers },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+    signal: AbortSignal.timeout(4_000),
+  });
+
+// Why: the host's checks of the live run are only as good as the answers that reach it.
+test("the host gets the answers of the store", async (t) => {
+  const { live } = await open(t);
+  assert.equal(await live.binding(bind), "bound");
+  assert.deepEqual(await live.original(journal), origin);
+  assert.deepEqual(await live.policy(execution), policy);
+  assert.deepEqual(await live.turn({ ...execution, batchId: "other" }), execution);
+  assert.deepEqual(await live.staged(execution), [identity]);
+  const runIds = [fence.runId, aFence({ runId: "other" }).runId];
+  assert.deepEqual(await live.ended({ projectId: scope.projectId, runIds }), [fence.runId]);
+});
+
+// Why: every program of this machine can reach the port, also one that an agent started.
+test("nothing is asked for a caller without the key, from a web page or with another host name", async (t) => {
+  const { url, asked } = await open(t);
+  const path = `${url}/host/v1/binding`;
+  assert.equal((await fetch(path, { method: "POST", body: JSON.stringify(bind) })).status, 401);
+  assert.equal((await post(path, bind, { authorization: `Bearer ${key.slice(1)}A` })).status, 401);
+  assert.equal((await post(path, bind, { origin: "http://127.0.0.1" })).status, 403);
+  const other = await new Promise<number | undefined>((resolve, reject) => {
+    const headers = { host: "example.invalid", authorization: `Bearer ${key}` };
+    request(path, { method: "POST", headers }, (reply) => resolve(reply.resume().statusCode))
+      .on("error", reject)
+      .end(JSON.stringify(bind));
+  });
+  assert.equal(other, 403);
+  // `fetch` can't send two. Node keeps the first of them, so the second would go unseen.
+  const { host, port } = new URL(url);
+  const socket = connect(Number(port), "127.0.0.1");
+  const body = JSON.stringify(bind);
+  socket.end(
+    `POST /host/v1/binding HTTP/1.1\r\nHost: ${host}\r\nHost: example.invalid\r\nAuthorization: Bearer ${key}\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+  );
+  let twice = "";
+  for await (const chunk of socket) twice += String(chunk);
+  assert.match(twice, /^HTTP\/1\.1 403 /);
+  assert.deepEqual(asked, []);
+});
+
+// Why: the address answers six questions. Anything else, or a flood, must end before the store.
+test("unknown paths, other methods, malformed and oversized questions are refused", async (t) => {
+  const { url, asked } = await open(t);
+  assert.equal((await post(`${url}/host/v1/tokens`, execution)).status, 400);
+  assert.equal((await post(`${url}/`, bind)).status, 404);
+  const get = await fetch(`${url}/host/v1/binding`, { headers: { authorization: `Bearer ${key}` } });
+  assert.equal(get.status, 404);
+  assert.equal((await post(`${url}/host/v1/binding`, "{")).status, 400);
+  assert.equal((await post(`${url}/host/v1/binding`, { ...bind, extra: 1 })).status, 400);
+  const runs = { projectId: scope.projectId, runIds: [fence.runId] };
+  for (const wrong of [
+    { ...runs, extra: 1 },
+    { ...runs, runIds: [""] },
+    { ...runs, runIds: Array(101).fill("r") },
+  ])
+    assert.equal((await post(`${url}/host/v1/ended`, wrong)).status, 400);
+  const large = await post(`${url}/host/v1/binding`, "x".repeat(300_000)).then(
+    ({ status }) => status,
+    () => 413, // The server may close the connection while the body is still on its way.
+  );
+  assert.equal(large, 413);
+  assert.deepEqual(asked, []);
+});
+
+// Why: a lost attempt must hear that it lost, and a failure of the store must not look like an answer or leak its text.
+test("a superseded attempt is told so, and any other failure is no answer", async (t) => {
+  const { live, url } = await open(t, {
+    policy: async () => {
+      throw new StorageRefusal("attempt_superseded");
+    },
+    original: async () => {
+      throw new Error("secret row");
+    },
+  });
+  await assert.rejects(live.policy(execution), { message: "attempt_superseded" });
+  await assert.rejects(live.original(journal), { message: "no_live_answer" });
+  const reply = await post(`${url}/host/v1/original`, journal);
+  assert.deepEqual([reply.status, await reply.text()], [503, ""]);
+});
+
+// Why: the host takes "never given a batch" as leave to run the turn. A refusal or a lost answer that looked the same
+// would run a finished turn again.
+test("only an explicit answer says that a turn was never given a batch", async (t) => {
+  const none = await open(t, { original: async () => undefined });
+  assert.equal(await none.live.original(journal), undefined);
+  const refused = await open(t, {
+    original: async () => {
+      throw new StorageRefusal("attempt_superseded");
+    },
+  });
+  await assert.rejects(refused.live.original(journal), { message: "attempt_superseded" });
+  const server = createServer((_request, reply) => reply.end("{}")).listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const { original } = liveAnswers({ url: `http://127.0.0.1:${address.port}`, key });
+  await assert.rejects(original(journal), { message: "no_live_answer" });
+});
+
+// Why: a rule that was cut or changed on its way would let a push touch a protected file.
+test("an answer that is too long or no UTF-8 is no answer", async (t) => {
+  const long = await open(t, { policy: async () => ({ ...policy, protectedPaths: ["x".repeat(300_000)] }) });
+  assert.equal((await post(`${long.url}/host/v1/policy`, execution)).status, 503);
+  const text = Buffer.from(JSON.stringify({ answer: { ...policy, protectedPaths: ["privat?/**"] } }));
+  text[text.indexOf("?")] = 0xff;
+  const large = Buffer.from(JSON.stringify({ answer: { ...policy, branch: "x".repeat(300_000) } }));
+  for (const body of [text, large]) {
+    const server = createServer((_request, reply) => reply.end(body)).listen(0, "127.0.0.1");
+    t.after(() => server.close());
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const live = liveAnswers({ url: `http://127.0.0.1:${address.port}`, key });
+    await assert.rejects(live.policy(execution), { message: "no_live_answer" });
+  }
+});
+
+// Why: a host that went on without an answer could let a stopped agent work on.
+test("the host gets an error when nobody answers, the answer is late or it is not one", async (t) => {
+  const gone = await open(t);
+  await gone.close();
+  await assert.rejects(gone.live.binding(bind), { message: "no_live_answer" });
+  const slow = await open(t, { binding: () => new Promise(() => {}) }, 20);
+  // The address itself has to give up. The host would wait longer.
+  assert.equal((await post(`${slow.url}/host/v1/binding`, bind)).status, 503);
+  await assert.rejects(slow.live.binding(bind), { message: "no_live_answer" });
+  const empty = await open(t, { policy: async () => ({ ...policy, protectedPaths: [] }) });
+  await assert.rejects(empty.live.policy(execution), { message: "no_live_answer" });
+  for (const url of ["http://example.invalid:80", "http://127.0.0.1:80/x"])
+    assert.throws(() => liveAnswers({ url, key }));
+});

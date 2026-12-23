@@ -1,4 +1,5 @@
 import type { Client } from "./commands.ts";
+import { commandLine } from "./program.ts";
 
 export type Approval = Awaited<ReturnType<Client["getApproval"]>>;
 
@@ -9,11 +10,11 @@ const LINE_LIMIT = 2_000;
  * The contract already refuses a ship step without its commit and a merge without its base. What would be done stands
  * last, right above the digest and the question. `full` shows long text whole; the digest always covers all of it.
  */
-export function approvalCard(view: Approval, full = false): string[] {
+export function approvalCard(view: Approval, project: string | undefined, full: boolean): string[] {
   const cut = (text: string, limit: number) => {
     const signs = [...text];
     if (full || signs.length <= limit) return text;
-    return `${signs.slice(0, limit).join("")} [cut: ${limit} of ${signs.length} characters shown. Read all of it with factory approve ${view.scope.approvalId} --full]`;
+    return `${signs.slice(0, limit).join("")} [cut: ${limit} of ${signs.length} characters shown. Read all of it with ${commandLine(project, "approve", view.scope.approvalId, "--full")}]`;
   };
   const { scope } = view;
   const lines = [

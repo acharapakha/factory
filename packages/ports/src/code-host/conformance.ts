@@ -144,6 +144,10 @@ function assertMergeReplay(result: CodeHostResult<MergeReceipt>, baseSha: GitObj
   }
 }
 
+/** A class without a settle time must never claim that its absence is final. One with it must, or the time is useless. */
+const settles = (host: CodeHost, effectClass: CodeHostEffectClass): boolean =>
+  host.manifest().some((entry) => entry.effectClass === effectClass && entry.absenceAuthoritativeAfter !== "never");
+
 const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
 
 function secretForms(secret: string | Uint8Array): string[] {
@@ -268,8 +272,8 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       assert.equal(health.status, "ok");
     });
 
-    // Why: the broker and policy engine rely on the connector manifest for reach floors, shipping flags, reach live facts and non-authoritative absence; any weakened floor or unknown reach-fact name breaks authorization.
-    test("manifest declares the four effect classes with reach floors, reach facts and non-authoritative absence", async () => {
+    // Why: the broker and policy engine rely on the connector manifest for reach floors, shipping flags, reach live facts and a settle time it can keep; any weakened floor or unknown reach-fact name breaks authorization.
+    test("manifest declares the four effect classes with reach floors, reach facts and settle times", async () => {
       const { host } = await fresh();
       const declarations = host.manifest();
       assert.deepEqual(declarations.map((d) => d.effectClass).sort(), [...CODE_HOST_EFFECT_CLASSES].sort());
@@ -296,7 +300,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
           decl.triggers_executor.on_unknown === "project_active" || decl.triggers_executor.on_unknown === "outside",
         );
         assert.equal(decl.probe, EXPECTED_PROBES[decl.effectClass]);
-        assert.equal(decl.absenceAuthoritativeAfter, "never");
+        assert.match(decl.absenceAuthoritativeAfter, /^(never|[1-9][0-9]*(ms|s|m|h|d))$/);
       }
 
       const first = declarations[0];
@@ -466,8 +470,8 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       assert.match(sanitized.digest, SHA256_DIGEST);
     });
 
-    // Why: git push is an external mutation that must preserve exact object IDs (including 64-hex SHA-256), reject stale leases before mutating, and report non-authoritative absence before creation.
-    test("pushBranch and probeRef enforce atomic compare-and-swap leases, safe ref/SHA grammars, and non-authoritative absence", async () => {
+    // Why: git push is an external mutation that must preserve exact object IDs (including 64-hex SHA-256), reject stale leases before mutating, and report an absence before creation, as a proof only when the class declares a settle time.
+    test("pushBranch and probeRef enforce atomic compare-and-swap leases, safe ref/SHA grammars, and absence before creation", async () => {
       const { host, repo, mirrorPath, baseSha, nextSha, secondSha, thirdSha } = await fresh();
       assert.equal(
         new Set([baseSha, nextSha, secondSha, thirdSha]).size,
@@ -505,7 +509,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
 
       const absent = probeObservation(await host.probeRef({ repo, branch: "feat/new-branch", expectedSha: nextSha }));
       assert.equal(absent.variant, "absent");
-      if (absent.variant === "absent") assert.equal(absent.authoritative, false);
+      if (absent.variant === "absent") assert.equal(absent.authoritative, settles(host, "git_push"));
 
       const created = okValue(
         await host.pushBranch({
@@ -730,7 +734,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         }),
       );
       assert.equal(absentPr.variant, "absent");
-      if (absentPr.variant === "absent") assert.equal(absentPr.authoritative, false);
+      if (absentPr.variant === "absent") assert.equal(absentPr.authoritative, settles(host, "open_pr"));
 
       const renderedV1 = okValue(
         host.render({

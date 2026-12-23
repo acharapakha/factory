@@ -99,6 +99,18 @@ function errValue<T>(result: CodeHostResult<T>): CodeHostError {
   return result.error;
 }
 
+const suites = (list: readonly Record<string, unknown>[], total = list.length) =>
+  json({
+    total_count: total,
+    check_suites: list.map((suite, i) => ({
+      id: i + 1,
+      head_sha: SHA_B,
+      status: "completed",
+      latest_check_runs_count: 1,
+      ...suite,
+    })),
+  });
+
 function fullOrgRoutes(
   overrides: Record<string, RouteHandler | Response> = {},
 ): Record<string, RouteHandler | Response> {
@@ -179,6 +191,7 @@ function fullOrgRoutes(
       total_count: 1,
       check_runs: [CHECK_RUN],
     }),
+    [`/repos/acme/widget/commits/${SHA_B}/check-suites?per_page=100`]: suites([{}]),
     [`/repos/acme/widget/commits/${SHA_B}/status?per_page=100`]: json({
       sha: SHA_B,
       total_count: 1,
@@ -818,6 +831,45 @@ describe("connector-github liveFacts", () => {
       );
       const facts = okValue(await host.liveFacts({ repo, effectClass: "merge", branch: "feat/x", headSha: SHA_B }));
       assert.equal(facts.checks_on_head.status, label === "distinct run" ? "known" : "unknown");
+    });
+  }
+
+  // Why: a suite that is still open, or that changed while the runs were read, can hide runs nobody has seen.
+  const path = `/repos/acme/widget/commits/${SHA_B}/check-suites?per_page=100`;
+  const next = `<https://api.github.com/repositories/123/commits/${SHA_B}/check-suites?per_page=100&page=2>; rel="next last"`;
+  const second = { id: 9, status: "in_progress" };
+  function changing(before: Response, after: Response) {
+    let reads = 0;
+    return { [path]: () => (reads++ ? after : before).clone() };
+  }
+  for (const [label, routes, expected] of [
+    ["waits for a suite without a status", { [path]: suites([{ status: null }]) }, "pending"],
+    [
+      "ignores a suite without runs",
+      { [path]: suites([{}, { status: "queued", latest_check_runs_count: 0 }]) },
+      "green",
+    ],
+    ["waits when a suite appears meanwhile", changing(suites([{}]), suites([{}, {}])), "pending"],
+    ["waits when a suite was completed meanwhile", changing(suites([second]), suites([{ id: 9 }])), "pending"],
+    ["waits when a suite got more runs", changing(suites([{}]), suites([{ latest_check_runs_count: 2 }])), "pending"],
+    [
+      "waits for a suite on the second page",
+      {
+        [path]: new Response(suites([{}], 2).body, { headers: { link: next } }),
+        [`${path}&page=2`]: suites([second], 2),
+      },
+      "pending",
+    ],
+    ["trusts no short list", { [path]: suites([{}], 2) }, "truncated_checks"],
+    ["trusts no suite of another commit", { [path]: suites([{ head_sha: SHA_A }]) }, "upstream_error"],
+    ["trusts no suite without a count", { [path]: suites([{ latest_check_runs_count: "1" }]) }, "upstream_error"],
+    ["needs the permission", { [path]: json({}, 403) }, "missing_permission"],
+  ] as const) {
+    test(`check suites: ${label}`, async () => {
+      const { host, repo } = createFactsHost(fullOrgRoutes(routes));
+      const target = { repo, branch: "feat/x", headSha: SHA_B, prNumber: 42, effectClass: "merge" as const };
+      const { checks_on_head: fact } = okValue(await host.liveFacts(target));
+      assert.equal(fact.status === "known" ? fact.checks.overall : fact.status === "unknown" && fact.reason, expected);
     });
   }
 

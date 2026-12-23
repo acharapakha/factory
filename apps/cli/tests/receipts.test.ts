@@ -260,7 +260,7 @@ test("lookup reports unknown and gives recovery instructions when no reply arriv
   assert.deepEqual(result, {
     status: 3,
     stdout:
-      'the outcome is unknown, the command may not have arrived; check with "factory command cmd-lost", or send the same command again with the same ID.\n',
+      'the outcome is unknown, the command may not have arrived; check with "node apps/cli/src/main.ts command cmd-lost", or send the same command again with the same ID.\n',
     stderr: "",
   });
 });

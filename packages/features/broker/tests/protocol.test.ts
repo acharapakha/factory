@@ -27,7 +27,7 @@ test("a rate limit keeps the invocation reserved until a matching observation", 
   const answer = await f.dispatch(request);
   await f.dispatch(f.request("pr"));
   assert.equal(f.sends.length, 2);
-  assert.equal(answer.receiptState, "observed");
+  assert.equal(answer.receiptState, "uncertain");
   assert.equal(f.store.grant?.rows.at(-1)?.state, "reserved");
   const proof = await f.probe("pr");
   assert.ok("variant" in proof && proof.variant === "present_matching");
@@ -65,8 +65,9 @@ test("widening reach voids an approval on dispatch or proposal refresh", async (
 test("green requires completed success for every required entry", async () => {
   const pass: CheckEntry = { name: "test", kind: "check_run", status: "completed", conclusion: "success" };
   for (const [entries, expected] of [
-    [[], "denied"],
-    [[{ ...pass, name: "lint" }], "denied"],
+    [[], "proposed"],
+    [[{ ...pass, name: "lint" }], "proposed"],
+    [[{ ...pass, conclusion: "skipped" }], "denied"],
     [[pass, { ...pass, conclusion: "failure" }], "denied"],
     [[pass, { ...pass, conclusion: "skipped" }], "denied"],
     [[pass, { ...pass, status: "queued", conclusion: null }], "proposed"],
@@ -155,13 +156,24 @@ test("void before the last approval read prevents merge", async () => {
   assert.deepEqual(await f.dispatch(req), answer);
 });
 
+// The last check comes before the call. A withdrawal that wins must leave nothing to call back.
+test("a void before the last check sends no merge", async () => {
+  const f = await beforeMerge();
+  f.store.afterCommit = () => voidApproval(f);
+  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
+  assert.equal(f.sends.length, 2);
+  assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
+});
+
 // Withdrawal cannot erase the evidence for a request already in flight.
-test("void during merge still permits proof and consumption", async () => {
+test("a void after the merge was submitted still permits proof and consumption", async () => {
   const f = await beforeMerge();
   const merge = f.host.mergePr;
   f.host.mergePr = async (input) => {
+    const merged = await merge(input);
+    assert.equal(f.sends.length, 3);
     await voidApproval(f);
-    return merge(input);
+    return merged;
   };
   await f.send("merge");
   assert.equal(f.store.grant?.state.tag, "voided");
@@ -177,7 +189,7 @@ test("lost probe replies leave matching evidence reusable independently of count
   f.remote.target = "wrong";
   await f.probe();
   await f.probe("push", "reconciling");
-  f.remote.target = "refs/heads/work/topic";
+  f.remote.target = "refs/heads/factory/item";
   const proof = await f.probe("push", "reconciling");
   assert.ok("variant" in proof && proof.variant === "present_matching");
   assert.deepEqual(await f.probe("push", "reconciling"), proof);
@@ -256,7 +268,7 @@ test("unlisted errors retain the use even after the response is lost", async () 
   };
   const request = f.request();
   await f.dispatch(request);
-  assert.equal((await f.dispatch(request)).receiptState, "observed");
+  assert.equal((await f.dispatch(request)).receiptState, "uncertain");
   assert.equal(f.store.grant?.rows[0]?.state, "reserved");
   const proof = await f.probe();
   assert.ok("variant" in proof && proof.variant === "present_matching");
@@ -283,8 +295,8 @@ test("a merge needs evidence of at least one successful job", async () => {
   assert.equal(f.sends.length, 2);
 });
 
-// Only a reserved row can settle, even if a store also returns an older release.
-test("settlement preserves an earlier release for the same scope", async () => {
+// The database keeps one row for each step of an approval, so a second attempt must take the released one again.
+test("a step takes its released use again", async () => {
   const f = fixture();
   await f.ready();
   const req = f.request();
@@ -293,7 +305,7 @@ test("settlement preserves an earlier release for the same scope", async () => {
   assert.equal((await f.dispatch(req)).receiptState, "observed");
   assert.deepEqual(
     f.store.grant?.rows.map((r) => r.state),
-    ["released", "consumed"],
+    ["consumed"],
   );
 });
 

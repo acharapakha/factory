@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
+import { removeEndedMirrors } from "../src/activities/host/index.ts";
 import { execution, fixtureHost, hash } from "./host-fixture.ts";
 
 export function git(cwd: string, ...args: string[]) {
@@ -70,6 +71,29 @@ test("freezes the sandbox, checks the commit, and keeps only the mirror after te
     "view",
   ]);
   assert.equal(f.sandboxes[1]?.workspace, "isolated_clone");
+});
+
+// Why: a push still reads the mirror of an item at work. Deleting that one loses the change, and deleting none fills the disk.
+test("a mirror goes once its item has ended, and one that nothing names stays", async (t) => {
+  const f = changed(t);
+  const a = await f.open();
+  await a.ready();
+  await a.run(execution);
+  await a.end();
+  mkdirSync(join(f.root, "unknown.git"));
+  const mirrors = () => readdirSync(f.root).filter((name) => name.endsWith(".git"));
+  assert.equal(mirrors().length, 2);
+  const { runId } = execution.fence;
+  const asked: string[][] = [];
+  const unknown = await removeEndedMirrors(f.root, async (runIds) => {
+    asked.push([...runIds]);
+    return [];
+  });
+  assert.deepEqual([asked, unknown, mirrors().length], [[[runId]], ["unknown"], 2]);
+  await assert.rejects(removeEndedMirrors(f.root, () => Promise.reject(new Error("no_live_answer"))));
+  assert.equal(mirrors().length, 2);
+  await removeEndedMirrors(f.root, async () => [runId]);
+  assert.deepEqual(mirrors(), ["unknown.git"]);
 });
 
 // A refused launch must also withdraw the network grant and preserve unrelated entries.

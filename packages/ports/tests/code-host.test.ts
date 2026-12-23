@@ -68,7 +68,7 @@ describe("code-host conformance rejects faulty connectors", { concurrency: true 
   const timeoutTest =
     "probe failures surface explicitly and post-dispatch write timeouts return uncertain errors that reconcile via probes";
   const pushTest =
-    "pushBranch and probeRef enforce atomic compare-and-swap leases, safe ref/SHA grammars, and non-authoritative absence";
+    "pushBranch and probeRef enforce atomic compare-and-swap leases, safe ref/SHA grammars, and absence before creation";
   const secretTest = "no operation, probe or failure writes a configured secret to output or return values";
   const lifecycleTest =
     "openPr, updatePr and probePr bind rendered digests, previous revisions and operation IDs, and reject duplicate or ambiguous replays";
@@ -119,8 +119,7 @@ describe("code-host conformance rejects faulty connectors", { concurrency: true 
     },
     {
       fault: "merge-declares-t2",
-      expectedFailedTest:
-        "manifest declares the four effect classes with reach floors, reach facts and non-authoritative absence",
+      expectedFailedTest: "manifest declares the four effect classes with reach floors, reach facts and settle times",
       why: "merge must declare T3",
     },
     {

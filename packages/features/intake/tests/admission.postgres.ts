@@ -1,9 +1,11 @@
 // The admission of a ticket on PostgreSQL. Run by packages/platform-db/tests/postgres.sh.
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { type TestContext, test } from "node:test";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { readItemIntake, readWork, submitIntake } from "@acharapakha/factory-platform-db";
 import { openProject, untrusted } from "@acharapakha/factory-testkit/live-run";
+import { MockActivityEnvironment } from "@temporalio/testing";
 import { type IntakeOptions, intakeActivities } from "../src/activities/index.ts";
 
 const text = "Fix the login page";
@@ -103,4 +105,38 @@ test("a failed fetch refuses the start and keeps the reason", async (t) => {
   assert.deepEqual(await texts(), []);
   assert.equal((await readWork(context, "item-1"))?.intake?.baseRevision, null);
   await assert.rejects(admission({})("intake-unknown"), { type: "invalid_request", nonRetryable: true });
+});
+
+// Why: Temporal gives up a try whose worker it no longer hears and starts another, also in the same worker. Two Git
+// programs would then work on one copy.
+test("a second try waits for the update that still runs, and a long one shows that it is alive", async (t) => {
+  const { admission } = await setup(t);
+  const began = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const end = Promise.withResolvers<void>();
+  let running = 0;
+  let tries = 0;
+  const admit = admission({
+    async updateSource() {
+      running += 1;
+      assert.equal(running, 1, "two updates run at once");
+      began[tries++]?.resolve();
+      if (tries === 1) await end.promise;
+      running -= 1;
+      if (tries === 1) throw new Error("the network is down");
+      return { ok: true, value: { repository: "repo-1", baseRevision: "a".repeat(40) } };
+    },
+  });
+  const activity = new MockActivityEnvironment();
+  const alive = once(activity, "heartbeat");
+  const first = assert.rejects(
+    activity.run(() => admit()),
+    /the network is down/,
+  );
+  await began[0]?.promise;
+  const second = admit();
+  await alive;
+  assert.equal(tries, 1);
+  end.resolve();
+  await first;
+  assert.deepEqual(await second, { variant: "admit" });
 });

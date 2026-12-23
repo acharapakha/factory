@@ -155,6 +155,25 @@ export const transition = declare<[string, string], C.RunTransitionReceipt>(
     return receipt;
   },
 );
+/** The item of a run. A run has none before its first session is assembled. */
+export const itemOfRun = declare<[string], C.ItemId>(
+  "callback",
+  "select item_id from public.runs where run_id=$1",
+  ({ item_id: itemId }) => {
+    if (!C.validateItemId(itemId)) throw new Error("Invalid stored run");
+    return itemId;
+  },
+);
+/** Runs of these whose item has ended. An item that is stopping has not. */
+export const endedRuns = declare<[readonly string[]], C.RunId>(
+  "callback",
+  `select r.run_id from public.runs r join public.items_projection i on (i.project_id,i.item_id)=(r.project_id,r.item_id)
+ where r.run_id=any($1::varchar[]) and i.status in ('delivered','failed','closed','cancelled') order by r.run_id`,
+  ({ run_id: runId }) => {
+    if (!C.validateRunId(runId)) throw new Error("Invalid stored run");
+    return runId;
+  },
+);
 export const eligible = declare<[string, number, string, string], boolean>(
   "callback",
   `select 1 from public.runs join public.assembly_results using(project_id,run_id)
@@ -225,6 +244,17 @@ export const committedTurn = declare<[string, string], C.CommittedTurn>(
   ({ outcome }) => {
     if (!C.validateCommittedTurn(outcome)) throw new Error("Invalid checkpoint");
     return outcome;
+  },
+);
+/** What the run's result turn left behind: the ID of its journal on the host. */
+export const runResult = declare<[string], string>(
+  "callback",
+  `select checkpoint->'outcome'->>'resultRef' as result from public.turns
+ where run_id=$1 and checkpoint->'outcome'->>'turnOutcome'='result' and checkpoint->'outcome'->>'resultRef' is not null
+ order by logical_turn_seq desc limit 1`,
+  ({ result }) => {
+    if (!C.validateId(result)) throw new Error("Invalid checkpoint");
+    return result;
   },
 );
 export const endTokens = declare<[string], void>("callback", "select public.end_run_tokens($1)", () => {});

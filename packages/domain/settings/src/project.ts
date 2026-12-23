@@ -12,6 +12,7 @@ export const SETUP_STEPS = [
   "storage_root",
   "knowledge_index",
   "repository_copy",
+  "ticket_tracker",
   "settings",
   "runtime_release",
   "capacity",

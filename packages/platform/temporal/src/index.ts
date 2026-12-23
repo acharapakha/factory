@@ -5,6 +5,8 @@ export {
   type StartedWorkflow,
   type UpdateOutcome,
 } from "./client.ts";
+export { connectProject } from "./connect.ts";
+export { DEPLOYMENT_NAME } from "./deployment.ts";
 export {
   DispatchContractError,
   type DispatchIntent,
@@ -35,7 +37,6 @@ export {
   type CreateWorkersConfig,
   createActivityGuardInterceptor,
   createWorkers,
-  DEPLOYMENT_NAME,
   type ManagedWorker,
   runWorkers,
   type WorkerCreateParams,

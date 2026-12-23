@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { ProbeFailure, ProbeResult, StepProbeRequest, StepReconciliation } from "@acharapakha/factory-contracts";
-import { classifyProbe } from "@acharapakha/factory-domain/effects";
+import { absenceSettlesAt, classifyProbe, judgedProbe, type StepState } from "@acharapakha/factory-domain/effects";
 import type { CodeHostProbeObservation, CodeHostProbeOutcome } from "@acharapakha/factory-ports/code-host";
+import { ApplicationFailure } from "@temporalio/activity";
 import { settleInvocation } from "./authority.ts";
 import { listed } from "./facts.ts";
-import { disposition, move, operation, Refusal, receipt, required, step } from "./records.ts";
+import { answered, disposition, move, operation, Refusal, receipt, required, step } from "./records.ts";
 import type { BrokerDependencies, BrokerOperation, BrokerTransaction, Observation } from "./types.ts";
 
 function observe(deps: BrokerDependencies, op: BrokerOperation, stepId: string): Promise<CodeHostProbeOutcome> {
@@ -82,7 +83,7 @@ function wire(
     case "absent":
       return {
         variant: "absent",
-        authoritative: false,
+        authoritative: result.authoritative,
         observedAt: new Date(result.observedAt).toISOString(),
         evidenceRef: ref,
       };
@@ -95,19 +96,38 @@ function wire(
   }
 }
 
+const openAttempt = (op: BrokerOperation, stepId: string) =>
+  op.attempts.findLast((a) => a.request.stepId === stepId && a.authorization?.tag === "authorized");
+
+async function settle(tx: BrokerTransaction, op: BrokerOperation, stepId: string, consumed: boolean) {
+  const attempt = required(openAttempt(op, stepId), "missing_attempt");
+  const key = required(attempt.request.approval, "missing_approval");
+  settleInvocation(required(await tx.lockApproval(key.approvalId), "missing_approval"), attempt, consumed);
+}
+
+/**
+ * The connector's settle time for the step. A write that was answered as done is never repeated, so its absence proves
+ * nothing, however long ago it was. A push can land after its worker died. That is harmless only on the item's own branch,
+ * so on any other branch its absence proves nothing either.
+ */
+function settleTime(deps: BrokerDependencies, op: BrokerOperation, stepId: string, state: StepState) {
+  if (state.tag !== "reconciling" || state.invocation !== "reserved" || answered(op, stepId))
+    return { absenceAuthoritativeAfter: "never" };
+  const { action } = step(op, stepId);
+  const { itemId } = op.proposal.scope;
+  if (action === "git_push" && (itemId === undefined || op.source.branch !== `factory/${itemId}`))
+    return { absenceAuthoritativeAfter: "never" };
+  return required(
+    deps.host.manifest().find(({ effectClass }) => effectClass === action),
+    "undeclared_effect",
+  );
+}
+
 async function verify(tx: BrokerTransaction, op: BrokerOperation, observation: Observation) {
   const { stepId } = observation;
   const current = receipt(op, stepId);
   if (current.tag === "verified") return;
-  if (current.tag === "reconciling" && current.invocation === "reserved") {
-    const attempt = required(
-      op.attempts.findLast((a) => a.request.stepId === stepId && a.authorization?.tag === "authorized"),
-      "missing_attempt",
-    );
-    const key = required(attempt.request.approval, "missing_approval");
-    const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
-    settleInvocation(grant, attempt, true);
-  }
+  if (current.tag === "reconciling" && current.invocation === "reserved") await settle(tx, op, stepId, true);
 
   move(op, stepId, { type: "probe_present_matching" });
   const action = step(op, stepId).action;
@@ -115,41 +135,70 @@ async function verify(tx: BrokerTransaction, op: BrokerOperation, observation: O
     op.verifiedPrNumber = required(observation.observation?.evidence.prNumber, "missing_pr_proof");
 }
 
-export function probe(deps: BrokerDependencies, input: StepProbeRequest) {
+/**
+ * Looks for the step's effect and records what that means. When an absence will count as proof before the next probe is
+ * due, the activity fails once with that time as its retry, so the proof doesn't wait for the longer pause.
+ */
+export async function probe(deps: BrokerDependencies, input: StepProbeRequest): Promise<ProbeResult | ProbeFailure> {
+  const { result, retryInMs } = await look(deps, input);
+  if (retryInMs === undefined) return result;
+  throw ApplicationFailure.create({
+    message: "The step was not found. Its absence is no proof yet.",
+    type: "absence_not_settled",
+    nextRetryDelay: retryInMs,
+  });
+}
+
+function look(deps: BrokerDependencies, input: StepProbeRequest) {
   const { operationId, stepId } = input;
-  return deps.store.transaction(operationId, async (tx) => {
+  type Look = { result: ProbeResult | ProbeFailure; retryInMs?: number };
+  return deps.store.transaction(operationId, async (tx): Promise<Look> => {
     const op = operation(tx, input);
     const previous = op.observations.findLast((o) => o.stepId === stepId);
     const state = receipt(op, stepId);
-    if (state.tag === "verified" || state.tag === "needs_owner") return required(previous, "no_probe").result;
+    if (state.tag === "verified" || state.tag === "needs_owner")
+      return { result: required(previous, "no_probe").result };
+    // The step was released, but the reply that said so got lost.
+    if (state.tag === "proposed" && previous && judgedProbe(previous.result) === "probe_absent_authoritative")
+      return { result: previous.result };
     if (previous && "variant" in previous.result && previous.result.variant === "present_matching") {
       if (input.from === "observed") await verify(tx, op, previous);
-      return previous.result;
+      return { result: previous.result };
     }
     // The writer may have died before recording either success or ambiguity.
     if (state.tag === "dispatching") move(op, stepId, { type: "call_ambiguous" });
     if (receipt(op, stepId).tag === "uncertain") move(op, stepId, { type: "reconcile_started" });
     const current = receipt(op, stepId);
     if (current.tag !== "observed" && current.tag !== "reconciling") throw new Refusal("step_not_dispatched");
+    // The whole read has to come after the settle time. What appears while it runs may be missing from it.
+    const at = deps.clock.now();
     const outcome = await observe(deps, op, stepId).catch(() => null);
     const ref = randomUUID();
-    const result = outcome
+    const found = outcome
       ? wire(op, stepId, ref, outcome)
       : { code: "probe_unavailable", retryable: true, observationRef: ref };
+    const { lastDispatchAt } = current;
+    const declaration = settleTime(deps, op, stepId, current);
+    const type = classifyProbe(found, declaration, { lastDispatchAt, observedAt: at });
+    // The workflow is told the judgment, not what the connector claims.
+    const result =
+      "variant" in found && found.variant === "absent"
+        ? { ...found, authoritative: type === "probe_absent_authoritative" }
+        : found;
     const observation: Observation = { stepId, ref, result, ...(outcome?.ok ? { observation: outcome.result } : {}) };
     op.observations.push(observation);
-    const at = deps.clock.now();
-    const type = classifyProbe(
-      result,
-      { absenceAuthoritativeAfter: "never" },
-      { lastDispatchAt: current.lastDispatchAt, observedAt: at },
-    );
     if (type === "probe_present_matching") {
       // An observed dispatch can also be a lost reply. Prove and consume it in the same transaction.
       if (input.from === "observed") await verify(tx, op, observation);
     } else if (type === "probe_present_conflicting") move(op, stepId, { type });
-    else move(op, stepId, { type, at });
-    return result;
+    else {
+      if (type === "probe_absent_authoritative") await settle(tx, op, stepId, false);
+      const next = move(op, stepId, { type, at }).find((effect) => effect.type === "schedule_probe");
+      const settlesAt = absenceSettlesAt(declaration, lastDispatchAt);
+      if (next && settlesAt !== null && at < settlesAt && settlesAt < next.at)
+        return { result, retryInMs: Math.max(1, settlesAt - deps.clock.now()) };
+    }
+    return { result };
   });
 }
 

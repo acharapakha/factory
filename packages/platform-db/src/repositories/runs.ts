@@ -375,6 +375,17 @@ export async function readTurnSeal(ctx: ProjectContext, input: C.BatchRequest) {
     return { writer, sealed };
   });
 }
+/** The item a run works for. Undefined before the run's first session is assembled. */
+export async function readRunItem(ctx: ProjectContext, runId: C.RunId) {
+  if (!C.validateRunId(runId)) invalid("run");
+  return repository(ctx).run(async (tx) => (await tx.query(sql.itemOfRun, runId))[0]);
+}
+/** The runs among these whose item has ended. A run that isn't stored is not among them. */
+export async function readEndedRuns(ctx: ProjectContext, runIds: readonly string[]) {
+  const asked = [...runIds];
+  if (asked.length > 100 || !asked.every((id) => C.validateRunId(id))) invalid("runs");
+  return repository(ctx).run((tx) => tx.query(sql.endedRuns, asked));
+}
 /**
  * What the original attempt was given, read by a later attempt under its own live fence. `undefined` means only that
  * nothing was bound. An attempt that never held the turn, or that only adopted its sealed journal, is refused: no

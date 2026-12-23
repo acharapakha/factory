@@ -1,11 +1,24 @@
 // The item's stored transitions and stage checks on PostgreSQL. Run by packages/platform-db/tests/postgres.sh.
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
-import { type TransitionRecordRequest, validateChangeSummary, validateItemId } from "@acharapakha/factory-contracts";
+import {
+  type RunId,
+  type TransitionRecordRequest,
+  validateChangeSummary,
+  validateItemId,
+} from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { acceptCommand, readWork, submitIntake } from "@acharapakha/factory-platform-db";
+import {
+  acceptCommand,
+  type RelayTargets,
+  readWork,
+  recordRunTransition,
+  relayOnce,
+  submitIntake,
+} from "@acharapakha/factory-platform-db";
+import { aFence, testRunRules } from "@acharapakha/factory-testkit";
 import { clean, openProject, startRun } from "@acharapakha/factory-testkit/live-run";
-import { type PipelineOptions, pipelineActivities } from "../src/activities/index.ts";
+import { type PipelineOptions, pipelineActivities, readInterruption } from "../src/activities/index.ts";
 
 async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
   const project = await openProject(t);
@@ -66,6 +79,91 @@ test("a transition is stored once and its number is the answer", async (t) => {
   await assert.rejects(store(unnumbered), final("invalid_request"));
   const facts = await asOwner("select count(*)::int as n from public.fact_feed where project_id=$1", [projectId]);
   assert.deepEqual(facts, [{ n: 2 }]);
+});
+
+const command = (commandId: string, operationName: string, target: string) => ({
+  commandId,
+  operationName,
+  target,
+  preconditions: {},
+  payload: {},
+  originalSchemaId: `urn:factory:work:${operationName}:1`,
+  causation: { variant: "root" as const, correlationId: commandId },
+  servingBuild: "test",
+});
+
+// Why: this decides which event ends a run. A stop taken for a cancel ends work that the owner only wanted to pause, and
+// a command that was refused or that is for other work must not end this one.
+test("only a stored command for this run or its own item interrupts it", async (t) => {
+  const project = await setup(t);
+  const { openAsClient, context, projectId } = project;
+  const owner = await openAsClient();
+  const name = "a".repeat(64);
+  const itemId = `item-${name}`;
+  await submitIntake(
+    owner,
+    command("start-1", "SubmitIntake", "EX-1"),
+    {
+      connectorInstanceId: "tracker",
+      sourceObjectId: "id-1",
+      ticket: { identifier: "EX-1", objective: { text: "Title", labels: clean } },
+      workType: "ticket-first",
+    },
+    () => ({ ok: true, value: { itemId } }),
+    () => ({ code: "invalid_request", recovery: { variant: "none" } }),
+  );
+  const { runId } = await startRun(project, "one", { item: name });
+  const { runId: other } = await startRun(project, "two");
+  const { runId: early } = aFence({ runId: "run-early" });
+  type Named = Parameters<typeof readInterruption>[1];
+  const why = async (named: Omit<Named, "runId">, of = runId) =>
+    (await readInterruption(context, { runId: of, ...named }))?.type;
+  const give = async (operation: string, named?: RunId) => {
+    let stored = "";
+    await acceptCommand(owner, command(`${operation}-${named}`, operation, itemId), (commandKey) => {
+      stored = commandKey;
+      return {
+        contract: "urn:factory:pipeline:OwnerCommand:1",
+        payload: {
+          variant: "cancel",
+          commandKey,
+          projectId,
+          itemId,
+          reasonRef: "owner_cancelled",
+          ...(named && { runId: named }),
+        },
+      };
+    });
+    return { commandKey: stored };
+  };
+  const stop = await give("StopWork");
+  const cancel = await give("CancelWork");
+  assert.deepEqual([await why(stop), await why(cancel)], ["stop_authorized", "run_cancelled"]);
+  assert.equal(await why(await give("RetryWork")), undefined);
+  assert.equal(await why({ commandKey: "00000000-0000-4000-8000-000000000001" }), undefined);
+  // The run of another item, and a run that has no session yet and so no item in storage.
+  assert.deepEqual([await why(cancel, other), await why(cancel, early)], [undefined, "run_cancelled"]);
+  const one = await give("CancelWork", runId);
+  assert.deepEqual([await why(one), await why(one, early)], ["run_cancelled", undefined]);
+
+  const targets: RelayTargets = {
+    publishWake: async () => {},
+    check: async () => "absent",
+    dispatch: async ({ contract }) =>
+      contract === "urn:factory:pipeline:OwnerCommand:1"
+        ? { variant: "declined", decline: { code: "invalid_request", recovery: { variant: "none" } } }
+        : "delivered",
+  };
+  while (await relayOnce(context, targets));
+  assert.deepEqual([await why(cancel), await why(cancel, early)], [undefined, undefined]);
+
+  for (const causeRef of ["unfinishable", "workflow_failed", itemId, `task-${name}-1`])
+    assert.equal(await why({ causeRef }), "run_cancelled", causeRef);
+  const absent = "0".repeat(64);
+  for (const causeRef of [`item-${absent}`, `task-${absent}-1`, `${itemId}x`, "successor"])
+    assert.equal(await why({ causeRef }, early), undefined, causeRef);
+  assert.equal(await why({ causeRef: itemId }, other), undefined);
+  assert.equal(await why({}), undefined);
 });
 
 // Why: a record is repeated word for word. What storage learned about the item since must not turn it into another one.
@@ -144,7 +242,7 @@ test("a cancel is recorded with its command, and an unknown key is refused", asy
 // Why: a stage without stored work must never go on to shipping, whatever its run reports.
 test("a stage passes only when the last run of each assignment ended with a stored change", async (t) => {
   const project = await setup(t);
-  const { projectId, asOwner, assess } = project;
+  const { projectId, context, asOwner, assess } = project;
   const one = await startRun(project, "one");
   const { itemId } = one;
   let asked = 0;
@@ -195,7 +293,32 @@ test("a stage passes only when the last run of each assignment ended with a stor
       JSON.stringify(summary),
     ]);
   };
+  /** Every run records its first move before anything else. */
+  const begin = (runId: RunId) =>
+    recordRunTransition(
+      context,
+      {
+        projectId,
+        runId,
+        workflowId: `run/${runId}`,
+        effectSeq: 1,
+        fromState: "requested",
+        toState: "provisioning",
+        causation: root,
+      },
+      () => ({ event: { type: "slots_granted" } }),
+      testRunRules,
+      {
+        eventId: `begin-${runId}`,
+        contexts: [{ kind: "run", id: runId }],
+        labels: clean,
+        provenance: project.provenance(`begin-${runId}`, clean),
+        servingBuild: "test",
+        causation: root,
+      },
+    );
   const [first, second] = ["1".repeat(40), "2".repeat(40)];
+  await begin(one.runId);
   await end(one.runId, "completed");
   await isFinding();
   // A head without its summary is no evidence either.
@@ -214,7 +337,15 @@ test("a stage passes only when the last run of each assignment ended with a stor
   await asOwner("update public.turns set reserved=false where run_id=$1", [one.runId]);
   const later = await startRun(project, "late", { assignment: "one", item: "one", traversal: "one" });
   assert.ok(later.runId < one.runId);
+  await begin(later.runId);
   await end(later.runId, "completed");
+  await isFinding();
+  // It can also end before it took a turn.
+  await asOwner("delete from public.turn_reservations where assignment_id=$1 and logical_turn_seq=$2", [
+    later.assignmentId,
+    later.logicalTurn.logicalTurnSeq,
+  ]);
+  await asOwner("delete from public.turns where run_id=$1", [later.runId]);
   await isFinding();
   await setHead(later.runId, second);
   await isFinding();

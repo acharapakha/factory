@@ -220,7 +220,7 @@ async function open(t: TestContext) {
   });
 
   /** An item at its ship step: the operation is planned, the gate asked for the owner, and the request is sent, unless it comes later. */
-  async function ask(name: string, later = false) {
+  async function ask(name: string, later = false, requiredChecks = ["test"]) {
     const id = `${name}-${run}`;
     const itemId: string = `item-${id}`;
     assert.ok(validateItemId(itemId));
@@ -325,7 +325,7 @@ async function open(t: TestContext) {
         baseBranch: "main",
         baseRevision: base,
         mergeMethod: "squash",
-        requiredChecks: ["test"],
+        requiredChecks,
         openPr: null,
       },
       plan: {
@@ -532,8 +532,9 @@ test("the inbox and the card show what an approval would push and merge", async 
     `1. Push commit ${head} to the branch "work/topic" of org/repo.`,
     '2. Open a pull request into "main".',
     `3. Merge it into "main" at ${base} (method: squash).`,
-    'Checks before the merge: these must pass: "test".',
+    'Checks before the merge: these must pass: "test". No check may fail or still be running. Others may be skipped or neutral.',
     "Checks now: passed.",
+    "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
     "No second agent checked this change. Only you and the repository's checks stand before the merge.",
   ]);
   // A colleague with the same rights sees the entry but is offered no decision.
@@ -746,6 +747,17 @@ test("a denial and a withdrawn approval reach the waiting item", async (t) => {
   assert.match(JSON.stringify(heard), /"digest_changed"/);
 });
 
+// Without named checks one success is enough for the merge. The owner must not read that every check has to pass.
+test("the card states the weaker rule when no check is named", async (t) => {
+  const { as, ask } = await open(t);
+  const { approvalId } = await ask("unnamed", false, []);
+  const { consequences } = await as("owner").getApproval(approvalId);
+  assert.match(
+    consequences.approve,
+    /^Checks before the merge: at least one must pass\. No check may fail or still be running\. Others may be skipped or neutral\.$/m,
+  );
+});
+
 // Why: this is what the owner really types. Each step must find what the one before it stored.
 test("the terminal program finds, approves and rejects through the API", async (t) => {
   const { ask, state, terminal } = await open(t);
@@ -761,6 +773,7 @@ test("the terminal program finds, approves and rejects through the API", async (
   assert.equal(approved.status, 0, approved.text);
   assert.match(approved.text, /Push commit 1{40} to the branch "work\/topic"/);
   assert.match(approved.text, /No second agent checked this change/);
+  assert.match(approved.text, new RegExp(`Approved\\. .* status ${wanted.itemId}\\s*$`));
   assert.equal(await state(wanted), "approved");
 
   const found = await terminal(["command", `typed-${wanted.id}`]);

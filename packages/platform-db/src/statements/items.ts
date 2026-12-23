@@ -208,14 +208,14 @@ export interface TraversalRun {
   /** The commit that the run's stored change summary is of. Null for a run that committed no change. */
   readonly headRevision: string | null;
 }
-/** Turns are numbered within an assignment, so the last run of each assignment is the one that worked last. */
+/** The last run of each assignment is the one that began last, whether it took a turn or not. */
 export const traversalRuns = declare<[string, string], TraversalRun>(
   "callback",
   `select r.run_id,r.assignment_id,f.run_state->>'tag' as phase,s.head_revision
  from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
  left join public.visible_change_summaries s on (s.project_id,s.item_id,s.head_revision)=(r.project_id,r.item_id,r.head_revision)
  where r.item_id=$1 and r.traversal_id=$2
- order by r.assignment_id,(select max(t.logical_turn_seq) from public.turns t where t.run_id=r.run_id) nulls first,r.run_id`,
+ order by r.assignment_id,public.run_began_at(r.run_id),r.run_id`,
   ({ run_id: runId, assignment_id: assignmentId, phase, head_revision: headRevision }) => {
     if (
       !validateRunId(runId) ||

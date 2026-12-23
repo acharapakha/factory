@@ -13,7 +13,7 @@ import {
   type VoidCause,
   widerReach,
 } from "@acharapakha/factory-domain/policy";
-import { move, Refusal, required, step } from "./records.ts";
+import { move, Refusal, receipt, required, step } from "./records.ts";
 import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, Snapshot } from "./types.ts";
 
 function advance(state: AuthorizationState, event: AuthorizationEvent) {
@@ -73,7 +73,10 @@ function targetMatches(op: BrokerOperation, planned: Snapshot, current: Snapshot
   )
     return false;
   if (action === "git_push") {
-    if ((facts.branchHead ?? null) !== source.expectedOldRevision) return false;
+    // An earlier push can land after its absence was proved. The host then refuses this one, and a probe adopts that one.
+    const landed = receipt(op, planned.facts.stepId).attempts > 0 && facts.branchHead === source.headRevision;
+    const expected = landed ? source.headRevision : source.expectedOldRevision;
+    if ((facts.branchHead ?? null) !== expected) return false;
     if (source.openPr === null) return true;
     if (live.pr_state.status !== "known" || planned.live?.pr_state.status !== "known") return false;
     const { pr } = live.pr_state;
@@ -82,7 +85,7 @@ function targetMatches(op: BrokerOperation, planned: Snapshot, current: Snapshot
       pr.state === "open" &&
       !pr.merged &&
       pr.headRef === source.branch &&
-      pr.headSha === source.expectedOldRevision &&
+      pr.headSha === expected &&
       pr.baseRef === source.baseBranch &&
       pr.baseSha === source.baseRevision &&
       pr.representationDigest === planned.live.pr_state.pr.representationDigest
@@ -109,6 +112,33 @@ function targetMatches(op: BrokerOperation, planned: Snapshot, current: Snapshot
     );
   return !pr.draft && pr.prNumber === op.verifiedPrNumber && pr.representationDigest === planned.rendered?.digest;
 }
+
+const CI_PENDING = "ci_pending";
+
+/**
+ * Why a merge waits for its checks, or null if there is nothing to wait for. An answer that names more than
+ * `ci_pending` goes to the workflow as `recoveryRef`, so the end of the wait can be explained.
+ */
+export function awaitedChecks({ source }: BrokerOperation, { facts, live }: Snapshot): string | null {
+  const fact = live?.checks_on_head;
+  if (facts.action !== "merge" || !facts.checks || fact?.status !== "known") return null;
+  const { overall, entries, missingRequired = [] } = fact.checks;
+  // A new pull request has no check for some seconds. That is no result, neither a good nor a bad one.
+  if (overall === "none") return "ci_never_started";
+  if (facts.checks.status !== "running" && facts.checks.status !== "missing") return null;
+  // While others still run, a check that isn't there yet is nothing special.
+  const missing =
+    overall === "green"
+      ? source.requiredChecks.filter((name) => !entries.some((e) => e.name === name))
+      : missingRequired;
+  // The name comes from outside, and the reason has to be a plain identifier.
+  if (missing[0] !== undefined)
+    return `ci_check_missing:${missing[0].replace(/[^A-Za-z0-9._:~-]+/g, "_")}`.slice(0, 128);
+  return facts.checks.status === "running" ? CI_PENDING : null;
+}
+
+/** The answer to an attempt that waits: nothing is reserved, and the workflow asks again. */
+export const waitRef = (reason: string) => (reason === CI_PENDING ? {} : { recoveryRef: reason });
 
 /** Gate approval is compulsory even where the per-effect minimum is lower. */
 export function check(
@@ -179,7 +209,10 @@ export function check(
   attempt.check = final;
   const event = finalCheckEvent(auth, final);
   // The workflow waits for running checks before making another attempt.
-  if (event.type === "final_check_condition_unmet" && current.facts.checks?.status === "running") return "ci_pending";
+  if (event.type === "final_check_condition_unmet") {
+    const awaited = awaitedChecks(op, current);
+    if (awaited) return awaited;
+  }
   attempt.authorization = advance(auth, event);
   move(op, stepId, { type: event.type });
   if (event.type === "final_check_reassessment_required")

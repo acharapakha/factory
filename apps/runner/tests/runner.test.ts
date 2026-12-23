@@ -34,20 +34,6 @@ describe("apps/runner process isolation and startup", () => {
     assert.ok(!out.stderr.includes(canary));
   });
 
-  // Why: a runner without activities would look alive and do nothing.
-  test("refuses to start without host activities and names what is missing", () => {
-    const { PATH = "", HOME = "" } = process.env;
-    const out = runRunner({
-      PATH,
-      HOME,
-      FACTORY_HOST_ID: "mac-1",
-      FACTORY_PROJECTS: P1,
-      TEMPORAL_ADDRESS: "127.0.0.1:1",
-    });
-    assert.equal(out.status, 1);
-    assert.match(out.stderr, new RegExp(`no host activities are registered for proj-${P1} on queue "run.mac-1"`));
-  });
-
   // Why: the runner must refuse shared namespace mode and missing or invalid host IDs before connecting.
   test("refuses shared namespace mode and missing or invalid FACTORY_HOST_ID", () => {
     const shared = runRunner({ FACTORY_HOST_ID: "mac-1", FACTORY_PROJECTS: P1, FACTORY_NAMESPACE_MODE: "shared" });

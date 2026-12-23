@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { validateProblem, validateProjectId, validateToolOutput } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import { briefing, claim, connect, entry, listen, names, options, run, token } from "./fixture.ts";
+import { briefing, claim, connect, entry, held, listen, names, options, run, token } from "./fixture.ts";
 
 // Why: the host must discover and call exactly the installed tools through the standard HTTP transport.
 test("the MCP client lists and calls every tool with validated, scanned results", async (t) => {
@@ -89,6 +89,23 @@ test("argument validation and exact scanning precede dispatch", async (t) => {
   assert.equal(read.mock.callCount(), 0);
 });
 
+// Why: a record is shown to later agents and to people, and the runner's own check never sees it.
+test("a claim with a protected value is refused before it is stored", async (t) => {
+  const opts = options();
+  const record = t.mock.fn(opts.handlers.record_evidence);
+  const client = await connect(t, { ...opts, handlers: { record_evidence: record } });
+  const say = async (statement: string) =>
+    client.callTool({ name: "record_evidence", arguments: { ...claim, statement } });
+  for (const text of [`Ask ${held}`, Buffer.from(held).toString("hex")]) {
+    const result = await say(text);
+    assert.ok(validateProblem(result.structuredContent));
+    assert.equal(result.structuredContent.code, "quarantined");
+  }
+  assert.equal(record.mock.callCount(), 0);
+  await say("Ready");
+  assert.equal(record.mock.callCount(), 1);
+});
+
 // Why: a successful handler can still produce an invalid, secret or oversized answer.
 test("contract, labels, size and token checks block output before the scanner", async (t) => {
   const scan = t.mock.fn(options().scanner.scan);
@@ -109,6 +126,7 @@ test("contract, labels, size and token checks block output before the scanner", 
     { ...briefing, labels: { ...briefing.labels, untrusted: true } },
     { ...briefing, asOfRevision: Buffer.from(token).toString("hex") },
     { ...briefing, asOfRevision: digestBytes(Buffer.from(token)).slice(7) },
+    { ...briefing, asOfRevision: Buffer.from(held).toString("base64") },
     large,
   ]) {
     const client = await connect(t, {

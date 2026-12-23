@@ -30,7 +30,7 @@ function neverBegan({ item, intake }: Work): string | undefined {
 }
 
 function taskRow(assignmentId: Task["assignmentId"], runs: Work["runs"]): Task {
-  // Runs of one assignment follow each other: the open one is the present one. The last one worked last.
+  // Runs of one assignment follow each other: the open one is the present one. The last one began last.
   const run = runs.find(({ phase }) => !ENDED.includes(phase)) ?? runs.at(-1);
   if (!run) return { assignmentId, state: "unknown" };
   const { runId, phase } = run;
