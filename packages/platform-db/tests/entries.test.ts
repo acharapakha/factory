@@ -28,6 +28,7 @@ test("no package entry opens a transaction", () => {
     "countUnreadMail",
     "effectTransaction",
     "fenceAttempt",
+    "hasOpenItems",
     "keepShipRecord",
     "listCitations",
     "listPositions",
