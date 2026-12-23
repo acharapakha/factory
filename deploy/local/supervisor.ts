@@ -50,6 +50,9 @@ const SITS_OUT = 75;
 /** For the last lines of a program that has ended. */
 const DRAIN_MS = 2_000;
 
+/** Lines that only follow the message of an error that Node prints: its stack, its values and Node's version. */
+const AFTER_MESSAGE = /^(\s|[}\]]|$|Node\.js v)/;
+
 /** Signals the program and what it started. A group that is gone is what we want. */
 function send(child: ChildProcess, signal: NodeJS.Signals): void {
   try {
@@ -89,7 +92,7 @@ export async function supervise(options: Supervision): Promise<void> {
     for (const stream of [child.stdout, child.stderr])
       createInterface({ input: stream }).on("line", (line) => {
         report(`[${program.name}] ${line}`);
-        last = line;
+        if (!last || !AFTER_MESSAGE.test(line)) last = line;
         if (program.ready?.test(line)) ready.resolve("ready");
       });
     const drained = new Promise<void>((resolve) => child.once("close", () => resolve()));

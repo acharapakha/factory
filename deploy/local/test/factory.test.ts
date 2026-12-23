@@ -176,6 +176,15 @@ test("a program that fails or ends by itself stops the others and is named", asy
   assert.equal(slow.result, "api was not ready in 0.3 s");
 });
 
+// Why: Node prints an error as its message, then the stack and an object. The owner once read only "exit code 1: }".
+test("a program that ends with a printed error is reported with its message", async (t) => {
+  const failure = 'Object.assign(new Error("address in use"), { code: "EADDRINUSE", at: { port: 1 } })';
+  for (const code of [`console.error(${failure}); process.exit(1)`, `throw ${failure}`]) {
+    const { result } = await run(t, () => [step("API", code)]);
+    assert.equal(result, "API ended with exit code 1: Error: address in use");
+  }
+});
+
 // Why: after a crash in the middle of a start, only this record says what was left running.
 test("a program is recorded before it is ready", async (t) => {
   const recorded: string[][] = [];

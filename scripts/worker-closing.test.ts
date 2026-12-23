@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { type AddressInfo, createServer, type Socket } from "node:net";
+import { test } from "node:test";
+import { closeAll } from "../apps/worker/src/bindings/closing.ts";
+import { openRepositories } from "../packages/platform-db/src/index.ts";
+
+// PostgreSQL's messages "authentication ok" and "ready for query".
+const WELCOME = Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0, 0x5a, 0, 0, 0, 5, 0x49]);
+
+// Why: the pool waits for the answer to an open query. From a database that hangs none comes, and the owner would never
+// read why the worker failed. A normal stop may wait: nothing has failed, and the supervisor has a limit of its own.
+test("after a failure a database that doesn't answer can't hold the worker", { timeout: 10_000 }, async (t) => {
+  const asked = Promise.withResolvers<void>();
+  const sockets: Socket[] = [];
+  const server = createServer((socket) => {
+    sockets.push(socket.on("error", () => {}));
+    socket.once("data", () => {
+      socket.write(WELCOME);
+      socket.once("data", () => asked.resolve());
+    });
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const hangUp = () => {
+    server.close();
+    for (const socket of sockets) socket.destroy();
+  };
+  t.after(hangUp);
+  const { port } = server.address() as AddressInfo;
+  const login = { host: "127.0.0.1", port, database: "factory", password: { revealText: () => "unused" } };
+  const store = openRepositories({ ...login, max: 1, ready: { open: true } });
+  const actor = { instanceId: "local", kind: "service", actorId: "worker" } as const;
+  const project = "11111111-aaaa-4111-8111-111111111111";
+  const query = store.resolveScope(actor, project).catch(() => {});
+  await asked.promise;
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const closed: string[] = [];
+  const watch = (name: string, closing: Promise<void>) => closing.then(() => void closed.push(name));
+  const failed = watch("failed", closeAll([store.close], true));
+  // The pool closes only once, so the normal stop waits for the query itself.
+  const normal = watch("normal", closeAll([() => query], false));
+  t.mock.timers.tick(4_999);
+  await new Promise(setImmediate);
+  assert.deepEqual(closed, []);
+  t.mock.timers.tick(1);
+  await failed;
+  t.mock.timers.tick(60_000);
+  await new Promise(setImmediate);
+  assert.deepEqual(closed, ["failed"]);
+  hangUp();
+  await normal;
+});
