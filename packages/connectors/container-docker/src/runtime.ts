@@ -15,7 +15,7 @@ export function dockerRuntime(input: DockerRuntimeOptions): Outcome<ContainerRun
   const options = { ...input };
   const translator = dockerProfile(options);
   if (!translator.ok) return translator;
-  const { proxyContainerId, keeperReadyTimeoutMs = 5000 } = options;
+  const { proxyContainerId, keeperReadyTimeoutMs = 30_000 } = options;
   if (proxyContainerId !== undefined && !isEngineId(proxyContainerId)) return invalid("proxyContainerId");
   if (!Number.isSafeInteger(keeperReadyTimeoutMs) || keeperReadyTimeoutMs <= 0) return invalid("keeperReadyTimeoutMs");
   const { reapNetwork, ...network } = networks(options);

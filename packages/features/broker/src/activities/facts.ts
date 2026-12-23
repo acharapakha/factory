@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   type Destination,
   type EffectProposal,
@@ -16,10 +17,10 @@ import {
   reachOf,
 } from "@acharapakha/factory-domain/policy";
 import {
-  type ChecksSummary,
   type CodeHostLiveFacts,
   GIT_BRANCH_NAME,
   GIT_OBJECT_ID,
+  unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
 import { Refusal, required } from "./records.ts";
 import type { BrokerDependencies, ShipSource, Snapshot } from "./types.ts";
@@ -92,21 +93,40 @@ function paths(
   };
 }
 
-function checkStatus({ overall, entries }: ChecksSummary, requiredChecks: readonly string[]) {
-  if (overall === "failed") return "red";
-  if (overall === "pending") return "running";
-  if (overall !== "green") return "missing";
-  const required = entries.filter((e) => requiredChecks.includes(e.name));
-  if (required.some((e) => e.status === "completed" && e.conclusion !== "success" && e.conclusion !== "pending"))
-    return "red";
-  if (required.some((e) => e.status !== "completed" || e.conclusion === "pending")) return "running";
-  if (
-    !entries.some((e) => e.status === "completed" && e.conclusion === "success") ||
-    requiredChecks.some((name) => !required.some((e) => e.name === name))
-  )
-    return "missing";
-  return "green";
+const CHECK_STATUS = { green: "green", failed: "red", pending: "running", none: "missing" } as const;
+
+/**
+ * Whether a fact the step depends on couldn't be read. That says nothing about the target: it is neither a change nor a
+ * reason to refuse. Who sees the repository may stay unknown as it was when the owner approved. The jobs may also become
+ * unknown for another lasting reason, because the push itself makes their files readable. Their reach is compared.
+ */
+export function unread({ live, action }: Snapshot, planned: Snapshot) {
+  if (!live) return true;
+  const { repo_visibility, ref_state, headIncludesBase, pr_state, checks_on_head } = live;
+  const needed = [
+    repo_visibility,
+    ref_state,
+    headIncludesBase,
+    pr_state,
+    ...(action === "merge" ? [checks_on_head] : []),
+  ];
+  if (needed.some(({ status }) => status === "unknown")) return true;
+  if (unreadForNow({ ok: true, value: live }, ["triggers_executor"])) return true;
+  return (["audience", "integrations"] as const).some(
+    (name) => live[name].status === "unknown" && !isDeepStrictEqual(live[name], planned.live?.[name]),
+  );
 }
+
+/** What a proposal binds or shows. Before the push there is nothing to learn from the checks. */
+const BOUND = [
+  "repo_visibility",
+  "audience",
+  "integrations",
+  "triggers_executor",
+  "ref_state",
+  "headIncludesBase",
+  "pr_state",
+] as const;
 
 export async function inspect(
   deps: BrokerDependencies,
@@ -114,6 +134,8 @@ export async function inspect(
   step: EffectStepPlan,
   source: ShipSource,
   prNumber = source.openPr,
+  /** Called instead of going on without facts that may be there a moment later. */
+  onHiccup?: () => never,
 ): Promise<Snapshot> {
   const { repo, branch, baseBranch, baseRevision, headRevision, labels } = source;
   const manifest = required(
@@ -140,9 +162,11 @@ export async function inspect(
       headSha: headRevision,
       effectClass: action,
       pushedCommitTree: { commitSha: headRevision, mirrorPath: required(source.mirror, "mirror_not_on_host").path },
+      requiredChecks: source.requiredChecks,
       ...(prNumber === null ? {} : { prNumber }),
     })
     .catch(() => null);
+  if (onHiccup && (!read || unreadForNow(read, BOUND))) onHiccup();
   const live = read?.ok ? read.value : null;
   const factsRevision = fingerprint([proposal.operationKey, step.stepId, live]);
   const checkedAt = new Date(live?.checkedAtMs ?? deps.clock.now()).toISOString();
@@ -215,7 +239,7 @@ export async function inspect(
   )
     facts.headIncludesBase = ancestry.includesBase;
   if (checks?.status === "known" && checks.checks.headSha === headRevision) {
-    facts.checks = { status: checkStatus(checks.checks, source.requiredChecks), evidenceRef: factsRevision };
+    facts.checks = { status: CHECK_STATUS[checks.checks.overall], evidenceRef: factsRevision };
   }
   if (!validateContract("urn:factory:effects:StepScopeFacts:1", facts).ok) throw new Refusal("invalid_step_facts");
   return { facts, destination, decision, action, live, ...(rendered ? { rendered } : {}) };

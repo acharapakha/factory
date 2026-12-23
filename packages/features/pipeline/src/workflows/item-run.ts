@@ -39,6 +39,7 @@ import { ApplicationFailure, condition, ParentClosePolicy, uuid4, WorkflowIdReus
 import { commandRefusal, isOver, leaseRelease, runEnded } from "./decisions.ts";
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
+import type { EndReason } from "./reasons.ts";
 import type { WorkItemState } from "./types.ts";
 
 /** Thrown at a wait once the item has ended or is being cancelled, to leave whatever was going on. */
@@ -236,7 +237,7 @@ export class ItemRun {
   }
 
   /** Ends the cancelled item under the command that cancelled it. `left` says what stayed behind in its repository. */
-  async finishCancel(left: Id | null): Promise<void> {
+  async finishCancel(left: EndReason | null): Promise<void> {
     for (const { command, answer } of Object.values(this.state.commands)) {
       if (command.variant !== "cancel" || command.runId !== undefined || answer?.variant !== "applied") continue;
       const reason = left ?? command.reasonRef;
@@ -328,7 +329,7 @@ export class ItemRun {
   }
 
   /** The item stops for good, as failed. */
-  async stop(reason: string): Promise<never> {
+  async stop(reason: EndReason): Promise<never> {
     this.state.lastEscalation = reason;
     await this.item({ type: "pipeline_stopped", reasonRef: reason });
     throw new ItemEnded();
@@ -392,7 +393,7 @@ export class ItemRun {
     this.#closed.push(result.catch(() => {}));
     result.then(
       (outcome) => this.post("result", () => this.#closeRun(runId, outcome as RunOutcome)),
-      () => this.post("result", () => this.#closeRun(runId, null)),
+      (error) => this.post("result", () => this.#closeRun(runId, null, error)),
     );
   }
 
@@ -401,7 +402,7 @@ export class ItemRun {
     await Promise.all(this.#closed);
   }
 
-  async #closeRun(runId: RunId, outcome: RunOutcome | null): Promise<void> {
+  async #closeRun(runId: RunId, outcome: RunOutcome | null, error?: unknown): Promise<void> {
     const { runs, tasks } = this.state;
     const assignmentId = runs[runId];
     delete runs[runId];
@@ -409,6 +410,11 @@ export class ItemRun {
     // The item has one profile for a task, so a successor would meet the provider the run just had to leave.
     if (task && "runId" in task && task.runId === runId && outcome?.variant === "superseded") {
       this.state.unfinishable = "run_needs_another_provider";
+      return;
+    }
+    // The owner has to find out how the value got there, so the item says it.
+    if (task && "runId" in task && task.runId === runId && endedBy(error, "protected_value_shown")) {
+      this.state.unfinishable = "protected_value_shown";
       return;
     }
     // A run that ended while its task waits is succeeded when the wait ends.
@@ -632,6 +638,12 @@ export class ItemRun {
 export function reasonOf(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
   return error.cause instanceof Error ? reasonOf(error.cause) : error.message;
+}
+
+/** Whether a run failed for this fixed reason, which its first cause names. */
+function endedBy(error: unknown, type: string): boolean {
+  if (!(error instanceof Error)) return false;
+  return (error instanceof ApplicationFailure && error.type === type) || endedBy(error.cause, type);
 }
 
 function isNotFound(error: unknown): boolean {

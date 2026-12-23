@@ -1,8 +1,10 @@
-import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
+import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
 import { type ActorRef, type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import {
   githubRepository,
@@ -127,7 +129,7 @@ async function ensureNamespace(address: string, projectId: string) {
 }
 
 const trackerReasons: Record<string, string> = {
-  scope_violation: "The login of the Linear plugin is for another organization than connectorInstanceId names.",
+  scope_violation: "The login of the Linear plugin and connectorInstanceId don't name the same organization.",
   forbidden: "The login of the Linear plugin can't read every team in allowedTeamIds. Teams are named by their IDs.",
   not_found: "Linear doesn't know every team in allowedTeamIds. Teams are named by their IDs.",
 };
@@ -136,8 +138,14 @@ async function askTracker(tracker: OpenTracker, connectorInstanceId: string, all
   const reader = tracker({ connectorInstanceId, allowedTeamIds });
   if (!reader) throw new SetupProblem("Set FACTORY_LINEAR_PLUGIN to the folder of the Claude plugin with Linear.");
   const health = await reader.health();
-  if (health.status !== "ok")
-    throw new SetupProblem(trackerReasons[health.reason] ?? `Linear gave no usable answer (${health.reason}).`);
+  if (health.status === "ok") return;
+  // The connector lets only letters, digits, dashes and underscores through.
+  const [, found] = /^other_organization:([\w-]+:[\w-]+)$/.exec(health.reason) ?? [];
+  if (found)
+    throw new SetupProblem(
+      `The login of the Linear plugin belongs to another organization. If that is the right one, set connectorInstanceId to linear:agent:${found}.`,
+    );
+  throw new SetupProblem(trackerReasons[health.reason] ?? `Linear gave no usable answer (${health.reason}).`);
 }
 
 type Defaults = ReturnType<typeof machineDefaults>;
@@ -173,6 +181,7 @@ async function setUp(file: string, env: Env, { namespace, copy, tracker }: Outsi
   const image = setting(env, "FACTORY_SANDBOX_IMAGE");
   const sandboxImageDigest = imageDigest(image);
   const program = setting(env, "FACTORY_CLAUDE_PROGRAM");
+  const accountFile = setting(env, "FACTORY_ACCOUNT_FILE");
   const machineId = setting(env, "FACTORY_HOST_ID");
   if (!validateId(machineId)) throw new SetupProblem("FACTORY_HOST_ID must be a valid host identifier.");
   const instanceId = setting(env, "FACTORY_INSTANCE_ID");
@@ -215,8 +224,21 @@ async function setUp(file: string, env: Env, { namespace, copy, tracker }: Outsi
         for (const path of [join(folder, "artifacts"), join(folder, "sources", projectId)])
           await mkdir(path, { recursive: true, mode: 0o700 });
       },
-      copyRepository: (projectId, repo) =>
-        copy(github(repo), repo.baseRef, repositoryPath(folder, projectId, repo.repoId)),
+      async copyRepository(projectId, repo, opened) {
+        const path = repositoryPath(folder, projectId, repo.repoId);
+        const get = () => copy(github(repo), repo.baseRef, path);
+        await get().catch(async (cause) => {
+          if (opened || !existsSync(path)) throw cause;
+          // The file can name another repository now than the one that was copied. No ticket has used the copy yet.
+          await rm(path, { recursive: true });
+          await get();
+        });
+        if (await showsText(path, repo.baseRef, accountFile))
+          throw new SetupProblem(
+            "The address of your Claude account appears in this repository, in a commit or a file. An agent that " +
+              "reads it ends its ticket. Use another Claude account or another repository for now.",
+          );
+      },
       async checkTracker() {
         if (linear) await askTracker(tracker, linear, project.allowedTeamIds);
       },
@@ -264,7 +286,9 @@ const steps: Partial<Record<SetupStepFailed["step"], string>> = {
   ticket_tracker: "Check the login of the Linear plugin, connectorInstanceId and allowedTeamIds.",
   settings: "The settings couldn't be resolved or stored.",
   runtime_release: "Check that claude --version answers in your terminal. A revoked release is never used again.",
-  capacity: "The project has another run slot, such as one for another FACTORY_HOST_ID.",
+  capacity:
+    "The project has another run slot, such as one for another FACTORY_HOST_ID or an earlier profileId. Put the " +
+    "earlier value back. If no ticket was started yet, you can also give the file a new projectId and start over.",
   access: "An identity, the settings or the release is missing.",
 };
 

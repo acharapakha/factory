@@ -1,10 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   type AudienceFact,
   type BranchProtectionFact,
   type CheckConclusion,
   type CheckEntry,
+  type CheckSuite,
   type ChecksOnHeadFact,
-  type ChecksOverallStatus,
   CODE_HOST_EFFECT_CLASSES,
   type CodeHostAppInstallationSummary,
   type CodeHostAudienceMember,
@@ -24,9 +25,11 @@ import {
   GIT_OBJECT_ID,
   type HeadIncludesBaseFact,
   type IntegrationsFact,
+  judgeChecks,
   type PrStateFact,
   type RefStateFact,
   type RepoVisibilityFact,
+  type RequiredCheck,
   type TriggersExecutorFact,
   type WorkflowFileSnapshot,
 } from "@acharapakha/factory-ports/code-host";
@@ -71,13 +74,6 @@ const CHECK_CONCLUSIONS: ReadonlySet<string> = new Set([
   "action_required",
   "stale",
   "pending",
-]);
-const FAILING_CONCLUSIONS: ReadonlySet<string> = new Set([
-  "failure",
-  "cancelled",
-  "timed_out",
-  "action_required",
-  "stale",
 ]);
 const PERMISSION_LEVELS: ReadonlySet<string> = new Set(["read", "write", "admin"]);
 
@@ -125,6 +121,13 @@ function mapErrorReason(error: CodeHostError, truncationReason?: CodeHostUnknown
   if (error.kind === "permission_denied") return "missing_permission";
   if (is404(error)) return "unverified_404";
   return "upstream_error";
+}
+
+/** Why something isn't verified. A busy host is no finding about it. */
+function unverified<R extends CodeHostUnknownFactReason>(error: CodeHostError | undefined, reason: R) {
+  if (error && isTimeout(error)) return "timeout";
+  const busy = error?.kind === "rate_limited" || (error?.kind === "unavailable" && error.retryable);
+  return busy ? "upstream_error" : reason;
 }
 
 function matchesFullName(value: unknown, owner: string, name: string): boolean {
@@ -179,6 +182,9 @@ function validateTarget(target: unknown): CodeHostResult<CodeHostLiveFactsTarget
   }
   const prNumber = target.prNumber;
   if (prNumber !== undefined && !isPositiveInt(prNumber)) return invalid("prNumber");
+  const { requiredChecks } = target;
+  if (requiredChecks !== undefined && (!Array.isArray(requiredChecks) || !requiredChecks.every(isNonEmptyString)))
+    return invalid("requiredChecks");
   let pushedCommitTree: CodeHostLiveFactsTarget["pushedCommitTree"];
   if (target.pushedCommitTree !== undefined) {
     if (!record(target.pushedCommitTree)) return invalid("pushedCommitTree");
@@ -223,6 +229,7 @@ function validateTarget(target: unknown): CodeHostResult<CodeHostLiveFactsTarget
     ...(baseBranch === undefined ? {} : { baseBranch }),
     ...(headSha === undefined ? {} : { headSha }),
     ...(prNumber === undefined ? {} : { prNumber }),
+    ...(requiredChecks === undefined ? {} : { requiredChecks: [...requiredChecks] }),
     ...(pushedCommitTree === undefined ? {} : { pushedCommitTree }),
   });
 }
@@ -497,7 +504,7 @@ async function fetchWorkflowFilesAtCommit(
 ): Promise<TreeWorkflowsOutcome> {
   const commitRes = await session.get(`${session.repoUrl}/git/commits/${commitSha}`);
   if (!commitRes.ok) {
-    return { ok: false, reason: isTimeout(commitRes.error) ? "timeout" : unverifiedReason };
+    return { ok: false, reason: unverified(commitRes.error, unverifiedReason) };
   }
   const commitBody = commitRes.value.body;
   if (
@@ -513,7 +520,7 @@ async function fetchWorkflowFilesAtCommit(
   for (const directory of [".github", "workflows", null]) {
     const path = `/git/trees/${treeSha}`;
     const res = await session.get(session.repoUrl + path);
-    if (!res.ok) return { ok: false, reason: isTimeout(res.error) ? "timeout" : unverifiedReason };
+    if (!res.ok) return { ok: false, reason: unverified(res.error, unverifiedReason) };
     const tree = res.value.body;
     if (
       !entity(tree, session.repoUrl, path) ||
@@ -543,7 +550,7 @@ async function fetchWorkflowFilesAtCommit(
     }
     const blobRes = await session.get(`${session.repoUrl}/git/blobs/${entry.sha}`);
     if (!blobRes.ok) {
-      return { ok: false, reason: isTimeout(blobRes.error) ? "timeout" : unverifiedReason };
+      return { ok: false, reason: unverified(blobRes.error, unverifiedReason) };
     }
     const blob = blobRes.value.body;
     if (
@@ -623,7 +630,7 @@ async function fetchTriggersExecutor(
   for (const branch of branches) {
     const ref = await lookup(branch);
     if (ref.state !== "present" || !ref.sha) {
-      return unknownFact(ref.error && isTimeout(ref.error) ? "timeout" : "base_workflows_unverified");
+      return unknownFact(unverified(ref.error, "base_workflows_unverified"));
     }
     const tree = await fetchWorkflowFilesAtCommit(session, ref.sha, "base_workflows_unverified");
     if (!tree.ok) return unknownFact(tree.reason);
@@ -675,33 +682,67 @@ function collectClassicBypassActors(classic: Record<string, unknown>, out: Set<s
   return true;
 }
 
-/** The names a `required_status_checks` rule or a classic protection asks for. */
-function requiredNames(source: unknown): string[] {
-  if (!record(source)) return [];
+/**
+ * The checks a `required_status_checks` rule or a classic protection asks for, each with the app it's bound to. Null if
+ * they can't be understood: a rule that is lost would let a merge through.
+ */
+function requiredBy(source: unknown): RequiredCheck[] | null {
+  if (!record(source)) return null;
   const { contexts, checks, required_status_checks: rule } = source;
-  return [contexts, checks, rule]
-    .flatMap((list: unknown): unknown[] => (Array.isArray(list) ? list : []))
-    .map((entry) => (record(entry) ? entry.context : entry))
-    .filter(isNonEmptyString);
+  // A classic protection lists every check twice, and only `checks` has the app.
+  const list: unknown = rule ?? (Array.isArray(checks) && checks.length ? checks : (contexts ?? checks));
+  if (!Array.isArray(list)) return null;
+  const required: RequiredCheck[] = [];
+  for (const entry of list) {
+    const { context: name, ...app }: Record<string, unknown> = record(entry) ? entry : { context: entry };
+    const appId = app.integration_id ?? app.app_id ?? ANY_APP;
+    if (!isNonEmptyString(name) || !(appId === ANY_APP || isPositiveInt(appId))) return null;
+    required.push({ name, mustSucceed: false, ...(appId === ANY_APP ? {} : { appId }) });
+  }
+  return required;
 }
+/** How a classic protection says that every app will do. */
+const ANY_APP = -1;
 
 /**
- * The checks the host requires before a merge into `branch`, read without administration rights. What can't be read
- * is left out: the host enforces its own rules, so a name missing here can cost a refusal but never let a merge pass.
+ * The checks the host requires before a merge into `branch`, read without administration rights. A host without such
+ * rules, or that shows them to nobody, answers 403 or 404. Any other failure means that they aren't known.
  */
-async function fetchRequiredChecks(session: ReadSession, branch: string): Promise<readonly string[]> {
+async function fetchRequiredChecks(
+  session: ReadSession,
+  branch: string,
+): Promise<readonly RequiredCheck[] | CodeHostUnknownFact> {
   const path = encodeRefPath(branch);
   const [rules, classic] = await Promise.all([
     session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`),
     session.get(`${session.repoUrl}/branches/${path}`),
   ]);
-  const names = (rules.ok ? rules.value : [])
-    .flatMap((page): unknown[] => (Array.isArray(page) ? page : []))
-    .flatMap((rule) => (record(rule) && rule.type === "required_status_checks" ? requiredNames(rule.parameters) : []));
-  const body = classic.ok ? classic.value.body : null;
-  if (record(body) && body.name === branch && record(body.protection))
-    names.push(...requiredNames(body.protection.required_status_checks));
-  return [...new Set(names)];
+  for (const read of [rules, classic]) {
+    if (!read.ok && read.error.kind !== "permission_denied" && !is404(read.error))
+      return unknownFact(mapErrorReason(read.error, "truncated_checks"));
+  }
+  const required: RequiredCheck[] = [];
+  for (const page of rules.ok ? rules.value : []) {
+    if (!Array.isArray(page) || !page.every(record)) return unknownFact("upstream_error");
+    for (const rule of page) {
+      if (rule.type !== "required_status_checks") continue;
+      const checks = requiredBy(rule.parameters);
+      if (!checks) return unknownFact("upstream_error");
+      required.push(...checks);
+    }
+  }
+  if (classic.ok) {
+    const { body } = classic.value;
+    if (!record(body) || body.name !== branch) return unknownFact("upstream_error");
+    const { protection } = body;
+    if (protection != null && !record(protection)) return unknownFact("upstream_error");
+    if (protection?.required_status_checks != null) {
+      const checks = requiredBy(protection.required_status_checks);
+      if (!checks) return unknownFact("upstream_error");
+      required.push(...checks);
+    }
+  }
+  return required;
 }
 
 async function fetchBranchProtection(
@@ -769,9 +810,11 @@ async function fetchBranchProtection(
       sourceType: rule.ruleset_source_type,
     });
 
-    if (rule.type === "required_status_checks" && record(rule.parameters)) {
+    if (rule.type === "required_status_checks") {
+      const checks = requiredBy(rule.parameters);
+      if (!checks || !record(rule.parameters)) return unknownFact("upstream_error");
       if (rule.parameters.strict_required_status_checks_policy === true) strictRequiredStatusChecks = true;
-      for (const context of requiredNames(rule.parameters)) requiredChecks.add(context);
+      for (const { name: check } of checks) requiredChecks.add(check);
     }
     if (rule.type === "pull_request") {
       requirePullRequest = true;
@@ -819,7 +862,9 @@ async function fetchBranchProtection(
     if (!collectClassicBypassActors(classic, bypassActorIds)) return unknownFact("upstream_error");
     if (record(classic.required_status_checks)) {
       if (classic.required_status_checks.strict === true) strictRequiredStatusChecks = true;
-      for (const context of requiredNames(classic.required_status_checks)) requiredChecks.add(context);
+      const checks = requiredBy(classic.required_status_checks);
+      if (!checks) return unknownFact("upstream_error");
+      for (const { name: check } of checks) requiredChecks.add(check);
     }
     if (record(classic.required_pull_request_reviews)) {
       requirePullRequest = true;
@@ -841,53 +886,44 @@ async function fetchBranchProtection(
   };
 }
 
-type SuitesOutcome =
-  | { readonly ok: true; readonly completed: boolean; readonly state: string }
-  | { readonly ok: false; readonly fact: CodeHostUnknownFact };
+/** With its ID, so that a suite that takes the place of another one is noticed. */
+type Suite = CheckSuite & { readonly id: number };
 
-/**
- * A job that waits for others gets its check run only when they are done, so between two jobs all known runs can be
- * finished and successful. The suite stays open until its last job. Some apps never start the suite they are given;
- * one without any run is therefore left out.
- */
-async function fetchSuites(session: ReadSession, sha: string): Promise<SuitesOutcome> {
-  const failed = (reason: CodeHostUnknownFactReason) => ({ ok: false, fact: unknownFact(reason) }) as const;
+async function fetchSuites(session: ReadSession, sha: string): Promise<readonly Suite[] | CodeHostUnknownFact> {
   const res = await session.getPages(`${session.repoUrl}/commits/${sha}/check-suites?per_page=100`);
-  if (!res.ok) return failed(mapErrorReason(res.error, "truncated_checks"));
-  const seen = new Set<number>();
-  const started: string[] = [];
-  let completed = true;
+  if (!res.ok) return unknownFact(mapErrorReason(res.error, "truncated_checks"));
+  const suites = new Map<number, Suite>();
   let total: number | undefined;
   for (const page of res.value) {
     if (!record(page) || !isNonNegativeInt(page.total_count) || !Array.isArray(page.check_suites))
-      return failed("upstream_error");
+      return unknownFact("upstream_error");
     total ??= page.total_count;
-    if (total !== page.total_count) return failed("upstream_error");
+    if (total !== page.total_count) return unknownFact("upstream_error");
     for (const suite of page.check_suites) {
       if (
         !record(suite) ||
         !isPositiveInt(suite.id) ||
-        seen.has(suite.id) ||
+        suites.has(suite.id) ||
         !entity(suite, session.repoUrl, `/check-suites/${suite.id}`) ||
         suite.head_sha !== sha ||
         (suite.status !== null && typeof suite.status !== "string") ||
+        (suite.conclusion !== null && typeof suite.conclusion !== "string") ||
         !isNonNegativeInt(suite.latest_check_runs_count)
       )
-        return failed("upstream_error");
-      seen.add(suite.id);
-      if (suite.latest_check_runs_count === 0) continue;
-      if (suite.status !== "completed") completed = false;
-      started.push([suite.id, suite.status, suite.latest_check_runs_count].join());
+        return unknownFact("upstream_error");
+      const { id, status, conclusion, latest_check_runs_count: runs, app } = suite;
+      const mayNeverStart = record(app) && isNonEmptyString(app.slug) && app.slug !== "github-actions";
+      suites.set(id, { id, status, conclusion, runs, mayNeverStart });
     }
   }
-  if (seen.size !== total)
-    return failed(total !== undefined && seen.size < total ? "truncated_checks" : "upstream_error");
-  return { ok: true, completed, state: started.sort().join(";") };
+  if (suites.size !== total)
+    return unknownFact(total !== undefined && suites.size < total ? "truncated_checks" : "upstream_error");
+  return [...suites.values()].sort((a, b) => a.id - b.id);
 }
 
 async function fetchChecksOnHead(
   session: ReadSession,
-  target: Pick<CodeHostLiveFactsTarget, "repo" | "effectClass" | "headSha" | "baseBranch">,
+  target: Pick<CodeHostLiveFactsTarget, "repo" | "effectClass" | "headSha" | "baseBranch" | "requiredChecks">,
   evidenceIds?: (number | null)[],
 ): Promise<ChecksOnHeadFact> {
   if (target.headSha === undefined) {
@@ -901,8 +937,9 @@ async function fetchChecksOnHead(
   const { owner, name } = target.repo;
   const sha = target.headSha;
 
+  // The entries are read between two reads of the suites. Only if nothing moved meanwhile are they all there is.
   const suites = await fetchSuites(session, sha);
-  if (!suites.ok) return suites.fact;
+  if ("reason" in suites) return suites;
   const runsRes = await session.getPages(`${session.repoUrl}/commits/${sha}/check-runs?per_page=100`);
   if (!runsRes.ok) return unknownFact(mapErrorReason(runsRes.error, "truncated_checks"));
 
@@ -937,6 +974,7 @@ async function fetchChecksOnHead(
         kind: "check_run",
         status,
         conclusion: run.conclusion,
+        ...(record(run.app) && isPositiveInt(run.app.id) ? { appId: run.app.id } : {}),
       });
     }
   }
@@ -1001,39 +1039,25 @@ async function fetchChecksOnHead(
     );
   }
 
-  let overall: ChecksOverallStatus;
-  if (entries.length === 0) {
-    overall = "none";
-  } else if (entries.some((e) => e.conclusion !== null && FAILING_CONCLUSIONS.has(e.conclusion))) {
-    overall = "failed";
-  } else if (entries.some((e) => e.status !== "completed" || e.conclusion === null || e.conclusion === "pending")) {
-    overall = "pending";
-  } else {
-    overall = "green";
-  }
-
-  if (overall !== "green") return { status: "known", checks: { headSha: sha, overall, entries } };
-  if (!statusGreen) return unknownFact("upstream_error");
-  // The runs were read between two reads of the suites. Only if nothing moved meanwhile are they all there is.
-  const after = await fetchSuites(session, sha);
-  if (!after.ok) return after.fact;
-  if (!suites.completed || after.state !== suites.state)
-    return { status: "known", checks: { headSha: sha, overall: "pending", entries } };
-  const { effectClass, baseBranch } = target;
-  const required =
+  const { effectClass, baseBranch, requiredChecks = [] } = target;
+  const byHost =
     effectClass === "merge" && baseBranch !== undefined ? await fetchRequiredChecks(session, baseBranch) : [];
-  const missingRequired = required.filter((context) => !entries.some((e) => e.name === context));
-  return missingRequired.length
-    ? { status: "known", checks: { headSha: sha, overall: "pending", entries, missingRequired } }
-    : { status: "known", checks: { headSha: sha, overall, entries } };
+  if ("reason" in byHost) return byHost;
+  const after = await fetchSuites(session, sha);
+  if ("reason" in after) return after;
+  const judgement = judgeChecks({
+    entries,
+    suites: after,
+    required: [...requiredChecks.map((check) => ({ name: check, mustSucceed: true })), ...byHost],
+    settled: isDeepStrictEqual(suites, after),
+  });
+  if (judgement.overall === "green" && !statusGreen) return unknownFact("upstream_error");
+  return { status: "known", checks: { headSha: sha, ...judgement, entries } };
 }
 
 async function fetchPrState(session: ReadSession, target: CodeHostLiveFactsTarget): Promise<PrStateFact> {
-  if (target.prNumber === undefined) {
-    return target.effectClass === "update_pr" || target.effectClass === "merge"
-      ? unknownFact("upstream_error")
-      : { status: "not_applicable" };
-  }
+  // Before a pull request is opened nobody can name it, also not for the merge that is to follow.
+  if (target.prNumber === undefined) return { status: "not_applicable" };
   if (!session.canQuery("pull_requests")) return unknownFact("missing_permission");
   const res = await session.get(`${session.repoUrl}/pulls/${target.prNumber}`);
   if (!res.ok) return unknownFact(mapErrorReason(res.error));
@@ -1112,8 +1136,7 @@ async function fetchHeadIncludesBase(
     baseRefLookup.state !== "present" ||
     baseRefLookup.sha === undefined
   ) {
-    if (baseRefLookup?.error && isTimeout(baseRefLookup.error)) return unknownFact("timeout");
-    return unknownFact("ancestry_unverified");
+    return unknownFact(unverified(baseRefLookup?.error, "ancestry_unverified"));
   }
   const { headSha } = target;
   if (headSha === undefined) return unknownFact("ancestry_unverified");
@@ -1131,9 +1154,8 @@ async function fetchHeadIncludesBase(
       if (mirrorResult.status !== "known") return unknownFact(mirrorResult.reason);
       const recheck = await lookupBranchRef(session, baseBranch);
       if (recheck.state !== "present" || recheck.sha !== baseSha) {
-        if (recheck.error && isTimeout(recheck.error)) return unknownFact("timeout");
         if (recheck.error?.kind === "permission_denied") return unknownFact("missing_permission");
-        return unknownFact("ancestry_unverified");
+        return unknownFact(unverified(recheck.error, "ancestry_unverified"));
       }
       return { status: "known", headSha, baseBranch, baseSha, includesBase: mirrorResult.includesBase };
     }

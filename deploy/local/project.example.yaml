@@ -35,7 +35,8 @@ configuration:
       connector: connector-linear
       slot: main
       requiredCapabilities: []
-      # The organization's ID, then its name as it stands in Linear's addresses.
+      # The organization's ID, then its name as it stands in Linear's addresses. Linear shows the ID nowhere: write
+      # unknown:unknown, and the first start stops with the right value.
       connectorInstanceId: linear:agent:<organization ID>:<organization name>
       enrollmentGeneration: 1
       configDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000

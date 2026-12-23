@@ -17,6 +17,11 @@ export interface WorkspaceToolsServer {
   /** Loopback only. */
   readonly url: string;
   /**
+   * Ends every call and connection and waits until each request is done, with the scan of its output and what that
+   * scan starts. For the end of a turn: its program is gone. Later calls are taken again.
+   */
+  endCalls(): Promise<void>;
+  /**
    * Takes no more calls and ends the running command. On success none of its processes is left. Otherwise the
    * container could not be stopped and may still run them, so the caller must remove it by force.
    */
@@ -74,6 +79,7 @@ export async function serveWorkspaceTools(
   const expected = hash(`Bearer ${token}`);
   const tools = workspaceTools(rest);
   const running = new Map<Id, AbortController>();
+  const requests = new Set<Promise<void>>();
   let host = "";
 
   function send(response: ServerResponse, status: number, body?: unknown) {
@@ -88,6 +94,7 @@ export async function serveWorkspaceTools(
     running.set(id, controller);
     // The CLI is gone or gave up. Nobody would read the answer, so the command ends too.
     response.on("close", () => controller.abort());
+    if (response.destroyed) controller.abort();
     // Spaces may precede JSON. They keep a client from giving up on a long command.
     response.writeHead(200, { "content-type": "application/json" });
     response.write(" ");
@@ -151,8 +158,18 @@ export async function serveWorkspaceTools(
   }
 
   const server = createServer((request, response) => {
-    handle(request, response).catch(() => response.destroy());
+    const done = handle(request, response)
+      .catch(() => void response.destroy())
+      .finally(() => requests.delete(done));
+    requests.add(done);
   });
+  async function endCalls() {
+    while (requests.size > 0) {
+      for (const controller of running.values()) controller.abort();
+      server.closeAllConnections();
+      await Promise.all(requests);
+    }
+  }
   const port = await new Promise<number | undefined>((resolve) => {
     server.once("error", () => resolve(undefined));
     server.listen(0, "127.0.0.1", () => {
@@ -165,9 +182,10 @@ export async function serveWorkspaceTools(
 
   return ok({
     url: `http://${host}/mcp`,
+    endCalls,
     async close() {
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
-      for (const controller of running.values()) controller.abort();
+      await endCalls();
       server.closeAllConnections();
       const ended = await tools.idle();
       await closed;

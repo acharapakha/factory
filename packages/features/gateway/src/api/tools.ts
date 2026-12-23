@@ -105,9 +105,20 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** No protected value is in the bytes, nor the token or its digest, by which storage knows it. */
-export function clean(bytes: Buffer, token: string, { protectedValues }: Pick<GatewayOptions, "protectedValues">) {
+/** Every text and name in a JSON value. */
+function texts(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(texts);
+  return isObject(value) ? Object.entries(value).flatMap(([name, inner]) => [name, ...texts(inner)]) : [];
+}
+
+/**
+ * No protected value is in this JSON value, nor the token or its digest, by which storage knows it. JSON writes a
+ * line break or a quote as other characters, so each text is searched as it is too. No encoded run crosses the NUL.
+ */
+export function clean(value: unknown, token: string, { protectedValues }: Pick<GatewayOptions, "protectedValues">) {
   const digest = digestBytes(Buffer.from(token)).slice("sha256:".length);
+  const bytes = Buffer.from([JSON.stringify(value), ...texts(value)].join("\0"));
   const result = scanExact(bytes, [token, digest, ...protectedValues]);
   return result.ok && result.value.length === 0;
 }
@@ -124,7 +135,7 @@ async function call(
   const { projectId } = run.assembly;
   const { handlers } = options;
   if (!validateContract(entry.inputSchemaId, input, { projectId }).ok) return failure("invalid_request");
-  if (!clean(Buffer.from(JSON.stringify(input)), token, options)) return failure("quarantined");
+  if (!clean(input, token, options)) return failure("quarantined");
 
   async function dispatch(signal: AbortSignal) {
     switch (entry.name) {
@@ -159,7 +170,7 @@ async function call(
   if (!isObject(output) || !validateContract(entry.outputSchemaId, output, { projectId }).ok)
     return failure("quarantined");
   const bytes = Buffer.from(text);
-  if (!clean(bytes, token, options)) return failure("quarantined");
+  if (!clean(output, token, options)) return failure("quarantined");
   const scan = await within(options.timeouts.scan, (signal) => options.scanner.scan(bytes, signal));
   if (scan === expired) return failure("scan_timeout");
   if (scan.ok !== true || scan.value.length !== 0) return failure("quarantined");

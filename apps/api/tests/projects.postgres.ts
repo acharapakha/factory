@@ -57,12 +57,16 @@ const services = serviceIdentities("local");
 const program = join(root, "claude");
 writeFileSync(program, "#!/bin/sh\necho '2.0.0 (Claude Code)'\n", { mode: 0o755 });
 
+const accountFile = join(root, "account");
+writeFileSync(accountFile, "owner@example.invalid\n", { mode: 0o600 });
+
 /** The real command with a stand-in for GitHub, and for Temporal unless it runs. One of them can fail or wait. */
 const command = `
-  import { mkdirSync } from "node:fs";
+  import { execFileSync } from "node:child_process";
+  import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
   import { once } from "node:events";
   import { projectCommand, setupMessage } from "./src/bindings/projects.ts";
-  const { args, fail, wait, live, tracker } = JSON.parse(process.argv[1]);
+  const { args, fail, wait, live, tracker, holds } = JSON.parse(process.argv[1]);
   const pause = async () => {
     process.stdout.write("waiting\\n");
     process.stdin.resume();
@@ -73,8 +77,20 @@ const command = `
     async copy({ repo }, branch, path) {
       if (fail === "copy") return broken();
       if (wait === "copy") await pause();
-      if (repo.owner + "/" + repo.name + " " + branch !== "octo/widget main") return broken();
-      mkdirSync(path, { recursive: true, mode: 0o700 });
+      const origin = repo.owner + "/" + repo.name + " " + branch;
+      if (!["octo/widget main", "octo/wrong main"].includes(origin)) return broken();
+      // As the real one does, it refuses a copy of another repository.
+      if (existsSync(path) && readFileSync(path + "/origin", "utf8") !== origin) return broken();
+      if (!existsSync(path)) {
+        mkdirSync(path, { recursive: true, mode: 0o700 });
+        const git = (...args) => execFileSync("git", ["-C", path, "-c", "user.name=A", ...args]);
+        git("init", "--quiet", "--template=", "--initial-branch=main");
+        writeFileSync(path + "/origin", origin);
+        writeFileSync(path + "/readme", holds === "file" ? "Ask Owner@Example.invalid" : "Text");
+        git("add", "readme");
+        const email = holds === "author" ? "Owner@Example.invalid" : "someone@example.invalid";
+        git("-c", "user.email=" + email, "commit", "--quiet", "--message=one");
+      }
     },
     tracker: () => ({
       health: async () => {
@@ -101,6 +117,8 @@ interface Conditions {
   wait?: "copy" | "namespace";
   /** Why the ticket tracker can't be used. */
   tracker?: string;
+  /** Where the copied repository names the address of the Claude account. */
+  holds?: "author" | "file";
   env?: Record<string, string>;
 }
 function start(args: string[], { env, ...conditions }: Conditions = {}) {
@@ -147,6 +165,7 @@ const environment = () => ({
   PGPORT: process.env.POSTGRES_PORT,
   FACTORY_TOKEN: token,
   FACTORY_LOGIN_ROOT: logins,
+  FACTORY_ACCOUNT_FILE: accountFile,
   FACTORY_DATA_ROOT: data,
   FACTORY_HOST_ID: "mac",
   FACTORY_INSTANCE_ID: "local",
@@ -521,6 +540,10 @@ test("the tracker is asked before the project opens, and a typo can be repaired 
   assert.equal(await lifecycle(projectId), undefined);
   write();
   linear("linear:agent:0b1c:example");
+  writeFileSync(file, readFileSync(file, "utf8").replace("octo:widget", "octo:wrong"));
+  assert.match(await refused({ tracker: "forbidden" }), /step ticket_tracker/);
+  write();
+  linear("linear:agent:0b1c:example");
   assert.match(await refused({ tracker: "forbidden" }), /step ticket_tracker.*every team.*isn't open yet/);
   assert.equal(await lifecycle(projectId), 5);
   assert.match(await run(), /Linear was asked/);
@@ -528,7 +551,10 @@ test("the tracker is asked before the project opens, and a typo can be repaired 
 
   write();
   linear("linear:agent:0b1c:renamed");
-  assert.match(await refused({ tracker: "scope_violation" }), /another organization.*isn't open yet/);
+  assert.match(
+    await refused({ tracker: "other_organization:0b1c:own" }),
+    /set connectorInstanceId to linear:agent:0b1c:own\..*isn't open yet/,
+  );
   assert.equal(await lifecycle(projectId), 5);
   await run();
   assert.equal(await lifecycle(projectId), 2);
@@ -537,6 +563,17 @@ test("the tracker is asked before the project opens, and a typo can be repaired 
   const stored = await readProjectSetup(scope.value);
   await db.close();
   assert.match(JSON.stringify(stored?.setup), /linear:agent:0b1c:renamed/);
+});
+
+// Why: an agent that is shown the address loses its ticket for good, and `git log` alone would show it to every agent.
+test("a repository that names the address of the Claude account is refused before the project opens", async () => {
+  for (const holds of ["author", "file"] as const) {
+    const { projectId, refused } = project(`names-${holds}`);
+    const text = await refused({ holds });
+    assert.match(text, /address of your Claude account appears in this repository.*isn't open yet/);
+    assert.doesNotMatch(text, /owner@example/i);
+    assert.equal(await lifecycle(projectId), 5);
+  }
 });
 
 // Nothing but this command prepares a project, so what it stores has to be enough for a first run.
@@ -726,6 +763,11 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   assert.match(await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } }), /git checkout build\b.*\n.*are stored/);
   write(undefined, undefined, "claude-test-3");
   assert.match(await run(), /The model, its effort or the tools are different/);
+  // Neither GitHub nor what a newer factory supports may come between the owner and the open ticket.
+  write();
+  assert.match(await run({ fail: "copy" }), /is active/);
+  write(undefined, "retired_type");
+  assert.match(await refused(), /new projectId/);
   write("project.parallelism.max_sessions: 2");
   assert.match(await refused(), /new projectId/);
   assert.deepEqual(await rows(projectId), kept);

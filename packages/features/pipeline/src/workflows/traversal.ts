@@ -8,6 +8,7 @@ import { ApplicationFailure, ParentClosePolicy, uuid4 } from "@temporalio/workfl
 import { type GateExit, type NextStage, nextStage, ships, startable, taskMove } from "./decisions.ts";
 import { startChild } from "./generated/calls.ts";
 import { type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
+import { reported } from "./reasons.ts";
 import { ship } from "./ship-stage.ts";
 import type { StagePlan, TaskPlan } from "./types.ts";
 
@@ -110,7 +111,7 @@ async function assess(
           result: "finding",
           findingId: assessment.findingId,
           kind: assessment.kind,
-          ...(assessment.reasonRef === undefined ? {} : { reason: assessment.reasonRef }),
+          ...(assessment.reasonRef === undefined ? {} : { reason: reported(assessment.reasonRef) }),
         };
       case "escalated":
         return { result: "escalated", findingId: assessment.findingId, reason: "stage_assessment_escalated" };

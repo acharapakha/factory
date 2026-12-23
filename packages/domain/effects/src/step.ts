@@ -8,7 +8,7 @@ import { type EffectStepTransitionId, effectStepStep } from "./machines/effect_s
 
 interface Core {
   readonly stepKey: StepKey;
-  /** Dispatch attempts so far; counted at `dispatch_started` and never reset. */
+  /** Dispatch attempts so far; counted at `dispatch_started`. One that proved never to have left is taken back. */
   readonly attempts: number;
   /**
    * What the step's attempts may have done to the external system. It becomes `unknown` once a call succeeded
@@ -73,6 +73,7 @@ export type StepEvent =
   | { readonly type: "dispatch_ended_without_effect" }
   | { readonly type: "call_succeeded" }
   | { readonly type: "call_failed_definitely" }
+  | { readonly type: "call_never_left" }
   | { readonly type: "call_ambiguous" }
   | { readonly type: "reconcile_started" }
   | { readonly type: "probe_present_matching" }
@@ -140,6 +141,11 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
   "dispatching.call_succeeded.observed": (s) => ({
     state: { tag: "observed", ...dispatched(s), applied: "unknown" },
     effects: [{ type: "run_probe", stepKey: s.stepKey }],
+  }),
+  // Proved never to have left, so the attempt doesn't count.
+  "dispatching.call_never_left.proposed": (s) => ({
+    state: { tag: "proposed", ...core(s), attempts: s.attempts - 1 },
+    effects: [{ type: "release_authority", stepKey: s.stepKey }],
   }),
   // Rejected before any mutation: the reserved invocation is given back, and a fresh final check is required.
   "dispatching.call_failed_definitely.proposed": (s) => ({

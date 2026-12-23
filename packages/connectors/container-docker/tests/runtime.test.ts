@@ -61,6 +61,8 @@ class Daemon {
   readonly networks = new Map<string, Json>();
   readonly on = new Map<string, (request: EngineRequest) => [status: number, body?: unknown]>();
   info: Json = { ID: "engine", SecurityOptions: ["name=seccomp"] };
+  /** Holds an answer back. */
+  delay: (call: string) => Promise<void> | undefined = () => undefined;
   /** Changes what a container inspection reports. */
   tamper: (container: Json) => void = () => {};
   /** The exit code and output of an exec. The readiness check runs as an exec too. */
@@ -74,6 +76,7 @@ class Daemon {
     const { method, path } = request;
     this.calls.push(`${method} ${path}`);
     const known = [...this.on].find(([prefix]) => `${method} ${path}`.startsWith(prefix));
+    await this.delay(`${method} ${path}`);
     const [statusCode, body] = known ? known[1](request) : this.#answer(request);
     const stream = isJson(body) && Symbol.asyncIterator in body;
     return {
@@ -171,7 +174,7 @@ class Daemon {
   did = (prefix: string) => this.calls.some((call) => call.startsWith(prefix));
 }
 
-function setup(t: TestContext, extra: Partial<DockerRuntimeOptions> = {}) {
+function setup(t: TestContext, extra: Partial<DockerRuntimeOptions> = {}, ownLimits = false) {
   const dataRoot = realpathSync(mkdtempSync(join(tmpdir(), "runtime-")));
   t.after(() => rmSync(dataRoot, { recursive: true, force: true }));
   const project = join(dataRoot, "projects/p");
@@ -184,7 +187,7 @@ function setup(t: TestContext, extra: Partial<DockerRuntimeOptions> = {}) {
     instanceId: "local",
     socketPath: "/test.sock",
     proxyContainerId,
-    keeperReadyTimeoutMs: 200,
+    ...(!ownLimits && { keeperReadyTimeoutMs: 200 }),
     imagePolicy: {
       mode: "local_dev",
       localTrustedImages: {
@@ -312,6 +315,61 @@ test("a skill changed after the create stops the start", async (t) => {
   assert.ok(refused.kind === "policy_violation" && refused.rule === "skills");
   assert.ok(!daemon.did(`POST /containers/${id}/start`));
 });
+
+function stopClock(t: TestContext) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    const deadline = new AbortController();
+    setTimeout(() => deadline.abort(new DOMException("late", "TimeoutError")), ms);
+    return deadline.signal;
+  });
+}
+
+/** Every call that matches is answered after this time, on a clock that moves only then. */
+function slow(t: TestContext, daemon: Daemon, calls: RegExp, afterMs: number) {
+  const held: string[] = [];
+  daemon.delay = (call) => {
+    if (!calls.test(call)) return undefined;
+    held.push(call.replace(/[0-9a-f]{64}/, "id").replace(/\?.*/, ""));
+    const answer = new Promise<void>((resolve) => setTimeout(resolve, afterMs));
+    queueMicrotask(() => t.mock.timers.tick(afterMs));
+    return answer;
+  };
+  return held;
+}
+
+// Why: a run whose container can't be prepared fails for good, and a busy machine can take longer than any read does.
+test("creating and starting may take 15 seconds, reading may not", async (t) => {
+  const { daemon, runtime } = setup(t, {}, true);
+  stopClock(t);
+  const held = slow(t, daemon, /^POST \/(networks|containers)\/.*(create|start)/, 15_000);
+  const { id } = value((await sandbox(runtime)).box);
+  value(await runtime.start(id, scope));
+  for (const call of ["POST /networks/create", "POST /containers/create", "POST /containers/id/start"])
+    assert.ok(held.includes(call), call);
+  slow(t, daemon, /^GET \/containers/, 15_000);
+  assert.deepEqual(error(await runtime.inspect(id, scope)), {
+    kind: "timeout",
+    operation: "inspectContainer",
+    timeoutMs: 10_000,
+  });
+});
+
+// Why: a sandbox that never gets ready must not hold the run, and a slow one must not fail it.
+for (const [seconds, ready] of [
+  [29, true],
+  [31, false],
+] as const)
+  test(`a sandbox that needs ${seconds} seconds to become ready ${ready ? "starts" : "is refused"}`, async (t) => {
+    const { daemon, runtime } = setup(t, {}, true);
+    stopClock(t);
+    const { id } = value((await sandbox(runtime)).box);
+    const held = slow(t, daemon, /^POST \/exec\//, seconds * 1000);
+    const started = await runtime.start(id, scope);
+    assert.deepEqual(held, ["POST /exec/id/start"]);
+    if (ready) value(started);
+    else assert.equal(error(started).kind, "start_failed");
+  });
 
 // Why: an ID alone must not reach another owner's object, whatever its own labels say.
 test("a complete object of another scope is refused", async (t) => {

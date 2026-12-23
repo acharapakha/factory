@@ -47,7 +47,7 @@ export class Turn {
     if (!validateTurnLoss(report) && !(cause instanceof TimeoutFailure)) throw error;
     const loss = classifyRuntimeError(validateTurnLoss(report) ? report : { kind: "timeout" });
     for (const type of loss.turnEvents) this.step({ type });
-    return loss;
+    return { ...loss, reason: validateTurnLoss(report) ? report.reason : undefined };
   }
 
   async present(

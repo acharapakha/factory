@@ -26,6 +26,7 @@ import type {
   StageState,
   TaskState,
 } from "@acharapakha/factory-domain/work";
+import type { EndReason } from "./reasons.ts";
 
 /** Query: the open recovery cursor. */
 export const WORK_ITEM_CURSOR_QUERY = "pipeline.cursor.v1";
@@ -144,7 +145,7 @@ export interface WorkItemState extends ItemConfig {
   /** Why the last stage escalated or the item stopped. */
   lastEscalation: string | null;
   /** Why no run can finish the stage any more, once that is known; the item then ends with this reason. */
-  unfinishable: string | null;
+  unfinishable: EndReason | null;
   /** The check-ins runs reported as due. Nobody looked at any of them: each was released for the run to go on. */
   releasedCheckIns: (Pick<CheckInOccurrence, "runId" | "trigger"> & { readonly triggerId: Id })[];
   continuedRuns: number;

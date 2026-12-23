@@ -31,6 +31,8 @@ export interface ShipSource {
   expectedOldRevision: string | null;
   openPr: number | null;
   mergeMethod: MergeMethod;
+  /** The checks the project requires. Without them a skipped one can't be named as the cause of a denied merge. */
+  requiredChecks?: readonly string[];
   /** Classification of the exact branch and the title and body covered by prDigest. */
   textVisibility: Record<"branch" | "title" | "body", "public" | "private">;
   prDigest: Digest;

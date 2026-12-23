@@ -1,4 +1,9 @@
-import type { CodeHostRepo, CodeHostResult } from "@acharapakha/factory-ports/code-host";
+import {
+  type CodeHostRepo,
+  type CodeHostResult,
+  HOST_REFUSED_MERGE,
+  HOST_UNREADABLE,
+} from "@acharapakha/factory-ports/code-host";
 import { type Access, rejected, renewOnce } from "./access.ts";
 import type { ReadSession } from "./facts.ts";
 import { fail, type Reply } from "./http.ts";
@@ -11,6 +16,8 @@ export type OpenWriter = (
 ) => Promise<CodeHostResult<{ session: ReadSession; write: Writer; recheck: Access["recheck"] }>>;
 export const precondition = (reason: string) =>
   fail({ kind: "precondition_failed", reason, expected: "approved", actual: "changed_or_unverified" });
+/** Nothing was sent, because something that has to be checked first couldn't be read. */
+export const unreadable = () => precondition(HOST_UNREADABLE);
 export const violation = (rule: string) =>
   fail({ kind: "policy_violation", rule, reason: "GitHub policy refused the request" });
 export const ambiguous = (operation: string) =>
@@ -53,9 +60,10 @@ export function writeWith(writer: OpenWriter, now: () => number) {
               });
             case 400:
             case 404:
+              return precondition("github_refused_write");
             case 405:
             case 422:
-              return precondition("github_refused_write");
+              return precondition(operation === "merge" ? HOST_REFUSED_MERGE : "github_refused_write");
           }
         }
         return ambiguous(operation);

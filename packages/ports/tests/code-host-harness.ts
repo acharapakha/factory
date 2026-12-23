@@ -14,6 +14,7 @@ import {
   type CodeHostWebhookEvent,
   GIT_BRANCH_NAME,
   GIT_OBJECT_ID,
+  judgeChecks,
   OPERATION_ID,
   POC_BRANCH_NAME,
   type PrComment,
@@ -296,16 +297,7 @@ interface StoredPr {
 }
 
 function summarizeChecks(headSha: string, entries: readonly CheckEntry[]): ChecksSummary {
-  if (entries.length === 0) return { headSha, overall: "none", entries: [] };
-  let overall: ChecksOverallStatus = "green";
-  for (const entry of entries) {
-    if (entry.status !== "completed" || entry.conclusion === "pending" || entry.conclusion === null) {
-      if (overall !== "failed") overall = "pending";
-    } else if (entry.conclusion !== "success" && entry.conclusion !== "neutral" && entry.conclusion !== "skipped") {
-      overall = "failed";
-    }
-  }
-  return { headSha, overall, entries: [...entries] };
+  return { headSha, ...judgeChecks({ entries, suites: [], required: [], settled: true }), entries: [...entries] };
 }
 
 function checksGreenFor(

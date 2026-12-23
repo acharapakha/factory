@@ -11,7 +11,12 @@ const python = spawnSync("python3", ["--version"]);
 assert.equal(python.status, 0, "Approval pseudo-terminal tests require python3 on PATH");
 
 for (const [scenario, answer, status, message] of [
-  ["pending", "937581\n", 0, /Applied: .*Approved\. The change is now being shipped\..* status item-1\r?\n/],
+  [
+    "pending",
+    "937581\n",
+    0,
+    /Applied: .*Approved\. The decision is stored\. The worker ships the change.* status item-1\r?\n/,
+  ],
   ["wrong", "937581\n", 1, /Wait for the next code/],
   ["stale", "937581\n", 1, /Approval changed\. Current state:[\s\S]*Replacement approval: appr-2/],
   ["expired", "937581\n", 1, /expired[\s\S]*Run the same approve command again/],

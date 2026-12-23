@@ -33,7 +33,7 @@ import type { DockerProfileOptions } from "./translate.ts";
 import { type Client, connect, fail, io, type Outcome, ok, readJson, record } from "./transport.ts";
 
 export interface ContainerOptions extends DockerProfileOptions {
-  /** How long a new sandbox may take to become ready. Defaults to 5 seconds. */
+  /** How long a new sandbox may take to become ready. Defaults to 30 seconds. */
   readonly keeperReadyTimeoutMs?: number;
 }
 
@@ -86,7 +86,7 @@ const isUncertain = (result: Outcome<unknown>) =>
   !result.ok && ["timeout", "io", "unavailable"].includes(result.error.kind);
 
 export function containers(options: ContainerOptions, translator: Translator) {
-  const { instanceId, dataRoot, keeperReadyTimeoutMs = 5000 } = options;
+  const { instanceId, dataRoot, keeperReadyTimeoutMs = 30_000 } = options;
   const created = new Map<string, Created>();
   // Requests whose create did not answer with a container, until reconciliation finds what they made.
   const unsettled = new Map<string, Created>();

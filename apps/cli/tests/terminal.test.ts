@@ -113,7 +113,7 @@ test("status says why an item ended and until when it waits for CI", async (t) =
     ["closed", "Item item-1: delivered\nThe change is merged. The work on this ticket is done.\n"],
     [
       "ci-wait",
-      "Item item-1: running\nShipping: waiting for the checks until 2026-01-02 05:04 UTC. The change is merged when they are green.",
+      "Item item-1: running\nShipping: waiting for the checks or for the code host until 2026-01-02 05:04 UTC. The change is merged when they are green.",
     ],
   ] as const) {
     const { run } = await setup(t, scenario);

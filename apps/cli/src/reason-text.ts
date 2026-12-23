@@ -3,7 +3,19 @@ const REASONS = new Map<string, string>([
   // Why an item ended.
   ["ci_wait_exhausted", "CI did not finish in time. Nothing was merged."],
   ["ci_never_started", "No check ever appeared for this commit. Nothing was merged. Does the repository run CI?"],
-  ["ci_check_missing", "A check that is required for the merge never appeared. Nothing was merged."],
+  [
+    "ci_check_missing",
+    "A check that is required for the merge never came, or not from the app that has to report it. Nothing was merged.",
+  ],
+  ["ci_only_skipped", "No check passed: all were skipped or neutral. Nothing was merged."],
+  [
+    "host_unreadable",
+    "The code host could not be read until the time was up. Check the connection and the login's rights.",
+  ],
+  [
+    "merge_refused",
+    "The merge was refused, and no failed check or moved branch was found that explains it. Check the repository's merge rules.",
+  ],
   ["ci_failed", "CI failed. Nothing was merged."],
   ["head_moved", "The code or its target changed after the approval. Nothing was merged."],
   ["nothing_to_ship", "The work left no commit to ship."],
@@ -11,14 +23,47 @@ const REASONS = new Map<string, string>([
   ["rejected", "You rejected the change. Nothing was merged."],
   ["approval_expired", "The approval expired before it was answered."],
   ["approval_lost_midway", "The approval was withdrawn after shipping had begun."],
+  ["approval_mismatch", "The stored approval was not the one that was asked for."],
+  ["approval_reused", "An approval that was already used came back. Nothing more was sent."],
+  ["approval_scope_incomplete", "The approval did not cover every step of shipping."],
+  ["no_approval", "The change would have shipped without asking you, so it was stopped."],
   ["approval_voided_repeatedly", "The approval lost its validity too often."],
   ["approvals_exhausted", "The item asked for too many approvals."],
   ["ship_not_planned", "The change could not be planned for shipping."],
   ["proposal_not_allowed", "The project's rules do not allow this change to ship."],
-  ["gate_not_assessed", "The check before the approval gave no answer."],
+  ["gate_not_assessed", "The factory's own check of the change gave no answer."],
+  ["inputs_unbound", "The facts for the approval were incomplete or did not fit together."],
+  ["merge_forbidden", "This kind of work must not be merged."],
+  ["unsupported_gate_kind", "The factory can't do the check this step needs."],
+  ["validation_failed", "The change did not pass its validation."],
+  ["contract_unamended", "The change touches contract tests that nobody agreed to change."],
+  ["out_of_scope", "The change touches files outside the agreed scope."],
   ["acceptance_not_recorded", "The change was merged, but this could not be recorded. Check the repository."],
   ["stage_assessment_escalated", "The result of a stage could not be confirmed. Check the repository."],
   ["task_failed_after_retries", "The agent failed too often."],
+  [
+    "protected_value_shown",
+    "The agent met a value that must stay secret, such as a login or the address of your account. The output was withheld, and the work was stopped. Find out how the value got into the repository or the commands before you start the ticket again.",
+  ],
+  ["no_route", "The plan has no way on from this result."],
+  ["route_needs_a_choice", "The plan has several ways on from this result, and nothing could choose."],
+  ["max_transitions", "The item went through too many stages."],
+  ["successful_end_without_a_pass", "The plan ended without a proved result."],
+  ["clean_pass", "The work passed, but the plan does not count that as a delivery."],
+  ["ship_verified", "The change was shipped, but the plan does not count that as a delivery. Check the repository."],
+  ["remediation_closed", "The problem was solved, but the plan does not count that as a delivery."],
+  ["conflicting_findings", "The findings about the change contradict each other."],
+  ["unclassified_finding", "A finding about the change could not be judged."],
+  ["owner_clearance_required", "Only you can clear this finding."],
+  ["remediation_unresolved", "It is not known whether the problem was solved."],
+  ["ship_unresolved", "It is not known what shipping did. Check the repository."],
+  ["ship_refused", "Shipping was refused."],
+  ["ship_condition_unmet", "A condition for shipping was not met."],
+  ["not_ready", "The work was not ready."],
+  ["local_fix", "The change needs a fix."],
+  ["systemic_redesign", "The change needs a new design."],
+  ["still_active", "The problem still exists."],
+  ["cleared_false_positive", "The problem turned out to be none."],
   ["run_needs_another_provider", "The run had to change its provider, which is not supported yet."],
   ["workflow_failed", "The factory failed while it worked on this item."],
   ["owner_cancelled", "You cancelled it."],
@@ -38,8 +83,17 @@ const REASONS = new Map<string, string>([
   ["unsupported_work_type", "The project's work type needs steps that are not supported yet."],
 ]);
 
+/** What is said when only the beginning of a code is known. */
+const FAMILIES = [
+  ["dispatch_", "The factory does not know whether a step of shipping was sent. Check the repository."],
+  ["operation_", "A step of shipping was refused, or its result could not be proved. Check the repository."],
+  ["ship_plan_", "The plan for shipping was not usable."],
+  ["plan_rejected_", "The plan for the work was not usable."],
+  ["route_to_", "The plan leads to something that is not supported yet."],
+] as const;
+
 export function reasonText(code: string): string {
   // What a reason names, such as an item, follows its code after a colon.
-  const text = REASONS.get(code.split(":")[0] ?? code);
+  const text = REASONS.get(code.split(":")[0] ?? code) ?? FAMILIES.find(([start]) => code.startsWith(start))?.[1];
   return text === undefined ? code : `${text} (${code})`;
 }

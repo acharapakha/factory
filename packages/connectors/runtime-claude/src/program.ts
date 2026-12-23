@@ -59,9 +59,12 @@ export async function confirmProgram(program: Program, signal: AbortSignal): Pro
   if (digest !== program.digest) throw new RuntimeFault("fatal", "program_changed");
 }
 
-/** Reads the program behind `launcher`. An unchanged file is hashed once per process. */
+/**
+ * Reads the program behind `launcher`. An unchanged file is hashed once per process. Its version is asked for each
+ * time: a small program that starts the real one stays the same file when that one is updated.
+ */
 export function programReader(launcher: string): () => Promise<Program> {
-  let known: { readonly stamp: string; readonly program: Program } | undefined;
+  let known: { readonly stamp: string; readonly digest: Digest } | undefined;
   return async () => {
     if (!isAbsolute(launcher)) throw new RuntimeFault("fatal", "program_path_invalid");
     try {
@@ -71,13 +74,11 @@ export function programReader(launcher: string): () => Promise<Program> {
         return [path, dev, ino, size, mtimeNs, ctimeNs].join(":");
       };
       const before = await stamp();
-      if (known?.stamp === before) return known.program;
-      const digest = await fileDigest(path);
+      const digest = known?.stamp === before ? known.digest : await fileDigest(path);
       const version = await readVersion(path);
       if ((await stamp()) !== before) throw new RuntimeFault("transient", "program_changing");
-      const program: Program = Object.freeze({ path, version, digest });
-      known = { stamp: before, program };
-      return program;
+      known = { stamp: before, digest };
+      return Object.freeze({ path, version, digest });
     } catch (error) {
       if (error instanceof RuntimeFault) throw error;
       throw new RuntimeFault("fatal", "program_missing");

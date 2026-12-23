@@ -61,11 +61,17 @@ proof, the host refuses the second one, and the probe adopts the approved commit
 or its approval voided by then, the branch with the approved commit stays on the host. Nothing removes it.
 The broker alone judges that and passes the judgment on as `authoritative`. The step is then `proposed`
 again, and a new attempt goes through the whole check.
-A merge needs a passed check. While a check runs, none is registered yet, or one that the project or the
-target branch requires is not there, the answer is `proposed` and nothing is reserved. `recoveryRef` then says
-`ci_never_started` or names the check (`ci_check_missing:<name>`), so the end of the wait can be explained.
-If the host refuses the merge itself, the checks are read once more. The approval stays for another attempt only
-if they are awaited now, within the step's three attempts. Any other refusal is final.
+What the checks of a commit mean is judged in one place, `judgeChecks` of the code-host port. While they are
+awaited, a merge is answered with `proposed` and nothing is reserved. `recoveryRef` says what it waits for, unless a
+check simply still runs, so the end of the wait can be explained.
+A fact that can't be read says nothing about the target. The step is then `proposed` with `host_unreadable`, whatever
+its action, and the approval stays. A known change of the target voids it at once, whatever else can't be read.
+A proposal isn't stored without facts that are only late: the activity ends with `host_unreadable`, and the workflow
+asks again.
+If a write is refused because something couldn't be read before it, because of its checks, or by the host's own rules
+for the merge, everything is read once more. The approval stays for another attempt only if the target is unchanged and
+that read explains the refusal. Each call the host refused costs one of the step's three attempts, one that never left
+costs none. Any other refusal is final.
 A call may leave within one minute of its record,
 so a sender that was held up cannot act after the settle time. If the settle time ends before the next
 probe is due, the probe activity asks for a retry at that moment.

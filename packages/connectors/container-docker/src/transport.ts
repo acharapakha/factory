@@ -44,7 +44,7 @@ export interface DockerEngineOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   /** Trusted local image containing /bin/true for hosts that cannot read AppArmor policy. */
   readonly probeImageId?: string;
-  /** Deadline for each daemon reply, excluding successful exec output. Defaults to 10 seconds. */
+  /** Deadline for each daemon reply, excluding successful exec output. Defaults to 10 seconds, and to 60 for a change. */
   readonly timeoutMs?: number;
   readonly transport?: EngineTransport;
   readonly fs?: HostFiles;
@@ -172,7 +172,7 @@ export function daemonAnswer(
   id: string,
   response: EngineResponse,
 ): Promise<Outcome<EngineResponse>> {
-  return bounded(operation, defaultTimeoutMs, undefined, () => interpret(operation, id, response));
+  return bounded(operation, limitOf(operation), undefined, () => interpret(operation, id, response));
 }
 
 async function interpret(operation: Operation, id: string, response: EngineResponse): Promise<Outcome<EngineResponse>> {
@@ -238,7 +238,24 @@ export function transportFailure(error: unknown): Outcome<never> {
   });
 }
 
-const defaultTimeoutMs = 10_000;
+const readTimeoutMs = 10_000;
+/** A busy machine can take this long to make, start or remove something. */
+const changeTimeoutMs = 60_000;
+/** A stop that takes long isn't waited for: a kill follows it. */
+const changes: ReadonlySet<Operation> = new Set<Operation>([
+  "createContainer",
+  "createNetwork",
+  "connectNetwork",
+  "disconnectNetwork",
+  "removeNetwork",
+  "start",
+  "startProbe",
+  "kill",
+  "remove",
+  "createExec",
+  "startExec",
+]);
+const limitOf = (operation: Operation) => (changes.has(operation) ? changeTimeoutMs : readTimeoutMs);
 
 async function bounded<T>(
   operation: Operation,
@@ -277,7 +294,7 @@ export function client(options: DockerEngineOptions, socketPath: string) {
     read: (response: EngineResponse) => Promise<Outcome<T>>,
     extraMs = 0,
   ): Promise<Outcome<T>> {
-    return bounded(operation, (options.timeoutMs ?? defaultTimeoutMs) + extraMs, request.signal, async (signal) => {
+    return bounded(operation, (options.timeoutMs ?? limitOf(operation)) + extraMs, request.signal, async (signal) => {
       const response = await transport({ ...request, socketPath, signal });
       const reply = await interpret(operation, id, response);
       return reply.ok ? read(reply.value) : reply;

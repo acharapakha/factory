@@ -26,7 +26,7 @@ import { branch, decodePr, provenance, prUrl, readPr, readWith, sha, validTarget
 import { failure, history, probeError, probeMerge, probePr, validDigest, validOperation } from "./probes.ts";
 import { verifyGuard } from "./protection.ts";
 import { normalizePrText, prRepresentationDigest } from "./render.ts";
-import { ambiguous, type OpenWriter, precondition, violation, type Writer, writeWith } from "./write.ts";
+import { ambiguous, type OpenWriter, precondition, unreadable, violation, type Writer, writeWith } from "./write.ts";
 
 const rebaseRefusal = "The GitHub connector cannot verify the base of a rebase. Use merge or squash.";
 
@@ -122,11 +122,11 @@ async function change(
   if (opening) {
     marker = operationMarker(req.operationId);
     const existing = await history(s, repo, head, base, marker);
-    if (!existing.ok) return existing;
+    if (!existing.ok) return unreadable();
     if (existing.value.length) return ambiguous(operation);
   } else {
     const result = await readPr(s, repo, req.prNumber);
-    if (!result.ok) return result;
+    if (!result.ok) return unreadable();
     const { pr } = result.value;
     if (
       pr.state !== "open" ||
@@ -139,7 +139,9 @@ async function change(
       return precondition("pr_representation_changed");
     marker = result.value.marker;
   }
-  if ((await lookupBranchRef(s, head)).sha !== expectedHeadSha) return precondition("head_sha_moved");
+  const live = await lookupBranchRef(s, head);
+  if (live.state !== "present") return unreadable();
+  if (live.sha !== expectedHeadSha) return precondition("head_sha_moved");
   const { title, body } = normalizePrText(req);
   const payload = { title, body: body + marker };
   const response = opening

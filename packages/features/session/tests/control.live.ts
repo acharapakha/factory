@@ -135,6 +135,28 @@ test("at the recovery limit a sealed turn is still committed, and an unfinished 
   }
 });
 
+// Why: what storage keeps of such a run must be ended too, with its token and its turn.
+test("a run that showed a protected value is stored as failed and leaves no reservation or live fence", async () => {
+  const p = await project(database);
+  const tokenState = () =>
+    db.checkRunTokenBinding(p.context, answer(p, "session.bindRunToken.v1")[0] ?? assert.fail("no token was bound"));
+  p.f.fakes["session.runTurn.v1"] = async (execution) => {
+    p.f.executions.push(execution);
+    assert.equal(await tokenState(), "bound");
+    throw ApplicationFailure.nonRetryable("lost", "turn_lost", {
+      ...{ kind: "runtime_error", errorClass: "fatal", submissionPhase: "unknown" },
+      reason: "protected_value_shown",
+    });
+  };
+  await assert.rejects(lab.run(p.f), endedBy("protected_value_shown"));
+  assert.equal(p.f.executions.length, 1);
+  assert.equal((await events(p)).at(-1), "recovery_exhausted");
+  const [row] = await turnsOf(p);
+  assert.deepEqual([row?.reserved, row?.checkpoint_id], [false, null]);
+  // The fence is no longer live, and the gateway refuses the token for that.
+  assert.equal(await tokenState(), "attempt_superseded");
+});
+
 // Why: a worker that was only slow must not write into the run that replaced it.
 test("an attempt that comes late is refused everywhere and changes nothing", async () => {
   const p = await project(database);

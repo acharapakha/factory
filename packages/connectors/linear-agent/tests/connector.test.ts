@@ -443,6 +443,16 @@ describe("what it says about itself", () => {
     }
   });
 
+  // Why: Linear shows an organization's ID nowhere, so a project can only learn it from the login itself.
+  test("health names the login's own workspace when another one was expected", async () => {
+    const organization = { id: "unknown", slug: "unknown" };
+    const source = linearAgentWorkSource({ ...agentOptions(new FakeLinear()), organization });
+    assert.deepEqual(await source.health(), {
+      status: "unavailable",
+      reason: `other_organization:${ORG.id}:${ORG.slug}`,
+    });
+  });
+
   // Why: the watermark may move only after every page was read, or a change is lost for good. Linear does not say
   // that a comment touches its ticket, so a comment on an old ticket must be found too.
   test("polling reads every page of tickets and comments before the watermark moves", async () => {

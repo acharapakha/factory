@@ -148,6 +148,8 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (p.resources.state === "binding_token") p.resources.move("bound");
       p.resources.move("start");
       const events = await execute(host, runtime, sessions, p, request, text, signal);
+      // A call can outlive the program that made it, and what its output shows decides about the turn.
+      await p.tools.endCalls();
       interrupted(signal);
       const { result, summaryDigest, final } = await finish(host, p, request, record.journalId, events);
       interrupted(signal);
@@ -159,7 +161,11 @@ export async function createSessionHost(options: SessionHostOptions) {
       else p.resources.move("finish");
       return result;
     } catch (error) {
-      const loss = lossOf(error, started);
+      if (owned && p) await p.tools.endCalls();
+      let loss = lossOf(error, started);
+      const stopped = loss.reason === "stopped";
+      // Whatever else went wrong would let the run try again. After a stop, only the journal tells this.
+      if (owned && p?.exposed.aborted) loss = lossOf(p.exposed.reason, started);
       if (started && p)
         await p.resources.step("journal_write_failed", async () => {
           // A directory sync can fail after the completed record became visible.
@@ -168,7 +174,7 @@ export async function createSessionHost(options: SessionHostOptions) {
           await record.write("lost", { loss, ...resumable(p) });
         });
       const errors = owned && p ? await cleanup(p) : [];
-      if (loss.reason === "stopped") {
+      if (stopped) {
         const cancelled = new CancelledFailure("stopped");
         cancelled.stack = "stopped";
         throw cancelled;
@@ -183,13 +189,16 @@ export async function createSessionHost(options: SessionHostOptions) {
     implementActivity("session.probe.v1", check.probe),
     implementActivity("session.provision.v1", (request) => serial(() => provision(request))),
     implementActivity("session.runTurn.v1", (request) => serial(() => runTurn(request))),
-    implementActivity("session.readJournal.v1", async (request) => {
-      try {
-        return await readJournal(host, request);
-      } catch {
-        throw failure("journal_unavailable");
-      }
-    }),
+    // Control can give a turn up while it still ends here. Only its end shows whether another try is allowed.
+    implementActivity("session.readJournal.v1", (request) =>
+      serial(async () => {
+        try {
+          return await readJournal(host, request);
+        } catch {
+          throw failure("journal_unavailable");
+        }
+      }),
+    ),
     implementActivity("session.teardown.v1", async (request) => {
       const { sessionId, projectId, assignmentId, runId, fence } = request;
       const matches = (p: Prepared) =>

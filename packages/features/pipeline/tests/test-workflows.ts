@@ -18,7 +18,8 @@ const finish = defineSignal("test.finish");
 
 /**
  * `profileId` picks the behaviour: `held` runs until told, `checks_in` until its check-in is released, `gives_up` and
- * `breaks` fail, `lingers` runs until told even when it is cancelled, `moves` needs another provider, any other completes.
+ * `breaks` fail, `lingers` runs until told even when it is cancelled, `moves` needs another provider, `shows` met a
+ * protected value, any other completes.
  */
 async function run({ runId, profileId, assignmentId }: RunStart): Promise<RunOutcome> {
   let told: "finish" | "cancel" | null = null;
@@ -35,6 +36,7 @@ async function run({ runId, profileId, assignmentId }: RunStart): Promise<RunOut
   if (profileId === "checks_in") await condition(() => released);
   if (profileId === "moves") return { variant: "superseded", runId, cause: "failover_decided" };
   if (profileId === "breaks") throw ApplicationFailure.nonRetryable("the run broke");
+  if (profileId === "shows") throw ApplicationFailure.nonRetryable("shown", "protected_value_shown");
   if (profileId === "gives_up") return { variant: "failed", runId, cause: "recovery_exhausted" };
   if (profileId === "held") await condition(() => told !== null);
   if (profileId === "lingers") await condition(() => told === "finish");

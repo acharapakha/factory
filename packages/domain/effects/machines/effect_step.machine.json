@@ -21,6 +21,7 @@
     "dispatch_started",
     "call_succeeded",
     "call_failed_definitely",
+    "call_never_left",
     "call_ambiguous",
     "reconcile_started",
     "probe_present_matching",
@@ -59,6 +60,11 @@
       "from": "dispatching",
       "event": "call_succeeded",
       "to": "observed"
+    },
+    {
+      "from": "dispatching",
+      "event": "call_never_left",
+      "to": "proposed"
     },
     {
       "from": "dispatching",

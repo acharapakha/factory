@@ -9,6 +9,7 @@ imports:
   - connector-runtime-claude
   - connector-secrets-file
   - connector-stepup-local
+  - connector-workspace-clone
   - contracts
   - feature-gateway
   - feature-human-desk
@@ -126,6 +127,7 @@ node apps/api/src/main.ts project setup project.yaml
 | `FACTORY_INSTANCE_ID`                     | Names the instance. Its `worker` and `gateway` get access to the project.                                          |
 | `FACTORY_HOST_ID`                         | The same as the runner's. The project gets one run slot on this machine.                                           |
 | `FACTORY_WORKFLOW_BUILD`                  | The same as the worker's. The release names this build.                                                            |
+| `FACTORY_ACCOUNT_FILE`                    | Holds the address of the Claude account. A repository that shows it is refused.                                    |
 | `FACTORY_CLAUDE_PROGRAM`                  | The installed program. It is asked for its version only.                                                           |
 | `FACTORY_SANDBOX_IMAGE`                   | `<name>@sha256:<digest>`.                                                                                          |
 | `FACTORY_LINEAR_PLUGIN`                   | The folder of the Claude plugin with Linear. Needed when the file names a `work-source` connector.                 |

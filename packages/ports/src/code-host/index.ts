@@ -4,6 +4,7 @@
 // No imports: ports have no runtime dependencies.
 
 /** A SHA-1 (40 lowercase hex) or SHA-256 (64 lowercase hex) git object identifier. */
+export * from "./checks.ts";
 export type GitObjectId = string;
 
 /** Canonical SHA-256 digest (`sha256:` followed by 64 lowercase hex digits). */
@@ -52,6 +53,15 @@ export const OPERATION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
  * record, so it has to include this.
  */
 export const CALL_LEAVES_WITHIN_MS = 60_000;
+
+/**
+ * Reasons of a `precondition_failed` after which the same write may be tried again if its target is unchanged. After
+ * the first three nothing was sent. The last one is the host's own refusal, and only awaited checks explain it.
+ */
+export const HOST_UNREADABLE = "host_unreadable";
+export const CHECKS_NOT_GREEN = "ci_not_green_on_head";
+export const CHECKS_CHANGED = "ci_changed";
+export const HOST_REFUSED_MERGE = "host_refused_merge";
 
 /** Target repository coordinates on the code host. */
 export interface CodeHostRepo {
@@ -179,6 +189,8 @@ export interface CodeHostLiveFactsTarget {
   readonly headSha?: GitObjectId;
   readonly pushedCommitTree?: PushedCommitTree;
   readonly prNumber?: number;
+  /** The checks the project itself requires. They have to succeed. */
+  readonly requiredChecks?: readonly string[];
 }
 
 export type CodeHostUnknownFactReason =
@@ -202,6 +214,30 @@ export interface CodeHostUnknownFact {
   readonly status: "unknown";
   readonly reason: CodeHostUnknownFactReason;
   readonly detail?: string;
+}
+
+/** Reasons that can be gone a moment later. The others say something lasting about the host or the login. */
+const PASSING_REASONS: ReadonlySet<CodeHostUnknownFactReason> = new Set(["timeout", "upstream_error"]);
+
+/** Whether a read failed in a way that says nothing yet about one of these facts. */
+export function unreadForNow(
+  read: CodeHostResult<CodeHostLiveFacts>,
+  names: readonly Exclude<keyof CodeHostLiveFacts, "checkedAtMs">[],
+): boolean {
+  if (!read.ok) {
+    const { error } = read;
+    return error.kind === "rate_limited" || (error.kind === "unavailable" && error.retryable);
+  }
+  return names.some((name) => {
+    const fact = read.value[name];
+    return fact.status === "unknown" && PASSING_REASONS.has(fact.reason);
+  });
+}
+
+/** Ends an activity that would decide on such a read. Temporal takes the class name as the type of the failure. */
+export class host_unreadable extends Error {
+  readonly code = HOST_UNREADABLE;
+  readonly nonRetryable = true;
 }
 
 export type RepoVisibilityKind = "public" | "private" | "internal";
@@ -303,17 +339,19 @@ export type CheckConclusion =
 export interface CheckEntry {
   readonly name: string;
   readonly kind: "check_run" | "commit_status";
+  /** The app that made a check run. */
+  readonly appId?: number;
   readonly status: "queued" | "in_progress" | "completed";
   readonly conclusion: CheckConclusion | null;
 }
 
 export interface ChecksSummary {
   readonly headSha: GitObjectId;
-  /** `pending` also while the host still works on the commit, or a check it requires for the merge is not there. */
+  /** As `judgeChecks` says. */
   readonly overall: ChecksOverallStatus;
   readonly entries: readonly CheckEntry[];
-  /** For a merge: the checks the target branch requires that are not there although nothing runs any more. */
-  readonly missingRequired?: readonly string[];
+  /** What a merge waits for, if that isn't simply a check that still runs. See `judgeChecks`. */
+  readonly awaited?: string;
 }
 
 export type ChecksOnHeadFact =

@@ -248,6 +248,7 @@ test("the host gets launch and turn content only when it matches its receipt", a
     profileId: "profile",
     // The host starts no other program than this one.
     cliDigest: run.assembly.cliDigest,
+    cliVersion: run.assembly.resolvedComponents.find(({ kind }) => kind === "cli")?.version,
     validator: false,
   });
   await assert.rejects(s.readers.readLaunch({ ...receipt, sessionId: "other" }), /assembly does not match/);
