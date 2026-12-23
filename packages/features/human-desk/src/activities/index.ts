@@ -1,6 +1,7 @@
 export {
   type ApprovalRequestDeps,
   approvalActivities,
+  closeItemApprovals,
   voidApproval,
 } from "./approval.ts";
 export { captureCitation } from "./capture.ts";

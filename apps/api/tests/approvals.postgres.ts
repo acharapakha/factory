@@ -4,22 +4,34 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   type ApprovalStepScope,
   type ClientPrincipal,
+  type ItemId,
   type ProjectId,
   type StepScopeFacts,
+  type TransitionRecordRequest,
   validateCommandId,
   validateEffectProposal,
   validateGateAssessment,
+  validateId,
   validateItemId,
   validateProjectId,
 } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
-import { approvalActivities, voidApproval } from "@acharapakha/factory-features/human-desk/activities";
+import {
+  approvalActivities,
+  closeItemApprovals,
+  voidApproval,
+} from "@acharapakha/factory-features/human-desk/activities";
+import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import { effectTransaction, keepShipRecord, openRepositories, readApproval } from "@acharapakha/factory-platform-db";
 import { aProjectPair } from "@acharapakha/factory-testkit";
 import { Client } from "pg";
@@ -38,7 +50,7 @@ const base = "2".repeat(40);
 const labels = { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] };
 
 const seed = randomBytes(20);
-const recovery = Array.from({ length: 8 }, () => randomBytes(12).toString("hex"));
+const recovery = Array.from({ length: 12 }, () => randomBytes(12).toString("hex"));
 const spare = [...recovery];
 const usedSteps = new Set<number>();
 /** The code an authenticator shows for a time step near now. Each call gives another one. */
@@ -97,17 +109,19 @@ const env = (name: string) => {
 const SERVICE = `
   import { openRepositories } from "@acharapakha/factory-platform-db";
   import { approvalBindings } from "./src/bindings/approvals.ts";
+  import { commandBindings } from "./src/bindings/commands.ts";
   import { OperationProblem, startHttp } from "./src/bindings/http.ts";
-  process.once("message", async ({ address, password, people, owner, seed, recoveryHashes }) => {
+  import { workBindings } from "./src/bindings/work.ts";
+  process.once("message", async ({ address, password, people, owner, seed, recoveryHashes, projectId }) => {
     const repositories = openRepositories({
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     });
-    const bindings = approvalBindings({
+    const bindings = [...approvalBindings({
       repositories,
       owner,
       credentials: async () => ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
       servingBuild: "build",
-    }).map(([id, handler]) => [id, async (...call) => {
+    }), ...commandBindings(repositories), ...workBindings(repositories, "build")].map(([id, handler]) => [id, async (...call) => {
       try {
         return await handler(...call);
       } catch (error) {
@@ -119,7 +133,7 @@ const SERVICE = `
       authenticate: async () =>
         people[token] ? { ok: true, value: people[token] } : { ok: false, error: "unauthenticated" },
     });
-    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth }, bindings);
+    const server = await startHttp({ host: "127.0.0.1", port: 0, clientAuth, visibleProjects: () => [{ projectId, name: "one" }] }, bindings);
     process.send("http://127.0.0.1:" + server.address().port);
   });
 `;
@@ -155,7 +169,7 @@ async function open(t: TestContext) {
   await enrol(gate, [p1]);
 
   const child = spawn(process.execPath, ["--input-type=module", "--eval", SERVICE], {
-    cwd: new URL("../../", import.meta.url),
+    cwd: new URL("../", import.meta.url),
     env: {},
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
@@ -170,6 +184,7 @@ async function open(t: TestContext) {
     password: env("FACTORY_APP_PASSWORD"),
     people,
     owner: owner.actor,
+    projectId: p1,
     seed: seed.toString("hex"),
     recoveryHashes: recovery.map((text) => createHash("sha256").update(text).digest("hex")),
   });
@@ -178,8 +193,9 @@ async function open(t: TestContext) {
   const output: string[] = [];
   for (const stream of [child.stdout, child.stderr])
     stream?.on("data", (chunk: Buffer) => output.push(chunk.toString()));
-  const [baseUrl]: unknown[] = await Promise.race([once(child, "message"), closed]);
-  assert.ok(typeof baseUrl === "string", output.join(""));
+  const [listening]: unknown[] = await Promise.race([once(child, "message"), closed]);
+  assert.ok(typeof listening === "string", output.join(""));
+  const baseUrl: string = listening;
   const send = globalThis.fetch;
   const request: typeof fetch = async (input, init) => {
     seen.push(input instanceof Request ? input.url : String(input));
@@ -203,10 +219,11 @@ async function open(t: TestContext) {
     clock: { now: () => Date.now() as Instant },
   });
 
-  /** An item at its ship step: the operation is planned, the gate asked for the owner, and the request is sent. */
-  async function ask(name: string) {
+  /** An item at its ship step: the operation is planned, the gate asked for the owner, and the request is sent, unless it comes later. */
+  async function ask(name: string, later = false) {
     const id = `${name}-${run}`;
-    const itemId = `item-${id}`;
+    const itemId: string = `item-${id}`;
+    assert.ok(validateItemId(itemId));
     const operationKey = `ship-${id}`;
     const operationId = `operation-${id}`;
     const approvalId = `approval-${id}`;
@@ -285,7 +302,6 @@ async function open(t: TestContext) {
       return { facts, plan };
     };
     const steps = [step("push", "git_push", []), step("pr", "open_pr", ["push"]), step("merge", "merge", ["pr"])];
-    assert.ok(validateItemId(itemId));
     const scope = { projectId: p1, itemId, traversalId: "pass" };
     const proposal: unknown = {
       commandId: `propose-${id}`,
@@ -395,9 +411,42 @@ async function open(t: TestContext) {
       proposalRef: operationId,
       approvalScope,
     } as const;
-    const ref = await activity.run(input);
-    assert.deepEqual(ref, { approvalId, scopeDigest: approvalScope.scopeDigest, state: "pending" });
-    return { id, itemId, approvalId, scopeDigest: approvalScope.scopeDigest, input, effect, operation, bundle };
+    const request = () => activity.run(input);
+    if (!later)
+      assert.deepEqual(await request(), { approvalId, scopeDigest: approvalScope.scopeDigest, state: "pending" });
+    return {
+      id,
+      itemId,
+      approvalId,
+      scopeDigest: approvalScope.scopeDigest,
+      input,
+      request,
+      effect,
+      operation,
+      bundle,
+    };
+  }
+  const stateDir = await mkdtemp(join(tmpdir(), "factory-terminal-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  /** The terminal program itself. A code is typed at a pseudo-terminal, which also checks that nothing echoes it. */
+  async function terminal(
+    args: readonly string[],
+    { typed, token = "owner" }: { typed?: string; token?: string } = {},
+  ) {
+    const cli = new URL("../../cli/", import.meta.url);
+    const program = [fileURLToPath(new URL("src/main.ts", cli)), ...args];
+    const pty = typed === undefined ? [] : ["python3", fileURLToPath(new URL("tests/approval-pty.py", cli))];
+    const [command = "", ...rest] = [...pty, process.execPath, ...program];
+    const running = spawn(command, rest, {
+      env: { PATH: env("PATH"), FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir, FACTORY_TOKEN: token },
+    });
+    const printed: string[] = [];
+    for (const stream of [running.stdout, running.stderr])
+      stream.on("data", (chunk: Buffer) => printed.push(chunk.toString()));
+    running.stdin.end(typed === undefined ? "" : `${typed}\n`);
+    const [status]: unknown[] = await once(running, "close");
+    seen.push(...printed);
+    return { status, text: printed.join("") };
   }
   type Asked = Awaited<ReturnType<typeof ask>>;
 
@@ -443,11 +492,11 @@ async function open(t: TestContext) {
   const signals = async ({ itemId }: Asked) =>
     (
       await admin.query(
-        "select contract, payload, xmin::text as tx from public.outbox where project_id=$1 and target_ref=$2",
+        "select contract, payload, xmin::text as tx from public.outbox where project_id=$1 and target_ref=$2 and receipt_key is null",
         [p1, itemId],
       )
     ).rows;
-  return { admin, ctx, as, ask, challenge, decide, state, signals, seen, output, activity };
+  return { admin, ctx, as, ask, challenge, decide, state, signals, seen, output, activity, terminal };
 }
 
 const refused = (expected: string) => (error: unknown) => {
@@ -634,8 +683,8 @@ test("a denial and a withdrawn approval reach the waiting item", async (t) => {
 
   const cancelled = await ask("cancelled");
   const stepUp = { challengeId: await challenge(cancelled), proof: recoveryCode() };
-  await voidApproval(ctx, cancelled.approvalId, "item_cancelled");
-  assert.match(JSON.stringify(await signals(cancelled)), /"voided".*"item_cancelled"|"item_cancelled".*"voided"/);
+  await voidApproval(ctx, cancelled.approvalId, "revoked");
+  assert.match(JSON.stringify(await signals(cancelled)), /"voided".*"revoked"|"revoked".*"voided"/);
   await assert.rejects(decide(cancelled, { stepUp }), refused("stale_revision"));
 
   // The broker finds before a step that the target moved after the owner approved.
@@ -650,4 +699,110 @@ test("a denial and a withdrawn approval reach the waiting item", async (t) => {
   const heard = await signals(moved);
   assert.equal(heard.length, 2);
   assert.match(JSON.stringify(heard), /"digest_changed"/);
+});
+
+// Why: this is what the owner really types. Each step must find what the one before it stored.
+test("the terminal program finds, approves and rejects through the API", async (t) => {
+  const { ask, state, terminal } = await open(t);
+  const wanted = await ask("typed");
+  const status = await terminal(["status", wanted.itemId]);
+  assert.match(status.text, new RegExp(`^Waiting for your approval: ${wanted.approvalId}$`, "m"));
+
+  const approve = ["approve", wanted.approvalId, "--command-id", `typed-${wanted.id}`];
+  const wrong = await terminal(["approve", wanted.approvalId], { typed: "not-a-code" });
+  assert.equal(wrong.status, 1, wrong.text);
+  assert.equal(await state(wanted), "pending");
+  const approved = await terminal(approve, { typed: code() });
+  assert.equal(approved.status, 0, approved.text);
+  assert.match(approved.text, /Push commit 1{40} to the branch "work\/topic"/);
+  assert.match(approved.text, /No second agent checked this change/);
+  assert.equal(await state(wanted), "approved");
+
+  const found = await terminal(["command", `typed-${wanted.id}`]);
+  assert.equal(found.status, 0, found.text);
+
+  const unwanted = await ask("unwanted");
+  const rejected = await terminal(["reject", unwanted.approvalId, "Keep it", "--command-id", `no-${unwanted.id}`]);
+  assert.equal(rejected.status, 0, rejected.text);
+  assert.equal(await state(unwanted), "denied");
+});
+
+// Why: a receipt says what a person decided, so only that person's login may read it.
+test("a receipt is found by its own caller in its own project", async (t) => {
+  const { as, ask, decide } = await open(t);
+  const asked = await ask("receipt");
+  const commandId = `deny-${asked.id}`;
+  const receipt = await decide(asked, { decision: "deny", commandId });
+  assert.deepEqual(await as("owner").getCommand(commandId), receipt);
+  // Another session of the same person may ask what became of a command.
+  assert.deepEqual(await as("owner-again").getCommand(commandId), receipt);
+  for (const client of [as("colleague-login"), as("delegate"), as("owner", p2)])
+    await assert.rejects(client.getCommand(commandId), refused("access_denied"));
+});
+
+// Why: an approval that outlives its item could still be answered, and what it allows could still be sent.
+test("an ended item leaves no approval open and takes no new one", async (t) => {
+  const { admin, ctx, ask, challenge, decide, state, signals, terminal } = await open(t);
+  const pipeline = pipelineActivities({
+    context: ctx,
+    producer: gate,
+    servingBuild: "build",
+    closeApprovals: (itemId) => closeItemApprovals(ctx, itemId),
+  });
+  const end = async (itemId: ItemId, toState: TransitionRecordRequest["toState"]) => {
+    const { rows } = await admin.query(
+      "select dedupe_key as key from public.outbox where project_id=$1 and target_ref=$2 and receipt_key is not null",
+      [p1, itemId],
+    );
+    const commandKey: unknown = rows[0]?.key;
+    assert.ok(commandKey === undefined || validateId(commandKey));
+    return pipeline["pipeline.recordTransition.v1"]({
+      projectId: p1,
+      itemId,
+      workflowId: `wi/${itemId}`,
+      effectSeq: 1,
+      fromState: toState === "closed" ? "delivered" : "running",
+      toState,
+      // Only the owner cancels, and the end names that command.
+      ...(commandKey === undefined
+        ? { causation: { variant: "root" as const, correlationId: "end" }, reasonRef: "ended" }
+        : { commandKey }),
+    });
+  };
+  for (const toState of ["cancelled", "failed", "closed"] as const) {
+    const asked = await ask(`ended-${toState}`);
+    const late = { challengeId: await challenge(asked), proof: recoveryCode() };
+    if (toState === "cancelled") {
+      // Without a worker the command stays on its way, as the terminal says.
+      const given = await terminal(["cancel", asked.itemId]);
+      assert.match(given.text, /^Pending:/);
+    }
+    if (toState === "closed")
+      await admin.query("update public.items_projection set status='delivered' where project_id=$1 and item_id=$2", [
+        p1,
+        asked.itemId,
+      ]);
+    await end(asked.itemId, toState);
+    assert.equal(await state(asked), "voided");
+    await assert.rejects(decide(asked, { stepUp: late }), refused("stale_revision"));
+    await assert.rejects(decide(asked, { decision: "deny" }), refused("stale_revision"));
+    const typed = await terminal(["reject", asked.approvalId, "Too late"]);
+    assert.equal(typed.status, 1);
+    assert.match(typed.text, /This approval request is closed/);
+    // Nobody is left to hear it. A signal would end as a failed delivery.
+    assert.deepEqual(await signals(asked), []);
+    // The worker may repeat a step whose answer it lost.
+    await end(asked.itemId, toState);
+  }
+
+  const approved = await ask("agreed");
+  await decide(approved, { stepUp: { challengeId: await challenge(approved), proof: recoveryCode() } });
+  await end(approved.itemId, "failed");
+  assert.equal(await state(approved), "voided");
+
+  // The request was on its way while the item ended.
+  const crossed = await ask("crossed", true);
+  await end(crossed.itemId, "failed");
+  await assert.rejects(crossed.request(), { code: "invalid_request", nonRetryable: true });
+  assert.equal(await state(crossed), undefined);
 });

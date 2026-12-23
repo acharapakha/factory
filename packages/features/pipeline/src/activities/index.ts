@@ -1,0 +1,140 @@
+import { createHash } from "node:crypto";
+import {
+  type ActorRef,
+  type Causation,
+  type ItemId,
+  implementActivity,
+  type Labels,
+  registerActivities,
+  type StageAssessment,
+  type StageRequest,
+  type TransitionRecordRequest,
+} from "@acharapakha/factory-contracts";
+import {
+  type ProjectContext,
+  readItemIntake,
+  readItemManifest,
+  readReceipt,
+  readWork,
+  recordItemTransition,
+  StorageRefusal,
+} from "@acharapakha/factory-platform-db";
+import { ApplicationFailure } from "@temporalio/activity";
+
+export interface PipelineOptions {
+  /** The one project this worker serves. */
+  readonly context: ProjectContext;
+  /** The identity this worker writes under. */
+  readonly producer: ActorRef;
+  readonly servingBuild: string;
+  /** Closes the approvals an ended item left open. It runs after the end is stored, and again when that is repeated. */
+  readonly closeApprovals: (itemId: ItemId) => Promise<void>;
+  /** Whether this revision is stored as accepted for the traversal. Without it no shipped stage passes. */
+  readonly isAccepted?: (request: StageRequest & { readonly acceptedRevisionRef: string }) => Promise<boolean>;
+}
+
+/** The stage's agents ended without a stored change to go on with. */
+export const NO_CHANGE_SUMMARY = "no_change_summary";
+
+const clear: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+
+function fail(code: "invalid_request" | "stale_revision", message: string): never {
+  throw ApplicationFailure.nonRetryable(message, code);
+}
+
+/** A stored refusal is final. Anything else, such as a database outage, can be tried again. */
+async function settle<T>(work: Promise<T>): Promise<T> {
+  try {
+    return await work;
+  } catch (error) {
+    if (error instanceof StorageRefusal) throw ApplicationFailure.nonRetryable(error.message, error.code);
+    throw error;
+  }
+}
+
+const ENDED: readonly TransitionRecordRequest["toState"][] = ["delivered", "failed", "closed", "cancelled"];
+
+export function pipelineActivities({ context, producer, servingBuild, closeApprovals, isAccepted }: PipelineOptions) {
+  /** The command whose delivery key the workflow was given. Its receipt is stored before it is delivered. */
+  async function commandCause(commandKey: string): Promise<Causation> {
+    const receipt = await readReceipt(context, { commandKey });
+    if (!receipt) return fail("invalid_request", "the command behind the transition is not stored");
+    const { commandId, causation } = receipt;
+    return { variant: "command", commandId, correlationId: causation.correlationId };
+  }
+
+  async function record(request: TransitionRecordRequest) {
+    const { workflowId, effectSeq, itemId, commandKey } = request;
+    const [manifest, intake] = await Promise.all([readItemManifest(context, itemId), readItemIntake(context, itemId)]);
+    const eventId = `transition-${createHash("sha256")
+      .update(JSON.stringify([context.projectId, workflowId, effectSeq]))
+      .digest("hex")}`;
+    const causation = commandKey === undefined ? request.causation : await commandCause(commandKey);
+    if (!causation) return fail("invalid_request", "the transition names no cause");
+    const receipt = await recordItemTransition(
+      context,
+      request,
+      { ...(manifest && { manifestId: manifest.manifestId }), ...(intake && { workType: intake.workType }) },
+      {
+        eventId,
+        contexts: [{ kind: "item", id: itemId }],
+        labels: clear,
+        provenance: {
+          provenanceId: eventId,
+          sourceKind: "factory_control",
+          producer,
+          parentRefs: [],
+          observedAt: new Date().toISOString(),
+          labels: clear,
+        },
+        servingBuild,
+        causation,
+      },
+    );
+    // Not in one transaction: a failure here fails the activity, and its repeat finds the stored transition.
+    if (ENDED.includes(request.toState)) await closeApprovals(itemId);
+    return receipt;
+  }
+
+  async function judge(request: StageRequest): Promise<StageAssessment> {
+    const { projectId, itemId, traversalId, stageId, requestId, acceptedRevisionRef } = request;
+    const work = await readWork(context, itemId);
+    if (work?.traversal?.traversalId !== traversalId || work.traversal.stageId !== stageId)
+      return fail("stale_revision", "the item is not in this traversal");
+    const evidence = {
+      projectId,
+      itemId,
+      traversalId,
+      stageId,
+      assessmentRef: `assessment-${requestId}`,
+      outputs: [],
+      checkpoints: [],
+    };
+    if (acceptedRevisionRef !== undefined)
+      // Something may have been merged. Only a person can say what follows when its acceptance is missing.
+      return (await isAccepted?.({ ...request, acceptedRevisionRef }))
+        ? { variant: "passed", evidence: { ...evidence, acceptedRevisionRef } }
+        : { variant: "escalated", findingId: requestId };
+    const { runs } = work;
+    const finished = new Set(
+      runs.filter((run) => run.phase === "completed" && run.headRevision !== null).map((run) => run.assignmentId),
+    );
+    return runs.length > 0 && runs.every((run) => finished.has(run.assignmentId))
+      ? { variant: "passed", evidence }
+      : { variant: "finding", findingId: requestId, kind: "local_fix", reasonRef: NO_CHANGE_SUMMARY };
+  }
+
+  const own = ({ projectId }: { readonly projectId: string }) => {
+    if (projectId !== context.projectId) fail("invalid_request", "the item belongs to another project");
+  };
+  return registerActivities([
+    implementActivity("pipeline.recordTransition.v1", (request) => {
+      own(request);
+      return settle(record(request));
+    }),
+    implementActivity("pipeline.assessStage.v1", (request) => {
+      own(request);
+      return settle(judge(request));
+    }),
+  ]);
+}

@@ -130,6 +130,21 @@ export const list = declare<[boolean, number | null, string | null, number], Sto
  order by a.changed_at desc,a.approval_id desc limit $4`,
   decode,
 );
+/** Whether the item is over. Its row stays locked, so an item can't end while an approval opens for it. */
+export const itemEnded = declare<[string], boolean>(
+  "callback",
+  "select status in ('delivered','failed','closed','cancelled') as ended from public.items_projection where item_id=$1 for share",
+  ({ ended }) => ended === true,
+);
+/** Everything of an item that could still be answered or used, also what one of its runs waits for. */
+export const openOfItem = declare<[string], string>(
+  "callback",
+  "select approval_id from public.approvals where item_id=$1 and state in ('pending','approved') order by approval_id",
+  ({ approval_id }) => {
+    if (!validateId(approval_id)) throw new Error("Invalid stored approval");
+    return approval_id;
+  },
+);
 export const open = declare<
   [string, string, string, string | null, string | null, string | null, string, string, string | null],
   boolean

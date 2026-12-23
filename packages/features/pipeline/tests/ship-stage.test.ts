@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import type { ReleaseRevoked } from "@acharapakha/factory-contracts";
+import type { ReleaseRevoked, TransitionRecordRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -27,6 +27,8 @@ import {
 
 const running = (count: number) => (state: WorkItemSnapshot) => state.heldTurnSlots === count;
 const approvalPending = (state: WorkItemSnapshot) => state.approval?.state === "pending";
+
+const records = (item: Item) => item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
 
 const revocation: ReleaseRevoked = {
   revocationId: "revo-1",
@@ -317,6 +319,8 @@ describe("the ship stage", () => {
       const { item: end, lastEscalation } = await item.result();
       assert.partialDeepStrictEqual(end, { tag: "failed", reasonRef: reason });
       assert.equal(lastEscalation, reason);
+      // The owner reads the stored end, not the workflow.
+      assert.partialDeepStrictEqual(records(item).at(-1), { toState: "failed", reasonRef: reason });
       assert.equal((await item.runStarts()).length, 1);
     };
 
@@ -326,6 +330,14 @@ describe("the ship stage", () => {
         await approve(item, "appr-1");
         assert.equal((await item.result()).item.tag, "closed");
         assert.deepEqual(host.sent, MERGED);
+        // The wait is stored when it begins and gone once the merge was sent, not only at the end.
+        const waits = records(item).map(({ toState, ciWaitUntil }) => [toState, ciWaitUntil !== undefined]);
+        assert.deepEqual(waits.slice(-4), [
+          ["running", true],
+          ["running", false],
+          ["delivered", false],
+          ["closed", false],
+        ]);
       });
     });
 
@@ -341,6 +353,7 @@ describe("the ship stage", () => {
           assert.deepEqual(host.sent, PREPARED);
           // Two steps, then the merge asked for at once and every minute, but not at the limit itself.
           if (reason === "ci_wait_exhausted") assert.equal(item.inputs("effect.dispatch.v1").length, 122);
+          assert.equal(records(item).filter(({ ciWaitUntil }) => ciWaitUntil !== undefined).length, 1);
         });
       });
     }
@@ -386,6 +399,7 @@ describe("the ship stage", () => {
         await item.until("over", (s) => s.item.tag === over);
         const reason = end === "cancel" ? "cancelled_with_ship_operation_in_progress" : "approval_lost_midway";
         assert.equal((await item.result()).lastEscalation, reason);
+        assert.partialDeepStrictEqual(records(item).at(-1), { toState: over, reasonRef: reason });
         assert.deepEqual(host.sent, PREPARED);
       });
     });
@@ -428,6 +442,7 @@ describe("the ship stage", () => {
         await cancelled;
         const { item: end, lastEscalation } = await item.result();
         assert.deepEqual([end.tag, lastEscalation], ["cancelled", reason]);
+        assert.partialDeepStrictEqual(records(item).at(-1), { commandKey: key, reasonRef: reason });
         assert.deepEqual(host.sent, sent);
         assert.equal(probes, 2);
         assert.equal(item.inputs("gate.recordAccepted.v1").length, stepId === "merge" ? 1 : 0);

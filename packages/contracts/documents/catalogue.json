@@ -497,7 +497,7 @@
       "family": "evidence",
       "name": "WorkContext",
       "major": 1,
-      "digest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b"
+      "digest": "sha256:8455b8a22aedc3b0a645c59d389635963276229f16ef1fbf686ad8d60217d5d6"
     },
     "urn:factory:evidence:WorkSummary:1": {
       "family": "evidence",
@@ -1241,7 +1241,7 @@
       "family": "pipeline",
       "name": "StageAssessment",
       "major": 1,
-      "digest": "sha256:42347aecdd61060134c833035bb86f3a38467d3e7a01d72fb72d523ffee86fb6"
+      "digest": "sha256:5e0cc006a0860b076552b91d46ab8ef45a1f1ad3f94b7da425ae80c126af14f9"
     },
     "urn:factory:pipeline:StageEvidence:1": {
       "family": "pipeline",
@@ -1271,7 +1271,7 @@
       "family": "pipeline",
       "name": "TransitionRecordRequest",
       "major": 1,
-      "digest": "sha256:cb782bb7b2da9e3b32d5a82227dc7b6b2643f0d29bcabe08aedbbe05441ad220"
+      "digest": "sha256:b440d12484f4b9afd9780b9b782e9645e3f0582615b6139027df190cd7288c51"
     },
     "urn:factory:projects:Capabilities:1": {
       "family": "projects",
@@ -1319,7 +1319,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:6b166c4baf163b3b2d4089fd640caeb17a246714b0e3848480bac3302bfed680"
+      "digest": "sha256:b2e07845ce2ee79367d8bd23d5207ffc36c16b320e381472fd3c1157a46c9b6d"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2899,6 +2899,12 @@
       "major": 1,
       "digest": "sha256:473750c8496426f760546c981026d037e9f4b1b213afd3ecf81de54c57abfb73"
     },
+    "urn:factory:work:WorkReason:1": {
+      "family": "work",
+      "name": "WorkReason",
+      "major": 1,
+      "digest": "sha256:aadfe954dcfef60f8600623a58649d4ffe9953719f111dabb2d9a66ea18c3909"
+    },
     "urn:factory:work:WorkStatus:1": {
       "family": "work",
       "name": "WorkStatus",
@@ -3620,7 +3626,7 @@
       "inputDigest": "sha256:77f9b79a44f30a867574e1558c3021fe4aa661faf222ecd232f180397e101d3e",
       "output": ["urn:factory:pipeline:StageAssessment:1"],
       "outputDigests": {
-        "urn:factory:pipeline:StageAssessment:1": "sha256:42347aecdd61060134c833035bb86f3a38467d3e7a01d72fb72d523ffee86fb6"
+        "urn:factory:pipeline:StageAssessment:1": "sha256:5e0cc006a0860b076552b91d46ab8ef45a1f1ad3f94b7da425ae80c126af14f9"
       },
       "identity": "requestIdentity",
       "authority": "workflowControl",
@@ -3863,7 +3869,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:pipeline:TransitionRecordRequest:1",
-      "inputDigest": "sha256:cb782bb7b2da9e3b32d5a82227dc7b6b2643f0d29bcabe08aedbbe05441ad220",
+      "inputDigest": "sha256:b440d12484f4b9afd9780b9b782e9645e3f0582615b6139027df190cd7288c51",
       "output": ["urn:factory:pipeline:TransitionRecordReceipt:1"],
       "outputDigests": {
         "urn:factory:pipeline:TransitionRecordReceipt:1": "sha256:fbef09b266bf68a252c90c2e0c327bfcbb862f75654cc550a30409f355b94318"
@@ -5444,7 +5450,7 @@
       "inputSchemaId": "urn:factory:tools:GetWorkContextInput:1",
       "inputDigest": "sha256:b2024865ed074fbdf35c747e5a1e3c5df10d5428077a05a2493271790ef2a35f",
       "outputSchemaId": "urn:factory:evidence:WorkContext:1",
-      "outputDigest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b",
+      "outputDigest": "sha256:8455b8a22aedc3b0a645c59d389635963276229f16ef1fbf686ad8d60217d5d6",
       "outageSafe": false
     },
     {
@@ -6339,7 +6345,27 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:evidence:WorkContext:1",
-      "outputDigest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b"
+      "outputDigest": "sha256:8455b8a22aedc3b0a645c59d389635963276229f16ef1fbf686ad8d60217d5d6"
+    },
+    {
+      "operationId": "GetWorkReason",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/reason",
+      "actors": ["reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:WorkReason:1",
+      "outputDigest": "sha256:aadfe954dcfef60f8600623a58649d4ffe9953719f111dabb2d9a66ea18c3909"
     },
     {
       "operationId": "GetWorkStatus",

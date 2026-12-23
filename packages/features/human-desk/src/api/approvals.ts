@@ -25,13 +25,13 @@ import { commandKey, digest, digestBytes, type JsonValue } from "@acharapakha/fa
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { cite } from "@acharapakha/factory-domain/ledger";
 import {
-  findReceipt,
   listApprovals,
   type ProjectContext,
   readApproval,
   readApprovalChallenge,
   recordApproval,
   recordCitation,
+  replayCommand,
   StorageError,
 } from "@acharapakha/factory-platform-db";
 import type { StepUp } from "@acharapakha/factory-ports/step-up";
@@ -243,7 +243,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
       operation: operationName,
       input: { target: approvalId, preconditions: request.preconditions, payload: request.payload },
     };
-    return { request, identity, applied: { ...request, resultingRef } };
+    return { request, identity, resultingRef };
   }
 
   /** Why the card the caller answers is not the one that stands now, if it isn't. */
@@ -346,8 +346,8 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const found = await open(caller, approvalId);
         if (!found) return err("access_denied");
         const { ctx, owner, stored } = found;
-        const { request, identity, applied } = commandOf(caller, CHALLENGE, approvalId, command);
-        const earlier = await findReceipt(ctx, request);
+        const { request, identity, resultingRef } = commandOf(caller, CHALLENGE, approvalId, command);
+        const earlier = await replayCommand(ctx, request);
         if (earlier) return ok(earlier);
         if (stale(stored, command) || !(await card(ctx, stored)).shown) return err("stale_revision");
         const stepUp = await deps.stepUp(owner);
@@ -356,19 +356,19 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const challenge = await stepUp.challenge(approvalId, expectedDigest);
         if (!challenge.ok)
           return err(challenge.error.kind === "unavailable" ? "POLICY_STORE_UNAVAILABLE" : "access_denied");
-        let receipt: CommandReceipt | null = null;
+        let receipt: CommandReceipt | undefined;
         await recordApproval(
           ctx,
           identity,
           approvalPolicy,
           async ({ area }) => {
             await area.issue(challenge.value, { variant: "approval", approvalId, expectedDigest });
-            receipt = await area.apply(applied);
+            receipt = await area.apply(request, resultingRef);
             return { result: approvalId };
           },
           caller.principal,
         );
-        receipt ??= await findReceipt(ctx, request);
+        receipt ??= await replayCommand(ctx, request);
         return receipt ? ok(receipt) : err("POLICY_STORE_UNAVAILABLE");
       }),
 
@@ -402,9 +402,9 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const { principal } = caller;
         const { commandId, payload } = command;
         const { expectedDigest, decision, note } = payload;
-        const { request, identity, applied } = commandOf(caller, DECIDE, approvalId, command);
+        const { request, identity, resultingRef } = commandOf(caller, DECIDE, approvalId, command);
         // A repeated command gets its first answer and spends no second code.
-        const earlier = await findReceipt(ctx, request);
+        const earlier = await replayCommand(ctx, request);
         if (earlier) return ok(earlier);
         if (stale(stored, command)) return err("stale_revision");
 
@@ -423,7 +423,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
             if (kind === "invalid_code" || kind === "invalid_input") return err("invalid_request");
             if (kind === "unavailable") return err("POLICY_STORE_UNAVAILABLE");
             // The same command may have won while this copy waited for the check.
-            const winner = await findReceipt(ctx, request);
+            const winner = await replayCommand(ctx, request);
             return winner ? ok(winner) : err("access_denied");
           }
         } else if (code) return err("invalid_request");
@@ -432,7 +432,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const citationRef = note?.trim() ? await capture(ctx, principal, itemId, note) : undefined;
         if (citationRef === null) return err("invalid_request");
         const proof = evidence?.ok ? evidence.value : undefined;
-        let receipt: CommandReceipt | null = null;
+        let receipt: CommandReceipt | undefined;
         await recordApproval(
           ctx,
           identity,
@@ -450,7 +450,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
               true,
               proof,
             );
-            receipt = await area.apply(applied);
+            receipt = await area.apply(request, resultingRef);
             const fact = approvalFact({
               approvalId,
               itemId,
@@ -467,7 +467,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
           },
           principal,
         );
-        receipt ??= await findReceipt(ctx, request);
+        receipt ??= await replayCommand(ctx, request);
         return receipt ? ok(receipt) : err("POLICY_STORE_UNAVAILABLE");
       }),
   };

@@ -57,6 +57,10 @@ export interface WorkContext {
     section: string;
     count: number;
   }[];
+  /**
+   * The fields of this object that nothing provides yet. Such a field is empty or absent because it is not known, not because there is nothing. A field not named here was read.
+   */
+  unavailable?: string[];
   summaryRefs: Ref[];
   /**
    * In timeline order.

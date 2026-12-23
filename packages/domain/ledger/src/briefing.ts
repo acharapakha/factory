@@ -99,6 +99,8 @@ export interface BriefingInput {
   readonly sessionRefs?: readonly Ref[];
   readonly transcriptAvailability?: readonly BriefTranscriptAvailability[];
   readonly spend?: SpendRollup;
+  /** Context fields the caller has no source for, so that empty does not read as none. */
+  readonly unavailable?: readonly (keyof WorkContext)[];
 }
 
 /** Depth-selected and budget-shrunk briefing awaiting caller-joined top-level `labels`. */
@@ -256,6 +258,7 @@ function makeWorkContext(
     entries: [],
     approvals: data.approvals,
     omitted: [],
+    ...(input.unavailable !== undefined ? { unavailable: [...input.unavailable] } : {}),
     summaryRefs: full ? data.summaries.map((s) => s.ref) : [],
     timelineRefs: [],
     decisions: [],

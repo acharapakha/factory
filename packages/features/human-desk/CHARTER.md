@@ -83,7 +83,8 @@ observation can prove completion. An owner decline or the final withdrawal cance
 ### Approvals
 
 - `approvalActivities({ context, actor, servingBuild, clock })` from `./activities` implements `approval.request.v1`. A request that differs from the gate's stored assessment, or whose operation has moved on, is refused for good. A repeat returns the stored state.
-- `voidApproval(context, approvalId, cause)` from `./activities` withdraws an approval that no step has used up. Call it with `item_cancelled` when an item ends.
+- `voidApproval(context, approvalId, cause)` from `./activities` withdraws an approval that no step has used up. The waiting item gets the signal.
+- `closeItemApprovals(context, itemId)` from `./activities` voids what an ended item left open, with `item_cancelled`. The app passes it to the pipeline's activities, which call it after they store an end. An approval request that arrives later is refused.
 - `approvalApi({ resolve, owner, stepUp, servingBuild })` from `./api` gives `get`, `inbox`, `issueChallenge`, `readChallenge` and `decide`. Each returns a value or a problem code. Unknown, foreign and forbidden approvals all give `access_denied`.
   - The card is plain text with one fact per line. Text from outside is quoted and its control and direction characters are written out. When the operation, its digests or the complete file list can't be matched to the approval, the card offers no action and an approval is refused.
   - A decision needs the digest that was shown. An approval also needs the challenge this session asked for and its code. A code is checked last, so a refusal for another reason doesn't spend it. A wrong code is `invalid_request`, a lock is `access_denied`. Both are counted by the step-up connector.

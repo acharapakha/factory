@@ -15,7 +15,7 @@ import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { capabilityBindings, type VisibleProjects } from "./capabilities.ts";
 import { readInput, readStepUp, type StepUp } from "./http-input.ts";
 
-type Handler = (
+export type Handler = (
   principal: ClientPrincipal,
   input: unknown,
   params: Readonly<Record<string, string>>,
@@ -269,7 +269,7 @@ export async function startHttp(
     const input = await readInput(route, params, query, request, response, bodyTimeout, security.stepUp);
     if (response.destroyed) return;
     if (!input) return problem(request, response, "invalid_request");
-    const result = security.stepUp
+    const result: unknown = security.stepUp
       ? await route.handler(principal, input.value, params, security.stepUp)
       : await route.handler(principal, input.value, params);
     if (result === undefined) return problem(request, response, "access_denied");

@@ -64,6 +64,7 @@ export function terminalFixture(scenario: string) {
         const stored = receipts.get(commandId);
         if (stored) return stored;
         const code = decide(stepUp);
+        const reason = { "closed-ticket": "closed_ticket", "open-item": "open_item:item-9" }[scenario];
         const intake = operationName === "SubmitIntake";
         const accepted = intake && scenario === "intake-pending";
         const receipt = {
@@ -77,20 +78,22 @@ export function terminalFixture(scenario: string) {
           normalizedInputDigest: `sha256:${"a".repeat(64)}`,
           servingBuild: "build-1",
           causation: { variant: "request", requestId: "req-1", correlationId: "corr-1" },
-          disposition: accepted ? "accepted" : code ? "declined" : "applied",
+          disposition: accepted ? "accepted" : code || reason ? "declined" : "applied",
           acceptedAt: "2026-01-02T03:04:05.000Z",
-          ...(code
-            ? { decline: { code, recovery: { variant: "none" } } }
-            : !accepted && {
-                resultingRef: {
-                  projectId: "proj-1",
-                  kind: intake ? "item" : "approval",
-                  id: intake ? "item-1" : "appr-1",
-                  schemaId: intake ? "urn:factory:work:WorkItem:1" : schemaId,
-                  labels: approval.labels,
-                  provenanceRef: "prov-1",
-                },
-              }),
+          ...(reason
+            ? { decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: reason } } }
+            : code
+              ? { decline: { code, recovery: { variant: "none" } } }
+              : !accepted && {
+                  resultingRef: {
+                    projectId: "proj-1",
+                    kind: intake ? (scenario === "running" ? "running_item" : "item") : "approval",
+                    id: intake ? "item-1" : "appr-1",
+                    schemaId: intake ? "urn:factory:work:WorkItem:1" : schemaId,
+                    labels: approval.labels,
+                    provenanceRef: "prov-1",
+                  },
+                }),
         };
         receipts.set(commandId, receipt);
         return receipt;
@@ -119,6 +122,18 @@ export function terminalFixture(scenario: string) {
           : value;
       },
     ],
+    [
+      "GetWorkReason",
+      () => ({
+        projectId: "proj-1",
+        itemId: "item-1",
+        ...(scenario === "ended" && { endReason: "ci_failed" }),
+        ...(scenario === "ci-wait" && { ciWaitUntil: "2026-01-02T05:04:05.000Z" }),
+        ...(scenario === "new-reason" && { endReason: "from_a_newer_server" }),
+      }),
+    ],
+    write("StopWork"),
+    write("CancelWork"),
     [
       "GetApproval",
       () => {

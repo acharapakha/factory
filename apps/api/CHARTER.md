@@ -8,8 +8,10 @@ imports:
     connector-secrets-file,
     connector-stepup-local,
     contracts,
+    feature-gateway,
     feature-human-desk,
     platform-db,
+    platform-scan,
     ports,
   ]
 external:
@@ -29,6 +31,17 @@ Owns process startup, configuration, HTTP registration, authentication binding, 
 `pnpm start` listens on `FACTORY_API_HOST` (default `127.0.0.1`) and `FACTORY_API_PORT` (default `8080`). The process closes the listener on SIGINT or SIGTERM. Public `GET /versions` reports the HTTP families served by registered operations.
 
 The HTTP binding accepts an injected request-bound client authenticator. Without one, protected requests answer unauthenticated. The binding checks login before version, route and input. Credentials stay in the authentication binding and verifier. Protected handlers receive the validated client principal, parsed input and path parameters. A handler returns no value for either missing or forbidden targets, which produces the same access problem. It throws `OperationProblem` with a declared code for any other refusal. Any other error closes the connection without an answer. Request bodies are limited to 64 KiB and a five-second read deadline, with the connection closed on refusal.
+
+### Factory tools
+
+Set `FACTORY_MCP_PORT` to serve the factory tools of running agents at `http://127.0.0.1:<port>/mcp/v1`. Without it there is no tool server. With it the process starts only when all of this works:
+
+- `PGHOST`, `PGPORT` and `PGDATABASE` name the migrated database.
+- `FACTORY_SECRETS_ROOT` holds `postgres/factory_app`.
+- `FACTORY_SCANNER` is the absolute path of the pinned scanner binary.
+- `FACTORY_INSTANCE_ID` names the instance. The service identity `gateway` of that instance needs a grant on each project.
+
+While the database is down every tool call is refused. The service connects again by itself.
 
 ### Local device logins
 
@@ -50,7 +63,7 @@ If a command crashes, first confirm that no login command is running. Then remov
 
 ### Approvals
 
-`approvalBindings({ repositories, owner, credentials, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge` and `SubmitApprovalDecision`. `owner` is the person who set up the authenticator. The service doesn't start them yet: the terminal reports the operations as unavailable. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL with a secret made for the test.
+`approvalBindings({ repositories, owner, credentials, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge` and `SubmitApprovalDecision`. `owner` is the person who set up the authenticator. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service doesn't start them yet: the terminal reports the operations as unavailable. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
 
 ## State
 

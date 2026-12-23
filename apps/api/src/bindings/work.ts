@@ -1,0 +1,138 @@
+import {
+  type OwnerCommand,
+  type RunId,
+  validateCancelWork,
+  validateItemId,
+  validateStopWork,
+  type WorkReason,
+  type WorkStatus,
+} from "@acharapakha/factory-contracts";
+import type { JsonValue } from "@acharapakha/factory-contracts/digest";
+import { acceptCommand, readWork, START_NOT_DELIVERED } from "@acharapakha/factory-platform-db";
+import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
+import type { Binding, Handler } from "./http.ts";
+
+type Work = NonNullable<Awaited<ReturnType<typeof readWork>>>;
+type Tasks = Extract<WorkStatus["tasks"], { variant: "known" }>;
+type Task = Tasks["items"][number];
+
+/** The owner ended the work. What the owner wrote about it is kept with the command. */
+const OWNER_CANCELLED = "owner_cancelled";
+/** The run machine's states in which the run is over. */
+const ENDED = ["stopped", "cancelled", "failed", "superseded", "completed"];
+const MAX_TASKS = 200;
+
+/** Why the item never began, when it has no transition: its start was refused or could not be delivered. */
+function neverBegan({ item, intake }: Work): string | undefined {
+  if (item || !intake) return undefined;
+  if (intake.record.disposition === "dismissed") return intake.record.rejectionRef;
+  return intake.undelivered ? START_NOT_DELIVERED : undefined;
+}
+
+function taskRow(assignmentId: Task["assignmentId"], runs: Work["runs"]): Task {
+  // Runs of one assignment follow each other: the open one is the present one.
+  const run =
+    runs.find(({ phase }) => !ENDED.includes(phase)) ?? runs.find(({ phase }) => phase === "completed") ?? runs[0];
+  if (!run) return { assignmentId, state: "unknown" };
+  const { runId, phase } = run;
+  const working = ["provisioning", "admitting", "in_turn", "idle", "recovering"].includes(phase);
+  return {
+    assignmentId,
+    state: phase === "completed" ? "done" : working ? "running" : "unknown",
+    run: { runId, phase },
+  };
+}
+
+/** An assignment is known once it has a run. Before that nothing about tasks is stored, so it is unknown. */
+function tasksOf({ runs }: Work): WorkStatus["tasks"] {
+  if (!runs.length) return { variant: "unknown" };
+  const rows = [...Map.groupBy(runs, ({ assignmentId }) => assignmentId)].map(([id, own]) => taskRow(id, own));
+  return { variant: "known", items: rows.slice(0, MAX_TASKS), omitted: Math.max(0, rows.length - MAX_TASKS) };
+}
+
+function statusOf(projectId: WorkStatus["projectId"], itemId: WorkStatus["itemId"], work: Work): WorkStatus {
+  const { item, intake, traversal } = work;
+  const workTypeId = item?.workType ?? intake?.workType;
+  return {
+    projectId,
+    itemId,
+    revision: String(item?.revision ?? 0),
+    status: item?.status ?? (neverBegan(work) === undefined ? "received" : "failed"),
+    ...(workTypeId !== undefined && { workTypeId }),
+    ...(traversal?.traversalSeq !== undefined && {
+      stage: { stageId: traversal.stageId, traversalSeq: traversal.traversalSeq, state: "unknown" },
+    }),
+    tasks: tasksOf(work),
+    openSteers: { variant: "unknown" },
+    spend: { variant: "unknown" },
+  };
+}
+
+function reasonOf(projectId: WorkReason["projectId"], itemId: WorkReason["itemId"], work: Work): WorkReason {
+  const endReason = work.item?.endReason ?? neverBegan(work);
+  const ciWaitUntil = work.item?.ciWaitUntil;
+  return { projectId, itemId, ...(endReason && { endReason }), ...(ciWaitUntil && { ciWaitUntil }) };
+}
+
+/** Reads items, stops a run and cancels work. Every other command on an item stays unregistered, so clients say so. */
+export function workBindings(db: Repositories, servingBuild: string): readonly Binding[] {
+  const read =
+    <T>(answer: (projectId: WorkStatus["projectId"], itemId: WorkStatus["itemId"], work: Work) => T): Handler =>
+    async (caller, _input, { projectId, id }) => {
+      const context = await open(db, caller, projectId);
+      if (!context || !validateItemId(id)) return undefined;
+      const work = await readWork(context, id);
+      return work && answer(context.projectId, id, work);
+    };
+
+  /** Stores the command with its delivery to the item's workflow, which decides. */
+  const control =
+    (operation: "StopWork" | "CancelWork", variant: "stop" | "cancel"): Handler =>
+    async (caller, input, { projectId, id }) => {
+      const context = await openForOwner(db, caller, projectId);
+      if (!context || !validateItemId(id) || !(await readWork(context, id))) return undefined;
+      const command = readCommand(input);
+      const { payload, expectedRevision } = command;
+      let runId: RunId | undefined;
+      let content: { readonly [field: string]: JsonValue };
+      if (variant === "stop") {
+        if (!validateStopWork(payload)) throw new Error("Invalid command");
+        ({ runId } = payload);
+        content = { runId };
+      } else {
+        if (!validateCancelWork(payload)) throw new Error("Invalid command");
+        if (payload.target.variant === "run") ({ runId } = payload.target);
+        content = { target: { ...payload.target } };
+      }
+      const request = commandRequest(operation, id, command, content, servingBuild);
+      const reason = validateCancelWork(payload) ? payload.reason : undefined;
+      return storeCommand(
+        acceptCommand(
+          context,
+          // The owner's words have no field in the delivered command. They stay with it in storage.
+          reason === undefined ? request : { ...request, preconditions: { ...revision(expectedRevision), reason } },
+          (commandKey) => {
+            const delivered: OwnerCommand = {
+              variant,
+              commandKey,
+              projectId: context.projectId,
+              itemId: id,
+              ...revision(expectedRevision),
+              ...(runId !== undefined && { runId }),
+              ...(variant === "cancel" && { reasonRef: OWNER_CANCELLED }),
+            };
+            return { contract: "urn:factory:pipeline:OwnerCommand:1", payload: { ...delivered } };
+          },
+        ),
+      );
+    };
+
+  return [
+    ["GetWorkStatus", read(statusOf)],
+    ["GetWorkReason", read(reasonOf)],
+    ["StopWork", control("StopWork", "stop")],
+    ["CancelWork", control("CancelWork", "cancel")],
+  ];
+}
+
+const revision = (expectedRevision: string | undefined) => (expectedRevision === undefined ? {} : { expectedRevision });

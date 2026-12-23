@@ -9,7 +9,7 @@ import { clock } from "../statements/step-up.ts";
 import { principalKey, type Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import { enqueueIntent } from "./outbox.ts";
-import { type AppliedCommand, applyCommand } from "./receipts.ts";
+import { type CommandRequest, disposeWithin } from "./receipts.ts";
 
 type Binding = { challengeId: string; approvalId: string; aggregateDigest: string };
 type Proof = Binding & ({ method: "recovery" } | { method: "totp"; timeStep: number });
@@ -122,6 +122,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         )
           refuse("invalid_request", "approval");
         if (previousApprovalId !== undefined) await lockApproval(previousApprovalId);
+        if ((await tx.query(sql.itemEnded, w.itemId))[0]) refuse("stale_revision", "the item has ended");
         if (
           !(
             await tx.query(
@@ -195,7 +196,8 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         return result.value.state.tag;
       },
       /** The receipt of a command whose whole effect is this write. */
-      apply: (command: AppliedCommand) => applyCommand(tx, ctx, command),
+      apply: (request: CommandRequest, resultingRef: C.Ref) =>
+        disposeWithin(tx, ctx, request, async () => ({ variant: "applied", resultingRef })),
       async release(receiptId: string, body: C.ReleaseReceipt) {
         if (!C.validateId(receiptId) || !C.validateReleaseReceipt(body) || C.checkRules(body).length)
           refuse("invalid_request", "release receipt");
@@ -225,6 +227,8 @@ export async function saveApproval(
   if (!waiter) refuse("approval_incomplete");
   // A use is not an answer. A run that waits has no receiver for its answer yet.
   if (waiter.kind !== "item" || state.tag === "pending" || state.tag === "consumed") return;
+  // The item ended first, and an ended item takes no signals.
+  if (state.tag === "voided" && state.cause === "item_cancelled") return;
   await enqueueIntent(tx, project, {
     kind: "dispatch",
     target: waiter.itemId,
@@ -272,6 +276,10 @@ export function listApprovals(
   return repository(ctx).run((tx) =>
     tx.query(sql.list, open, after?.changedAt ?? null, after?.approvalId ?? null, limit),
   );
+}
+/** The approvals of an item that are pending, or approved and not used up. */
+export function listOpenApprovals(ctx: ProjectContext, itemId: string) {
+  return repository(ctx).run((tx) => tx.query(sql.openOfItem, itemId));
 }
 /** The challenge this session would answer, or null. Another session or person gets null too. */
 export function readApprovalChallenge(ctx: ProjectContext, approvalId: string, client: C.ClientPrincipal) {

@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:WorkReason:1
+title: WorkReason
+description: >-
+  Why an item ended, or until when it waits for CI. Both are absent while neither applies.
+  endReason is a code such as ci_failed. Show an unknown code as it is.
+  The item ends at ciWaitUntil unless CI finished before.
+type: object
+additionalProperties: false
+required: [projectId, itemId]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  endReason: { $ref: "urn:factory:common:Id:1" }
+  ciWaitUntil: { $ref: "urn:factory:common:Instant:1" }

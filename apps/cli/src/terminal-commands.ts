@@ -4,10 +4,12 @@ import { approvalCard } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
 import type { Outcome, Verb } from "./index.ts";
 import { startVerb } from "./intake.ts";
+import { reasonText } from "./reason-text.ts";
 import { ID } from "./receipt-store.ts";
 
 type Commands = ReturnType<typeof createCommands>;
 type Work = Awaited<ReturnType<Client["getWorkStatus"]>>;
+type Reason = Awaited<ReturnType<Client["getWorkReason"]>>;
 
 const stateLabel = (state: string) => (state === "unknown" ? "Unknown" : state);
 
@@ -31,7 +33,9 @@ async function waitingApprovals(client: Client, itemId: string, call: Parameters
   }
 }
 
-function workText(work: Work, approvals: readonly string[] | null): string {
+const minute = (instant: string) => `${new Date(instant).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+
+function workText(work: Work, reason: Partial<Reason>, approvals: readonly string[] | null): string {
   const { itemId, status, stage, tasks, openSteers, spend } = work;
   const taskLines =
     tasks.variant === "unknown"
@@ -46,6 +50,10 @@ function workText(work: Work, approvals: readonly string[] | null): string {
         ];
   return [
     `Item ${itemId}: ${stateLabel(status)}`,
+    ...(reason.endReason === undefined ? [] : [`Why it ended: ${reasonText(reason.endReason)}`]),
+    ...(reason.ciWaitUntil === undefined
+      ? []
+      : [`Waiting for CI to finish. The item ends without a merge at ${minute(reason.ciWaitUntil)}.`]),
     `Stage: ${stage ? `${stage.stageId} (${stateLabel(stage.state)}, traversal ${stage.traversalSeq})` : "Unknown"}`,
     ...taskLines,
     `Waiting for your approval: ${approvals === null ? "Unknown" : approvals.join(", ") || "None"}`,
@@ -186,6 +194,78 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
   };
 }
 
+const commandOption = { "command-id": { type: "string" } } as const;
+
+const OVER: readonly string[] = ["stopped", "cancelled", "failed", "superseded", "completed"];
+
+function stopVerb(commands: Commands): Verb {
+  return {
+    name: "stop",
+    summary: "Stop the open run of <item>, or the named one: stop <item> [<run>].",
+    options: commandOption,
+    async run({ args, options, project }) {
+      const [id, named] = args;
+      const commandId = options["command-id"] ?? randomUUID();
+      if (args.length < 1 || args.length > 2 || !id || !ID.test(id) || typeof commandId !== "string")
+        return { status: "usage", message: "use factory stop <item> [<run>] [--command-id <id>]" };
+      return commands.read(project, ["GetWorkStatus", "StopWork", "GetCommand"], async (scope, request) => {
+        const { tasks } = await scope.client.getWorkStatus(id, request);
+        const runs = tasks.variant === "known" ? tasks.items.flatMap(({ run }) => run ?? []) : [];
+        const chosen = runs.filter(({ runId, phase }) =>
+          named === undefined ? !OVER.includes(phase) : runId === named,
+        );
+        const [run] = chosen;
+        if (!run) return { status: "refused", code: "no_open_run" };
+        if (chosen.length > 1)
+          return { status: "usage", message: "several runs are open; name one of those in status" };
+        return commands.submit({
+          commandId,
+          project: scope.project,
+          operation: "StopWork",
+          input: { id, payload: { runId: run.runId } },
+          send: (client, command, { id, payload }, call) =>
+            client.stopWork(id, { commandId: command, schemaId: "urn:factory:work:StopWork:1", payload }, call),
+        });
+      });
+    },
+  };
+}
+
+function cancelVerb(commands: Commands): Verb {
+  return {
+    name: "cancel",
+    summary: 'End the work on <item> for good: cancel <item> ["<reason>"].',
+    options: commandOption,
+    async run({ args, options, project }) {
+      const [id, reason] = args;
+      const commandId = options["command-id"] ?? randomUUID();
+      if (args.length < 1 || args.length > 2 || !id || !ID.test(id) || reason === "" || typeof commandId !== "string")
+        return { status: "usage", message: 'use factory cancel <item> ["<reason>"] [--command-id <id>]' };
+      return commands.read(project, ["GetWorkStatus", "CancelWork", "GetCommand"], async (scope, request) => {
+        const { revision } = await scope.client.getWorkStatus(id, request);
+        if (revision === undefined) return { status: "refused", code: "request_failed" };
+        return commands.submit({
+          commandId,
+          project: scope.project,
+          operation: "CancelWork",
+          input: { id, expectedRevision: revision, ...(reason !== undefined && { reason }) },
+          send: (client, command, { id, expectedRevision, reason }, call) =>
+            client.cancelWork(
+              id,
+              {
+                commandId: command,
+                schemaId: "urn:factory:work:CancelWork:1",
+                expectedRevision,
+                payload: { target: { variant: "item" }, ...(reason !== undefined && { reason }) },
+              },
+              call,
+            ),
+        });
+      });
+    },
+  };
+}
+
 export function terminalVerbs(commands: Commands): readonly Verb[] {
   return [
     startVerb(commands),
@@ -199,10 +279,18 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
         return commands.read(project, ["GetWorkStatus"], async ({ client, operations }, call) => {
           const work = await client.getWorkStatus(id, call);
           const approvals = operations.includes("GetInbox") ? await waitingApprovals(client, id, call) : null;
-          return { status: "ok", data: { ...work, waitingApprovals: approvals }, text: workText(work, approvals) };
+          // A server from before this read says nothing about reasons.
+          const reason = operations.includes("GetWorkReason") ? await client.getWorkReason(id, call) : {};
+          return {
+            status: "ok",
+            data: { ...work, ...reason, waitingApprovals: approvals },
+            text: workText(work, reason, approvals),
+          };
         });
       },
     },
+    stopVerb(commands),
+    cancelVerb(commands),
     decisionVerb(commands, "approve"),
     decisionVerb(commands, "reject"),
   ];

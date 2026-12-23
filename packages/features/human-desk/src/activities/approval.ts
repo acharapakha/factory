@@ -11,7 +11,13 @@ import {
   validateGateAssessment,
 } from "@acharapakha/factory-contracts";
 import type { Clock } from "@acharapakha/factory-contracts/kernel";
-import { type ProjectContext, readTogether, recordApproval, StorageError } from "@acharapakha/factory-platform-db";
+import {
+  listOpenApprovals,
+  type ProjectContext,
+  readTogether,
+  recordApproval,
+  StorageError,
+} from "@acharapakha/factory-platform-db";
 import { approvalFact, approvalPolicy } from "../approval-record.ts";
 
 export interface ApprovalRequestDeps {
@@ -138,4 +144,19 @@ export async function voidApproval(
     approvalPolicy,
     async ({ area }) => ({ result: await area.close(approvalId, cause) }),
   );
+}
+
+/**
+ * Closes what an ended item left open, so that a late answer is refused and nothing approved can still be used.
+ * Repeating it is safe. Call it after the end is stored: from then on no approval opens for the item.
+ */
+export async function closeItemApprovals(ctx: ProjectContext, itemId: string) {
+  for (const approvalId of await listOpenApprovals(ctx, itemId)) {
+    try {
+      await voidApproval(ctx, approvalId, "item_cancelled");
+    } catch (error) {
+      // It was denied, voided or used up in the meantime.
+      if (!(error instanceof StorageError && error.code === "invalid_transition")) throw error;
+    }
+  }
 }
