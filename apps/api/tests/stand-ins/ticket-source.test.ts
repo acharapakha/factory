@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readTicket } from "@acharapakha/factory-features/intake/api";
+import { readQueue, readTicket } from "@acharapakha/factory-features/intake/api";
 import { aLogicalTurn } from "@acharapakha/factory-testkit";
 import { type FileTicket, fileTicketSource } from "./ticket-source.ts";
 
@@ -40,4 +40,38 @@ test("intake accepts an open ticket of the file with its comments, and refuses a
   assert.deepEqual(await readTicket(source, scope, "EX-2"), { ok: false, error: "not_found" });
   save({ state: "completed" });
   assert.deepEqual(await readTicket(source, scope, "EX-1"), { ok: false, error: "closed_ticket" });
+});
+
+// Why: a start of the whole factory shows this queue on the board. It has to pass the same reading as the tracker's own.
+test("the queue has the open tickets of the file with what each waits for", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "tickets-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const file = join(folder, "tickets.json");
+  const ticket = (identifier: string, more: Partial<FileTicket> = {}): FileTicket => ({
+    identifier,
+    teamId: "team-1",
+    title: `Title of ${identifier}`,
+    description: "",
+    ...more,
+  });
+  const all = [
+    ticket("EX-1", { dependsOn: ["EX-4"] }),
+    ticket("EX-2", { dependsOn: ["EX-3", "EX-5", "EX-9"] }),
+    ticket("EX-3", { state: "started" }),
+    ticket("EX-4", { state: "completed" }),
+    ticket("EX-5", { state: "canceled" }),
+    ticket("EX-6", { state: "backlog" }),
+  ];
+  writeFileSync(file, JSON.stringify(all));
+  const queue = await readQueue(fileTicketSource(file, "tickets-1"));
+  assert.ok(queue.ok, JSON.stringify(queue));
+  assert.deepEqual(
+    queue.value.tickets.map(({ key, state, ready, dependsOn }) => [key, state, ready, dependsOn.map((d) => d.state)]),
+    [
+      ["EX-1", "unstarted", true, ["closed"]],
+      ["EX-2", "unstarted", false, ["open", "cancelled", "unknown"]],
+      ["EX-3", "started", true, []],
+    ],
+  );
+  assert.equal(queue.value.backlog.count, 1);
 });
