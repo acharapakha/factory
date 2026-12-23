@@ -1434,6 +1434,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "healthCheckIntervalMs",
   "healthEvidenceRef",
   "heartbeatId",
+  "heldBy",
   "heldForVerificationLeaseIds",
   "historicalRepresentations",
   "holdDeadline",

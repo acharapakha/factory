@@ -1291,3 +1291,51 @@ test("ends when a resumed run is given another profile", async () => {
   });
   await assert.rejects(lab.run(f), endedWith("contract_violation", /The run needs profile/));
 });
+
+// Why: nothing can read this limit again, so waiting for its end would hold the item for ever.
+test("ends when no reading can end a plan limit", async () => {
+  const f = fixture();
+  limitTurn(f);
+  let polls = 0;
+  f.fakes["session.pollQuota.v1"] = async ({ provider, providerAccountRef }) => {
+    polls++;
+    return { variant: "unavailable", provider, providerAccountRef, observedAt: at };
+  };
+  f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: 0 });
+  const quota = f.fakes["usage.quotaState.v1"];
+  assert.ok(quota);
+  f.fakes["usage.quotaState.v1"] = async (i) => ({
+    ...(await quota(i)),
+    freshness: "unknown",
+    availability: "unknown",
+  });
+  await assert.rejects(lab.run(f), endedWith("quota_unreadable", /plan limit/));
+  assert.equal(polls, 1);
+});
+
+// Why: the owner has to see which run to look at when another one waits for its slot.
+test("names the run that holds the slot while it waits", async () => {
+  const f = fixture();
+  const admit = f.fakes["scheduling.admit.v1"];
+  assert.ok(admit);
+  const holder = fixture("holder").start.runId;
+  const waiting = Promise.withResolvers<void>();
+  let free = false;
+  let polls = 0;
+  f.fakes["scheduling.admit.v1"] = async (i) => {
+    if (free) return admit(i);
+    if (++polls > 1) waiting.resolve();
+    return { variant: "unavailable", reason: "no_slot", heldBy: [holder] };
+  };
+  const slotHeldBy = () => lab.handle(f).query("slotHeldBy");
+  let granted: unknown;
+  f.hooks.transition = async (i) => {
+    if (i.toState === "in_turn") granted = await slotHeldBy();
+  };
+  await lab.run(f, async () => {
+    await waiting.promise;
+    assert.deepEqual(await slotHeldBy(), ["holder"]);
+    free = true;
+  });
+  assert.deepEqual(granted, []);
+});

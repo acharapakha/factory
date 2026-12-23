@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
-import { validateItemId } from "@acharapakha/factory-contracts";
+import { type RunTransitionRequest, validateItemId } from "@acharapakha/factory-contracts";
 import {
+  fenceAttempt,
   openRepositories,
   recordCapacityPool,
   recordItemManifest,
+  recordRunTransition,
   recordRuntimeRelease,
   recordStageRuntime,
   revokeRuntimeRelease,
 } from "@acharapakha/factory-platform-db";
-import { aFence, aLogicalTurn, aRelease } from "@acharapakha/factory-testkit";
+import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { liveProject } from "@acharapakha/factory-testkit/postgres";
 import { schedulingActivities } from "../src/activities/index.ts";
 
@@ -77,20 +79,64 @@ async function setup(t: TestContext, profiles: readonly string[]) {
     runtimeManifestRef: release.manifest.manifestId,
     selectionRevision: 0,
   };
-  return { context, pool, run, choice, call: schedulingActivities({ context, hostId: "mac" }) };
+  const attempt = async (runId: string, generation = 1) => {
+    const request = run(runId, generation);
+    const { fence } = request;
+    const requestId = `${runId}-${generation}`;
+    const next = {
+      projectId,
+      runId: fence.runId,
+      variant: "new_attempt",
+      attemptId: fence.attemptId,
+      requestId,
+    } as const;
+    assert.deepEqual(await fenceAttempt(context, next, testRunRules), fence);
+    return request;
+  };
+  /** Stores that the run was cancelled, as a run does just before it ends. */
+  const cancel = async (runId: string) => {
+    const labels = { sensitive: false, untrusted: true, uSources: ["source"], sSources: [] };
+    const causation = { variant: "root", correlationId: "root" } as const;
+    const request: RunTransitionRequest = {
+      projectId,
+      runId: run(runId).runId,
+      workflowId: `run/${runId}`,
+      effectSeq: 1,
+      fromState: "requested",
+      toState: "cancelled",
+      causation,
+    };
+    await recordRunTransition(context, request, () => ({ event: { type: "run_cancelled" } as const }), testRunRules, {
+      eventId: `cancelled-${runId}`,
+      contexts: [{ kind: "run", id: runId }],
+      labels,
+      provenance: {
+        provenanceId: `cancelled-${runId}`,
+        sourceKind: "unknown",
+        producer: actor,
+        parentRefs: [],
+        observedAt: now,
+        labels,
+      },
+      causation,
+      servingBuild: "test",
+    });
+  };
+  return { context, pool, run, attempt, cancel, choice, call: schedulingActivities({ context, hostId: "mac" }) };
 }
 
 // One host slot is shared by every run, so a second run must neither start early nor lose its place for good.
 test("a second run waits for the slot and gets it after the release", async (t) => {
-  const { call, run } = await setup(t, ["main"]);
-  const { fence, ...one } = run("one", 2);
+  const { call, attempt } = await setup(t, ["main"]);
+  await attempt("one");
+  const { fence, ...one } = await attempt("one", 2);
   const first = { ...one, fence, requestId: "first", profileId: "main" };
-  const second = { ...run("two"), requestId: "second", profileId: "main" };
+  const second = { ...(await attempt("two")), requestId: "second", profileId: "main" };
   const granted = await call["scheduling.admit.v1"](first);
   assert.ok(granted.variant === "granted");
   assert.equal(granted.hostId, "mac");
   assert.deepEqual(await call["scheduling.admit.v1"](first), granted);
-  const noSlot = { variant: "unavailable", reason: "no_slot" };
+  const noSlot = { variant: "unavailable", reason: "no_slot", heldBy: ["one"] };
   assert.deepEqual(await call["scheduling.admit.v1"](second), noSlot);
 
   const { projectId, runId } = first;
@@ -103,6 +149,32 @@ test("a second run waits for the slot and gets it after the release", async (t) 
   assert.equal((await call["scheduling.admit.v1"](second)).variant, "granted");
   // A lasting refusal must stop the workflow's retries.
   await assert.rejects(call["scheduling.admit.v1"]({ ...second, profileId: "other" }), type("IDEMPOTENCY_CONFLICT"));
+});
+
+// An attempt that lost its run must not take the slot, or the attempt that replaced it waits for ever.
+test("an attempt that was taken over gets no slot", async (t) => {
+  const { call, run, attempt } = await setup(t, ["main"]);
+  const admit = call["scheduling.admit.v1"];
+  const old = { ...(await attempt("one")), requestId: "old", profileId: "main" };
+  const next = { ...(await attempt("one", 2)), requestId: "next", profileId: "main" };
+  await assert.rejects(admit(old), type("attempt_superseded"));
+  await assert.rejects(
+    admit({ ...run("unknown"), requestId: "unknown", profileId: "main" }),
+    type("attempt_superseded"),
+  );
+  assert.equal((await admit(next)).variant, "granted");
+});
+
+// A run killed after its last stored state never gives its slot back, and every later run would wait for it.
+test("a run that has ended loses its slot to the next one", async (t) => {
+  const { call, attempt, cancel } = await setup(t, ["main"]);
+  const admit = call["scheduling.admit.v1"];
+  const first = { ...(await attempt("one")), requestId: "first", profileId: "main" };
+  const second = { ...(await attempt("two")), requestId: "second", profileId: "main" };
+  assert.equal((await admit(first)).variant, "granted");
+  assert.deepEqual(await admit(second), { variant: "unavailable", reason: "no_slot", heldBy: ["one"] });
+  await cancel("one");
+  assert.equal((await admit(second)).variant, "granted");
 });
 
 // A run can use only the profile its item chose, so any other or unclear choice has to fail for good.

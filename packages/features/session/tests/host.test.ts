@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { validateAssemblyReceipt } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { aRelease } from "@acharapakha/factory-testkit";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { email, execution, fixtureHost, hash, lookup, raw, scope, teardown, turn } from "./host-fixture.ts";
@@ -262,6 +263,18 @@ test("read-only skills in byte order, mismatches never reach Docker", async (t) 
     if (!changed) assert.equal(statSync(join(f.root, "skills/sample/bin/go")).mode & 0o777, 0o555);
     await a.end();
   }
+});
+
+// A release built for tests has to pass the check a real one passes.
+test("a test release's skill mounts", async (t) => {
+  const f = fixtureHost(t);
+  const [skill] = aRelease({ skills: { sample: "text" } }).manifest.skills;
+  assert.ok(skill);
+  f.launch.skills = [{ skillId: "sample", digest: skill.digest }];
+  f.options.skill = async () => [{ path: "SKILL.md", bytes: Buffer.from("text"), executable: false }];
+  const a = await f.open();
+  assert.equal((await a.calls["session.provision.v1"](f.receipt)).variant, "ready");
+  await a.end();
 });
 
 // After process loss the new worker cannot turn an old provision into a fresh dispatch.

@@ -7,12 +7,12 @@ import {
 } from "@acharapakha/factory-contracts";
 import {
   admitCapacitySlot,
-  lastingFailure,
   type ProjectContext,
   readCapacityPools,
   readRuntimeRelease,
   readStageRuntime,
   releaseCapacitySlot,
+  StorageError,
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
 
@@ -29,8 +29,7 @@ async function stored<T>(work: Promise<T>) {
   try {
     return await work;
   } catch (error) {
-    const code = lastingFailure(error);
-    if (code && error instanceof Error) refuse(error.message, code);
+    if (error instanceof StorageError && error.final) refuse(error.message, error.code);
     throw error;
   }
 }

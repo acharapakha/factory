@@ -4,6 +4,8 @@ type TransactionCode = "not_found" | "unavailable" | "conflict" | "rejected" | "
 export type RefusalCode =
   | "invalid_request"
   | "attempt_superseded"
+  | "runtime_revoked"
+  | "EMPTY_ACTIVE_BINDING"
   | "stale_revision"
   | "IDEMPOTENCY_CONFLICT"
   | "operation_already_started"
