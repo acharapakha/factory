@@ -46,8 +46,14 @@ const tsconfig = (prefix: string): string => `{
 
 const NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const ROOT_ENTRY = { ".": "./src/index.ts" } as const;
-const TS_SCRIPTS = { typecheck: "tsc -p tsconfig.json", test: "node --test 'tests/**/*.test.ts'" } as const;
-const GROUP_SCRIPTS = { ...TS_SCRIPTS, test: "node --test '*/tests/**/*.test.ts'" } as const;
+const TS_SCRIPTS = {
+  typecheck: "tsc -p tsconfig.json",
+  test: "node --test --test-timeout=600000 --test-force-exit 'tests/**/*.test.ts'",
+} as const;
+const GROUP_SCRIPTS = {
+  ...TS_SCRIPTS,
+  test: "node --test --test-timeout=600000 --test-force-exit '*/tests/**/*.test.ts'",
+} as const;
 
 export interface NewUnit {
   readonly kind: string;
