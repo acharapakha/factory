@@ -19,7 +19,9 @@ import {
   isNamedImports,
   isNonNullExpression,
   isNoSubstitutionTemplateLiteral,
+  isObjectBindingPattern,
   isParenthesizedExpression,
+  isParenthesizedTypeNode,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isPropertyDeclaration,
@@ -28,6 +30,7 @@ import {
   isSatisfiesExpression,
   isStringLiteral,
   isTypeAliasDeclaration,
+  isTypeQueryNode,
   isTypeReferenceNode,
   isVariableStatement,
 } from "typescript/ast/is";
@@ -276,14 +279,24 @@ function passedOn(source: SourceFile): Set<string> {
       if (name !== undefined) out.push(name);
     } else if (isVariableStatement(statement)) {
       for (const { name, initializer } of statement.declarationList.declarations) {
-        if (!isIdentifier(name) || initializer === undefined) continue;
+        if (initializer === undefined) continue;
         const target = named(initializer);
-        if (target !== undefined) alias.set(name.text, target);
-        if (exported(statement)) out.push(name.text);
+        const locals: string[] = [];
+        if (isIdentifier(name)) locals.push(name.text);
+        // `const { x } = ns` takes names out of a namespace import.
+        else if (isObjectBindingPattern(name) && target !== undefined && namespaces.has(target))
+          for (const each of name.elements) if (each.name && isIdentifier(each.name)) locals.push(each.name.text);
+        for (const local of locals) {
+          if (target !== undefined) alias.set(local, target);
+          if (exported(statement)) out.push(local);
+        }
       }
     } else if (isTypeAliasDeclaration(statement)) {
-      const { name, type } = statement;
+      const { name } = statement;
+      let { type } = statement;
+      while (isParenthesizedTypeNode(type)) type = type.type;
       if (isTypeReferenceNode(type)) alias.set(name.text, leftmost(type.typeName));
+      else if (isTypeQueryNode(type)) alias.set(name.text, leftmost(type.exprName));
       else if (isImportTypeNode(type) && isLiteralTypeNode(type.argument) && isStringLiteral(type.argument.literal))
         origin.set(name.text, type.argument.literal.text);
       if (exported(statement)) out.push(name.text);
@@ -324,7 +337,7 @@ function testsThroughHelpers(context: SourceContext, parse: (path: string) => So
   for (const test of next.keys()) {
     const unit = unitAt(units, test);
     if (unit === undefined || !TEST.test(test.slice(unit.dir.length + 1))) continue;
-    // Every file met, so a cycle of helpers ends and each target is reported once.
+    // Files followed or reported, so a cycle of helpers ends and each target is reported once.
     const seen = new Set([test]);
     const chains: string[][] = [[test]];
     // The queue grows while it is read: breadth first, so a finding shows a shortest chain.
@@ -334,15 +347,16 @@ function testsThroughHelpers(context: SourceContext, parse: (path: string) => So
         if (seen.has(to) || unresolved || !to.startsWith(`${unit.pkg.dir}/`) || to.includes("/node_modules/")) continue;
         // The test itself may use what it imports in any way; a helper counts for what it passes on.
         if (file !== test && !forwards(file).has(specifier)) continue;
-        seen.add(to);
         if (testMayImport(unit, test, to)) continue;
         const owner = unitAt(units, to);
         if (owner === undefined || !to.startsWith(`${owner.dir}/src/`)) {
+          seen.add(to);
           chains.push([...chain, to]);
           continue;
         }
         // A direct import, or a helper that is test code itself, is already reported.
         if (owner !== unit || file === test || reported.has(`${file}\0${to}`)) continue;
+        seen.add(to);
         findings.push({
           check: "C3",
           rule: "tests-through-entry-points",

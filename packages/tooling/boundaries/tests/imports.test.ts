@@ -362,6 +362,9 @@ test("a helper fails for every form that passes a private name on, and only thos
       member: `import * as ns from ${from};\nexport const other = ns.secret;`,
       type: `import type { Secret } from ${from};\nexport type Other = Secret;`,
       typeImport: `export type Other = import(${from}).Secret;`,
+      destructured: `import * as ns from ${from};\nexport const { secret } = ns;`,
+      typeOf: `import { secret } from ${from};\nexport type Other = typeof secret;`,
+      parens: `import type { Secret } from ${from};\nexport type Other = (Secret);`,
     };
     const own = {
       call: `import { secret } from ${from};\nexport const read = (): number => secret;`,
@@ -375,5 +378,25 @@ test("a helper fails for every form that passes a private name on, and only thos
     const run = boundaries("check", "--only", "C3", "--root", dir);
     const failed = [...run.stdout.matchAll(/^C3 tests-through-entry-points \S+\/(\w+)\.test\.ts: /gm)].map((m) => m[1]);
     assert.deepEqual(failed.sort(), Object.keys(passing).sort());
+  });
+});
+
+// Why: a helper in tests/ is reported for its own import. Meeting the private file there first
+// must not hide the finding a second chain of the same test earns.
+test("a chain already reported does not hide another chain to the same file", () => {
+  withTree(undefined, (dir) => {
+    const unit = join(dir, "packages/domain/alpha");
+    mkdirSync(join(unit, "support"));
+    mkdirSync(join(unit, "tests"), { recursive: true });
+    writeFileSync(join(unit, "src/secret.ts"), "export const secret = 1;\n");
+    writeFileSync(join(unit, "tests/direct.ts"), 'export { secret } from "../src/secret.ts";\n');
+    writeFileSync(join(unit, "support/outer.ts"), 'export * from "./inner.ts";\n');
+    writeFileSync(join(unit, "support/inner.ts"), 'export * from "../src/secret.ts";\n');
+    writeFileSync(join(unit, "tests/two.test.ts"), 'import "./direct.ts";\nimport "../support/outer.ts";\n');
+    const run = boundaries("check", "--only", "C3", "--root", dir);
+    assert.match(
+      run.stdout,
+      /^C3 tests-through-entry-points packages\/domain\/alpha\/tests\/two\.test\.ts: reaches packages\/domain\/alpha\/src\/secret\.ts through packages\/domain\/alpha\/support\/outer\.ts → packages\/domain\/alpha\/support\/inner\.ts\. /m,
+    );
   });
 });
