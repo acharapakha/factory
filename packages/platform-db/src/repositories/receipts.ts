@@ -108,30 +108,38 @@ export async function disposeCommand(
   request: CommandRequest,
   act: (tx: Tx, key: string) => Promise<Disposed | undefined>,
 ): Promise<CommandReceipt> {
+  return repository(ctx).run((tx) => disposeWithin(tx, ctx, request, act));
+}
+
+/** `disposeCommand` as a part of a transaction that already runs. */
+export async function disposeWithin(
+  tx: Tx,
+  ctx: ProjectContext,
+  request: CommandRequest,
+  act: (tx: Tx, key: string) => Promise<Disposed | undefined>,
+): Promise<CommandReceipt> {
   const { key, proposed } = proposal(ctx, request);
   const { projectId, principalScopeId, commandId, normalizedInputDigest } = proposed;
-  return repository(ctx).run(async (tx) => {
-    const previous = await lookup(tx, proposed);
-    if (previous) return previous;
-    const [created] = await tx.query(
-      accept,
-      projectId,
-      principalScopeId,
-      commandId,
-      key,
-      normalizedInputDigest.slice(7),
-      JSON.stringify(proposed),
-    );
-    if (!created) {
-      const winner = await lookup(tx, proposed);
-      if (!winner) throw new Error("Receipt unavailable");
-      return winner;
-    }
-    if (commandReceiptStep("checking", "looked_up", () => false)?.to !== "accepted")
-      throw new Error("Invalid receipt transition");
-    const answer = await act(tx, key);
-    return answer ? settleReceipt(tx, projectId, key, answer) : proposed;
-  });
+  const previous = await lookup(tx, proposed);
+  if (previous) return previous;
+  const [created] = await tx.query(
+    accept,
+    projectId,
+    principalScopeId,
+    commandId,
+    key,
+    normalizedInputDigest.slice(7),
+    JSON.stringify(proposed),
+  );
+  if (!created) {
+    const winner = await lookup(tx, proposed);
+    if (!winner) throw new Error("Receipt unavailable");
+    return winner;
+  }
+  if (commandReceiptStep("checking", "looked_up", () => false)?.to !== "accepted")
+    throw new Error("Invalid receipt transition");
+  const answer = await act(tx, key);
+  return answer ? settleReceipt(tx, projectId, key, answer) : proposed;
 }
 
 /** `dispatch` is what the target gets, when that is not the command's own payload. It is built from the delivery key. */

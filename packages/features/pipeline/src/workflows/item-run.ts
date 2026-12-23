@@ -309,9 +309,10 @@ export class ItemRun {
         case "create_assignments":
         case "request_gates":
         case "start_observe_window":
+        // The stored end does it: `recordTransition` closes the approvals of an item that has ended.
+        case "void_approvals":
         // No declared call carries these.
         case "record_fact":
-        case "void_approvals":
         case "admit_linked":
         case "signal_waiter":
           break;

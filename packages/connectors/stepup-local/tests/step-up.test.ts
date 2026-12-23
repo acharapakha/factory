@@ -72,6 +72,21 @@ test("a second connector sharing the store rejects a previously accepted future 
   value(await next.verify(id, "755224", digest));
 });
 
+// Why: asking again and again must not pile up open challenges, yet two sessions each keep their own.
+test("a session has one open challenge for an approval", async () => {
+  const port = localStepUp(options());
+  const ask = async (approvalId: string, session?: string) => value(await port.challenge(approvalId, digest, session));
+  const older = await ask("ap-1", "one");
+  const kept = [await ask("ap-1", "two"), await ask("ap-2", "one"), await ask("ap-1")];
+  const newer = await ask("ap-1", "one");
+  assert.deepEqual(await port.verify(older, recovery, digest), { ok: false, error: { kind: "challenge_closed" } });
+  // A wrong answer counts only against an open challenge.
+  for (const id of [...kept, newer]) {
+    const result = await port.verify(id, "wrong", digest);
+    assert.equal(!result.ok && result.error.kind, "invalid_code");
+  }
+});
+
 // Why: numeric coercion, trimming or partial parsing would turn malformed answers into valid ones.
 test("accepts only six ASCII digits as a TOTP", async () => {
   const port = localStepUp(options());

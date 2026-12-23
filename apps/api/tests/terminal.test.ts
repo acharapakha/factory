@@ -95,7 +95,7 @@ test("only a single full proof on a step-up operation reaches its handler", asyn
       method: post ? "POST" : "GET",
       headers: [
         "Host",
-        "localhost",
+        new URL(baseUrl).host,
         "Authorization",
         "Bearer synthetic-alice",
         ...headers,

@@ -13,9 +13,29 @@ type Reason = Awaited<ReturnType<Client["getWorkReason"]>>;
 
 const stateLabel = (state: string) => (state === "unknown" ? "Unknown" : state);
 
+/** The approvals the item waits for now. Null when that can't be said for sure. */
+async function waitingApprovals(client: Client, itemId: string, call: Parameters<Client["getInbox"]>[1]) {
+  try {
+    const { entries, next } = await client.getInbox({ state: "open", limit: 100 }, call);
+    const ids = entries.flatMap(({ thread, body: { value } }) =>
+      thread?.itemId === itemId &&
+      value.variant === "inline" &&
+      value.data.variant === "approval" &&
+      value.data.view.state === "pending"
+        ? [value.data.view.scope.approvalId]
+        : [],
+    );
+    // More pages may hold more of them.
+    return ids.length === 0 && next !== undefined ? null : ids;
+  } catch (error) {
+    if (error instanceof ApiError) return null;
+    throw error;
+  }
+}
+
 const minute = (instant: string) => `${new Date(instant).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
-function workText(work: Work, reason: Partial<Reason>): string {
+function workText(work: Work, reason: Partial<Reason>, approvals: readonly string[] | null): string {
   const { itemId, status, stage, tasks, openSteers, spend } = work;
   const taskLines =
     tasks.variant === "unknown"
@@ -36,6 +56,7 @@ function workText(work: Work, reason: Partial<Reason>): string {
       : [`Waiting for CI to finish. The item ends without a merge at ${minute(reason.ciWaitUntil)}.`]),
     `Stage: ${stage ? `${stage.stageId} (${stateLabel(stage.state)}, traversal ${stage.traversalSeq})` : "Unknown"}`,
     ...taskLines,
+    `Waiting for your approval: ${approvals === null ? "Unknown" : approvals.join(", ") || "None"}`,
     `Open steers: ${openSteers.variant === "unknown" ? "Unknown" : openSteers.items.length + openSteers.omitted}`,
     `Spend: ${
       spend.variant === "unknown"
@@ -53,9 +74,10 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
   return {
     name,
     summary: reject ? 'Reject <approval> "<reason>".' : "Review and approve <approval> at a terminal.",
-    options: { "command-id": { type: "string" } },
+    options: { "command-id": { type: "string" }, full: { type: "boolean" } },
     async run({ args, options, project, show, requireHiddenInput, askHidden, ask }) {
       const [id, note] = args;
+      const full = options.full === true;
       const commandId = options["command-id"] ?? randomUUID();
       if (
         args.length !== (reject ? 2 : 1) ||
@@ -68,8 +90,8 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
         return {
           status: "usage",
           message: reject
-            ? 'use factory reject <approval> "<reason>" [--command-id <id>]'
-            : "use factory approve <approval> [--command-id <id>]",
+            ? 'use factory reject <approval> "<reason>" [--full] [--command-id <id>]'
+            : "use factory approve <approval> [--full] [--command-id <id>]",
         };
 
       return commands.read(project, ["GetApproval", operation, "GetCommand"], async (scope, call) => {
@@ -82,7 +104,7 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
           throw error;
         }
         const expectedDigest = view.scope.scopeDigest;
-        show(approvalCard(view));
+        show(approvalCard(view, full));
         if (view.state !== "pending") return { status: "refused", code: "approval_closed" };
         if (!view.actions.some(({ operationId }) => operationId === operation))
           return { status: "refused", code: "approval_unavailable" };
@@ -95,7 +117,7 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
             return outcome;
           try {
             const updated = await scope.client.getApproval(id, call);
-            show(["Approval changed. Current state:", ...approvalCard(updated)]);
+            show(["Approval changed. Current state:", ...approvalCard(updated, full)]);
           } catch {
             show(["Approval changed. The current request is unavailable."]);
           }
@@ -164,8 +186,11 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
         if (stepUp && (outcome.status === "declined" || outcome.status === "refused")) {
           if (["invalid_request", "invalid_code"].includes(outcome.code))
             return { ...outcome, code: "approval_code_refused" };
-          if (["access_denied", "step_up_unavailable"].includes(outcome.code))
-            return { ...outcome, code: "approval_challenge_unavailable" };
+          if (["access_denied", "step_up_unavailable"].includes(outcome.code)) {
+            const now = await scope.client.getApprovalChallenge(id, call).catch(() => undefined);
+            const over = now?.state === "expired" || (now && now.challengeId !== stepUp.challengeId);
+            return { ...outcome, code: over ? "approval_challenge_expired" : "approval_challenge_unavailable" };
+          }
         }
         return refresh(outcome);
       });
@@ -257,9 +282,14 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
           return { status: "usage", message: "use factory status <item>" };
         return commands.read(project, ["GetWorkStatus"], async ({ client, operations }, call) => {
           const work = await client.getWorkStatus(id, call);
+          const approvals = operations.includes("GetInbox") ? await waitingApprovals(client, id, call) : null;
           // A server from before this read says nothing about reasons.
           const reason = operations.includes("GetWorkReason") ? await client.getWorkReason(id, call) : {};
-          return { status: "ok", data: { ...work, ...reason }, text: workText(work, reason) };
+          return {
+            status: "ok",
+            data: { ...work, ...reason, waitingApprovals: approvals },
+            text: workText(work, reason, approvals),
+          };
         });
       },
     },

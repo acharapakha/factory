@@ -31,8 +31,8 @@ export type StepUpHealth = { readonly status: "ok" } | { readonly status: "unava
 export interface StepUp {
   capabilities(): StepUpCapabilities;
   health(): Promise<StepUpHealth>;
-  /** A locked owner cannot start a new challenge. */
-  challenge(approvalId: string, aggregateDigest: string): Promise<StepUpResult<ChallengeId>>;
+  /** A locked owner cannot start a new challenge. One of the same session for the same approval replaces the older one. */
+  challenge(approvalId: string, aggregateDigest: string, session?: string): Promise<StepUpResult<ChallengeId>>;
   /** A successful answer consumes the challenge and its one-time credential atomically. */
   verify(challengeId: ChallengeId, code: string, expectedDigest: string): Promise<StepUpResult<StepUpRef>>;
 }

@@ -1,3 +1,9 @@
+export {
+  type ApprovalRequestDeps,
+  approvalActivities,
+  closeItemApprovals,
+  voidApproval,
+} from "./approval.ts";
 export { captureCitation } from "./capture.ts";
 export { type DeskEffect, type DeskEvent, type DeskResult, type DeskState, deskTransition } from "./conversation.ts";
 export { type DraftBasis, type ValidatedDraft, validateDraft, validateInterpretation } from "./interpretation.ts";

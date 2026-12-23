@@ -10,6 +10,7 @@ interface Pending {
   readonly aggregateDigest: string;
   readonly issuedAt: number;
   readonly issuedTick: number;
+  readonly session?: string;
 }
 
 interface OwnerState {
@@ -178,16 +179,23 @@ export function localStepUp({
       const result = await run(() => ({ ok: true, value: undefined }));
       return result.ok ? { status: "ok" } : { status: "unavailable", reason: "step-up unavailable" };
     },
-    challenge(approvalId, aggregateDigest) {
+    challenge(approvalId, aggregateDigest, session) {
       return update<ChallengeId>((state, at, tick) => {
         if (!isText(approvalId) || !isText(aggregateDigest)) return failure({ kind: "invalid_input" });
         if (tick < state.unlockTick)
           return failure({ kind: "locked", lockedUntil: at + (state.unlockTick - tick), notifyOwner: false });
         for (const [id, pending] of state.pending) {
-          if (expired(pending, at, tick)) state.pending.delete(id);
+          const replaced = session !== undefined && pending.session === session && pending.approvalId === approvalId;
+          if (replaced || expired(pending, at, tick)) state.pending.delete(id);
         }
         const id = randomUUID();
-        state.pending.set(id, { approvalId, aggregateDigest, issuedAt: at, issuedTick: tick });
+        state.pending.set(id, {
+          approvalId,
+          aggregateDigest,
+          issuedAt: at,
+          issuedTick: tick,
+          ...(session !== undefined && { session }),
+        });
         return { ok: true, value: id };
       });
     },

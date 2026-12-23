@@ -1,0 +1,483 @@
+// The owner's side of an approval: the inbox, the card, the challenge and the one decision.
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import {
+  type ActorRef,
+  type ApprovalChallenge,
+  type ApprovalView,
+  type Causation,
+  type ClientPrincipal,
+  type CommandId,
+  type CommandReceipt,
+  type DeskAction,
+  type DeskEntry,
+  type DeskPage,
+  type InboxInput,
+  type IssueApprovalChallenge,
+  type ItemId,
+  type Labels,
+  type ProjectId,
+  type Ref,
+  type SubmitApprovalDecision,
+  validateItemId,
+} from "@acharapakha/factory-contracts";
+import { commandKey, digest, digestBytes, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
+import { cite } from "@acharapakha/factory-domain/ledger";
+import {
+  listApprovals,
+  type ProjectContext,
+  readApproval,
+  readApprovalChallenge,
+  recordApproval,
+  recordCitation,
+  replayCommand,
+  StorageError,
+} from "@acharapakha/factory-platform-db";
+import type { StepUp } from "@acharapakha/factory-ports/step-up";
+import { approvalFact, approvalPolicy, requestFactId } from "../approval-record.ts";
+import { type Card, card, type StoredApproval } from "./card.ts";
+
+export type ApprovalProblem =
+  | "invalid_request"
+  | "access_denied"
+  | "IDEMPOTENCY_CONFLICT"
+  | "stale_revision"
+  | "cursor_expired"
+  | "POLICY_STORE_UNAVAILABLE";
+type Answer<T> = Promise<Result<T, ApprovalProblem>>;
+
+export interface ApprovalApiDeps {
+  /** Opens a project, or `_instance`, exactly as far as this caller may. */
+  resolve(principal: ClientPrincipal, ref: string): Promise<Result<ProjectContext, "not_found">>;
+  /** The one person who holds the authenticator. Nobody else can approve, whatever they may open. */
+  readonly owner: ActorRef;
+  /** The check of that person's codes, on their own scope. Null while no authenticator is set up. */
+  stepUp(owner: ProjectContext): Promise<StepUp | null>;
+  readonly servingBuild: string;
+}
+
+export interface Caller {
+  readonly principal: ClientPrincipal;
+  readonly projectId: ProjectId;
+}
+interface Command<T> {
+  readonly commandId: CommandId;
+  readonly schemaId: string;
+  readonly expectedRevision?: string;
+  readonly payload: T;
+}
+interface Proof {
+  readonly challengeId: string;
+  readonly proof: string;
+}
+
+const DECIDE = "SubmitApprovalDecision";
+const CHALLENGE = "IssueApprovalChallenge";
+const PLAIN: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+
+/** What storage says when it refuses. Anything else is a fault and is thrown on. */
+const PROBLEMS = new Map<string, ApprovalProblem>([
+  ["IDEMPOTENCY_CONFLICT", "IDEMPOTENCY_CONFLICT"],
+  ["late_answer", "stale_revision"],
+  ["digest_mismatch", "stale_revision"],
+  ["invalid_transition", "stale_revision"],
+  ["challenge_closed", "access_denied"],
+  ["challenge_expired", "access_denied"],
+  ["ineligible_approver", "access_denied"],
+  ["step_up_required", "access_denied"],
+  ["not_found", "access_denied"],
+  ["invalid_request", "invalid_request"],
+  ["conflict", "POLICY_STORE_UNAVAILABLE"],
+  ["unavailable", "POLICY_STORE_UNAVAILABLE"],
+  ["uncertain", "POLICY_STORE_UNAVAILABLE"],
+]);
+async function answered<T>(work: () => Answer<T>): Answer<T> {
+  try {
+    return await work();
+  } catch (error) {
+    const problem = error instanceof StorageError ? PROBLEMS.get(error.code) : undefined;
+    if (!problem) throw error;
+    return err(problem);
+  }
+}
+
+const iso = (ms: number) => new Date(ms).toISOString();
+/** Changes with every change of the stored approval. */
+const revisionOf = ({ state, changedAt }: StoredApproval) => digest([state.scope.approvalId, state.tag, changedAt]);
+
+/** A page ends at its last entry. The time and ID of that entry are no secret, so the cursor is only encoded. */
+const encodeCursor = ({ changedAt, state }: StoredApproval) =>
+  Buffer.from(JSON.stringify([changedAt, state.scope.approvalId])).toString("base64url");
+function decodeCursor(cursor: string) {
+  try {
+    const value: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString());
+    if (!Array.isArray(value) || value.length !== 2) return null;
+    const [changedAt, approvalId]: unknown[] = value;
+    return Number.isSafeInteger(changedAt) && typeof changedAt === "number" && typeof approvalId === "string"
+      ? { changedAt, approvalId }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function itemOf({ waiter }: StoredApproval): ItemId {
+  if (!validateItemId(waiter.itemId)) throw new Error("Invalid stored item");
+  return waiter.itemId;
+}
+
+function viewOf(projectId: ProjectId, stored: StoredApproval, shown: Card, eligible: boolean): ApprovalView {
+  const { state, bundle, previousApprovalId, successorApprovalId } = stored;
+  const { scope } = state;
+  if (!bundle) throw new Error("The approval has no evidence to show");
+  const action = (operationId: DeskAction["operationId"]): DeskAction => ({
+    operationId,
+    targetId: scope.approvalId,
+    expectedDigest: scope.scopeDigest,
+    stepUpRequired: true,
+  });
+  const assessment = bundle.items.find(({ ref }) => ref.kind === "gate_assessment")?.ref.provenanceRef;
+  return {
+    projectId,
+    entryId: scope.approvalId,
+    revision: revisionOf(stored),
+    scope,
+    state: state.tag,
+    bundle,
+    title: shown.shown ? shown.title : "This change cannot be shown",
+    consequences: {
+      approve: shown.text,
+      deny: "Nothing is pushed or merged for this request.",
+    },
+    ...(assessment === undefined ? {} : { assessmentRef: assessment }),
+    stepUpRequired: true,
+    // Without the full card there is nothing to agree to.
+    actions: state.tag === "pending" && shown.shown && eligible ? [action(CHALLENGE), action(DECIDE)] : [],
+    ...(state.tag === "voided" ? { voidCause: state.cause } : {}),
+    ...(previousApprovalId === null ? {} : { previousApprovalId }),
+    ...(successorApprovalId === null ? {} : { successorApprovalId }),
+    labels: bundle.labels,
+    provenanceRef: requestFactId(scope.approvalId),
+    disclosureScopeRef: projectId,
+  };
+}
+
+function entryOf(stored: StoredApproval, view: ApprovalView): DeskEntry {
+  const itemId = itemOf(stored);
+  const { projectId, entryId, revision, labels, provenanceRef, disclosureScopeRef, actions, scope } = view;
+  return {
+    projectId,
+    entryId,
+    revision,
+    createdAt: iso(stored.openedAt),
+    updatedAt: iso(stored.changedAt),
+    actor: scope.actorRef,
+    thread: { itemId },
+    correlationId: view.assessmentRef ?? entryId,
+    body: {
+      schemaId: "urn:factory:human-desk:DeskBody:1",
+      value: { variant: "inline", data: { variant: "approval", view } },
+      labels,
+      provenanceRef,
+      disclosureScopeRef,
+    },
+    links: [{ operationId: "GetApproval", targetId: entryId, itemId }],
+    actions,
+    delivery: [],
+  };
+}
+
+export function approvalApi(deps: ApprovalApiDeps) {
+  /** The owner's own scope, or null for everyone who may not approve. */
+  async function ownerScope(principal: ClientPrincipal) {
+    if (!principal.verifiedOwnerChannel || !isDeepStrictEqual(principal.actor, deps.owner)) return null;
+    const scope = await deps.resolve(principal, "_instance");
+    return scope.ok ? scope.value : null;
+  }
+
+  /** The approval for a caller who may decide it. Unknown and forbidden look the same. */
+  async function open({ principal, projectId }: Caller, approvalId: string) {
+    const owner = await ownerScope(principal);
+    if (!owner) return null;
+    const project = await deps.resolve(principal, projectId);
+    if (!project.ok) return null;
+    const stored = await readApproval(project.value, approvalId);
+    // Without evidence there is no card. An approval inside a run has no receiver for its answer yet.
+    return stored?.waiter.kind === "item" && stored.bundle ? { ctx: project.value, owner, stored } : null;
+  }
+
+  function commandOf(
+    { principal, projectId }: Caller,
+    operationName: string,
+    approvalId: string,
+    { commandId, schemaId, expectedRevision, payload }: Command<IssueApprovalChallenge | SubmitApprovalDecision>,
+  ) {
+    const causation: Causation = { variant: "request", requestId: commandId, correlationId: commandId };
+    const { principalScopeId, actor } = principal;
+    const resultingRef: Ref = {
+      projectId,
+      kind: "approval",
+      id: approvalId,
+      schemaId: "urn:factory:human-desk:ApprovalView:1",
+      labels: PLAIN,
+      provenanceRef: requestFactId(approvalId),
+    };
+    // A plain copy, so a field that is absent is absent in the digest too.
+    const plain: JsonValue = JSON.parse(JSON.stringify(payload));
+    const request = {
+      commandId,
+      operationName,
+      target: approvalId,
+      preconditions: { expectedRevision: expectedRevision ?? null },
+      payload: plain,
+      originalSchemaId: schemaId,
+      causation,
+      servingBuild: deps.servingBuild,
+    };
+    const { instanceId } = actor;
+    const key = commandKey({ variant: "project", projectId, principalScopeId, instanceId, commandId });
+    const identity = {
+      workflowId: `command/${key}`,
+      effectSeq: 0,
+      operation: operationName,
+      input: { target: approvalId, preconditions: request.preconditions, payload: request.payload },
+    };
+    return { request, identity, resultingRef };
+  }
+
+  /** Why the card the caller answers is not the one that stands now, if it isn't. */
+  function stale(stored: StoredApproval, command: Command<IssueApprovalChallenge | SubmitApprovalDecision>) {
+    const { expectedRevision, payload } = command;
+    return (
+      stored.state.tag !== "pending" ||
+      stored.state.scope.scopeDigest !== payload.expectedDigest ||
+      (expectedRevision !== undefined && expectedRevision !== revisionOf(stored))
+    );
+  }
+
+  /** The owner's reason word for word, checked. `store` keeps it before the decision that names it. Null when it can't be kept. */
+  function reason(ctx: ProjectContext, principal: ClientPrincipal, itemId: ItemId, text: string) {
+    if (!principal.verifiedOwnerChannel) throw new Error("Not an owner channel");
+    const { actor, channel } = principal;
+    const citationId = randomUUID();
+    const receivedAt = iso(Date.now());
+    const citation = cite({
+      citationId,
+      projectId: ctx.projectId,
+      kind: "owner_verbatim",
+      channel,
+      authenticatedOwnerChannel: true,
+      text,
+      textDigest: digestBytes(Buffer.from(text)),
+      itemId,
+      receivedAt,
+      actor,
+      labels: PLAIN,
+      provenanceRef: citationId,
+    });
+    if (!citation.ok) return null;
+    const store = () =>
+      recordCitation(ctx, { workflowId: `approval-note/${citationId}`, effectSeq: 0 }, citation.value, {
+        provenanceId: citationId,
+        sourceKind: "owner_verbatim",
+        producer: actor,
+        parentRefs: [],
+        observedAt: receivedAt,
+        labels: PLAIN,
+      });
+    return { store };
+  }
+
+  return {
+    get: (caller: Caller, approvalId: string): Answer<ApprovalView> =>
+      answered(async () => {
+        const found = await open(caller, approvalId);
+        if (!found) return err("access_denied");
+        return ok(viewOf(caller.projectId, found.stored, await card(found.ctx, found.stored), true));
+      }),
+
+    inbox: ({ principal, projectId }: Caller, input: InboxInput): Answer<DeskPage> =>
+      answered(async () => {
+        const project = await deps.resolve(principal, projectId);
+        if (!project.ok) return err("access_denied");
+        const ctx = project.value;
+        const { state = "open", limit = 25, cursor, snapshotId } = input;
+        const after = cursor === undefined ? undefined : decodeCursor(cursor);
+        // Pages are read live. No snapshot is kept that a later page could come from.
+        if (after === null || snapshotId !== undefined) return err("cursor_expired");
+        const eligible = (await ownerScope(principal)) !== null;
+        const takenAt = Date.now();
+        const found = await listApprovals(ctx, {
+          open: state === "open",
+          limit: limit + 1,
+          ...(after ? { after } : {}),
+        });
+        const page = found.slice(0, limit);
+        const entries: DeskEntry[] = [];
+        for (const stored of page)
+          entries.push(entryOf(stored, viewOf(projectId, stored, await card(ctx, stored), eligible)));
+        const last = page.at(-1);
+        return ok({
+          snapshot: {
+            projectId,
+            eventMajor: 1,
+            // No event stream resumes from the inbox yet, so this only names the read.
+            cursor: `inbox-${takenAt}`,
+            takenAt: iso(takenAt),
+            projection: {
+              projectId,
+              kind: "projection",
+              id: "inbox",
+              schemaId: "urn:factory:human-desk:DeskPage:1",
+              labels: PLAIN,
+              provenanceRef: "inbox",
+            },
+          },
+          entries,
+          ...(found.length > limit && last ? { next: encodeCursor(last) } : {}),
+        });
+      }),
+
+    issueChallenge: (
+      caller: Caller,
+      approvalId: string,
+      command: Command<IssueApprovalChallenge>,
+    ): Answer<CommandReceipt> =>
+      answered(async () => {
+        const found = await open(caller, approvalId);
+        if (!found) return err("access_denied");
+        const { ctx, owner, stored } = found;
+        const { request, identity, resultingRef } = commandOf(caller, CHALLENGE, approvalId, command);
+        const earlier = await replayCommand(ctx, request);
+        if (earlier) return ok(earlier);
+        if (stale(stored, command) || !(await card(ctx, stored)).shown) return err("stale_revision");
+        const stepUp = await deps.stepUp(owner);
+        if (!stepUp) return err("access_denied");
+        const { expectedDigest } = command.payload;
+        const challenge = await stepUp.challenge(approvalId, expectedDigest, caller.principal.sessionId);
+        if (!challenge.ok)
+          return err(challenge.error.kind === "unavailable" ? "POLICY_STORE_UNAVAILABLE" : "access_denied");
+        let receipt: CommandReceipt | undefined;
+        await recordApproval(
+          ctx,
+          identity,
+          approvalPolicy,
+          async ({ area }) => {
+            await area.issue(challenge.value, { variant: "approval", approvalId, expectedDigest });
+            receipt = await area.apply(request, resultingRef);
+            return { result: approvalId };
+          },
+          caller.principal,
+        );
+        receipt ??= await replayCommand(ctx, request);
+        return receipt ? ok(receipt) : err("POLICY_STORE_UNAVAILABLE");
+      }),
+
+    readChallenge: (caller: Caller, approvalId: string): Answer<ApprovalChallenge> =>
+      answered(async () => {
+        const found = await open(caller, approvalId);
+        const issued = found && (await readApprovalChallenge(found.ctx, approvalId, caller.principal));
+        if (!issued) return err("access_denied");
+        const { challengeId, expiresAt, state } = issued;
+        const closed = state === "issued" && found.stored.state.tag !== "pending";
+        return ok({
+          projectId: caller.projectId,
+          approvalId,
+          challengeId,
+          method: "totp",
+          expiresAt: iso(expiresAt),
+          state: closed ? "cancelled" : state,
+        });
+      }),
+
+    decide: (
+      caller: Caller,
+      approvalId: string,
+      command: Command<SubmitApprovalDecision>,
+      code?: Proof,
+    ): Answer<CommandReceipt> =>
+      answered(async () => {
+        const found = await open(caller, approvalId);
+        if (!found) return err("access_denied");
+        const { ctx, owner, stored } = found;
+        const { principal } = caller;
+        const { commandId, payload } = command;
+        const { expectedDigest, decision, note } = payload;
+        const { request, identity, resultingRef } = commandOf(caller, DECIDE, approvalId, command);
+        // A repeated command gets its first answer and spends no second code.
+        const itemId = itemOf(stored);
+        // First of all, so words that can't be kept don't cost a code.
+        const said = note?.trim() ? reason(ctx, principal, itemId, note) : undefined;
+        if (said === null) return err("invalid_request");
+        const earlier = await replayCommand(ctx, request);
+        if (earlier) return ok(earlier);
+        if (stale(stored, command)) return err("stale_revision");
+
+        // The same command may have won since the look above. Then this copy gets that receipt.
+        const unless = async (problem: ApprovalProblem) => {
+          const winner = await replayCommand(ctx, request);
+          return winner ? ok(winner) : err(problem);
+        };
+
+        let evidence: Awaited<ReturnType<StepUp["verify"]>> | undefined;
+        if (decision === "approve") {
+          if (!code) return err("invalid_request");
+          if (!(await card(ctx, stored)).shown) return err("stale_revision");
+          // Checked before the code, so a code typed for another session's challenge isn't spent.
+          const issued = await readApprovalChallenge(ctx, approvalId, principal);
+          if (issued?.state !== "issued" || issued.challengeId !== code.challengeId) return unless("access_denied");
+          const stepUp = await deps.stepUp(owner);
+          if (!stepUp) return err("access_denied");
+          evidence = await stepUp.verify(issued.challengeId, code.proof, expectedDigest);
+          if (!evidence.ok) {
+            const { kind } = evidence.error;
+            if (kind === "invalid_code" || kind === "invalid_input") return err("invalid_request");
+            if (kind === "unavailable") return err("POLICY_STORE_UNAVAILABLE");
+            // Another copy has just spent it and its decision isn't stored yet, so a repeat will find the answer.
+            return unless(kind === "challenge_closed" ? "POLICY_STORE_UNAVAILABLE" : "access_denied");
+          }
+        } else if (code) return err("invalid_request");
+
+        const citationRef = await said?.store();
+        const proof = evidence?.ok ? evidence.value : undefined;
+        let receipt: CommandReceipt | undefined;
+        await recordApproval(
+          ctx,
+          identity,
+          approvalPolicy,
+          async ({ area, labelCursor }) => {
+            const state = await area.decide(
+              {
+                commandId,
+                approvalId,
+                expectedDigest,
+                decision,
+                ...(citationRef === undefined ? {} : { citationRef }),
+                ...(proof ? { stepUpEvidenceRef: proof.challengeId } : {}),
+              },
+              true,
+              proof,
+            );
+            receipt = await area.apply(request, resultingRef);
+            const fact = approvalFact({
+              approvalId,
+              itemId,
+              scopeDigest: expectedDigest,
+              state: state === "approved" ? "approved" : "denied",
+              labels: PLAIN,
+              actor: principal.actor,
+              servingBuild: deps.servingBuild,
+              at: iso(Date.now()),
+              causation: request.causation,
+              labelCursor: await labelCursor(),
+            });
+            return { result: approvalId, entries: [fact] };
+          },
+          principal,
+        );
+        receipt ??= await replayCommand(ctx, request);
+        return receipt ? ok(receipt) : err("POLICY_STORE_UNAVAILABLE");
+      }),
+  };
+}

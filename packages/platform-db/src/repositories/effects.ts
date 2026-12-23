@@ -114,7 +114,7 @@ async function flushGrant(tx: Tx, op: Operation, prior: Operation, before: Grant
   }
   if (!same(before.state, after.state)) {
     if (after.state.tag !== "voided" && after.state.tag !== "consumed") throw invalid("broker decision");
-    await saveApproval(tx, after.state);
+    await saveApproval(tx, op.proposal.scope.projectId, after.state);
   }
 }
 

@@ -9,7 +9,13 @@ import { type PipelineOptions, pipelineActivities } from "../src/activities/inde
 async function setup(t: TestContext, options: Partial<PipelineOptions> = {}) {
   const project = await openProject(t);
   const { context, actor, projectId } = project;
-  const activities = pipelineActivities({ context, producer: actor, servingBuild: "test", ...options });
+  const activities = pipelineActivities({
+    context,
+    producer: actor,
+    servingBuild: "test",
+    closeApprovals: async () => {},
+    ...options,
+  });
   const store = activities["pipeline.recordTransition.v1"];
   const request = (change: Partial<TransitionRecordRequest>): TransitionRecordRequest => {
     const itemId = "item-1";
