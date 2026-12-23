@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import type { RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
+import type { ProfileChoiceRequest, RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { at, completion, exhausted, fixture, Lab, projectId, selected, turnContentDigest } from "./harness.ts";
 
@@ -1218,4 +1218,66 @@ test("rechecks an ineligible initial profile on settings activation", async () =
   });
   assert.ok(!states(f).includes("stopped"));
   assert.equal(result.variant, "completed");
+});
+
+/** The run failed, and its first cause carries this code and message. */
+function endedWith(type: string, message: RegExp) {
+  return (error: unknown) => {
+    assert.ok(error instanceof Error && error.name === "WorkflowFailedError", String(error));
+    let cause: unknown = error;
+    while (cause instanceof Error && cause.cause) cause = cause.cause;
+    assert.ok(cause instanceof ApplicationFailure, String(cause));
+    assert.equal(cause.type, type);
+    assert.match(cause.message, message);
+    return true;
+  };
+}
+
+// Why: a run that waits for its profile to come back would hold its item for ever.
+for (const other of [{ profileId: "other" }, { provider: "other" }])
+  test(`ends when the choice names another ${Object.keys(other)[0]}`, async () => {
+    const f = fixture();
+    const asked: ProfileChoiceRequest[] = [];
+    f.fakes["scheduling.chooseProfile.v1"] = async (i) => {
+      asked.push(i);
+      return { ...selected, skipped: [], ...other };
+    };
+    await assert.rejects(lab.run(f), endedWith("contract_violation", /The run needs profile/));
+    assert.deepEqual(
+      asked.map(({ provider, profileId }) => ({ provider, profileId })),
+      [{ provider: f.start.provider, profileId: f.start.profileId }],
+    );
+    assert.equal(f.executions.length, 0);
+  });
+
+// Why: a refused profile stays refused, so the run has to end with the scheduler's reason.
+test("ends with the reason when its profile is refused", async () => {
+  const f = fixture();
+  let calls = 0;
+  f.fakes["scheduling.chooseProfile.v1"] = async () => {
+    calls++;
+    throw ApplicationFailure.nonRetryable("No slot for this profile", "invalid_request");
+  };
+  await assert.rejects(lab.run(f), endedWith("invalid_request", /No slot for this profile/));
+  assert.equal(calls, 1);
+});
+
+// Why: a resumed run given another profile asked for a successor and stayed open until one started.
+test("ends when a resumed run is given another profile", async () => {
+  const f = fixture();
+  keepWorking(f);
+  let stopped = false;
+  f.hooks.transition = async (i) => {
+    if (i.toState === "in_turn" && !stopped) await command(f, "stop");
+    if (i.toState === "stopped" && !stopped) {
+      stopped = true;
+      await command(f, "resume");
+    }
+  };
+  f.fakes["scheduling.chooseProfile.v1"] = async () => ({
+    ...selected,
+    skipped: [],
+    ...(stopped ? { profileId: "other" } : {}),
+  });
+  await assert.rejects(lab.run(f), endedWith("contract_violation", /The run needs profile/));
 });

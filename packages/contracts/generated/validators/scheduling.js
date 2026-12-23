@@ -1889,7 +1889,7 @@ const schema48 = {
   title: "ProfileChoiceRequest",
   $comment: "lifecycle: draft.",
   description:
-    "Verify the live fence and selection revision. Scheduling reads the assignment role, binding chain, eligible profiles, accounts, current quotas, capabilities, independence constraints, policy and clock before choosing.",
+    "Verify the live fence and selection revision. Scheduling reads the assignment role, binding chain, eligible profiles, accounts, current quotas, capabilities, independence constraints, policy and clock before choosing. A caller that can run only one profile names it with provider and profileId. The choice is then exactly that profile, or the call fails.",
   type: "object",
   additionalProperties: false,
   required: ["projectId", "itemId", "traversalId", "assignmentId", "fence", "runtimeManifestRef", "selectionRevision"],
@@ -1901,6 +1901,8 @@ const schema48 = {
     fence: { $ref: "urn:factory:common:Fence:1" },
     runtimeManifestRef: { $ref: "urn:factory:common:Id:1" },
     selectionRevision: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+    provider: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
+    profileId: { $ref: "urn:factory:common:Id:1" },
   },
 };
 const schema50 = {
@@ -1912,6 +1914,7 @@ const schema50 = {
   pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
   "x-factory-brand": "ItemId",
 };
+const func1 = Object.prototype.hasOwnProperty;
 function validate28(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -2033,17 +2036,7 @@ function validate28(
       errors++;
     }
     for (const key0 in data) {
-      if (
-        !(
-          key0 === "projectId" ||
-          key0 === "itemId" ||
-          key0 === "traversalId" ||
-          key0 === "assignmentId" ||
-          key0 === "fence" ||
-          key0 === "runtimeManifestRef" ||
-          key0 === "selectionRevision"
-        )
-      ) {
+      if (!func1.call(schema48.properties, key0)) {
         const err7 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -2293,8 +2286,76 @@ function validate28(
         }
       }
     }
+    if (data.provider !== undefined) {
+      let data7 = data.provider;
+      if (typeof data7 === "string") {
+        if (!pattern12.test(data7)) {
+          const err21 = {
+            instancePath: instancePath + "/provider",
+            schemaPath: "#/properties/provider/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[a-z][a-z0-9_-]{0,63}$" },
+            message: 'must match pattern "' + "^[a-z][a-z0-9_-]{0,63}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err21];
+          } else {
+            vErrors.push(err21);
+          }
+          errors++;
+        }
+      } else {
+        const err22 = {
+          instancePath: instancePath + "/provider",
+          schemaPath: "#/properties/provider/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err22];
+        } else {
+          vErrors.push(err22);
+        }
+        errors++;
+      }
+    }
+    if (data.profileId !== undefined) {
+      let data8 = data.profileId;
+      if (typeof data8 === "string") {
+        if (!pattern4.test(data8)) {
+          const err23 = {
+            instancePath: instancePath + "/profileId",
+            schemaPath: "urn:factory:common:Id:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err23];
+          } else {
+            vErrors.push(err23);
+          }
+          errors++;
+        }
+      } else {
+        const err24 = {
+          instancePath: instancePath + "/profileId",
+          schemaPath: "urn:factory:common:Id:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err24];
+        } else {
+          vErrors.push(err24);
+        }
+        errors++;
+      }
+    }
   } else {
-    const err21 = {
+    const err25 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -2302,9 +2363,9 @@ function validate28(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err21];
+      vErrors = [err25];
     } else {
-      vErrors.push(err21);
+      vErrors.push(err25);
     }
     errors++;
   }
@@ -2313,7 +2374,7 @@ function validate28(
 }
 validate28.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateReleaseDisposition = validate30;
-const schema54 = {
+const schema55 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:scheduling:ReleaseDisposition:1",
   title: "ReleaseDisposition",
@@ -2686,7 +2747,7 @@ function validate30(
 validate30.evaluated = { dynamicProps: true, dynamicItems: false };
 export const validateSkippedProfile = validate24;
 export const validateSlotDisposition = validate31;
-const schema55 = {
+const schema56 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:scheduling:SlotDisposition:1",
   title: "SlotDisposition",
@@ -3131,7 +3192,7 @@ function validate31(
                 instancePath: instancePath + "/reason",
                 schemaPath: "#/oneOf/1/properties/reason/enum",
                 keyword: "enum",
-                params: { allowedValues: schema55.oneOf[1].properties.reason.enum },
+                params: { allowedValues: schema56.oneOf[1].properties.reason.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -3427,7 +3488,7 @@ function validate31(
 }
 validate31.evaluated = { dynamicProps: true, dynamicItems: false };
 export const validateSlotRelease = validate32;
-const schema61 = {
+const schema62 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:scheduling:SlotRelease:1",
   title: "SlotRelease",
@@ -3844,7 +3905,7 @@ function validate32(
           instancePath: instancePath + "/reason",
           schemaPath: "#/properties/reason/enum",
           keyword: "enum",
-          params: { allowedValues: schema61.properties.reason.enum },
+          params: { allowedValues: schema62.properties.reason.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {

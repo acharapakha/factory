@@ -3,9 +3,22 @@ kind: feature
 name: settings
 owner: core
 purpose: Resolve and record project settings for a placed activity.
+external:
+  - name: "@temporalio/activity"
+    verdict: direct
+    reason: the identity of the calling activity and non-retryable refusals
+  - name: yaml
+    verdict: direct
+    dev: true
+    reason: Reads the shipped packs in tests
+  - name: "@temporalio/testing"
+    verdict: direct
+    dev: true
+    reason: Runs the activity under a workflow identity in tests
 entries: ["./activities"]
 activities:
   imports: [contracts, domain-settings, platform-db]
+  implements: [settings.snapshot.v1]
 tables:
   owns: [settings_layers, machine_layers, machines, policy_revisions, settings_snapshots]
 ---
@@ -21,6 +34,10 @@ The activity supplies the selected defaults and scoped layers to the settings do
 ## Interface
 
 `settingsSnapshot(context, placement)` binds `settings.snapshot.v1` to an activity identity. Supply shared revisions from an authorized instance read before calling it. Missing placement and unsupported pins fail closed.
+
+`settingsActivities(host)` registers the activity for one project and machine. It reads the machine and user layers from the reserved project's context on every call. The identity comes from the calling activity, so a retry gets the stored snapshot. `expectedSnapshotRef` changes nothing in the answer: the caller compares the two references.
+
+`takeSnapshot(host, identity, request)` does the same under an identity the caller gives, for activities that need a snapshot of their own.
 
 ## State
 

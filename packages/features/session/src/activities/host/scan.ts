@@ -10,6 +10,7 @@ export interface ScanHost<R extends string> {
   /** Trusted snapshot at release, including every value replaced during this output interval. */
   activeValues(): {
     readonly provider: readonly Uint8Array[];
+    readonly accountEmail?: Uint8Array;
     readonly rotated: readonly Uint8Array[];
     readonly runToken: Uint8Array;
   };
@@ -56,9 +57,10 @@ export async function scan(
       if (failure) return failure;
     }
 
-    const { provider, rotated, runToken } = host.activeValues();
-    if (!Array.isArray(provider) || provider.length === 0 || !Array.isArray(rotated)) return "values_unavailable";
-    for (const values of [provider, rotated, [runToken]]) {
+    const { provider, rotated, runToken, accountEmail } = host.activeValues();
+    if (!Array.isArray(provider) || (provider.length === 0 && !accountEmail) || !Array.isArray(rotated))
+      return "values_unavailable";
+    for (const values of [provider, rotated, [runToken], accountEmail ? [accountEmail] : []]) {
       for (const value of values) {
         const failure = add(value);
         if (failure) return failure;
