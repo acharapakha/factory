@@ -34,7 +34,7 @@ export {
   recordCapacityPool,
   releaseCapacitySlot,
 } from "./repositories/capacity.ts";
-export { bindBatch, commitTurn, readBinding, stageMessage } from "./repositories/channel.ts";
+export { bindBatch, commitTurn, readBinding, readCommit, stageMessage } from "./repositories/channel.ts";
 export { listCitations, recordCitation } from "./repositories/citations.ts";
 export { effectTransaction } from "./repositories/effects.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
@@ -51,7 +51,7 @@ export {
   submitIntake,
 } from "./repositories/intakes.ts";
 export { readItem, readStageOutputs, readWork, recordItemTransition } from "./repositories/items.ts";
-export { readMailbox, readTurnOrigin, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
+export { readMailbox, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export type { Intent } from "./repositories/outbox.ts";
 export {
   hasOpenItems,
@@ -104,8 +104,13 @@ export {
 export {
   abandonTurn,
   fenceAttempt,
+  readCommittedTurn,
+  readReservation,
   readRunState,
+  readRunTransition,
   readTurn,
+  readTurnOrigin,
+  readTurnSeal,
   recordRunTransition,
   reserveTurn,
 } from "./repositories/runs.ts";

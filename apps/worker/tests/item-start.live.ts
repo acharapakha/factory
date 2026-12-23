@@ -58,7 +58,12 @@ test("a stored start runs on a Temporal server, and its cancel ends it", { timeo
     },
     updateSource: async () => ({ ok: true, value: { repository: "repo-1", baseRevision: base } }),
   });
-  const pipeline = pipelineActivities({ context, producer: actor, servingBuild: "test" });
+  const pipeline = pipelineActivities({
+    context,
+    producer: actor,
+    servingBuild: "test",
+    closeApprovals: async () => {},
+  });
   const bound: ImplementedActivity[] = [
     implementActivity("intake.prepareAdmission.v1", intake["intake.prepareAdmission.v1"]),
     implementActivity("pipeline.recordTransition.v1", pipeline["pipeline.recordTransition.v1"]),

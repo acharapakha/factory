@@ -147,6 +147,7 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 - `interruption(request)` answers what the stored command, cancel or fence named by the request asked for: a stop, a cancel, a fence with its reason or a resume. The request itself doesn't say. Without an answer the transition is refused with `invalid_request`.
 - `session.prepareCommit.v1` checks the live reservation, the batch and the seal, stores the change summary, and derives the command from the journal. The checkpoint ID depends only on the turn. `session.commitTurn.v1` reads the seal again.
 - A turn that waits, asks for approval or posts messages is refused before anything is written.
+- Nothing sends messages between runs yet, so a run ends without unread ones and needs no hand-over. A redirect is refused with `invalid_request`.
 - A new attempt commits a journal that the lost one sealed, under the same turn number. Nothing runs again.
 
 `./activities` also exports `recordAssembly(host)`. It implements `session.recordAssembly.v1` for one project. It builds the session from the stage's pinned release, the item's stage and a settings snapshot. Before it returns the receipt, it writes two files to the project's file store as canonical JSON:
