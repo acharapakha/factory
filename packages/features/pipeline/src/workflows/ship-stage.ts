@@ -51,6 +51,11 @@ import { type EndReason, reported } from "./reasons.ts";
 const MAX_VOIDS = 3;
 /** Every approval an item ever asks for, whatever ended it: its history must not grow without end. */
 const MAX_APPROVALS = 20;
+/**
+ * How often an item, over all its passes through the stage, joins its change with a target branch that moved before the
+ * push. Each time the owner is asked again, so a branch that never rests must not keep a ticket at work for ever.
+ */
+const MAX_JOINS = 5;
 /** How long a signal that was stored may take. Without it the withdrawal counts as one more void. */
 const SIGNAL_WITHIN_MS = 60_000;
 
@@ -61,6 +66,8 @@ type StageScope = Scope & { readonly itemId: NonNullable<Scope["itemId"]>; reado
 export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope): Promise<GateExit> {
   const { state } = run;
   state.shipPhase = "planning";
+  /** The last approval asked for before a join. Through it an earlier no of the owner still counts for the new commit. */
+  let beforeJoin: Id | undefined;
   for (let voids = 0; ; ) {
     state.approval = null;
     state.operation = null;
@@ -68,11 +75,9 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
     await run.running();
 
     // Planned again at every pass: the same head has the same operation key, a new head a new key and approval.
-    const requestId = uuid4();
-    const { projectId, itemId, traversalId } = scope;
-    const plan = await run.during(
-      orFailure(run.call.planShip({ projectId, itemId, traversalId, stageId: state.nextStageId, requestId })),
-    );
+    const request = stageRequest(run, scope);
+    const { requestId } = request;
+    const plan = await run.during(orFailure(run.call.planShip(request)));
     if ("failure" in plan) {
       return plan.failure === NOTHING_TO_SHIP
         ? leave(run, "nothing_to_ship", {
@@ -96,12 +101,19 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
       return leave(run, "gate_unusable", escalated("proposal_not_allowed", proposed?.proposalId ?? operationKey));
     }
 
-    const previousApprovalId = state.usedApprovals.findLast((used) => used.operationKey === operationKey)?.approvalId;
+    const previousApprovalId =
+      state.usedApprovals.findLast((used) => used.operationKey === operationKey)?.approvalId ?? beforeJoin;
     const verdict = await assessGate(run, scope, operationKey, previousApprovalId);
     if (verdict === HOST_UNREADABLE) return leave(run, "gate_unusable", escalated("host_unreadable", operationKey));
     if (verdict === null) return leave(run, "gate_unusable", escalated("gate_not_assessed", operationKey));
     const decision = gateDecision(verdict, proposal);
     if (decision.next === "leave") {
+      if (verdict.variant === "failed" && verdict.reasonCode === "head_moved" && state.joins < MAX_JOINS) {
+        beforeJoin = previousApprovalId;
+        const end = await join(run, scope, decision.exit);
+        if (end === "joined") continue;
+        return end;
+      }
       return leave(run, decision.exit.result === "finding" ? "gate_failed" : "gate_unusable", decision.exit);
     }
 
@@ -143,6 +155,14 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
           approvalId,
           digestOf: (stepId) => stepScopeDigest(decision.scope, proposal, stepId),
         });
+        if (end === "base_moved") {
+          const moved = baseMoved(approvalId);
+          if (state.joins >= MAX_JOINS) return leave(run, "target_moved", moved);
+          beforeJoin = approvalId;
+          const joined = await join(run, scope, moved);
+          if (joined === "joined") continue;
+          return joined;
+        }
         if (end === "not_started") break;
         if (end !== "complete") return end;
         const { mergeStepId } = plan.answer;
@@ -163,9 +183,9 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
 }
 
 /** Moves the stage to its next phase. A refused event is a defect of this file, so the workflow fails. */
-function move(run: ItemRun, event: ShipEvent, mayAskAgain = false): void {
+function move(run: ItemRun, event: ShipEvent, allowed = false): void {
   const { shipPhase } = run.state;
-  const next = shipPhase && shipTransition(shipPhase, event, mayAskAgain);
+  const next = shipPhase && shipTransition(shipPhase, event, allowed);
   if (!next) throw ApplicationFailure.nonRetryable(`${event} was refused in ${shipPhase}`, "invalid_transition");
   run.state.shipPhase = next;
 }
@@ -181,6 +201,50 @@ function leave(run: ItemRun, event: ShipEvent, exit: GateExit): GateExit {
 const isCiFailure = (reason: Id) => reason.split(":")[0] === "ci_failed";
 
 const escalated = (reason: EndReason, findingId: Id): GateExit => ({ result: "escalated", findingId, reason });
+
+const stageRequest = (run: ItemRun, { projectId, itemId, traversalId }: StageScope, requestId: string = uuid4()) => ({
+  projectId,
+  itemId,
+  traversalId,
+  stageId: run.state.nextStageId,
+  requestId,
+});
+
+/** The target branch moved, and this change doesn't hold its new commits. */
+const baseMoved = (findingId: Id): GateExit => ({
+  result: "finding",
+  findingId,
+  kind: "local_fix",
+  reason: BASE_MOVED,
+});
+
+/**
+ * Joins the change with the target branch that moved before anything was sent. The joined commit is a new change, so
+ * the next pass plans, assesses and asks as for any other. `moved` is the end when there is nothing to join.
+ */
+async function join(run: ItemRun, scope: StageScope, moved: GateExit): Promise<"joined" | GateExit> {
+  move(run, "target_moved", true);
+  run.state.joins += 1;
+  // The record of a join has this ID. It says which join of the item it is, in whatever pass.
+  const request = stageRequest(run, scope, `join.${run.state.joins}.${uuid4()}`);
+  const asked = await run.during(orFailure(run.call.joinBase(request)));
+  if ("failure" in asked) return leave(run, "join_failed", escalated("join_failed", request.requestId));
+  const { answer } = asked;
+  switch (answer.variant) {
+    case "joined":
+      move(run, "base_joined");
+      return "joined";
+    case "unmoved":
+      return leave(run, "join_refused", moved);
+    case "refused":
+      return leave(run, "join_refused", {
+        result: "finding",
+        findingId: request.requestId,
+        kind: "local_fix",
+        reason: reported(answer.reason),
+      });
+  }
+}
 
 type Unread = typeof HOST_UNREADABLE;
 
@@ -215,13 +279,16 @@ interface Authority {
   digestOf(stepId: Id): `sha256:${string}` | undefined;
 }
 
-/** Dispatches the steps in order. `not_started` when the approval went away before any; an exit when it stopped. */
+/**
+ * Dispatches the steps in order. Before any was sent the answer can be `not_started`, when the approval went away, or
+ * `base_moved`. An exit when it stopped.
+ */
 async function dispatchAll(
   run: ItemRun,
   scope: Scope,
   { proposal, mergeStepId }: ShipPlan,
   authority: Authority,
-): Promise<"complete" | "not_started" | GateExit> {
+): Promise<"complete" | "not_started" | "base_moved" | GateExit> {
   const { state } = run;
   const { operationId, approvalId } = authority;
   const { operationKey } = proposal;
@@ -308,13 +375,8 @@ async function dispatchAll(
       return lost();
     }
     if (receipt === "denied" && answer.recoveryRef === BASE_MOVED) {
-      // Asking the owner again would not help: only new work can include the new commits.
-      return leave(run, "target_moved", {
-        result: "finding",
-        findingId: approvalId,
-        kind: "local_fix",
-        reason: BASE_MOVED,
-      });
+      // Once the branch is pushed only new work can include the new commits.
+      return plan.tag === "planned" ? "base_moved" : leave(run, "target_moved", baseMoved(approvalId));
     }
     if (stepId === mergeStepId && receipt === "denied") {
       move(run, "merge_denied");

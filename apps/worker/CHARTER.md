@@ -42,7 +42,7 @@ Purpose: Start control workers for project workflows and control activities.
 
 ## Boundary
 
-Owns the process of the control worker: its settings, its connections, and the binding of the features' workflows and control activities to one project's storage, files and code host. The workflows and activities themselves belong to the features. The worker runs on the same machine as the runner. It reads the runner's journals and mirrors there and writes only to the file store.
+Owns the process of the control worker: its settings, its connections, and the binding of the features' workflows and control activities to one project's storage, files and code host. The workflows and activities themselves belong to the features. The worker runs on the same machine as the runner. It reads the runner's journals and mirrors there. It writes only to the file store, to the copy of the repository that a ticket starts from, and to `joined/` of the project: the copies of changes that it joined with a target branch that moved (`src/bindings/joining.ts`). Copies of ended items go with the next join.
 
 ## Interface
 
@@ -56,6 +56,7 @@ Owns the process of the control worker: its settings, its connections, and the b
 | `FACTORY_HOST_ID`                                                        | This machine, as the runner names it. A project that was set up for another one is refused                                          |
 | `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | As the project was set up. Another build or image is refused                                                                        |
 | `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change always waits for the owner. Default none                                                  |
+| `FACTORY_SCANNER`                                                        | The program that looks for secrets in a joined change, as the runner has it                                                         |
 | `FACTORY_PASSTHROUGH`                                                    | `false` (the default) or the ID of the worker's project. With `false` an approval that a program gave no longer lets a step be sent |
 | `FACTORY_APPROVAL_CODE`                                                  | Must be `false` when `FACTORY_PASSTHROUGH` names the project                                                                        |
 

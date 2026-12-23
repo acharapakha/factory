@@ -1,4 +1,5 @@
 import type { ErrorObject } from "ajv";
+import type { BaseJoin } from "../types/ship/BaseJoin.ts";
 import type { ChangeSummary } from "../types/ship/ChangeSummary.ts";
 import type { CriticalMark } from "../types/ship/CriticalMark.ts";
 import type { GateAssessment } from "../types/ship/GateAssessment.ts";
@@ -15,6 +16,7 @@ interface Validator<T> {
   errors?: ErrorObject[] | null;
 }
 
+export declare const validateBaseJoin: Validator<BaseJoin>;
 export declare const validateChangeSummary: Validator<ChangeSummary>;
 export declare const validateCriticalMark: Validator<CriticalMark>;
 export declare const validateGateAssessment: Validator<GateAssessment>;

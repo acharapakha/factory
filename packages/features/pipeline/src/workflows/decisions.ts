@@ -247,25 +247,32 @@ export type GateExit =
 /** How long a merge waits for CI under one approval, and how often it is asked for meanwhile. */
 export const CI_WAIT = { pollMs: 60_000, maxMs: 2 * 60 * 60_000 } as const;
 
-type ShipStep = ShipPhase | { readonly may_ask_again: ShipPhase; readonly otherwise: ShipPhase };
+/** Where an event with a condition leads. The conditions are `may_ask_again` and `may_join`. */
+type ShipStep = ShipPhase | { readonly allowed: ShipPhase; readonly otherwise: ShipPhase };
 /**
  * The transitions of machines/ship_stage.machine.json. A workflow may not import the table generated from it, so a
  * test compares the two for every state and event.
  */
 const SHIP_STEPS = {
   planning: { ship_planned: "assessing", nothing_to_ship: "finding", plan_refused: "escalated" },
-  assessing: { owner_required: "awaiting_approval", gate_failed: "finding", gate_unusable: "escalated" },
+  assessing: {
+    owner_required: "awaiting_approval",
+    gate_failed: "finding",
+    gate_unusable: "escalated",
+    target_moved: { allowed: "joining", otherwise: "finding" },
+  },
+  joining: { base_joined: "planning", join_refused: "finding", join_failed: "escalated" },
   awaiting_approval: {
     approved: "dispatching",
     rejected: "finding",
     approval_unusable: "escalated",
-    approval_lost: { may_ask_again: "planning", otherwise: "escalated" },
+    approval_lost: { allowed: "planning", otherwise: "escalated" },
   },
   dispatching: {
     ci_pending: "awaiting_ci",
     merge_denied: "reassessing",
-    approval_lost: { may_ask_again: "planning", otherwise: "escalated" },
-    target_moved: "finding",
+    approval_lost: { allowed: "planning", otherwise: "escalated" },
+    target_moved: { allowed: "joining", otherwise: "finding" },
     operation_stopped: "escalated",
     all_steps_verified: "recording",
     wait_exhausted: "escalated",
@@ -279,11 +286,11 @@ type KeysOf<T> = T extends unknown ? keyof T : never;
 export type ShipEvent = KeysOf<(typeof SHIP_STEPS)[keyof typeof SHIP_STEPS]>;
 
 /** The ship stage's next phase, or null when this phase does not accept the event. */
-export function shipTransition(phase: ShipPhase, event: ShipEvent, mayAskAgain: boolean): ShipPhase | null {
+export function shipTransition(phase: ShipPhase, event: ShipEvent, allowed: boolean): ShipPhase | null {
   const steps: Partial<Record<ShipPhase, Partial<Record<ShipEvent, ShipStep>>>> = SHIP_STEPS;
   const step = steps[phase]?.[event];
   if (step === undefined || typeof step === "string") return step ?? null;
-  return mayAskAgain ? step.may_ask_again : step.otherwise;
+  return allowed ? step.allowed : step.otherwise;
 }
 
 /** Why a planned ship operation cannot be carried out, or null. Checked before the owner is asked for anything. */

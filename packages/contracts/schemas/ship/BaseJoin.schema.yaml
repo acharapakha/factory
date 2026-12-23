@@ -1,0 +1,30 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:BaseJoin:1
+title: BaseJoin
+$comment: "lifecycle: draft."
+description: >-
+  What became of joining a finished change with a target branch that moved before the push. A joined change is a new
+  commit: it needs a new plan, assessment and approval. Return the first answer on retry.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, headRevision, baseRevision]
+    properties:
+      variant: { const: joined }
+      headRevision: { $ref: "urn:factory:common:Id:1" }
+      baseRevision: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    description: The target branch is still where the change began, so a join would not help.
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: unmoved }
+  - type: object
+    description: The change can't be joined. The reason names why, and may name files after a colon.
+    additionalProperties: false
+    required: [variant, reason]
+    properties:
+      variant: { const: refused }
+      reason: { $ref: "urn:factory:common:Id:1" }

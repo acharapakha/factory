@@ -51,6 +51,7 @@ workflow:
       - effect.propose.v1
       - effect.reconcile.v1
       - gate.assess.v1
+      - gate.joinBase.v1
       - gate.planShip.v1
       - gate.recordAccepted.v1
       - humanDesk.requestStep.v1
@@ -101,7 +102,7 @@ workflow:
 | `work-item.ts`  | handlers, intake, the stage loop, continue-as-new, the end                     |
 | `item-run.ts`   | the state and the only code that changes it; runs, human steps, owner commands |
 | `traversal.ts`  | one pass of a stage: runtime, tasks, revocation, assess, route                 |
-| `ship-stage.ts` | plan, propose, gate, approval, dispatch, wait for CI, probe, acceptance        |
+| `ship-stage.ts` | plan, propose, gate, join, approval, dispatch, wait for CI, probe, acceptance  |
 | `decisions.ts`  | every choice that is not a domain machine's, pure and tested without Temporal  |
 | `io.ts`         | the declared activities with their contract types and retry policy             |
 
@@ -127,7 +128,8 @@ workflow:
 - **What ships is planned when it ships.** `gate.planShip.v1` is asked at every pass, so a new head has a new operation key and needs a new approval. Without a head no approval is asked for.
 - **An admission has 30 minutes**, because it updates the copy of the repository first. Its heartbeat tells of a killed worker within a minute.
 - **A step waits under its approval.** While the broker answers `proposed`, the step is asked for again every minute with a new attempt ID, for at most two hours. A merge waits for CI this way, also for a while after a failed check, because the broker says so, and any step for a host that cannot be read. The proposal and the gate are asked again in the same way. That limit is checked before every dispatch, also after a pause and after a call that never left. The broker reads the same end from the stored item, because an ask can lie in the queue; past it the item ends with what the broker said it waited for, such as `ci_never_started`, `ci_check_missing:<name>`, `ci_failed:<names>` or `host_unreadable`, or else with `ci_wait_exhausted`. A void or a cancel ends the wait at once, a void also while the item is paused.
-- **A target branch that moved ends every step** with `base_moved`, as the broker says. Nobody is asked again, because only new work can fit the branch.
+- **A target branch that moved before anything was sent is joined with the change.** The gate or the broker finds it, `gate.joinBase.v1` makes the joined commit, and the next pass plans, assesses and asks the owner as for any new change. No approval carries over, but the gate is told the last one, so an earlier no still counts. An item is joined at most five times, over all its passes through the stage. Then, and when the branch hasn't moved after all, the item ends with `base_moved` or `head_moved`. A clash ends it with `base_clash:<files>`. A move while the owner decides is found only after the answer.
+- **A target branch that moved after the push ends every step** with `base_moved`, as the broker says. Nobody is asked again, because only new work can fit the branch.
 - **A merge refused for a failed check** ends with the broker's reason, `ci_failed:<names>`. The check may already run again, so nobody else is asked.
 - **An approval taken back before the first step** is asked for again, also when the broker saw it before the signal came (`approval_withdrawn`).
 - **A merge the broker denied for access or for the project's settings** ends with `access_withdrawn` or `policy_changed`. No assessment could say more.

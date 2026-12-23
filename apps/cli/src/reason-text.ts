@@ -42,6 +42,22 @@ const REASONS = new Map<string, string>([
     "The target branch has moved since the work began, so the change no longer fits it. Nothing was merged. Start the ticket again.",
   ],
   [
+    "base_clash",
+    "The target branch has moved, and it changed the same places as this work. The names after the colon are the files, with a sign like / as _. The factory's output names each file in full. Nothing was pushed. Start the ticket again.",
+  ],
+  [
+    "base_rewritten",
+    "The target branch no longer holds the commit this work began with, so somebody rewrote it. Nothing was pushed. Start the ticket again.",
+  ],
+  [
+    "join_failed",
+    "The target branch has moved, and the factory could not join this work with it. Nothing was pushed. Start the ticket again.",
+  ],
+  [
+    "join_refused",
+    "The target branch has moved. This work joined with it did not pass the check that every change needs before a push. Nothing was pushed. Start the ticket again.",
+  ],
+  [
     "head_moved",
     "The target branch has moved since the work began, or somebody changed the pushed code. Nothing was merged. Start the ticket again.",
   ],

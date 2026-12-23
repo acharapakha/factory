@@ -47,6 +47,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:ship:GateAssessmentInput:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:ship:GateVerdict:1"], v),
   },
+  "gate.joinBase.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:pipeline:StageRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:ship:BaseJoin:1"], v),
+  },
   "gate.planShip.v1": {
     validateInput: (v) => contractErrors(["urn:factory:pipeline:StageRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:ship:ShipPlan:1"], v),

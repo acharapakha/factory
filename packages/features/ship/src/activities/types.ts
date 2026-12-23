@@ -3,6 +3,7 @@ import type {
   ActorRef,
   ApprovalEvidenceBundle,
   ApprovalScope,
+  BaseJoin,
   ChangeSummary,
   CriticalMark,
   Destination,
@@ -110,6 +111,8 @@ export interface MergeSnapshot {
 }
 
 export interface ShipStore {
+  /** Joins the finished change with the target branch as it is now, and stores the first result by request ID. */
+  join(input: StageRequest): Promise<BaseJoin>;
   /** Verify the stage and pin the source and result by project and request ID on first use. */
   plan(input: StageRequest, build: (source: ShipSource | null) => ShipPlan): Promise<ShipPlan>;
   readGate(input: GateAssessmentInput): Promise<ShipSnapshot | null>;

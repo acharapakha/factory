@@ -743,6 +743,29 @@ const none = { hits: [] };
 const harmless = { mark: none, covered: digest(none) };
 const lost = { hits: [{ rule: "stored_data", reason: "Data is lost.", subjects: ["db/1.sql"], subjectCount: 1 }] };
 
+// Why: the owner said yes to nearly the same change a moment ago. Without a word they would take the question for a repeat.
+test("the card of a joined change says why it is asked again and names both states of the target branch", async (t) => {
+  const { as, ask, ctx } = await open(t);
+  const previousBase = "7".repeat(40);
+  const cardOf = async (name: string, result: object, joined?: object) => {
+    const { id, itemId, approvalId } = await ask(name);
+    await keepShipRecord(ctx, "joined", `join.1.${id}`, async () => ({ body: { result, joined }, subjectId: itemId }));
+    return (await as("owner").getApproval(approvalId)).consequences.approve.split("\n");
+  };
+  const result = { variant: "joined", headRevision: head, baseRevision: base };
+  const card = await cardOf("joined", result, { previousBase, baseRevision: base });
+  assert.deepEqual(card.slice(0, 3), [
+    'The target branch "main" has moved. This is the same work on the new "main", so you are asked again:',
+    `  before: ${previousBase}`,
+    `  now:    ${base}`,
+  ]);
+  assert.ok(card.some((line) => line.startsWith("Nothing that the agent tried or tested was run again")));
+  // A join of another commit says nothing about this one. A damaged record hides what the owner must know.
+  const other = await cardOf("other-join", { ...result, headRevision: previousBase }, { previousBase });
+  assert.ok(!other.some((line) => line.includes("has moved")));
+  assert.match((await cardOf("damaged-join", result)).join("\n"), /the join with the target branch cannot be read/);
+});
+
 // Why: this login answers in the owner's place. It may do that only for what no rule calls critical, it must reach nothing
 // else, and nobody may later take its answer for one of the owner.
 test("a program with its own login approves what is not critical, and nothing else", async (t) => {

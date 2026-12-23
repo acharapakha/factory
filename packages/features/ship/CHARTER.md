@@ -4,6 +4,10 @@ name: ship
 purpose: Plan a ship operation, bind evidence for owner review and record the proved merge.
 owner: core
 imports: []
+external:
+  - name: "@temporalio/activity"
+    verdict: direct
+    reason: heartbeats of a join, which can take minutes
 entries: ["./activities"]
 tables:
   owns: [ship_records]
@@ -11,6 +15,7 @@ activities:
   imports: [contracts, domain-decisions, domain-policy, platform-db, ports/code-host]
   implements:
     - gate.assess.v1
+    - gate.joinBase.v1
     - gate.planShip.v1
     - gate.recordAccepted.v1
 ---
@@ -29,7 +34,7 @@ The broker renders and dispatches steps and checks their conditions again before
 ## Interface
 
 `./activities` exports `shipActivities(store, host)` and the storage types.
-`shipStore(context, { source, facts, shipment })` is the store on the project's database.
+`shipStore(context, { source, join, facts, shipment })` is the store on the project's database.
 The app resolves the source and the remaining facts through the `read` it receives, and passes
 the broker's `readShipment` as `shipment`. The gate reads all of them on one snapshot.
 `acceptedLookup(context)` returns a function that tells whether a revision reference was accepted for
@@ -38,6 +43,13 @@ a given item and traversal. It answers false on a miss and throws when storage f
 - `gate.planShip.v1` resolves a stage request to a push, a pull request creation or update,
   and a merge. The store pins the first answer per project and request, including the
   source behind the opaque target references. A missing head raises `stale_revision`.
+- `gate.joinBase.v1` joins the finished change with a target branch that moved before the push. The app
+  makes the commit after the reads; the store keeps the first result per request, with the summary of the
+  joined commit. `lastJoin(read, { itemId, traversalId })` gives the commit that ships instead of the finished one.
+  Joins are numbered over the whole item, and a pass uses only its own.
+  A joined commit is a new change. Whatever was said of the earlier commit, by its own tests, a
+  reviewing agent or an approval, does not count for it: bind any such answer to the head revision.
+  A clash names its files in the reason as far as they fit; the record has all of them.
 - `gate.assess.v1` commits the assessment before returning a failure or a single gate
   scope for owner review. The stored findings name unresolved inputs. With the scope it
   stores whether the change is critical, by the rules of `domain/policy`, and the evidence

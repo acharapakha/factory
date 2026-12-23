@@ -1,0 +1,19 @@
+id: gate.joinBase.v1
+kind: activity
+execution: control
+owner: ship
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:pipeline:StageRequest:1
+output: urn:factory:ship:BaseJoin:1
+identity: requestIdentity
+authority: workflowControl
+evidence:
+  - BaseJoined
+failures:
+  - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
+  - stale_revision
+lifecycle: draft
+version: 1.0.0

@@ -33,6 +33,9 @@ const REASONS = [
   "approval_lost_midway",
   "ci_wait_exhausted",
   "base_moved",
+  "base_clash",
+  "base_rewritten",
+  "join_failed",
   "merge_refused",
   "access_withdrawn",
   "policy_changed",
@@ -76,9 +79,11 @@ const REASONS = [
 
 /** Reasons that begin like this name their case after it. */
 const FAMILIES = [
+  "base_clash:",
   "ci_check_missing:",
   "ci_failed:",
   "dispatch_",
+  "join_refused:",
   "operation_",
   "ship_plan_",
   "plan_rejected_",

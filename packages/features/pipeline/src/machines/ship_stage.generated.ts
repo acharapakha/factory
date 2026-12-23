@@ -3,6 +3,7 @@
 export const SHIP_STAGE_STATES = [
   "planning",
   "assessing",
+  "joining",
   "awaiting_approval",
   "dispatching",
   "awaiting_ci",
@@ -31,6 +32,9 @@ export const SHIP_STAGE_EVENTS = [
   "ci_pending",
   "merge_denied",
   "target_moved",
+  "base_joined",
+  "join_refused",
+  "join_failed",
   "operation_stopped",
   "all_steps_verified",
   "wait_ended",
@@ -41,6 +45,7 @@ export const SHIP_STAGE_EVENTS = [
   "acceptance_missing",
 ] as const;
 export const SHIP_STAGE_GUARDS = [
+  "may_join",
   "may_ask_again",
 ] as const;
 
@@ -54,6 +59,11 @@ export type ShipStageTransitionId =
   | "assessing.owner_required.awaiting_approval"
   | "assessing.gate_failed.finding"
   | "assessing.gate_unusable.escalated"
+  | "assessing.target_moved.joining"
+  | "assessing.target_moved.finding"
+  | "joining.base_joined.planning"
+  | "joining.join_refused.finding"
+  | "joining.join_failed.escalated"
   | "awaiting_approval.approved.dispatching"
   | "awaiting_approval.rejected.finding"
   | "awaiting_approval.approval_unusable.escalated"
@@ -63,6 +73,7 @@ export type ShipStageTransitionId =
   | "dispatching.merge_denied.reassessing"
   | "dispatching.approval_lost.planning"
   | "dispatching.approval_lost.escalated"
+  | "dispatching.target_moved.joining"
   | "dispatching.target_moved.finding"
   | "dispatching.operation_stopped.escalated"
   | "dispatching.all_steps_verified.recording"
@@ -118,6 +129,21 @@ export function shipStageStep(
       if (type === "gate_unusable") {
         return { id: "assessing.gate_unusable.escalated", to: "escalated" };
       }
+      if (type === "target_moved") {
+        if (guard("may_join")) return { id: "assessing.target_moved.joining", to: "joining" };
+        return { id: "assessing.target_moved.finding", to: "finding" };
+      }
+      return null;
+    case "joining":
+      if (type === "base_joined") {
+        return { id: "joining.base_joined.planning", to: "planning" };
+      }
+      if (type === "join_refused") {
+        return { id: "joining.join_refused.finding", to: "finding" };
+      }
+      if (type === "join_failed") {
+        return { id: "joining.join_failed.escalated", to: "escalated" };
+      }
       return null;
     case "awaiting_approval":
       if (type === "approved") {
@@ -146,6 +172,7 @@ export function shipStageStep(
         return { id: "dispatching.approval_lost.escalated", to: "escalated" };
       }
       if (type === "target_moved") {
+        if (guard("may_join")) return { id: "dispatching.target_moved.joining", to: "joining" };
         return { id: "dispatching.target_moved.finding", to: "finding" };
       }
       if (type === "operation_stopped") {

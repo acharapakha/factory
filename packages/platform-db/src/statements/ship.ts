@@ -1,6 +1,6 @@
 import { declare } from "./declare.ts";
 
-export type ShipRecordKind = "plan" | "assessment" | "accepted";
+export type ShipRecordKind = "plan" | "assessment" | "accepted" | "joined";
 
 export const save = declare<[string, ShipRecordKind, string, string | null, string], boolean>(
   "callback",

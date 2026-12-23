@@ -18,7 +18,7 @@ import {
 import { assessCheckInActivity } from "@acharapakha/factory-features/check-in/activities";
 import { recordSummaryActivity } from "@acharapakha/factory-features/context/activities";
 import { approvalActivities, closeItemApprovals } from "@acharapakha/factory-features/human-desk/activities";
-import { type IntakeOptions, intakeActivities } from "@acharapakha/factory-features/intake/activities";
+import { intakeActivities } from "@acharapakha/factory-features/intake/activities";
 import { messagingActivities } from "@acharapakha/factory-features/messaging/activities";
 import { pipelineActivities, readInterruption } from "@acharapakha/factory-features/pipeline/activities";
 import { SERVED_TOOLS } from "@acharapakha/factory-features/projects/api";
@@ -59,7 +59,6 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes"> {
   readonly defaults: Parameters<typeof takeSnapshot>[0]["defaults"];
   readonly files: ArtifactStore;
   readonly host: BrokerDependencies["host"] & GateHost;
-  readonly updateSource: IntakeOptions["updateSource"];
 }
 
 const isInstant = (value: number): value is Instant => Number.isSafeInteger(value) && value >= 0;
@@ -207,6 +206,7 @@ export const calledActivities: readonly ActivityName[] = [
   "effect.propose.v1",
   "effect.reconcile.v1",
   "gate.assess.v1",
+  "gate.joinBase.v1",
   "gate.planShip.v1",
   "gate.recordAccepted.v1",
   "humanDesk.notifyStep.v1",

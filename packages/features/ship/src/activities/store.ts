@@ -1,11 +1,13 @@
 import {
   type AcceptedRevision,
   ActivityContractError,
+  type BaseJoin,
   type EffectProposal,
   type GateAssessmentInput,
   type ShipPlan,
   type StageRequest,
   validateAcceptedRevision,
+  validateBaseJoin,
   validateGateAssessment,
   validateShipPlan,
   validateStageRequest,
@@ -20,6 +22,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { branchTarget } from "./accept.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT } from "./identity.ts";
+import { type JoinOutcome, joinRecord } from "./join.ts";
 import { takenBack } from "./mark.ts";
 import type { MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
@@ -27,6 +30,11 @@ import type { MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types
 export interface ShipResolver {
   /** The checked change of the current traversal and its configured destination. Null when there is no head. */
   source(input: StageRequest, read: Reads): Promise<ShipSource | null>;
+  /**
+   * Reads what a join of the finished change with its target branch needs, and gives the work itself, which runs after
+   * the transaction. Null when there is no finished change.
+   */
+  join(input: StageRequest, read: Reads): Promise<(() => Promise<JoinOutcome>) | null>;
   /** The gate's inputs besides the plan, the operation and the change summary. */
   facts(
     input: GateAssessmentInput,
@@ -55,7 +63,7 @@ const record = (value: unknown): value is Record<string, unknown> => typeof valu
 const isPinned = (body: unknown): body is Pinned =>
   record(body) && validateStageRequest(body.request) && record(body.source) && validateShipPlan(body.plan);
 
-type GateActivity = "gate.planShip.v1" | "gate.assess.v1" | "gate.recordAccepted.v1";
+type GateActivity = "gate.joinBase.v1" | "gate.planShip.v1" | "gate.assess.v1" | "gate.recordAccepted.v1";
 // The same call meets the same input and the same stored record, so none of these is worth a retry.
 function refuse(activity: GateActivity, field: string): never {
   throw new ActivityContractError("invalid_request", activity, [field]);
@@ -109,16 +117,56 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       return refuse(activity, "stored_operation");
     }
   };
+  /** The item is at work on the stage that the request names. */
+  async function atStage(activity: GateActivity, input: StageRequest, read: Reads) {
+    const item = await read.item(input.itemId);
+    const current = item?.status === "running" ? item.route.at(-1) : undefined;
+    if (current?.traversalId !== input.traversalId || current.stageId !== input.stageId) refuse(activity, "stage");
+  }
+  const joinedBefore = (body: unknown, input: StageRequest): BaseJoin => {
+    if (!record(body) || !validateStageRequest(body.request) || !validateBaseJoin(body.result))
+      refuse("gate.joinBase.v1", "stored_join");
+    if (fingerprint(body.request) !== fingerprint(input))
+      throw new IDEMPOTENCY_CONFLICT("IDEMPOTENCY_CONFLICT: request already joined for another stage");
+    return body.result;
+  };
   return {
+    async join(input) {
+      const activity = "gate.joinBase.v1";
+      own(activity, input.projectId);
+      const before = await final(
+        activity,
+        readTogether(context, async (read) => {
+          const stored = await read.shipRecord("joined", input.requestId);
+          if (stored) return stored;
+          await atStage(activity, input, read);
+          return { work: await resolver.join(input, read) };
+        }),
+      );
+      if ("body" in before) return joinedBefore(before.body, input);
+      if (!before.work) refuse(activity, "change");
+      const outcome = await before.work();
+      // Another try can have been faster. Its commit is the one that counts, and this one's copy is not used.
+      const stored = await final(
+        activity,
+        keepShipRecord(context, "joined", input.requestId, async (read) => {
+          await atStage(activity, input, read);
+          const number = (await read.shipRecords("joined", input.itemId)).length + 1;
+          return {
+            body: joinRecord(input, number, outcome),
+            subjectId: input.itemId,
+            ...(outcome.variant === "joined" && { change: { itemId: input.itemId, summary: outcome.summary } }),
+          };
+        }),
+      );
+      return joinedBefore(stored, input);
+    },
     async plan(input, build) {
       own("gate.planShip.v1", input.projectId);
       const stored = await final(
         "gate.planShip.v1",
         keepShipRecord(context, "plan", input.requestId, async (read) => {
-          const item = await read.item(input.itemId);
-          const current = item?.status === "running" ? item.route.at(-1) : undefined;
-          if (current?.traversalId !== input.traversalId || current.stageId !== input.stageId)
-            refuse("gate.planShip.v1", "stage");
+          await atStage("gate.planShip.v1", input, read);
           const found = await resolver.source(input, read);
           const { operationKey } = build(found).proposal;
           const source = found && asProposed(found, (await read.effect({ operationKey }))?.proposal);
