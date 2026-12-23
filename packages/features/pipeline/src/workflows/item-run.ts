@@ -406,6 +406,7 @@ export class ItemRun {
     const { runs, tasks } = this.state;
     const assignmentId = runs[runId];
     delete runs[runId];
+    this.#notStopped(runId);
     const task = assignmentId && tasks[assignmentId];
     // The item has one profile for a task, so a successor would meet the provider the run just had to leave.
     if (task && "runId" in task && task.runId === runId && outcome?.variant === "superseded") {
@@ -584,6 +585,10 @@ export class ItemRun {
 
   // Owner commands
 
+  #notStopped(runId: RunId): void {
+    this.state.stoppedRuns = this.state.stoppedRuns.filter((stopped) => stopped !== runId);
+  }
+
   /** Reserves the key before anything is awaited, so Updates that share it share one execution and its answer. */
   async submit(command: OwnerCommand): Promise<OwnerCommandDisposition> {
     const { commands } = this.state;
@@ -613,6 +618,8 @@ export class ItemRun {
     const reason = "reasonRef" in command ? command.reasonRef : undefined;
     const cause: Cause = { commandKey: command.commandKey, ...(reason === undefined ? {} : { reason }) };
     if ("runId" in command && command.runId !== undefined) {
+      this.#notStopped(command.runId);
+      if (command.variant === "stop") state.stoppedRuns = [...state.stoppedRuns, command.runId];
       return this.commandRun(command.runId, command.variant, cause);
     }
     switch (command.variant) {

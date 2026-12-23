@@ -139,6 +139,11 @@ export function terminalFixture(scenario: string) {
           "no-merge": "closed",
         }[scenario];
         if (end) return { ...value, status: end };
+        if (scenario === "stopped-run") {
+          const run = { runId: "run-1", phase: "stopped" };
+          const items = [{ assignmentId: "task-1", state: "unknown", run }];
+          return { ...value, tasks: { variant: "known", items, omitted: 0 } };
+        }
         return ["unknown", "quiet", "quiet-before-progress"].includes(scenario)
           ? { ...value, stage: undefined, tasks: { variant: "unknown" }, spend: { variant: "unknown" } }
           : value;
@@ -189,6 +194,7 @@ export function terminalFixture(scenario: string) {
       },
     ],
     write("StopWork"),
+    write("ResumeWork"),
     write("CancelWork"),
     [
       "GetApproval",

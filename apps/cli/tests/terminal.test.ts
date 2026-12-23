@@ -236,6 +236,27 @@ test("stop names the open run and cancel the revision that the status showed", a
   );
 });
 
+// Why: a stop with no way back costs the ticket. What a resume can't bring back must be said, not found out later.
+test("resume lets the stopped run go on and says what is lost, and refuses without one", async (t) => {
+  const working = await setup(t);
+  const nothing = await working.run("resume", "item-1");
+  assert.equal(nothing.status, 1);
+  assert.match(nothing.stderr, /no such stopped run/);
+  assert.match(
+    (await working.run("stop", "item-1")).stdout,
+    /Let the run go on with: .* resume item-1 or end .* cancel item-1$/m,
+  );
+  const { run, observed } = await setup(t, "stopped-run");
+  assert.equal((await run("resume", "item-1", "run-other")).status, 1);
+  const resumed = await run("resume", "item-1");
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.match(resumed.stdout, /files and commits from before the stop are lost/);
+  assert.deepEqual(
+    (await observed()).writes.map(({ operationName, payload }) => [operationName, payload]),
+    [["ResumeWork", { target: { variant: "run", runId: "run-1" } }]],
+  );
+});
+
 test("start submits the ticket reference and recovers the item receipt", async (t) => {
   const { run, observed } = await setup(t);
   const started = await run("start", "DEMO-1", "--work-type", "bug", "--command-id", "intake-1");

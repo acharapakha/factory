@@ -310,6 +310,27 @@ test("stop during admission withdraws the request and a later cancel is final", 
   assert.equal(f.executions.length, 0);
 });
 
+// Why: a stop can come before the run has anything. It must leave nothing half begun that a resume then trips over.
+test("a run stopped while it waits for its first slot begins with a resume, and a second one changes nothing", async () => {
+  const f = fixture();
+  const grant = f.fakes["scheduling.admit.v1"];
+  assert.ok(grant);
+  let asked = 0;
+  f.fakes["scheduling.admit.v1"] = async (i) => {
+    if (++asked > 1) return grant(i);
+    await command(f, "stop");
+    return { variant: "unavailable", reason: "no_slot" };
+  };
+  f.hooks.transition = async (i) => {
+    if (i.toState !== "stopped") return;
+    await command(f, "resume");
+    await command(f, "resume");
+  };
+  assert.equal((await lab.run(f)).result.variant, "completed");
+  assert.deepEqual(states(f).slice(0, 3), ["stopped", "idle", "idle"]);
+  assert.equal(f.executions.length, 1);
+});
+
 // Why: once a provider becomes ineligible only the parent can name a successor.
 test("ineligible resume waits for the confirmed successor and redirects pending mail", async () => {
   const f = fixture();
@@ -629,8 +650,8 @@ test("a run stopped during a limit resumes in a new session with a new turn", as
   assert.equal(new Set(sessions).size, 2);
 });
 
-// Why: a session cannot move between hosts, so a runtime selected for it must not serve the new one.
-test("a resume granted on another host selects a runtime for a new session", async () => {
+// Why: a stop removes the sandbox with its files. An agent that went on in the old session would count on them.
+test("a resume begins a new session, also on another host", async () => {
   const f = fixture();
   const assemblies: { sessionId: string; resumeFromDigest?: string }[] = [];
   const assembly = f.fakes["session.recordAssembly.v1"];
@@ -1392,6 +1413,26 @@ test("ends when a resumed run is given another profile", async () => {
     ...(stopped ? { profileId: "other" } : {}),
   });
   await assert.rejects(lab.run(f), endedWith("contract_violation", /The run needs profile/));
+});
+
+// Why: the item would end with the reason that the provider has to change, and the owner would look in the wrong place.
+test("a resumed run that gets no sandbox ends with that reason and gives its slot back", async () => {
+  const f = fixture();
+  keepWorking(f);
+  const assembly = f.fakes["session.recordAssembly.v1"];
+  assert.ok(assembly);
+  let sessions = 0;
+  f.fakes["session.recordAssembly.v1"] = async (i) =>
+    ++sessions === 1
+      ? assembly(i)
+      : { refused: true, errors: [{ variant: "missing_component", kind: "skill", name: "gone" }] };
+  f.hooks.transition = async (i) => {
+    if (i.toState === "in_turn") await command(f, "stop");
+    if (i.toState === "stopped") await command(f, "resume");
+  };
+  await assert.rejects(lab.run(f), endedWith("provision_failed", /could not begin a new session/));
+  assert.ok(!states(f).includes("failed"));
+  assert.equal(new Set(f.releases.map(({ requestId }) => requestId)).size, 3);
 });
 
 // Why: nothing can read this limit again, so waiting for its end would hold the item for ever.
