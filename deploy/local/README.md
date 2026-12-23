@@ -99,6 +99,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 
 Other messages before anything starts:
 
+- **`GitHub requires no check …`** or **`GitHub doesn't require a branch to be up to date …`** The factory starts anyway and looks at the checks and the branch before each merge. GitHub alone can still refuse a merge if something changes after that look. In the settings of the repository, add a rule for the target branch that requires its checks and an up-to-date branch.
 - **`Another start of the factory runs …`** Use the terminal where it runs, or stop it there.
 - **`The local stack runs only in part …`** Run `pnpm stack:down`, then start again.
 - **`No login can be made in …`** Run the command in the line. It says what is wrong with that folder.

@@ -21,6 +21,7 @@ import {
   CI_PENDING,
   check,
   covers,
+  failedChecks,
   invalidate,
   noteFailure,
   reservation,
@@ -196,7 +197,9 @@ async function reserve(
   if (reason) {
     const { live } = attempt.snapshot;
     const moved = reason === "final_check_reassessment_required" && live && baseMoved(live, op.source.baseRevision);
-    return Object.assign(refuse(reason), moved ? { recoveryRef: BASE_MOVED } : {});
+    const failed = reason === "final_check_condition_unmet" ? failedChecks(attempt.snapshot) : undefined;
+    const recoveryRef = moved ? BASE_MOVED : failed;
+    return Object.assign(refuse(reason), recoveryRef === undefined ? {} : { recoveryRef });
   }
   const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path);
   // A step has one use. The released one of an earlier attempt is taken again.
@@ -244,20 +247,23 @@ async function readAgain(
   stepId: string,
   error: CodeHostError,
 ) {
-  if (error.kind !== "precondition_failed" || error.reason === undefined) return null;
-  if (!NOT_SENT.has(error.reason) && error.reason !== HOST_REFUSED_MERGE) return null;
+  const nothing = { awaited: null, failed: undefined };
+  if (error.kind !== "precondition_failed" || error.reason === undefined) return nothing;
+  if (!NOT_SENT.has(error.reason) && error.reason !== HOST_REFUSED_MERGE) return nothing;
   const planStep = required(
     op.proposal.steps.find((s) => s.stepId === stepId),
     "unknown_step",
   );
   const resolved = await resolveNow(tx, op);
-  if (!resolved) return HOST_UNREADABLE;
+  if (!resolved) return { awaited: HOST_UNREADABLE, failed: undefined };
   const { mirror } = resolved;
-  if (!mirror) return null;
+  if (!mirror) return nothing;
   const prNumber = op.verifiedPrNumber ?? op.source.openPr;
   const current = await inspect(deps, op.proposal, planStep, { ...op.source, mirror }, prNumber);
   noteFailed(op, current);
-  return waitAfterRefusal(op, step(op, stepId), current, error.reason);
+  const planned = step(op, stepId);
+  const awaited = waitAfterRefusal(op, planned, current, error.reason);
+  return { awaited, failed: targetChanged(op, planned, current) ? undefined : failedChecks(current) };
 }
 
 function rejectWrite(op: BrokerOperation, attempt: Attempt, grant: BrokerApproval, reason: string) {
@@ -311,6 +317,13 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       return rejectWrite(op, attempt, grant, "approval_not_usable");
     // The answer to an earlier attempt came after its use was released. This use stands for that write.
     if (answered(op, stepId)) return succeed(op, attempt, grant);
+    // An ask can lie in the queue until the time that the owner was told is over.
+    const until = await tx.waitsUntil(request.scope);
+    if (until !== null && deps.clock.now() >= Date.parse(until)) {
+      settleInvocation(grant, attempt, false);
+      move(op, stepId, { type: "call_never_left" });
+      return wait(attempt, CI_PENDING);
+    }
     return null;
   });
   if (stopped) return stopped;
@@ -345,8 +358,12 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       }
       if (result.error.kind === "precondition_failed" && result.error.checks)
         noteFailure(op, result.error.checks, new Date(deps.clock.now()).toISOString());
-      const awaited = await readAgain(deps, tx, op, stepId, result.error);
-      if (awaited === null) return rejectWrite(op, attempt, grant, kind);
+      const { awaited, failed } = await readAgain(deps, tx, op, stepId, result.error);
+      if (awaited === null)
+        return Object.assign(
+          rejectWrite(op, attempt, grant, kind),
+          failed === undefined ? {} : { recoveryRef: failed },
+        );
       settleInvocation(grant, attempt, false);
       const reason = reasonOf(result.error);
       const sent = reason === undefined || !NOT_SENT.has(reason);

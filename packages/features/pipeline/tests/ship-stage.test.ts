@@ -358,6 +358,27 @@ describe("the ship stage", () => {
       });
     }
 
+    // Why: a check that is run again right after the denial is no longer red when the gate looks.
+    test("a denial for a failed check ends it with the broker's reason, whatever the gate sees later", async () => {
+      const { host, fakes } = codeHost(["green"]);
+      const { "effect.dispatch.v1": dispatch } = fakes;
+      assert.ok(dispatch);
+      const denying: Fakes = {
+        ...fakes,
+        "effect.dispatch.v1": async (request) => {
+          if (request.stepId !== "merge") return dispatch(request);
+          const { operationId, stepId } = request;
+          const recoveryRef = "ci_failed:unit_test";
+          return { operationId, stepId, receiptState: "denied", recoveryRef, observationRefs: [] };
+        },
+      };
+      await lab.item(given, denying, async (item) => {
+        await approve(item, "appr-1");
+        await endsWith(item, "ci_failed:unit_test");
+        assert.deepEqual(host.sent, PREPARED);
+      });
+    });
+
     // The code of the assessment would tell the owner nothing about the refusal.
     test("a denial nothing explains ends it as a refused merge", async () => {
       const { host, fakes } = codeHost(["red"]);
@@ -649,6 +670,41 @@ describe("the ship stage", () => {
         .map(({ dispatchAttemptId }) => dispatchAttemptId);
       assert.equal(new Set(tries).size, 2);
       assert.equal(item.inputs("approval.request.v1").length, 1);
+    });
+  });
+
+  // Why: a merge whose call got lost near the end of its time would otherwise get two more hours.
+  test("a step that never left keeps the end of its wait", async () => {
+    const { host, fakes } = codeHost(["pending"]);
+    const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
+    assert.ok(dispatch && probe);
+    let asked = 0;
+    const stored: unknown[] = [];
+    let shipping: Item | undefined;
+    const lost: Fakes = {
+      ...fakes,
+      "effect.dispatch.v1": async (request) => {
+        const answer = await dispatch(request);
+        if (request.stepId !== "merge") return answer;
+        asked += 1;
+        // Every ask but the first finds the end stored, because the broker reads it there.
+        stored.push(shipping && records(shipping).at(-1)?.ciWaitUntil);
+        return asked === 60 ? { ...answer, receiptState: "uncertain" } : { ...answer, recoveryRef: "ci_never_started" };
+      },
+      "effect.probe.v1": async (request) =>
+        request.stepId === "merge"
+          ? { variant: "absent", authoritative: true, observedAt: AT, evidenceRef: "ev-none" }
+          : probe(request),
+    };
+    await lab.item({ stagePlans }, lost, async (item) => {
+      shipping = item;
+      await approve(item, "appr-1");
+      assert.equal((await item.result()).lastEscalation, "ci_never_started");
+      assert.ok(asked > 60 && asked <= 121, `asked ${asked} times`);
+      const [first, end, ...later] = stored;
+      assert.deepEqual([first, typeof end], [undefined, "string"]);
+      assert.ok(later.every((at) => at === end));
+      assert.deepEqual(host.sent, PREPARED);
     });
   });
 

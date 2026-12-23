@@ -192,6 +192,13 @@ export function awaitedChecks(op: BrokerOperation, { facts, live }: Snapshot): s
   return awaited ?? CI_PENDING;
 }
 
+/** Which checks of a merge failed, for the answer that denies it. */
+export function failedChecks({ facts, live }: Snapshot): string | undefined {
+  const fact = live?.checks_on_head;
+  if (facts.action !== "merge" || fact?.status !== "known" || fact.checks.overall !== "failed") return undefined;
+  return fact.checks.awaited ?? CI_FAILED;
+}
+
 /** Whether what the owner approved is no longer what the step would do. */
 function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
   const { reach } = planned.destination;

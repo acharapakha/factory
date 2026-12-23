@@ -345,6 +345,8 @@ const mergeAsker = (f: Awaited<ReturnType<typeof atMerge>>) => {
   };
 };
 const red = ["proposed", "ci_failed:test"];
+// The denial says why, because a moment later the check may run again.
+const redForGood = ["denied", "ci_failed:test"];
 
 // Why: a check can fail by chance. Without a wait, the approved change would be thrown away before anybody could run the
 // check again. A merge still needs every check to be green.
@@ -370,7 +372,7 @@ test("a new run that is first seen after the wait counts only if the failure was
     const f = await atMerge();
     const ask = mergeAsker(f);
     assert.deepEqual(await ask(0, "failed"), red);
-    if (readAgain) assert.deepEqual(await ask(30, "failed"), ["denied", undefined]);
+    if (readAgain) assert.deepEqual(await ask(30, "failed"), redForGood);
     assert.deepEqual(await ask(31, "pending"), answer);
   }
 });
@@ -425,7 +427,7 @@ test("the time counts from the first failure, also after a restart and over othe
     f.store.operation = JSON.parse(JSON.stringify(f.store.op));
     assert.deepEqual(await ask(20, "failed"), red);
     assert.deepEqual(await ask(29, "pending"), ["proposed", undefined]);
-    assert.deepEqual(await ask(last, "failed"), ["denied", undefined]);
+    assert.deepEqual(await ask(last, "failed"), redForGood);
     // The checks say nothing against what the owner approved.
     assert.equal(f.store.grant?.state.tag, "approved");
     // A green run comes too late now.
@@ -452,6 +454,40 @@ test("nothing else that stops a merge waits for a failed check", async () => {
   }
 });
 
+// Why: the connector can see the failure when its time is already over. Its refusal has to say so as well.
+test("a check that fails too late just before the merge is named by the denial", async () => {
+  const f = await atMerge();
+  const ask = mergeAsker(f);
+  assert.deepEqual(await ask(0, "failed"), red);
+  f.host.mergePr = async () => {
+    f.remote.ci = "failed";
+    return {
+      ok: false,
+      error: { kind: "precondition_failed", reason: "ci_not_green_on_head", expected: "green", actual: "failed" },
+    };
+  };
+  assert.deepEqual(await ask(31, "green"), redForGood);
+});
+
+// Why: an ask can lie in the queue while the worker is off. The owner was told that nothing is merged after that time.
+test("a step whose time is over isn't sent, and may be asked for again", async () => {
+  const f = await atMerge();
+  const end = f.time.value + minutes(10);
+  f.store.waitsUntil = new Date(end).toISOString();
+  const ask = async (minute: number, ci: typeof f.remote.ci = "green") => {
+    f.time.value = end + minutes(minute);
+    f.remote.ci = ci;
+    const { receiptState, recoveryRef } = await f.dispatch(f.request("merge"));
+    return [receiptState, recoveryRef];
+  };
+  assert.deepEqual(await ask(0), ["proposed", undefined]);
+  assert.deepEqual(await ask(5, "failed"), red);
+  assert.deepEqual([f.sends.length, f.store.grant?.state.tag], [2, "approved"]);
+  assert.equal(f.store.grant?.rows.at(-1)?.state, "released");
+  assert.deepEqual(await ask(-1), ["observed", undefined]);
+  assert.equal(f.sends.length, 3);
+});
+
 // Why: a check can fail between the last look and the merge. The connector sees it first, and it is the same wait.
 test("a check that fails just before the merge starts the same wait", async () => {
   const f = await atMerge();
@@ -467,7 +503,7 @@ test("a check that fails just before the merge starts the same wait", async () =
   assert.deepEqual(await ask(0, "green"), red);
   f.host.mergePr = mergePr;
   assert.deepEqual(await ask(29, "failed"), red);
-  assert.deepEqual(await ask(30, "failed"), ["denied", undefined]);
+  assert.deepEqual(await ask(30, "failed"), redForGood);
 });
 
 // Why: somebody can run the check again in the moment between the connector's look and the broker's. Without what the
@@ -491,7 +527,7 @@ test("a failure that only the connector saw counts from then on", async () => {
   assert.deepEqual(await ask(1, "green"), ["proposed", "ci_check_missing:test"]);
   delete f.remote.facts.checks_on_head;
   assert.deepEqual(await ask(29, "failed"), red);
-  assert.deepEqual(await ask(30, "failed"), ["denied", undefined]);
+  assert.deepEqual(await ask(30, "failed"), redForGood);
 });
 
 // Why: the change was made and approved for one commit of the target branch. When that branch has moved, waiting can't

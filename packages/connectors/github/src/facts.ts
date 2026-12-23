@@ -49,6 +49,7 @@ export interface ReadSession {
   readonly repoUrl: string;
   setPaginationIds(repoId: number | undefined, orgId: number | undefined): void;
   invalidated(): boolean;
+  now(): number;
   canQuery(name: string): boolean;
   get(url: string): Promise<CodeHostResult<Reply>>;
   getPages(url: string): Promise<CodeHostResult<readonly unknown[]>>;
@@ -758,6 +759,33 @@ async function fetchRequiredChecks(
   return required;
 }
 
+/** What the host itself asks for before a merge into a branch. */
+export interface MergeRule {
+  readonly requiresChecks: boolean;
+  /** Null if only an administrator may see it. */
+  readonly requiresUpToDate: boolean | null;
+}
+
+/** An administrator may still be allowed to bypass the rule. */
+export async function fetchMergeRule(session: ReadSession, branch: string): Promise<MergeRule | CodeHostUnknownFact> {
+  const required = await fetchRequiredChecks(session, branch);
+  if ("reason" in required) return required;
+  if (required.length === 0) return { requiresChecks: false, requiresUpToDate: false };
+  const path = encodeRefPath(branch);
+  const rules = await session.getPages(`${session.repoUrl}/rules/branches/${path}?per_page=100`);
+  const asked = (rules.ok ? rules.value.flat() : []).filter(
+    (rule) => record(rule) && rule.type === "required_status_checks",
+  );
+  const strict = (rule: unknown) =>
+    record(rule) && record(rule.parameters) && rule.parameters.strict_required_status_checks_policy === true;
+  if (asked.some(strict)) return { requiresChecks: true, requiresUpToDate: true };
+  const classic = await session.get(`${session.repoUrl}/branches/${path}/protection/required_status_checks`);
+  if (classic.ok)
+    return { requiresChecks: true, requiresUpToDate: record(classic.value.body) && classic.value.body.strict === true };
+  // Without a classic protection the answer is the same 404 as without the right to see it.
+  return { requiresChecks: true, requiresUpToDate: asked.length > 0 && is404(classic.error) ? false : null };
+}
+
 async function fetchBranchProtection(
   session: ReadSession,
   owner: string,
@@ -899,6 +927,9 @@ async function fetchBranchProtection(
   };
 }
 
+/** How long the app of a new suite has for its first check. After that the suite counts as one that never starts. */
+const SUITE_STARTS_WITHIN_MS = 5 * 60_000;
+
 /** With its ID, so that a suite that takes the place of another one is noticed. */
 type Suite = CheckSuite & { readonly id: number };
 
@@ -924,8 +955,10 @@ async function fetchSuites(session: ReadSession, sha: string): Promise<readonly 
         !isNonNegativeInt(suite.latest_check_runs_count)
       )
         return unknownFact("upstream_error");
-      const { id, status, conclusion, latest_check_runs_count: runs, app } = suite;
-      const mayNeverStart = record(app) && isNonEmptyString(app.slug) && app.slug !== "github-actions";
+      const { id, status, conclusion, latest_check_runs_count: runs, app, created_at: created } = suite;
+      const age = typeof created === "string" ? session.now() - Date.parse(created) : 0;
+      const mayNeverStart =
+        record(app) && isNonEmptyString(app.slug) && app.slug !== "github-actions" && age >= SUITE_STARTS_WITHIN_MS;
       suites.set(id, { id, status, conclusion, runs, mayNeverStart });
     }
   }
