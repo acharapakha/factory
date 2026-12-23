@@ -113,9 +113,13 @@ export function linearAgentWorkSource(given: LinearAgentOptions): WorkSource & {
     effectDeclarations: () => DECLARATIONS,
 
     async health() {
+      let other: string | undefined;
       const result = await attempt(async () => {
         const user = decodeUser(await agent.read("GetCurrentUser", { select: USER_FIELDS }));
-        if (user.organization.id !== organization.id || user.organization.slug !== organization.slug) {
+        const { id, slug } = user.organization;
+        if (id !== organization.id || slug !== organization.slug) {
+          // Linear shows the ID nowhere, so this is where a project learns it.
+          if (ID.test(id) && ID.test(slug)) other = `other_organization:${id}:${slug}`;
           throw new Fault({
             kind: "scope_violation",
             rule: "organization",
@@ -130,7 +134,7 @@ export function linearAgentWorkSource(given: LinearAgentOptions): WorkSource & {
         }
         return user;
       });
-      if (!result.ok) return { status: "unavailable", reason: result.error.kind };
+      if (!result.ok) return { status: "unavailable", reason: other ?? result.error.kind };
       // The port has no word for a person's login; "service" is the nearest, and the charter says so.
       const actorKind = result.value.role === "app" ? "app" : "service";
       return { status: "ok", workspaceId: organization.id, actorId: result.value.id, actorKind };

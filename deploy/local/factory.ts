@@ -182,6 +182,7 @@ export function plan(
         ...database,
         ...temporal,
         ...same,
+        FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_CLAUDE_PROGRAM: machine.claudeProgram,
         FACTORY_LINEAR_PLUGIN: machine.linearPlugin,
         FACTORY_LOGIN_ROOT: logins,
@@ -293,13 +294,16 @@ function folderProblem(path: string): string | undefined {
 
 const listed = (problem: string | undefined) => (problem === undefined ? [] : [problem]);
 
-/** Everything in this folder that is open to others, each with the command that closes it. */
+/**
+ * Everything in this folder that is open to others, each with the command that closes it. No store reads a name that
+ * starts with a dot: a Mac leaves such files of its own.
+ */
 function openEntries(folder: string): string[] {
   const found = listed(folderProblem(folder));
   if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) return found;
   const inside = readdirSync(folder).flatMap((name) => {
     const path = join(folder, name);
-    const info = lstatSync(path, { throwIfNoEntry: false });
+    const info = name.startsWith(".") ? undefined : lstatSync(path, { throwIfNoEntry: false });
     if (!info) return [];
     return info.isDirectory() ? openEntries(path) : listed(fileProblem(path, info));
   });
@@ -580,6 +584,9 @@ async function problems(at: Places, env: NodeJS.ProcessEnv, docker: boolean): Pr
   else if ((await compose(env, "version")) === undefined) found.push("Docker has no Compose plugin. Install it.");
   for (const path of [at.runner, at.data]) found.push(...listed(folderProblem(path)));
   for (const path of [at.secrets, at.logins]) found.push(...openEntries(path));
+  const lock = join(at.logins, ".writer");
+  if (existsSync(lock))
+    found.push(`Another login command runs, or one was stopped half-way. If none runs, run: rmdir '${lock}'`);
   const own = addresses(env);
   const old = await leftOver(at);
   if (old.length > 0) {

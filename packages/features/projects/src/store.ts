@@ -104,7 +104,12 @@ export interface SetupHost {
   };
   ensureNamespace(projectId: string): Promise<unknown>;
   ensureFolders(projectId: string): Promise<unknown>;
-  copyRepository(projectId: string, repo: ProjectSetup["configuration"]["repos"][number]): Promise<unknown>;
+  /** `opened`: tickets may use the copy. Before that, a copy of something else is replaced. */
+  copyRepository(
+    projectId: string,
+    repo: ProjectSetup["configuration"]["repos"][number],
+    opened: boolean,
+  ): Promise<unknown>;
   /** Asks the project's ticket tracker whether the login, the organization and every team are right. */
   checkTracker(): Promise<unknown>;
   runtimeFacts(): Promise<RuntimeFacts>;
@@ -309,13 +314,17 @@ async function planSlot({ project, machineId: hostId }: SetupInput, ctx: Project
  * says what this machine has now instead. It is undefined when the project has what is installed.
  */
 export async function setUpProject(input: SetupInput, host: SetupHost): Promise<readonly ReleaseChange[] | undefined> {
-  const profile = check(input);
-  return host.directory.exclusively((held) => runSteps(input, profile, host, held));
+  return host.directory.exclusively((held) => runSteps(input, host, held));
+}
+
+/** Whether the owner has tickets in this project that aren't finished. A project that isn't open yet has none. */
+async function hasOpenWork({ project, owner }: SetupInput, { repositories }: SetupHost) {
+  const scope = await repositories.resolveScope(owner, project.projectId);
+  return scope.ok && (await hasOpenItems(scope.value));
 }
 
 async function runSteps(
   input: SetupInput,
-  profile: SettingsPatchFor<"user">,
   host: SetupHost,
   held: () => Promise<void>,
 ): Promise<readonly ReleaseChange[] | undefined> {
@@ -325,6 +334,8 @@ async function runSteps(
   const identities = { projectId, owner, services: Object.values(serviceIdentities(input.instanceId)) };
   const claim = { ...identities, setup, digest: digest(json({ setup, settings: project.settings })) };
   const { directory } = host;
+  // The owner must always reach an open ticket. So what is new here is only judged once none is open.
+  const profile = (await hasOpenWork(input, host)) ? undefined : check(input);
   let position = await directory.claim(claim);
   if (position.tag === "provisioning_failed")
     position = await directory.move(identities, advance({ type: "provision_retried" }));
@@ -349,11 +360,17 @@ async function runSteps(
 
   await step("temporal_route", () => host.ensureNamespace(projectId));
   await step("storage_root", () => host.ensureFolders(projectId));
+  if (!profile) {
+    const { kept } = await step("runtime_release", async () => planRelease(input, host, await open(projectId)));
+    await step("capacity", async () => planSlot(input, await open(projectId)));
+    return kept;
+  }
+  const opened = position.tag === "active";
   await step("repository_copy", async () => {
-    for (const repo of configuration.repos) await host.copyRepository(projectId, repo);
+    for (const repo of configuration.repos) await host.copyRepository(projectId, repo, opened);
   });
   // It costs a call of the model, and an active project was asked once.
-  if (position.tag !== "active") await step("ticket_tracker", () => host.checkTracker());
+  if (!opened) await step("ticket_tracker", () => host.checkTracker());
   // Everything that can refuse comes before the first write, so an active project is never half updated.
   const release = await step("runtime_release", async () => planRelease(input, host, await open(projectId)));
   const slot = await step("capacity", async () => planSlot(input, await open(projectId)));

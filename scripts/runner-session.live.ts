@@ -1,9 +1,9 @@
 // Run with node --test scripts/runner-session.live.ts after building sandbox-base:local. It needs Docker.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { parseHostSettings, parseRunnerConfig } from "../apps/runner/src/bindings/runner.ts";
 import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
@@ -34,7 +34,11 @@ const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
 async function run(
   t: TestContext,
   says: string,
-  { release = "", ...change }: Partial<HostQuestions> & { release?: string } = {},
+  {
+    release = "",
+    version = "2.1.356",
+    ...change
+  }: Partial<HostQuestions> & { release?: string; version?: string } = {},
 ) {
   const { env, data, home } = machine(t, { says });
   const program = env.FACTORY_CLAUDE_PROGRAM ?? "";
@@ -73,7 +77,7 @@ async function run(
   const component = (kind: string) => ({
     kind,
     family: kind,
-    version: "1",
+    version: kind === "cli" ? version : "1",
     digest: kind === "cli" ? cliDigest : digest([kind]),
     sourceRevision: "source",
     provenanceRef: "provenance",
@@ -150,18 +154,30 @@ async function run(
     FACTORY_RUNNER_URL: api.url,
     FACTORY_SANDBOX_IMAGE: named,
   });
-  const calls = registerActivities(await openSessionHost(settings, projectId, hostId, (line) => reports.push(line)));
+  const open = async () =>
+    registerActivities(await openSessionHost(settings, projectId, hostId, (line) => reports.push(line)));
+  const calls = await open();
+  let newest = calls;
   const launches = () => (existsSync(join(home, "launches")) ? readFileSync(join(home, "launches"), "utf8") : "");
   const ready = await calls["session.provision.v1"](receipt);
-  if (!release) assert.equal(ready.variant, "ready", JSON.stringify(ready));
+  if (!release && version === "2.1.356") assert.equal(ready.variant, "ready", JSON.stringify(ready));
   t.after(async () => {
     const { runId } = fence;
-    await calls["session.teardown.v1"]({ projectId, assignmentId, runId, sessionId: "session", fence });
+    // The one that "crashed" lives on in this process. It only has to close its server.
+    if (newest !== calls)
+      await calls["session.teardown.v1"]({ projectId, assignmentId, runId, sessionId: "session", fence }).catch(
+        () => {},
+      );
+    await newest["session.teardown.v1"]({ projectId, assignmentId, runId, sessionId: "session", fence });
     assert.equal(docker("ps", "-aq", "--filter", `label=factory.instance=factory-${hostId}`), "");
   });
   const host = join(data, projectId, "host");
   const list = (folder: string) => (existsSync(join(host, folder)) ? readdirSync(join(host, folder)) : []);
-  return { api, calls, execution, files, host, launches, list, program, projectId, ready, reports };
+  /** Another start of the runner on the same machine. */
+  const again = async () => {
+    newest = await open();
+  };
+  return { again, api, calls, execution, files, host, launches, list, program, projectId, ready, reports };
 }
 
 // Why: the worker reads the change from the file store and the commit from the mirror, and nothing else tells it.
@@ -229,10 +245,27 @@ test("a program that changed since the check or the release does not start, and 
   const updated = await run(t, '"finished"');
   appendFileSync(updated.program, "// newer\n");
   await assert.rejects(updated.calls["session.runTurn.v1"](updated.execution), lost);
+  // A small program that starts the real one stays the same file when the real one is updated.
+  const behind = await run(t, '"finished"');
+  writeFileSync(join(dirname(behind.program), "control.json"), JSON.stringify({ version: "2.1.357", leaks: [] }));
+  await assert.rejects(behind.calls["session.runTurn.v1"](behind.execution), lost);
   const released = await run(t, '"finished"', { release: "another version" });
-  assert.ok(released.ready.variant === "provision_failed" && released.ready.failingCheck === "program_changed");
-  for (const { launches, reports } of [updated, released]) {
+  const older = await run(t, '"finished"', { version: "2.1.355" });
+  for (const { ready } of [released, older])
+    assert.ok(ready.variant === "provision_failed" && ready.failingCheck === "program_changed");
+  for (const { launches, reports } of [updated, behind, released, older]) {
     assert.equal(launches(), "");
     assert.match(reports.join(), /Start the factory again/);
   }
+});
+
+// Why: Docker lets the runner use one image. A crash before an update of the image would end every later start.
+test("what a crash left is removed also after the sandbox image was updated", async (t) => {
+  const { again, host } = await run(t, '"finished"');
+  const left = join(host, "active.json");
+  const marker = JSON.parse(readFileSync(left, "utf8"));
+  assert.equal(marker.folders, "made");
+  writeFileSync(left, JSON.stringify({ ...marker, image: `sandbox-base@sha256:${"0".repeat(64)}` }));
+  await again();
+  assert.ok(!existsSync(left));
 });

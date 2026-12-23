@@ -88,11 +88,13 @@ export async function openSessionHost(
   }
   /** The digest of the present run's token. The host names it each time it asks for the token's binding. */
   let tokenDigest: string | undefined;
+  type Program = { readonly cliDigest: Digest; readonly cliVersion: string | undefined };
+  const same = (a: Program, b: Program) => a.cliDigest === b.cliDigest && a.cliVersion === b.cliVersion;
   /** The program that passed the check at this start. */
-  let checked: Digest | undefined;
+  let checked: Program | undefined;
   /** The program updates itself. What the check and the release named must still be what is installed. */
   async function unchanged(approved = checked) {
-    if (checked && approved === checked && (await host.pins()).cliDigest === checked) return;
+    if (checked && approved && same(approved, checked) && same(await host.pins(), checked)) return;
     report(
       "The Claude program is not the one that this start or the project's release checked. Start the factory again: it says how to go on",
     );
@@ -112,7 +114,12 @@ export async function openSessionHost(
     gatewayUrl: settings.toolsUrl,
     factoryTools: toolCatalogue.flatMap(({ name }) => (SERVED_TOOLS.includes(name) ? [name] : [])),
     createRuntime: (options) => claudeRuntime({ ...options, program: claude.program }),
-    containers: containers.value,
+    containers: {
+      ...containers.value,
+      // What a crash left names the image of that time, and only the present one is approved. Its folders are emptied
+      // with this one, and a run is checked against it anyway.
+      createSandbox: (spec) => containers.value.createSandbox({ ...spec, image }),
+    },
     image,
     workspace: workspaceClone({ dataRoot }),
     // Nobody can open a view yet, so nothing is shown.
@@ -126,8 +133,8 @@ export async function openSessionHost(
       throw new Error("No skill is installed on this machine");
     },
     async readLaunch(receipt) {
-      const { cliDigest, ...launch } = await readers.readLaunch(receipt);
-      await unchanged(cliDigest);
+      const { cliDigest, cliVersion, ...launch } = await readers.readLaunch(receipt);
+      await unchanged({ cliDigest, cliVersion });
       return launch;
     },
     async readTurn(execution) {
@@ -189,7 +196,7 @@ export async function openSessionHost(
     trigger: "probe_started",
   });
   if (result.outcome !== "isolated") throw refused(result.outcome);
-  checked = pins.cliDigest;
+  checked = pins;
 
   // A failure only leaves copies of the repository on the disk until the next round.
   const tidy = () =>

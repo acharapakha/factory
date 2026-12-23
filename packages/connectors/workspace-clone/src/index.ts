@@ -1,6 +1,8 @@
-import { execFile } from "node:child_process";
-import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import type {
   Workspace,
@@ -167,4 +169,29 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions): Workspace {
       return removeAll(place.owned);
     },
   };
+}
+
+/**
+ * Whether the one line in `textFile` stands in a commit or a file of this branch, in upper or lower case. A run's copy
+ * shows both to its agent. The text is in no argument, since every user can list those.
+ */
+export async function showsText(repository: string, branch: string, textFile: string): Promise<boolean> {
+  const text = (await readFile(textFile, "latin1")).trim().toLowerCase();
+  if (!text) throw new Error("There is nothing to look for");
+  const git = (...args: string[]) =>
+    spawn("git", [...settings, "-C", repository, ...args], { env, timeout, stdio: ["ignore", "pipe", "ignore"] });
+  const ref = `refs/heads/${branch}`;
+
+  const files = git("grep", "--quiet", "--ignore-case", "--fixed-strings", "--text", "-f", textFile, ref);
+  const [code]: unknown[] = await once(files, "close");
+  if (code !== 0 && code !== 1) throw new Error("Git can't search the repository");
+  if (code === 0) return true;
+
+  const log = git("log", "--format=%an %ae %cn %ce %B", ref);
+  const closed = once(log, "close");
+  let found = false;
+  for await (const line of createInterface({ input: log.stdout })) found ||= line.toLowerCase().includes(text);
+  const [end]: unknown[] = await closed;
+  if (end !== 0) throw new Error("Git can't read the history");
+  return found;
 }

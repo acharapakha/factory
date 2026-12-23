@@ -26,7 +26,7 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
 ## Interface
 
 - `linearAgentWorkSource(options)` returns a `WorkSource` with `dispose()`, which kills running agents and waits for them.
-  - `organization` is the workspace ID and its name in Linear's web addresses. Every ticket must carry that name in its address. `health()` also checks the ID.
+  - `organization` is the workspace ID and its name in Linear's web addresses. Every ticket must carry that name in its address. `health()` also checks the ID. For another workspace its reason is `other_organization:<ID>:<name>` of the login's own one, because Linear shows that ID nowhere.
   - `agent` names the Claude Code executable and the plugin that carries the Linear integration: its folder, its name and the name of the server in it. A Linear integration that is not in a plugin is not supported yet.
   - `run` is the test seam for the process. The default starts a process group without a shell, and ends the whole group on a deadline, too much output or `dispose()`.
 
