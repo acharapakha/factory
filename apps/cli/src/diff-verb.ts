@@ -11,7 +11,7 @@ import { ID } from "./receipt-store.ts";
 export const READ_CHANGE = "GetEntryEvidence";
 
 /** The bytes of the change, or why there are none to show. */
-async function stored(client: Client, approvalId: string, memberId: string, digest: string, call: CallOptions) {
+async function stored(client: Client, approvalId: string, memberId: string, expected: string, call: CallOptions) {
   let sent: Awaited<ReturnType<Client["getEntryEvidence"]>>;
   try {
     sent = await client.getEntryEvidence(approvalId, memberId, call);
@@ -20,7 +20,7 @@ async function stored(client: Client, approvalId: string, memberId: string, dige
     return "change_unreadable";
   }
   const bytes = Buffer.from(sent.bytes, "base64");
-  const same = `sha256:${createHash("sha256").update(bytes).digest("hex")}` === digest;
+  const same = `sha256:${createHash("sha256").update(bytes).digest("hex")}` === expected;
   return same && bytes.length === sent.byteCount ? bytes : "change_differs";
 }
 
@@ -34,7 +34,7 @@ function pageOf({ scope, state }: Approval, commit: string, diff: string, bytes:
     ...(binaryFiles ? [`NOT SHOWN: the content of ${binaryFiles} binary file(s). Each one is named below.`] : []),
     ...(writtenOut
       ? [
-          `Written out: control and direction characters, and bytes that are no text, in ${writtenOut} line(s). They look like \\t, \\u{202e} or \\x{ff}.`,
+          `Written out: control, direction and unseen characters, and bytes that are no text, in ${writtenOut} line(s). These lines start with "!". There \\t, \\r, \\u{202e} and \\x{ff} stand for such signs, and \\\\ for one backslash.`,
         ]
       : []),
     "",
@@ -67,6 +67,7 @@ export function diffVerb(commands: ReturnType<typeof createCommands>): Verb {
         if (typeof bytes === "string") return { status: "refused", code: bytes };
         return {
           status: "ok",
+          pager: true,
           data: {
             approvalId,
             state: view.state,

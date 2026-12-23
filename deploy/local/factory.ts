@@ -20,6 +20,7 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { criticalPathsOf, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -98,6 +99,8 @@ export interface Project {
   readonly effort: string;
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
   readonly approvalCode: boolean;
+  /** Paths whose change always waits for the owner, besides what the factory's own rules find. */
+  readonly criticalPaths: readonly string[];
 }
 /** What a project needs on this machine. */
 export interface Machine {
@@ -143,7 +146,7 @@ export function plan(
   };
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
-  const { projectId, profileId, model, effort, approvalCode } = machine.project;
+  const { projectId, profileId, model, effort, approvalCode, criticalPaths } = machine.project;
   const own = addresses(env);
   const temporal = { TEMPORAL_ADDRESS: `${LOOPBACK}:${stack.temporalPort}`, FACTORY_PROJECTS: projectId };
   // Setup records these, and every other program must be started with the same ones.
@@ -249,7 +252,7 @@ export function plan(
       name: "worker",
       command: [node, "apps/worker/src/main.ts"],
       cwd,
-      env: { ...plain, ...database, ...temporal, ...same },
+      env: { ...plain, ...database, ...temporal, ...same, FACTORY_CRITICAL_PATHS: JSON.stringify(criticalPaths) },
       ready: /^Worker ready /,
       // Open tickets of another build wait for that build. The owner can still see and cancel them.
       maySitOut: true,
@@ -361,8 +364,13 @@ export function readProject(at: Places): Project | string[] {
     : "true";
   if (code !== "true" && code !== "false")
     return [`${file} must say approvalCode: true or approvalCode: false. With false a plain yes approves a merge.`];
+  // A line that is read in another way than setup reads it would protect nothing, and nobody would notice.
+  const yaml = readProjectYaml(text);
+  if (!yaml.ok) return [`${file} can't be read: see line ${yaml.error.line}.`];
+  const criticalPaths = criticalPathsOf(yaml.value.doc.toJS());
+  if (!criticalPaths) return [`${file} must give criticalPaths as a list, like this: criticalPaths: ["infra/**"]`];
   return projectId && profileId && model && effort
-    ? { file, projectId, profileId, model, effort, approvalCode: code === "true" }
+    ? { file, projectId, profileId, model, effort, approvalCode: code === "true", criticalPaths }
     : [`${file} needs the lines projectId, profileId, model and effort, each with its value.`];
 }
 

@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:f72375bf7317d57ac0cdc4de37f4ae9d82b1ee7b3b7677c1ec6b63209933ca48",
+    "http/v1/openapi.public.v1.json": "sha256:6b7afb08679bd57afb7c3760b8f61422f237104096242eda63252eb72ad7376f",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:51220295a05c6058795013889fdf8b6db7334f420fe0e9656bcb6a5712f865cf"
+    "compat/v1/openapi.compat.v1.json": "sha256:d8e7e9ec1cf81e80e04b5935463a496c08e2f1dcf90aa1af50fd354a170f2a10"
   },
   "families": {
     "attach/v1": {
@@ -5865,6 +5865,26 @@
               "state": { "type": "string", "enum": ["issued", "verified", "locked", "expired", "cancelled"] }
             }
           }
+        },
+        "urn:factory:human-desk:ApprovalMark:1": {
+          "name": "ApprovalMark",
+          "digest": "sha256:9a28b5802b69742c9bf8054ed590ad1417ef77bc720a458fe66553260060ee6a",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:human-desk:ApprovalMark:1",
+            "title": "ApprovalMark",
+            "description": "Whether the change behind an approval is critical, from the mark that the approval's own digest covers. `critical` has at least one hit in `mark`. `unknown` means that no such mark is stored, and has none. It is never a second judgment.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "approvalId", "scopeDigest", "state"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "approvalId": { "$ref": "urn:factory:common:Id:1" },
+              "scopeDigest": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+              "state": { "type": "string", "enum": ["critical", "not_critical", "unknown"] },
+              "mark": { "$ref": "urn:factory:ship:CriticalMark:1" }
+            }
+          }
         }
       },
       "declarations": {},
@@ -6246,6 +6266,27 @@
               "method": "yes",
               "state": "issued",
               "expiresAt": "2026-12-22T10:00:00.000Z"
+            }
+          }
+        ],
+        "urn:factory:human-desk:ApprovalMark:1": [
+          {
+            "name": "basic",
+            "value": {
+              "projectId": "proj-1",
+              "approvalId": "appr-1",
+              "scopeDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "critical",
+              "mark": {
+                "hits": [
+                  {
+                    "rule": "stored_data",
+                    "reason": "A revert does not bring the data back.",
+                    "subjects": ["db/migrations/2.sql"],
+                    "subjectCount": 1
+                  }
+                ]
+              }
             }
           }
         ]
@@ -19037,12 +19078,48 @@
               "out_of_scope"
             ]
           }
+        },
+        "urn:factory:ship:CriticalMark:1": {
+          "name": "CriticalMark",
+          "digest": "sha256:f95fdf53c12791785715610f3e9b988d91264b6b01f50fc7d9346f98b30ac97e",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:ship:CriticalMark:1",
+            "title": "CriticalMark",
+            "$comment": "lifecycle: draft.",
+            "description": "Why a change must wait for its owner, by fixed rules over its commits. Without a hit no rule found a reason. The gate stores the mark with its assessment, and the approval's evidence digest covers it.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["hits"],
+            "properties": {
+              "hits": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["rule", "reason", "subjects", "subjectCount"],
+                  "properties": {
+                    "rule": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+                    "reason": { "type": "string", "minLength": 1, "maxLength": 1000 },
+                    "subjects": {
+                      "description": "First 50 affected subjects, for example paths. They come from the change and are untrusted.",
+                      "type": "array",
+                      "maxItems": 50,
+                      "items": { "type": "string", "minLength": 1 }
+                    },
+                    "subjectCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "declarations": {},
       "fixtures": {
         "urn:factory:ship:GateOwnerReason:1": [{ "name": "policy-always-ask", "value": "policy_always_ask" }],
-        "urn:factory:ship:GateReasonCode:1": [{ "name": "ci-failed", "value": "ci_failed" }]
+        "urn:factory:ship:GateReasonCode:1": [{ "name": "ci-failed", "value": "ci_failed" }],
+        "urn:factory:ship:CriticalMark:1": [{ "name": "no-hit", "value": { "hits": [] } }]
       }
     },
     "tools/v1": {

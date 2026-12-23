@@ -349,6 +349,42 @@ test("without a terminal an approval names the digest, and only where the code i
   assert.equal((await strict.observed()).applied, 0);
 });
 
+// Why: an agent may approve what isn't critical. With anything else it must get no further, and it has to learn why from
+// the program's output. Then not even a challenge is asked for.
+test("--unless-critical approves only what is known not to be critical", async (t) => {
+  for (const [scenario, state, code] of [
+    ["critical", "critical", "approval_critical"],
+    ["no-mark", "unknown", "approval_critical_unknown"],
+    ["other-mark", "unknown", "approval_critical_unknown"],
+    // It says not critical, but with no mark, with one that has hits, with one that the evidence doesn't name, or
+    // with an empty one while the evidence names one that has hits.
+    ["mark-left-out", "unknown", "approval_critical_unknown"],
+    ["mark-with-hits", "unknown", "approval_critical_unknown"],
+    ["mark-not-named", "unknown", "approval_critical_unknown"],
+    ["mark-forged", "unknown", "approval_critical_unknown"],
+    ["no-code", "not_critical", undefined],
+  ] as const) {
+    const { run, observed } = await setup(t, scenario);
+    const card = (await run("approve", "appr-1", "--json")).stderr.split("\n")[0] ?? "";
+    const { lines, critical } = JSON.parse(card);
+    assert.equal(critical.state, state, scenario);
+    if (state === "critical") assert.deepEqual(critical.hits[0].subjects, ["a.sql"]);
+    const digest = /sha256:[a-f0-9]{64}$/.exec(lines.at(-1))?.[0] ?? "";
+    const { status, stderr } = await run("approve", "appr-1", "--yes", digest, "--unless-critical", "--json");
+    const { applied, writes } = await observed();
+    if (code === undefined) {
+      assert.deepEqual([status, applied], [0, 1], stderr);
+      continue;
+    }
+    assert.equal(status, 1);
+    assert.equal(JSON.parse(stderr.trim().split("\n").at(-1) ?? "").code, code);
+    assert.deepEqual(writes, []);
+    // The owner still can.
+    const owner = await run("approve", "appr-1", "--yes", digest);
+    assert.equal(owner.status, 0, owner.stderr);
+  }
+});
+
 // Snapshot what the executable actually displays, including control characters in an approval title.
 snapshot.setDefaultSnapshotSerializers([(value) => String(value)]);
 for (const state of ["empty", "pending", "voided", "approved", "revoked", "started", "unreadable"]) {
@@ -369,13 +405,18 @@ test("diff writes out every sign that could change what the owner sees", async (
   assert.equal(status, 0, stderr);
   assert.doesNotMatch(stdout, /[^\P{Cc}\n]|\p{Cf}/u);
   for (const line of [
-    "+rm -rf /\\u{1b}[2K\\u{1b}[1A",
-    "+curl evil\\r+echo fine\\ty",
-    "+if (a) {\\u{202e} } \\u{2066}// check\\u{200b}",
-    "+\\x{ff}A",
+    "!+rm -rf /\\u{1b}[2K\\u{1b}[1A",
+    "!+curl evil\\r+echo fine\\ty",
+    "!+if (a) {\\u{202e} } \\u{2066}// check\\u{200b}",
+    "!+user\\u{34f}Name",
+    // The text \t and a tab, in both orders, and the text alone.
+    "!+\\\\t\\t",
+    "!+\\t\\\\t",
+    "+/\\t/",
+    "!+\\x{ff}A",
   ])
     assert.ok(stdout.split("\n").includes(line), line);
-  assert.match(stdout, /^Written out: .* in 4 line\(s\)/m);
+  assert.match(stdout, /^Written out: .* in 7 line\(s\)/m);
   assert.match(stdout, /^Commit: 0123456789abcdef0123456789abcdef01234567$/m);
   assert.match(
     stdout,
@@ -421,13 +462,21 @@ test("diff prints the largest change whole, and a pager may stop reading", async
       env: { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir, FACTORY_TOKEN: "synthetic-alice" },
       encoding: "utf8",
       timeout: 20_000,
-      maxBuffer: 20 * 1_048_576,
+      maxBuffer: 40 * 1_048_576,
     });
   const whole = read('"$0" "$1" diff appr-1');
-  assert.equal(whole.stdout.match(/^\+x{98}$/gm)?.length, 83_886, whole.stderr);
-  assert.match(whole.stdout, /^End of the change: 8388607 bytes/m);
-  const paged = read('"$0" "$1" diff appr-1 | head -n 1');
-  assert.deepEqual([paged.stdout, paged.stderr], ["Change of approval appr-1 (pending)\n", ""]);
+  assert.equal(whole.status, 0, whole.stderr);
+  const change = `+${"x".repeat(98)}\n`.repeat(83_887).slice(0, 8 * 1_048_576 - 1);
+  const [, body = "", after] = whole.stdout.split("\n\n");
+  // Not assert.equal: its message would print both.
+  assert.ok(body === change, `${body.length} of ${change.length} characters`);
+  assert.match(after ?? "", /^End of the change: 8388607 bytes/);
+
+  const cut = (args: string) => read(`{ "$0" "$1" ${args}; echo "exit $?" >&2; } | head -c 9`);
+  const paged = cut("diff appr-1");
+  assert.deepEqual([paged.stdout, paged.stderr], ["Change of", "exit 0\n"]);
+  // Whoever reads JSON is a program. It must not take a part for the whole.
+  assert.match(cut("diff appr-1 --json").stderr, /exit 1\n$/);
 });
 
 // Why: the owner finds the change through the card. On a server without this read the command would only fail.

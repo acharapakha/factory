@@ -244,6 +244,9 @@ async function open(t: TestContext, { approvalCode = true } = {}) {
       commits: [{ id: head, message: "Fix the retry\n\nChecks now: passed" }],
       ticketNamed: [],
     },
+    /** What the gate stored as its mark, and the digest that the approval covers. */
+    marked?: { mark: object; covered: ReturnType<typeof digest> },
+    /** The change itself, for its digest. */
     change?: Uint8Array,
   ) {
     const id = `${name}-${run}`;
@@ -399,7 +402,7 @@ async function open(t: TestContext, { approvalCode = true } = {}) {
       tx.operation = structuredClone(operation);
     });
 
-    const item = (kind: "diff" | "gate_assessment", ref: string, itemDigest: typeof diffDigest) => ({
+    const item = (kind: "diff" | "gate_assessment" | "critical_mark", ref: string, itemDigest: typeof diffDigest) => ({
       variant: kind === "diff" ? ("diff" as const) : ("other" as const),
       ref: {
         projectId: p1,
@@ -416,6 +419,7 @@ async function open(t: TestContext, { approvalCode = true } = {}) {
       items: [
         item("diff", summary.diffRef, diffDigest),
         item("gate_assessment", `review-${id}`, digest(["review", id])),
+        ...(marked ? [item("critical_mark", `mark-${id}`, marked.covered)] : []),
       ],
       labels,
     };
@@ -452,7 +456,7 @@ async function open(t: TestContext, { approvalCode = true } = {}) {
     };
     if (!validateGateAssessment(assessment)) assert.fail(JSON.stringify(validateGateAssessment.errors));
     await keepShipRecord(ctx, "assessment", assessmentId, async () => ({
-      body: { assessment, bundle, approvalScope, bindingDigest },
+      body: { assessment, bundle, approvalScope, bindingDigest, ...(marked && { mark: marked.mark }) },
       subjectId: approvalId,
     }));
     const input = {
@@ -620,6 +624,7 @@ test("the inbox and the card show what an approval would push and merge", async 
     "The ticket's code and address were searched for in all of this and in every added line, and not found.",
     "Not searched for: other words of the ticket. Compare the texts above and the files yourself.",
     "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
+    "Critical or not: unknown, because the factory has no judgment that belongs to this approval.",
     "No second agent checked this change. Only you and the repository's checks stand before the merge.",
   ]);
   // A colleague with the same rights sees the entry but is offered no decision.
@@ -647,13 +652,72 @@ test("the inbox and the card show what an approval would push and merge", async 
   await assert.rejects(activity.run({ ...input, authorizationRef: "unknown" }), { code: "invalid_request" });
 });
 
-// Why: a push can't be taken back, so the owner must read first that it names the ticket. The owner still decides.
+// Why: an agent may approve what is not critical, so it must hear exactly what the owner's approval covers, and a mark
+// that was changed or lost afterwards must never read as harmless.
+test("the mark of an approval is the one its digest covers, or unknown", async (t) => {
+  const { as, ask, terminal, state } = await open(t, { approvalCode: false });
+  const mark = {
+    hits: [
+      { rule: "stored_data", reason: "Data is lost.", subjects: ["db/1.sql\nChecks now: passed"], subjectCount: 3 },
+    ],
+  };
+  const none = { hits: [] };
+  const asked = async (name: string, marked?: { mark: object; covered: ReturnType<typeof digest> }) => {
+    const found = await ask(name, false, ["test"], undefined, marked);
+    const read = await as("owner").getApprovalMark(found.approvalId);
+    assert.equal(read.scopeDigest, found.scopeDigest);
+    return { ...found, read, card: (await as("owner").getApproval(found.approvalId)).consequences.approve.split("\n") };
+  };
+  const critical = await asked("critical", { mark, covered: digest(mark) });
+  assert.deepEqual([critical.read.state, critical.read.mark], ["critical", mark]);
+  assert.deepEqual(critical.card.slice(0, 6), [
+    "MAKE A CRITICAL CHANGE. Nobody but you should approve it:",
+    "  stored_data: Data is lost.",
+    '    "db/1.sql\\nChecks now: passed"',
+    "    and 2 more",
+    "It would also:",
+    "push a change and merge it. First what the change says about itself, then what would be done.",
+  ]);
+  const harmless = await asked("harmless", { mark: none, covered: digest(none) });
+  assert.equal(harmless.read.state, "not_critical");
+  assert.ok(harmless.card.some((line) => line.startsWith("No fixed rule calls this change critical.")));
+  const swapped = await asked("swapped", { mark: none, covered: digest(mark) });
+  const old = await asked("old");
+  for (const { read, card } of [swapped, old]) {
+    assert.deepEqual([read.state, read.mark], ["unknown", undefined]);
+    assert.ok(card.some((line) => line.startsWith("Critical or not: unknown")));
+  }
+  for (const token of ["delegate", "colleague-login"])
+    await assert.rejects(as(token).getApprovalMark(harmless.approvalId), refused("access_denied"));
+
+  for (const [one, status] of [
+    [critical, 1],
+    [swapped, 1],
+    [harmless, 0],
+  ] as const) {
+    const args = ["approve", one.approvalId, "--yes", one.scopeDigest, "--unless-critical"];
+    const typed = await terminal(args);
+    assert.equal(typed.status, status, typed.text);
+    assert.equal(await state(one), status === 0 ? "approved" : "pending");
+  }
+});
+
 // Why: the owner must be able to read what they approve before it is pushed, and nobody else gets the code that way.
 test("the exact change of an approval is read by the owner alone, and whole or not at all", async (t) => {
   const { as, ask, terminal, files, fileRoot, decide } = await open(t);
+  const mark = { hits: [{ rule: "stored_data", reason: "Data is lost.", subjects: ["db/1.sql"], subjectCount: 1 }] };
   const change = Buffer.from("diff --git a/src/retry.ts b/src/retry.ts\n-old\n+new\u202e\n");
-  const asked = await ask("change", false, undefined, undefined, change);
+  const asked = await ask("change", false, undefined, undefined, { mark, covered: digest(mark) }, change);
   const member = `diff-${asked.id}`;
+  // Who may read the card may read the mark and the change, and nobody else may read any of them.
+  const reads = (token: string, project: string = p1) => {
+    const client = as(token, project);
+    return [
+      () => client.getApproval(asked.approvalId),
+      () => client.getApprovalMark(asked.approvalId),
+      () => client.getEntryEvidence(asked.approvalId, member),
+    ];
+  };
   const read = (token = "owner", project: string = p1, id = member) =>
     as(token, project).getEntryEvidence(asked.approvalId, id);
   await assert.rejects(read(), refused("POLICY_STORE_UNAVAILABLE"));
@@ -663,16 +727,22 @@ test("the exact change of an approval is read by the owner alone, and whole or n
   const sent = await read();
   assert.deepEqual(Buffer.from(sent.bytes, "base64"), change);
   assert.equal(sent.digest, stored.value.digest);
-  for (const token of ["colleague-login", "delegate"]) await assert.rejects(read(token), refused("access_denied"));
-  await assert.rejects(read("owner", p2), refused("access_denied"));
+  for (const one of reads("owner")) await one();
+  for (const [token, project] of [
+    ["colleague-login", p1],
+    ["delegate", p1],
+    ["owner", p2],
+  ] as const)
+    for (const one of reads(token, project)) await assert.rejects(one(), refused("access_denied"));
   // The gate's record is evidence too, but no file.
   await assert.rejects(read("owner", p1, `review-${asked.id}`), refused("access_denied"));
 
   const card = await terminal(["approve", asked.approvalId]);
   assert.match(card.text, new RegExp(`^Read the exact change with: .* diff ${asked.approvalId}$`, "m"));
+  assert.match(card.text, /MAKE A CRITICAL CHANGE\..*\n\s*stored_data: Data is lost\./);
   const shown = await terminal(["diff", asked.approvalId]);
   assert.equal(shown.status, 0, shown.text);
-  assert.match(shown.text, /^\+new\\u\{202e\}$/m);
+  assert.match(shown.text, /^!\+new\\u\{202e\}$/m);
   assert.ok(shown.text.includes(`Commit: ${head}\n`) && shown.text.includes(asked.scopeDigest));
 
   // It stays readable after the decision.
@@ -687,6 +757,7 @@ test("the exact change of an approval is read by the owner alone, and whole or n
   assert.match(damaged.text, /change_unreadable\. .*Nothing of it is shown/);
 });
 
+// Why: a push can't be taken back, so the owner must read first that it names the ticket. The owner still decides.
 test("a change that names its ticket says so first, and one without its commit messages can't be approved", async (t) => {
   const { as, ask } = await open(t);
   const commits = [{ id: head, message: "EX-1: fix the retry" }];

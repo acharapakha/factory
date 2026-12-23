@@ -20,7 +20,13 @@ export interface Io {
 
 /** How a verb ended. The registry prints the declared fields, nothing else, and picks the exit code. */
 export type Outcome =
-  | { readonly status: "ok"; readonly data: object; readonly text: string }
+  | {
+      readonly status: "ok";
+      readonly data: object;
+      readonly text: string;
+      /** The text is long and is read in a pager, which may be closed before the end. */
+      readonly pager?: boolean;
+    }
   | {
       readonly status: "applied";
       readonly commandId: string;
@@ -61,7 +67,7 @@ export interface Verb {
     ask(question: string): Promise<string>;
     requireHiddenInput(): void;
     askHidden(question: string): Promise<string>;
-    show(lines: readonly string[]): void;
+    show(lines: readonly string[], data?: Readonly<Record<string, unknown>>): void;
   }): Promise<Outcome>;
 }
 
@@ -213,13 +219,17 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
           ask: (question) => ask(io, prompt(question)),
           requireHiddenInput: () => requireHiddenInput(io.input),
           askHidden: (question) => askHidden(io, prompt(question)),
-          show: (lines) => {
-            if (json) return writeLine(io.err, JSON.stringify({ lines }));
+          show: (lines, data) => {
+            if (json) return writeLine(io.err, JSON.stringify({ lines, ...data }));
             for (const line of lines) writeLine(io.err, line);
           },
         });
         switch (outcome.status) {
           case "ok":
+            if (outcome.pager && !json)
+              io.out.on("error", (error: NodeJS.ErrnoException) => {
+                if (error.code !== "EPIPE") throw error;
+              });
             if (json) writeLine(io.out, JSON.stringify(outcome.data));
             else writeBlock(io.out, outcome.text);
             break;

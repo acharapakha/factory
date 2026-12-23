@@ -1,0 +1,10 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "approvalId": "appr-1",
+    "scopeDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "state": "unknown"
+  },
+  "projectId": "proj-2",
+  "rejectedBy": "ref-in-project"
+}

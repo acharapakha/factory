@@ -170,6 +170,13 @@ export async function fixture(overrides: Partial<ShipSource> = {}) {
     amendments: [],
     justifications: [],
     actor: { actorId: "gate", instanceId: "instance", kind: "service" },
+    critical: {
+      files: [{ path: "src/a.ts", change: "changed" }],
+      paths: [],
+      ownSources: ["text"],
+      ticketNamed: [],
+      takenBack: false,
+    },
     evidence: [
       {
         variant: "diff",

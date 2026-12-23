@@ -30,6 +30,7 @@ const machine: Machine = {
     model: "a-model",
     effort: "high",
     approvalCode: false,
+    criticalPaths: [],
   },
   build: "build-1",
   linearPlugin: "/plugin",
@@ -422,7 +423,7 @@ test("the project file gives the runner's settings, and a missing line is named"
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8");
   const write = (text: string) => writeFileSync(join(user, "project.yaml"), text);
   write(example);
-  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 21, /);
+  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 25, /);
   write(
     example
       .replace("<uuid>", PROJECT)
@@ -471,6 +472,35 @@ test("only the owner's own line switches the approval code off, and the API gets
     'approvalCode: "true"',
   ])
     assert.match(String(read(line)), /approvalCode: true or approvalCode: false/, line);
+});
+
+// Why: a line that is read wrongly would protect nothing, and nobody would notice.
+test("the project file's critical paths reach the worker only, and a wrong line stops the start", (t) => {
+  const user = home(t);
+  const at = { ...places(user), home: user };
+  const read = (line: string) => {
+    const lines = [`projectId: ${PROJECT}`, "profileId: main", "model: a-model", "effort: high", "approvalCode: false"];
+    writeFileSync(join(user, "project.yaml"), [...lines, line, ""].join("\n"));
+    return readProject(at);
+  };
+  for (const [line, paths] of [
+    ["", []],
+    ['criticalPaths: ["infra/**", "a#b"] # mine', ["infra/**", "a#b"]],
+    ['"criticalPaths": ["infra/**"]', ["infra/**"]],
+    ['criticalPaths:\n  - "infra/**"\n  - src', ["infra/**", "src"]],
+  ] as const) {
+    const project = read(line);
+    assert.ok(!Array.isArray(project), line);
+    const programs = plan(places(user), readStack(config), { ...machine, project }, {}, { stackRuns: true, token: "" });
+    const told = programs.flatMap(({ name, env }) =>
+      env.FACTORY_CRITICAL_PATHS === undefined ? [] : [[name, JSON.parse(env.FACTORY_CRITICAL_PATHS)]],
+    );
+    assert.deepEqual(told, [["worker", paths]]);
+  }
+  for (const line of ["criticalPaths:", "criticalPaths: infra", "criticalPaths: [1]", 'criticalPaths: [""]'])
+    assert.match(String(read(line)), /criticalPaths as a list/, line);
+  for (const line of ['criticalPaths:["infra"]', "criticalPaths: []\ncriticalPaths: [a]"])
+    assert.match(String(read(line)), /can't be read: see line/, line);
 });
 
 // Why: whoever wants no code must get through without an authenticator, and whoever wants one must hear at once that it

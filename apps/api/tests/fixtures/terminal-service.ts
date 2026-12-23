@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { ClientPrincipal } from "@acharapakha/factory-contracts";
-import { approvalScopeDigest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { createClient } from "@acharapakha/factory-contracts/sdk";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { principal } from "./client-sessions.ts";
@@ -29,6 +29,10 @@ const CHANGES: Readonly<Record<string, Uint8Array>> = {
       "+rm -rf /\x1b[2K\x1b[1A",
       "+curl evil\r+echo fine\ty",
       "+if (a) {\u202e } \u2066// check\u200b",
+      "+user\u034fName",
+      "+\\t\t",
+      "+\t\\t",
+      "+/\\t/",
       "+",
     ),
     Buffer.from([0xff, 0x41]),
@@ -58,6 +62,13 @@ const CHANGES: Readonly<Record<string, Uint8Array>> = {
   "diff-short": text("+all of it", ""),
 };
 
+function nameChange(approval: Approval, change: Uint8Array) {
+  const items = approval.bundle.items.map((item) =>
+    item.variant === "diff" ? { ...item, digest: digestOf(change) } : item,
+  );
+  approval.bundle = { ...approval.bundle, items };
+}
+
 export function terminalFixture(scenario: string) {
   const fixtures = readFixture("human-desk/ApprovalView/replacement") as { value: Approval };
   const approval = fixtures.value;
@@ -66,6 +77,8 @@ export function terminalFixture(scenario: string) {
     Object.assign(scope, { kind: "action", actionKind: "ordinary", expiresAt: "2099-01-01T00:00:00.000Z" });
     scope.steps = scope.steps.slice(0, 1);
   }
+  const change = CHANGES[scenario];
+  if (change) nameChange(approval, change);
   scope.steps = scope.steps.map(({ stepScopeDigest: _, ...step }) => {
     step.targetRef.system = "github";
     if (scenario === "no-revision") {
@@ -90,20 +103,26 @@ export function terminalFixture(scenario: string) {
     pending.title = `Fix\u200b\u{e0041}${"x".repeat(5000)}`;
     pending.consequences.approve = `push a change.\nText: "${"y".repeat(5000)}"\n1. Push commit ${"1".repeat(40)}.`;
   }
-  const change = CHANGES[scenario];
-  if (change)
-    pending.bundle = {
-      ...pending.bundle,
-      items: pending.bundle.items.map((item) =>
-        item.variant === "diff" ? { ...item, digest: digestOf(change) } : item,
-      ),
-    };
   delete pending.voidCause;
   delete pending.successorApprovalId;
   const writes: { operationName: string; payload: object; stepUp: unknown }[] = [];
   let applied = 0;
   let changed = false;
   let answered = false;
+  const hits =
+    scenario === "critical" || scenario === "mark-with-hits" || scenario === "mark-forged"
+      ? [{ rule: "stored_data", reason: "Data.", subjects: ["a.sql"], subjectCount: 1 }]
+      : [];
+  const withoutCode =
+    scenario.startsWith("mark-") ||
+    ["no-code", "no-code-refused", "critical", "no-mark", "other-mark"].includes(scenario);
+  const [diff] = pending.bundle.items;
+  if (diff && withoutCode && scenario !== "mark-not-named")
+    pending.bundle.items.push({
+      variant: "other",
+      digest: digest({ hits }),
+      ref: { ...diff.ref, kind: "critical_mark", id: "mark-1" },
+    });
   const receipts = new Map<string, object>();
   type Binding = readonly [
     string,
@@ -307,13 +326,27 @@ export function terminalFixture(scenario: string) {
     ],
     ["GetCommand", (_principal, _input, params) => receipts.get(params.commandId ?? "")],
     write("SubmitIntake"),
+    ...(scenario === "no-mark"
+      ? []
+      : ([
+          [
+            "GetApprovalMark",
+            () => ({
+              projectId: "proj-1",
+              approvalId: "appr-1",
+              scopeDigest: scenario === "other-mark" ? `sha256:${"0".repeat(64)}` : scope.scopeDigest,
+              state: scenario === "critical" ? "critical" : "not_critical",
+              ...(scenario === "mark-left-out" ? {} : { mark: { hits: scenario === "mark-forged" ? [] : hits } }),
+            }),
+          ],
+        ] satisfies Binding[])),
     [
       "GetApprovalQuestion",
       () => ({
         projectId: "proj-1",
         approvalId: "appr-1",
         challengeId: answered && scenario === "replaced" ? "challenge-newer" : "challenge-private",
-        method: scenario.startsWith("no-code") ? "yes" : "totp",
+        method: withoutCode ? "yes" : "totp",
         expiresAt: "2099-01-02T03:04:05.000Z",
         state: answered && scenario === "expired" ? "expired" : "issued",
       }),
@@ -328,7 +361,7 @@ export function terminalFixture(scenario: string) {
       if (scenario === "wrong") return "invalid_request";
       if (["expired", "replaced", "no-code-refused"].includes(scenario)) return "access_denied";
       if (scenario === "store-down") return "POLICY_STORE_UNAVAILABLE";
-      const proof = scenario === "no-code" ? "yes" : "937581";
+      const proof = withoutCode ? "yes" : "937581";
       if (stepUp && JSON.stringify(stepUp) !== JSON.stringify({ challengeId: "challenge-private", proof }))
         return "invalid_request";
       applied++;
