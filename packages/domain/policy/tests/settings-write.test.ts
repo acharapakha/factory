@@ -331,8 +331,7 @@ test("a command the contract does not accept is refused as a whole", () => {
     ["null widen map", raw('{"policy.widen.{ruleId}":null}')],
     ["widen map as a list", raw('{"policy.widen.{ruleId}":[]}')],
     ["widen map as a string", raw('{"policy.widen.{ruleId}":"none"}')],
-    ["non-boolean token flag", raw('{"auth.allow_token_in_sandbox.claude":"true"}', "user")],
-    ["token flag at machine layer", raw('{"auth.allow_token_in_sandbox.claude":true}', "machine")],
+    ["non-boolean hosted decisions flag", raw('{"decide.hosted.enabled":"true"}', "user")],
     ["hosted decisions flag at machine layer", raw('{"decide.hosted.enabled":true}', "machine")],
     ["unset deny list", raw('{"policy.hard_deny":null}', "session")],
     ["patch is a list", raw("[]")],
@@ -396,10 +395,10 @@ test("removing or narrowing a delta that a stored widened value relies on is a l
   assert.deepEqual(checkSettingsWrite(dropOther, wide), preset, "an unknown value below");
 });
 
-// Why: letting an agent read a provider token is an owner decision; the grant must cite it, whether the write sets the
-// flag or unsets it onto a lower layer that has it on, and a grant that lacks any part proves nothing.
-test("a token flag write needs a complete grant with its citation", () => {
-  const KEY = "auth.allow_token_in_sandbox.claude";
+// Why: turning on hosted decisions is an owner decision; the grant must cite it, whether the write sets the flag or
+// unsets it, and a grant that lacks any part proves nothing.
+test("a hosted decisions write needs a complete grant with its citation", () => {
+  const KEY = "decide.hosted.enabled";
   const grant = { ...GRANT, keys: [KEY] };
   const below = { [KEY]: false };
   for (const value of ["true", "null"]) {

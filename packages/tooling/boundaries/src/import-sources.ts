@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Identifier, Node, SourceFile } from "typescript/ast";
+import type { EntityName, Expression, Identifier, Node, SourceFile } from "typescript/ast";
 import { SyntaxKind } from "typescript/ast";
 import {
+  isAsExpression,
   isCallExpression,
   isClassDeclaration,
   isElementAccessExpression,
@@ -11,21 +12,32 @@ import {
   isFunctionDeclaration,
   isIdentifier,
   isImportDeclaration,
+  isImportTypeNode,
+  isLiteralTypeNode,
   isMetaProperty,
   isNamedExports,
   isNamedImports,
+  isNonNullExpression,
   isNoSubstitutionTemplateLiteral,
+  isObjectBindingPattern,
+  isParenthesizedExpression,
+  isParenthesizedTypeNode,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isPropertyDeclaration,
   isPropertySignatureDeclaration,
+  isQualifiedName,
+  isSatisfiesExpression,
   isStringLiteral,
+  isTypeAliasDeclaration,
+  isTypeQueryNode,
+  isTypeReferenceNode,
   isVariableStatement,
 } from "typescript/ast/is";
 import { API } from "typescript/sync";
 import type { CharterFrontMatter } from "./charter.ts";
 import type { Finding } from "./checks.ts";
-import { compositionFile, privilegedImport } from "./import-graph.ts";
+import { compositionFile, type Edge, privilegedImport, TEST } from "./import-graph.ts";
 import { packagesOf, type Unit, unitAt } from "./workspace.ts";
 
 /**
@@ -217,6 +229,146 @@ function reexportsDatabase(source: SourceFile, db: string): boolean {
   );
 }
 
+const exported = (statement: Node): boolean =>
+  isVariableStatement(statement) || isTypeAliasDeclaration(statement)
+    ? (statement.modifiers ?? []).some((m) => m.kind === SyntaxKind.ExportKeyword)
+    : false;
+
+/**
+ * The modules a file passes names on from: `export … from`, and an imported name it exports
+ * again, as itself or through a plain alias. Anything built from the name is the file's own.
+ */
+function passedOn(source: SourceFile): Set<string> {
+  const passed = new Set<string>();
+  /** Imported local name → its module. */
+  const origin = new Map<string, string>();
+  /** Local name → the name it is a plain alias of. */
+  const alias = new Map<string, string>();
+  const namespaces = new Set<string>();
+  const out: string[] = [];
+  /** The name an expression stands for: `x`, or `ns` for `ns.x` of a namespace import. */
+  const named = (node: Expression): string | undefined => {
+    if (isParenthesizedExpression(node) || isAsExpression(node)) return named(node.expression);
+    if (isSatisfiesExpression(node) || isNonNullExpression(node)) return named(node.expression);
+    if (isIdentifier(node)) return node.text;
+    if (!isPropertyAccessExpression(node) || !isIdentifier(node.expression)) return undefined;
+    return namespaces.has(node.expression.text) ? node.expression.text : undefined;
+  };
+  const leftmost = (name: EntityName): string => (isQualifiedName(name) ? leftmost(name.left) : name.text);
+
+  for (const statement of source.statements) {
+    if (isImportDeclaration(statement) && isStringLiteral(statement.moduleSpecifier)) {
+      const specifier = statement.moduleSpecifier.text;
+      const clause = statement.importClause;
+      if (clause?.name) origin.set(clause.name.text, specifier);
+      const bindings = clause?.namedBindings;
+      if (bindings === undefined) continue;
+      if (isNamedImports(bindings)) for (const each of bindings.elements) origin.set(each.name.text, specifier);
+      else {
+        origin.set(bindings.name.text, specifier);
+        namespaces.add(bindings.name.text);
+      }
+    } else if (isExportDeclaration(statement)) {
+      const { exportClause: clause, moduleSpecifier: from } = statement;
+      const names = clause !== undefined && isNamedExports(clause) ? clause.elements : undefined;
+      if (from !== undefined && isStringLiteral(from)) {
+        if (names === undefined || names.length > 0) passed.add(from.text);
+      } else for (const each of names ?? []) out.push((each.propertyName ?? each.name).text);
+    } else if (isExportAssignment(statement)) {
+      const name = named(statement.expression);
+      if (name !== undefined) out.push(name);
+    } else if (isVariableStatement(statement)) {
+      for (const { name, initializer } of statement.declarationList.declarations) {
+        if (initializer === undefined) continue;
+        const target = named(initializer);
+        const locals: string[] = [];
+        if (isIdentifier(name)) locals.push(name.text);
+        // `const { x } = ns` takes names out of a namespace import.
+        else if (isObjectBindingPattern(name) && target !== undefined && namespaces.has(target))
+          for (const each of name.elements) if (each.name && isIdentifier(each.name)) locals.push(each.name.text);
+        for (const local of locals) {
+          if (target !== undefined) alias.set(local, target);
+          if (exported(statement)) out.push(local);
+        }
+      }
+    } else if (isTypeAliasDeclaration(statement)) {
+      const { name } = statement;
+      let { type } = statement;
+      while (isParenthesizedTypeNode(type)) type = type.type;
+      if (isTypeReferenceNode(type)) alias.set(name.text, leftmost(type.typeName));
+      else if (isTypeQueryNode(type)) alias.set(name.text, leftmost(type.exprName));
+      else if (isImportTypeNode(type) && isLiteralTypeNode(type.argument) && isStringLiteral(type.argument.literal))
+        origin.set(name.text, type.argument.literal.text);
+      if (exported(statement)) out.push(name.text);
+    }
+  }
+  for (let name of out) {
+    const seen = new Set<string>();
+    while (!origin.has(name) && !seen.has(name)) {
+      seen.add(name);
+      name = alias.get(name) ?? name;
+    }
+    const specifier = origin.get(name);
+    if (specifier !== undefined) passed.add(specifier);
+  }
+  return passed;
+}
+
+/**
+ * What a test reaches through helpers. From the files it imports, names passed on are followed
+ * through files of its package outside `src/`, up to the first file under `src/` or one the test
+ * may import. The finding names the test that started the chain.
+ */
+function testsThroughHelpers(context: SourceContext, parse: (path: string) => SourceFile): Finding[] {
+  const { units, edges, reported, testMayImport } = context;
+  const next = new Map<string, Edge[]>();
+  for (const edge of edges) {
+    const from = next.get(edge.from);
+    if (from === undefined) next.set(edge.from, [edge]);
+    else from.push(edge);
+  }
+  const cache = new Map<string, Set<string>>();
+  const forwards = (file: string): Set<string> => {
+    const known = cache.get(file) ?? (CODE.test(file) ? passedOn(parse(file)) : new Set<string>());
+    cache.set(file, known);
+    return known;
+  };
+  const findings: Finding[] = [];
+  for (const test of next.keys()) {
+    const unit = unitAt(units, test);
+    if (unit === undefined || !TEST.test(test.slice(unit.dir.length + 1))) continue;
+    // Files followed or reported, so a cycle of helpers ends and each target is reported once.
+    const seen = new Set([test]);
+    const chains: string[][] = [[test]];
+    // The queue grows while it is read: breadth first, so a finding shows a shortest chain.
+    for (const chain of chains) {
+      const file = chain.at(-1) ?? test;
+      for (const { to, specifier, unresolved } of next.get(file) ?? []) {
+        if (seen.has(to) || unresolved || !to.startsWith(`${unit.pkg.dir}/`) || to.includes("/node_modules/")) continue;
+        // The test itself may use what it imports in any way; a helper counts for what it passes on.
+        if (file !== test && !forwards(file).has(specifier)) continue;
+        if (testMayImport(unit, test, to)) continue;
+        const owner = unitAt(units, to);
+        if (owner === undefined || !to.startsWith(`${owner.dir}/src/`)) {
+          seen.add(to);
+          chains.push([...chain, to]);
+          continue;
+        }
+        // A direct import, or a helper that is test code itself, is already reported.
+        if (owner !== unit || file === test || reported.has(`${file}\0${to}`)) continue;
+        seen.add(to);
+        findings.push({
+          check: "C3",
+          rule: "tests-through-entry-points",
+          file: test,
+          detail: `reaches ${to} through ${chain.slice(1).join(" → ")}. Tests import their unit through its entry points like any caller, helpers included`,
+        });
+      }
+    }
+  }
+  return findings;
+}
+
 /** What the source checks read. */
 interface SourceContext {
   readonly root: string;
@@ -226,19 +378,31 @@ interface SourceContext {
   readonly files: readonly string[];
   /** Files that runtime code imports, directly or not: a script among them is checked like source. */
   readonly imported: ReadonlySet<string>;
+  /** Every import, as both the runtime and the type checker's views resolve it. */
+  readonly edges: readonly Edge[];
+  /** `from\0to` of every edge the dependency-cruiser rules already reported. */
+  readonly reported: ReadonlySet<string>;
+  /** Whether a test may import this file of its unit: an exported one, or one its exception names. */
+  readonly testMayImport: (unit: Unit, test: string, target: string) => boolean;
 }
 
 /** C3's source-level findings. Starts the TypeScript compiler process once and closes it. */
-export function checkSources({ root, units, charters, files, imported }: SourceContext): Finding[] {
+export function checkSources(context: SourceContext): Finding[] {
+  const { root, units, charters, files, imported } = context;
   const findings: Finding[] = [];
   const add = (rule: Finding["rule"], file: string, detail: string): void => {
     findings.push({ check: "C3", rule, file, detail });
   };
   const api = new API({ cwd: root });
   try {
+    // Kept: the helper walk reads files again, and the generated ones are large.
+    const parsed = new Map<string, SourceFile>();
     const parse = (path: string): SourceFile => {
+      const known = parsed.get(path);
+      if (known !== undefined) return known;
       const retained = api.createSourceFile(path, readFileSync(join(root, path), "utf8"));
       retained.dispose();
+      parsed.set(path, retained.sourceFile);
       return retained.sourceFile;
     };
 
@@ -319,6 +483,8 @@ export function checkSources({ root, units, charters, files, imported }: SourceC
           "exports a type, an export list, a re-export or a default, any of which could pass the co-write transaction type on. Export only the activity's functions, classes and constants",
         );
     }
+
+    findings.push(...testsThroughHelpers(context, parse));
   } finally {
     api.close();
   }

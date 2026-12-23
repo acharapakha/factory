@@ -26,7 +26,6 @@ export function dockerRuntime(input: DockerRuntimeOptions): Outcome<ContainerRun
       connector: "container-docker",
       isolation: "oci_container",
       isolatedGateway: true,
-      selectivePathUnmask: true,
       seccomp: true,
       appArmor: true,
       exec: true,

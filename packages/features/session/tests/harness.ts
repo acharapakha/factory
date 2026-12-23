@@ -268,7 +268,12 @@ export class Lab {
   async open() {
     this.env = await TestWorkflowEnvironment.createTimeSkipping();
     const workflowsPath = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
-    this.bundle = await bundleWorkflowCode({ workflowsPath, workflowInterceptorModules: [workflowsPath] });
+    this.bundle = await bundleWorkflowCode({
+      workflowsPath,
+      workflowInterceptorModules: [workflowsPath],
+      // Every worker parses the source map. Without the sources' text it is much smaller, and still names file and line.
+      webpackConfigHook: (config) => ({ ...config, devtool: "inline-nosources-source-map" }),
+    });
   }
   handle(f: ReturnType<typeof fixture>) {
     return this.env.client.workflow.getHandle(`run/${f.start.runId}`);

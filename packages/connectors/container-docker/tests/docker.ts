@@ -13,19 +13,13 @@ import {
   type EngineResponse,
   httpTransport,
 } from "@acharapakha/factory-connectors/container-docker";
-import type {
-  ContainerRuntime,
-  ContainerScope,
-  SandboxCreateSpec,
-  SandboxProfileClass,
-} from "@acharapakha/factory-ports/container-runtime";
+import type { ContainerRuntime, ContainerScope, SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
 import type { ExpectedMount } from "@acharapakha/factory-ports/container-runtime/conformance";
 
 const profileDir = resolve(import.meta.dirname, "../../../../images/sandbox-base");
 export const socketPath =
   process.env.DOCKER_HOST?.replace(/^unix:\/\//, "") ??
   (process.platform === "darwin" ? join(homedir(), ".orbstack/run/docker.sock") : "/var/run/docker.sock");
-const localImage = (name: SandboxProfileClass) => ({ tag: `${name}:local` });
 
 export async function daemon(method: EngineRequest["method"], path: string, body?: unknown): Promise<unknown> {
   const reply = await httpTransport({ socketPath, method, path, ...(body !== undefined && { body }) });
@@ -123,10 +117,7 @@ export async function docker(options: Partial<DockerRuntimeOptions> = {}) {
     imagePolicy: {
       mode: "local_dev",
       localTrustedImages: {
-        "sandbox-base": localImage("sandbox-base"),
-        "sandbox-agy": localImage("sandbox-agy"),
-        "sandbox-claude": localImage("sandbox-claude"),
-        "sandbox-codex": localImage("sandbox-codex"),
+        "sandbox-base": { tag: "sandbox-base:local" },
       },
     },
     ...options,

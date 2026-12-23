@@ -22,6 +22,7 @@ Gives every run its own copy of the repository, an empty home and an empty skill
 
 - `workspaceClone({ dataRoot })` returns the port's `Workspace`. `dataRoot` is the folder the container connector mounts from.
 - `showsText(repository, branch, textFile)` says whether the one line in that file stands in a commit or a file of the branch. Setup asks it for the address of the owner's account, which no agent may be shown.
+- `remove` also deletes the run's own folder once nothing else is in it.
 
 ## Threat model
 

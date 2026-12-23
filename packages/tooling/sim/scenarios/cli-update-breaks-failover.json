@@ -114,7 +114,6 @@
       "e": "cred_probe_passed",
       "expect": "healthy",
       "g": {
-        "disabled": false,
         "degraded_behaviour": false,
         "down": false,
         "recovering": false,
@@ -127,7 +126,7 @@
     {
       "text": "No new session on a CLI build that has not passed the self-test",
       "verdict": "holds (guard)",
-      "why": "runB is on the fallback. `attempt_started` and `resume_explicit` carry `provider_eligible`; schedulable = health `healthy` ∧ probe in {isolated, readable_compensated under its open condition}"
+      "why": "runB is on the fallback. `attempt_started` and `resume_explicit` carry `provider_eligible`; schedulable = health `healthy` ∧ probe `isolated`"
     },
     {
       "text": "An adapter failure is never the task's failure and consumes no loop cap",

@@ -46,9 +46,6 @@ export interface ProviderHealthFacts extends Attempt {
   // Self-test and credential evidence apply only to this registration.
   readonly selfTest: number | "failed" | null;
   readonly probe: "unprobed" | CredentialProbeVerdict;
-  readonly exceptionEnabled: boolean;
-  readonly authRevision: number;
-  readonly liveExceptionSession: boolean;
   readonly contained: boolean;
   // Retain the last generation of closed subjects to prevent reuse.
   readonly problems: readonly Problem[];
@@ -63,8 +60,8 @@ export type ProviderHealthState = (Subject & { readonly tag: "unregistered" }) |
  * generation before a pass can count. A failure can itself announce a newer attempt.
  * Incident generations increase per kind and ID across registrations. Each outage
  * starts at recovery attempt 1. Only a failed ramp advances the attempt.
- * Window IDs include the account and window kind. Report readable evidence as a
- * pass even before authorization. Only owner events change authorization.
+ * Window IDs include the account and window kind. Report a login that an agent
+ * can read as a failure.
  */
 export type ProviderHealthEvent = Subject &
   (
@@ -85,16 +82,10 @@ export type ProviderHealthEvent = Subject &
     | EachType<"circuit_open" | "sustained_errors", Incident>
     | Recovery
     | EachType<"limit_burst" | "window_reset", Window>
-    | EachType<"owner_exception_enabled", { readonly authRevision: number }>
-    | EachType<"owner_exception_revoked", { readonly authRevision: number; readonly live?: boolean }>
   );
 
 export type ProviderHealthEffect = Subject &
-  (
-    | { readonly type: "withdraw_selection" }
-    | { readonly type: "contain_provider"; readonly reason: "contained" }
-    | { readonly type: "fence_affected_runs"; readonly reason: "revoked" }
-  );
+  ({ readonly type: "withdraw_selection" } | { readonly type: "contain_provider"; readonly reason: "contained" });
 
 export type ProviderHealthRejection = "invalid_transition" | "late_completion";
 const invalid = "invalid_transition";
@@ -111,9 +102,7 @@ export function createProviderHealth(provider: Id, machineId: Id): ProviderHealt
 function healthTag(f: ProviderHealthFacts): RegisteredTag {
   const open = (kind: Kind, phase: Problem["phase"] = "open") =>
     f.problems.some((p) => p.kind === kind && p.phase === phase);
-  const eligible =
-    f.probe === "isolated" ||
-    (f.probe === "readable_compensated" && f.exceptionEnabled === true && generation(f.authRevision));
+  const eligible = f.probe === "isolated";
   if (f.probe !== "unprobed" && !eligible) return "disabled";
   if (open("incompatibility") && f.selfTest !== null) return "degraded_incompatible";
   if (!eligible || f.selfTest !== f.registrationGeneration) return "unverified";
@@ -134,9 +123,7 @@ function register(s: ProviderHealthState, e: Attempt): Update {
     if (e.probeGeneration <= s.probeGeneration) return invalid;
   }
   return {
-    ...(s.tag === "unregistered"
-      ? { problems: [], authRevision: 0, exceptionEnabled: false, liveExceptionSession: false }
-      : s),
+    ...(s.tag === "unregistered" ? { problems: [] } : s),
     tuple: { ...e.tuple },
     registrationGeneration: e.registrationGeneration,
     probeGeneration: e.probeGeneration,
@@ -195,18 +182,6 @@ function update(s: Registered, e: Exclude<ProviderHealthEvent, { type: "adapter_
     case "probe_succeeded":
     case "ramp_passed":
       return problem(s, "outage", e.incidentId, e.incidentGeneration, e);
-    case "owner_exception_enabled":
-    case "owner_exception_revoked": {
-      if (!generation(e.authRevision)) return invalid;
-      const enabled = e.type === "owner_exception_enabled";
-      if (e.authRevision < s.authRevision || (enabled && e.authRevision === s.authRevision)) return stale;
-      return {
-        ...s,
-        authRevision: e.authRevision,
-        exceptionEnabled: enabled,
-        liveExceptionSession: !enabled && e.live === true ? false : s.liveExceptionSession,
-      };
-    }
   }
 
   if (
@@ -244,10 +219,8 @@ function update(s: Registered, e: Exclude<ProviderHealthEvent, { type: "adapter_
       return { ...s, probeGeneration: e.probeGeneration, probe: "failed", contained: true };
     case "self_test_and_probe_passed":
     case "cred_probe_passed":
-      if (e.probeGeneration !== s.probeGeneration || (e.probe !== "isolated" && e.probe !== "readable_compensated"))
-        return invalid;
+      if (e.probeGeneration !== s.probeGeneration || e.probe !== "isolated") return invalid;
       if (s.probe === "failed") return stale;
-      if (s.probe !== "unprobed" && s.probe !== e.probe) return invalid;
       return {
         ...s,
         probe: e.probe,
@@ -280,9 +253,6 @@ export const providerHealthTransition: Transition<
     (!isProbeTuple(state.tuple) ||
       !generation(state.registrationGeneration) ||
       !generation(state.probeGeneration) ||
-      !(state.authRevision === 0 || generation(state.authRevision)) ||
-      typeof state.exceptionEnabled !== "boolean" ||
-      typeof state.liveExceptionSession !== "boolean" ||
       typeof state.contained !== "boolean" ||
       !Array.isArray(state.problems) ||
       !state.problems.every(
@@ -313,15 +283,9 @@ export const providerHealthTransition: Transition<
   const effects: ProviderHealthEffect[] = [];
   if ((state.tag === "healthy" && tag !== "healthy") || (state.tag !== "disabled" && tag === "disabled"))
     effects.push({ ...subject, type: "withdraw_selection" });
-  if (state.tag !== "unregistered") {
-    if (facts.contained && !state.contained)
-      effects.push({ ...subject, type: "contain_provider", reason: "contained" });
-    if (state.liveExceptionSession && !facts.liveExceptionSession)
-      effects.push({ ...subject, type: "fence_affected_runs", reason: "revoked" });
-  }
-  const liveExceptionSession =
-    facts.liveExceptionSession || (facts.exceptionEnabled && facts.probe === "readable_compensated");
-  return ok({ state: { ...facts, ...subject, tag, liveExceptionSession }, effects });
+  if (state.tag !== "unregistered" && facts.contained && !state.contained)
+    effects.push({ ...subject, type: "contain_provider", reason: "contained" });
+  return ok({ state: { ...facts, ...subject, tag }, effects });
 };
 
 /** Input order is authoritative. Discard late deliveries at the point of application.

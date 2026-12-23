@@ -24,7 +24,7 @@ const TUPLE_2: ProbeTuple = {
   config: "sha256:cfg-1",
 };
 
-// Why: a probe records one of the three verdicts for the exact runtime tuple and probe generation it started on,
+// Why: a probe records one of the two verdicts for the exact runtime tuple and probe generation it started on,
 // an exact repeat of that verdict is a no-op, and material_change from any verdict resets to unprobed while
 // preserving the probe generation counter so earlier results stay stale.
 test("probe lifecycle reaches each verdict, treats exact repeats as no-ops, and resets to unprobed on a material change", () => {
@@ -37,10 +37,6 @@ test("probe lifecycle reaches each verdict, treats exact repeats as no-ops, and 
     [
       { type: "result_isolated", tuple: TUPLE_1, probeGeneration: 1, evidenceRef: "ev-iso" },
       { tag: "isolated", tuple: TUPLE_1, probeGeneration: 1, evidenceRef: "ev-iso" },
-    ],
-    [
-      { type: "result_readable", tuple: TUPLE_1, probeGeneration: 1, evidenceRef: "ev-read" },
-      { tag: "readable_compensated", tuple: TUPLE_1, probeGeneration: 1, evidenceRef: "ev-read" },
     ],
     [
       { type: "result_failed", tuple: TUPLE_1, probeGeneration: 1, evidenceRef: "ev-fail" },
@@ -75,7 +71,6 @@ test("a material change during a probe moves to the new tuple and discards old r
   const probingNew = accept(credentialProbeTransition, unprobedNew, { type: "probe_started", tuple: TUPLE_2 }).state;
   const staleEvents: readonly CredentialProbeEvent[] = [
     { type: "result_isolated", tuple: TUPLE_1, probeGeneration: 1, evidenceRef: "ev-old" },
-    { type: "result_readable", tuple: TUPLE_1, probeGeneration: 1, evidenceRef: "ev-old" },
     { type: "result_failed", tuple: TUPLE_1, probeGeneration: 1 },
   ];
   for (const current of [unprobedNew, probingNew]) {
@@ -127,20 +122,18 @@ test("a material change during a probe moves to the new tuple and discards old r
   });
 });
 
-// Why: missing evidence, timeouts and inconclusive probe runs must fail closed; an isolated or readable result
+// Why: missing evidence, timeouts and inconclusive probe runs must fail closed; an isolated result
 // without an evidence reference cannot authorize admission.
 test("missing evidence, timeouts and inconclusive probe runs fail closed", () => {
   assert.deepEqual(
     probeOutcomeEvent({ tuple: TUPLE_1, probeGeneration: 1, outcome: "isolated", evidenceRef: "ev-1" }),
     { type: "result_isolated", tuple: TUPLE_1, probeGeneration: 1, evidenceRef: "ev-1" },
   );
-  assert.deepEqual(
-    probeOutcomeEvent({ tuple: TUPLE_1, probeGeneration: 2, outcome: "readable_compensated", evidenceRef: "ev-2" }),
-    { type: "result_readable", tuple: TUPLE_1, probeGeneration: 2, evidenceRef: "ev-2" },
-  );
+  // An outcome that only an older sender knows is no pass either.
+  const readable = JSON.parse('"readable_compensated"') as "isolated";
   for (const bad of [
     { tuple: TUPLE_1, probeGeneration: 1, outcome: "isolated" as const },
-    { tuple: TUPLE_1, probeGeneration: 1, outcome: "readable_compensated" as const, evidenceRef: "" },
+    { tuple: TUPLE_1, probeGeneration: 1, outcome: readable, evidenceRef: "ev-2" },
     { tuple: TUPLE_1, probeGeneration: 1, outcome: "timeout" as const, evidenceRef: "ev-3" },
     { tuple: TUPLE_1, probeGeneration: 1, outcome: "inconclusive" as const, evidenceRef: "ev-4" },
     { tuple: TUPLE_1, probeGeneration: 1, outcome: "failed" as const },
