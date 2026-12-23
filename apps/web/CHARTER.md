@@ -33,7 +33,7 @@ Every command on a page is made in `src/page/commands.ts`. It takes nothing but 
 
 `src/page/card-lines.ts` lists the lines of a request that are harmless. Every other line of the factory stands in the box that the owner reads before a decision. `scripts/board-words.test.ts` holds the list against the code that writes the lines.
 
-`src/change-text.ts` is the terminal's own file, copied, because a client app may not import another app. A test keeps the two the same.
+`src/change-text.ts` and `src/page/reason-text.ts` are the terminal's own files, copied, because a client app may not import another app. A test keeps them the same.
 
 ## Interface
 

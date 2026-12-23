@@ -1,0 +1,135 @@
+/** What a stored reason means for the owner. The code itself is always shown with it. */
+const REASONS = new Map<string, string>([
+  // Why an item ended.
+  ["ci_wait_exhausted", "The time for the checks and the merge was over. Nothing was merged."],
+  ["ci_never_started", "No check ever appeared for this commit. Nothing was merged. Does the repository run CI?"],
+  [
+    "ci_check_missing",
+    "A check that the merge needs never came or never passed, or came from another app than the one that has to report it. Nothing was merged.",
+  ],
+  ["ci_only_skipped", "No check passed: all were skipped or neutral. Nothing was merged."],
+  [
+    "host_unreadable",
+    "The code host could not be read until the time was up. Check the connection and the login's rights.",
+  ],
+  [
+    "merge_refused",
+    "The code host refused the merge, and no failed check or moved branch was found that explains it. Check the repository's merge rules and the rights of the login that the factory uses there.",
+  ],
+  [
+    "access_withdrawn",
+    "The item no longer had the right to merge, for example because it was paused just before. Nothing was merged. Start the ticket again.",
+  ],
+  [
+    "policy_changed",
+    "The project's settings changed after you approved, so your approval no longer counted. Nothing was merged. Start the ticket again and approve the new request.",
+  ],
+  [
+    "approval_outdated",
+    "The change, its pull request or the approval was no longer as you approved it, so the factory stopped. Look at the pull request before you start the ticket again.",
+  ],
+  ["ci_failed", "CI failed. Nothing was merged."],
+  [
+    "base_moved",
+    "The target branch has moved since the work began, so the change no longer fits it. Nothing was merged. Start the ticket again.",
+  ],
+  [
+    "head_moved",
+    "The target branch has moved since the work began, or somebody changed the pushed code. Nothing was merged. Start the ticket again.",
+  ],
+  ["nothing_to_ship", "The work left no commit to ship."],
+  ["no_change_summary", "The agent ended without a stored change."],
+  ["rejected", "You rejected the change. Nothing was merged."],
+  ["approval_expired", "The approval expired before it was answered."],
+  ["approval_lost_midway", "The approval was withdrawn after shipping had begun."],
+  ["approval_mismatch", "The stored approval was not the one that was asked for."],
+  ["approval_reused", "An approval that was already used came back. Nothing more was sent."],
+  ["approval_scope_incomplete", "The approval did not cover every step of shipping."],
+  ["no_approval", "The change would have shipped without asking you, so it was stopped."],
+  ["approval_voided_repeatedly", "The approval lost its validity too often."],
+  ["approvals_exhausted", "The item asked for too many approvals."],
+  ["ship_not_planned", "The change could not be planned for shipping."],
+  ["proposal_not_allowed", "The project's rules do not allow this change to ship."],
+  ["gate_not_assessed", "The factory's own check of the change gave no answer."],
+  ["inputs_unbound", "The facts for the approval were incomplete or did not fit together."],
+  ["merge_forbidden", "This kind of work must not be merged."],
+  ["unsupported_gate_kind", "The factory can't do the check this step needs."],
+  ["validation_failed", "The change did not pass its validation."],
+  ["contract_unamended", "The change touches contract tests that nobody agreed to change."],
+  ["out_of_scope", "The change touches files outside the agreed scope."],
+  ["acceptance_not_recorded", "The change was merged, but this could not be recorded. Check the repository."],
+  ["stage_assessment_escalated", "The result of a stage could not be confirmed. Check the repository."],
+  ["task_failed_after_retries", "The agent failed too often."],
+  [
+    "protected_value_shown",
+    "The agent met a value that must stay secret, such as a login or the address of your account. The output was withheld, and the work was stopped. Find out how the value got into the repository or the commands before you start the ticket again.",
+  ],
+  ["no_route", "The plan has no way on from this result."],
+  ["route_needs_a_choice", "The plan has several ways on from this result, and nothing could choose."],
+  ["max_transitions", "The item went through too many stages."],
+  ["successful_end_without_a_pass", "The plan ended without a proved result."],
+  ["clean_pass", "The work passed, but the plan does not count that as a delivery."],
+  ["ship_verified", "The change was shipped, but the plan does not count that as a delivery. Check the repository."],
+  ["remediation_closed", "The problem was solved, but the plan does not count that as a delivery."],
+  ["conflicting_findings", "The findings about the change contradict each other."],
+  ["unclassified_finding", "A finding about the change could not be judged."],
+  ["owner_clearance_required", "Only you can clear this finding."],
+  ["remediation_unresolved", "It is not known whether the problem was solved."],
+  ["ship_unresolved", "It is not known what shipping did. Check the repository."],
+  ["ship_refused", "Shipping was refused."],
+  ["ship_condition_unmet", "A condition for shipping was not met."],
+  ["not_ready", "The work was not ready."],
+  ["local_fix", "The change needs a fix."],
+  ["systemic_redesign", "The change needs a new design."],
+  ["still_active", "The problem still exists."],
+  ["cleared_false_positive", "The problem turned out to be none."],
+  ["run_needs_another_provider", "The run had to change its provider, which is not supported yet."],
+  [
+    "unknown_frame",
+    "The agent's program printed something this factory doesn't know. Update the factory, then start the ticket again.",
+  ],
+  ["workflow_failed", "The factory failed while it worked on this item."],
+  ["owner_cancelled", "You cancelled it."],
+  ["cancelled_with_ship_operation_in_progress", "You cancelled it while it was shipping. Check the repository."],
+  ["cancelled_after_merge", "You cancelled it after the change was merged."],
+  [
+    "workflow_gone",
+    "You ended it after its workflow had stopped without storing an end. What it had done is lost, and nothing was merged.",
+  ],
+  [
+    "workflow_gone_while_shipping",
+    "You ended it after its workflow had stopped without storing an end. It was shipping, so the change may be merged. Check the repository.",
+  ],
+  // Why a cancel was refused.
+  [
+    "workflow_missing",
+    "The workflow server does not know this item, though it was at work less than seven days ago. Nothing was ended. Check that the factory uses the right server, and that the server's data was not deleted.",
+  ],
+  // Why a start was refused.
+  ["source_update_failed", "The repository could not be updated, so the work had no current state to start from."],
+  ["ticket_not_stored", "The text of the ticket could not be stored. Check the factory's file folder."],
+  ["start_not_delivered", "The start could not be delivered. Start the ticket again."],
+  ["open_item", "Another ticket of this project is still at work. Wait for its end or cancel it."],
+  ["project_not_set_up", "This project is not set up for tickets."],
+  ["closed_ticket", "The ticket is closed or archived."],
+  ["outside_project", "The ticket belongs to a team outside this project."],
+  ["not_found", "The tracker has no such ticket."],
+  ["ticket_too_large", "The ticket and its comments are too long."],
+  ["work_type_mismatch", "This project uses another work type."],
+  ["unsupported_work_type", "The project's work type needs steps that are not supported yet."],
+]);
+
+/** What is said when only the beginning of a code is known. */
+const FAMILIES = [
+  ["dispatch_", "The factory does not know whether a step of shipping was sent. Check the repository."],
+  ["operation_", "A step of shipping was refused, or its result could not be proved. Check the repository."],
+  ["ship_plan_", "The plan for shipping was not usable."],
+  ["plan_rejected_", "The plan for the work was not usable."],
+  ["route_to_", "The plan leads to something that is not supported yet."],
+] as const;
+
+export function reasonText(code: string): string {
+  // What a reason names, such as an item, follows its code after a colon.
+  const text = REASONS.get(code.split(":")[0] ?? code) ?? FAMILIES.find(([start]) => code.startsWith(start))?.[1];
+  return text === undefined ? code : `${text} (${code})`;
+}

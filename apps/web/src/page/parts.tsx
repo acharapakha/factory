@@ -5,9 +5,12 @@ import type { Problem } from "./connection.ts";
 import { age, type Card, clock, looks, type State } from "./view.ts";
 
 export const PROBLEMS: Readonly<Record<Problem, string>> = {
-  offline: "The board doesn't answer. Check that the factory runs.",
-  no_answer: "The factory doesn't answer. Check that it runs.",
-  login_refused: "The factory no longer accepts the board's login. Start the factory again to give it a new one.",
+  offline:
+    "The board doesn't answer. The terminal in which pnpm factory:up runs says why. If it doesn't run, start it.",
+  no_answer:
+    "The factory doesn't answer. The terminal in which pnpm factory:up runs says why. If it doesn't run, start it.",
+  login_refused:
+    "The factory no longer accepts the board's login. Stop pnpm factory:up and start it again: that gives it a new one.",
 };
 
 export function Since({

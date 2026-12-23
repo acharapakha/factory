@@ -6,7 +6,8 @@ import { keepKey } from "./connection.ts";
 const PROBLEMS: Readonly<Record<string, string>> = {
   wrong_code: "This code is not right. Look at it again.",
   no_code: "There is no valid code now: it was used, is too old or was tried too often. Make a new one.",
-  offline: "The board doesn't answer. Check that the factory runs.",
+  offline:
+    "The board doesn't answer. The terminal in which pnpm factory:up runs says why. If it doesn't run, start it.",
 };
 
 async function send(code: string): Promise<string | undefined> {
@@ -52,6 +53,8 @@ export function SignIn({ done }: { readonly done: () => void }) {
           onChange={setCode}
           autoComplete="one-time-code"
           hasSpellCheck={false}
+          hasAutoFocus
+          controlClassName="field"
         />
         <p role="alert" className="problem">
           {problem}

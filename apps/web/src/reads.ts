@@ -33,6 +33,7 @@ export type Change =
   | {
       readonly state: "shown";
       readonly commit: string;
+      readonly digest: string;
       readonly byteCount: number;
       /** Files in the whole change. Git names one twice when its kind changes. */
       readonly fileCount: number;
@@ -97,7 +98,7 @@ const EMPTY_MARK = digestOf('{"hits":[]}');
 const LINES_LIMIT = 5_000;
 const SIGNS_LIMIT = 1_000_000;
 
-function shownChange(commit: string, bytes: Uint8Array): Change {
+function shownChange(commit: string, digest: string, bytes: Uint8Array): Change {
   const { lines: all, writtenOut, binaryFiles } = changeText(bytes);
   const fileCount = new Set(all.filter((line) => /^!?diff --git /.test(line))).size;
   let signs = 0;
@@ -108,7 +109,17 @@ function shownChange(commit: string, bytes: Uint8Array): Change {
   });
   const lines = over < 0 ? all : all.slice(0, over);
   const leftOut = all.length - lines.length;
-  return { state: "shown", commit, byteCount: bytes.length, fileCount, lines, leftOut, writtenOut, binaryFiles };
+  return {
+    state: "shown",
+    commit,
+    digest,
+    byteCount: bytes.length,
+    fileCount,
+    lines,
+    leftOut,
+    writtenOut,
+    binaryFiles,
+  };
 }
 
 const decidable = ({ actions }: ApprovalView) =>
@@ -199,7 +210,7 @@ export function boardReads(
     if (!sent) return { state: "unreadable" };
     const bytes = Buffer.from(sent.bytes, "base64");
     return digestOf(bytes) === diff.digest && bytes.length === sent.byteCount
-      ? shownChange(commit, bytes)
+      ? shownChange(commit, diff.digest, bytes)
       : { state: "differs" };
   }
 

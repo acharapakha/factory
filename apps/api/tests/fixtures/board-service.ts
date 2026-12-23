@@ -87,7 +87,7 @@ const ITEMS: readonly Told[] = [
   { title: "<img src=x onerror=alert(1)>", minutes: 1, waitsFor: { kind: "run_slot" }, stage: "implement" },
   { title: "Start the nightly report earlier", minutes: 900, status: "received" },
   { status: "unknown" },
-  { title: "Fix the typo in the welcome mail", minutes: 1500, status: "closed", pull: 38 },
+  { title: "Fix the typo in the welcome mail", minutes: 2, status: "closed", pull: 38 },
   { title: "Move the settings page", minutes: 2900, status: "failed", endReason: "ci_failed", pull: 37 },
   { title: "Try another font", minutes: 9000, status: "cancelled" },
 ];
