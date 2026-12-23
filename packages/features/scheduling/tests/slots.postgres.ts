@@ -105,9 +105,9 @@ test("a second run waits for the slot and gets it after the release", async (t) 
   await assert.rejects(call["scheduling.admit.v1"]({ ...second, profileId: "other" }), type("IDEMPOTENCY_CONFLICT"));
 });
 
-// A run given any other profile waits for ever, so an unclear choice has to fail.
+// A run can use only the profile its item chose, so any other or unclear choice has to fail for good.
 test("the profile is the only one with a slot, and an unclear or revoked choice fails", async (t) => {
-  const { call, choice, pool, context } = await setup(t, ["main", "spare"]);
+  const { call, choice, pool, context } = await setup(t, ["main", "spare", "bare"]);
   const choose = call["scheduling.chooseProfile.v1"];
   assert.deepEqual(await choose(choice), {
     variant: "selected",
@@ -120,6 +120,10 @@ test("the profile is the only one with a slot, and an unclear or revoked choice 
   await assert.rejects(choose({ ...choice, runtimeManifestRef: "other" }), type("stale_revision"));
   await pool("spare");
   await assert.rejects(choose(choice), type("invalid_request"));
+  const named = await choose({ ...choice, provider: "claude", profileId: "spare" });
+  assert.equal(named.variant === "selected" && named.profileId, "spare");
+  for (const wrong of [{ profileId: "unknown" }, { profileId: "main", provider: "codex" }, { profileId: "bare" }])
+    await assert.rejects(choose({ ...choice, ...wrong }), type("invalid_request"));
   await revokeRuntimeRelease(
     context,
     { workflowId: "revoke", effectSeq: 0 },

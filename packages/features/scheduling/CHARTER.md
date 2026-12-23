@@ -31,9 +31,9 @@ The database counts the held slots of a capacity pool under a lock and remembers
 
 - `scheduling.admit.v1` grants a slot on `hostId`, or answers `unavailable` while the pool is full. The run polls with the same request.
 - `scheduling.release.v1` frees the slot. A generation older than the grant's is answered with `stale_generation` and changes nothing.
-- `scheduling.chooseProfile.v1` answers the one profile of the stage's release that has a pool on this host. It refuses none or several, a revoked release and another selection. It never falls back to a second profile.
+- `scheduling.chooseProfile.v1` answers exactly the profile the request names. It fails for good with `invalid_request` when the stage's release lacks that profile or this host has no pool for it. A request that names none gets the only profile of the release with a pool here, and fails when there are none or several. A revoked release and another selection fail too. It never falls back to a second profile.
 
-The request of `chooseProfile` doesn't name the profile the run started with, so the answer can't be compared with it here. A run that started with another profile waits. Give the item and the pool the same profile.
+A run names the profile its item chose, so a wrong profile ends the run with the reason.
 
 ## State
 

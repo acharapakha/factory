@@ -5,7 +5,7 @@ import type { ItemId } from "../common/ItemId.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 
 /**
- * Verify the live fence and selection revision. Scheduling reads the assignment role, binding chain, eligible profiles, accounts, current quotas, capabilities, independence constraints, policy and clock before choosing.
+ * Verify the live fence and selection revision. Scheduling reads the assignment role, binding chain, eligible profiles, accounts, current quotas, capabilities, independence constraints, policy and clock before choosing. A caller that can run only one profile names it with provider and profileId. The choice is then exactly that profile, or the call fails.
  */
 export interface ProfileChoiceRequest {
   projectId: ProjectId;
@@ -15,4 +15,6 @@ export interface ProfileChoiceRequest {
   fence: Fence;
   runtimeManifestRef: Id;
   selectionRevision: number;
+  provider?: string;
+  profileId?: Id;
 }

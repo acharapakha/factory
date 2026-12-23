@@ -1889,7 +1889,7 @@
       "family": "scheduling",
       "name": "ProfileChoiceRequest",
       "major": 1,
-      "digest": "sha256:c0b9d40bb6e6a33c0567f017fbf7f44270b4ea90e15acaafd66b373e5c861ae1"
+      "digest": "sha256:847049dd82af0ff397b06fd0fc10d6dac4fe5aece6cea2a9abbda220010f96a1"
     },
     "urn:factory:scheduling:ReleaseDisposition:1": {
       "family": "scheduling",
@@ -4617,7 +4617,7 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:scheduling:ProfileChoiceRequest:1",
-      "inputDigest": "sha256:c0b9d40bb6e6a33c0567f017fbf7f44270b4ea90e15acaafd66b373e5c861ae1",
+      "inputDigest": "sha256:847049dd82af0ff397b06fd0fc10d6dac4fe5aece6cea2a9abbda220010f96a1",
       "output": ["urn:factory:scheduling:ProfileChoice:1"],
       "outputDigests": {
         "urn:factory:scheduling:ProfileChoice:1": "sha256:c91d2318f2fc5dc08207449c8081a407932ec33ed56a9baf42fd3032e44ecfdd"

@@ -321,7 +321,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       fence: current,
       runtimeManifestRef: resolution.runtimeManifestRef,
       selectionRevision: resolution.selectionRevision,
+      provider: start.provider,
+      profileId: start.profileId,
     });
+    if (choice.variant === "selected" && (choice.provider !== start.provider || choice.profileId !== start.profileId))
+      throw ApplicationFailure.nonRetryable(
+        `The run needs profile ${start.profileId} of ${start.provider}, but was given ${choice.profileId} of ${choice.provider}`,
+        "contract_violation",
+      );
     return { resolution, choice };
   }
   async function admit(current: wire.Fence, profile: Selected) {
@@ -417,11 +424,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         const sessionId = kept?.sessionId ?? uuid4();
         const { resolution, choice } = await select(current, sessionId);
         if (interrupted()) return;
-        if (
-          choice?.variant !== "selected" ||
-          choice.provider !== start.provider ||
-          choice.profileId !== start.profileId
-        ) {
+        if (choice?.variant !== "selected") {
           if (resume) return move({ type: "resume_explicit", providerEligible: false }, resume);
           if (choice?.variant === "binding_exhausted" && (state.tag === "requested" || state.tag === "admitting")) {
             polling = choice;

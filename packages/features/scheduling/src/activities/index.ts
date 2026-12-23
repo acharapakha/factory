@@ -35,7 +35,7 @@ async function stored<T>(work: Promise<T>) {
   }
 }
 
-/** The one profile of the release with a slot on this host. It never falls back to another. */
+/** The profile the request names, or the only one of the release with a slot on this host. Never another. */
 async function chooseProfile(
   { context, hostId }: SchedulingHost,
   request: ProfileChoiceRequest,
@@ -47,13 +47,18 @@ async function chooseProfile(
   const release = await stored(readRuntimeRelease(context, runtimeManifestRef));
   if (!release) refuse("Unknown runtime release");
   if (release.revoked) refuse("The runtime release is revoked", "runtime_revoked");
+  const profiles = release.manifest.profiles.filter(
+    ({ profileId, provider }) =>
+      profileId === (request.profileId ?? profileId) && provider === (request.provider ?? provider),
+  );
+  const wanted = `profile ${request.profileId ?? "(any)"} of ${request.provider ?? "(any provider)"}`;
+  if (!profiles.length) refuse(`The runtime release has no ${wanted}`);
   const pools = [];
-  for (const { profileId, provider } of release.manifest.profiles)
+  for (const { profileId, provider } of profiles)
     for (const pool of await stored(readCapacityPools(context, profileId, hostId)))
       if (pool.provider === provider) pools.push(pool);
   const [pool, ...others] = pools;
-  if (!pool || others.length)
-    refuse(`Expected one profile of the release with a slot on this host, found ${pools.length}`);
+  if (!pool || others.length) refuse(`Expected one slot pool on this host for ${wanted}, found ${pools.length}`);
   const { profileId, provider, providerAccountRef } = pool;
   return { variant: "selected", profileId, provider, providerAccountRef, skipped: [] };
 }
