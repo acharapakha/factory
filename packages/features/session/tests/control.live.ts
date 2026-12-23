@@ -284,7 +284,7 @@ test("a journal that isn't the sealed one, or that asks something, is refused be
 });
 
 // Why: two workers can hold the same commit after a timeout, and a new attempt can start in between.
-test("of two commits one is stored, and a new attempt lets a whole one through or none", async () => {
+test("of two commits one is stored, and a new attempt lets a whole one through or none", async (t) => {
   const p = await project(database);
   const { control } = p;
   const { fence, assemble, sealed } = steps(p);
@@ -298,7 +298,12 @@ test("of two commits one is stored, and a new attempt lets a whole one through o
 
     const request = await sealed(current);
     const command = await control["session.prepareCommit.v1"](request);
-    const [commit, next] = await Promise.allSettled([control["session.commitTurn.v1"](command), fence()]);
+    // The first two rounds fix the order, so both ends are always proved. The others race.
+    const replaced = i === 1 ? undefined : fence();
+    if (i === 0) await replaced;
+    const committing = control["session.commitTurn.v1"](command);
+    if (i === 1) await committing;
+    const [commit, next] = await Promise.allSettled([committing, replaced ?? fence()]);
     assert.ok(next.status === "fulfilled");
     const { logicalTurn, fence: priorFence, journalDigest } = request;
     if (commit.status === "rejected") {
@@ -324,5 +329,6 @@ test("of two commits one is stored, and a new attempt lets a whole one through o
   }
   const stored = await turnsOf(p);
   assert.equal(new Set(stored.map((row) => row.checkpoint_id)).size, races * 2);
-  assert.equal(kept.committed + kept.superseded, races);
+  assert.ok(kept.committed && kept.superseded);
+  t.diagnostic(`committed ${kept.committed}, taken over ${kept.superseded}`);
 });
