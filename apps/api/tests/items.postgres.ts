@@ -472,6 +472,12 @@ test("the owner sees agent time and tokens of an item, and how many turns have n
   const project = await setup(t);
   const { owner, member, context, asOwner, projectId } = project;
   const one = await startRun(project, "one", { item: "used" });
+  const again = await one.replace();
+  await one.resume(again);
+  const adoption = { variant: "adopt_native_resume", turn: one.logicalTurn, priorFence: one.fence } as const;
+  const { assignmentId } = one;
+  await reserveTurn(context, { projectId, assignmentId, fence: again, requestId: "adopt", adoption }, testRunRules);
+  // The next run moves the item on, so the first one is continued before it.
   const silent = await startRun(project, "silent", { item: "used" });
   const other = await startRun(project, "other");
   const count = (run: typeof one, generation: number, outputTokens: number) =>
@@ -483,11 +489,6 @@ test("the owner sees agent time and tokens of an item, and how many turns have n
       cachedInputTokens: 1000,
       outputTokens,
     });
-  const again = await one.replace();
-  await one.resume(again);
-  const adoption = { variant: "adopt_native_resume", turn: one.logicalTurn, priorFence: one.fence } as const;
-  const { assignmentId } = one;
-  await reserveTurn(context, { projectId, assignmentId, fence: again, requestId: "adopt", adoption }, testRunRules);
   await count(one, one.fence.generation, 20);
   await count(one, again.generation, 7);
   await count(other, other.fence.generation, 500);
