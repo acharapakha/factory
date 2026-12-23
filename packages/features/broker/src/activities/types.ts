@@ -24,6 +24,7 @@ import type {
 } from "@acharapakha/factory-domain/policy";
 import type {
   AudienceFact,
+  CheckEntry,
   CodeHost,
   CodeHostEffectClass,
   CodeHostLiveFacts,
@@ -38,6 +39,7 @@ import type {
 } from "@acharapakha/factory-ports/code-host";
 
 import type { PublishedChange } from "./published.ts";
+import type { PullRequestText } from "./request-text.ts";
 
 export type BrokerHost = Pick<
   CodeHost,
@@ -113,8 +115,9 @@ export interface BrokerTransaction {
   /** Claim in project scope, rejecting a prior command for a different operation. */
   claim(proposal: EffectProposal): Promise<void>;
   /** Resolve the pinned proposal, rechecking current provenance and the mirror on this host.
-   * Keep openPr pinned to the original target even after a new PR has been proved. */
-  resolve(proposal: EffectProposal): Promise<ShipSource>;
+   * Keep openPr pinned to the original target even after a new PR has been proved.
+   * `recorded` is the text of the operation that is being carried out. It is kept, whatever a new proposal would say. */
+  resolve(proposal: EffectProposal, recorded?: PullRequestText): Promise<ShipSource>;
   /** Only the approval linked to this operation, under the same lock used for withdrawal. */
   lockApproval(approvalId: string): Promise<BrokerApproval | null>;
   /** Check current identity, fence, ACL, policy, cancellation and approver eligibility under lock. */
@@ -150,6 +153,11 @@ export interface Observation {
   reconcileAttempt?: number;
 }
 
+/** Which check failed, and how many of that name the commit had. Two workflows may name a job alike. */
+export interface FailedCheck extends Pick<CheckEntry, "name" | "kind" | "appId"> {
+  readonly times: number;
+}
+
 export interface BrokerOperation {
   operationId: string;
   proposal: EffectProposal;
@@ -161,6 +169,10 @@ export interface BrokerOperation {
   observations: Observation[];
   /** The approval that started this operation. */
   approvalId?: string;
+  /** When a check of the merge was first read as failed. It stays, so no later run starts the time again. */
+  redSince?: string;
+  /** Every check of the merge that was ever read as failed. Each has to be seen as passed before the merge. */
+  failedChecks?: FailedCheck[];
   /** Set only by a matching PR probe. */
   verifiedPrNumber?: number;
 }

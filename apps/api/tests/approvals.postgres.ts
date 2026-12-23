@@ -1024,7 +1024,7 @@ test("the terminal program finds, approves and rejects through the API", async (
 
 // Why: the owner follows the change by what the broker recorded, never by what an agent wrote about it.
 test("status links the pull request and names what the item waits for and the merge commit", async (t) => {
-  const { admin, ask, terminal } = await open(t);
+  const { admin, as, ask, terminal } = await open(t);
   const asked = await ask("followed");
   const status = async () => (await terminal(["status", asked.itemId])).text;
   /** As the broker stores it. */
@@ -1053,6 +1053,25 @@ test("status links the pull request and names what the item waits for and the me
   assert.match(await status(), /^Waiting for the code host, which can't be read at the moment\./m);
   await record({ attempts: [attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_never_started" } })] });
   assert.match(await status(), /^Waiting for the checks on the pull request until .* No check has appeared/m);
+
+  // The failure has an earlier end than the item's own wait, and never a later one.
+  const red = attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_failed:unit_test" } });
+  const end = async () => (await as("owner").getWorkReason(asked.itemId)).ciWaitUntil;
+  const ownEnd = await end();
+  const since = new Date(Date.now() - 10 * 60_000);
+  await record({ attempts: [red], redSince: since.toISOString() });
+  assert.equal(await end(), new Date(since.getTime() + 30 * 60_000).toISOString());
+  assert.match(await status(), /^A check on the pull request failed: unit_test\..* The factory waits until /m);
+  await record({ redSince: new Date(Date.now() + 45 * 60_000).toISOString() });
+  assert.equal(await end(), ownEnd);
+  // The worker is off, so nobody records the end.
+  await record({ redSince: new Date(Date.now() - 40 * 60_000).toISOString() });
+  const late = await status();
+  assert.match(late, /^The time to wait .* was over at /m);
+  assert.doesNotMatch(late, /A check on the pull request failed/);
+  // A new run is on, so the item's own end counts again.
+  await record({ attempts: [attempt({ answer: { receiptState: "proposed" } })] });
+  assert.equal(await end(), ownEnd);
 
   // The step went out, so the deadline of the wait before it is no longer anybody's.
   const sent = { steps: [{ stepKey: "merge", receipt: { tag: "observed", applied: "unknown" } }] };

@@ -2,7 +2,13 @@ import { join } from "node:path";
 import { changedFiles, publishedTexts } from "@acharapakha/factory-connectors/github";
 import type { ActorRef, ChangeSummary, ProjectId, WorkTypePackEntry } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { type BrokerResolver, host_unreadable, publishedChange } from "@acharapakha/factory-features/broker/activities";
+import {
+  type BrokerResolver,
+  host_unreadable,
+  type PullRequestText,
+  publishedChange,
+  pullRequestText,
+} from "@acharapakha/factory-features/broker/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
 import { contentMatters, type ShipResolver } from "@acharapakha/factory-features/ship/activities";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
@@ -24,9 +30,13 @@ export interface ShippingOptions {
   readonly criticalPaths: readonly string[];
 }
 
-/** Plain texts, because the repository may be public and the ticket is not. The item's ID is a hash. */
-const titleOf = (itemId: string) => `Factory change ${itemId.slice(0, 12)}`;
-const BODY = "This change was made by the factory and approved by its owner.";
+/**
+ * The title and text follow from the commits, which the plan names by their revisions, and the broker binds the words.
+ * So the plan itself needs no words. These are the ones it had before, because a plan that is open during an update must
+ * stay the same.
+ */
+const plannedText = (itemId: string) =>
+  digest([`Factory change ${itemId.slice(0, 12)}`, "This change was made by the factory and approved by its owner."]);
 /** The connector merges only when every check is green. The repository's rules name those that must exist. */
 const REQUIRED_CHECKS: string[] = [];
 /** The same name that the run was told to use. */
@@ -77,10 +87,12 @@ export function shipping({
    * Read again each time, so the approval covers what is pushed. A failed read is no answer, also when the mirror
    * can't be reached. The workflow asks again for two hours.
    */
-  async function publishedOf({ itemId, ticket, headRevision, baseRevision, mirrorPath }: Change) {
+  async function textsOf(change: Change, recorded: PullRequestText | undefined) {
+    const { itemId, ticket, headRevision, baseRevision, mirrorPath } = change;
     const texts = await publishedTexts({ mirrorPath, baseSha: baseRevision, headSha: headRevision });
     if (!texts.ok) throw new host_unreadable("The commits of the finished change can't be read now");
-    return publishedChange(texts.value, ticket, { title: titleOf(itemId), body: BODY, branch: branchOf(itemId) });
+    const { title, body } = recorded ?? pullRequestText(texts.value.commits);
+    return { title, body, published: publishedChange(texts.value, ticket, { title, body, branch: branchOf(itemId) }) };
   }
   async function filesOf({ headRevision, baseRevision, mirrorPath }: Change) {
     const files = await changedFiles({ mirrorPath, baseSha: baseRevision, headSha: headRevision }, contentMatters);
@@ -136,7 +148,7 @@ export function shipping({
         mergeMethod: "merge",
         requiredChecks: REQUIRED_CHECKS,
         textVisibility: { branch: "public", title: "public", body: "public" },
-        prDigest: digest([titleOf(itemId), BODY]),
+        prDigest: plannedText(itemId),
         destinations: { push: destination("branch"), pr: destination("pull-request"), merge: destination("base") },
       };
     },
@@ -167,7 +179,7 @@ export function shipping({
         evidence: current ? [evidenceOf(current.summary)] : [],
       };
     },
-    async resolve({ scope: { itemId, traversalId } }, read) {
+    async resolve({ scope: { itemId, traversalId } }, read, recorded) {
       const change = await changeOf(itemId, traversalId, read);
       if (!change) throw new StorageRefusal("stale_revision", "the item has no finished change");
       const { headRevision, baseRevision, summary, mirrorPath } = change;
@@ -180,14 +192,12 @@ export function shipping({
         baseBranch: baseRef,
         baseRevision,
         expectedOldRevision: null,
-        title: titleOf(change.itemId),
-        body: BODY,
+        ...(await textsOf(change, recorded)),
         mergeMethod: "merge",
         requiredChecks: REQUIRED_CHECKS,
         labels: summary.labels,
         provenanceDigest: summary.diffDigest,
         openPr: null,
-        published: await publishedOf(change),
         mirror: { path: mirrorPath, headSha: headRevision },
       };
     },

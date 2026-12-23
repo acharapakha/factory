@@ -3,11 +3,12 @@ import type { Decision } from "@acharapakha/factory-domain/policy";
 import { effectTransaction, type ProjectContext, type Reads, StorageError } from "@acharapakha/factory-platform-db";
 import { isOperation } from "../stored-operation.ts";
 import { Refusal } from "./records.ts";
+import type { PullRequestText } from "./request-text.ts";
 import type { BrokerAccess, BrokerOperation, BrokerStore, ShipSource } from "./types.ts";
 
 /** What the app knows beyond storage. Both run inside the operation's transaction and read storage only through `read`. */
 export interface BrokerResolver {
-  resolve(proposal: EffectProposal, read: Reads): Promise<ShipSource>;
+  resolve(proposal: EffectProposal, read: Reads, recorded?: PullRequestText): Promise<ShipSource>;
   access(request: StepDispatchRequest, decision: Decision, read: Reads): Promise<BrokerAccess>;
 }
 
@@ -27,7 +28,8 @@ export function brokerStore(context: ProjectContext, resolver: BrokerResolver): 
           // Work changes the draft and the locked approval in place, so both keep their identity.
           return work(
             Object.assign(draft, {
-              resolve: (proposal: EffectProposal) => resolver.resolve(proposal, read),
+              resolve: (proposal: EffectProposal, recorded?: PullRequestText) =>
+                resolver.resolve(proposal, read, recorded),
               access: (request: StepDispatchRequest, decision: Decision) => resolver.access(request, decision, read),
               // Nothing receives a notification yet, so none is stored. The approval keeps its cause and time.
               lockApproval: async (approvalId: string) => {

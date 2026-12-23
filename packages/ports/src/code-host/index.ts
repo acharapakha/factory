@@ -362,7 +362,7 @@ export interface ChecksSummary {
   /** As `judgeChecks` says. */
   readonly overall: ChecksOverallStatus;
   readonly entries: readonly CheckEntry[];
-  /** What a merge waits for, if that isn't simply a check that still runs. See `judgeChecks`. */
+  /** What a merge waits for, if that isn't simply a check that still runs, or which checks failed. See `judgeChecks`. */
   readonly awaited?: string;
 }
 
@@ -704,6 +704,8 @@ export type CodeHostError =
       readonly expected: string;
       readonly actual: string;
       readonly reason?: string;
+      /** What the checks were, if they are the reason. By the next look somebody may have run them again. */
+      readonly checks?: ChecksSummary;
     }
   | { readonly kind: "rate_limited"; readonly retryAfterMs: number; readonly resetAtIso?: string }
   | { readonly kind: "ambiguous"; readonly operation: string; readonly reason: string }

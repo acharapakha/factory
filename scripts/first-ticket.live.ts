@@ -237,6 +237,13 @@ test("a ticket is worked on, approved and merged once, though the runner and the
     writes().map((line) => line.split(" ")[0]),
     ["push", "open", "merge"],
   );
+  // The words came from the commit, and are the ones that the card showed.
+  const { pulls } = JSON.parse(readFileSync(join(outside, "remote.json"), "utf8"));
+  const title = "Say hello to the world";
+  const words = "```\nSay hello to the world\n```\n\nThis change was made by the factory and approved by its owner.";
+  assert.partialDeepStrictEqual(pulls, [{ title, body: words }]);
+  assert.ok(shown.text.includes(`Pull request title: ${JSON.stringify(title)}\n`), shown.text);
+  assert.ok(shown.text.includes(`Pull request text: ${JSON.stringify(words)}\n`), shown.text);
   // The write that died with its worker. An absence that is taken for a proof too soon would send it twice on a real host.
   const lost = { "before the push": "push", "before the opening": "open" }[moment];
   if (lost) {

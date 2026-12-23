@@ -72,7 +72,15 @@ const REASONS = [
 ] as const;
 
 /** Reasons that begin like this name their case after it. */
-const FAMILIES = ["ci_check_missing:", "dispatch_", "operation_", "ship_plan_", "plan_rejected_", "route_to_"] as const;
+const FAMILIES = [
+  "ci_check_missing:",
+  "ci_failed:",
+  "dispatch_",
+  "operation_",
+  "ship_plan_",
+  "plan_rejected_",
+  "route_to_",
+] as const;
 
 export type EndReason = GateReasonCode | (typeof REASONS)[number] | `${(typeof FAMILIES)[number]}${string}`;
 

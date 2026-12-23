@@ -1,4 +1,5 @@
 import {
+  type ChecksSummary,
   type CodeHostRepo,
   type CodeHostResult,
   HOST_REFUSED_MERGE,
@@ -14,8 +15,8 @@ export type OpenWriter = (
   repo: CodeHostRepo,
   permission: "merge" | "pr_write",
 ) => Promise<CodeHostResult<{ session: ReadSession; write: Writer; recheck: Access["recheck"] }>>;
-export const precondition = (reason: string) =>
-  fail({ kind: "precondition_failed", reason, expected: "approved", actual: "changed_or_unverified" });
+export const precondition = (reason: string, seen: { readonly checks?: ChecksSummary } = {}) =>
+  fail({ kind: "precondition_failed", reason, expected: "approved", actual: "changed_or_unverified", ...seen });
 /** Nothing was sent, because something that has to be checked first couldn't be read. */
 export const unreadable = () => precondition(HOST_UNREADABLE);
 export const violation = (rule: string) =>

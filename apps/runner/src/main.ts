@@ -15,5 +15,6 @@ try {
   );
 } catch (error) {
   process.stderr.write(`Runner stopped: ${error instanceof Error ? error.message : String(error)}\n`);
-  process.exitCode = error instanceof NoAgent ? 75 : 1;
+  // Not by exit code alone: a session's listener, or a worker whose server is gone, would keep the process alive.
+  process.exit(error instanceof NoAgent ? 75 : 1);
 }

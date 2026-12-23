@@ -168,7 +168,7 @@ test("the usual findings of the gate are not critical, and every other open one 
     [finding("O8", "out_of_scope_justified", "x.ts"), "out_of_scope_justified: x.ts"],
     [finding("O9", "something_new"), "something_new"],
   ] as const)
-    assert.ok(said({ findings: [open] })[0]?.includes(subject), subject);
+    assert.deepEqual(said({ findings: [open] }), [["open_finding", subject]]);
   assert.deepEqual(said({ ticketNamed: ["title: Fix EX-1"] }), [["private_text", "title: Fix EX-1"]]);
   const labels = { ...facts.labels, sensitive: true, sSources: ["s"] };
   assert.equal(said({ labels })[0]?.[0], "private_text");

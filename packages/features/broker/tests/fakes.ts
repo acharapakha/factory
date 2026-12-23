@@ -116,6 +116,8 @@ export class Memory implements BrokerStore {
   private queue = Promise.resolve();
   private commands = new Map<string, string>();
   failCommit = false;
+  /** As a resolver that makes the text itself. Otherwise the text is always the source's. */
+  keepsText = false;
   /** What reading the change fails with. */
   unreadable?: Error;
   afterCommit?: () => Promise<void>;
@@ -134,9 +136,10 @@ export class Memory implements BrokerStore {
           if (commands.has(commandId) && commands.get(commandId) !== id) throw new Error("idempotency_conflict");
           commands.set(commandId, id);
         },
-        resolve: async () => {
+        resolve: async (_proposal, recorded) => {
           if (this.unreadable) throw this.unreadable;
-          return structuredClone(this.source);
+          const text = this.keepsText && recorded ? { title: recorded.title, body: recorded.body } : {};
+          return structuredClone({ ...this.source, ...text });
         },
         lockApproval: async (approvalId) => (grant?.state.scope.approvalId === approvalId ? grant : null),
         access: async () => this.access,
@@ -205,6 +208,7 @@ export function fixture(existing = false) {
   const reads: CodeHostLiveFactsTarget[] = [];
   const sends: (PushBranchRequest | OpenPrRequest | UpdatePrRequest | MergePrRequest)[] = [];
   const reservations: string[] = [];
+  const time = { value: Date.parse(now) };
   const settleTimes: Record<CodeHostEffectClass, string> = {
     git_push: "5m",
     open_pr: "5m",
@@ -264,7 +268,7 @@ export function fixture(existing = false) {
       return {
         ok: true,
         value: {
-          checkedAtMs: Date.parse(now),
+          checkedAtMs: time.value,
           repo_visibility: { status: "known", visibility: "private", ownerType: "Organization", defaultBranch: "main" },
           audience: { status: "known", members: [], teams: [], appInstallations: [] },
           integrations: { status: "known", webhooks: [], appInstallations: [] },
@@ -281,10 +285,18 @@ export function fixture(existing = false) {
               headSha: remote.checksHead,
               overall: remote.ci,
               ...(remote.ci === "none" ? { awaited: "ci_never_started" } : {}),
+              ...(remote.ci === "failed" ? { awaited: "ci_failed:test" } : {}),
               entries:
                 remote.ci === "none"
                   ? []
-                  : [{ name: "test", kind: "check_run", status: "completed", conclusion: "success" }],
+                  : [
+                      {
+                        name: "test",
+                        kind: "check_run",
+                        status: "completed",
+                        conclusion: remote.ci === "failed" ? "failure" : "success",
+                      },
+                    ],
             },
           },
           pr_state: input.prNumber
@@ -378,7 +390,6 @@ export function fixture(existing = false) {
       },
     }),
   };
-  const time = { value: Date.parse(now) };
   /** The host reads everything and finds nothing, until the returned function is called. */
   function hide() {
     const { probeRef, probePr, probeMerge } = host;

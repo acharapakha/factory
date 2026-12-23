@@ -196,8 +196,9 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
     if (rule === "O3")
       return labels.uSources.filter((source) => !ownSources.includes(source)).map((source) => `${code}: ${source}`);
     const known = subjects.length > 0 && subjects.length === subjectCount;
-    if (rule === "O7" && known && subjects.every((name) => NOT_THERE_YET.has(name))) return [];
-    return subjects.length > 0 ? subjects.map((subject) => `${code}: ${subject}`) : [code];
+    const open = rule === "O7" ? subjects.filter((name) => !NOT_THERE_YET.has(name)) : subjects;
+    if (rule === "O7" && known && open.length === 0) return [];
+    return open.length > 0 ? open.map((subject) => `${code}: ${subject}`) : [code];
   });
   return [
     ...hit("private_text", "Private text would be published, and nobody can take that back.", [
