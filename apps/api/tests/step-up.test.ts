@@ -119,7 +119,7 @@ test("enrolls a made-up secret after one valid code and stores only hashed recov
 
     assert.match(writes[1], /lose the app or the device/);
     // The setup alone protects nothing: a factory that takes a yes goes on taking it.
-    assert.match(output, /^Approval code saved\\.[^]*approvalCode: false, a plain yes still approves[^]*approvalCode: true there and start the factory again/m);
+    assert.match(output, /^Approval code saved\\.[^]*approvalCode: false, a plain yes still approves[^]*approvalCode: true there and start the factory\\s+again/m);
 
     const secretPath = join(root, STEP_UP_SECRET_NAME);
     assert.equal(statSync(secretPath).mode & 0o7777, 0o600);
@@ -378,7 +378,7 @@ test("second setup requires a valid code of the first and rejects wrong codes wi
     assert.notEqual(old, kept);
     const end = rotated.writes.join("").split("\\nApproval code saved.")[1];
     assert.match(end, new RegExp("keep the entry " + kept + " .*delete the older one"));
-    assert.match(end, /approvalCode: false, a plain yes still approves[^]*approvalCode: true there and start the factory again/);
+    assert.match(end, /approvalCode: false, a plain yes still approves[^]*approvalCode: true there and start the factory\\s+again/);
 
     const secondRecoveryCodes = (rotated.writes[2] ?? "")
       .split("\\n")

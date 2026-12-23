@@ -115,7 +115,7 @@ ${qrCode ? `${qrCode}\n` : ""}`;
 /** Shown before the file is replaced, so that a break right after that can't leave the owner without a working one. */
 function recoveryScreen(recoveryCodes: readonly string[]): string {
   return `
-Your new recovery codes. They count once "Approval code saved." stands below them.
+Your new recovery codes. They count once "Approval code saved." stands below.
 If it doesn't appear, keep any older ones too.
 If you lose the app or the device, one of them replaces the 6-digit code. Each
 approves once, but even a used one still allows a new setup, so keep all of them
@@ -137,9 +137,11 @@ function savedScreen(name: string, replaced: boolean): string {
   return `
 Approval code saved.
 
-${old}While the project file says approvalCode: false, a plain yes still approves a merge.
-To need the code, write approvalCode: true there and start the factory again.
-When you have stored the recovery codes, close this window, so that nobody can read it.
+${old}While the project file says approvalCode: false, a plain yes still approves a
+merge. To need the code, write approvalCode: true there and start the factory
+again.
+When you have stored the recovery codes, close this window, so that nobody can
+read it.
 `;
 }
 
