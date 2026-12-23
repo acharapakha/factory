@@ -6,6 +6,7 @@ import { compile } from "@acharapakha/factory-domain/policy";
 import {
   checkRunTokenBinding,
   type openRepositories,
+  readEndedRuns,
   readMailbox,
   readPresentation,
   readRunEvidence,
@@ -27,8 +28,8 @@ export interface HostStoreOptions {
 }
 
 /**
- * Answers the session host's questions from PostgreSQL. Each answer first checks that the attempt that asks is still
- * the live one, and nothing is remembered between two. No answer writes.
+ * Answers the session host's questions from PostgreSQL. Each answer about a turn first checks that the attempt that
+ * asks is still the live one, and nothing is remembered between two. No answer writes.
  */
 export function hostStore({ db, principal, projectId: served }: HostStoreOptions): HostQuestions {
   async function scopeOf(projectId: string) {
@@ -63,6 +64,7 @@ export function hostStore({ db, principal, projectId: served }: HostStoreOptions
       const { staged } = await readMailbox(await scopeOf(logicalTurn.projectId), { logicalTurn, fence });
       return staged.map(({ requestIdentity }) => requestIdentity);
     },
+    ended: async ({ projectId, runIds }) => readEndedRuns(await scopeOf(projectId), runIds),
   };
 }
 
@@ -88,8 +90,11 @@ export async function serveHostQuestions(host: HostQuestions, key: string, port 
       response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
       response.end(text);
     };
-    const { headers } = request;
-    if (headers.origin !== undefined || headers.host !== `${ADDRESS}:${request.socket.localPort}`) return reply(403);
+    const { headers, headersDistinct } = request;
+    // A second `Host` is dropped from `headers`, so each value is looked at here.
+    const [name, another] = headersDistinct.host ?? [];
+    if (headersDistinct.origin || another !== undefined || name !== `${ADDRESS}:${request.socket.localPort}`)
+      return reply(403);
     const presented = /^Bearer (\S+)$/.exec(headers.authorization ?? "")?.[1] ?? "";
     if (!timingSafeEqual(Buffer.from(digestBytes(Buffer.from(presented))), expected)) return reply(401);
     if (request.method !== "POST" || !request.url?.startsWith(HOST_PATH)) return reply(404);

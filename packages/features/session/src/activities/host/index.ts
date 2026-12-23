@@ -1,7 +1,7 @@
 export type { HostRuntime, LaunchBinding, Pins, Resume, SessionHostOptions, TurnFacts, Values } from "./bindings.ts";
 export { createSessionHost } from "./host.ts";
 export { liveAnswers } from "./live.ts";
-export { removeMirrors } from "./mirrors.ts";
+export { removeEndedMirrors, removeMirrors } from "./mirrors.ts";
 export { handleOutput, type OutputHost, type OutputReason, type SessionOutput } from "./output.ts";
 export { Refusal } from "./private.ts";
 export { checkPush, type PocRecord, type PushHost, type PushInput } from "./push.ts";

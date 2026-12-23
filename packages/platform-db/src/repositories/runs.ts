@@ -375,6 +375,12 @@ export async function readTurnSeal(ctx: ProjectContext, input: C.BatchRequest) {
     return { writer, sealed };
   });
 }
+/** The runs among these whose item has ended. A run that isn't stored is not among them. */
+export async function readEndedRuns(ctx: ProjectContext, runIds: readonly string[]) {
+  const asked = [...runIds];
+  if (asked.length > 100 || !asked.every((id) => C.validateRunId(id))) invalid("runs");
+  return repository(ctx).run((tx) => tx.query(sql.endedRuns, asked));
+}
 /**
  * What the original attempt was given, read by a later attempt under its own live fence. `undefined` means only that
  * nothing was bound. An attempt that never held the turn, or that only adopted its sealed journal, is refused: no

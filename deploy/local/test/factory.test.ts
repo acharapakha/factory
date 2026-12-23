@@ -113,6 +113,28 @@ test("programs start one after another and stop in the opposite order, with the 
   assert.deepEqual(noted, ["stack up", "start api", "start worker", "stop worker", "stop api", "stack down"]);
 });
 
+// Why: a program that is gone while its child holds the output open would count as running for as long as that child lives.
+test("a program that ends is noticed although something it started keeps its output open", {
+  timeout: 20_000,
+}, async (t) => {
+  const pidFile = join(home(t), "pids");
+  // One child in the program's group, and one that left it, which nobody but its parent could find again.
+  const leaves = `const { spawn } = require("node:child_process");
+    const pids = [false, true].map((detached) => {
+      const child = spawn("sleep", ["60"], { stdio: "inherit", detached });
+      child.unref();
+      return child.pid;
+    });
+    require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, pids.join(" "));
+    process.exit(3);`;
+  const { result } = await run(t, () => [step("migration", leaves)]);
+  const [inGroup, outside] = readFileSync(pidFile, "utf8").split(" ").map(Number);
+  assert.ok(inGroup && outside);
+  t.after(() => process.kill(outside, "SIGKILL"));
+  assert.match(result, /^migration ended with exit code 3/);
+  assert.equal(alive(inGroup), false);
+});
+
 // Why: a factory of which one part is gone looks alive and does nothing, so it must stop and say which part it was.
 test("a program that fails or ends by itself stops the others and is named", async (t) => {
   const broken = await run(t, (log) => [lasting("api", log), step("migration", "process.exit(3)")]);

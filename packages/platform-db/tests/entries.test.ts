@@ -53,6 +53,7 @@ test("no package entry opens a transaction", () => {
     "readCommit",
     "readCommittedTurn",
     "readEffect",
+    "readEndedRuns",
     "readIntake",
     "readItem",
     "readItemIntake",

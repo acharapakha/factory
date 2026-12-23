@@ -103,7 +103,22 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
     },
   );
 
+  // A stopping item may still push, so what its runs left has to stay.
+  const asked = { projectId, runIds: [fence.runId, aFence({ runId: "unknown" }).runId] };
+  const setStatus = (status: string) =>
+    asOwner("update public.items_projection set status=$2 where item_id=$1", [itemId, status]);
+  for (const [status, runs] of [
+    ["running", []],
+    ["stopping", []],
+    ["failed", [fence.runId]],
+    ["closed", [fence.runId]],
+  ] as const) {
+    await setStatus(status);
+    assert.deepEqual(await host.ended(asked), runs, status);
+  }
+
   // The service may open both projects, and the runner of one still can't ask about the other.
   const wrong = hostStore({ db, principal: actor, projectId: (await openProject(t)).projectId });
   await assert.rejects(wrong.binding(binding), { code: "scope_mismatch" });
+  await assert.rejects(wrong.ended(asked), { code: "scope_mismatch" });
 });

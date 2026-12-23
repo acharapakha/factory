@@ -1,5 +1,8 @@
-import { rm } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import type { RunId } from "@acharapakha/factory-contracts";
+import { MAX_RUNS } from "../../questions.ts";
+import { runOf } from "./journal.ts";
 
 /** One plain name. It can't lead out of the folder it is joined to. */
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -13,4 +16,27 @@ export async function removeMirrors(root: string, journalIds: readonly string[])
   const bad = journalIds.find((id) => !NAME.test(id));
   if (bad !== undefined) throw new Error(`Not a journal ID: ${JSON.stringify(bad)}`);
   for (const id of journalIds) await rm(join(root, `${id}.git`), { recursive: true, force: true });
+}
+
+/**
+ * Deletes every mirror below `root` whose item has ended, as `ended` says of its run. A mirror whose journal is missing
+ * or not whole stays, because nothing says whose it is. Those are returned.
+ */
+export async function removeEndedMirrors(
+  root: string,
+  ended: (runIds: readonly RunId[]) => Promise<readonly RunId[]>,
+): Promise<string[]> {
+  const entries = await readdir(root);
+  const unknown: string[] = [];
+  const mirrors = new Map<RunId, string[]>();
+  for (const id of entries.flatMap((name) => (name.endsWith(".git") ? [name.slice(0, -4)] : []))) {
+    const runId = await runOf(root, id).catch(() => undefined);
+    if (runId === undefined) unknown.push(id);
+    else mirrors.set(runId, [...(mirrors.get(runId) ?? []), id]);
+  }
+  const runs = [...mirrors.keys()];
+  for (let from = 0; from < runs.length; from += MAX_RUNS)
+    for (const runId of await ended(runs.slice(from, from + MAX_RUNS)))
+      await removeMirrors(root, mirrors.get(runId) ?? []);
+  return unknown;
 }

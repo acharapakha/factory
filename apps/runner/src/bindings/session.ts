@@ -10,7 +10,12 @@ import { type Digest, type ProjectId, registerActivities, toolCatalogue } from "
 import { canonicalJson, digestBytes, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { contentReaders } from "@acharapakha/factory-features/messaging/activities/host";
-import { createSessionHost, liveAnswers, Refusal } from "@acharapakha/factory-features/session/activities/host";
+import {
+  createSessionHost,
+  liveAnswers,
+  Refusal,
+  removeEndedMirrors,
+} from "@acharapakha/factory-features/session/activities/host";
 import { openScanner } from "@acharapakha/factory-platform/scan";
 import type { HostSettings } from "./runner.ts";
 
@@ -175,5 +180,16 @@ export async function openSessionHost(
   if (result.outcome !== "isolated")
     throw new Error(`The Claude program did not pass the check of its closed settings: ${result.outcome}`);
   checked = pins.cliDigest;
+
+  // A failure only leaves copies of the repository on the disk until the next round.
+  const tidy = () =>
+    removeEndedMirrors(root, (runIds) => answers.ended({ projectId, runIds })).then(
+      (unknown) => {
+        if (unknown.length > 0) report(`${unknown.length} Git mirrors in ${root} have no whole journal and stay`);
+      },
+      () => report("The Git mirrors of ended items could not be removed. The runner tries again in an hour"),
+    );
+  await tidy();
+  setInterval(tidy, 3_600_000).unref();
   return host.activities;
 }

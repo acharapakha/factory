@@ -105,6 +105,7 @@ export {
   abandonTurn,
   fenceAttempt,
   readCommittedTurn,
+  readEndedRuns,
   readReservation,
   readRunState,
   readRunTransition,

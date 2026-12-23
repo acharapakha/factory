@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer, request } from "node:http";
+import { connect } from "node:net";
 import { type TestContext, test } from "node:test";
 import { StorageRefusal } from "@acharapakha/factory-platform-db";
+import { aFence } from "@acharapakha/factory-testkit";
 import { liveAnswers } from "../src/activities/host/index.ts";
 import { type HostQuestions, serveHostQuestions } from "../src/api/index.ts";
 import { execution, hash, scope } from "./host-fixture.ts";
@@ -36,6 +38,7 @@ async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerM
     policy: async () => policy,
     turn: async () => execution,
     staged: async () => [identity],
+    ended: async ({ runIds }) => runIds.slice(0, 1),
     ...change,
   };
   const noting = <Q, A>(name: string, answer: (question: Q) => Promise<A>) => {
@@ -51,6 +54,7 @@ async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerM
       policy: noting("policy", host.policy),
       turn: noting("turn", host.turn),
       staged: noting("staged", host.staged),
+      ended: noting("ended", host.ended),
     },
     key,
     0,
@@ -75,6 +79,8 @@ test("the host gets the answers of the store", async (t) => {
   assert.deepEqual(await live.policy(execution), policy);
   assert.deepEqual(await live.turn({ ...execution, batchId: "other" }), execution);
   assert.deepEqual(await live.staged(execution), [identity]);
+  const runIds = [fence.runId, aFence({ runId: "other" }).runId];
+  assert.deepEqual(await live.ended({ projectId: scope.projectId, runIds }), [fence.runId]);
 });
 
 // Why: every program of this machine can reach the port, also one that an agent started.
@@ -91,10 +97,20 @@ test("nothing is asked for a caller without the key, from a web page or with ano
       .end(JSON.stringify(bind));
   });
   assert.equal(other, 403);
+  // `fetch` can't send two. Node keeps the first of them, so the second would go unseen.
+  const { host, port } = new URL(url);
+  const socket = connect(Number(port), "127.0.0.1");
+  const body = JSON.stringify(bind);
+  socket.end(
+    `POST /host/v1/binding HTTP/1.1\r\nHost: ${host}\r\nHost: example.invalid\r\nAuthorization: Bearer ${key}\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+  );
+  let twice = "";
+  for await (const chunk of socket) twice += String(chunk);
+  assert.match(twice, /^HTTP\/1\.1 403 /);
   assert.deepEqual(asked, []);
 });
 
-// Why: the address answers four questions. Anything else, or a flood, must end before the store.
+// Why: the address answers six questions. Anything else, or a flood, must end before the store.
 test("unknown paths, other methods, malformed and oversized questions are refused", async (t) => {
   const { url, asked } = await open(t);
   assert.equal((await post(`${url}/host/v1/tokens`, execution)).status, 400);
@@ -103,6 +119,13 @@ test("unknown paths, other methods, malformed and oversized questions are refuse
   assert.equal(get.status, 404);
   assert.equal((await post(`${url}/host/v1/binding`, "{")).status, 400);
   assert.equal((await post(`${url}/host/v1/binding`, { ...bind, extra: 1 })).status, 400);
+  const runs = { projectId: scope.projectId, runIds: [fence.runId] };
+  for (const wrong of [
+    { ...runs, extra: 1 },
+    { ...runs, runIds: [""] },
+    { ...runs, runIds: Array(101).fill("r") },
+  ])
+    assert.equal((await post(`${url}/host/v1/ended`, wrong)).status, 400);
   const large = await post(`${url}/host/v1/binding`, "x".repeat(300_000)).then(
     ({ status }) => status,
     () => 413, // The server may close the connection while the body is still on its way.

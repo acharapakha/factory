@@ -2,13 +2,17 @@ import {
   type BindRunTokenRequest,
   type JournalRequest,
   type Labels,
+  type ProjectId,
   type RequestIdentity,
+  type RunId,
   type TurnExecution,
   validateBindRunTokenRequest,
   validateContract,
   validateDigest,
   validateJournalRequest,
   validateLabels,
+  validateProjectId,
+  validateRunId,
   validateTurnExecution,
 } from "@acharapakha/factory-contracts";
 
@@ -19,7 +23,13 @@ export interface StoredPolicy {
   readonly branch: string;
 }
 export type TurnOrigin = Pick<TurnExecution, "batchId" | "turnContentDigest">;
-/** What the session host may ask about a run that must still be the live one. */
+/** At most `MAX_RUNS` runs of one project. */
+export interface RunsQuestion {
+  readonly projectId: ProjectId;
+  readonly runIds: readonly RunId[];
+}
+export const MAX_RUNS = 100;
+/** What the session host may ask. All but `ended` are about a run that must still be the live one. */
 export interface HostQuestions {
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
   /** What the named attempt was given to run, or `undefined` when it held the turn and was never given a batch. */
@@ -32,6 +42,8 @@ export interface HostQuestions {
   turn(execution: TurnExecution): Promise<TurnExecution>;
   /** The messages the turn has staged. */
   staged(execution: TurnExecution): Promise<RequestIdentity[]>;
+  /** Those of the runs whose item has ended, so nothing will read what they left on the host. */
+  ended(question: RunsQuestion): Promise<readonly RunId[]>;
 }
 
 export const HOST_KEY = /^[A-Za-z0-9_-]{43,512}$/;
@@ -61,6 +73,16 @@ const isObject = (value: unknown): value is object => typeof value === "object" 
 const isIdentity = (value: unknown): value is RequestIdentity =>
   validateContract("urn:factory:common:RequestIdentity:1", value).ok;
 
+const areRuns = (value: unknown): value is RunId[] =>
+  isList(value) && value.length <= MAX_RUNS && value.every(validateRunId);
+const asksForRuns = (value: unknown): value is RunsQuestion =>
+  isObject(value) &&
+  Object.keys(value).length === 2 &&
+  "projectId" in value &&
+  validateProjectId(value.projectId) &&
+  "runIds" in value &&
+  areRuns(value.runIds);
+
 export const answers = {
   binding: (value: unknown): value is "bound" | "unbound" | "attempt_superseded" =>
     value === "bound" || value === "unbound" || value === "attempt_superseded",
@@ -84,12 +106,14 @@ export const answers = {
     typeof value.branch === "string",
   turn: validateTurnExecution,
   staged: (value: unknown): value is RequestIdentity[] => isList(value) && value.every(isIdentity),
+  ended: areRuns,
 };
 
 /** Answers one question, or `undefined` for a question that doesn't exist or isn't well formed. */
 export function ask(host: HostQuestions, name: string, question: unknown): Promise<unknown> | undefined {
   if (name === "binding") return validateBindRunTokenRequest(question) ? host.binding(question) : undefined;
   if (name === "original") return validateJournalRequest(question) ? host.original(question) : undefined;
+  if (name === "ended") return asksForRuns(question) ? host.ended(question) : undefined;
   if (!validateTurnExecution(question)) return undefined;
   if (name === "policy") return host.policy(question);
   if (name === "turn") return host.turn(question);
