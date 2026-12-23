@@ -38,6 +38,7 @@ export interface Control {
   failed?: boolean;
   init?: object;
   result?: object;
+  frame?: object;
 }
 
 /** What one start of the fake saw. */

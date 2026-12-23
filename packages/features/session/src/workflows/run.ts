@@ -34,6 +34,7 @@ type Cause = Pick<wire.RunTransitionRequest, "commandKey" | "causeRef" | "causat
 
 /** The host found a value in an output that none may contain. The agent has it, so no other try is allowed. */
 const PROTECTED_VALUE = "protected_value_shown";
+const UNKNOWN_FRAME = "unknown_frame";
 /** How long a recovery waits for the rest of a journal before the run ends. */
 const INGESTION_WAIT_MS = 5 * 60_000;
 
@@ -122,8 +123,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     recoveries = 0;
   /** A turn was given up after it may have reached the agent, and nothing was committed since. */
   let unfinished = false;
-  /** A protected value was in an output, which ends the run. */
-  let protectedValue = false;
+  /** Why the run fails, when its outcome has no word for it. */
+  let told: ApplicationFailure | undefined;
   let resultRef: string | undefined;
   let approvalPending = false;
   let successorRunId: wire.RunId | undefined;
@@ -580,10 +581,16 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
 
   /** Ends the run for good. Its outcome has no word for this reason, so the run fails with it once all is closed. */
-  async function shown() {
-    protectedValue = true;
+  async function end(type: string, message: string, ...details: string[]) {
+    told = ApplicationFailure.nonRetryable(message, type, ...details);
     return exhausted();
   }
+
+  const shown = () =>
+    end(
+      PROTECTED_VALUE,
+      "An output of the agent contained a protected value, such as a login or the address of the account. It was withheld, and the run was ended",
+    );
 
   async function settled({ logicalTurn, checkpointId, turnOutcome }: wire.CommittedTurn) {
     if (state.tag === "recovering") await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
@@ -748,6 +755,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       const loss = turn.lose(error);
       await move({ type: "turn_lost" });
       if (loss.reason === PROTECTED_VALUE && patched(PROTECTED_VALUE)) return shown();
+      // Another attempt would meet the same line, and another provider is not what is missing.
+      const unknown = /^unknown_frame(?:_(.+))?$/.exec(loss.reason ?? "");
+      if (unknown && !interrupted() && patched(UNKNOWN_FRAME))
+        return end(UNKNOWN_FRAME, "The agent's program printed a line that is not known here", unknown[1] ?? "unnamed");
       if (loss.failoverCause && !interrupted()) {
         turn.step({ type: loss.failoverCause });
         await move({ type: "failover_decided" });
@@ -860,11 +871,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
 
   function failed(outcome: wire.RunOutcome) {
-    if (!protectedValue) return outcome;
-    throw ApplicationFailure.nonRetryable(
-      "An output of the agent contained a protected value, such as a login or the address of the account. It was withheld, and the run was ended",
-      PROTECTED_VALUE,
-    );
+    if (told) throw told;
+    return outcome;
   }
 
   async function loop(): Promise<wire.RunOutcome> {

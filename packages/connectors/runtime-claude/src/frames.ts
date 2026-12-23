@@ -65,7 +65,25 @@ type Fields = Readonly<Record<string, unknown>>;
 export const isFields = (value: unknown): value is Fields =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const unknown = () => new OutputProblem("adapter_incompatible", "unknown_frame");
+const UNKNOWN = "unknown_frame";
+const unknown = () => new OutputProblem("adapter_incompatible", UNKNOWN);
+
+/** Whether a reason says that a line was unknown. Its name follows, when it has one. */
+export const isUnknownFrame = (reason: string): boolean => reason === UNKNOWN || reason.startsWith(`${UNKNOWN}_`);
+
+const NAME = /^[A-Za-z0-9_]{1,64}$/;
+/** The longest reason that a lost turn can carry. */
+const REASON_LENGTH = 64;
+
+/** Names an unknown line by its type and subtype. Nothing else of a line may reach a stored reason. */
+function named({ type, subtype }: Fields): OutputProblem {
+  const names: string[] = [];
+  for (const name of [type, subtype]) {
+    if (typeof name !== "string" || !NAME.test(name)) break;
+    names.push(name.toLowerCase());
+  }
+  return new OutputProblem("adapter_incompatible", [UNKNOWN, ...names].join("_").slice(0, REASON_LENGTH));
+}
 
 function text(fields: Fields, name: string): string {
   const value = fields[name];
@@ -182,15 +200,33 @@ function result(fields: Fields): Frame {
   };
 }
 
-/** Lines that only report progress, by their exact names. The program printed each of them in the middle of good work. */
-const PROGRESS: ReadonlySet<unknown> = new Set([
-  "thinking_tokens",
-  "api_retry",
-  // The program starts or ends the shortening of a long conversation.
-  "status",
-  // The conversation was shortened here. The work goes on in the same session.
-  "compact_boundary",
-]);
+/**
+ * Whether a system line only reports progress, as the program was seen to print it in the middle of good work. After a
+ * failed shortening it goes on too, or its result says that the conversation is too long.
+ */
+function reportsProgress(fields: Fields): boolean {
+  const { subtype, status, compact_result: shortened, permissionMode } = fields;
+  switch (subtype) {
+    case "thinking_tokens":
+    case "api_retry":
+      return true;
+    // The program shortens a long conversation, or has tried to. A status can also tell another permission mode.
+    case "status":
+      return (
+        ownLine(fields) &&
+        permissionMode === undefined &&
+        (status === "compacting" || (status === null && (shortened === "success" || shortened === "failed")))
+      );
+    // The conversation was shortened here. The work goes on in the same session.
+    case "compact_boundary":
+      return ownLine(fields);
+    default:
+      return false;
+  }
+}
+
+/** Whether a line names its session. Another session's was refused before. */
+const ownLine = (fields: Fields): boolean => typeof fields.session_id === "string";
 
 /** What one line of session `sessionId` says. Frames that only report progress give nothing. */
 export function readFrames(line: string, sessionId: string): readonly Frame[] {
@@ -203,10 +239,18 @@ export function readFrames(line: string, sessionId: string): readonly Frame[] {
   if (!isFields(fields)) throw unknown();
   const own = fields.session_id ?? (fields.type === "assistant" || fields.type === "user" ? null : sessionId);
   if (own !== sessionId) throw new OutputProblem("fatal", "session_mismatch");
+  try {
+    return known(fields);
+  } catch (error) {
+    throw error instanceof OutputProblem && error.reason === UNKNOWN ? named(fields) : error;
+  }
+}
+
+function known(fields: Fields): readonly Frame[] {
   switch (fields.type) {
     case "system":
       if (fields.subtype === "init") return [initialization(fields)];
-      if (PROGRESS.has(fields.subtype)) return [];
+      if (reportsProgress(fields)) return [];
       if (typeof fields.subtype === "string" && fields.subtype.startsWith("hook_"))
         throw new OutputProblem("adapter_incompatible", "hook_ran");
       throw unknown();
@@ -217,8 +261,10 @@ export function readFrames(line: string, sessionId: string): readonly Frame[] {
     case "result":
       return [result(fields)];
     case "rate_limit_event":
+      return [];
     // Every 30 seconds while one tool call runs. Its parent is that call, not a subagent.
     case "tool_progress":
+      if (!ownLine(fields)) throw unknown();
       return [];
     default:
       throw unknown();
