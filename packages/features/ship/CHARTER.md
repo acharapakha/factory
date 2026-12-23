@@ -5,8 +5,10 @@ purpose: Plan a ship operation, bind evidence for owner review and record the pr
 owner: core
 imports: []
 entries: ["./activities"]
+tables:
+  owns: [ship_records]
 activities:
-  imports: [contracts, domain-decisions, domain-policy, ports/code-host]
+  imports: [contracts, domain-decisions, domain-policy, platform-db, ports/code-host]
   implements:
     - gate.assess.v1
     - gate.planShip.v1
@@ -27,6 +29,9 @@ The broker renders and dispatches steps and checks their conditions again before
 ## Interface
 
 `./activities` exports `shipActivities(store, host)` and the storage types.
+`shipStore(context, { source, facts, shipment })` is the store on the project's database.
+The app resolves the source and the remaining facts through the `read` it receives, and passes
+the broker's `readShipment` as `shipment`. The gate reads all of them on one snapshot.
 
 - `gate.planShip.v1` resolves a stage request to a push, a pull request creation or update,
   and a merge. The store pins the first answer per project and request, including the
@@ -38,6 +43,6 @@ The broker renders and dispatches steps and checks their conditions again before
 
 ## State
 
-The store saves the review copy under its bundle reference before linking the assessment
-to the approval. It commits assessments by assessment ID and revisions by target identity.
+The store saves the assessment with its review copy. The desk opens the approval from that
+record. Without it no approval exists and dispatch is refused. The store commits assessments by assessment ID and revisions by target identity.
 Identical writes replay. Conflicting writes must leave the first record intact.

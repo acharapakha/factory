@@ -95,6 +95,40 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `recordItemTransition(context, request, change, fact, intents?, addWaitForEdge?)` receives the workflow's accepted transition, expected item revision, incoming links, edge taken and traversal entered. For a new `blocks` link, pass the work domain’s `addWaitForEdge` as the sixth argument. Storage checks the project graph under the label lock and refuses a missing rule or a cycle. Stage evidence belongs to the traversal being left. Re-entering a stage replaces its route suffix. The fact carries the transition request in its registered data and the canonical projection change in its statement. `readItem(context, itemId)` includes incoming links and edge counts. `readStageOutputs(context, itemId)` returns the latest visible artifact per output on that route.
 - `recordCitation(context, identity, citation, provenance)` checks the authenticated actor and the verified channel retained at scope resolution. It appends the citation and its evidence node together. `listCitations(context, itemId)` reads through a scoped view.
 
+### Approvals, invocations and step-up
+
+The statement allowlist also includes `approvals`, `effects`, `ship` and `step-up`. The desk owns approvals, challenges and receipts. The ship gate owns its records. The platform holds the private installation store and broker tables. The app supplies policy functions and trusted identity. No credentials enter an activity request or the ledger.
+
+- `recordApproval(context, request, policy, write, principal?)` has the activity replay and ledger semantics above. Pass the policy domain's `approval`, `issueChallenge` and `stepUpTransition`. The write callback can use `area.open`, `issue`, `decide`, `close` or `release`. Supply the authenticated client used to resolve the context for challenge work. The context retains actor, principal scope and verified channel. The client supplies the session. Use the connector's successful proof only. The policy rules on the answer before the proof is spent. A failed write rolls back its proof use. Only an approval can be challenged: a settings change that needs a proof is not stored, and `issue` refuses it.
+- `readApproval(context, id)` includes the item or run waiter, immutable scope, binding digest, optional evidence bundle, approver, predecessor and reverse successor. A voided approval has its cause in `state.cause` and its database time in `voidedAt`. No message about it is sent, because nothing receives one yet. Read the approval to learn of it. `readReleaseReceipt(context, id)` returns the reviewed copy and source labels. Both return null on a miss.
+- `effectTransaction(context, operationId, decode, work)` loads the broker draft through its decoder. The broker supplies the domain plan, attempt evidence, approval transitions and invocation rows through `operation`, `claim(proposal)` and `lockApproval(id)`. Its store adds source resolution and access checks, which read through `read` on the same transaction. A public reader called inside is refused and rolls the transaction back. Send only after commit. A later transaction saves the result. Uncertainty leaves the invocation reserved. `readEffect(context, operationId)` reads the proposal, operation state, binding digest, ordered step facts and private broker body together. The gate can pass `{ operationKey }` in place of the ID.
+- `readTogether(context, (read) => ...)` runs reads on one read-only snapshot, so all of them see the same commit. `read` has the item, stage outputs, settings layer and snapshot, ledger, change summary, approval, effect and ship records. Example: `readTogether(ctx, async (read) => [await read.approval(id), await read.effect({ operationKey })])`.
+- `keepShipRecord(context, kind, id, build)` stores a plan, an assessment or an accepted revision once and returns what is stored. The first of two writers wins and both get its record. The caller compares when a difference matters.
+- Spread all of `stepUpStore(instanceContext)` into the local connector options for the authenticated human. The store serializes every project for that actor. Both clock callbacks read the same database sample during the connector callback. A callback that leaves the state unchanged writes nothing, so a health check never moves the stored clock. A reading below the stored high-water mark rejects the transaction until database time catches up. Connector failures commit the attempt budget. Exceptions roll back.
+
+#### Errors
+
+Every refusal is a `StorageError` with a `code` and `final`. A final one gives the same answer on every retry: a `StorageRefusal`, or a `TransactionError` with `not_found` or `rejected`. Retry the others whole. A lost connection or a database shutdown is `unavailable`, which is a retry. The runs, channel, item and settings repositories still throw plain errors for their own refusals.
+
+#### Way out after a clock jump
+
+If the database clock once ran ahead while an owner used step-up, step-up stays unavailable until real time catches up. The database owner can bring it back once the clock is right. Connect as `factory_migrator`:
+
+```sql
+begin;
+set local app.project_id = '00000000-0000-4000-8000-000000000000';
+select public.rebase_step_up(owner_id) from public.step_up_store;
+commit;
+```
+
+It moves only the stored clock. Used codes stay used, a lock keeps its remaining time and open challenges are dropped. It returns false and changes nothing when the stored clock is not ahead. No service role may run it, and there is no general reset.
+
+#### Lock order
+
+1. Every path first holds shared locks on the principal, authority and project. A desk activity claims its workflow and effect sequence. It locks one approval (the predecessor for replacement), then the challenge for a proof. A second approval in the same activity is refused with `lock_order`, except one the activity opened itself. Unique predecessor and command keys serialize duplicates. The activity takes label, sorted aggregate and feed locks after the area write. An area call after `labelCursor` or `raiseContextLabels` is refused with `lock_order`.
+2. The broker takes a transaction advisory lock on the hash of project and operation ID, including during creation. It locks one approval for update, then the operation's steps for update in ascending step ID order. A fresh statement reads that approval's invocation rows. Without an approval it takes only the operation lock and step locks. It saves the header, command claim and steps, then updates invocation rows under the held locks before finalizing the approval. Withdrawal uses the same approval lock. Only reserved and consumed rows count against capacity. Only consumed rows count toward finalization.
+3. Connector transactions are separate. Take a transaction advisory lock on the owner, then read the database clock, apply the connector callback and save the snapshot and high-water mark together. Finish this transaction before opening the desk activity.
+
 ### Project outbox relay
 
 - `pollRelay(context, targets, signal, report)` runs two dispatch pollers and two wake pollers. It checks the bus project before each publish. Aborting stops new claims and waits for active calls. Each attempt shares one deadline at 80% of its lease.

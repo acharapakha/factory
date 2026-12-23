@@ -6,8 +6,10 @@ export function readiness(role: Service) {
 }
 
 export type { ProjectContext } from "./bindings.ts";
+export { type RefusalCode, StorageError, StorageRefusal, TransactionError } from "./errors.ts";
 export { lastingFailure } from "./failures.ts";
 export { listPositions, openRepositories, readLedger, recordActivity } from "./repositories/activity.ts";
+export { readReleaseReceipt, recordApproval } from "./repositories/approvals.ts";
 export {
   bindRunToken,
   checkRunTokenBinding,
@@ -28,12 +30,13 @@ export {
 } from "./repositories/capacity.ts";
 export { bindBatch, commitTurn, readBinding, stageMessage } from "./repositories/channel.ts";
 export { listCitations, recordCitation } from "./repositories/citations.ts";
+export { effectTransaction } from "./repositories/effects.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
 export { readItem, readStageOutputs, recordItemTransition } from "./repositories/items.ts";
 export { readMailbox, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export type { Intent } from "./repositories/outbox.ts";
+export { type Reads, readApproval, readEffect, readTogether } from "./repositories/reads.ts";
 export { acceptCommand } from "./repositories/receipts.ts";
-export { StorageRefusal } from "./repositories/refusal.ts";
 export { listRelayProblems, pollRelay, type RelayAnswer, type RelayTargets, relayOnce } from "./repositories/relay.ts";
 export {
   type RuntimeProfile,
@@ -65,5 +68,7 @@ export {
   type SnapshotLayers,
   type SnapshotPlacement,
 } from "./repositories/settings.ts";
+export { keepShipRecord } from "./repositories/ship.ts";
+export { stepUpStore } from "./repositories/step-up.ts";
 export type { RunToken } from "./statements/assemblies.ts";
 export type { ReservedTurn, StoredRunState } from "./statements/runs.ts";

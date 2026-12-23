@@ -8,18 +8,18 @@ import { digest, verifyApprovalScopeDigest } from "@acharapakha/factory-contract
 import { snapshotLabels } from "@acharapakha/factory-domain/policy";
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { unknownLabels } from "./bind.ts";
-import { fingerprint, recordId } from "./identity.ts";
+import { fingerprint, IDEMPOTENCY_CONFLICT, recordId } from "./identity.ts";
 import { matchPlan, stepProblem } from "./plan.ts";
-import type { ShipStore } from "./types.ts";
+import type { ShipSource, ShipStore } from "./types.ts";
 
 function invalid(field: string): never {
   throw new ActivityContractError("invalid_request", "gate.recordAccepted.v1", [field]);
 }
 
-// This failure type stops retries even when the approval was already consumed.
-class IDEMPOTENCY_CONFLICT extends Error {
-  readonly code = "IDEMPOTENCY_CONFLICT";
-  readonly nonRetryable = true;
+/** The branch that receives the merge, at one revision. It names an accepted revision. */
+export function branchTarget({ repo, baseBranch, destinations }: ShipSource, revision: string) {
+  const system = destinations.merge.connectorInstanceId;
+  return system ? { system, object: `${repo.owner}/${repo.name}:refs/heads/${baseBranch}`, revision } : null;
 }
 
 export async function accept(store: ShipStore, input: RecordAcceptedInput): Promise<AcceptedRevision> {
@@ -79,13 +79,8 @@ export async function accept(store: ShipStore, input: RecordAcceptedInput): Prom
     invalid("merge evidence");
 
   // A PR is transient. Parent lookups use the repository and the branch that received the merge.
-  const system = source.destinations.merge.connectorInstanceId;
-  if (!system) invalid("merge scope");
-  const target = {
-    system,
-    object: `${source.repo.owner}/${source.repo.name}:refs/heads/${source.baseBranch}`,
-    revision: completion.mergedRevision,
-  };
+  const target = branchTarget(source, completion.mergedRevision);
+  if (!target) invalid("merge scope");
   if (
     parent &&
     (parent.target.system !== target.system ||
