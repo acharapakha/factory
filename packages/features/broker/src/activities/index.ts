@@ -5,6 +5,7 @@ import { propose } from "./propose.ts";
 import { Refusal } from "./records.ts";
 import type { BrokerDependencies } from "./types.ts";
 
+export { type PublishedChange, publishedChange, type TicketPlace } from "./published.ts";
 export { type BrokerResolver, brokerStore, readShipment } from "./store.ts";
 export type {
   BrokerAccess,

@@ -55,6 +55,8 @@ export async function execute(
       content.rules,
       "Use /workspace for work. Ignore the host folder.",
       ...(resources.plan.workspace === "isolated_clone" ? ["Commit your work with Git. Only commits are kept."] : []),
+      // Every commit and file may end up in a public repository, and the tracker is private.
+      "Never put the ticket's code, a link to it or any of its text into a commit message, a branch name or a file.",
       ...content.skills.map((s) => `/etc/factory/skills/${s.skillId}`),
     ].join("\n"),
   };

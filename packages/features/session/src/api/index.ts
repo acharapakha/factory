@@ -5,6 +5,7 @@ import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { compile } from "@acharapakha/factory-domain/policy";
 import {
   checkRunTokenBinding,
+  hasOpenItems,
   type openRepositories,
   readEndedRuns,
   readMailbox,
@@ -65,6 +66,7 @@ export function hostStore({ db, principal, projectId: served }: HostStoreOptions
       return staged.map(({ requestIdentity }) => requestIdentity);
     },
     ended: async ({ projectId, runIds }) => readEndedRuns(await scopeOf(projectId), runIds),
+    open: async ({ projectId }) => hasOpenItems(await scopeOf(projectId)),
   };
 }
 

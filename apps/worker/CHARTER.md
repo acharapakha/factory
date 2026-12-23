@@ -76,7 +76,7 @@ After a worker was killed, what it was doing is given to the next one a minute l
 
 - One project with one repository on GitHub, through the installed `gh`.
 - An item is shipped once. A branch `factory/<item ID>` that is already there stops it.
-- The pull request gets a plain title and text, because the repository may be public and the ticket is not. The agent's commits are pushed as they are.
+- The pull request gets a plain title and text, because the repository may be public and the ticket is not. The agent's commits are pushed as they are. The agent is told to keep the ticket out of them. Before the approval, the worker reads every commit message, file name and added line of the range from the checked mirror and looks for the ticket's exact code and the tracker's ID, which every address of the ticket contains. The result is part of what the approval covers. Nothing is refused for it: the card tells the owner. **Limit:** other words of the ticket, an encoded code and the commits' author names are not searched.
 - No setting names the required checks. The merge needs every check to be green, and at least one.
 - Nobody says who belongs to the project or which runners are closed, so the broker takes neither as safe.
 - An open item stays with the build it started on.

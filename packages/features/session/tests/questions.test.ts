@@ -39,6 +39,7 @@ async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerM
     turn: async () => execution,
     staged: async () => [identity],
     ended: async ({ runIds }) => runIds.slice(0, 1),
+    open: async () => true,
     ...change,
   };
   const noting = <Q, A>(name: string, answer: (question: Q) => Promise<A>) => {
@@ -55,6 +56,7 @@ async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerM
       turn: noting("turn", host.turn),
       staged: noting("staged", host.staged),
       ended: noting("ended", host.ended),
+      open: noting("open", host.open),
     },
     key,
     0,
@@ -81,6 +83,7 @@ test("the host gets the answers of the store", async (t) => {
   assert.deepEqual(await live.staged(execution), [identity]);
   const runIds = [fence.runId, aFence({ runId: "other" }).runId];
   assert.deepEqual(await live.ended({ projectId: scope.projectId, runIds }), [fence.runId]);
+  assert.equal(await live.open({ projectId: scope.projectId }), true);
 });
 
 // Why: every program of this machine can reach the port, also one that an agent started.
@@ -110,7 +113,7 @@ test("nothing is asked for a caller without the key, from a web page or with ano
   assert.deepEqual(asked, []);
 });
 
-// Why: the address answers six questions. Anything else, or a flood, must end before the store.
+// Why: the address answers seven questions. Anything else, or a flood, must end before the store.
 test("unknown paths, other methods, malformed and oversized questions are refused", async (t) => {
   const { url, asked } = await open(t);
   assert.equal((await post(`${url}/host/v1/tokens`, execution)).status, 400);
@@ -126,6 +129,7 @@ test("unknown paths, other methods, malformed and oversized questions are refuse
     { ...runs, runIds: Array(101).fill("r") },
   ])
     assert.equal((await post(`${url}/host/v1/ended`, wrong)).status, 400);
+  assert.equal((await post(`${url}/host/v1/open`, runs)).status, 400);
   const large = await post(`${url}/host/v1/binding`, "x".repeat(300_000)).then(
     ({ status }) => status,
     () => 413, // The server may close the connection while the body is still on its way.

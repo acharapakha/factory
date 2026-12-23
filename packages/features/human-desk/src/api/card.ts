@@ -37,17 +37,38 @@ interface Operation {
   readonly requiredChecks: readonly string[];
   readonly title: string;
   readonly body: string;
+  readonly commits: readonly { readonly id: string; readonly message: string }[];
+  /** Where the change names its own ticket. */
+  readonly ticketNamed: readonly { readonly place: string; readonly name: string }[];
+}
+
+/** A list of entries that hold exactly these two texts, or null. */
+function pairs<A extends string, B extends string>(value: unknown, a: A, b: B): Record<A | B, string>[] | null;
+function pairs(value: unknown, a: string, b: string): Record<string, string>[] | null {
+  if (!Array.isArray(value)) return null;
+  const list: readonly unknown[] = value;
+  const found = list.flatMap((entry) => {
+    const [first, second] = isNode(entry) ? [entry[a], entry[b]] : [];
+    return typeof first === "string" && typeof second === "string" ? [{ [a]: first, [b]: second }] : [];
+  });
+  return found.length === list.length ? found : null;
 }
 
 /** The part of the broker's record that says in words what its digests cover. Null when any of it is missing. */
 function operationOf(record: unknown, facts: readonly StepScopeFacts[]): Operation | null {
   if (!isNode(record) || !isNode(record.source) || !isNode(record.source.repo) || !Array.isArray(record.steps))
     return null;
-  const { repo, branch, baseBranch, baseRevision, headRevision, mergeMethod, requiredChecks, openPr } = record.source;
+  const { repo, branch, baseBranch, baseRevision, headRevision, mergeMethod, requiredChecks, openPr, published } =
+    record.source;
   const steps: readonly unknown[] = record.steps;
+  const commits = isNode(published) ? pairs(published.commits, "id", "message") : null;
+  const ticketNamed = isNode(published) ? pairs(published.ticketNamed, "place", "name") : null;
   const rendered = steps.map((step) => (isNode(step) && isNode(step.rendered) ? step.rendered : null))[1];
   if (
     !rendered ||
+    // A change always has a commit. Without the list the owner would not see all that gets published.
+    !commits?.length ||
+    !ticketNamed ||
     typeof repo.owner !== "string" ||
     typeof repo.name !== "string" ||
     typeof branch !== "string" ||
@@ -78,6 +99,8 @@ function operationOf(record: unknown, facts: readonly StepScopeFacts[]): Operati
     requiredChecks,
     title,
     body,
+    commits,
+    ticketNamed,
   };
 }
 
@@ -94,11 +117,22 @@ function describe(op: Operation, summary: ChangeSummary, checks: StepScopeFacts[
     ({ path, status, additions, deletions, binary }) =>
       `  ${status} ${quoted(path)}${binary ? " (binary)" : ` +${additions} -${deletions}`}`,
   );
+  const named = op.ticketNamed.map(({ place, name }) => `  ${place} ${quoted(name)}`);
+  const commits = op.commits.map(({ id, message }) => `  ${id.slice(0, 12)} ${quoted(message)}`);
   // Text from outside comes first. However long it is, it can't push what would really happen out of sight.
   return [
+    ...(named.length > 0
+      ? [
+          "PUBLISH THE TICKET'S CODE OR ADDRESS. Everyone who can read the repository could then read it, also after a later correction. It is in:",
+          ...named,
+          "If that must not happen, reject this change. It would also:",
+        ]
+      : []),
     "push a change and merge it. First what the change says about itself, then what would be done.",
     `Pull request title: ${quoted(op.title)}`,
     `Pull request text: ${quoted(op.body)}`,
+    `Commits: ${commits.length}, published with these messages:`,
+    ...commits,
     `Files changed: ${files.length}`,
     ...files,
     "Do these steps, each at most once:",
@@ -109,6 +143,10 @@ function describe(op: Operation, summary: ChangeSummary, checks: StepScopeFacts[
     `3. Merge it into ${quoted(op.baseBranch)} at ${op.baseRevision} (method: ${op.mergeMethod}).`,
     `Checks before the merge: ${names.length ? `these must pass: ${names.map(quoted).join(", ")}` : "at least one must pass"}. Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.`,
     `Checks now: ${checks ? CHECKS[checks.status] : "unknown"}.`,
+    ...(named.length > 0
+      ? []
+      : ["The ticket's code and address were searched for in all of this and in every added line, and not found."]),
+    "Not searched for: other words of the ticket. Compare the texts above and the files yourself.",
     // The check before the push gets no list for any of these yet, so it can't find them.
     "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
     // No work type with a validating agent can reach this gate yet.
@@ -158,5 +196,7 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
     return unshown("the list of changed files cannot be read.");
   const text = describe(operation, summary, effect.steps[2]?.checks);
   if (text.length > MAX_TEXT) return unshown("the change is too large to show in full.");
-  return { shown: true, title: operation.title, text } as const;
+  // The title stands at the top of the card and in the inbox.
+  const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
+  return { shown: true, title, text } as const;
 }
