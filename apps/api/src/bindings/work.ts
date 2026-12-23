@@ -165,7 +165,10 @@ function shown({
   };
 }
 
-/** Reads items, stops a run, lets a stopped one go on and cancels work. Every other command on an item stays unregistered, so clients say so. */
+/**
+ * Reads items, stops a run, lets a stopped one go on and cancels work. Every other command on an item stays
+ * unregistered, so clients say so.
+ */
 export function workBindings(db: Repositories, servingBuild: string): readonly Binding[] {
   const read =
     <T>(answer: (context: ProjectContext, itemId: WorkStatus["itemId"]) => Promise<T>): Handler =>
