@@ -10,7 +10,13 @@ import {
 
 const run = (name: string, conclusion: CheckEntry["conclusion"] = "success", more: Partial<CheckEntry> = {}) =>
   ({ name, kind: "check_run", status: conclusion ? "completed" : "in_progress", conclusion, ...more }) as const;
-const suite = (status: string | null, runs = 1, conclusion: string | null = null): CheckSuite => ({
+const suite = (
+  status: string | null,
+  runs = 1,
+  conclusion: string | null = null,
+  mayNeverStart = true,
+): CheckSuite => ({
+  mayNeverStart,
   status,
   conclusion,
   runs,
@@ -34,6 +40,11 @@ const CASES: readonly (readonly [string, Partial<ChecksRead>, string])[] = [
   ],
   ["a host without suites", { suites: [] }, "green"],
   ["an app that never starts its suite", { suites: [done, suite("queued", 0)] }, "green"],
+
+  ["a workflow that is about to start", { suites: [done, suite("queued", 0, null, false)] }, "pending"],
+  ["a suite that is over without a result", { suites: [suite("completed")] }, "pending"],
+  ["a suite that is over and pending", { suites: [suite("completed", 1, "pending")] }, "pending"],
+  ["a suite with a result nobody knows", { suites: [suite("completed", 1, "new")] }, "pending"],
 
   ["nothing at all", { entries: [], suites: [] }, "none ci_never_started"],
   ["only a suite that never starts", { entries: [], suites: [suite("queued", 0)] }, "none ci_never_started"],
@@ -90,7 +101,7 @@ const CASES: readonly (readonly [string, Partial<ChecksRead>, string])[] = [
   ],
   [
     "a status with an app's name",
-    { entries: [run("a", "success", { kind: "commit_status" })], required: [byHost("a", 7)] },
+    { entries: [run("a", "success", { kind: "commit_status", appId: 7 })], required: [byHost("a", 7)] },
     "pending ci_check_missing:a",
   ],
   ["only skipped checks", { entries: [run("a", "skipped"), run("b", "neutral")] }, "pending ci_only_skipped"],

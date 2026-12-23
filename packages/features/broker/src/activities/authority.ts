@@ -66,56 +66,48 @@ function matches(entry: ApprovalStepScope, facts: Snapshot["facts"]) {
   return isDeepStrictEqual(approved, planned);
 }
 
-function targetMatches(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
+/** What each fact says about the approved target. One that couldn't be read says nothing and is null. */
+function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot): readonly (boolean | null)[] {
   const { source } = op;
   const { live, action, facts } = current;
-  if (
-    live?.repo_visibility.status !== "known" ||
-    live.repo_visibility.defaultBranch === source.branch ||
-    live.ref_state.status !== "known" ||
-    facts.headIncludesBase !== true ||
-    !isDeepStrictEqual(facts.targetRef, planned.facts.targetRef)
-  )
-    return false;
-  if (action === "git_push") {
-    // An earlier push can land after its absence was proved. The host then refuses this one, and a probe adopts that one.
-    const landed = receipt(op, planned.facts.stepId).attempts > 0 && facts.branchHead === source.headRevision;
-    const expected = landed ? source.headRevision : source.expectedOldRevision;
-    if ((facts.branchHead ?? null) !== expected) return false;
-    if (source.openPr === null) return true;
-    if (live.pr_state.status !== "known" || planned.live?.pr_state.status !== "known") return false;
-    const { pr } = live.pr_state;
+  if (!live) return [null];
+  const { repo_visibility, ref_state, headIncludesBase, pr_state } = live;
+  // An earlier push can land after its absence was proved. The host then refuses this one, and a probe adopts that one.
+  const landed = receipt(op, planned.facts.stepId).attempts > 0 && facts.branchHead === source.headRevision;
+  const head = action === "git_push" && !landed ? source.expectedOldRevision : source.headRevision;
+  const before = planned.live?.pr_state;
+  const pull = (): boolean | null => {
+    if (action === "git_push" && source.openPr === null) return true;
+    if (pr_state.status === "unknown") return null;
+    if (action === "open_pr") return pr_state.status === "not_applicable";
+    if (pr_state.status !== "known") return false;
+    const { pr } = pr_state;
+    const merge = action === "merge";
+    const text = merge ? planned.rendered?.digest : before?.status === "known" && before.pr.representationDigest;
     return (
-      pr.prNumber === source.openPr &&
+      pr.prNumber === (merge ? op.verifiedPrNumber : source.openPr) &&
       pr.state === "open" &&
       !pr.merged &&
+      !(merge && pr.draft) &&
       pr.headRef === source.branch &&
-      pr.headSha === expected &&
+      pr.headSha === head &&
       pr.baseRef === source.baseBranch &&
       pr.baseSha === source.baseRevision &&
-      pr.representationDigest === planned.live.pr_state.pr.representationDigest
+      pr.representationDigest === text
     );
-  }
-  if (facts.branchHead !== source.headRevision) return false;
-  if (action === "open_pr") return live.pr_state.status === "not_applicable";
-  if (live.pr_state.status !== "known") return false;
-  const { pr } = live.pr_state;
-  if (
-    pr.state !== "open" ||
-    pr.merged ||
-    pr.headRef !== source.branch ||
-    pr.headSha !== source.headRevision ||
-    pr.baseRef !== source.baseBranch ||
-    pr.baseSha !== source.baseRevision
-  )
-    return false;
-  if (action === "update_pr")
-    return (
-      pr.prNumber === source.openPr &&
-      planned.live?.pr_state.status === "known" &&
-      pr.representationDigest === planned.live.pr_state.pr.representationDigest
-    );
-  return !pr.draft && pr.prNumber === op.verifiedPrNumber && pr.representationDigest === planned.rendered?.digest;
+  };
+  return [
+    isDeepStrictEqual(facts.targetRef, planned.facts.targetRef),
+    repo_visibility.status === "known" ? repo_visibility.defaultBranch !== source.branch : null,
+    ref_state.status === "known" ? (facts.branchHead ?? null) === head : null,
+    headIncludesBase.status === "known" ? facts.headIncludesBase === true : null,
+    pull(),
+  ];
+}
+
+/** Whether a fact that was read shows another target than the approved one. No other fact has to be known for that. */
+export function targetChanged(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
+  return targetFacts(op, planned, current).includes(false);
 }
 
 /**
@@ -133,7 +125,7 @@ export function awaitedChecks({ facts, live }: Snapshot): string | null {
 function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
   const { reach } = planned.destination;
   return {
-    targetPreconditionsMatch: targetMatches(op, planned, current),
+    targetPreconditionsMatch: targetFacts(op, planned, current).every((fact) => fact === true),
     digestMatches: current.facts.finalRepresentationDigest === planned.facts.finalRepresentationDigest,
     audienceMatches:
       current.facts.audience === planned.facts.audience && widerReach(current.destination.reach, reach) === reach,
@@ -145,6 +137,7 @@ function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
  * came before anything was sent. The host's refusal has no reason we could trust, so only awaited checks explain it.
  */
 export function waitAfterRefusal(op: BrokerOperation, planned: Snapshot, current: Snapshot, reason: string) {
+  if (targetChanged(op, planned, current)) return null;
   if (unread(current, planned)) return HOST_UNREADABLE;
   if (Object.values(changes(op, planned, current)).includes(false)) return null;
   const awaited = awaitedChecks(current);

@@ -55,7 +55,7 @@ mayRedispatch(plan, stepKey, result, declaration, observedAt: Instant): boolean;
 DEFAULT_BUDGET; reconcileBackoffMs(missedProbes: number): number;
 ```
 
-- `within_retry_budget`: fewer than 3 dispatch attempts. An attempt counts at `dispatch_started`; an attempt that ended without effect spends nothing.
+- `within_retry_budget`: fewer than 3 dispatch attempts. An attempt counts at `dispatch_started`; an attempt that ended without effect, or whose call provably never left (`call_never_left`), spends nothing.
 - `within_reconcile_budget`: less than 2 h since the last dispatch.
 - `within_both_budgets`: an authoritative absence returns the step to proposed only while both budgets hold; otherwise the step goes to the owner as provably not applied (`absent_past_budget`).
 - A cancel is final: `item_cancelled` is accepted in every non-final operation state, and a cancelled operation waiting for the owner leaves only by abandon or compensation (`owner_resumes` is false for it).

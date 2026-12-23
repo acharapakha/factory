@@ -411,6 +411,49 @@ describe("the ship stage", () => {
       }
     }
 
+    // The same before the approval, and when the gate is asked why a merge was denied.
+    for (const [name, ci] of [
+      ["effect.propose.v1", "green"],
+      ["gate.assess.v1", "green"],
+      ["gate.assess.v1", "red"],
+    ] as const) {
+      for (const back of [true, false]) {
+        const when = `during ${name}${ci === "red" ? " after a denial" : ""}`;
+        test(`a host that can't be read ${when} ${back ? "only delays it" : "ends it with that reason"}`, async () => {
+          const { host, fakes } = codeHost([ci]);
+          let late = 0;
+          const hiccup = () => {
+            if ((ci === "red" && host.sent.length === 0) || (back && late >= 7)) return;
+            late += 1;
+            throw ApplicationFailure.nonRetryable("not now", "host_unreadable");
+          };
+          const { "gate.assess.v1": assess } = fakes;
+          assert.ok(assess);
+          const busy: Fakes = {
+            ...fakes,
+            "effect.propose.v1": async () => {
+              if (name === "effect.propose.v1") hiccup();
+              return { proposalId: "prop-1", operationId: "opn-1", disposition: "allowed", permittedNextSteps: [] };
+            },
+            "gate.assess.v1": async (request) => {
+              if (name === "gate.assess.v1") hiccup();
+              return assess(request);
+            },
+          };
+          await lab.item(given, busy, async (item) => {
+            // Seven hiccups take seven minutes before the approval is even asked for.
+            if (back && ci === "green") await item.sleep("10 minutes");
+            if (back || ci === "red") await approve(item, "appr-1");
+            if (!back) await endsWith(item, "host_unreadable");
+            else if (ci === "red") await endsWith(item, "ci_failed");
+            else assert.equal((await item.result()).item.tag, "closed");
+            assert.equal(item.inputs("approval.request.v1").length, back || ci === "red" ? 1 : 0);
+            if (back) assert.equal(late, 7);
+          });
+        });
+      }
+    }
+
     // The owner must learn that CI never ran at all, but not when a check did appear and only was too slow.
     for (const appears of [false, true]) {
       test(`a commit ${appears ? "whose first check is late and slow" : "without any check"} ends it unmerged`, async () => {

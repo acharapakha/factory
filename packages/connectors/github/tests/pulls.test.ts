@@ -301,7 +301,8 @@ function open(gh?: typeof login & { exec?: GhExec }) {
         if (path.endsWith("/check-suites")) {
           const runs = entries.filter((e) => e.kind === "check_run");
           const status = runs.every((e) => e.status === "completed") ? "completed" : "in_progress";
-          const suite = { id: 1, head_sha: sha, status, conclusion: null, latest_check_runs_count: runs.length };
+          const suite = { id: 1, head_sha: sha, status, latest_check_runs_count: runs.length };
+          Object.assign(suite, { conclusion: status === "completed" ? "neutral" : null });
           return json({ total_count: 1, check_suites: [suite] });
         }
         const statuses = entries
@@ -610,13 +611,14 @@ for (const [name, login_] of [
     let status = "in_progress";
     let runs = 0;
     h.overrides.set(`GET /commits/${nextSha}/check-suites`, () => {
-      const suite = (id: number, more: object) => ({ id, head_sha: nextSha, conclusion: null, ...more });
+      const suite = (id: number, slug: string, more: object) => ({ id, app: { slug }, head_sha: nextSha, ...more });
+      const conclusion = status === "completed" ? "success" : null;
       return json({
         total_count: 2,
         // Some apps are given a suite and never start it.
         check_suites: [
-          suite(1, { status: "queued", latest_check_runs_count: 0 }),
-          suite(2, { status, latest_check_runs_count: runs }),
+          suite(1, "reviewer", { status: "queued", conclusion: null, latest_check_runs_count: 0 }),
+          suite(2, "github-actions", { status, conclusion, latest_check_runs_count: runs }),
         ],
       });
     });

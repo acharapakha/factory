@@ -19,6 +19,7 @@ import {
   invalidate,
   reservation,
   settleInvocation,
+  targetChanged,
   waitAfterRefusal,
 } from "./authority.ts";
 import { inspect, sourceProblem, unread } from "./facts.ts";
@@ -163,7 +164,8 @@ async function reserve(
     invalidate(grant, "target_changed");
     return refuse(problem ?? "source_changed");
   }
-  if (unread(attempt.snapshot, planned)) return wait(attempt, HOST_UNREADABLE);
+  if (unread(attempt.snapshot, planned) && !targetChanged(op, planned, attempt.snapshot))
+    return wait(attempt, HOST_UNREADABLE);
   const access = await tx.access(request, attempt.snapshot.decision);
   const reason = check(op, attempt, grant, access, attempt.snapshot);
   if (reason && reason === awaitedChecks(attempt.snapshot)) return wait(attempt, reason);
@@ -203,12 +205,8 @@ function landedBefore(op: BrokerOperation, stepId: string, refusal: CodeHostErro
   );
 }
 
-const ASK_AGAIN: ReadonlySet<string | undefined> = new Set([
-  HOST_UNREADABLE,
-  CHECKS_NOT_GREEN,
-  CHECKS_CHANGED,
-  HOST_REFUSED_MERGE,
-]);
+/** The connector's own reasons. They came before anything was sent, so such an attempt isn't counted. */
+const NOT_SENT: ReadonlySet<string> = new Set([HOST_UNREADABLE, CHECKS_NOT_GREEN, CHECKS_CHANGED]);
 
 /** Something can fail to be read, or a check can register, between the final check and the write. So look once more. */
 async function readAgain(
@@ -218,7 +216,8 @@ async function readAgain(
   stepId: string,
   error: CodeHostError,
 ) {
-  if (error.kind !== "precondition_failed" || error.reason === undefined || !ASK_AGAIN.has(error.reason)) return null;
+  if (error.kind !== "precondition_failed" || error.reason === undefined) return null;
+  if (!NOT_SENT.has(error.reason) && error.reason !== HOST_REFUSED_MERGE) return null;
   const planStep = required(
     op.proposal.steps.find((s) => s.stepId === stepId),
     "unknown_step",
@@ -314,7 +313,9 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       const awaited = await readAgain(deps, tx, op, stepId, result.error);
       if (awaited === null) return rejectWrite(op, attempt, grant, kind);
       settleInvocation(grant, attempt, false);
-      move(op, stepId, { type: "call_failed_definitely" });
+      const reason = "reason" in result.error ? result.error.reason : undefined;
+      const sent = reason === undefined || !NOT_SENT.has(reason);
+      move(op, stepId, { type: sent ? "call_failed_definitely" : "call_never_left" });
       if (receipt(op, stepId).tag === "proposed") return wait(attempt, awaited);
       // Past the limit of attempts the step is with the owner.
       attempt.reason = kind;

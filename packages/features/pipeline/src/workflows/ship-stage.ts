@@ -33,7 +33,7 @@ import {
   stepScopeDigest,
   unanswered,
 } from "./decisions.ts";
-import { NOTHING_TO_SHIP, orFailure, orNull } from "./io.ts";
+import { HOST_UNREADABLE, NOTHING_TO_SHIP, orFailure, orNull } from "./io.ts";
 import type { ItemRun } from "./item-run.ts";
 import { type EndReason, reported } from "./reasons.ts";
 
@@ -77,7 +77,8 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
     if (problem !== null) return leave(run, "plan_refused", escalated(problem, operationKey));
     move(run, "ship_planned");
 
-    const proposed: ProposalReceipt | null = await run.during(orNull(run.call.proposeEffect(proposal)));
+    const proposed: ProposalReceipt | Unread | null = await patiently(run, () => run.call.proposeEffect(proposal));
+    if (proposed === HOST_UNREADABLE) return leave(run, "gate_unusable", escalated("host_unreadable", operationKey));
     const allowed = proposed?.disposition === "allowed" || proposed?.disposition === "approval_pending";
     if (!allowed || proposed.operationId === undefined) {
       return leave(run, "gate_unusable", escalated("proposal_not_allowed", proposed?.proposalId ?? operationKey));
@@ -85,6 +86,7 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
 
     const previousApprovalId = state.usedApprovals.findLast((used) => used.operationKey === operationKey)?.approvalId;
     const verdict = await assessGate(run, scope, operationKey, previousApprovalId);
+    if (verdict === HOST_UNREADABLE) return leave(run, "gate_unusable", escalated("host_unreadable", operationKey));
     if (verdict === null) return leave(run, "gate_unusable", escalated("gate_not_assessed", operationKey));
     const decision = gateDecision(verdict, proposal);
     if (decision.next === "leave") {
@@ -165,16 +167,31 @@ function leave(run: ItemRun, event: ShipEvent, exit: GateExit): GateExit {
 
 const escalated = (reason: EndReason, findingId: Id): GateExit => ({ result: "escalated", findingId, reason });
 
+type Unread = typeof HOST_UNREADABLE;
+
+/**
+ * The call's answer, or null when it failed for good. A busy code host says nothing about the change, so the question
+ * is put again every minute, as long as a step would wait for it.
+ */
+async function patiently<T>(run: ItemRun, call: () => Promise<T>): Promise<T | Unread | null> {
+  for (const until = now() + CI_WAIT.maxMs; ; ) {
+    const asked = await run.during(orFailure(call()));
+    if ("answer" in asked) return asked.answer;
+    if (asked.failure !== HOST_UNREADABLE) return null;
+    if (now() >= until) return HOST_UNREADABLE;
+    await run.waitUntil(() => false, CI_WAIT.pollMs);
+    await run.running();
+  }
+}
+
 const assessGate = (run: ItemRun, scope: Scope, operationKey: Id, previousApprovalId: Id | undefined) =>
-  run.during(
-    orNull(
-      run.call.assessGate({
-        gateKind: "ship",
-        scope,
-        operationKey,
-        ...(previousApprovalId === undefined ? {} : { previousApprovalId }),
-      }),
-    ),
+  patiently(run, () =>
+    run.call.assessGate({
+      gateKind: "ship",
+      scope,
+      operationKey,
+      ...(previousApprovalId === undefined ? {} : { previousApprovalId }),
+    }),
   );
 
 interface Authority {
@@ -267,7 +284,8 @@ async function dispatchAll(
     if (stepId === mergeStepId && receipt === "denied") {
       // The receipt has no reason, so the gate is asked what changed since the approval.
       move(run, "merge_denied");
-      const verdict = await assessGate(run, scope, operationKey, approvalId);
+      const assessed = await assessGate(run, scope, operationKey, approvalId);
+      const verdict = assessed === HOST_UNREADABLE ? null : assessed;
       const reason = verdict?.variant === "failed" ? verdict.reasonCode : null;
       apply(stepId, { type: reason === "ci_failed" ? "final_check_condition_unmet" : "final_check_denied" });
       if (verdict !== null && (reason === "ci_failed" || reason === "head_moved")) {
@@ -278,11 +296,8 @@ async function dispatchAll(
       }
       // The assessment found nothing that explains it, so the host's or the project's rules refused it.
       const unexplained = verdict !== null && (reason === null || reason === "inputs_unbound");
-      return leave(
-        run,
-        "denial_stands",
-        escalated(unexplained ? "merge_refused" : (reason ?? "gate_not_assessed"), approvalId),
-      );
+      const why = assessed === HOST_UNREADABLE ? "host_unreadable" : (reason ?? "gate_not_assessed");
+      return leave(run, "denial_stands", escalated(unexplained ? "merge_refused" : why, approvalId));
     }
     const events = dispatchEvents(receipt, now());
     if (events.length === 0)

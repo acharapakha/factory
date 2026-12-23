@@ -361,6 +361,52 @@ test("a step whose facts can't be read waits under its approval", async () => {
   }
 });
 
+// If the change were undone while the host is busy, the old approval would merge something its owner never saw like that.
+test("a known change voids at once, whatever else can't be read", async () => {
+  for (const change of ["head", "base", "text", "closed"]) {
+    const f = await atMerge();
+    const read = await f.host.liveFacts({ ...f.reads.at(-1), prNumber: 7 } as (typeof f.reads)[number]);
+    assert.ok(read.ok && read.value.pr_state.status === "known");
+    const { pr } = read.value.pr_state;
+    const more = {
+      head: { headSha: old },
+      base: { baseSha: old },
+      text: { representationDigest: digest("other") },
+      closed: { state: "closed" as const },
+    }[change];
+    Object.assign(f.remote.facts, { checks_on_head: unknown, ref_state: unknown, audience: unknown });
+    f.remote.facts.pr_state = { status: "known", pr: { ...pr, ...more } };
+    assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied", change);
+    assert.equal(f.store.grant?.state.tag, "voided", change);
+    f.remote.facts = {};
+    assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied", change);
+    assert.equal(f.sends.length, 2);
+  }
+});
+
+// Unknown facts would stand in a new plan, and the approval of the old one would be void for nothing.
+test("a proposal that can't read the host just now changes nothing", async () => {
+  const f = fixture();
+  await f.ready();
+  const before = structuredClone(f.store.op);
+  const { liveFacts } = f.host;
+  const late = { code: "host_unreadable", nonRetryable: true };
+  for (const fact of ["repo_visibility", "audience", "integrations", "triggers_executor", "ref_state", "pr_state"]) {
+    Object.assign(f.remote.facts, { [fact]: unknown });
+    await assert.rejects(f.propose(), late, fact);
+    f.remote.facts = {};
+  }
+  f.host.liveFacts = () => Promise.reject(new Error("lost"));
+  await assert.rejects(f.propose(), late);
+  f.host.liveFacts = async () => ({ ok: false, error: { kind: "rate_limited", retryAfterMs: 1000 } });
+  await assert.rejects(f.propose(), late);
+  f.host.liveFacts = liveFacts;
+  assert.deepEqual(f.store.op, before);
+  assert.equal(f.store.grant?.state.tag, "approved");
+  await f.propose();
+  await f.send("push");
+});
+
 // The owner approved with these facts unknown. As long as that stays so, nothing has changed.
 test("a fact that was unknown at the approval doesn't hold the step back", async () => {
   const f = fixture();
@@ -438,6 +484,22 @@ test("a merge refused too often goes to the owner", async () => {
   assert.deepEqual(answers, ["proposed", "proposed", "denied"]);
 });
 
+// The connector's own refusals come before the call. Three hiccups must not use up what was never tried.
+test("an attempt that sent nothing isn't counted", async () => {
+  for (const reason of ["host_unreadable", "ci_not_green_on_head", "ci_changed"]) {
+    const f = await atMerge();
+    const { mergePr } = f.host;
+    f.host.mergePr = async () => ({
+      ok: false,
+      error: { kind: "precondition_failed", reason, expected: "a", actual: "b" },
+    });
+    for (let i = 0; i < 5; i++)
+      assert.equal((await f.dispatch(f.request("merge"))).receiptState, "proposed", `${reason} ${i}`);
+    f.host.mergePr = mergePr;
+    await f.send("merge");
+  }
+});
+
 // Only pending checks on the approved head justify waiting.
 test("red or wrong-head CI refuses merge and a moved branch or edited PR voids approval", async () => {
   for (const field of ["failed", "checksHead", "branch", "body"] as const) {
@@ -460,7 +522,7 @@ test("refreshing planned facts leaves the old approval immutable and voids it on
   const f = fixture();
   await f.ready();
   const original = structuredClone(f.store.grant?.state.scope);
-  f.remote.facts.audience = { status: "unknown", reason: "timeout" };
+  f.remote.facts.audience = { status: "unknown", reason: "missing_permission" };
   await f.propose();
   assert.equal((await f.dispatch(f.request())).receiptState, "denied");
   assert.deepEqual(f.store.grant?.state.scope, original);

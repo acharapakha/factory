@@ -84,7 +84,7 @@ function operationOf(record: unknown, facts: readonly StepScopeFacts[]): Operati
 const CHECKS = {
   green: "passed",
   red: "failed",
-  running: "not all finished, or a required one is not there yet",
+  running: "no result yet: one still runs, a required one is not there, or none has passed",
   missing: "not started for this commit",
 } as const;
 

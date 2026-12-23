@@ -7,6 +7,8 @@ export interface CheckSuite {
   readonly status: string | null;
   readonly conclusion: string | null;
   readonly runs: number;
+  /** An app of others may be given a suite and never start it. The host's own workflows always start theirs. */
+  readonly mayNeverStart: boolean;
 }
 
 export interface RequiredCheck {
@@ -31,6 +33,7 @@ export interface ChecksJudgement {
   readonly awaited?: string;
 }
 
+const PASSING: ReadonlySet<string | null> = new Set(["success", "neutral", "skipped"]);
 const FAILING: ReadonlySet<string | null> = new Set([
   "failure",
   "cancelled",
@@ -40,13 +43,16 @@ const FAILING: ReadonlySet<string | null> = new Set([
   "startup_failure",
 ]);
 
-// Some apps are given a suite and never start it. It stays queued, without a run, for ever.
-const neverStarted = ({ status, runs }: CheckSuite) => status === "queued" && runs === 0;
+const neverStarted = ({ status, runs, mayNeverStart }: CheckSuite) =>
+  mayNeverStart && status === "queued" && runs === 0;
+/** A conclusion nobody knows here isn't an end. */
+const over = ({ status, conclusion }: CheckSuite) =>
+  status === "completed" && (PASSING.has(conclusion) || FAILING.has(conclusion));
 const finished = ({ status, conclusion }: CheckEntry) =>
   status === "completed" && conclusion !== null && conclusion !== "pending";
 
 function satisfies(entry: CheckEntry, { name, appId }: RequiredCheck) {
-  return entry.name === name && (appId === undefined || entry.appId === appId);
+  return entry.name === name && (appId === undefined || (entry.kind === "check_run" && entry.appId === appId));
 }
 
 /** The name comes from outside, and a reason has to be a plain identifier. */
@@ -57,8 +63,7 @@ const missingCheck = (name: string) => `ci_check_missing:${name.replace(/[^A-Za-
  * for others. Only when all suites are over do a failure, an empty list or a missing check mean something.
  */
 export function judgeChecks({ entries, suites, required, settled }: ChecksRead): ChecksJudgement {
-  if (!settled || suites.some((suite) => suite.status !== "completed" && !neverStarted(suite)))
-    return { overall: "pending" };
+  if (!settled || suites.some((suite) => !over(suite) && !neverStarted(suite))) return { overall: "pending" };
   const refused = (entry: CheckEntry) =>
     finished(entry) &&
     (FAILING.has(entry.conclusion) ||

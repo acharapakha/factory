@@ -216,6 +216,30 @@ export interface CodeHostUnknownFact {
   readonly detail?: string;
 }
 
+/** Reasons that can be gone a moment later. The others say something lasting about the host or the login. */
+const PASSING_REASONS: ReadonlySet<CodeHostUnknownFactReason> = new Set(["timeout", "upstream_error"]);
+
+/** Whether a read failed in a way that says nothing yet about one of these facts. */
+export function unreadForNow(
+  read: CodeHostResult<CodeHostLiveFacts>,
+  names: readonly Exclude<keyof CodeHostLiveFacts, "checkedAtMs">[],
+): boolean {
+  if (!read.ok) {
+    const { error } = read;
+    return error.kind === "rate_limited" || (error.kind === "unavailable" && error.retryable);
+  }
+  return names.some((name) => {
+    const fact = read.value[name];
+    return fact.status === "unknown" && PASSING_REASONS.has(fact.reason);
+  });
+}
+
+/** Ends an activity that would decide on such a read. Temporal takes the class name as the type of the failure. */
+export class host_unreadable extends Error {
+  readonly code = HOST_UNREADABLE;
+  readonly nonRetryable = true;
+}
+
 export type RepoVisibilityKind = "public" | "private" | "internal";
 export type RepoOwnerType = "User" | "Organization";
 

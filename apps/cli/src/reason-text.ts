@@ -7,7 +7,7 @@ const REASONS = new Map<string, string>([
     "ci_check_missing",
     "A check that is required for the merge never came, or not from the app that has to report it. Nothing was merged.",
   ],
-  ["ci_only_skipped", "Every check was skipped, so nothing tested this commit. Nothing was merged."],
+  ["ci_only_skipped", "No check passed: all were skipped or neutral. Nothing was merged."],
   [
     "host_unreadable",
     "The code host could not be read until the time was up. Check the connection and the login's rights.",

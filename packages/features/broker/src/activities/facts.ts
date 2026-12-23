@@ -16,7 +16,12 @@ import {
   type LiveFacts,
   reachOf,
 } from "@acharapakha/factory-domain/policy";
-import { type CodeHostLiveFacts, GIT_BRANCH_NAME, GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
+import {
+  type CodeHostLiveFacts,
+  GIT_BRANCH_NAME,
+  GIT_OBJECT_ID,
+  unreadForNow,
+} from "@acharapakha/factory-ports/code-host";
 import { Refusal, required } from "./records.ts";
 import type { BrokerDependencies, ShipSource, Snapshot } from "./types.ts";
 
@@ -110,12 +115,25 @@ export function unread({ live, action }: Snapshot, planned: Snapshot) {
   );
 }
 
+/** What a proposal binds or shows. Before the push there is nothing to learn from the checks. */
+const BOUND = [
+  "repo_visibility",
+  "audience",
+  "integrations",
+  "triggers_executor",
+  "ref_state",
+  "headIncludesBase",
+  "pr_state",
+] as const;
+
 export async function inspect(
   deps: BrokerDependencies,
   proposal: EffectProposal,
   step: EffectStepPlan,
   source: ShipSource,
   prNumber = source.openPr,
+  /** Called instead of going on without facts that may be there a moment later. */
+  onHiccup?: () => never,
 ): Promise<Snapshot> {
   const { repo, branch, baseBranch, baseRevision, headRevision, labels } = source;
   const manifest = required(
@@ -146,6 +164,7 @@ export async function inspect(
       ...(prNumber === null ? {} : { prNumber }),
     })
     .catch(() => null);
+  if (onHiccup && (!read || unreadForNow(read, BOUND))) onHiccup();
   const live = read?.ok ? read.value : null;
   const factsRevision = fingerprint([proposal.operationKey, step.stepId, live]);
   const checkedAt = new Date(live?.checkedAtMs ?? deps.clock.now()).toISOString();
