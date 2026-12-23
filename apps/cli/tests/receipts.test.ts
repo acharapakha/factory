@@ -126,7 +126,7 @@ async function fixture(t: TestContext) {
   await once(server, "listening");
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const run = (args: string[], executable: string, bearer = token) =>
+  const run = (args: string[], executable: string, bearer = token, apiUrl?: string) =>
     new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
       execFile(
         process.execPath,
@@ -135,7 +135,7 @@ async function fixture(t: TestContext) {
           cwd: APP,
           timeout: 10_000,
           env: {
-            FACTORY_API_URL: `http://127.0.0.1:${address.port}`,
+            FACTORY_API_URL: apiUrl ?? `http://127.0.0.1:${address.port}`,
             FACTORY_TOKEN: bearer,
             FACTORY_STATE_DIR: stateDir,
           },
@@ -163,9 +163,10 @@ async function fixture(t: TestContext) {
     renew: () => {
       token = RENEWED;
     },
-    send: (id: string, revision = REVISION, flags = ["--json"]) =>
-      run(["send", id, revision, ...flags], "tests/receipt-harness.ts"),
-    lookup: (id: string, flags = ["--json"], bearer = token) => run(["command", id, ...flags], "src/main.ts", bearer),
+    send: (id: string, revision = REVISION, flags = ["--json"], apiUrl?: string) =>
+      run(["send", id, revision, ...flags], "tests/receipt-harness.ts", token, apiUrl),
+    lookup: (id: string, flags = ["--json"], bearer = token, apiUrl?: string) =>
+      run(["command", id, ...flags], "src/main.ts", bearer, apiUrl),
   };
 }
 
@@ -190,6 +191,22 @@ test("discovery selects one project, lists several, and checks the selected proj
   f.setVersions({ ...VERSION, families: [{ family: "public", majors: [2], current: 2, deprecated: [] }] });
   assert.equal((await f.send("cmd-3")).status, 1);
   assert.equal(f.posted.length, 2);
+});
+
+test("an API address that is no HTTP URL is refused unsent and unprinted", async (t) => {
+  const f = await fixture(t);
+  for (const address of ["127.0.0.1:8090", "localhost:8090", "not a url"]) {
+    const runs = [
+      await f.lookup("cmd-address", ["--json"], TOKEN, address),
+      await f.send("cmd-address", REVISION, ["--json"], address),
+    ];
+    for (const run of runs) {
+      assert.equal(run.status, 1, run.stderr);
+      assert.equal(JSON.parse(run.stderr).code, "client_unconfigured");
+      assert.ok(!`${run.stdout}${run.stderr}`.includes(address));
+    }
+  }
+  assert.deepEqual(f.paths, []);
 });
 
 test("a lost reply leaves a private record, recoverable by ID or by replaying the same input", async (t) => {
