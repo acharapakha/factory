@@ -6,7 +6,7 @@ import { planShip } from "./plan.ts";
 import type { ShipStore } from "./types.ts";
 
 export type { GateHost } from "./bind.ts";
-export { type ShipResolver, shipStore } from "./store.ts";
+export { acceptedLookup, type ShipResolver, shipStore } from "./store.ts";
 export type { AssessmentRecord, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
 export function shipActivities(store: ShipStore, host: GateHost) {

@@ -1,0 +1,385 @@
+import assert from "node:assert/strict";
+import { type TestContext, test } from "node:test";
+import {
+  type Labels,
+  toolCatalogue,
+  validateEvidenceAcceptance,
+  validateEvidenceView,
+  validateWorkContext,
+} from "@acharapakha/factory-contracts";
+import { digestBytes } from "@acharapakha/factory-contracts/digest";
+import { ok } from "@acharapakha/factory-contracts/kernel";
+import { recordItemText, recordSettingsLayer } from "@acharapakha/factory-platform-db";
+import { type LiveProject, now, openProject, served, startRun, untrusted } from "@acharapakha/factory-testkit/live-run";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { gatewayStore, serveGateway } from "../src/api/index.ts";
+
+/** The real tool server over the real database. Every answer it gives is kept, to look for a leaked token. */
+async function serve(t: TestContext, { db, actor }: Pick<LiveProject, "db" | "actor">) {
+  const store = gatewayStore({ db, principal: actor, servingBuild: "test" });
+  const server = await serveGateway({ ...store, catalogue: toolCatalogue, scanner: { scan: async () => ok([]) } });
+  t.after(() => server.close());
+  const seen: string[] = [];
+  /** The status and code of a refusal before any tool runs. */
+  const refused = async (token: string) => {
+    const reply = await fetch(server.url, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    const text = await reply.text();
+    seen.push(text);
+    if (reply.ok) return "accepted";
+    const problem: unknown = JSON.parse(text);
+    return problem && typeof problem === "object" && "code" in problem ? `${reply.status} ${problem.code}` : text;
+  };
+  const connect = async (token: string) => {
+    const client = new Client({ name: "test-host", version: "1.0.0" });
+    t.after(() => client.close());
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(server.url), {
+        requestInit: { headers: { Authorization: `Bearer ${token}` } },
+      }),
+    );
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const reply = await client.callTool({ name, arguments: args });
+      seen.push(JSON.stringify(reply));
+      return reply;
+    };
+    return {
+      client,
+      call,
+      code: async (name: string, args: Record<string, unknown>) => {
+        const { isError, structuredContent } = await call(name, args);
+        return isError && structuredContent && typeof structuredContent === "object" && "code" in structuredContent
+          ? structuredContent.code
+          : "answered";
+      },
+      record: async (args: Record<string, unknown>) => {
+        const { structuredContent } = await call("record_evidence", args);
+        assert.ok(validateEvidenceAcceptance(structuredContent), JSON.stringify(structuredContent));
+        return structuredContent;
+      },
+      read: async (args: Record<string, unknown>) => {
+        const { structuredContent } = await call("evidence_read", args);
+        assert.ok(validateEvidenceView(structuredContent), JSON.stringify(structuredContent));
+        return structuredContent;
+      },
+      context: async (itemId: string, depth: string) => {
+        const { structuredContent } = await call("get_work_context", { itemId, depth });
+        assert.ok(validateWorkContext(structuredContent), JSON.stringify(structuredContent));
+        return structuredContent;
+      },
+    };
+  };
+  return { seen, refused, connect };
+}
+
+const claim = (statement: string, more: Record<string, unknown> = {}) => ({
+  variant: "claim",
+  statement,
+  basis: { variant: "unverified", verifyBy: "Run the tests" },
+  evidence: [],
+  ...more,
+});
+
+/** Untrusted ticket text on an item, as intake stores it. */
+const ticket = (
+  project: LiveProject,
+  itemId: Parameters<typeof recordItemText>[2]["itemId"],
+  labels: Labels,
+  name = `ticket-${itemId}`,
+) =>
+  recordItemText(
+    project.context,
+    { workflowId: name, effectSeq: 0 },
+    {
+      kind: "ticket_objective",
+      itemId,
+      artifactId: name,
+      digest: digestBytes(Buffer.from(itemId)),
+      size: itemId.length,
+      provenance: project.provenance(name, labels),
+    },
+  );
+
+// Why: an agent must find its work and its own records through the standard client, and only the tools that answer.
+test("a run lists its tools, records evidence and reads it back with its standing", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "one");
+  const { client, record, read, context, code } = await (await serve(t, project)).connect(run.token);
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), served);
+
+  const first = await record(claim("The build passes"));
+  assert.ok(first.variant === "committed");
+  const second = await record({
+    ...claim("The build fails on Linux", { variant: "correction", reason: "Another platform" }),
+    follows: { entryId: first.evidenceId, relation: "refutes" },
+    evidence: [{ variant: "object", ref: { kind: "ledger", id: first.evidenceId } }],
+  });
+  assert.ok(second.variant === "committed");
+  const page = await read({ kinds: ["claim", "correction"], limit: 1 });
+  const [entry] = page.entries;
+  assert.deepEqual(
+    [entry?.body.statement, entry?.standing, entry?.disputed, entry?.producer.kind, entry?.producer.actorId],
+    ["The build passes", "unverified", true, "run", run.runId],
+  );
+  const rest = await read({ kinds: ["claim", "correction"], cursor: page.nextCursor });
+  assert.deepEqual(
+    rest.entries.map((e) => e.ref.id),
+    [second.evidenceId],
+  );
+  assert.equal(rest.nextCursor, undefined);
+  assert.equal((await read({ ref: { kind: "ledger", id: first.evidenceId } })).entries.length, 1);
+  const work = await context(run.itemId, "full");
+  assert.deepEqual(
+    work.entries.map((e) => e.statement),
+    ["The build passes", "The build fails on Linux"],
+  );
+  // The agent reads this with the tool. An empty field it does not name means there is nothing.
+  const about = tools.find((tool) => tool.name === "get_work_context")?.description ?? "";
+  const unknown = /Not provided yet: ([^.]+)\. Empty or missing there means unknown, not none\./
+    .exec(about)?.[1]
+    ?.split(", ");
+  assert.deepEqual(unknown, [
+    "adrRefs",
+    "approvals",
+    "humanSteps",
+    "knowledgeRefs",
+    "latestSummary",
+    "openSteers",
+    "openThreads",
+    "pullRequestRefs",
+    "sessionRefs",
+    "spend",
+    "summaryRefs",
+    "transcriptAvailability",
+  ]);
+  assert.equal(await code("pipeline_read", {}), "answered");
+});
+
+// Why: a lost reply makes the agent send the call again. It must not count twice or replace what was recorded.
+test("a repeated record gets the first answer and changed content conflicts", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "repeat");
+  const { record, read } = await (await serve(t, project)).connect(run.token);
+  const first = await record(claim("Once", { clientCallId: "call" }));
+  assert.deepEqual(await record(claim("Once", { clientCallId: "call" })), first);
+  const other = await record(claim("Changed", { clientCallId: "call" }));
+  assert.equal(other.variant, "conflict");
+  assert.deepEqual(
+    (await read({ kinds: ["claim"] })).entries.map((e) => e.body.statement),
+    ["Once"],
+  );
+});
+
+// Why: one record too many would make every later read of the item fail, and with it the next turn.
+test("a full item refuses another record for good and can still be read", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "full");
+  const { record, code, read } = await (await serve(t, project)).connect(run.token);
+  await record(claim("Last"));
+  const fill = (from: number, to: number) =>
+    project.asOwner(
+      `insert into public.content_nodes select project_id,'artifact','filler-'||n,1,digest,labels,provenance_id,label_cursor,
+         aggregate_kind,aggregate_id,contexts
+       from public.content_nodes, generate_series($3::int,$4::int) n where project_id=$1 and kind='ledger' and aggregate_id=$2`,
+      [project.projectId, run.itemId, from, to],
+    );
+  await fill(2, 4500);
+  assert.equal(await code("record_evidence", claim("Too many")), "invalid_request");
+  // The factory's own text may use the rest, up to what a read can return.
+  await ticket(project, run.itemId, untrusted("tracker"));
+  await fill(4502, 5000);
+  await assert.rejects(ticket(project, run.itemId, untrusted("tracker"), "second"), { code: "invalid_request" });
+  assert.deepEqual(
+    (await read({ kinds: ["claim"] })).entries.map((e) => e.body.statement),
+    ["Last"],
+  );
+});
+
+// Why: as an outage it would be tried again forever, and an empty page would hide the message.
+test("a waiting message is refused as not supported, not as an outage", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "mail");
+  const { code } = await (await serve(t, project)).connect(run.token);
+  const slot = `'${project.projectId}','${run.assignmentId}',${run.logicalTurn.logicalTurnSeq},0`;
+  await project.asOwner(
+    `insert into public.staged_messages values (${slot},'pipeline_send',decode(repeat('00',32),'hex'),'{}')`,
+  );
+  await project.asOwner(
+    `insert into public.messages (message_id,pipeline_id,sequence,body,project_id,assignment_id,logical_turn_seq,publication_slot)
+     values ('message','pipeline',1,'{}',${slot})`,
+  );
+  await project.asOwner(
+    `insert into public.deliveries (project_id,delivery_id,message_id,assignment_id,delivery) values ($1,'mail','message',$2,'{}')`,
+    [project.projectId, run.assignmentId],
+  );
+  assert.equal(await code("pipeline_read", {}), "invalid_request");
+});
+
+// Why: a token must never reach the work of another item or project, not even to learn that it exists.
+test("a run cannot read, cite or follow what belongs to another item or project", async (t) => {
+  const project = await openProject(t);
+  const stranger = await openProject(t);
+  const mine = await startRun(project, "same");
+  const neighbour = await startRun(project, "neighbour");
+  const foreign = await startRun(stranger, "same");
+  const here = await serve(t, project);
+  const tools = await here.connect(mine.token);
+  const next = await here.connect(neighbour.token);
+  const outside = await (await serve(t, stranger)).connect(foreign.token);
+  for (const [other, secret] of [
+    [next, "Neighbour secret"],
+    [outside, "Foreign secret"],
+  ] as const) {
+    const { evidenceId } = await other.record(claim(secret));
+    const follows = { entryId: evidenceId, relation: "confirms" };
+    assert.equal(await tools.code("evidence_read", { ref: { kind: "ledger", id: evidenceId } }), "access_denied");
+    assert.equal(await tools.code("record_evidence", claim("Mine", { follows })), "access_denied");
+    const evidence = [{ variant: "object", ref: { kind: "ledger", id: evidenceId } }];
+    assert.equal(await tools.code("record_evidence", claim("Mine", { evidence })), "access_denied");
+  }
+  assert.equal(await tools.code("evidence_read", { itemId: neighbour.itemId }), "access_denied");
+  assert.equal(await tools.code("get_work_context", { itemId: neighbour.itemId, depth: "full" }), "access_denied");
+  assert.deepEqual((await tools.read({ text: "secret" })).entries, []);
+  assert.deepEqual((await tools.context(mine.itemId, "full")).entries, []);
+  // Both projects use the same names, so only the token's own project can separate them.
+  assert.equal((await outside.context(foreign.itemId, "full")).entries.length, 1);
+  // This service has no grant on the other project, so the token alone opens nothing.
+  assert.equal(await here.refused(foreign.token), "404 access_denied");
+});
+
+// Why: after a replacement or an expiry the old process may still hold its token. Its very next call must fail.
+test("a revoked, replaced or expired token is refused at the next call", async (t) => {
+  const project = await openProject(t);
+  const { refused, connect } = await serve(t, project);
+  assert.equal(await refused("x".repeat(43)), "401 invalid_token");
+  const run = await startRun(project, "revoked");
+  const { call } = await connect(run.token);
+  assert.equal(await refused(run.token), "accepted");
+  const next = await run.replace();
+  assert.equal(await refused(run.token), "401 invalid_token");
+  await assert.rejects(call("record_evidence", claim("Too late")));
+  // The resumed session keeps its first assembly and gets a token of its own.
+  await run.resume(next);
+  const fresh = await run.issue(next);
+  assert.equal(await refused(fresh), "accepted");
+  await project.asOwner(
+    "update public.run_tokens set expires_at=clock_timestamp()-interval '1 second' where bound_project_id=$1 and generation=$2",
+    [project.projectId, next.generation],
+  );
+  assert.equal(await refused(fresh), "401 invalid_token");
+});
+
+// Why: the raised labels are what later stops a leak. Content that left first could never be called back.
+test("a read raises the labels of the run first, and returns nothing when that write fails", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "labels");
+  await ticket(project, run.itemId, untrusted("tracker"));
+  const { context, call } = await (await serve(t, project)).connect(run.token);
+  const before = await context(run.itemId, "summary");
+  assert.deepEqual([before.labels.untrusted, await project.received(run.runId)], [false, []]);
+
+  await project.asOwner(`create function public.fail_labels() returns trigger language plpgsql as
+    $$ begin if new.project_id='${project.projectId}' then raise exception 'no label'; end if; return new; end $$`);
+  await project.asOwner(
+    "create trigger fail_labels before insert on public.context_label_events for each row execute function public.fail_labels()",
+  );
+  const failed = await call("get_work_context", { itemId: run.itemId, depth: "decisions" }).finally(() =>
+    project.asOwner("drop function public.fail_labels() cascade"),
+  );
+  assert.ok(failed.isError);
+  assert.ok(!JSON.stringify(failed).includes(`ticket-${run.itemId}`));
+  assert.deepEqual(await project.received(run.runId), []);
+
+  const after = await context(run.itemId, "decisions");
+  assert.deepEqual(
+    after.artifactRefs.map((ref) => ref.id),
+    [`ticket-${run.itemId}`],
+  );
+  assert.deepEqual(after.labels.uSources, ["tracker"]);
+  assert.deepEqual(await project.received(run.runId), ["tracker"]);
+});
+
+// Why: a later run would trust a record that lost the mark of the untrusted text its writer had read.
+test("a record carries the labels of its run and of what it names", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "origin");
+  await ticket(project, run.itemId, untrusted("tracker"));
+  const { record, read, context } = await (await serve(t, project)).connect(run.token);
+  const evidence = [{ variant: "object", ref: { kind: "artifact", id: `ticket-${run.itemId}` } }];
+  await record(claim("Before any read"));
+  await record(claim("From the ticket", { evidence }));
+  await context(run.itemId, "decisions");
+  await record(claim("After the read"));
+  assert.deepEqual(
+    (await read({ kinds: ["claim"] })).entries.map((e) => e.labels.uSources),
+    [[], ["tracker"], ["tracker"]],
+  );
+});
+
+// Why: an answer from memory during an outage could honour a revoked token or lose a record it confirmed.
+test("with the database down every call is refused and nothing is confirmed", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "outage");
+  const { refused, connect } = await serve(t, project);
+  const { call, record, read } = await connect(run.token);
+  await record(claim("Before"));
+  project.ready.open = false;
+  assert.equal(await refused(run.token), "503 POLICY_STORE_UNAVAILABLE");
+  await assert.rejects(call("record_evidence", claim("During")));
+  project.ready.open = true;
+  assert.deepEqual(
+    (await read({ kinds: ["claim"] })).entries.map((e) => e.body.statement),
+    ["Before"],
+  );
+});
+
+// Why: a tool denied after the session was made must stop working for the session that already has it.
+test("a tool the project denies disappears from the next call", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "denied");
+  const { client, code } = await (await serve(t, project)).connect(run.token);
+  assert.equal(await code("record_evidence", claim("Allowed")), "answered");
+  await recordSettingsLayer(
+    project.context,
+    { workflowId: "deny", effectSeq: 0 },
+    {
+      layer: "project",
+      subjectId: project.projectId,
+      expectedRevision: 0,
+      effectiveFrom: now,
+      values: { "policy.hard_deny": ["tool:record_evidence"] },
+    },
+  );
+  assert.equal(await code("record_evidence", claim("Denied")), "access_denied");
+  assert.ok(!(await client.listTools()).tools.some((tool) => tool.name === "record_evidence"));
+});
+
+// Why: errors reach logs and the agent's transcript, where a token would outlive the run.
+test("no refusal contains the token or its digest", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "quiet");
+  const logged: string[] = [];
+  for (const name of ["log", "info", "warn", "error"] as const)
+    t.mock.method(console, name, (...args: unknown[]) => logged.push(args.map(String).join(" ")));
+  const { seen, refused, connect } = await serve(t, project);
+  const { code } = await connect(run.token);
+  assert.equal(await code("record_evidence", claim(`The token is ${run.token}`)), "quarantined");
+  assert.equal(await code("evidence_read", { ref: { kind: "ledger", id: "missing" } }), "access_denied");
+  project.ready.open = false;
+  await refused(run.token);
+  project.ready.open = true;
+  await run.replace();
+  await refused(run.token);
+  assert.equal(seen.length, 4);
+  const text = [...seen, ...logged].join("\n");
+  assert.ok(!text.includes(run.token));
+  assert.ok(!text.includes(digestBytes(Buffer.from(run.token)).slice(7)));
+});

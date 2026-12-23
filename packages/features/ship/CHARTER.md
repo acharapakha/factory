@@ -32,6 +32,8 @@ The broker renders and dispatches steps and checks their conditions again before
 `shipStore(context, { source, facts, shipment })` is the store on the project's database.
 The app resolves the source and the remaining facts through the `read` it receives, and passes
 the broker's `readShipment` as `shipment`. The gate reads all of them on one snapshot.
+`acceptedLookup(context)` returns a function that tells whether a revision reference was accepted for
+a given item and traversal. It answers false on a miss and throws when storage fails.
 
 - `gate.planShip.v1` resolves a stage request to a push, a pull request creation or update,
   and a merge. The store pins the first answer per project and request, including the

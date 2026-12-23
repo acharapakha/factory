@@ -5,6 +5,7 @@ import { commitTurn, prepareCommit } from "./checkpoint.ts";
 import { bindRunToken, type ControlOptions, recordTransition, reserveTurn } from "./control.ts";
 import { final } from "./failures.ts";
 
+export { type AssemblyHost, recordAssembly } from "./assembly.ts";
 export type { ControlOptions } from "./control.ts";
 export type { JournalFiles } from "./journal.ts";
 export type { Interruption } from "./transitions.ts";

@@ -28,14 +28,25 @@ fi
 
 # Statements stay at the top level (\gexec runs each generated row): CREATE DATABASE cannot
 # run inside a transaction, and psql does not expand variables inside a DO block.
-psql -X -q -v ON_ERROR_STOP=1 -v VERBOSITY=terse \
-  -v temporal_pw="$TEMPORAL_DB_PASSWORD" \
-  -v factory_migrator_pw="$FACTORY_MIGRATOR_PASSWORD" \
-  -v factory_app_pw="$FACTORY_APP_PASSWORD" \
-  -v factory_remediation_svc_pw="$FACTORY_REMEDIATION_SVC_PASSWORD" \
-  -v factory_ingress_pw="$FACTORY_INGRESS_PASSWORD" \
-  -v factory_supervisor_pw="$FACTORY_SUPERVISOR_PASSWORD" \
-  -v factory_proxy_pw="$FACTORY_PROXY_PASSWORD" <<'SQL'
+# Every user of the host can list a program's arguments, so psql reads the passwords from its environment.
+export TEMPORAL_DB_PASSWORD FACTORY_MIGRATOR_PASSWORD FACTORY_APP_PASSWORD \
+  FACTORY_REMEDIATION_SVC_PASSWORD FACTORY_INGRESS_PASSWORD FACTORY_SUPERVISOR_PASSWORD FACTORY_PROXY_PASSWORD
+: "${TEMPORAL_DB_PASSWORD?}" \
+  "${FACTORY_MIGRATOR_PASSWORD?}" \
+  "${FACTORY_APP_PASSWORD?}" \
+  "${FACTORY_REMEDIATION_SVC_PASSWORD?}" \
+  "${FACTORY_INGRESS_PASSWORD?}" \
+  "${FACTORY_SUPERVISOR_PASSWORD?}" \
+  "${FACTORY_PROXY_PASSWORD?}"
+psql -X -q -v ON_ERROR_STOP=1 -v VERBOSITY=terse <<'SQL'
+\getenv temporal_pw TEMPORAL_DB_PASSWORD
+\getenv factory_migrator_pw FACTORY_MIGRATOR_PASSWORD
+\getenv factory_app_pw FACTORY_APP_PASSWORD
+\getenv factory_remediation_svc_pw FACTORY_REMEDIATION_SVC_PASSWORD
+\getenv factory_ingress_pw FACTORY_INGRESS_PASSWORD
+\getenv factory_supervisor_pw FACTORY_SUPERVISOR_PASSWORD
+\getenv factory_proxy_pw FACTORY_PROXY_PASSWORD
+
 -- The statements below hold passwords: keep them out of the server log, even when they fail.
 SET log_statement = 'none';
 SET log_min_duration_statement = -1;

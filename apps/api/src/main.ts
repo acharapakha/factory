@@ -1,5 +1,6 @@
 import { startHttp } from "./bindings/http.ts";
 import { clientAuth, operator, operatorError } from "./bindings/logins.ts";
+import { startMcp, ToolServerError } from "./bindings/mcp.ts";
 
 async function listen() {
   const host = process.env.FACTORY_API_HOST ?? "127.0.0.1";
@@ -7,6 +8,12 @@ async function listen() {
   if (!host.trim() || !/^\d+$/.test(port) || Number(port) > 65535) throw new Error("Invalid HTTP address");
 
   const server = await startHttp({ host, port: Number(port), clientAuth }, []);
+  // The tool server comes last, so nothing that fails before it leaves it running.
+  const tools = await startMcp(process.env).catch((error: unknown) => {
+    server.close();
+    server.closeAllConnections();
+    throw error;
+  });
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("No TCP listener");
   const boundHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
@@ -15,6 +22,7 @@ async function listen() {
     if (stopping) return;
     stopping = true;
     server.close();
+    tools?.close().catch(() => {});
     server.closeIdleConnections();
     setTimeout(() => server.closeAllConnections(), 500).unref();
   };
@@ -23,11 +31,24 @@ async function listen() {
   process.stdout.write(`Listening on http://${boundHost}:${address.port}\n`);
 }
 
+async function project(args: string[]) {
+  // Loaded only here: the service and the login commands need neither the database nor Temporal.
+  const { projectCommand, setupMessage } = await import("./bindings/projects.ts");
+  try {
+    process.stdout.write(`${await projectCommand(args)}\n`);
+  } catch (error) {
+    process.stderr.write(`${setupMessage(error)}\n`);
+    process.exitCode = 1;
+  }
+}
+
 const args = process.argv.slice(2);
 try {
-  if (args.length) await operator(args);
+  if (args[0] === "project") await project(args.slice(1));
+  else if (args.length) await operator(args);
   else await listen();
 } catch (error) {
-  process.stderr.write(args.length ? `${operatorError(error)}\n` : "API stopped.\n");
+  const cause = error instanceof ToolServerError ? ` ${error.message}` : "";
+  process.stderr.write(args.length ? `${operatorError(error)}\n` : `API stopped.${cause}\n`);
   process.exitCode = 1;
 }

@@ -18,7 +18,7 @@ export interface ProjectContext {
   readonly projectId: ProjectId;
 }
 
-export function openStore(options: Options) {
+export function openStore(options: Options, grant: "grant" | "setup" = "grant") {
   const { close, transact } = connect(options);
   const issued = new WeakMap<ProjectContext, Authority & { readonly version: string }>();
   return {
@@ -37,7 +37,7 @@ export function openStore(options: Options) {
       if (!key || !isProject(projectId) || !validateProjectId(projectId)) return err("not_found");
       const authority: Authority = {
         principal: key,
-        source: principal.kind === "connector" ? "binding" : "grant",
+        source: principal.kind === "connector" ? "binding" : grant,
         project: projectId,
       };
       try {

@@ -2,8 +2,22 @@
 kind: app
 name: api
 purpose: Start the HTTP service and bind operations to feature handlers.
-imports: [connector-client-auth-file, connector-secrets-file, contracts, ports]
-external: []
+imports:
+  - connector-client-auth-file
+  - connector-github
+  - connector-runtime-claude
+  - connector-secrets-file
+  - contracts
+  - feature-gateway
+  - feature-projects
+  - feature-session
+  - platform-db
+  - platform-packs
+  - platform-scan
+  - platform-temporal
+  - ports
+external:
+  - { name: "@temporalio/client", verdict: direct, reason: Connect to register a project's namespace during setup }
 ---
 
 # api (app)
@@ -19,6 +33,17 @@ Owns process startup, configuration, HTTP registration, authentication binding, 
 `pnpm start` listens on `FACTORY_API_HOST` (default `127.0.0.1`) and `FACTORY_API_PORT` (default `8080`). The process closes the listener on SIGINT or SIGTERM. Public `GET /versions` reports the HTTP families served by registered operations.
 
 The HTTP binding accepts an injected request-bound client authenticator. Without one, protected requests answer unauthenticated. The binding checks login before version, route and input. Credentials stay in the authentication binding and verifier. Protected handlers receive the validated client principal, parsed input and path parameters. A handler returns no value for either missing or forbidden targets, which produces the same access problem. Request bodies are limited to 64 KiB and a five-second read deadline, with the connection closed on refusal.
+
+### Factory tools
+
+Set `FACTORY_MCP_PORT` to serve the factory tools of running agents at `http://127.0.0.1:<port>/mcp/v1`. Without it there is no tool server. With it the process starts only when all of this works. Otherwise it stops and names the cause:
+
+- `PGHOST`, `PGPORT` and `PGDATABASE` name the migrated database.
+- `FACTORY_SECRETS_ROOT` holds `postgres/factory_app`.
+- `FACTORY_SCANNER` is the absolute path of the pinned scanner binary.
+- `FACTORY_INSTANCE_ID` names the instance. The service identity `gateway` of that instance needs a grant on each project.
+
+While the database is down every tool call is refused. The service connects again by itself.
 
 ### Local device logins
 
@@ -53,3 +78,29 @@ node apps/api/src/main.ts stepup enroll
 `FACTORY_SECRETS_ROOT` names an absolute folder with mode 0700. The secret appears once, for an authenticator app. It is stored only after a correct code, which is typed without being shown. The recovery codes appear once and are stored as hashes. A second setup asks for a valid code of the first. Without a terminal for input and output, the command refuses.
 
 The setup can't know which recovery codes an approval has used, so a used one still allows a new setup.
+
+### Project setup
+
+The owner sets up a project from a file:
+
+```sh
+node apps/api/src/main.ts project setup project.yaml
+```
+
+| Variable                                                                  | Meaning                                                                                                            |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `FACTORY_TOKEN`, `FACTORY_LOGIN_ROOT`                                     | The owner's own login. A delegated login is refused. The first login that sets up a project owns the installation. |
+| `FACTORY_SECRETS_ROOT`                                                    | Holds `postgres/factory_migrator` and `postgres/factory_app`.                                                      |
+| `PGHOST`, `PGPORT` (`5432`), `PGDATABASE`                                 | The migrated database.                                                                                             |
+| `TEMPORAL_ADDRESS` (`127.0.0.1:7233`)                                     | Where the project's namespace is registered.                                                                       |
+| `FACTORY_DATA_ROOT`                                                       | Absolute folder with mode 0700 for artifacts and repository copies.                                                |
+| `FACTORY_INSTANCE_ID`                                                     | Names the instance. Its `worker` and `gateway` get access to the project.                                          |
+| `FACTORY_HOST_ID`                                                         | The same as the runner's. The project gets one run slot on this machine.                                           |
+| `FACTORY_WORKFLOW_BUILD`                                                  | The same as the worker's. The release names this build.                                                            |
+| `FACTORY_CLAUDE_PROGRAM`, `FACTORY_CLAUDE_MODEL`, `FACTORY_CLAUDE_EFFORT` | The installed program and the one model profile. The program is asked for its version only.                        |
+| `FACTORY_SANDBOX_IMAGE`                                                   | `<name>@sha256:<digest>`.                                                                                          |
+| `FACTORY_DECISION_ENDPOINT`, `FACTORY_DECISION_MODEL`                     | Optional. Nothing uses them yet.                                                                                   |
+
+In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login, and only the remote Git calls receive it.
+
+A failed step is named, and the same command repeats it. A second run changes nothing. The output holds fixed text, setting names, line numbers and the project ID. The command loads its parts only when it runs, so the service itself never holds the operator's functions or a Temporal client.

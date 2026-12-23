@@ -6,6 +6,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { WorkSourceRenderPayload, WorkSourceResult } from "@acharapakha/factory-ports/work-source";
 import { linearAgentWorkSource } from "../src/index.ts";
 import {
@@ -497,6 +498,15 @@ describe("the real process", () => {
   };
   const gone = async (dir: string) => {
     const pid = Number(await readFile(join(dir, "pid"), "utf8"));
+    // A killed process keeps its ID until the system clears it away, which takes a moment on a busy machine.
+    const alive = () => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    for (const end = Date.now() + 5_000; alive() && Date.now() < end; ) await delay(20);
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   };
 

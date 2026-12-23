@@ -23,6 +23,7 @@ tables:
     tables: [deliveries, messages, staged_messages, asks, spawn_intents]
     reason: A turn and its publications and acknowledgements must commit together.
 external:
+  - { name: yaml, verdict: direct, dev: true, reason: Reads the shipped packs in tests }
   - {
       name: "@temporalio/activity",
       verdict: direct,
@@ -34,7 +35,7 @@ external:
   - { name: pg, verdict: direct, dev: true, reason: Seed projects for the control proof }
 entries: ["./activities", "./activities/host", "./workflows"]
 activities:
-  imports: [contracts, domain-channel, domain-policy, domain-runs, platform-db]
+  imports: [contracts, domain-channel, domain-policy, domain-runs, platform-db, ports/artifact-store]
   implements:
     - session.abandonTurn.v1
     - session.bindRunToken.v1
@@ -42,6 +43,7 @@ activities:
     - session.fenceAttempt.v1
     - session.prepareCommit.v1
     - session.readTurn.v1
+    - session.recordAssembly.v1
     - session.recordTransition.v1
     - session.reserveTurn.v1
 workflow:
@@ -131,7 +133,7 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 
 ## Interface
 
-`./workflows` exports `RunWorkflow` under the child contract name `session.RunWorkflow.v1`. It takes a `RunStart` and returns a final `RunOutcome`. The `runState` query reports the current run state tag. A stopped run waits for a command or successor.
+`./workflows` exports `RunWorkflow` under the child contract name `session.RunWorkflow.v1`. It takes a `RunStart` and returns a final `RunOutcome`. The `runState` query reports the current run state tag. The `slotHeldBy` query names the runs that hold the slot this one waits for. A plan limit ends the run with `quota_unreadable` when neither the provider nor accounting can say that it has passed. A stopped run waits for a command or successor.
 
 ### Control activities
 
@@ -154,6 +156,13 @@ Known limits:
 - The link to a predecessor run is not verified. No activity gets it.
 - A failed provision is always recorded as `provision_failed`. The outcome of the run has the exact cause.
 - A stop during a running turn gives the turn up, even if the host finishes it at that moment.
+
+`./activities` also exports `recordAssembly(host)`. It implements `session.recordAssembly.v1` for one project. It builds the session from the stage's pinned release, the item's stage and a settings snapshot. Before it returns the receipt, it writes two files to the project's file store as canonical JSON:
+
+- the launch content, under `launchContentDigest`;
+- the `SessionAssembly`, under `assemblyDigest`. It names the profile.
+
+The session host can check both without a token. A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal. A validator session fails: the launch content can't ask for a read-only clone. A later attempt that resumes the session gets the first assembly. `packs.digests` holds the archive digest of every loaded pack. Another digest than the pinned release has fails and names both.
 
 ### Host activities
 
