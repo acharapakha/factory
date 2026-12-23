@@ -6,7 +6,7 @@ import { connect } from "node:net";
 import { type TestContext, test } from "node:test";
 import { StorageRefusal } from "@acharapakha/factory-platform-db";
 import { aFence } from "@acharapakha/factory-testkit";
-import { liveAnswers } from "../src/activities/host/index.ts";
+import { liveAnswers, turnUsed } from "../src/activities/host/index.ts";
 import { type HostQuestions, serveHostQuestions } from "../src/api/index.ts";
 import { execution, hash, scope } from "./host-fixture.ts";
 
@@ -28,6 +28,14 @@ const journal = {
   fence,
 };
 const origin = { batchId: execution.batchId, turnContentDigest: execution.turnContentDigest };
+const used = {
+  runId: fence.runId,
+  generation: 1,
+  turn: 1,
+  newInputTokens: 15,
+  cachedInputTokens: 1000,
+  outputTokens: 20,
+};
 const policy = { protectedPaths: ["**/policy/**"], labels, branch: "factory/item" };
 
 async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerMs = 5_000) {
@@ -40,6 +48,7 @@ async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerM
     staged: async () => [identity],
     ended: async ({ runIds }) => runIds.slice(0, 1),
     open: async () => true,
+    used: async () => true,
     ...change,
   };
   const noting = <Q, A>(name: string, answer: (question: Q) => Promise<A>) => {
@@ -57,6 +66,7 @@ async function open(t: TestContext, change: Partial<HostQuestions> = {}, answerM
       staged: noting("staged", host.staged),
       ended: noting("ended", host.ended),
       open: noting("open", host.open),
+      used: noting("used", host.used),
     },
     key,
     0,
@@ -86,6 +96,29 @@ test("the host gets the answers of the store", async (t) => {
   assert.equal(await live.open({ projectId: scope.projectId }), true);
 });
 
+// Why: new and cached input differ in price by far, and a number that the program left out must not count as zero.
+test("the host sends what a turn used as numbers alone", async (t) => {
+  const reported = { inputTokens: 1015, cachedTokens: 1000, outputTokens: 20 };
+  const counted = turnUsed(execution, [reported]);
+  assert.ok(counted);
+  assert.deepEqual(counted, {
+    ...used,
+    generation: fence.generation,
+    turn: execution.logicalTurn.logicalTurnSeq,
+  });
+  const got: unknown[] = [];
+  const { live } = await open(t, {
+    used: async (question) => {
+      got.push(question);
+      return true;
+    },
+  });
+  assert.equal(await live.used(counted), true);
+  assert.deepEqual(got, [counted]);
+  assert.equal(turnUsed(execution, []), undefined);
+  assert.equal(turnUsed(execution, [reported, { inputTokens: 5 }]), undefined);
+});
+
 // Why: every program of this machine can reach the port, also one that an agent started.
 test("nothing is asked for a caller without the key, from a web page or with another host name", async (t) => {
   const { url, asked } = await open(t);
@@ -113,7 +146,7 @@ test("nothing is asked for a caller without the key, from a web page or with ano
   assert.deepEqual(asked, []);
 });
 
-// Why: the address answers seven questions. Anything else, or a flood, must end before the store.
+// Why: the address answers eight questions. Anything else, or a flood, must end before the store.
 test("unknown paths, other methods, malformed and oversized questions are refused", async (t) => {
   const { url, asked } = await open(t);
   assert.equal((await post(`${url}/host/v1/tokens`, execution)).status, 400);
@@ -130,6 +163,9 @@ test("unknown paths, other methods, malformed and oversized questions are refuse
   ])
     assert.equal((await post(`${url}/host/v1/ended`, wrong)).status, 400);
   assert.equal((await post(`${url}/host/v1/open`, runs)).status, 400);
+  // Only numbers and the run's ID may leave the runner this way.
+  for (const wrong of [{ ...used, text: "said" }, { ...used, outputTokens: "20" }, { ...used, turn: -1 }, runs])
+    assert.equal((await post(`${url}/host/v1/used`, wrong)).status, 400);
   const large = await post(`${url}/host/v1/binding`, "x".repeat(300_000)).then(
     ({ status }) => status,
     () => 413, // The server may close the connection while the body is still on its way.

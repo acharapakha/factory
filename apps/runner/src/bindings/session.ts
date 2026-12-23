@@ -16,6 +16,7 @@ import {
   liveAnswers,
   Refusal,
   removeEndedMirrors,
+  turnUsed,
 } from "@acharapakha/factory-features/session/activities/host";
 import { openScanner } from "@acharapakha/factory-platform/scan";
 import type { HostSettings } from "./runner.ts";
@@ -164,6 +165,10 @@ export async function openSessionHost(
     async facts(execution, usage, journalId) {
       const stagedRequests = await answers.staged(execution);
       await keep("usage", `${journalId}.json`, JSON.stringify(usage));
+      // The work is done, so a turn never fails for its numbers. The item then says that a turn is not counted.
+      const used = turnUsed(execution, usage);
+      if (used)
+        await answers.used(used).catch(() => report(`The tokens of a turn of run ${used.runId} could not be stored`));
       // No check of the factory runs on finished work yet, so none can have failed.
       return { stagedRequests, failureObservations: [] };
     },

@@ -212,6 +212,24 @@ test("status links the pull request, or says what is unknown about it", async (t
   assert.doesNotMatch(stdout, /Pull request:/);
 });
 
+// Why: the owner pays with time and tokens. New and cached input together mislead, and so does a sum with a turn missing.
+test("status says what the item used and which turns are not in it", async (t) => {
+  const text = async (scenario: string) => (await (await setup(t, scenario)).run("status", "item-1")).stdout;
+  const tokens = "Tokens: 12,300 new input, 812,000 cached input, 5,400 output";
+  assert.ok((await text("closed")).includes(`\nAgent time: 14 min\n${tokens}\n`));
+  const without = ". Without 1 of 3 turns: still at work, failed, or no numbers arrived";
+  assert.ok((await text("ended")).includes(`\nAgent time: 14 min\n${tokens}${without}\n`));
+  assert.match(await text("agent-at-work"), /^Agent time: 2 h 5 min\nTokens: None counted yet\. Without 1 of 1 turns/m);
+  // Nothing has run yet, or this login may not see it: no line, and the rest stands.
+  for (const scenario of ["received", "member"]) {
+    const said = await text(scenario);
+    assert.doesNotMatch(said, /Tokens|Agent time/);
+    assert.match(said, /^Item: item-1$/m);
+  }
+  const { run } = await setup(t, "ended");
+  assert.deepEqual(JSON.parse((await run("status", "item-1", "--json")).stdout).usage.gaps, ["unavailable_cost"]);
+});
+
 // Why: programs read the published fields, and the internal words the text leaves out are still there for them.
 test("status --json keeps the published fields", async (t) => {
   const { run } = await setup(t, "approval-wait");

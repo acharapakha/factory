@@ -55,4 +55,4 @@ Owns host-runner process startup, the check of its environment, and binding host
 
 ## State
 
-The session host's files, and beside them `outputs` (clean transcripts), `quarantine` (withheld output) and `usage` (tokens per turn). Only this user can read them. At its start and then every hour the runner removes the Git mirrors of ended items. A stopping item keeps its mirrors. **Limit:** nothing removes the journals, `outputs`, `quarantine` and `usage` yet.
+The session host's files, and beside them `outputs` (clean transcripts), `quarantine` (withheld output) and `usage` (tokens per turn). After each completed turn the runner also sends the API three counts of tokens with the run's ID and the numbers of attempt and turn, and nothing else. If they don't arrive, the turn still counts as done and the runner says so. Only this user can read them. At its start and then every hour the runner removes the Git mirrors of ended items. A stopping item keeps its mirrors. **Limit:** nothing removes the journals, `outputs`, `quarantine` and `usage` yet.

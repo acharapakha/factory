@@ -6,7 +6,7 @@ import type { Outcome, Verb } from "./index.ts";
 import { startVerb } from "./intake.ts";
 import { commandLine, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
-import { type OpenApproval, type Progress, type Reason, workText } from "./status-text.ts";
+import { type OpenApproval, type Progress, type Reason, type Usage, workText } from "./status-text.ts";
 
 type Commands = ReturnType<typeof createCommands>;
 
@@ -28,6 +28,16 @@ async function waitingApprovals(
     );
     // More pages may hold more of them.
     return open.length === 0 && next !== undefined ? null : open;
+  } catch (error) {
+    if (error instanceof ApiError) return null;
+    throw error;
+  }
+}
+
+/** What the item has used. Only the owner may see it, and the rest of the status stands without it. */
+async function usageOf(client: Client, itemId: string, call: Parameters<Client["getSpend"]>[2]): Promise<Usage | null> {
+  try {
+    return await client.getSpend(itemId, "own", call);
   } catch (error) {
     if (error instanceof ApiError) return null;
     throw error;
@@ -316,6 +326,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
             }
           }
           const approvals = operations.includes("GetInbox") ? await waitingApprovals(client, id, call) : null;
+          const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
           return {
             status: "ok",
             data: {
@@ -323,8 +334,9 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
               ...reason,
               ...progress,
               waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
+              usage,
             },
-            text: workText({ work, reason, progress, approvals, project }),
+            text: workText({ work, reason, progress, approvals, usage, project }),
           };
         });
       },

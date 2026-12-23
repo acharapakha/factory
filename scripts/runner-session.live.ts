@@ -143,6 +143,7 @@ async function run(
       staged: async () => [],
       ended: async () => [],
       open: async () => false,
+      used: async () => true,
       ...change,
     },
     KEY,

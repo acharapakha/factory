@@ -117,6 +117,7 @@ export function terminalFixture(scenario: string) {
     }),
     visibleProjects: () => [{ projectId: approval.projectId, name: "one" }],
   };
+  const TOKENS = { new_input_tokens: 12_300, cached_input_tokens: 812_000, output_tokens: 5_400 };
   // The open approval belongs to another item.
   const NOTHING_OPEN = [
     "other-item",
@@ -228,6 +229,37 @@ export function terminalFixture(scenario: string) {
           ended: { pullRequest: { ...pull, url } },
         };
         return { projectId: "proj-1", itemId: "item-1", pullRequest: { variant: "none" }, ...known[scenario] };
+      },
+    ],
+    [
+      "GetSpend",
+      () => {
+        if (scenario === "member") return undefined;
+        const amounts = {
+          "agent-at-work": { agent_seconds: 7_500, turns: 1, turns_without_tokens: 1 },
+          closed: { agent_seconds: 840, turns: 3, turns_without_tokens: 0, ...TOKENS },
+          ended: { agent_seconds: 840, turns: 3, turns_without_tokens: 1, ...TOKENS },
+        }[scenario] ?? { agent_seconds: 0, turns: 0, turns_without_tokens: 0 };
+        const quantitiesByUnit = Object.entries(amounts).map(([unit, quantity]) => ({
+          unit,
+          quantity,
+          measurementQuality: "reported",
+        }));
+        return {
+          projectId: "proj-1",
+          rootItemId: "item-1",
+          asOfCursor: "9",
+          scope: "own",
+          includedItemIds: ["item-1"],
+          byItem: [{ itemId: "item-1", totalsByCurrency: [], quantitiesByUnit }],
+          totalsByCurrency: [],
+          quantitiesByUnit,
+          estimatedComponents: [],
+          unavailableComponents: [],
+          completeness: "incomplete",
+          gaps: ["unavailable_cost"],
+          evidenceRefs: [],
+        };
       },
     ],
     write("StopWork"),
