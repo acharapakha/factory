@@ -4,7 +4,8 @@ name: broker
 purpose: Authorize, dispatch and verify approved changes on a code host.
 owner: core
 imports: []
-external: []
+external:
+  - { name: "@temporalio/activity", verdict: direct, reason: a retry at the end of a settle time }
 entries: ["./activities"]
 activities:
   imports: [contracts, kernel, domain-effects, domain-policy, platform-db, ports/code-host]
@@ -49,5 +50,23 @@ A storage error that is final becomes a refusal the workflow does not retry.
 After committing the reservation, the broker locks the approval again immediately before the write.
 A withdrawal before that check stops the write. Once the check passes, the call is in flight.
 A withdrawal between the check and the host receiving the call cannot recall it.
+The item then stays in `stopping` until the result is known, and a merge that was done counts as delivered.
 The write runs outside the transaction. A lost result leaves the invocation reserved until proved.
-Code-host probes cannot prove absence, so an unclear result never releases a use.
+An attempt whose result is unknown is answered as `uncertain`, one that was seen to succeed as `observed`.
+An absence releases a reserved use only when the connector's probe read everything, its settle time for
+that kind of write had passed since the recorded dispatch when the read began, and no attempt of the step
+was ever answered as done. An answer that comes after the release makes the next attempt end as sent.
+An absent push counts only on the item's own branch, `factory/<itemId>`. If the first push lands after the
+proof, the host refuses the second one, and the probe adopts the approved commit. If the item was cancelled
+or its approval voided by then, the branch with the approved commit stays on the host. Nothing removes it.
+The broker alone judges that and passes the judgment on as `authoritative`. The step is then `proposed`
+again, and a new attempt goes through the whole check.
+A merge needs a passed check. While a check runs, or none is registered yet, the answer is `proposed` and
+nothing is reserved. With none registered, `recoveryRef` is `ci_never_started`, so the end of the wait can be explained.
+A call may leave within one minute of its record,
+so a sender that was held up cannot act after the settle time. If the settle time ends before the next
+probe is due, the probe activity asks for a retry at that moment.
+
+This holds for one worker on one machine with one clock, and for operations stored by this version. More than
+one worker first needs a shared clock and a fence at the send itself. The proof also trusts the people with
+access to the repository: someone who swaps a pull request's hidden marker and closes it makes it look absent.

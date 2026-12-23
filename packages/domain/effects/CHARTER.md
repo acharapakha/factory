@@ -46,6 +46,9 @@ finalCheckEvent(check: FinalCheckFields): FinalCheckEvent;
 
 // Probes and budgets
 classifyProbe(result: ProbeResult | ProbeFailure, declaration: Pick<EffectDeclaration, "absenceAuthoritativeAfter">, timing): ProbeOutcome;
+//   for the one who knows the connector's declaration; judgedProbe is for everyone who is told the judgment.
+judgedProbe(result: ProbeResult | ProbeFailure): ProbeOutcome;
+absenceSettlesAt(declaration, lastDispatchAt: Instant): Instant | null; // null for `never`
 mayRedispatch(plan, stepKey, result, declaration, observedAt: Instant): boolean;
 //   true only for an authoritative absence on a reconciling step, while the operation is planned or in
 //   progress, with attempts and the reconcile window left. False after a cancel, whatever the probe says.

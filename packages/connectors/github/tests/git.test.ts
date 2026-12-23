@@ -51,10 +51,11 @@ const success = { code: 0, stdout: "" };
 
 function open(gitExec?: github.GitExec, scope = page, init: github.GitExec = async () => success, timeoutMs = 5000) {
   const grants: unknown[] = [];
+  let waited = 0;
   const host = github.githubCodeHost({
     appId: "12",
     installationId: "34",
-    now: () => now,
+    now: () => now + waited,
     timeoutMs,
     ...(gitExec && { gitExec: (command) => (command.args[0] === "init" ? init(command) : gitExec(command)) }),
     auth: { getPrivateKey: async () => ({ reveal: () => Buffer.from(pem), revealText: () => pem }) },
@@ -75,7 +76,10 @@ function open(gitExec?: github.GitExec, scope = page, init: github.GitExec = asy
       );
     },
   });
-  return { host, grants };
+  const advance = (ms: number) => {
+    waited += ms;
+  };
+  return { advance, host, grants };
 }
 
 function failure(result: CodeHostResult<unknown>) {
@@ -106,6 +110,29 @@ test("validates the target, object IDs and both exploratory guards before authen
     assert.ok(!result.ok && result.failure.code === "invalid_spec");
   }
   assert.equal(grants.length, 0);
+});
+
+// Why: the settle time counts on it. A push that was held up for minutes must not start when its absence may be proved.
+test("a push that would start more than two minutes after its call is not sent", async () => {
+  for (const [late, pushes] of [
+    [120_000, 1],
+    [120_001, 0],
+  ] as const) {
+    let calls = 0;
+    const { host, advance } = open(
+      async () => {
+        calls += 1;
+        return success;
+      },
+      page,
+      async () => {
+        advance(late);
+        return success;
+      },
+    );
+    assert.equal(failure(await host.pushBranch(push)).kind, "ambiguous");
+    assert.equal(calls, pushes);
+  }
 });
 
 // Why: even a correctly minted token cannot authorize Git after a repository scope mismatch.
@@ -359,7 +386,7 @@ for (const format of ["sha1", "sha256"]) {
     const evidence = { probe: "ref_equals_sha", observedAtMs: now, branch };
     assert.deepEqual(await read(first), {
       ok: true,
-      result: { variant: "absent", authoritative: false, observedAt: now, evidence: { ...evidence, headSha: null } },
+      result: { variant: "absent", authoritative: true, observedAt: now, evidence: { ...evidence, headSha: null } },
     });
     assert.deepEqual(await write(first, null), { ok: true, value: { branch, headSha: first, previousSha: null } });
     assert.equal(failure(await write(second, null)).kind, "precondition_failed");

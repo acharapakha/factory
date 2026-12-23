@@ -14,6 +14,7 @@ import {
 } from "@acharapakha/factory-ports/code-host";
 import type { GitReply, gitRunner } from "./git-runner.ts";
 import { authFailed, fail, invalid, isTimeout, ok, unavailable, validRepo } from "./http.ts";
+import { WRITE_WITHIN_MS } from "./limits.ts";
 
 // Only the caller's own object store may be visible to Git, including loose objects and packs.
 async function objectStore(mirrorPath: string) {
@@ -160,6 +161,7 @@ export function gitOperations(
     ref: string,
     objectId: string,
     mirrorPath?: string,
+    until = Number.POSITIVE_INFINITY,
   ): Promise<CodeHostResult<GitReply>> {
     if (!base.ok) return base;
     if (runner.signal.aborted) return authFailed("Connector disposed");
@@ -176,6 +178,8 @@ export function gitOperations(
       if (init.code !== 0) return unavailable("Could not prepare Git repository");
       const result = await access({ owner, name }, objects ? "push" : "read");
       if (!result.ok) return result;
+      // Too late to push: by then an absence may already count as proof.
+      if (now() > until) return ambiguous();
       return ok(
         await execute(
           [
@@ -222,6 +226,7 @@ export function gitOperations(
           ref,
           headSha,
           mirrorPath,
+          now() + WRITE_WITHIN_MS,
         );
         if (!reply.ok) return reply;
         const { code, stdout, timedOut } = reply.value;
@@ -264,7 +269,7 @@ export function gitOperations(
         if (code === 2 && stdout === "")
           return {
             ok: true,
-            result: { variant: "absent", authoritative: false, observedAt, evidence: { ...evidence, headSha: null } },
+            result: { variant: "absent", authoritative: true, observedAt, evidence: { ...evidence, headSha: null } },
           };
         if (code !== 0) return failure("upstream_unavailable", true);
         const actual = stdout.split("\t")[0];

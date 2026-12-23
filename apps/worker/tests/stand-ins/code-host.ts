@@ -159,10 +159,11 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
       representationDigest: pull.representationDigest,
     }),
   });
+  /** Every read here is complete, so an absence is a proof once the settle time is over. */
   const absent = (probe: ProbeEvidence["probe"]) =>
     ({
       ok: true,
-      result: { variant: "absent", authoritative: false, observedAt: Date.now(), evidence: evidenceOf(probe) },
+      result: { variant: "absent", authoritative: true, observedAt: Date.now(), evidence: evidenceOf(probe) },
     }) as const;
   const conflicting = (targetId: string, evidence: ProbeEvidence, mismatches: readonly ProbeFieldMismatch[]) =>
     ({

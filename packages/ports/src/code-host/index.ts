@@ -47,6 +47,12 @@ export const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/;
 /** Grammar of a stable operation identity carried through creation and reconciliation. */
 export const OPERATION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
+/**
+ * How long after its recorded dispatch the caller may still hand a write to the connector. A settle time counts from that
+ * record, so it has to include this.
+ */
+export const CALL_LEAVES_WITHIN_MS = 60_000;
+
 /** Target repository coordinates on the code host. */
 export interface CodeHostRepo {
   readonly owner: string;
@@ -84,6 +90,10 @@ export interface CodeHostEffectDeclaration {
     readonly on_unknown: "project_active" | "outside";
   };
   readonly probe: CodeHostProbeName;
+  /**
+   * How long after the recorded dispatch an absence proves that the write never happened and never will, or `never`.
+   * It is `CALL_LEAVES_WITHIN_MS` for the caller plus every time limit of the connector itself.
+   */
   readonly absenceAuthoritativeAfter: string;
   readonly tier: CodeHostRiskTier;
 }
@@ -713,7 +723,8 @@ type MatchingProbeEvidence = ProbeEvidence &
 export type CodeHostProbeObservation =
   | {
       readonly variant: "absent";
-      readonly authoritative: false;
+      /** Whether the object itself or its complete history was read. The caller still waits for the settle time. */
+      readonly authoritative: boolean;
       readonly observedAt: number;
       readonly evidence: ProbeEvidence;
     }

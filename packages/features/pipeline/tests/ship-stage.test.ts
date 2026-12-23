@@ -358,6 +358,31 @@ describe("the ship stage", () => {
       });
     }
 
+    // The owner must learn that CI never ran at all, but not when a check did appear and only was too slow.
+    for (const appears of [false, true]) {
+      test(`a commit ${appears ? "whose first check is late and slow" : "without any check"} ends it unmerged`, async () => {
+        const { host, fakes } = codeHost(["pending"]);
+        const { "effect.dispatch.v1": dispatch } = fakes;
+        assert.ok(dispatch);
+        let asked = 0;
+        const silent: Fakes = {
+          ...fakes,
+          "effect.dispatch.v1": async (request) => {
+            const answer = await dispatch(request);
+            if (request.stepId !== "merge") return answer;
+            asked += 1;
+            return appears && asked > 1 ? answer : { ...answer, recoveryRef: "ci_never_started" };
+          },
+        };
+        await lab.item(given, silent, async (item) => {
+          await approve(item, "appr-1");
+          await endsWith(item, appears ? "ci_wait_exhausted" : "ci_never_started");
+          assert.equal(asked, 120);
+          assert.deepEqual(host.sent, PREPARED);
+        });
+      });
+    }
+
     for (const reported of [false, true]) {
       test(`a base branch that moved ends it unmerged, ${reported ? "at once when reported" : "at the next ask"}`, async () => {
         const { host, fakes } = codeHost(["pending", "green"]);
@@ -453,6 +478,79 @@ describe("the ship stage", () => {
         assert.deepEqual(host.sent, sent);
         assert.equal(probes, 2);
         assert.equal(item.inputs("gate.recordAccepted.v1").length, stepId === "merge" ? 1 : 0);
+      });
+    });
+  }
+
+  /** The sender of the pull request dies before the call. As the real broker does, the probe asks for one at 5 minutes. */
+  const neverLeft = (host: ReturnType<typeof codeHost>["host"], fakes: Fakes) => {
+    const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
+    assert.ok(dispatch && probe);
+    const asked: number[] = [];
+    const waiting = Promise.withResolvers<void>();
+    const all: Fakes = {
+      ...fakes,
+      "effect.dispatch.v1": async (request) => {
+        if (request.stepId !== "pr") return dispatch(request);
+        asked.push(await lab.env.currentTimeMs());
+        if (asked.length > 1) return dispatch(request);
+        const { operationId, stepId } = request;
+        return { operationId, stepId, receiptState: "uncertain", observationRefs: [] };
+      },
+      "effect.probe.v1": async (request) => {
+        if (request.stepId !== "pr" || host.sent.includes("op-key-1 pr")) return probe(request);
+        waiting.resolve();
+        const left = (asked[0] ?? 0) + 5 * 60_000 - (await lab.env.currentTimeMs());
+        if (left > 0 && left < 2 * 60_000)
+          throw ApplicationFailure.create({ type: "absence_not_settled", nextRetryDelay: left });
+        return { variant: "absent", authoritative: left <= 0, observedAt: AT, evidenceRef: "ev-none" };
+      },
+    };
+    return { all, asked, waiting: waiting.promise };
+  };
+
+  // Why: a call that never left used to hold the item for two hours and then reach the owner. It must go out once the
+  // broker has proved the absence, at that moment, as a new attempt and without a new question to the owner.
+  test("a step that never left is sent once its absence is proved", async () => {
+    const { host, fakes } = codeHost(["green"]);
+    const { all, asked } = neverLeft(host, fakes);
+    await lab.item({ stagePlans }, all, async (item) => {
+      await approve(item, "appr-1");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.deepEqual(host.sent, MERGED);
+      const [first = 0, second = 0] = asked;
+      assert.equal(asked.length, 2);
+      assert.ok(second - first >= 5 * 60_000 && second - first < 5.5 * 60_000, `sent again after ${second - first} ms`);
+      const tries = (item.inputs("effect.dispatch.v1") as { stepId: string; dispatchAttemptId: string }[])
+        .filter(({ stepId }) => stepId === "pr")
+        .map(({ dispatchAttemptId }) => dispatchAttemptId);
+      assert.equal(new Set(tries).size, 2);
+      assert.equal(item.inputs("approval.request.v1").length, 1);
+    });
+  });
+
+  // Why: the second send needs the same consent as the first. Whoever took it back during the wait must be obeyed.
+  for (const [change, end, reason, sent] of [
+    ["cancel", "cancelled", "cancelled_with_ship_operation_in_progress", ["op-key-1 push"]],
+    ["void", "failed", "approval_lost_midway", ["op-key-1 push"]],
+    ["pause", "closed", null, MERGED],
+  ] as const) {
+    test(`a ${change} while an absence is being proved ends as ${end}`, async () => {
+      const { host, fakes } = codeHost(["green"]);
+      const { all, waiting } = neverLeft(host, fakes);
+      await lab.item({ stagePlans }, all, async (item) => {
+        await approve(item, "appr-1");
+        await waiting;
+        if (change === "void") await item.resolveApproval("voided", { voidCause: "revoked" });
+        else await item.command({ variant: change });
+        if (change === "pause") {
+          await item.sleep("10 minutes");
+          assert.deepEqual(host.sent, ["op-key-1 push"]);
+          await item.command({ variant: "resume" });
+        }
+        const { item: last, lastEscalation } = await item.result();
+        assert.deepEqual([last.tag, lastEscalation], [end, reason]);
+        assert.deepEqual(host.sent, sent);
       });
     });
   }

@@ -79,7 +79,7 @@ async function machine(t: TestContext) {
 // Why: every part is tested alone. Only this shows that what one program writes is what the next one reads, that the
 // owner's three steps are enough for a merge, and that a killed program costs neither the work nor a second push.
 test("a ticket is worked on, approved and merged once, though the runner and the worker are killed", {
-  timeout: 1_500_000,
+  timeout: 2_100_000,
 }, async (t) => {
   const { user, at, env, outside, turns, tokens, secret, facts, stack, project, login, logins } = await machine(t);
   const output: string[] = [];
@@ -236,7 +236,7 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   const wrong = await factory(["approve", approvalId], codeOf(randomBytes(20)));
   assert.notEqual(wrong.code, 0, wrong.text);
   assert.deepEqual(writes(), []);
-  // After the push is the hardest moment: it went out, and nothing here knows.
+  // After the push is the hardest moment: it went out, and nothing here knows. FIRST_TICKET_WORKER_DIES names another.
   const dying = join(outside, "worker-dies");
   writeFileSync(dying, process.env.FIRST_TICKET_WORKER_DIES ?? "after the push");
   const approved = await factory(["approve", approvalId], codeOf(secret));
@@ -245,7 +245,8 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   assert.equal(existsSync(dying), false, "the worker did not die where it should");
 
   const third = await start();
-  await item("the merge", 300_000, third.ended, (text) => /"status":"closed"/.test(text));
+  // A write that never left is sent again only when it can't land any more, five minutes after its dispatch.
+  await item("the merge", 900_000, third.ended, (text) => /"status":"closed"/.test(text));
   assert.deepEqual(
     writes().map((line) => line.split(" ")[0]),
     ["push", "open", "merge"],

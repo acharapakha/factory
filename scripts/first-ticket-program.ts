@@ -49,6 +49,10 @@ const mortal: typeof host = {
     dies("after the push");
     return sent;
   },
+  async openPr(request) {
+    dies("before the opening");
+    return host.openPr(request);
+  },
   async probeRef(request) {
     dies("before the proof");
     return host.probeRef(request);

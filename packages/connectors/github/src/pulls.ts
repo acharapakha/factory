@@ -19,6 +19,7 @@ import {
   type ReadSession,
 } from "./facts.ts";
 import { fail, invalid, ok, record } from "./http.ts";
+import { SETTLE_TIME } from "./limits.ts";
 import { mergeGuard, prepareMerge } from "./merge.ts";
 import { operationMarker } from "./operation.ts";
 import { branch, decodePr, provenance, prUrl, readPr, readWith, sha, validTarget } from "./pr-read.ts";
@@ -28,6 +29,21 @@ import { normalizePrText, prRepresentationDigest } from "./render.ts";
 import { ambiguous, type OpenWriter, precondition, violation, type Writer, writeWith } from "./write.ts";
 
 const rebaseRefusal = "The GitHub connector cannot verify the base of a rebase. Use merge or squash.";
+
+/**
+ * When an absence is proof. For `open_pr` and `merge`:
+ * - The probe reads the pull request itself or every page of the list, never a search index.
+ * - The request leaves within WRITE_WITHIN_MS, and GitHub ends a REST request after ten seconds.
+ *   https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api#timeouts
+ * - GitHub refuses a second open pull request for the same two branches, and a merge whose head isn't `sha`.
+ *
+ * For `git_push` the probe reads the refs themselves. Git can go on alone when its host is killed, and GitHub states no
+ * time limit for a push, so one can still land later. The lease and the exact commit rule out a second effect: a late
+ * push only leaves the approved commit on the branch it names. The caller must therefore own that branch.
+ *
+ * `update_pr` stays `never`: the request carries no condition, and an update that is missing looks like a conflict.
+ */
+const ABSENT_AFTER = { git_push: SETTLE_TIME, open_pr: SETTLE_TIME, update_pr: "never", merge: SETTLE_TIME } as const;
 
 function manifest(): CodeHostEffectDeclaration[] {
   const probes = {
@@ -44,7 +60,7 @@ function manifest(): CodeHostEffectDeclaration[] {
     live_facts: [...CODE_HOST_REACH_FACTS],
     triggers_executor: { probe: "workflow_triggers_for_ref", on_unknown: "project_active" },
     probe: probes[effectClass],
-    absenceAuthoritativeAfter: "never",
+    absenceAuthoritativeAfter: ABSENT_AFTER[effectClass],
     tier: effectClass === "merge" ? "T3" : "T1",
   }));
 }
@@ -179,7 +195,7 @@ export function pullOperations(
   | "listPrComments"
   | "verifyPocBranchProtection"
 > {
-  const write = writeWith(writer);
+  const write = writeWith(writer, now);
   const read = readWith(open);
   async function probe(repo: CodeHostRepo, run: (s: ReadSession, repo: CodeHostRepo) => Promise<CodeHostProbeOutcome>) {
     const result = await read(repo, async (s, target) => ok(await run(s, target)));
