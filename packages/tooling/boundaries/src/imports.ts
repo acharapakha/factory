@@ -50,7 +50,7 @@ const FIX: Record<ImportRule, string> = {
     "Only platform-db imports kysely at runtime (the sql tag). Use import type, or a platform-db function",
   "no-circular": "Break the cycle",
   "inline-type-import":
-    "Write import type { … }: a declaration whose names are all inline types still loads its module",
+    "Write import type { … }: a declaration with no name, or only inline types, still loads its module",
   "import-matrix":
     "Each kind and feature zone imports only what the import matrix allows (see tooling-boundaries' charter). Move the code, or compose the units in a feature or app",
   "undeclared-import": "Declare it in the charter of the unit that imports it",

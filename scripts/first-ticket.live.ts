@@ -7,7 +7,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
+import { test } from "node:test";
 import { promisify } from "node:util";
 import { SETTLE_TIME_MS, seedRepository } from "../apps/worker/tests/stand-ins/code-host.ts";
 import { type Machine, plan, prepare, readProject, readStack } from "../deploy/local/factory.ts";
@@ -34,8 +34,8 @@ function codeOf(seed: Buffer): string {
 }
 
 /** A machine with the owner's three steps done, and the outside world in a folder. */
-async function machine(t: TestContext) {
-  const { user, env, outside, at } = await emptyHome(t);
+async function machine() {
+  const { user, env, outside, at } = await emptyHome();
   const node = async (...args: string[]) =>
     (await run(process.execPath, args, { cwd: repository, env: { ...env, FACTORY_LOGIN_ROOT: at.logins } })).stdout;
   await node("deploy/local/factory.ts", "secrets");
@@ -81,7 +81,7 @@ async function machine(t: TestContext) {
 test("a ticket is worked on, approved and merged once, though the runner and the worker are killed", {
   timeout: 2_100_000,
 }, async (t) => {
-  const { user, at, env, outside, turns, tokens, secret, facts, stack, project, login, logins } = await machine(t);
+  const { user, at, env, outside, turns, tokens, secret, facts, stack, project, login, logins } = await machine();
   const output: string[] = [];
   const report = (line: string) => {
     output.push(line);
