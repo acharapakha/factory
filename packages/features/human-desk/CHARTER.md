@@ -5,7 +5,7 @@ purpose: Coordinate human-only steps, and decide desk conversations and what an 
 owner: core
 imports: []
 tables:
-  owns: [citations]
+  owns: [citations, approvals, step_up_challenges, release_receipts]
 external:
   - name: "@temporalio/workflow"
     verdict: direct

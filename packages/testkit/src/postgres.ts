@@ -44,6 +44,16 @@ export async function liveProject(name: string, { instance = false } = {}) {
   return {
     projectId,
     actor,
+    /** Runs one statement as the schema owner in this project, to inspect what a service role cannot see. */
+    async asOwner(text: string, values: readonly unknown[] = []) {
+      const client = await operatorClient();
+      try {
+        await client.query(`set app.project_id='${projectId}'`);
+        return (await client.query(text, [...values])).rows;
+      } finally {
+        await client.end();
+      }
+    },
     options: {
       ...connection(),
       password: { revealText: () => secret("factory_app") },

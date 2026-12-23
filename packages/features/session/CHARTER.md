@@ -24,7 +24,11 @@ tables:
     reason: A turn and its publications and acknowledgements must commit together.
 external:
   - { name: yaml, verdict: direct, dev: true, reason: Reads the shipped packs in tests }
-  - { name: "@temporalio/activity", verdict: direct, reason: Non-retryable refusals of control activities }
+  - {
+      name: "@temporalio/activity",
+      verdict: direct,
+      reason: "Non-retryable refusals of control activities, heartbeats and cancellation of host turns",
+    }
   - { name: "@temporalio/workflow", verdict: direct, reason: Temporal workflow runtime and generated calls }
   - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Time-skipping workflow tests }
   - { name: "@temporalio/worker", verdict: direct, dev: true, reason: Test workers and history replay }
@@ -82,16 +86,26 @@ activities:
   imports: [contracts, domain-policy, domain-runs, platform-db, ports/artifact-store]
   implements: [session.recordAssembly.v1]
 host_activities:
+  implements:
+    - session.pollQuota.v1
+    - session.probe.v1
+    - session.provision.v1
+    - session.readJournal.v1
+    - session.runTurn.v1
+    - session.teardown.v1
   imports:
     [
       contracts,
       domain-policy,
+      domain-runs,
       kernel,
       platform-scan,
+      ports/attach-view,
       ports/code-host,
       ports/container-runtime,
       ports/secret-store,
       ports/worker-runtime,
+      ports/workspace,
     ]
 ---
 
@@ -118,10 +132,24 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 
 The session host can check both without a token. A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal. A validator session fails: the launch content can't ask for a read-only clone. A later attempt that resumes the session gets the first assembly.
 
+### Host activities
+
+`await createSessionHost(options)` opens one worker slot for one project, profile and account. Pass its `activities` to `registerActivities`. Use a dedicated private root on persistent local storage, outside every container mount. Only one worker owns that root and writes the proxy settings. Supply the same data root to the workspace and container connectors.
+
+- Supply `createRuntime: options => claudeRuntime({ ...options, program })` and bare gateway tool names. The host adds the five sandbox tools. Use `await host.pins()` to build the probe request before admitting work. A higher probe generation withdraws the previous pass. The request ID identifies the evidence. A restart needs a new check. Quota polling returns unavailable without starting a program.
+- `readLaunch(receipt)` returns the authenticated receipt, profile ID, validator flag and stored launch content. The content pins the optional local repository identity and base commit, model, effort, sandbox image digest, skill IDs and digests, and rules. Resolve repository IDs to local paths and approved hosts. Supply skill files as relative names, executable bits and bytes. Use the private content store for launch, since the run has no bound bearer yet.
+- Provision returns the token hash. Control binds it to the project, fence and assembly. `binding(request)` must verify that complete binding against the live fence on every call. The proxy uses a separate random credential. Only the proxy hash, assigned network address and host list enter its settings file.
+- `readTurn(execution)` authenticates the current reservation and returns its execution and stored objective plus ordered deliveries with IDs, labels and bodies. For recovery, `original(request)` verifies that the fence is live and that the named attempt held the turn, and returns the stored batch ID and content digest, or `undefined` for a turn that was never presented. The host takes the rest of the execution from the sealed journal and refuses one of another run, turn, attempt, batch or content, or from a later fence. The host keeps the native sessions in memory, under their session ID. A new attempt on the same worker continues its session. After a restart, or when the connector no longer knows the session, a new one starts. When the connector refuses the resume, the host itself marks the messages as possibly seen. After a restart that mark comes from the caller.
+- Supply a read-only view, private output sinks, the list of rotated secrets and a scanner. `facts` records usage by journal ID and returns trusted failures, staged requests, outstanding waits and optional validator evidence up to 64 KiB. A normal end without a wait is a result. The host keeps validator output behind the artifact sink and returns references only.
+- On a changed result the host closes the tools, stops the sandbox and calls `checkPush` with the policy for that exact head. `stage` stores the summary, diff and private mirror location by journal ID. The mirror gets to that location just before the turn is sealed, so a turn that ends any other way leaves none. A summary without a completed journal names no mirror. The seal covers the summary digest. Unchanged work produces no mirror. **The caller of pipeline.recordTransition removes the mirror when the item ends**, after shipping has finished. Session teardown removes the disposable clone and preserves the mirror and journal.
+- `report` receives fixed cleanup and missing-commit codes. Every cleanup step runs even if an earlier one failed, with one exception: the network stays while the container or the content of the folders could not be removed, because the next try needs it. A completed turn keeps its result when its cleanup fails: the next provision or teardown tries again. Startup retries interrupted cleanup by operation ID. An attempt whose worker was killed before its token existed can be provisioned again, after a new check. Later, it needs a new fence. `turn_lost` names every loss of a turn, `attempt_superseded` as its reason included. A run keeps the host until its teardown, also while it waits: another run gets `host_busy`, and its teardown answers `absent`. A sealed turn can be read again without dispatch.
+
+### Output checks
+
 `./activities/host` exports `handleOutput(host, input)` and its host and input types.
 
 - Supply one complete runtime stream for a transcript. Only assistant text contributes bytes. For a journal, artifact or log, supply the expected byte length and all writes for that payload. The exact scanner's input limit applies to the whole payload.
-- The host reads only values under `contained/<projectId>/`. The project must fit one secret name segment. After these reads, `activeValues` supplies all current provider values, earlier values from the same interval and the run bearer. Every batch must pass `scanExact`.
+- The host reads only values under `contained/<projectId>/`. The project must fit one secret name segment. After these reads, `activeValues` supplies the private account email for a host login, any known provider values, replaced values, the run bearer and any proxy credential. Every batch must pass `scanExact`.
 - Only the bound content sink receives clean transcript, journal or artifact bytes. Log text stays private. The result carries only kind and byte count or a fixed failure code.
 - A match, missing values, failed scan, overflow or incomplete input withholds release. The host quarantines the staged source privately, receiving only the bytes buffered so far, and requests containment with the reason even if quarantine fails. Sink errors are fixed codes.
 
@@ -145,4 +173,4 @@ The session host can check both without a token. A tool outside `servedTools`, a
 
 ## State
 
-The host keeps one bounded buffer per call. The caller owns the verified mirror on success and keeps it stable through push. On denial the host attempts to remove the private mirror. Temporal history carries the run state, effect sequence, check-in counters and pending signals across turns.
+The host follows the session preparation machine and the credential probe machine. The active bearer, runtime handles and viewer live in memory. The private root holds an attempt marker, a cleanup plan while resources exist, atomically replaced turn journals and verified mirrors. The host keeps one bounded buffer per call. The caller owns the verified mirror on success and keeps it stable through push. On denial the host attempts to remove the private mirror. Temporal history carries the run state, effect sequence, check-in counters and pending signals across turns.

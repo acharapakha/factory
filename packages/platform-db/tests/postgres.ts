@@ -402,7 +402,7 @@ test("directory access follows live grants, connector bindings and lifecycle", a
 async function relay(t: TestContext) {
   const wire: {
     sent: string;
-    commit: "deliver" | "lose" | { readonly tag: string };
+    commit: "deliver" | "lose" | { readonly tag: string } | { readonly error: string };
     reset: "deliver" | "fail";
   } = { sent: "", commit: "deliver", reset: "deliver" };
   const reply = (type: string, body: string) => {
@@ -418,7 +418,8 @@ async function relay(t: TestContext) {
       const { commit } = wire;
       const committing = chunk.includes("commit\0");
       losing = committing && commit === "lose";
-      if (committing && typeof commit === "object") client.write(reply("C", `${commit.tag}\0`));
+      if (committing && typeof commit === "object")
+        client.write("tag" in commit ? reply("C", `${commit.tag}\0`) : reply("E", `SERROR\0C${commit.error}\0\0`));
       else if (wire.reset === "fail" && chunk.includes("discard all\0")) client.write(reply("E", "SERROR\0C55000\0\0"));
       else server.write(chunk);
     });
@@ -664,6 +665,12 @@ test("a lost commit reply is reported as uncertain", async (t) => {
     ["lose", "uncertain", -4],
     [{ tag: "SELECT 1" }, "uncertain", -5],
     [{ tag: "ROLLBACK" }, "rejected", -6],
+    [{ error: "23514" }, "rejected", -7],
+    // A full disk, no memory, an I/O error or a timeout passes, so the caller must try again.
+    [{ error: "53100" }, "unavailable", -8],
+    [{ error: "53200" }, "unavailable", -9],
+    [{ error: "58030" }, "unavailable", -10],
+    [{ error: "57014" }, "unavailable", -11],
   ] as const) {
     wire.commit = commit;
     await assert.rejects(
@@ -672,7 +679,7 @@ test("a lost commit reply is reported as uncertain", async (t) => {
     );
   }
   wire.commit = "deliver";
-  const kept = await relayed.withProjectTx(scope.value, (tx) => tx.query(sql.notes, -6, -4));
+  const kept = await relayed.withProjectTx(scope.value, (tx) => tx.query(sql.notes, -11, -4));
   assert.deepEqual(kept, [{ id: -4 }]);
 });
 
@@ -735,7 +742,8 @@ test("10,000 interleaved transactions leave no scope or foreign row behind", asy
               await body(tx);
               await tx.query(sql.cancelled);
             }),
-            code("rejected"),
+            // PostgreSQL reports a statement timeout with the same code.
+            code("unavailable"),
           );
           break;
         case 3:
@@ -2506,6 +2514,1297 @@ test("owner citations require the authenticated channel and list only local rows
   await assert.rejects(app.query("select count(*) from public.citations"), { code: "42501" });
 });
 
+// Approvals and effects
+import { after } from "node:test";
+import { isDeepStrictEqual } from "node:util";
+import * as C from "@acharapakha/factory-contracts";
+import { approvalScopeDigest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { approvalPolicy, effectMachines, localProof, postgresStepUpConformance } from "@acharapakha/factory-testkit";
+import {
+  effectTransaction,
+  keepShipRecord,
+  type Reads,
+  readApproval,
+  readEffect,
+  readReleaseReceipt,
+  readTogether,
+  recordApproval,
+  StorageError,
+  StorageRefusal,
+  stepUpStore,
+} from "../src/index.ts";
+
+const proofChannels = (name: string, sessionId = "session") =>
+  ({
+    kind: "client",
+    actor: { instanceId: "local", actorId: name, kind: "human" },
+    origin: "human",
+    verifiedOwnerChannel: true,
+    channel: "cli",
+    principalScopeId: name,
+    accountId: "account",
+    sessionId,
+    clientId: "cli",
+  }) as const;
+async function desk(t: TestContext, name: string) {
+  const { db, owner } = await repositories(t);
+  const client = proofChannels(name);
+  await enrol(owner, client.actor, [
+    [p1, "owner"],
+    [p2, "owner"],
+    [instance, "owner"],
+  ]);
+  async function context(project: string, principal = client) {
+    const scope = await db.resolveScope(principal, project);
+    assert.ok(scope.ok);
+    return scope.value;
+  }
+  return { owner, client, context };
+}
+function command(value: string) {
+  assert.ok(C.validateCommandId(value));
+  return value;
+}
+type Write = Parameters<typeof recordApproval>[3];
+function deskWrite(ctx: ProjectContext, client: C.ClientPrincipal) {
+  let seq = 0;
+  return (write: Write, principal = client) =>
+    recordApproval(
+      ctx,
+      {
+        ...identity(`desk-${client.principalScopeId}-${client.sessionId}`, ++seq),
+        operation: "approval",
+        input: seq,
+      },
+      approvalPolicy,
+      write,
+      principal,
+    );
+}
+const itemWait = { kind: "item", itemId: "ticket" } as const;
+const bindingDigest = digest("binding");
+const operationKey = "publish";
+const destination = {
+  effectClass: "pr_comment",
+  targetRef: "target",
+  audience: digest("readers"),
+  reach: "outside",
+  shipping: true,
+  triggersExecutor: "no",
+  factsRevision: "revision",
+  checkedAt: now,
+} as const;
+function gateScope(approvalId: string) {
+  const evidenceDigest = digest("evidence");
+  const steps = ["first", "second"].map((stepId) => {
+    const step = {
+      operationKey,
+      stepId,
+      action: "post",
+      targetRef: { system: "host", object: stepId },
+      audience: destination.audience,
+      artifactRevision: "revision",
+      finalRepresentationDigest: digest(stepId),
+      evidenceDigest,
+      conditions: [],
+      maximumInvocations: 1 as const,
+    };
+    return { ...step, stepScopeDigest: stepScopeDigest(step) };
+  });
+  const scope = {
+    approvalId,
+    kind: "gate" as const,
+    actorRef: worker,
+    approverEligibilityRef: "owners",
+    policyRevision: "revision",
+    riskTier: "T3" as const,
+    evidenceRefs: ["review"],
+    evidenceDigest,
+    steps,
+  };
+  return { ...scope, scopeDigest: approvalScopeDigest(scope) };
+}
+function proofFor(scope: C.ApprovalScope) {
+  const { approvalId, scopeDigest: expectedDigest } = scope;
+  const challengeId = `challenge-${approvalId}`;
+  const subject = { variant: "approval", approvalId, expectedDigest } as const;
+  const proof = { challengeId, approvalId, aggregateDigest: expectedDigest, method: "recovery" } as const;
+  const response = {
+    commandId: command(`approve-${approvalId}`),
+    approvalId,
+    decision: "approve",
+    expectedDigest,
+    stepUpEvidenceRef: challengeId,
+  } as const;
+  const issue: Write = async ({ area }) => ({ result: await area.issue(challengeId, subject) });
+  const approve: Write = async ({ area }) => ({ result: await area.decide(response, true, proof) });
+  return { issue, approve, proof, response, subject };
+}
+
+// Waiters survive replacement. A second successor, wrong item, altered scope and changed receipt must all fail.
+test("approval waiters and successors stay with one item and project", async (t) => {
+  const { client, context } = await desk(t, "waiter");
+  const ctx = await context(p1);
+  const write = deskWrite(ctx, client);
+  const scope = gateScope("old");
+  const run = { kind: "run", itemId: "ticket", runId: "run", assignmentId: "assignment" } as const;
+  const open = (
+    value: C.ApprovalScope,
+    waiter: { kind: "run"; itemId: string; runId: string; assignmentId: string } | { kind: "item"; itemId: string },
+    previousApprovalId?: string,
+  ) =>
+    write(async ({ area }) => {
+      await area.open({ scope: value, waiter, bindingDigest, ...(previousApprovalId ? { previousApprovalId } : {}) });
+      return { result: true };
+    });
+  const altered = structuredClone(scope);
+  Reflect.set(altered.steps[0] ?? {}, "maximumInvocations", 2);
+  await assert.rejects(
+    write(async ({ area }) => {
+      await area.open({ scope, waiter: run, bindingDigest, bundle: { operationKey, items: [], labels: clear } });
+      return { result: true };
+    }),
+    /invalid_request: approval/,
+  );
+  await assert.rejects(open(altered, run), /invalid_request: approval/);
+  await assert.rejects(open({ ...scope, scopeDigest: digest("substitution") }, run), /invalid_request: approval/);
+  await assert.rejects(open(scope, { ...run, assignmentId: "" }), /invalid_request: approval waiter/);
+  await open(scope, run);
+  assert.equal(await readApproval(await context(p2), "old"), null);
+  assert.deepEqual((await readApproval(ctx, "old"))?.waiter, run);
+  await assert.rejects(open(gateScope("new"), itemWait, "old"), /approval_conflict/);
+  const pendingOld = await readApproval(ctx, "old");
+  assert.equal(pendingOld?.voidedAt, null);
+  await write(async ({ area }) => ({ result: await area.close("old", "digest_changed") }));
+  // The owner can later see why and when the question went away.
+  const voided = await readApproval(ctx, "old");
+  assert.ok(voided?.state.tag === "voided" && voided.voidedAt !== null);
+  assert.equal(voided.state.cause, "digest_changed");
+  assert.ok(Math.abs(voided.voidedAt - Date.now()) < 60_000);
+  await assert.rejects(open(gateScope("new"), { ...itemWait, itemId: "other" }, "old"), /approval_conflict/);
+  await open(gateScope("new"), itemWait, "old");
+  await assert.rejects(open(gateScope("fork"), itemWait, "old"), /approval_conflict/);
+  assert.equal((await readApproval(ctx, "old"))?.successorApprovalId, "new");
+  assert.equal((await readApproval(ctx, "new"))?.previousApprovalId, "old");
+  const receipt = {
+    destination,
+    audience: destination.audience,
+    sourceLabels: marked,
+    payloadDigest: digest("copy"),
+    approver: client.actor,
+    policyRevision: "revision",
+  };
+  const release = (body: C.ReleaseReceipt) =>
+    write(async ({ area }) => {
+      await area.release("copy", body);
+      return { result: true };
+    });
+  await assert.rejects(release({ ...receipt, audience: digest("other") }), /invalid_request: release receipt/);
+  await release(receipt);
+  await assert.rejects(release({ ...receipt, sourceLabels: clear }), TransactionError);
+  assert.deepEqual(await readReleaseReceipt(ctx, "copy"), receipt);
+  assert.equal(await readReleaseReceipt(await context(p2), "copy"), null);
+});
+
+// Only a matching answer before expiry can win, including while another answer or withdrawal is in flight.
+test("one owner session may spend a matching approval proof once before expiry", async (t) => {
+  const { client, owner, context } = await desk(t, "proof-owner");
+  const ctx = await context(p1);
+  const write = deskWrite(ctx, client);
+  const scope = gateScope("consent");
+  const { issue, approve, proof, response, subject } = proofFor(scope);
+  const open = (scope: C.ApprovalScope) =>
+    write(async ({ area }) => {
+      await area.open({ scope, waiter: itemWait, bindingDigest });
+      return { result: true };
+    });
+  await open(scope);
+  await assert.rejects(
+    write(async ({ area }) => ({ result: await area.issue("bad", { ...subject, expectedDigest: digest("wrong") }) })),
+    /invalid_request: challenge subject/,
+  );
+  await write(issue);
+  const other = proofChannels("different-owner");
+  await enrol(owner, other.actor, [[p1, "owner"]]);
+  await assert.rejects(deskWrite(await context(p1, other), other)(approve), /challenge_closed/);
+  const secondSession = proofChannels("proof-owner", "second-session");
+  await assert.rejects(deskWrite(await context(p1, secondSession), secondSession)(approve), /challenge_closed/);
+  await assert.rejects(write(approve, secondSession), /challenge_closed/);
+  const { stepUpEvidenceRef, ...plain } = response;
+  assert.equal(stepUpEvidenceRef, proof.challengeId);
+  await assert.rejects(
+    write(async ({ area }) => ({ result: await area.decide(plain, true) })),
+    /step_up_required/,
+  );
+  await assert.rejects(
+    write(async ({ area }) => ({
+      result: await area.decide(response, true, { ...proof, aggregateDigest: digest("other") }),
+    })),
+    /invalid_input/,
+  );
+  await assert.rejects(
+    write(async ({ area }) => ({ result: await area.decide(response, false, proof) })),
+    /ineligible_approver/,
+  );
+  const race = await Promise.allSettled([write(approve), write(approve)]);
+  assert.equal(race.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal((await readApproval(ctx, "consent"))?.state.tag, "approved");
+  await assert.rejects(write(approve), /invalid_transition/);
+  const late = gateScope("late");
+  await open(late);
+  await write(proofFor(late).issue);
+  await owner.query("begin");
+  await owner.query(`set local app.project_id='${p1}'`);
+  await owner.query(
+    "update public.step_up_challenges set issued_at=issued_at-300000,expires_at=expires_at-300000 where challenge_id='challenge-late'",
+  );
+  await owner.query("commit");
+  await assert.rejects(write(proofFor(late).approve), /challenge_expired/);
+  await write(async ({ area }) => ({ result: await area.close("late", "revoked") }));
+  await assert.rejects(write(proofFor(late).approve), /late_answer/);
+  assert.equal((await readApproval(ctx, "late"))?.state.tag, "voided");
+});
+
+// Fresh pools and connector instances must share the same replay set, attempt budget and lock deadline.
+test("step-up survives restart and refuses a regressing database clock", async (t) => {
+  const { owner, client, context } = await desk(t, "restart");
+  const project = await context(p1);
+  assert.throws(() => stepUpStore(project), /Invalid step-up owner/);
+  const restart = async () => {
+    const db = openRepositories({ ...appConfig, max: 2, ready: { open: true } });
+    const scope = await db.resolveScope(client, "_instance");
+    assert.ok(scope.ok);
+    const options = stepUpStore(scope.value);
+    return { port: localProof(options), options, close: db.close };
+  };
+  // Fix both connector clocks at a published test vector. The store still checks database time on every call.
+  let vectorTime = 1_111_111_109_000;
+  const vectorClock = () => vectorTime;
+  const before = await restart();
+  const firstPort = localProof({ store: before.options.store, now: vectorClock, monotonicNow: vectorClock });
+  const firstCode = await firstPort.challenge("vector", "review");
+  assert.ok(firstCode.ok);
+  assert.ok((await firstPort.verify(firstCode.value, "081804", "review")).ok);
+  const pending = await firstPort.challenge("other", "review");
+  assert.ok(pending.ok);
+  await before.close();
+  const fresh = await restart();
+  const nextPort = localProof({ store: fresh.options.store, now: vectorClock, monotonicNow: vectorClock });
+  assert.deepEqual(await nextPort.verify(pending.value, "081804", "review"), {
+    ok: false,
+    error: { kind: "invalid_code", attemptsLeft: 4 },
+  });
+  vectorTime += 300_000;
+  assert.deepEqual(await nextPort.verify(pending.value, "fixture-recovery-one", "review"), {
+    ok: false,
+    error: { kind: "challenge_expired" },
+  });
+  await fresh.close();
+  const one = await restart();
+  const issued = await one.port.challenge("first", "review");
+  assert.ok(issued.ok);
+  await one.close();
+  const two = await restart();
+  const answer = await two.port.verify(issued.value, "fixture-recovery-one", "review");
+  assert.ok(answer.ok);
+  const other = await two.port.challenge("second", "review");
+  assert.ok(other.ok);
+  assert.deepEqual(await two.port.verify(other.value, "", "review"), {
+    ok: false,
+    error: { kind: "invalid_code", attemptsLeft: 4 },
+  });
+  await two.close();
+  const three = await restart();
+  assert.deepEqual(await three.port.verify(other.value, "fixture-recovery-one", "review"), {
+    ok: false,
+    error: { kind: "invalid_code", attemptsLeft: 3 },
+  });
+  await assert.rejects(
+    three.options.store.transact((state) => {
+      state.failures = 0;
+      throw new Error("interrupt");
+    }),
+    /interrupt/,
+  );
+  for (const attemptsLeft of [2, 1])
+    assert.deepEqual(await three.port.verify(other.value, "", "review"), {
+      ok: false,
+      error: { kind: "invalid_code", attemptsLeft },
+    });
+  const locked = await three.port.verify(other.value, "", "review");
+  assert.ok(!locked.ok && locked.error.kind === "locked" && locked.error.notifyOwner);
+  await three.close();
+  const four = await restart();
+  t.after(() => four.close());
+  assert.deepEqual(await four.port.challenge("third", "review"), {
+    ok: false,
+    error: { ...locked.error, notifyOwner: false },
+  });
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await owner.query(`set app.project_id='${instance}'`);
+  const stored = async (who: ActorRef) =>
+    (
+      await owner.query("select xmin,high_water,snapshot from public.step_up_store where owner_id=decode($1,'hex')", [
+        key(who),
+      ])
+    ).rows[0];
+  // A health check on the database clock writes nothing, so a wrong reading during one cannot stay behind.
+  const settled = await stored(client.actor);
+  assert.equal((await four.port.health()).status, "ok");
+  assert.deepEqual(await stored(client.actor), settled);
+  const spare = proofChannels("restart-spare");
+  await enrol(owner, spare.actor, [[instance, "owner"]]);
+  const spareDb = openRepositories({ ...appConfig, max: 2, ready: { open: true } });
+  t.after(() => spareDb.close());
+  const spareScope = await spareDb.resolveScope(spare, "_instance");
+  assert.ok(spareScope.ok);
+  const sparePort = localProof(stepUpStore(spareScope.value));
+  assert.equal((await sparePort.health()).status, "ok");
+  assert.equal(await stored(spare.actor), undefined);
+  const spend = async () => {
+    const opened = await sparePort.challenge("spare", "review");
+    assert.ok(opened.ok);
+    return sparePort.verify(opened.value, "fixture-recovery-one", "review");
+  };
+  assert.ok((await spend()).ok);
+
+  // As if both owners had used step-up while the clock was an hour ahead.
+  const jump = `update public.step_up_store set high_water=high_water+3600000,snapshot=snapshot||jsonb_build_object(
+    'lastWall',(snapshot->>'lastWall')::bigint+3600000,'lastTick',(snapshot->>'lastTick')::bigint+3600000,
+    'unlockTick',case when snapshot->>'unlockTick'='0' then 0 else (snapshot->>'unlockTick')::bigint+3600000 end)
+    where owner_id=decode($1,'hex')`;
+  for (const who of [client.actor, spare.actor]) await owner.query(jump, [key(who)]);
+  assert.equal((await four.port.health()).status, "unavailable");
+  assert.deepEqual(await four.port.challenge("third", "review"), { ok: false, error: { kind: "unavailable" } });
+  assert.deepEqual(await four.port.verify(other.value, "", "review"), { ok: false, error: { kind: "unavailable" } });
+  // The way out is the database owner's alone. It keeps the lock and the used codes, and works only after a jump.
+  const rebase = "select public.rebase_step_up(decode($1,'hex')) as done";
+  await assert.rejects(app.query(rebase, [key(client.actor)]), { code: "42501" });
+  for (const who of [client.actor, spare.actor]) {
+    assert.equal((await owner.query(rebase, [key(who)])).rows[0]?.done, true);
+    assert.equal((await owner.query(rebase, [key(who)])).rows[0]?.done, false);
+  }
+  const still = await four.port.challenge("third", "review");
+  assert.ok(!still.ok && still.error.kind === "locked");
+  assert.deepEqual(await spend(), { ok: false, error: { kind: "invalid_code", attemptsLeft: 4 } });
+  await assert.rejects(app.query("select snapshot from public.step_up_store"), { code: "42501" });
+});
+
+/** Queues the calls behind a held approval row in the given order, then lets them go. */
+async function raceOnApproval(
+  owner: Client,
+  projectId: string,
+  approvalId: string,
+  calls: readonly (() => Promise<unknown>)[],
+) {
+  await owner.query("begin");
+  await owner.query(`set local app.project_id='${projectId}'`);
+  await owner.query("select from public.approvals where approval_id=$1 for update", [approvalId]);
+  const running = [];
+  try {
+    for (const call of calls) {
+      running.push(call().then(ok, err<unknown>));
+      const waiting = "select count(*)::int as n from pg_locks where not granted";
+      const deadline = Date.now() + 3500;
+      while ((await owner.query(waiting)).rows[0]?.n !== running.length)
+        assert.ok(Date.now() < deadline, "a racing call did not reach the approval");
+    }
+  } finally {
+    await owner.query("commit");
+  }
+  return Promise.all(running);
+}
+
+// A row locked after the labels, or a second approval, could deadlock. A withdrawal must beat a simultaneous answer.
+test("approval storage locks in one order and lets one of two racing decisions win", async (t) => {
+  const { client, owner, context } = await desk(t, "race-owner");
+  const ctx = await context(p1);
+  const write = deskWrite(ctx, client);
+  const open = (approvalId: string) =>
+    write(async ({ area }) => {
+      await area.open({ scope: gateScope(approvalId), waiter: itemWait, bindingDigest });
+      return { result: true };
+    });
+  for (const id of ["order-one", "order-two", "race-close", "race-answer"]) await open(id);
+  const order = (error: unknown) => error instanceof StorageRefusal && error.final && error.code === "lock_order";
+  await assert.rejects(
+    write(async ({ area, labelCursor }) => {
+      await labelCursor();
+      return { result: await area.close("order-one", "revoked") };
+    }),
+    order,
+  );
+  await assert.rejects(
+    write(async ({ area }) => {
+      await area.close("order-two", "revoked");
+      return { result: await area.close("order-one", "revoked") };
+    }),
+    order,
+  );
+  assert.equal((await readApproval(ctx, "order-two"))?.state.tag, "pending");
+  await write(async ({ area, labelCursor }) => {
+    await area.close("order-one", "revoked");
+    return { result: await labelCursor() };
+  });
+
+  for (const [id, withdrawFirst] of [
+    ["race-close", true],
+    ["race-answer", false],
+  ] as const) {
+    const { issue, approve } = proofFor(gateScope(id));
+    await write(issue);
+    const close = () => write(async ({ area }) => ({ result: await area.close(id, "revoked") }));
+    const answer = () => write(approve);
+    const [first, second] = await raceOnApproval(owner, p1, id, withdrawFirst ? [close, answer] : [answer, close]);
+    assert.ok(first?.ok);
+    if (withdrawFirst) assert.ok(!second?.ok && second?.error instanceof StorageRefusal);
+    if (withdrawFirst && !second?.ok) assert.match(String(second?.error), /late_answer/);
+    const saved = await readApproval(ctx, id);
+    assert.ok(saved?.state.tag === "voided" && saved.state.cause === "revoked");
+    assert.equal(saved.approver === null, withdrawFirst);
+  }
+});
+
+// The suite supplies its own deterministic clocks while all credential state goes through PostgreSQL.
+let conformanceOwner = 0;
+let conformanceDb: ReturnType<typeof openRepositories> | undefined;
+after(() => conformanceDb?.close());
+postgresStepUpConformance(async () => {
+  const who = actor(`conformance-${++conformanceOwner}`);
+  const admin = await login("factory_migrator");
+  try {
+    await enrol(admin, who, [[instance, "owner"]]);
+  } finally {
+    await admin.end();
+  }
+  conformanceDb ??= openRepositories({ ...appConfig, max: 6, ready: { open: true } });
+  const scope = await conformanceDb.resolveScope(who, "_instance");
+  assert.ok(scope.ok);
+  return stepUpStore(scope.value).store;
+});
+
+type ProofPlan = Parameters<typeof effectMachines.applyStepEvent>[0];
+type ProofEvent = Parameters<typeof effectMachines.applyStepEvent>[2];
+interface ProofOperation {
+  operationId: string;
+  proposal: C.EffectProposal;
+  bindingDigest: C.Digest;
+  plan: ProofPlan;
+  steps: { facts: C.StepScopeFacts }[];
+  attempts: { request: C.StepDispatchRequest; check: C.FinalCheck }[];
+  approvalId?: string;
+}
+function proposed(projectId: C.ProjectId, scope: C.ApprovalScope): ProofOperation {
+  const itemId = itemWait.itemId;
+  assert.ok(validateItemId(itemId));
+  const proposal: C.EffectProposal = {
+    operationKey,
+    scope: { projectId, itemId },
+    commandId: command("publish"),
+    inputDigest: digest(projectId),
+    effectClass: "pr_comment",
+    onPartial: "complete_forward",
+    steps: scope.steps.map(({ stepId }) => ({
+      stepId,
+      dependsOn: [],
+      targetRef: destination.targetRef,
+      expectedTargetState: "none",
+      inputDigest: digest(stepId),
+      destination,
+      probeContract: "probe",
+      actionContract: "post",
+      completionContract: "complete",
+    })),
+  };
+  const result = effectMachines.planOperation(
+    { ...proposal, steps: proposal.steps.map((s) => ({ stepKey: s.stepId, dependsOn: s.dependsOn })) },
+    null,
+  );
+  assert.ok(result.ok);
+  const steps = scope.steps.map(({ stepScopeDigest, maximumInvocations, evidenceDigest, ...step }) => ({
+    facts: { ...step, artifactRevision: "revision", observedAt: now },
+  }));
+  return { operationId: "operation", proposal, bindingDigest, steps, plan: result.value, attempts: [] };
+}
+function moveProof(op: ProofOperation, stepId: string, event: ProofEvent) {
+  const next = effectMachines.applyStepEvent(op.plan, stepId, event);
+  assert.ok(next.ok);
+  op.plan = next.value.plan;
+}
+
+// Independent connections contend for one step, release on definite failure and retain uncertain calls.
+test("approval reservations serialize per step and settle only on definite results", async (t) => {
+  const { client, owner, context } = await desk(t, "broker-owner");
+  const ctx = await context(p1);
+  const foreign = await context(p2);
+  const write = deskWrite(ctx, client);
+  const scope = gateScope("dispatch");
+  const { approvalId } = scope;
+  const { issue, approve } = proofFor(scope);
+  // Accept only exact round trips of drafts the test broker has emitted.
+  const known: ProofOperation[] = [];
+  function decode(body: unknown) {
+    const saved = known.find((op) => isDeepStrictEqual(op, body));
+    assert.ok(saved);
+    return structuredClone(saved);
+  }
+  const start = (project: ProjectContext, op: ProofOperation) =>
+    effectTransaction(project, op.operationId, decode, async (tx) => {
+      await tx.claim(op.proposal);
+      tx.operation = op;
+      known.push(structuredClone(op));
+    });
+  const local = proposed(p1, scope);
+  await start(ctx, local);
+  await start(foreign, proposed(p2, scope));
+  assert.equal((await readEffect(foreign, "operation"))?.proposal.inputDigest, digest(p2));
+  const changed = proposed(p1, scope);
+  changed.proposal.inputDigest = digest("different");
+  changed.plan = { ...changed.plan, inputDigest: changed.proposal.inputDigest };
+  await assert.rejects(start(ctx, changed), /IDEMPOTENCY_CONFLICT/);
+  const newCommand = proposed(p1, scope);
+  newCommand.proposal.commandId = command("new-command");
+  await start(ctx, newCommand);
+  const conflict = proposed(p1, scope);
+  conflict.operationId = "other";
+  conflict.proposal.operationKey = "other";
+  conflict.plan = { ...conflict.plan, operationKey: "other" };
+  for (const step of conflict.steps) step.facts.operationKey = "other";
+  await assert.rejects(start(ctx, conflict), /IDEMPOTENCY_CONFLICT/);
+  assert.equal(await readEffect(ctx, "other"), null);
+  const refresh = proposed(p1, scope);
+  for (const step of refresh.steps) step.facts.headIncludesBase = true;
+  await start(ctx, refresh);
+  assert.deepEqual(
+    (await readEffect(ctx, "operation"))?.steps,
+    refresh.steps.map((s) => s.facts),
+  );
+  await write(async ({ area }) => {
+    await area.open({ scope, waiter: itemWait, bindingDigest });
+    return { result: true };
+  });
+  const at = await write(issue);
+  assert.ok(typeof at === "number");
+  function dispatchTime(n: number): n is import("@acharapakha/factory-contracts/kernel").Instant {
+    return Number.isSafeInteger(n);
+  }
+  assert.ok(dispatchTime(at));
+  type Draft = Parameters<typeof effectTransaction<ProofOperation, void>>[3];
+  type Locked = NonNullable<Awaited<ReturnType<Parameters<Draft>[0]["lockApproval"]>>>;
+  const change = (work: (op: ProofOperation, grant: Locked) => void, project = ctx) =>
+    effectTransaction(project, "operation", decode, async (tx) => {
+      const grant = await tx.lockApproval(approvalId);
+      assert.ok(tx.operation && grant);
+      work(tx.operation, grant);
+      known.push(structuredClone(tx.operation));
+    });
+  let attempt = 0;
+  const reserve = (stepId: string, substitute = false, project = ctx) =>
+    change((op, grant) => {
+      const step = scope.steps.find((s) => s.stepId === stepId);
+      assert.ok(step);
+      const match = approvalPolicy.matchStepScope(scope, { ...step, operationId: op.operationId }, grant.rows);
+      if (!match.ok) throw new Error(match.error);
+      const key = { approvalId, stepScopeDigest: substitute ? scope.scopeDigest : step.stepScopeDigest };
+      const dispatchAttemptId = `attempt-${++attempt}`;
+      const request = {
+        operationId: op.operationId,
+        operationKey,
+        stepId,
+        scope: op.proposal.scope,
+        dispatchAttemptId,
+        approval: key,
+      };
+      const check: C.FinalCheck = {
+        operationId: op.operationId,
+        operationKey,
+        stepId,
+        approvalId,
+        generationValid: true,
+        policyRevision: "revision",
+        targetPreconditionsMatch: true,
+        digestMatches: true,
+        audienceMatches: true,
+        conditionsSatisfied: true,
+        revocationClear: true,
+        approvalValid: true,
+        destination,
+        result: "allowed",
+        evidenceRef: dispatchAttemptId,
+      };
+      moveProof(op, stepId, { type: "final_check_allowed" });
+      moveProof(op, stepId, { type: "dispatch_started", at });
+      op.approvalId = approvalId;
+      op.attempts.push({ request, check });
+      grant.rows = grant.rows.filter((r) => r.stepScopeDigest !== key.stepScopeDigest);
+      grant.rows.push({ ...key, state: "reserved" });
+    }, project);
+  const settle = (stepId: string, used: boolean) =>
+    change((op, grant) => {
+      const entry = scope.steps.find((s) => s.stepId === stepId);
+      const row = grant.rows.find((r) => r.stepScopeDigest === entry?.stepScopeDigest);
+      assert.ok(row);
+      row.state = used ? "consumed" : "released";
+      moveProof(op, stepId, used ? { type: "call_succeeded" } : { type: "call_failed_definitely" });
+      if (used) {
+        const result = approvalPolicy.approval(grant.state, { type: "step_consumed", rows: grant.rows });
+        assert.ok(result.ok);
+        grant.state = result.value.state;
+      }
+    });
+  await assert.rejects(reserve("first"), /invocation_conflict/);
+  await write(approve);
+  await assert.rejects(reserve("first", true), /missing fresh reservation/);
+  const race = await Promise.allSettled([reserve("first"), reserve("first")]);
+  assert.equal(race.filter((r) => r.status === "fulfilled").length, 1);
+  assert.ok(race.some((r) => r.status === "rejected" && r.reason.message === "at_limit"));
+  await assert.rejects(
+    change((op) => {
+      op.bindingDigest = digest("stale");
+    }),
+    /operation_already_started/,
+  );
+  await settle("first", false);
+  await Promise.all([reserve("first"), reserve("second")]);
+  await assert.rejects(
+    change((_, grant) => {
+      grant.state = { tag: "consumed", scope };
+    }),
+    /approval_incomplete/,
+  );
+  await settle("first", true);
+  assert.equal((await readApproval(ctx, approvalId))?.state.tag, "approved");
+  await assert.rejects(reserve("first"), /at_limit/);
+  await assert.rejects(
+    change((_, grant) => {
+      for (const r of grant.rows) if (r.state === "consumed") r.state = "released";
+    }),
+    /invocation_conflict/,
+  );
+  await change((op) => moveProof(op, "second", { type: "call_ambiguous" }));
+  await assert.rejects(
+    change((_, grant) => {
+      for (const r of grant.rows) if (r.state === "reserved") r.state = "released";
+    }),
+    /invocation_conflict/,
+  );
+  await assert.rejects(reserve("second"), /at_limit/);
+  await change((op, grant) => {
+    moveProof(op, "second", { type: "reconcile_started" });
+    moveProof(op, "second", { type: "probe_present_matching" });
+    for (const r of grant.rows) r.state = "consumed";
+    const consumed = approvalPolicy.approval(grant.state, { type: "step_consumed", rows: grant.rows });
+    assert.ok(consumed.ok);
+    grant.state = consumed.value.state;
+  });
+  assert.equal((await readApproval(ctx, approvalId))?.state.tag, "consumed");
+  await assert.rejects(reserve("second"), /at_limit/);
+  // The broker can record definite failure and deny the next dispatch in the same commit.
+  const secondDesk = deskWrite(foreign, client);
+  await secondDesk(async ({ area }) => {
+    await area.open({ scope, waiter: itemWait, bindingDigest });
+    return { result: true };
+  });
+  await secondDesk(issue);
+  await secondDesk(approve);
+  await reserve("first", false, foreign);
+  await change((op, grant) => {
+    moveProof(op, "first", { type: "call_failed_definitely" });
+    moveProof(op, "first", { type: "authorization_denied" });
+    const [row] = grant.rows;
+    assert.ok(row);
+    row.state = "released";
+  }, foreign);
+  await change(
+    (_, grant) =>
+      assert.deepEqual(
+        grant.rows.map((r) => r.state),
+        ["released"],
+      ),
+    foreign,
+  );
+  assert.equal((await readEffect(foreign, { operationKey }))?.state, "refused");
+
+  // A withdrawal that comes first leaves nothing to reserve. One that comes second finds the use already taken.
+  for (const withdrawFirst of [true, false]) {
+    const project = crypto.randomUUID();
+    await owner.query("insert into public.projects values ($1,1,2,1)", [project]);
+    await owner.query("insert into public.project_grants values (decode($2,'hex'),$1,1,1,1)", [
+      project,
+      key(client.actor),
+    ]);
+    const racing = await context(project);
+    const desk = deskWrite(racing, client);
+    await start(racing, proposed(racing.projectId, scope));
+    await desk(async ({ area }) => {
+      await area.open({ scope, waiter: itemWait, bindingDigest });
+      return { result: true };
+    });
+    await desk(issue);
+    await desk(approve);
+    const close = () => desk(async ({ area }) => ({ result: await area.close(approvalId, "item_cancelled") }));
+    const take = () => reserve("first", false, racing);
+    const [first, second] = await raceOnApproval(
+      owner,
+      project,
+      approvalId,
+      withdrawFirst ? [close, take] : [take, close],
+    );
+    assert.ok(first?.ok);
+    if (withdrawFirst) assert.ok(!second?.ok && /invocation_conflict/.test(String(second?.error)));
+    else assert.ok(second?.ok);
+    await change((_, grant) => {
+      assert.equal(grant.state.tag, "voided");
+      assert.deepEqual(
+        grant.rows.map((row) => row.state),
+        withdrawFirst ? [] : ["reserved"],
+      );
+    }, racing);
+  }
+  assert.equal(await readEffect(ctx, { operationKey: "missing" }), null);
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await assert.rejects(app.query("update public.step_invocations set state='released'"), { code: "42501" });
+});
+
+// A resolver may read only on the operation's own transaction. The gate must not mix two commits in one assessment.
+test("reads inside an effect transaction and in one snapshot see one state", async (t) => {
+  const { client, context } = await desk(t, "read-owner");
+  const ctx = await context(p1);
+  const write = deskWrite(ctx, client);
+  const refuse = () => assert.fail("no operation is stored");
+  const inside = <T>(work: (read: Reads) => Promise<T>) =>
+    effectTransaction(ctx, "read-only", refuse, (d) => work(d.read));
+  const [known] = await readLedger(ctx, 0, 1);
+  assert.deepEqual(
+    await inside(async (read) => [
+      await read.item("missing"),
+      await read.stageOutputs("missing"),
+      await read.settingsLayer({ layer: "project", subjectId: p1 }),
+      (await read.ledger(0, 1))[0],
+    ]),
+    [null, [], (await readSettingsLayer(ctx, { layer: "project", subjectId: p1 })) ?? null, known],
+  );
+  await assert.rejects(
+    inside(() => readLedger(ctx, 0, 1)),
+    code("rejected"),
+  );
+
+  const scope = gateScope("snapshot");
+  await write(async ({ area }) => {
+    await area.open({ scope, waiter: itemWait, bindingDigest });
+    return { result: true };
+  });
+  const close = outside.bind(null, () =>
+    write(async ({ area }) => ({ result: await area.close("snapshot", "revoked") })),
+  );
+  const seen = await readTogether(ctx, async (read) => {
+    const before = await read.approval("snapshot");
+    await close();
+    return [before?.state.tag, (await read.approval("snapshot"))?.state.tag];
+  });
+  assert.deepEqual(seen, ["pending", "pending"]);
+  assert.equal((await readApproval(ctx, "snapshot"))?.state.tag, "voided");
+
+  // A record is built from one commit, although another one lands meanwhile. The first of two writers wins.
+  await write(async ({ area }) => {
+    await area.open({ scope: gateScope("pinned"), waiter: itemWait, bindingDigest });
+    return { result: true };
+  });
+  const closePinned = () => write(async ({ area }) => ({ result: await area.close("pinned", "revoked") }));
+  const pinned = await keepShipRecord(ctx, "plan", "pinned", async (read) => {
+    const before = await read.approval("pinned");
+    await outside(closePinned);
+    return { body: [before?.state.tag, (await read.approval("pinned"))?.state.tag] };
+  });
+  assert.deepEqual(pinned, ["pending", "pending"]);
+  const keep = (body: string) => keepShipRecord(ctx, "plan", "raced", async () => ({ body }));
+  const loser = await keepShipRecord(ctx, "plan", "raced", async () => {
+    await outside(() => keep("first"));
+    return { body: "second" };
+  });
+  assert.deepEqual([loser, await keep("third")], ["first", "first"]);
+
+  // Repeating a call with a bad argument cannot help, so each says that it is final.
+  const invalid = (error: unknown) => error instanceof StorageRefusal && error.code === "invalid_request";
+  for (const bad of [
+    (read: Reads) => read.item(""),
+    (read: Reads) => read.stageOutputs(""),
+    (read: Reads) => read.settingsLayer({ layer: "user", subjectId: p1 }),
+    (read: Reads) => read.settingsSnapshot(""),
+    (read: Reads) => read.ledger(-1, 1),
+    (read: Reads) => read.changeSummary("", "head"),
+    (read: Reads) => read.changeSummary("ticket", ""),
+  ])
+    await assert.rejects(readTogether<unknown>(ctx, bad), invalid, String(bad));
+  for (const body of ["nul\0", undefined])
+    await assert.rejects(
+      keepShipRecord(ctx, "plan", "bad", async () => ({ body })),
+      invalid,
+    );
+
+  // Losing the connection is an outage. A caller that took it for a lasting refusal would give up the operation.
+  const root = await login("factory");
+  t.after(() => root.end());
+  const lost = inside(async (read) => {
+    await outside(() =>
+      root.query(
+        "select pg_terminate_backend(pid) from pg_stat_activity where usename='factory_app' and state='idle in transaction'",
+      ),
+    );
+    return read.item("missing");
+  });
+  await assert.rejects(lost, (e) => e instanceof StorageError && e.code === "unavailable" && !e.final);
+});
+
+// A locked row, slow receiver or lost wake must leave other work claimable only in its own project.
+test("relay skips locks, polls missed wakes and fences expired claims", { timeout: 30000 }, async (t) => {
+  const { relayOnce } = await import("../src/index.ts");
+  const { owner, db } = await repositories(t);
+  const local = "40000000-0000-4000-8000-000000000001";
+  const foreign = "40000000-0000-4000-8000-000000000002";
+  const who = actor("relay", "service");
+  await owner.query("insert into public.projects values ($1,1,2,1),($2,1,2,1)", [local, foreign]);
+  await enrol(owner, who, [
+    [local, "member"],
+    [foreign, "member"],
+  ]);
+  const scope = await db.resolveScope(who, local);
+  const other = await db.resolveScope(who, foreign);
+  assert.ok(scope.ok && other.ok);
+  const ctx = scope.value;
+  const wake = { kind: "wake", topic: "work.ready", eventId: "later" } as const;
+  const dispatch = {
+    kind: "dispatch",
+    target: "step",
+    contract: "urn:factory:human-desk:HumanStepCancelledSignal:1",
+    dedupeKey: "cancel",
+    payload: { projectId: ctx.projectId, stepId: "step", reason: "owner_cancelled" },
+  } as const;
+  await recordActivity(ctx, activity, async () => ({ result: 1, intents: [dispatch, wake] }));
+  await recordActivity(other.value, activity, async () => ({ result: 1, intents: [wake] }));
+  await owner.query(`set app.project_id='${local}'`);
+  await owner.query("update public.outbox set next_try=now()-interval '1 minute' where kind=1");
+  const calls: string[] = [];
+  const targets = {
+    async check() {
+      calls.push("check");
+      return "duplicate" as const;
+    },
+    async dispatch() {
+      calls.push("dispatch");
+      return "delivered" as const;
+    },
+    async publishWake(topic: string, event: string) {
+      calls.push(topic, event);
+    },
+  };
+  await assert.rejects(relayOnce({ ...ctx }, targets), code("not_found"));
+  await assert.rejects(relayOnce(ctx, targets, 0), /Invalid relay lease/);
+  await owner.query("begin");
+  try {
+    await owner.query("select id from public.outbox where kind=1 for update");
+    const result = await relayOnce(ctx, {
+      ...targets,
+      async publishWake() {
+        throw new Error("offline");
+      },
+    });
+    assert.equal(result?.kind, "wake");
+    assert.equal(result?.state, "pending");
+    const [pending] = (
+      await owner.query("select published_at,next_try>now() as deferred from public.outbox where kind=2")
+    ).rows;
+    assert.deepEqual(pending, { published_at: null, deferred: true });
+    await owner.query("update public.outbox set next_try=now() where kind=2");
+    await owner.query("commit");
+  } finally {
+    if (owner.getTransactionStatus() !== "I") await owner.query("rollback");
+  }
+
+  const entered = Promise.withResolvers<string>();
+  const release = Promise.withResolvers<void>();
+  const sending = relayOnce(ctx, {
+    ...targets,
+    async dispatch(intent) {
+      calls.push(intent.dedupeKey);
+      entered.resolve(intent.id);
+      await release.promise;
+      return "delivered";
+    },
+  });
+  try {
+    const id = await Promise.race([
+      entered.promise,
+      sending.then(() => {
+        throw new Error("Dispatch skipped");
+      }),
+    ]);
+    // The target holds no SQL locks. Competing pollers cannot claim a live lease.
+    assert.equal(await relayOnce(ctx, targets, 60000, "dispatch"), null);
+    assert.equal((await relayOnce(ctx, targets, 60000, "wake"))?.state, "published");
+    assert.equal(await relayOnce(ctx, targets), null);
+    assert.deepEqual(calls, ["cancel", "work.ready", "later"]);
+    await owner.query("update public.outbox set claim_until=now()-interval '1 second' where id=$1", [id]);
+    const replacement = await relayOnce(ctx, {
+      ...targets,
+      async check(row) {
+        calls.push(`checked:${row.id}`);
+        // The old answer arrives during a new, unexpired lease.
+        release.resolve();
+        const old = await sending;
+        calls.push(old?.state ?? "none");
+        return "duplicate";
+      },
+    });
+    assert.equal(replacement?.state, "delivered");
+    assert.equal(replacement?.attempt, 2);
+    assert.deepEqual(calls, ["cancel", "work.ready", "later", `checked:${id}`, "lost_claim"]);
+    assert.equal(await relayOnce(ctx, targets), null);
+    assert.equal((await relayOnce(other.value, targets))?.state, "published");
+  } finally {
+    release.resolve();
+    await sending;
+  }
+});
+
+// A poisoned dispatch must leave the poll set, and only a positive absence check allows a new send.
+test("relay isolates dead contracts and requires evidence before retrying", async (t) => {
+  const { relayOnce, listRelayProblems } = await import("../src/index.ts");
+  const { owner, db } = await repositories(t);
+  const local = "40000000-0000-4000-8000-000000000003";
+  const who = actor("relayContracts", "service");
+  await owner.query("insert into public.projects values ($1,1,2,1)", [local]);
+  await enrol(owner, who, [
+    [local, "member"],
+    [p2, "member"],
+  ]);
+  const scope = await db.resolveScope(who, local);
+  const other = await db.resolveScope(who, p2);
+  assert.ok(scope.ok && other.ok);
+  const ctx = scope.value;
+  await owner.query(`set app.project_id='${local}'`);
+  const dispatch = {
+    kind: "dispatch",
+    target: "step",
+    contract: "urn:factory:human-desk:HumanStepCancelledSignal:1",
+    dedupeKey: "bad",
+    payload: { projectId: ctx.projectId, stepId: "step", reason: "owner_cancelled" },
+  } as const;
+  await recordActivity(ctx, activity, async () => ({ result: 1, intents: [dispatch] }));
+  await owner.query("update public.outbox set contract='unknown'");
+  const calls: string[] = [];
+  const targets = {
+    async check() {
+      calls.push("check");
+      return "absent" as const;
+    },
+    async dispatch() {
+      calls.push("send");
+      return "delivered" as const;
+    },
+    async publishWake() {
+      calls.push("wake");
+    },
+  };
+  const failed = await relayOnce(ctx, targets);
+  assert.equal(failed?.state, "dead");
+  assert.deepEqual(await listRelayProblems(ctx), [
+    {
+      id: failed.id,
+      kind: "dispatch",
+      state: "dead",
+      outcome: "invalid_dispatch_contract",
+      code: "invalid_dispatch_contract",
+    },
+  ]);
+  assert.deepEqual(await listRelayProblems(other.value), []);
+  assert.equal(await relayOnce(ctx, targets), null);
+  assert.deepEqual(calls, []);
+  await recordActivity(ctx, { ...activity, effectSeq: 2 }, async () => ({
+    result: 1,
+    intents: [{ ...dispatch, dedupeKey: "lost" }],
+  }));
+  const due = () =>
+    owner.query("update public.outbox set next_try=now(),created_at=now()-interval '2 minutes' where state=1");
+  assert.equal(
+    (
+      await relayOnce(ctx, {
+        ...targets,
+        async dispatch() {
+          throw new Error("unavailable");
+        },
+      })
+    )?.state,
+    "pending",
+  );
+  await due();
+  const unknown = await relayOnce(ctx, {
+    ...targets,
+    async check() {
+      throw new Error("lookup failed");
+    },
+  });
+  assert.equal(unknown?.state, "pending");
+  assert.equal(unknown?.stale, true);
+  assert.ok(
+    (await listRelayProblems(ctx)).some((r) => r.id === unknown.id && r.state === "pending" && r.code === "uncertain"),
+  );
+  assert.deepEqual(calls, []);
+  await due();
+  assert.equal((await relayOnce(ctx, targets))?.state, "delivered");
+  assert.deepEqual(calls, ["check", "send"]);
+  await recordActivity(ctx, { ...activity, effectSeq: 3 }, async () => ({
+    result: 1,
+    intents: [{ ...dispatch, dedupeKey: "expired" }],
+  }));
+  const expired = await relayOnce(ctx, {
+    ...targets,
+    async dispatch() {
+      await owner.query("update public.outbox set claim_until=now()-interval '1 second' where state=1");
+      return "delivered";
+    },
+  });
+  assert.equal(expired?.state, "lost_claim");
+  assert.equal(
+    (
+      await relayOnce(ctx, {
+        ...targets,
+        async check() {
+          return "route_mismatch";
+        },
+      })
+    )?.state,
+    "dead",
+  );
+  assert.equal((await listRelayProblems(ctx)).length, 2);
+  // The item already ended but Temporal may still be running its closing handlers.
+  await owner.query(
+    `insert into public.items_projection
+    (project_id,item_id,status,depth,cohort,route,revision,fact_ref)
+    values ($1,'item','delivered',0,'{"variant":"stable"}','[]',1,'fact')`,
+    [local],
+  );
+  const intake = {
+    kind: "dispatch",
+    target: "item",
+    dedupeKey: "late",
+    contract: "urn:factory:pipeline:BoundIntakeSignal:1",
+    payload: {
+      projectId: ctx.projectId,
+      intakeId: "late",
+      bindingRef: "binding",
+      sourceEvent: {
+        connectorInstanceId: "connector",
+        sourceEventId: "one",
+        observedAt: "2026-01-01T00:00:00.000Z",
+        provenanceRef: "prov",
+      },
+    },
+    preconditions: {
+      start: {
+        kind: "start",
+        projectId: ctx.projectId,
+        itemId: "item",
+        intake: { projectId: ctx.projectId, sourceConnectorId: "connector", sourceObjectId: "ticket" },
+      },
+    },
+  } as const;
+  await recordActivity(ctx, { ...activity, effectSeq: 4 }, async () => ({ result: 1, intents: [intake] }));
+  calls.length = 0;
+  const closed = await relayOnce(ctx, targets);
+  assert.deepEqual(calls, ["check"]);
+  assert.equal(closed?.state, "dead");
+  assert.equal(closed.outcome, "target_rejected");
+  assert.equal(closed.code, "target_rejected");
+  assert.ok(
+    (await listRelayProblems(ctx)).some(
+      (r) => r.id === closed.id && r.code === closed.code && r.outcome === closed.outcome,
+    ),
+  );
+});
+
+// A lost Update answer or a crash after the consumer commits must preserve its one result and receipt.
+test("relay recovers consumer results and commits receipts with delivery", async (t) => {
+  const { relayOnce } = await import("../src/index.ts");
+  const { commandKey } = await import("@acharapakha/factory-contracts/digest");
+  const { validateCommandId } = await import("@acharapakha/factory-contracts");
+  const { owner, db } = await repositories(t);
+  const local = "40000000-0000-4000-8000-000000000004";
+  const who = { ...actor("relayOwner"), kind: "human" } as const;
+  await owner.query("insert into public.projects values ($1,1,2,1)", [local]);
+  await enrol(owner, who, [[local, "member"]]);
+  const principalScopeId = "relayOwner";
+  const scope = await db.resolveScope(
+    {
+      kind: "client",
+      actor: who,
+      principalScopeId,
+      accountId: "account",
+      sessionId: "session",
+      clientId: "cli",
+      origin: "human",
+      verifiedOwnerChannel: false,
+    },
+    local,
+  );
+  assert.ok(scope.ok);
+  const ctx = scope.value;
+  await owner.query(`set app.project_id='${local}'`);
+  const projectId = ctx.projectId;
+  const request = (commandId: string) => {
+    assert.ok(validateCommandId(commandId));
+    const key = commandKey({ variant: "project", projectId, instanceId: who.instanceId, principalScopeId, commandId });
+    return {
+      commandId,
+      operationName: "pipeline.ownerCommand.v1",
+      target: "item",
+      preconditions: {},
+      originalSchemaId: "urn:factory:pipeline:OwnerCommand:1",
+      causation: observation.causation,
+      servingBuild: "test",
+      payload: { variant: "pause", commandKey: key, projectId, itemId: "item" },
+    };
+  };
+  const targets = {
+    async check() {
+      return "absent" as const;
+    },
+    async dispatch() {
+      return "delivered" as const;
+    },
+    async publishWake() {},
+  };
+  const bad = request("wrong");
+  const malformed = { ...bad, payload: request("different").payload };
+  await acceptCommand(ctx, malformed);
+  const dead = await relayOnce(ctx, targets);
+  assert.equal(dead?.state, "dead");
+  assert.equal(dead.code, "invalid_request");
+  assert.equal((await acceptCommand(ctx, malformed)).decline?.code, dead.code);
+  const aged = request("aged");
+  await acceptCommand(ctx, aged);
+  await owner.query("update public.outbox set created_at=now()-interval '1 day',attempt_count=2 where state=1");
+  const expired = await relayOnce(ctx, targets);
+  assert.equal(expired?.outcome, "retry_exhausted");
+  assert.equal(expired.code, "unroutable");
+  assert.equal((await acceptCommand(ctx, aged)).decline?.code, expired.code);
+  const accepted = request("accepted");
+  const replay = () => acceptCommand(ctx, accepted);
+  const original = await replay();
+  assert.equal(original.disposition, "accepted");
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await app.query(`set app.project_id='${local}'`);
+  await assert.rejects(app.query("update public.command_receipts set receipt='{}'"), { code: "42501" });
+  const settle = (state: string) =>
+    app.query("select public.settle_receipt($1,$2,$3) as receipt", [
+      accepted.payload.commandKey,
+      state,
+      { code: "unroutable", recovery: { variant: "none" } },
+    ]);
+  assert.equal((await settle("replayed")).rows[0]?.receipt, null);
+  let effects = 0;
+  const lost = await relayOnce(ctx, {
+    ...targets,
+    async dispatch() {
+      effects++;
+      return "uncertain";
+    },
+  });
+  assert.equal(lost?.state, "pending");
+  assert.equal((await replay()).disposition, "accepted");
+  await owner.query("update public.outbox set next_try=now() where state=1");
+  const recovered = await relayOnce(ctx, {
+    ...targets,
+    async check(row) {
+      return { variant: "applied", operationRef: row.dedupeKey };
+    },
+    async dispatch() {
+      effects++;
+      return "uncertain";
+    },
+  });
+  assert.equal(recovered?.state, "delivered");
+  assert.equal(effects, 1);
+  const applied = await replay();
+  assert.equal(applied.disposition, "applied");
+  assert.equal(applied.resultingRef?.id, accepted.payload.commandKey);
+  assert.deepEqual(applied, { ...original, disposition: "applied", resultingRef: applied.resultingRef });
+  assert.equal((await settle("declined")).rows[0]?.receipt, null);
+  assert.deepEqual(await replay(), applied);
+  const rejected = request("rejected");
+  const decline = { code: "stale_revision", recovery: { variant: "none" } } as const;
+  await acceptCommand(ctx, rejected);
+  // Lose the entire completion transaction after the target has answered.
+  const admin = await login("factory");
+  t.after(() => admin.end());
+  await admin.query("revoke execute on function public.settle_receipt(uuid,text,jsonb) from factory_app");
+  try {
+    await assert.rejects(
+      relayOnce(ctx, {
+        ...targets,
+        async dispatch() {
+          effects++;
+          return { variant: "declined", decline };
+        },
+      }),
+      code("rejected"),
+    );
+    assert.equal((await acceptCommand(ctx, rejected)).disposition, "accepted");
+    assert.equal((await owner.query("select from public.outbox where state=1 and claim_id is not null")).rowCount, 1);
+  } finally {
+    await owner.query("grant execute on function public.settle_receipt(uuid,text,jsonb) to factory_app");
+  }
+  await owner.query("update public.outbox set claim_until=now()-interval '1 second' where state=1");
+  const retry = await relayOnce(ctx, {
+    ...targets,
+    async check() {
+      return { variant: "declined", decline };
+    },
+    async dispatch() {
+      effects++;
+      return "uncertain";
+    },
+  });
+  assert.equal(retry?.state, "delivered");
+  assert.equal(effects, 2);
+  assert.deepEqual((await acceptCommand(ctx, rejected)).decline, decline);
+  // A transport duplicate is not an authoritative command disposition.
+  const duplicate = request("duplicate");
+  await acceptCommand(ctx, duplicate);
+  const acknowledged = await relayOnce(ctx, {
+    ...targets,
+    async dispatch() {
+      return "duplicate";
+    },
+  });
+  assert.equal(acknowledged?.state, "pending");
+  assert.equal((await acceptCommand(ctx, duplicate)).disposition, "accepted");
+  await owner.query("update public.outbox set next_try=now(),created_at=now()-interval '1 day' where state=1");
+  assert.equal((await relayOnce(ctx, targets))?.state, "dead");
+  assert.equal((await acceptCommand(ctx, duplicate)).decline?.code, "unroutable");
+  // A signal cannot settle a command with an invented Update result.
+  const wrongResult = request("wrongResult");
+  const signal = {
+    ...wrongResult,
+    originalSchemaId: "urn:factory:human-desk:HumanStepCancelledSignal:1",
+    payload: { projectId, stepId: "item", reason: "owner_cancelled" },
+  };
+  await acceptCommand(ctx, signal);
+  const invalid = await relayOnce(ctx, {
+    ...targets,
+    async dispatch() {
+      return { variant: "applied", operationRef: "fake" };
+    },
+  });
+  assert.equal(invalid?.state, "dead");
+  assert.equal((await acceptCommand(ctx, signal)).decline?.code, invalid.code);
+  assert.equal(await relayOnce(ctx, targets), null);
+});
+
 // Session and channel storage
 
 async function setupRun(t: TestContext, name: string, projectId = p1) {
@@ -2635,9 +3934,18 @@ function completion(c: TurnCommit) {
 
 // The first fence grants no launch authority. Every immutable selector and the active traversal must agree.
 test("assemblies pin run identity, launch content and per-head change summaries", async (t) => {
-  const { ctx, owner, request, data, receipt, bump, base } = await setupRun(t, "assembly");
+  const { ctx, owner, request, data, receipt, bump, base, reserve } = await setupRun(t, "assembly");
   assert.deepEqual(await session.recordAssembly(ctx, request, data), receipt);
   assert.deepEqual(await session.readLaunchContent(ctx, receipt), data.content);
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await app.query(`set app.project_id='${p1}'`);
+  for (const [table, column] of [
+    ["session_assemblies", "launch_content"],
+    ["messages", "body"],
+    ["change_summaries", "body"],
+  ])
+    await assert.rejects(app.query(`select ${column} from public.${table}`), { code: "42501" }, table);
   await assert.rejects(
     owner.query(
       "insert into public.run_fences select $1,run_id,generation,attempt_id,attempt_id,'new_attempt',false,run_state,0 from public.run_fences where run_id='assembly'",
@@ -2664,11 +3972,13 @@ test("assemblies pin run identity, launch content and per-head change summaries"
     commitCount: 1,
     labels: clear,
   };
-  await assert.rejects(session.recordChangeSummary(ctx, receipt, { ...summary, baseRevision: "stale" }), /STALE_BASE/);
-  const hash = await session.recordChangeSummary(ctx, receipt, summary);
-  assert.equal(await session.recordChangeSummary(ctx, receipt, summary), hash);
+  const logicalTurn = await reserve("summary");
+  const turn = { logicalTurn, fence: base.fence };
+  await assert.rejects(session.recordChangeSummary(ctx, turn, { ...summary, baseRevision: "stale" }), /STALE_BASE/);
+  const hash = await session.recordChangeSummary(ctx, turn, summary);
+  assert.equal(await session.recordChangeSummary(ctx, turn, summary), hash);
   await assert.rejects(
-    session.recordChangeSummary(ctx, receipt, { ...summary, diffDigest: digest("changed") }),
+    session.recordChangeSummary(ctx, turn, { ...summary, diffDigest: digest("changed") }),
     /IDEMPOTENCY_CONFLICT/,
   );
   assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
@@ -2764,7 +4074,26 @@ test("both token callers lose the binding on a fence bump or expiry", async (t) 
     assert.equal(await lookup(client), null);
     await client.query("reset app.project_id");
   }
+  const { db } = await repositories(t);
+  assert.deepEqual(await db.lookupRunToken(tokenHash), {
+    projectId: p1,
+    fence: base.fence,
+    assemblyDigest,
+    expiresAt: expiry,
+  });
+  assert.equal(await db.lookupRunToken(digest("unknown")), undefined);
+  assert.equal(await session.checkRunTokenBinding(ctx, token), "bound");
+  assert.equal(await session.checkRunTokenBinding(ctx, { ...token, tokenHash: digest("other") }), "unbound");
+  assert.equal(await session.checkRunTokenBinding(ctx, { ...token, assemblyDigest: digest("wrong") }), "unbound");
+  assert.equal(
+    await session.checkRunTokenBinding(second.ctx, { ...token, projectId: p2 }),
+    "unbound",
+    "another project's hash",
+  );
   const fence = await bump("again");
+  assert.equal(await db.lookupRunToken(tokenHash), undefined);
+  assert.equal(await session.checkRunTokenBinding(ctx, token), "attempt_superseded");
+  await assert.rejects(session.readLaunchBinding(ctx, fence), /invalid_request: the attempt has no assembly/);
   for (const client of roles) assert.equal(await lookup(client), null);
   await assert.rejects(session.bindRunToken(ctx, token, expiry), /attempt_superseded/);
   await assert.rejects(session.readLaunchContent(ctx, receipt), /attempt_superseded/);
@@ -2781,6 +4110,13 @@ test("both token callers lose the binding on a fence bump or expiry", async (t) 
   );
   const resume = await session.recordAssembly(ctx, { ...request, fence, resumeFromDigest: assemblyDigest }, data);
   assert.ok(!("refused" in resume));
+  // Callers compare the assembly with the live attempt, so a resumed one must name it.
+  assert.deepEqual(await session.readLaunchBinding(ctx, fence), {
+    receipt: resume,
+    assembly: { ...data.assembly, attemptId: fence.attemptId },
+    content: data.content,
+    request: { ...request, fence, resumeFromDigest: assemblyDigest },
+  });
   const another = digest("second binding");
   await session.bindRunToken(ctx, { ...token, fence, tokenHash: another }, expiry);
   await owner.query(
@@ -2813,7 +4149,7 @@ test("one reservation wins and native adoption and cleanup preserve its number",
   const winner = results.find((r) => r.status === "fulfilled");
   assert.ok(winner);
   assert.equal(
-    results.filter((r) => r.status === "rejected" && r.reason.message === "turn_already_reserved").length,
+    results.filter((r) => r.status === "rejected" && /turn_already_reserved/.test(r.reason.message)).length,
     1,
   );
   const turn = winner.value;
@@ -2859,7 +4195,7 @@ test("one reservation wins and native adoption and cleanup preserve its number",
   await session.recordAssembly(ctx, { ...request, fence, resumeFromDigest: receipt.assemblyDigest }, data);
   await assert.rejects(
     session.reserveTurn(ctx, { ...take, adoption: { ...adoption, priorFence: aFence() } }, runRules),
-    /Invalid reservation|attempt_superseded/,
+    /invalid_request|attempt_superseded/,
   );
   assert.deepEqual(await session.reserveTurn(ctx, take, runRules), turn);
   assert.deepEqual(await session.readBinding(ctx, { logicalTurn: turn, fence }), { batch, objectiveDigest: objective });
@@ -2886,6 +4222,12 @@ test("one reservation wins and native adoption and cleanup preserve its number",
     { variant: "stop", runId: fence.runId, requestId: "cleanup", projectId: p1 },
     runRules,
   );
+  // A recovery attempt and a stop can both pass before the workflow cleans up.
+  await session.fenceAttempt(
+    ctx,
+    { variant: "stop", runId: fence.runId, requestId: "cleanup-again", projectId: p1 },
+    runRules,
+  );
   await assert.rejects(session.abandonTurn(ctx, { ...abandon, logicalTurn: next }, runRules), /attempt_superseded/);
   assert.equal(
     (await session.abandonTurn(ctx, { logicalTurn: next, fence, event: "stop_or_cancel" }, runRules)).variant,
@@ -2899,16 +4241,16 @@ function commandForBatch({ logicalTurn, fence }: TurnCommit) {
 
 // A sealed completion can be adopted before replacement provisioning. A different seal cannot be substituted.
 test("a sealed checkpoint survives attempt replacement without a second launch", async (t) => {
-  const { ctx, owner, reserve, base, bump } = await setupRun(t, "sealed");
+  const { ctx, owner, reserve, base, bump, data, request } = await setupRun(t, "sealed");
   const turn = await reserve("original");
   const { command, batch } = turnInput(turn, base.fence);
   await session.bindBatch(ctx, commandForBatch(command), batch, channelRules, digest("objective"));
   const { completion: result } = completion(command);
-  const fence = await bump("recovered");
+  const second = await bump("recovered");
   const journal = {
     variant: "found",
     projectId: p1,
-    runId: fence.runId,
+    runId: second.runId,
     logicalTurn: turn,
     fence: base.fence,
     batchId: batch.batchId,
@@ -2919,20 +4261,45 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
   } as const;
   const take = {
     ...base,
-    fence,
+    fence: second,
     requestId: "sealed-take",
     adoption: { variant: "adopt_completed_journal", turn, priorFence: base.fence, journalDigest: journal.digest },
   } as const;
-  await assert.rejects(session.reserveTurn(ctx, take, runRules), /Invalid completion journal/);
+  await assert.rejects(session.reserveTurn(ctx, take, runRules), /invalid_request: completion journal/);
   await assert.rejects(
     session.reserveTurn(ctx, take, runRules, { ...journal, digest: digest("wrong") }),
-    /Invalid completion journal/,
+    /invalid_request: completion journal/,
   );
   await assert.rejects(
     session.reserveTurn(ctx, take, runRules, { ...journal, batchId: "foreign" }),
-    /Invalid completion journal/,
+    /invalid_request: completion journal/,
   );
   assert.deepEqual(await session.reserveTurn(ctx, take, runRules, journal), turn);
+  assert.equal((await session.readBinding(ctx, { logicalTurn: turn, fence: second }))?.batch.variant, "objective_only");
+  await assert.rejects(
+    session.stageMessage(ctx, { logicalTurn: turn, fence: second }, proposedMessage("late"), channelRules),
+    /attempt_superseded/,
+  );
+  // The attempt that adopted the seal can end too. The next one takes the same result, and only that one.
+  const fence = await bump("recovered-again");
+  const again = { ...take, fence, requestId: "sealed-again", adoption: { ...take.adoption, priorFence: second } };
+  await assert.rejects(
+    session.reserveTurn(ctx, again, runRules, { ...journal, result: { ...result, usageRef: "changed" } }),
+    /invalid_request: completion journal/,
+  );
+  assert.deepEqual(await session.reserveTurn(ctx, again, runRules, journal), turn);
+  const summary = {
+    ...data.content.workspace,
+    headRevision: "c".repeat(40),
+    truncated: false,
+    files: [],
+    diffRef: "diff",
+    diffDigest: digest("diff"),
+    commitCount: 1,
+    labels: clear,
+  };
+  await session.recordChangeSummary(ctx, { logicalTurn: turn, fence }, summary);
+  assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
   const adopted = { ...command, fence };
   await assert.rejects(
     session.commitTurn(ctx, adopted, { labels: clear, completion: { ...result, usageRef: "changed" } }, channelRules),
@@ -2951,13 +4318,55 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
   await owner.query("select public.raise_labels($1)", [
     JSON.stringify({ kind: "run", id: fence.runId, labels: marked, source: "source" }),
   ]);
-  await assert.rejects(
-    session.commitTurn(ctx, adopted, { labels: clear, completion: result }, channelRules),
-    /Missing context labels/,
-  );
-  const stored = await session.commitTurn(ctx, adopted, { labels: marked, completion: result }, channelRules);
+  const stored = await session.commitTurn(ctx, adopted, { labels: clear, completion: result }, channelRules);
   assert.deepEqual(stored.committedFence, fence);
   assert.deepEqual(stored.labels, marked);
+});
+
+function publicationTo(
+  sender: string,
+  { assignmentId, runId }: Pick<LogicalTurn, "assignmentId"> & Pick<Fence, "runId">,
+  staged: readonly Awaited<ReturnType<typeof session.stageMessage>>[],
+) {
+  const pipelineId = "pipeline";
+  return {
+    pipelineId,
+    roster: [{ projectId: p1, assignmentId, runId, role: "reader", pipelineId, eligible: true }],
+    proposals: staged.map(({ requestIdentity, proposalRef }) => ({
+      proposalRef,
+      address: { variant: "run" as const, runId },
+      admittedAssignments: [assignmentId],
+      recipients: [{ assignmentId, deliveryId: proposalRef }],
+      message: {
+        projectId: p1,
+        messageId: proposalRef,
+        identity: { variant: "turn" as const, requestIdentity },
+        pipelineId,
+        from: { instanceId: "local", kind: "run" as const, actorId: sender },
+        address: "run" as const,
+        targetRef: runId,
+        kind: "status" as const,
+        body: {
+          schemaId: "urn:factory:messaging:TypedMessageBody:1" as const,
+          value: { variant: "inline" as const, data: { variant: "status" as const, text: "ready" } },
+          labels: clear,
+          provenanceRef: "source",
+          disclosureScopeRef: "local",
+        },
+        artifactRefs: [],
+        createdAt: now,
+      },
+    })),
+  };
+}
+async function raiseLabel(owner: Client, kind: string, id: string) {
+  await owner.query("select public.raise_labels($1)", [JSON.stringify({ kind, id, labels: marked, source: "source" })]);
+}
+const proposedMessage = (proposalRef: string) => ({
+  tool: "pipeline_send",
+  inputDigest: digest(proposalRef),
+  admissionRef: "admitted",
+  proposalRef,
 });
 
 // A failed commit leaves no posted message or consumed delivery. Exact competitors observe one saved checkpoint.
@@ -2990,36 +4399,7 @@ test("checkpoint replay, publication and delivery acknowledgement are atomic", a
     assignmentId,
     fence: { runId },
   } = recipient.base;
-  const pipelineId = "pipeline";
-  const publication = {
-    pipelineId,
-    roster: [{ projectId: p1, assignmentId, runId, role: "reader", pipelineId, eligible: true }],
-    proposals: [first, last].map(({ requestIdentity, proposalRef }) => ({
-      proposalRef,
-      address: { variant: "run" as const, runId },
-      admittedAssignments: [assignmentId],
-      recipients: [{ assignmentId, deliveryId: proposalRef }],
-      message: {
-        projectId: p1,
-        messageId: proposalRef,
-        identity: { variant: "turn" as const, requestIdentity },
-        pipelineId,
-        from: { instanceId: "local", kind: "run" as const, actorId: base.fence.runId },
-        address: "run" as const,
-        targetRef: runId,
-        kind: "status" as const,
-        body: {
-          schemaId: "urn:factory:messaging:TypedMessageBody:1" as const,
-          value: { variant: "inline" as const, data: { variant: "status" as const, text: "ready" } },
-          labels: clear,
-          provenanceRef: "source",
-          disclosureScopeRef: "local",
-        },
-        artifactRefs: [],
-        createdAt: now,
-      },
-    })),
-  };
+  const publication = publicationTo(base.fence.runId, { assignmentId, runId }, [first, last]);
   const prepared = { ...completion(command), publication };
   const commit = (c = command) => session.commitTurn(ctx, c, prepared, channelRules);
   const status = async () =>
@@ -3062,7 +4442,10 @@ test("checkpoint replay, publication and delivery acknowledgement are atomic", a
   );
   assert.deepEqual(await status(), before);
   assert.equal((await owner.query("select from public.messages where pipeline_id='pipeline'")).rowCount, 0);
+  // A text received after the commit was prepared still marks what the turn publishes.
+  await raiseLabel(owner, "assignment", "sender");
   const [left, right] = await Promise.all([commit(), commit()]);
+  assert.deepEqual(left.labels, marked);
   assert.deepEqual(left, right);
   assert.deepEqual(left.postedMessageIds, ["first", "last"]);
   assert.deepEqual(await commit({ ...command, stagedRequestIds: [first.requestIdentity, last.requestIdentity] }), left);
@@ -3079,6 +4462,14 @@ test("checkpoint replay, publication and delivery acknowledgement are atomic", a
   });
   const inbox = turnInput(await recipient.reserve("two"), recipient.base.fence);
   const received = { ...inbox.batch, variant: "bound" as const, deliveryIds: ["last", "first"] };
+  const waiting = await session.readMailbox(recipient.ctx, commandForBatch(inbox.command));
+  assert.deepEqual(
+    waiting.pending.map(({ message }) => [message.messageId, message.body.labels]),
+    [
+      ["first", marked],
+      ["last", marked],
+    ],
+  );
   await session.bindBatch(recipient.ctx, commandForBatch(inbox.command), received, channelRules, objective);
   const consume = (id: string) => {
     const c = { ...inbox.command, consumedDeliveryIds: [id] };
@@ -3115,23 +4506,22 @@ test("run facts follow the machine and compare the prior state before assembly",
     toState: "provisioning",
     causation: observation.causation,
   };
-  const edge = {
-    from: { runId, tag: "requested" },
-    event: { type: "slots_granted" },
-    runTransition: runRules.runTransition,
-  } as const;
+  const decide = () => ({ event: { type: "slots_granted" } as const });
   const fact = { ...observation, eventId: "provisioning", contexts: [{ kind: "run", id: runId }] } satisfies Parameters<
     typeof session.recordRunTransition
-  >[3];
+  >[4];
   await assert.rejects(
-    session.recordRunTransition(ctx, { ...request, toState: "completed" }, edge, fact),
-    /Invalid run transition/,
+    session.recordRunTransition(ctx, { ...request, toState: "completed" }, decide, runRules, fact),
+    /invalid_request: run transition/,
   );
   const after = (await listPositions(ctx)).at(-1) ?? 0;
-  const saved = await session.recordRunTransition(ctx, request, edge, fact);
+  const saved = await session.recordRunTransition(ctx, request, decide, runRules, fact);
   assert.equal(saved.revision, 1);
-  assert.deepEqual(await session.recordRunTransition(ctx, request, edge, fact), saved);
-  await assert.rejects(session.recordRunTransition(ctx, { ...request, effectSeq: 2 }, edge, fact), /stale_revision/);
+  assert.deepEqual(await session.recordRunTransition(ctx, request, decide, runRules, fact), saved);
+  await assert.rejects(
+    session.recordRunTransition(ctx, { ...request, effectSeq: 2 }, decide, runRules, fact),
+    /stale_revision/,
+  );
   const page = await readLedger(ctx, after, 2);
   assert.deepEqual(
     page.map((row) => row.eventId),
@@ -3139,31 +4529,260 @@ test("run facts follow the machine and compare the prior state before assembly",
   );
 });
 
-// A bump either follows a complete checkpoint or prevents it, including a retry after the reply was lost.
+// A bump either follows a complete checkpoint or prevents it. Each order is held until the loser waits on the winner.
 test("a concurrent fence bump admits no partial or late checkpoint", async (t) => {
-  const { ctx, base, reserve, bump } = await setupRun(t, "bump-race");
-  const { batch, command } = turnInput(await reserve("initial"), base.fence);
-  const input = commandForBatch(command);
-  await session.bindBatch(ctx, input, batch, channelRules, digest("objective"));
-  const proposal = {
-    tool: "pipeline_send",
-    inputDigest: digest("pending"),
-    proposalRef: "pending",
-    admissionRef: "accepted",
-  };
-  await session.stageMessage(ctx, input, proposal, channelRules);
-  const commit = () => session.commitTurn(ctx, command, completion(command), channelRules);
-  const [checkpoint, replacement] = await Promise.allSettled([commit(), bump("replacement")]);
-  assert.equal(replacement.status, "fulfilled");
-  const read = () => session.readTurn(ctx, { logicalTurn: command.logicalTurn, checkpointId: command.checkpointId });
-  if (checkpoint.status === "fulfilled") assert.equal((await read()).checkpointId, command.checkpointId);
-  else {
-    assert.match(checkpoint.reason.message, /attempt_superseded/);
-    await assert.rejects(read(), /Checkpoint missing/);
+  for (const order of ["commit", "bump"] as const) {
+    const { ctx, owner, base, reserve, bump } = await setupRun(t, `${order}-first`);
+    const { batch, command } = turnInput(await reserve("initial"), base.fence);
+    const input = commandForBatch(command);
+    await session.bindBatch(ctx, input, batch, channelRules, digest("objective"));
+    const staged = await session.stageMessage(ctx, input, proposedMessage(order), channelRules);
+    command.stagedRequestIds = [staged.requestIdentity];
+    const { assignmentId } = base;
+    const reader = (await setupRun(t, `${order}-reader`)).base;
+    const to = { assignmentId: reader.assignmentId, runId: reader.fence.runId };
+    const prepared = { ...completion(command), publication: publicationTo(base.fence.runId, to, [staged]) };
+    const commit = () => session.commitTurn(ctx, command, prepared, channelRules);
+    const settled = () =>
+      commit().then(
+        (value) => value,
+        (error: unknown) => error,
+      );
+    const rows = async () => ({
+      checkpoint: (
+        await owner.query("select from public.turns where assignment_id=$1 and checkpoint is not null", [assignmentId])
+      ).rowCount,
+      posted: (await owner.query("select from public.messages where assignment_id=$1", [assignmentId])).rowCount,
+      staged: (
+        await owner.query("select request->>'state' as state from public.staged_messages where assignment_id=$1", [
+          assignmentId,
+        ])
+      ).rows[0]?.state,
+    });
+    if (order === "commit") {
+      const [first] = await raceWrites(owner, "turns", settled, () => bump("replacement"));
+      assert.ok(first && typeof first === "object" && "checkpointId" in first, String(first));
+      assert.deepEqual(await rows(), { checkpoint: 1, posted: 1, staged: "posted" });
+    } else {
+      const [, late] = await raceWrites(owner, "attempts", () => bump("replacement"), settled);
+      assert.match(String(late), /attempt_superseded/);
+      assert.deepEqual(await rows(), { checkpoint: 0, posted: 0, staged: "staged" });
+    }
+    // The stored answer grants nothing to the replaced attempt.
+    await assert.rejects(commit(), /attempt_superseded/);
+    await assert.rejects(session.stageMessage(ctx, input, proposedMessage(order), channelRules), /attempt_superseded/);
+    await assert.rejects(session.bindBatch(ctx, input, batch, channelRules, digest("objective")), /attempt_superseded/);
   }
-  await assert.rejects(commit(), /attempt_superseded/);
-  await assert.rejects(session.stageMessage(ctx, input, proposal, channelRules), /attempt_superseded/);
-  await assert.rejects(session.bindBatch(ctx, input, batch, channelRules, digest("objective")), /attempt_superseded/);
+});
+
+// The caller can't know whether a write whose reply was lost took place, so the same call must find it.
+test("a repeated turn write after a lost commit reply finds the first one", async (t) => {
+  const { owner, base, start } = await setupRun(t, "lost");
+  const { wire, at } = await relay(t);
+  const db = openRepositories({ ...at, max: 1, ready: { open: true } });
+  t.after(() => db.close());
+  const scope = await db.resolveScope(worker, p1);
+  assert.ok(scope.ok);
+  const ctx = scope.value;
+  const twice = async <T>(write: () => Promise<T>) => {
+    wire.commit = "lose";
+    await assert.rejects(write(), code("uncertain"));
+    wire.commit = "deliver";
+    return write();
+  };
+  const turn = await twice(() => session.reserveTurn(ctx, { ...base, requestId: "lost-turn" }, runRules));
+  assert.equal(turn.logicalTurnSeq, 1);
+  const { batch, command } = turnInput(turn, base.fence);
+  const input = commandForBatch(command);
+  await twice(() => session.bindBatch(ctx, input, batch, channelRules, digest("objective")));
+  const staged = await twice(() => session.stageMessage(ctx, input, proposedMessage("lost-text"), channelRules));
+  assert.equal(staged.requestIdentity.publicationSlot, 1);
+  const saved = await twice(() => session.commitTurn(ctx, command, completion(command), channelRules));
+  assert.equal(saved.checkpointId, command.checkpointId);
+  const [turns] = (await owner.query("select count(*)::int as n from public.turns where assignment_id='lost'")).rows;
+  assert.equal(turns?.n, 1);
+  const attempt = { ...start, requestId: "lost-second", attemptId: aFence({ attemptId: "lost-second" }).attemptId };
+  assert.equal((await twice(() => session.fenceAttempt(ctx, attempt, runRules))).generation, 2);
+});
+
+// Mail bound to a turn that ends without a checkpoint would otherwise never reach the assignment again.
+test("an abandoned turn gives its mail back to the next one and ends its staged rows", async (t) => {
+  const sender = await setupRun(t, "mail-from");
+  const { ctx, base, reserve, bump, start, request, data, receipt } = await setupRun(t, "mail-to");
+  const outgoing = turnInput(await sender.reserve("send"), sender.base.fence);
+  const from = commandForBatch(outgoing.command);
+  await session.bindBatch(sender.ctx, from, outgoing.batch, channelRules, digest("objective"));
+  const mail = await session.stageMessage(sender.ctx, from, proposedMessage("letter"), channelRules);
+  outgoing.command.stagedRequestIds = [mail.requestIdentity];
+  const to = { assignmentId: base.assignmentId, runId: base.fence.runId };
+  const publication = publicationTo(sender.base.fence.runId, to, [mail]);
+  await session.commitTurn(
+    sender.ctx,
+    outgoing.command,
+    { ...completion(outgoing.command), publication },
+    channelRules,
+  );
+
+  const bindLetter = async (suffix: string, fence: Fence) => {
+    const logicalTurn = await reserve(suffix, fence);
+    const input = { logicalTurn, fence };
+    const scan = () => session.scanMailbox(ctx, { variant: "turn_start", ...input }, channelRules);
+    const found = await scan();
+    assert.deepEqual(await scan(), found);
+    assert.deepEqual(found.pendingDeliveryIds, ["letter"]);
+    const { batch } = turnInput(logicalTurn, fence);
+    const bound = { ...batch, variant: "bound" as const, deliveryIds: ["letter"] };
+    await session.bindBatch(ctx, input, bound, channelRules, digest("objective"));
+    return { input, found };
+  };
+  const one = await bindLetter("one", base.fence);
+  assert.deepEqual(one.found.abandonedStagedRequests, []);
+  const reply = await session.stageMessage(ctx, one.input, proposedMessage("reply"), channelRules);
+  const shown = await session.readMailbox(ctx, one.input);
+  assert.deepEqual(shown.pending, []);
+  assert.deepEqual(shown.staged, [reply]);
+  assert.deepEqual(
+    shown.bound.map(({ delivery, message }) => [delivery.possibly_seen, message.body.value]),
+    [[false, { variant: "inline", data: { variant: "status", text: "ready" } }]],
+  );
+  const fence = await bump("mail-next");
+  await session.abandonTurn(ctx, { ...one.input, event: "fresh_rehydration" }, runRules);
+  await session.recordAssembly(ctx, { ...request, fence, resumeFromDigest: receipt.assemblyDigest }, data);
+  const two = await bindLetter("two", fence);
+  assert.deepEqual(two.found.abandonedStagedRequests, [reply.requestIdentity]);
+  const ended = await sender.owner.query(
+    "select request->>'state' as state from public.staged_messages where assignment_id='mail-to'",
+  );
+  assert.deepEqual(
+    ended.rows.map((row) => row.state),
+    ["abandoned"],
+  );
+  const [again] = (await session.readMailbox(ctx, two.input)).bound;
+  assert.equal(again?.delivery.possibly_seen, true);
+
+  const dead = { variant: "dead_run", projectId: p1, runId: start.runId } as const;
+  await assert.rejects(session.scanMailbox(ctx, dead, channelRules), /invalid_request: the run has not ended/);
+  await session.fenceAttempt(
+    ctx,
+    { variant: "stop", runId: start.runId, requestId: "mail-stop", projectId: p1 },
+    runRules,
+  );
+  await session.abandonTurn(ctx, { ...two.input, event: "stop_or_cancel" }, runRules);
+  await endRun(ctx, start.runId);
+  assert.deepEqual((await session.scanMailbox(ctx, dead, channelRules)).pendingDeliveryIds, ["letter"]);
+  await assert.rejects(
+    session.redirectDelivery(ctx, { projectId: p1, deliveryId: "letter", deadRunId: start.runId }),
+    (error) => error instanceof session.StorageRefusal && error.code === "invalid_request",
+  );
+});
+const transition = (runId: Fence["runId"], effectSeq: number, fromState: string, toState: string) => ({
+  ...identity(`run/${runId}`, effectSeq),
+  runId,
+  projectId: p1,
+  fromState,
+  toState,
+  causation: observation.causation,
+});
+const runFact = (runId: string, eventId: string) => ({
+  ...observation,
+  eventId,
+  labels: clear,
+  provenance: { ...observation.provenance, sourceKind: "factory_session", provenanceId: eventId, labels: clear },
+  contexts: [{ kind: "run", id: runId }] satisfies LedgerEntry["contexts"],
+});
+const endRun = (ctx: ProjectContext, runId: Fence["runId"]) =>
+  session.recordRunTransition(
+    ctx,
+    transition(runId, 90, "requested", "cancelled"),
+    () => ({ event: { type: "run_cancelled" } as const }),
+    runRules,
+    runFact(runId, `${runId}-end`),
+  );
+
+// The workflow knows only state names, may lose a reply, and must be able to end a run whatever the run has read.
+test("a run transition is decided on the locked state, repeats by request and inherits raised labels", async (t) => {
+  const { owner, base, reserve } = await setupRun(t, "decided");
+  const { runId } = base.fence;
+  const { wire, at } = await relay(t);
+  const db = openRepositories({ ...at, max: 1, ready: { open: true } });
+  t.after(() => db.close());
+  const scope = await db.resolveScope(worker, p1);
+  assert.ok(scope.ok);
+  const ctx = scope.value;
+  const logicalTurn = await reserve("held");
+  const held = { logicalTurn, fence: base.fence };
+  const first = await session.readRunState(ctx, runId);
+  assert.ok(first);
+  assert.deepEqual(first.state, { runId, tag: "requested" });
+  assert.deepEqual([first.fence, first.reason, first.turn], [base.fence, "new_attempt", held]);
+
+  let calls = 0;
+  const grant = () =>
+    session.recordRunTransition(
+      ctx,
+      transition(runId, 1, "requested", "provisioning"),
+      (state, reserved) => {
+        calls++;
+        assert.deepEqual([state, reserved], [{ runId, tag: "requested" }, held]);
+        return { event: { type: "slots_granted" } as const };
+      },
+      runRules,
+      runFact(runId, `decided-${calls}`),
+    );
+  wire.commit = "lose";
+  await assert.rejects(grant(), code("uncertain"));
+  wire.commit = "deliver";
+  assert.equal((await grant()).revision, 1);
+  assert.equal(calls, 1);
+  await assert.rejects(
+    session.recordRunTransition(
+      ctx,
+      transition(runId, 1, "requested", "stopped"),
+      () => ({}),
+      runRules,
+      runFact(runId, "x"),
+    ),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  // A refused event with equal states is a fact without a change.
+  await session.recordRunTransition(
+    ctx,
+    transition(runId, 2, "provisioning", "provisioning"),
+    () => ({ event: { type: "quota_reset" } as const }),
+    runRules,
+    runFact(runId, "unchanged"),
+  );
+  await raiseLabel(owner, "run", runId);
+  await session.recordRunTransition(
+    ctx,
+    transition(runId, 3, "provisioning", "cancelled"),
+    () => ({ event: { type: "run_cancelled" } as const }),
+    runRules,
+    runFact(runId, "ended"),
+  );
+  assert.deepEqual((await session.readRunState(ctx, runId))?.state, { runId, tag: "cancelled" });
+  const facts = await owner.query(
+    "select id,labels from public.content_nodes where kind='ledger' and aggregate_kind='run' and aggregate_id=$1 order by id",
+    [runId],
+  );
+  assert.deepEqual(facts.rows, [
+    { id: "decided-0", labels: clear },
+    { id: "ended", labels: marked },
+    { id: "unchanged", labels: clear },
+  ]);
+
+  // A command can arrive before the first attempt. The late attempt must then find the end.
+  const early = aFence({ runId: "early", attemptId: "early-first" });
+  assert.equal(await session.readRunState(ctx, early.runId), undefined);
+  await endRun(ctx, early.runId);
+  await assert.rejects(
+    session.fenceAttempt(
+      ctx,
+      { variant: "new_attempt", requestId: "early", projectId: p1, runId: early.runId, attemptId: early.attemptId },
+      runRules,
+    ),
+    /attempt_superseded: the run has ended/,
+  );
 });
 
 // Each proof needs an empty project. A second project checks visibility under the same principal.
@@ -3186,7 +4805,14 @@ async function freshProjects(t: TestContext, name: string) {
 // Stop the first writer at its INSERT, then require the second to wait on that writer before letting either finish.
 async function raceWrites<A, B>(
   owner: Client,
-  table: "runtime_releases" | "items_projection" | "runtime_revocations" | "capacity_reservations" | "item_manifests",
+  table:
+    | "attempts"
+    | "turns"
+    | "runtime_releases"
+    | "items_projection"
+    | "runtime_revocations"
+    | "capacity_reservations"
+    | "item_manifests",
   firstWrite: () => Promise<A>,
   secondWrite: () => Promise<B>,
 ) {

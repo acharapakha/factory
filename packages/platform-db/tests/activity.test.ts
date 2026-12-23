@@ -6,6 +6,8 @@ import { resolveTestSettings } from "@acharapakha/factory-testkit";
 import { Pool } from "pg";
 import {
   openRepositories,
+  pollRelay,
+  type RelayTargets,
   readItem,
   readStageOutputs,
   recordActivity,
@@ -13,6 +15,7 @@ import {
   recordItemTransition,
   recordSettingsLayer,
   recordSnapshot,
+  relayOnce,
 } from "../src/index.ts";
 
 const projectId = "10000000-0000-4000-8000-000000000001";
@@ -385,6 +388,251 @@ test("the transition fact preserves its scoped request and projection change", a
     data: { schemaId: "urn:factory:pipeline:TransitionRecordRequest:1", value: request },
     evidence: [],
   });
+});
+
+const wake = {
+  id: "row",
+  claim_id: "lease",
+  attempt_count: 1,
+  age: 0,
+  kind: 2,
+  topic: "work.ready",
+  event_id: "event",
+  receipt_key: null,
+};
+const dispatch = {
+  ...wake,
+  kind: 1,
+  target_ref: "step",
+  dedupe_key: "cancel",
+  contract: "urn:factory:human-desk:HumanStepCancelledSignal:1",
+  payload: { projectId, stepId: "step", reason: "owner_cancelled" },
+};
+const targets: RelayTargets = {
+  async check() {
+    return "absent";
+  },
+  async dispatch() {
+    return "delivered";
+  },
+  async publishWake() {},
+};
+
+// A hung target must see cancellation before the row can be claimed again.
+test("relay timeout aborts wake, check and dispatch and prevents a late resend", async (t) => {
+  let row = wake;
+  const ctx = await session(t, (sql) => (sql.includes("with due") ? [row] : [{}]));
+  const seen: AbortSignal[] = [];
+  let sends = 0;
+  const late = Promise.withResolvers<void>();
+  const slow: RelayTargets = {
+    async check(_, limit) {
+      seen.push(limit.signal);
+      await late.promise;
+      return "absent";
+    },
+    async dispatch(_, limit) {
+      sends++;
+      seen.push(limit.signal);
+      await late.promise;
+      return "delivered";
+    },
+    async publishWake(_topic, _event, signal) {
+      seen.push(signal);
+      await late.promise;
+    },
+  };
+  try {
+    for (row of [wake, dispatch, { ...dispatch, attempt_count: 2 }]) {
+      const result = await relayOnce(ctx, slow, 25);
+      assert.equal(result?.state, "pending");
+      assert.equal(result.code, "uncertain");
+      assert.ok(seen.at(-1)?.aborted);
+    }
+  } finally {
+    late.resolve();
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(seen.length, 3);
+  assert.equal(sends, 1);
+});
+
+// A permanent refusal and an exhausted retry window need distinct operator outcomes.
+test("failed wake and expired dispatch stop polling with safe reasons", async (t) => {
+  let row = wake;
+  const ctx = await session(t, (sql) => (sql.includes("with due") ? [row] : [{}]));
+  const denied = await relayOnce(ctx, {
+    ...targets,
+    async publishWake() {
+      throw Object.assign(new Error("private"), { nonRetryable: true });
+    },
+  });
+  assert.equal(denied?.state, "dead");
+  assert.equal(denied.code, "publication_rejected");
+  row = { ...dispatch, age: 86400, attempt_count: 2 };
+  let sends = 0;
+  const expired = await relayOnce(ctx, {
+    ...targets,
+    async dispatch() {
+      sends++;
+      return "uncertain";
+    },
+  });
+  assert.equal(expired?.state, "dead");
+  assert.equal(expired.outcome, "retry_exhausted");
+  assert.equal(expired.code, "retry_exhausted");
+  assert.equal(sends, 0);
+});
+
+// The projection may already be final while the workflow still waits for handlers.
+test("ended intake uses only evidence for its own row and exposes rejection on first send and retry", async (t) => {
+  const row = {
+    ...dispatch,
+    contract: "urn:factory:pipeline:BoundIntakeSignal:1",
+    ended: true,
+    payload: {
+      projectId,
+      intakeId: "intake",
+      bindingRef: "binding",
+      sourceEvent: {
+        connectorInstanceId: "connector",
+        sourceEventId: "one",
+        observedAt: "2026-01-01T00:00:00.000Z",
+        provenanceRef: "prov",
+      },
+    },
+  };
+  const ctx = await session(t, (sql) => (sql.includes("with due") ? [row] : [{}]));
+  for (const attempt of [1, 2]) {
+    row.attempt_count = attempt;
+    const rejected = await relayOnce(ctx, targets);
+    assert.equal(rejected?.state, "dead");
+    assert.equal(rejected.outcome, "target_rejected");
+    assert.equal(rejected.code, "target_rejected");
+  }
+  assert.equal(
+    (
+      await relayOnce(ctx, {
+        ...targets,
+        async check() {
+          return "duplicate";
+        },
+      })
+    )?.outcome,
+    "duplicate",
+  );
+});
+
+// A bad command must leave a final receipt in the same transaction as the failed row.
+test("a failed delivery declines its receipt with the reported code", async (t) => {
+  const receipt = {
+    instanceId: "local",
+    projectId,
+    commandId: "cmd",
+    principalScopeId: "owner",
+    operationName: "pause",
+    normalizedInputDigest: `sha256:${"ab".repeat(32)}`,
+    originalSchemaId: dispatch.contract,
+    actor: { instanceId: "local", kind: "human", actorId: "actor" },
+    acceptedAt: "2026-01-01T00:00:00.000Z",
+    causation: { variant: "root", correlationId: "root" },
+    servingBuild: "test",
+  };
+  let settled: readonly unknown[] | undefined;
+  const ctx = await session(t, (sql, params) => {
+    if (sql.includes("with due")) return [{ ...dispatch, receipt_key: dispatch.dedupe_key, contract: "unknown" }];
+    if (sql.includes("settle_receipt")) {
+      settled = params;
+      return [{ receipt: { ...receipt, disposition: params[1], decline: JSON.parse(String(params[2])) } }];
+    }
+    return [{}];
+  });
+  const result = await relayOnce(ctx, targets);
+  assert.equal(result?.state, "dead");
+  assert.deepEqual(settled, [
+    dispatch.dedupe_key,
+    "declined",
+    JSON.stringify({ code: result.code, recovery: { variant: "none" } }),
+  ]);
+});
+
+// A resolver can return a valid connection for the wrong project.
+test("polling rejects a foreign bus before publishing", { timeout: 3000 }, async (t) => {
+  const stop = new AbortController();
+  let claimed = false;
+  const ctx = await session(t, (sql, params) => {
+    if (!sql.includes("with due")) return [{}];
+    if (claimed || params[2] !== 2) return [];
+    claimed = true;
+    return [wake];
+  });
+  let published = false;
+  const busFor = () => ({
+    projectId: "other",
+    async publishWake() {
+      published = true;
+    },
+  });
+  await pollRelay(ctx, { ...targets, busFor }, stop.signal, (result) => {
+    stop.abort();
+    assert.equal(result.state, "dead");
+    assert.equal(result.code, "publication_rejected");
+  });
+  assert.equal(published, false);
+});
+
+// A missed wake must not stop polling. A stalled broker must not occupy a dispatch poller.
+test("idle pollers resume dispatch while wakes wait and drain on abort", { timeout: 4000 }, async (t) => {
+  const stop = new AbortController();
+  const release = Promise.withResolvers<void>();
+  let wakes = 0;
+  let polls = 0;
+  const ctx = await session(t, (sql, params) => {
+    if (!sql.includes("with due")) return [{}];
+    if (params[2] === 2) return [{ ...wake, id: String(++wakes) }];
+    return ++polls === 3 ? [dispatch] : [];
+  });
+  const reports: string[] = [];
+  const busFor = () => ({ projectId, publishWake: () => release.promise });
+  const timer = setTimeout(() => {
+    stop.abort();
+    release.resolve();
+  }, 2500);
+  try {
+    await pollRelay(ctx, { ...targets, busFor }, stop.signal, (result) => {
+      reports.push(result.state);
+      stop.abort();
+      release.resolve();
+    });
+    assert.equal(wakes, 2);
+    assert.deepEqual(reports, ["delivered", "published", "published"]);
+  } finally {
+    clearTimeout(timer);
+    release.resolve();
+  }
+});
+
+// A known refusal must not share the code of an exhausted transport failure.
+test("permanent dispatch errors stop at once and uncertain lookups expire without resending", async (t) => {
+  let row = dispatch;
+  const ctx = await session(t, (sql) => (sql.includes("with due") ? [row] : [{}]));
+  const refused = await relayOnce(ctx, {
+    ...targets,
+    async dispatch() {
+      throw Object.assign(new Error("private"), { nonRetryable: true });
+    },
+  });
+  assert.equal(refused?.state, "dead");
+  row = { ...dispatch, age: 86400, attempt_count: 3 };
+  const expired = await relayOnce(ctx, {
+    ...targets,
+    async check() {
+      throw new Error("offline");
+    },
+  });
+  assert.equal(expired?.state, "dead");
+  assert.notEqual(expired.code, refused.code);
+  assert.equal(expired.outcome, "retry_exhausted");
 });
 
 // The result save must not silently wait for an operation the callback left behind.

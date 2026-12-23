@@ -41,6 +41,9 @@ export NATS_PORT="${address##*:}"
 node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db/tests/postgres.ts packages/platform/bus/tests/nats.ts
 # The proofs above install the schema. Each feature then adds projects of its own.
 node --test packages/features/*/tests/*.postgres.ts
+# The migrated database then serves the broker and the gate. Their proof needs features, which this package may not import.
+"${compose[@]}" exec -T postgres psql -qv ON_ERROR_STOP=1 -U factory -d factory < apps/worker/tests/ship-storage/seed.sql
+node --test --test-reporter=tap apps/worker/tests/ship-storage/postgres.ts
 # The setup command refuses the fixtures' schema and a second owner, so it gets a fresh database.
 "${compose[@]}" exec -T postgres dropdb -U "$POSTGRES_USER" --force "$POSTGRES_DB"
 "${compose[@]}" exec -T postgres createdb -U "$POSTGRES_USER" "$POSTGRES_DB"

@@ -1,0 +1,360 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+import {
+  type AssemblyReceipt,
+  type BindRunTokenRequest,
+  type LaunchContent,
+  registerActivities,
+  type SessionProbeResult,
+  type TurnExecution,
+  validateFence,
+  validateLogicalTurn,
+} from "@acharapakha/factory-contracts";
+import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
+import {
+  RuntimeFault,
+  type SessionHandle,
+  type SessionSpec,
+  type TurnInput,
+} from "@acharapakha/factory-ports/worker-runtime";
+import { createSessionHost, type Pins, type SessionHostOptions, type Values } from "../src/activities/host/index.ts";
+
+export const hash = (s: string) => digestBytes(Buffer.from(s));
+export const email = "private@example.invalid";
+export const raw = "private assistant text";
+export function turn(seq: number) {
+  const value = { projectId: "p-1", assignmentId: "assignment", logicalTurnSeq: seq };
+  assert.ok(validateLogicalTurn(value));
+  return value;
+}
+function attempt(generation: number) {
+  const value = { runId: "run-1", attemptId: `attempt-${generation}`, generation };
+  assert.ok(validateFence(value));
+  return value;
+}
+const fence = attempt(1);
+export const scope = { projectId: turn(1).projectId, assignmentId: turn(1).assignmentId, runId: fence.runId };
+export const teardown = { ...scope, fence, sessionId: "session" };
+export const text = { objective: "private objective", messages: [] };
+export const execution: TurnExecution = {
+  logicalTurn: turn(1),
+  fence,
+  batchId: "batch",
+  objectiveRef: "work",
+  deliveryIds: [],
+  possiblySeen: false,
+  turnContentDigest: digest(text),
+};
+export const lookup = {
+  projectId: scope.projectId,
+  runId: scope.runId,
+  logicalTurn: execution.logicalTurn,
+  originalAttemptId: fence.attemptId,
+  fence: attempt(2),
+};
+
+export function fixtureHost(t: TestContext) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "host-test-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = join(root, "work");
+  const skills = join(root, "skills");
+  const image = "sandbox-base:local";
+  const profile = { model: "claude-haiku-5-5", effort: "low" };
+  const launch: LaunchContent = { ...profile, sandboxImageDigest: hash("image"), skills: [], rules: "Use the tools." };
+  const receipt: AssemblyReceipt = {
+    ...scope,
+    ...fence,
+    sessionId: "session",
+    provider: "claude",
+    authorityCeilingRef: "ceiling",
+    assemblyDigest: hash("assembly"),
+    launchContentDigest: digest({ ...launch }),
+  };
+  const pins: Pins = {
+    provider: "claude",
+    adapterVersion: "adapter",
+    cliVersion: "2.1.356",
+    cliDigest: hash("program"),
+    configDigest: hash("settings"),
+    expectedTools: [],
+  };
+  const steps: string[] = [];
+  const specs: SessionSpec<Values>[] = [];
+  const inputs: TurnInput<Values>[] = [];
+  const sandboxes: SandboxCreateSpec[] = [];
+  const errors: string[] = [];
+  const released: string[] = [];
+  const state: {
+    bound?: BindRunTokenRequest;
+    token?: string;
+    check?: SessionProbeResult["outcome"];
+    head?: string;
+    turn?: SessionHandle<Values>["turn"];
+    reply?: string;
+    /** What the runtime answers to a resume. */
+    resumeFault?: string;
+    interrupted?: () => void;
+  } = {};
+  const exit = { exitCode: 0, oomKillSeen: false, error: null };
+  const options: SessionHostOptions = {
+    root,
+    projectId: scope.projectId,
+    profileId: "profile",
+    profile,
+    providerAccountRef: "account",
+    accountKind: "cli_login",
+    accountEmail: email,
+    gatewayUrl: "http://127.0.0.1:8080/mcp/v1",
+    factoryTools: ["record_evidence"],
+    image,
+    createRuntime({ tools, runToken, checkFolder }) {
+      t.after(() => rmSync(checkFolder, { recursive: true, force: true }));
+      pins.expectedTools = [...tools];
+      const start = async (spec: SessionSpec<Values>): Promise<SessionHandle<Values>> => {
+        specs.push(spec);
+        state.token = await runToken(spec.fence, new AbortController().signal);
+        const answer =
+          state.turn ??
+          async function* () {
+            yield { type: "session.started", nativeSessionId: "native", cliVersion: pins.cliVersion };
+            yield { type: "assistant.text", text: state.reply ?? raw };
+            yield { type: "turn.completed", stopReason: "end" };
+          };
+        return {
+          turn: (input) => {
+            inputs.push(input);
+            return answer(input);
+          },
+          close: async () => {
+            steps.push("close");
+          },
+          interrupt: async () => {
+            steps.push("interrupt");
+            state.interrupted?.();
+          },
+        };
+      };
+      return {
+        start,
+        resume: async (ref, spec) => {
+          assert.equal(ref.nativeSessionId, "native");
+          if (state.resumeFault) throw new RuntimeFault("fatal", state.resumeFault);
+          steps.push("resume");
+          return start(spec);
+        },
+        sessionRef: (nativeSessionId) => ({
+          nativeSessionId,
+          project: scope.projectId,
+          assignment: scope.assignmentId,
+          promptDigest: hash("prompt"),
+          ...pins,
+        }),
+        pins: async () => structuredClone(pins),
+        provider: "claude",
+        capabilities: () => ({ runsOn: "host", resume: true }),
+        health: async () => ({ status: "ready", checkId: "check" }),
+        probe: async ({ requestId, projectId, profileId, probeGeneration }) => {
+          const base = { requestId, projectId, profileId, probeGeneration };
+          return state.check
+            ? { ...base, outcome: state.check }
+            : {
+                ...base,
+                outcome: "isolated",
+                evidence: {
+                  ...pins,
+                  projectId,
+                  profileId,
+                  probeGeneration,
+                  at: "2026-01-01T00:00:00.000Z",
+                  positiveControl: "detected",
+                  reportedTools: [...tools],
+                  routeResults: {
+                    fileRead: "blocked",
+                    shell: "blocked",
+                    web: "blocked",
+                    patch: "blocked",
+                    attachment: "blocked",
+                    projectRules: "blocked",
+                    hooks: "blocked",
+                    toolServers: "blocked",
+                    skills: "blocked",
+                    environment: "blocked",
+                    memory: "blocked",
+                  },
+                },
+              };
+        },
+      };
+    },
+    containers: {
+      inspectImage: async () =>
+        ok({ id: launch.sandboxImageDigest, repoDigests: [], os: "linux", architecture: "arm64" }),
+      createNetwork: async ({ scope }) => ok({ id: "network", scope, name: "network" }),
+      inspectNetwork: async () =>
+        ok({
+          id: "network",
+          name: "network",
+          internal: true,
+          isolatedGateway: true,
+          endpoints: [{ containerId: "proxy", ipv4: "172.19.0.2" }],
+          labels: {},
+        }),
+      connectNetwork: async () => {
+        steps.push("connect");
+        return ok(undefined);
+      },
+      disconnectNetwork: async () => {
+        steps.push("disconnect");
+        return ok(undefined);
+      },
+      createSandbox: async (spec) => {
+        // The connector takes no empty list: a run without skills names none.
+        if (spec.skills?.length === 0) return err({ kind: "invalid_spec", field: "skills", reason: "empty" });
+        sandboxes.push(spec);
+        const id = spec.oneshotCommand ? "empty" : "sandbox";
+        steps.push(id);
+        return ok({ scope: spec.scope, id, name: id, imageId: launch.sandboxImageDigest });
+      },
+      start: async () => ok(undefined),
+      wait: async () => ok(exit),
+      stop: async () => {
+        steps.push("stop");
+        return ok(exit);
+      },
+      remove: async (id, _scope, opts) => {
+        assert.ok(opts?.force);
+        steps.push(`remove-${id}`);
+        return ok(undefined);
+      },
+      removeNetwork: async () => {
+        steps.push("network");
+        return ok(undefined);
+      },
+      listManaged: async () => ok({ containers: [], networks: [] }),
+      exec: async (_id, _scope, { argv }) => {
+        async function* bytes() {
+          if (argv[0] === "git" && state.head) yield Buffer.from(state.head);
+        }
+        return ok({
+          id: "exec",
+          stdout: bytes(),
+          stderr: (async function* () {})(),
+          wait: async () => ok({ exitCode: 0, oomKilledDuringExec: false }),
+          cancel: async () => ok({ terminated: true, method: "container_stop" }),
+        });
+      },
+    },
+    workspace: {
+      capabilities: () => ({ port: "workspace", connector: "fake" }),
+      prepare: async ({ repository }) => {
+        mkdirSync(skills, { recursive: true });
+        return ok({ home: root, skills, workspace: repository ? workspace : null });
+      },
+      remove: async () => {
+        steps.push("workspace");
+        rmSync(workspace, { force: true, recursive: true });
+        return ok(undefined);
+      },
+    },
+    view: {
+      start: async () => ok({ id: "view" }),
+      append: () => ok(undefined),
+      stop: async () => {
+        steps.push("view");
+      },
+    },
+    repository: async () => ({ path: workspace, hosts: [] }),
+    skill: async () => [],
+    readLaunch: async () => ({ receipt, profileId: "profile", content: launch, validator: false }),
+    readTurn: async (input) => ({ execution: input, content: text }),
+    original: async ({ originalAttemptId }) => {
+      assert.equal(originalAttemptId, fence.attemptId, "another attempt held the turn");
+      return { batchId: execution.batchId, turnContentDigest: execution.turnContentDigest };
+    },
+    binding: async (request) =>
+      state.bound && JSON.stringify(state.bound) === JSON.stringify(request) ? "bound" : "unbound",
+    output: () => ({
+      store: { list: async () => ok([]), get: async (name) => err({ kind: "not_found", name }) },
+      scanner: { scan: async () => ok([]) },
+      rotated: () => [Buffer.from("previous-bearer")],
+      release: async (_kind, bytes) => {
+        released.push(Buffer.from(bytes).toString());
+      },
+      quarantine: async () => {},
+      contain: async (reason) => {
+        errors.push(reason);
+      },
+    }),
+    facts: async () => ({ stagedRequests: [], failureObservations: [] }),
+    policy: async () => ({
+      branch: "task",
+      labels: { sensitive: false, sSources: [], untrusted: true, uSources: ["run"] },
+      diffRef: "diff",
+      protectedPaths: [".github/**"],
+      maskedPaths: [],
+      contractTests: [],
+      amendedTests: [],
+      poc: [],
+    }),
+    stage: async () => {
+      steps.push("stage");
+    },
+    report: (code) => errors.push(code),
+  };
+  async function open(probe = true) {
+    receipt.launchContentDigest = digest({ ...launch });
+    const host = await createSessionHost(options);
+    const calls = registerActivities(host.activities);
+    async function check(probeGeneration = 1) {
+      return calls["session.probe.v1"]({
+        ...(await host.pins()),
+        projectId: scope.projectId,
+        profileId: "profile",
+        requestId: "probe",
+        probeGeneration,
+        trigger: probeGeneration === 1 ? "probe_started" : "material_change",
+      });
+    }
+    if (probe) assert.equal((await check()).outcome, "isolated");
+    async function ready() {
+      const result = await calls["session.provision.v1"](receipt);
+      assert.equal(result.variant, "ready", JSON.stringify(result));
+      state.bound = {
+        projectId: scope.projectId,
+        fence: result.fence,
+        assemblyDigest: receipt.assemblyDigest,
+        tokenHash: result.tokenHash,
+      };
+      return result;
+    }
+    return {
+      calls,
+      check,
+      ready,
+      run: calls["session.runTurn.v1"],
+      end: () => calls["session.teardown.v1"](teardown),
+      read: () => calls["session.readJournal.v1"](lookup),
+    };
+  }
+  return {
+    root,
+    workspace,
+    steps,
+    options,
+    state,
+    errors,
+    specs,
+    inputs,
+    sandboxes,
+    released,
+    pins,
+    launch,
+    receipt,
+    open,
+  };
+}

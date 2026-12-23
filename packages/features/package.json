@@ -14,6 +14,8 @@
     "./human-desk/activities": "./human-desk/src/activities/index.ts",
     "./human-desk/workflows": "./human-desk/src/workflows/index.ts",
     "./intake/api": "./intake/src/api/index.ts",
+    "./messaging/activities": "./messaging/src/activities/index.ts",
+    "./messaging/activities/host": "./messaging/src/activities/host/index.ts",
     "./pipeline/workflows": "./pipeline/src/workflows/index.ts",
     "./projects/api": "./projects/src/api/index.ts",
     "./promotion/activities": "./promotion/src/activities/index.ts",
@@ -45,7 +47,6 @@
     "@acharapakha/factory-testkit": "workspace:*",
     "@modelcontextprotocol/client": "2.6.0",
     "@temporalio/testing": "^1.28.0",
-    "@temporalio/worker": "^1.28.0",
-    "yaml": "2.9.1"
+    "@temporalio/worker": "^1.28.0"
   }
 }

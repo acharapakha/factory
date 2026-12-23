@@ -9,8 +9,9 @@ import { TransactionError, type Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import type { LedgerEntry } from "./evidence.ts";
 import type { Intent } from "./outbox.ts";
-import type { TurnRules } from "./runs.ts";
-import { assertFence, bytes, conflict, json, key, reserved, superseded } from "./runs.ts";
+import { conflict, invalid, superseded } from "./refusal.ts";
+import type { LabelRules, TurnRules } from "./runs.ts";
+import { assertFence, bytes, joinedLabels, json, key, reserved } from "./runs.ts";
 
 interface PresentationRules {
   deliveryTransition(
@@ -46,7 +47,7 @@ interface Publication {
   recipients: readonly { assignmentId: C.AssignmentId; deliveryId: string }[];
   humanAuthorized?: boolean;
 }
-interface CheckpointRules extends TurnRules, StageRules {
+interface CheckpointRules extends TurnRules, StageRules, LabelRules {
   checkpointMutations(input: {
     command: C.TurnCommit;
     currentFence: C.Fence;
@@ -67,7 +68,7 @@ interface CheckpointRules extends TurnRules, StageRules {
     string
   >;
 }
-async function saveDelivery(tx: Tx, t: C.LogicalTurn, d: C.Delivery) {
+export async function saveDelivery(tx: Tx, t: C.LogicalTurn, d: C.Delivery) {
   const f = d.presentedFence;
   await tx.query(
     sql.updateDelivery,
@@ -98,7 +99,7 @@ export async function bindBatch(
       : !C.validateDigest(objectiveDigest) ||
         (request.objectiveRef !== undefined && request.objectiveRef !== batch.objectiveRef))
   )
-    throw new Error("Invalid batch");
+    invalid("Invalid batch");
   return repository(ctx).run(async (tx) => {
     await reserved(tx, ctx.projectId, t, fence);
     const [stored] = await tx.query(sql.binding, ...key(t));
@@ -108,13 +109,13 @@ export async function bindBatch(
     }
     if (batch.variant === "bound") {
       const pending = await tx.query(sql.pending, t.assignmentId, batch.deliveryIds);
-      if (pending.length !== batch.deliveryIds.length) throw new Error("Missing delivery");
+      if (pending.length !== batch.deliveryIds.length) invalid("Missing delivery");
       for (const delivery of pending) {
         const changed = channel.deliveryTransition(
           { tag: delivery.state, delivery },
           { type: "bind_batch", batchId: batch.batchId, fence, verdict: "present" },
         );
-        if (!changed.ok || changed.value.state.tag !== "presented") throw new Error("Invalid presentation");
+        if (!changed.ok || changed.value.state.tag !== "presented") invalid("Invalid presentation");
         await saveDelivery(tx, t, changed.value.state.delivery);
       }
     }
@@ -133,8 +134,8 @@ export async function bindBatch(
 export async function readBinding(ctx: ProjectContext, input: C.BatchRequest) {
   const request = structuredClone(input);
   return repository(ctx).run(async (tx) => {
-    if (!C.validateBatchRequest(request)) throw new Error("Invalid batch request");
-    await reserved(tx, ctx.projectId, request.logicalTurn, request.fence, true);
+    if (!C.validateBatchRequest(request)) invalid("Invalid batch request");
+    await reserved(tx, ctx.projectId, request.logicalTurn, request.fence, { shared: true, sealed: true });
     return (await tx.query(sql.binding, ...key(request.logicalTurn)))[0];
   });
 }
@@ -171,9 +172,9 @@ export async function stageMessage(ctx: ProjectContext, input: C.BatchRequest, v
     !C.validateId(proposalRef) ||
     !C.validateId(admissionRef)
   )
-    throw new Error("Invalid staging request");
+    invalid("Invalid staging request");
   return repository(ctx).run(async (tx) => {
-    const row = await reserved(tx, ctx.projectId, t, fence, true);
+    const row = await reserved(tx, ctx.projectId, t, fence, { shared: true });
     const slots = await tx.query(sql.slots, ...key(t));
     const match = slots.find((s) => s.tool === tool && s.request.inputDigest === inputDigest);
     if (match) return adopted(match.request, row.lineage, admissionRef, channel);
@@ -190,7 +191,7 @@ export async function stageMessage(ctx: ProjectContext, input: C.BatchRequest, v
       { tag: "allocated" },
       { type: "staged_insert", request: staged, currentFence: fence, admissionRef },
     );
-    if (!next.ok || next.value.state.tag !== "staged") throw new Error("Invalid staged request");
+    if (!next.ok || next.value.state.tag !== "staged") invalid("Invalid staged request");
     if (
       !(
         await tx.query(
@@ -233,7 +234,7 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
     ) ||
     data.intents?.some((i) => i.kind === "dispatch" && i.contract === "pipeline.spawnRequested.v1")
   )
-    throw new Error("Asks, spawns and approval requests are unsupported");
+    invalid("Asks, spawns and approval requests are unsupported");
   if (
     !C.validateTurnCommit(command) ||
     C.checkRules(command).length ||
@@ -245,7 +246,7 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
     !equal(identities(command.stagedRequestIds), identities(c.stagedRequests)) ||
     !C.validateContract("urn:factory:common:Labels:1", data.labels).ok
   )
-    throw new Error("Invalid checkpoint");
+    invalid("Invalid checkpoint");
   const outcome: C.CommittedTurn = {
     logicalTurn: command.logicalTurn,
     checkpointId: command.checkpointId,
@@ -255,7 +256,7 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
     failureObservations: c.failureObservations,
     ...(data.resultRef === undefined ? {} : { resultRef: data.resultRef }),
   };
-  if (!C.validateContract("urn:factory:session:CommittedTurn:1", outcome).ok) throw new Error("Invalid turn outcome");
+  if (!C.validateContract("urn:factory:session:CommittedTurn:1", outcome).ok) invalid("Invalid turn outcome");
   return outcome;
 }
 
@@ -264,11 +265,12 @@ async function publications(
   command: C.TurnCommit,
   data: Checkpoint,
   staged: C.StagedRequest[],
+  labels: C.Labels,
   channel: CheckpointRules,
 ) {
   const { publication } = data;
   if (!publication) {
-    if (command.stagedRequestIds.length) throw new Error("Missing publication");
+    if (command.stagedRequestIds.length) invalid("Missing publication");
     return [];
   }
   const { pipelineId, roster, proposals } = publication;
@@ -277,13 +279,12 @@ async function publications(
     if (
       origin.variant !== "turn" ||
       !staged.some((r) => equal(r.requestIdentity, origin.requestIdentity) && r.proposalRef === proposalRef) ||
-      !equal(message.body.labels, data.labels) ||
       message.from.actorId !== command.fence.runId
     )
-      throw new Error("Invalid publication");
+      invalid("Invalid publication");
   }
   const [latestSequence] = await tx.query(sql.sequence, pipelineId);
-  if (latestSequence === undefined) throw new Error("Missing message sequence");
+  if (latestSequence === undefined) invalid("Missing message sequence");
   const result = channel.publicationMutations({
     projectId: command.logicalTurn.projectId,
     senderAssignmentId: command.logicalTurn.assignmentId,
@@ -291,10 +292,16 @@ async function publications(
     roster,
     latestSequence,
     promoted: command.stagedRequestIds,
-    publications: proposals,
+    publications: proposals.map((p) => ({
+      ...p,
+      message: {
+        ...p.message,
+        body: { ...p.message.body, labels: channel.joinLabels(p.message.body.labels, labels) },
+      },
+    })),
   });
-  if (!result.ok) throw new Error(result.error);
-  if (result.value.some((r) => r.ask || r.spawn)) throw new Error("Asks and spawns are unsupported");
+  if (!result.ok) invalid(result.error);
+  if (result.value.some((r) => r.ask || r.spawn)) invalid("Asks and spawns are unsupported");
   return result.value;
 }
 
@@ -319,12 +326,11 @@ async function checkpoint(
     { type: "commit", fence, current: { tag: "live", fence: current.fence }, digest: hash },
   );
   if (!next.ok || next.value.state.tag !== "committed") superseded();
-  const source = row.sealed ? row.lineage.at(-2) : row.fence;
-  if (!source || !equal(source, data.completion.fence) || (row.sealed && row.sealed !== digest(json(data.completion))))
+  // The seal covers the completion and the fence that wrote it, however often the turn was adopted since.
+  if (row.sealed ? row.sealed !== digest(json(data.completion)) : !equal(row.fence, data.completion.fence))
     superseded();
   const [binding] = await tx.query(sql.binding, ...key(t));
-  if (!binding || binding.batch.variant === "empty" || binding.batch.batchId !== batchId)
-    throw new Error("Invalid batch");
+  if (!binding || binding.batch.variant === "empty" || binding.batch.batchId !== batchId) invalid("Invalid batch");
   const staged = (await tx.query(sql.lockSlots, ...key(t))).map((s) =>
     adopted(s.request, row.lineage, checkpointId, channel),
   );
@@ -335,20 +341,13 @@ async function checkpoint(
       sortSet(bound.map((d) => d.deliveryId)),
     )
   )
-    throw new Error("Invalid membership");
+    invalid("Invalid membership");
   const mutations = channel.checkpointMutations({ command, currentFence: fence, lineage: row.lineage, staged, bound });
-  if (!mutations.ok) throw new Error(mutations.error);
+  if (!mutations.ok) invalid(mutations.error);
   if (evidenceIds.length && (await tx.query(sql.evidence, evidenceIds))[0] !== evidenceIds.length)
-    throw new Error("Missing evidence");
-  const { labels } = data;
-  for (const source of await tx.query(sql.labelSources, fence.runId, t.assignmentId)) {
-    if (
-      source.uSources.some((id) => !labels.uSources.includes(id)) ||
-      source.sSources.some((id) => !labels.sSources.includes(id))
-    )
-      throw new Error("Missing context labels");
-  }
-  const posts = await publications(tx, command, data, staged, channel);
+    invalid("Missing evidence");
+  const labels = await joinedLabels(tx, fence.runId, data.labels, channel.joinLabels);
+  const posts = await publications(tx, command, data, staged, labels, channel);
   const disposition: C.TurnDisposition = {
     logicalTurn: t,
     checkpointId,
@@ -422,7 +421,7 @@ export async function commitTurn(
       operation: "session.commitTurn.v1",
       input: normalized,
     },
-    async ({ area }) => {
+    async ({ area, labelCursor }) => {
       const { disposition, replay } = await area.checkpoint(command, data, outcome, hash, channel);
       checked = true;
       const intents: Intent[] = disposition.postedMessageIds.map((eventId) => ({
@@ -430,9 +429,19 @@ export async function commitTurn(
         topic: "message",
         eventId,
       }));
+      const cursor = await labelCursor();
+      const entries = (data.entries ?? []).map((entry) => ({
+        ...entry,
+        labelCursor: cursor,
+        labels: channel.joinLabels(entry.labels, disposition.labels),
+        provenance: {
+          ...entry.provenance,
+          labels: channel.joinLabels(entry.provenance.labels, disposition.labels),
+        },
+      }));
       return {
         result: json(disposition),
-        ...(replay ? {} : { entries: data.entries ?? [], intents: [...intents, ...(data.intents ?? [])] }),
+        ...(replay ? {} : { entries, intents: [...intents, ...(data.intents ?? [])] }),
       };
     },
   );

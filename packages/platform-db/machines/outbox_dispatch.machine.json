@@ -3,7 +3,15 @@
   "initial": "pending",
   "states": ["pending", "delivered", "dead"],
   "final": ["delivered", "dead"],
-  "events": ["relay_delivered", "duplicate_rejected", "contract_validation_failed", "stale", "target_rejected"],
+  "events": [
+    "relay_delivered",
+    "duplicate_rejected",
+    "contract_validation_failed",
+    "stale",
+    "target_rejected",
+    "consumer_declined",
+    "retry_exhausted"
+  ],
   "transitions": [
     {
       "from": "pending",
@@ -28,7 +36,17 @@
     {
       "from": "pending",
       "event": "target_rejected",
+      "to": "dead"
+    },
+    {
+      "from": "pending",
+      "event": "consumer_declined",
       "to": "delivered"
+    },
+    {
+      "from": "pending",
+      "event": "retry_exhausted",
+      "to": "dead"
     }
   ]
 }

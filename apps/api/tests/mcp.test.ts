@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+function start(env: NodeJS.ProcessEnv) {
+  const { status, stdout, stderr } = spawnSync(process.execPath, ["src/main.ts"], {
+    cwd: new URL("../", import.meta.url),
+    env: { FACTORY_API_PORT: "0", ...env },
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  return [status, stdout, stderr];
+}
+
+// Why: agents must not lose their tools in silence because one setting was forgotten. A process that stays up
+// without them would look healthy.
+test("the service stops and names the setting its tool server lacks", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-mcp-")));
+  t.after(() => rmSync(root, { recursive: true }));
+  mkdirSync(join(root, "postgres"), { mode: 0o700 });
+  writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
+  const env = { FACTORY_MCP_PORT: "0", FACTORY_INSTANCE_ID: "local", FACTORY_SECRETS_ROOT: root };
+  for (const [change, cause] of [
+    [{ FACTORY_MCP_PORT: "port" }, "Invalid tool server port"],
+    [{ FACTORY_INSTANCE_ID: undefined }, "Set FACTORY_INSTANCE_ID to the instance of this service"],
+    [{ FACTORY_SECRETS_ROOT: "/missing" }, "The database credential is not available"],
+    [{}, "The scanner is not available: binary-path-not-absolute"],
+  ] as const)
+    assert.deepEqual(start({ ...env, ...change }), [1, "", `API stopped. ${cause}\n`]);
+});
+
+// Why: a tool server left running behind a failed start would keep its database connections and answer agents.
+test("no tool server starts when the API port is taken", async (t) => {
+  const other = createServer().listen(0, "127.0.0.1");
+  t.after(() => other.close());
+  await once(other, "listening");
+  const address = other.address();
+  assert.ok(address && typeof address === "object");
+  // The broken tool server setting would be named if it had been reached.
+  const env = { FACTORY_API_PORT: String(address.port), FACTORY_MCP_PORT: "port" };
+  assert.deepEqual(start(env), [1, "", "API stopped.\n"]);
+});

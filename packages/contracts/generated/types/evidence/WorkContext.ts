@@ -57,6 +57,10 @@ export interface WorkContext {
     section: string;
     count: number;
   }[];
+  /**
+   * The fields of this object that the server does not provide yet. Such a field is empty or absent because it is not known, not because there is nothing. A field not named here has what the depth includes.
+   */
+  unavailable?: string[];
   summaryRefs: Ref[];
   /**
    * In timeline order.

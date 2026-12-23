@@ -8,9 +8,11 @@ imports:
   - connector-runtime-claude
   - connector-secrets-file
   - contracts
+  - feature-gateway
   - feature-projects
   - feature-session
   - platform-db
+  - platform-scan
   - platform-temporal
   - ports
 external:
@@ -31,6 +33,17 @@ Owns process startup, configuration, HTTP registration, authentication binding, 
 `pnpm start` listens on `FACTORY_API_HOST` (default `127.0.0.1`) and `FACTORY_API_PORT` (default `8080`). The process closes the listener on SIGINT or SIGTERM. Public `GET /versions` reports the HTTP families served by registered operations.
 
 The HTTP binding accepts an injected request-bound client authenticator. Without one, protected requests answer unauthenticated. The binding checks login before version, route and input. Credentials stay in the authentication binding and verifier. Protected handlers receive the validated client principal, parsed input and path parameters. A handler returns no value for either missing or forbidden targets, which produces the same access problem. Request bodies are limited to 64 KiB and a five-second read deadline, with the connection closed on refusal.
+
+### Factory tools
+
+Set `FACTORY_MCP_PORT` to serve the factory tools of running agents at `http://127.0.0.1:<port>/mcp/v1`. Without it there is no tool server. With it the process starts only when all of this works. Otherwise it stops and names the cause:
+
+- `PGHOST`, `PGPORT` and `PGDATABASE` name the migrated database.
+- `FACTORY_SECRETS_ROOT` holds `postgres/factory_app`.
+- `FACTORY_SCANNER` is the absolute path of the pinned scanner binary.
+- `FACTORY_INSTANCE_ID` names the instance. The service identity `gateway` of that instance needs a grant on each project.
+
+While the database is down every tool call is refused. The service connects again by itself.
 
 ### Local device logins
 
@@ -90,4 +103,4 @@ node apps/api/src/main.ts project setup project.yaml
 
 In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login, and only the remote Git calls receive it.
 
-A failed step is named, and the same command repeats it. A second run changes nothing. The output holds fixed text, setting names, line numbers and the project ID. The command loads its parts only when it runs, so the service itself imports neither the database nor Temporal.
+A failed step is named, and the same command repeats it. A second run changes nothing. The output holds fixed text, setting names, line numbers and the project ID. The command loads its parts only when it runs, so the service itself never holds the operator's functions or a Temporal client.

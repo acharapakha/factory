@@ -1,0 +1,102 @@
+import {
+  checkRules,
+  type Digest,
+  type EffectProposal,
+  type OperationState,
+  type StepScopeFacts,
+  validateDigest,
+  validateEffectProposal,
+  validateId,
+  validateOperationState,
+  validateStepScopeFacts,
+} from "@acharapakha/factory-contracts";
+import { declare } from "./declare.ts";
+
+interface Saved {
+  operationId: string;
+  proposal: EffectProposal;
+  state: OperationState;
+  bindingDigest: Digest;
+  steps: StepScopeFacts[];
+  body: unknown;
+}
+export interface Invocation {
+  approvalId: string;
+  stepScopeDigest: Digest;
+  state: "reserved" | "released" | "consumed";
+}
+
+export const serialize = declare<[string, string], void>(
+  "callback",
+  "select pg_advisory_xact_lock(hashtextextended($1::text||':'||$2::text,0))",
+  () => {},
+);
+export const read = declare<[string | null, string | null], Saved>(
+  "callback",
+  `select o.*,(select jsonb_agg(s.facts order by s.ordinal) from public.steps s where s.operation_id=o.operation_id) as steps
+ from public.operations o where operation_id=$1 or operation_key=$2`,
+  ({ operation_id: operationId, proposal, state, binding_digest: bindingDigest, steps, body }) => {
+    if (
+      !validateId(operationId) ||
+      !validateEffectProposal(proposal) ||
+      checkRules(proposal).length ||
+      !validateOperationState(state) ||
+      !validateDigest(bindingDigest) ||
+      !Array.isArray(steps) ||
+      !steps.every(validateStepScopeFacts) ||
+      steps.length !== proposal.steps.length ||
+      steps.some(
+        (s, i) =>
+          s.stepId !== proposal.steps[i]?.stepId || s.operationKey !== proposal.operationKey || checkRules(s).length,
+      )
+    )
+      throw new Error("Invalid stored effect");
+    return { operationId, proposal, state, bindingDigest, steps, body };
+  },
+);
+export const lockSteps = declare<[string], void>(
+  "callback",
+  "select step_id from public.steps where operation_id=$1 order by step_id for update",
+  () => {},
+);
+export const save = declare<[string, string, string, string, string, string, string, string], boolean>(
+  "callback",
+  `insert into public.operations values($1,$2,$3,$4,$5,$6,$7,$8)
+ on conflict (project_id,operation_id) do update set proposal=excluded.proposal,state=excluded.state,binding_digest=excluded.binding_digest,body=excluded.body
+ where operations.operation_key=excluded.operation_key and operations.input_digest=excluded.input_digest returning true`,
+  () => true,
+);
+export const saveStep = declare<[string, string, string, number, string, string], void>(
+  "callback",
+  `insert into public.steps values($1,$2,$3,$4,$5,$6)
+ on conflict (project_id,operation_id,step_id) do update set facts=excluded.facts,receipt=excluded.receipt`,
+  () => {},
+);
+export const claim = declare<[string, string, string], boolean>(
+  "callback",
+  "insert into public.effect_commands values($1,$2,$3) on conflict do nothing returning true",
+  () => true,
+);
+export const claimed = declare<[string, string], boolean>(
+  "callback",
+  "select true from public.effect_commands where command_id=$1 and operation_id=$2",
+  () => true,
+);
+export const invocations = declare<[string], Invocation>(
+  "callback",
+  "select * from public.step_invocations where approval_id=$1 order by step_scope_digest",
+  ({ approval_id: approvalId, step_scope_digest: stepScopeDigest, state }) => {
+    if (
+      !validateId(approvalId) ||
+      !validateDigest(stepScopeDigest) ||
+      !(state === "reserved" || state === "released" || state === "consumed")
+    )
+      throw new Error("Invalid stored invocation");
+    return { approvalId, stepScopeDigest, state };
+  },
+);
+export const invoke = declare<[string, string, string, string, string, string], boolean>(
+  "callback",
+  "select public.apply_invocation($1,$2,$3,$4,$5,$6) as saved",
+  (r) => r.saved === true,
+);

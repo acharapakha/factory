@@ -492,15 +492,17 @@ describe("the ship stage", () => {
     const { host, fakes } = codeHost(["green"]);
     const given = { stagePlans: { build: stage(task("t1")), check: stage(task("t2")), ship: SHIP } };
     await lab.item({ ...given, historySoftLimit: 1 }, fakes, async (item) => {
+      await item.called("approval.request.v1");
       await item.until("approval pending", approvalPending);
       await item.command({ variant: "cancel" });
       await item.result();
-      const shipped = item.continueAgain((state) => {
+      const shipped = await item.continueAgain((state) => {
         for (const field of ["shipPhase", "ciWaitUntil", "unfinishable", "releasedCheckIns"]) delete state[field];
       });
+      await item.called("approval.request.v1", 2);
       await item.until("asked by the second one", (s) => approvalPending(s) && s.item.tag === "running");
       await item.resolveApproval("approved");
-      assert.equal((await shipped).item.tag, "closed");
+      assert.equal((await shipped.result()).item.tag, "closed");
       assert.deepEqual(host.sent, MERGED);
     });
   });
