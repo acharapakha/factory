@@ -417,11 +417,13 @@ export class ItemRun {
       this.state.unfinishable = "protected_value_shown";
       return;
     }
-    // Every new run would meet the same line. The name of the line tells what the factory has to learn.
-    const line = endedBy(error, "unknown_frame")?.details?.[0];
-    if (task && "runId" in task && task.runId === runId && typeof line === "string") {
-      this.state.unfinishable = `unknown_frame:${line}`;
-      return;
+    // Every new run would meet the same thing. The detail tells the owner, or the factory's makers, what was seen.
+    for (const type of ["unknown_frame", "program_mismatch"] as const) {
+      const detail = endedBy(error, type)?.details?.[0];
+      if (task && "runId" in task && task.runId === runId && typeof detail === "string") {
+        this.state.unfinishable = `${type}:${detail}`;
+        return;
+      }
     }
     // A run that ended while its task waits is succeeded when the wait ends.
     if (task?.tag === "running" && task.runId === runId) await this.task(task.assignmentId, runEnded(outcome));

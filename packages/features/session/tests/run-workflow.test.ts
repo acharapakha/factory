@@ -972,14 +972,11 @@ test("ignores an early successor before provider failover", async () => {
         successorRunId: "early",
       });
   };
-  f.fakes["session.runTurn.v1"] = async () => {
-    throw ApplicationFailure.nonRetryable("lost", "turn_lost", {
-      kind: "protocol_mismatch",
-      errorClass: "adapter_incompatible",
-      submissionPhase: "before_input",
-      reason: "lost",
-    });
-  };
+  loseTurn(f);
+  nonNative(f);
+  winner(f);
+  f.fakes["scheduling.chooseProfile.v1"] = async ({ fence }) =>
+    fence.generation === 1 ? { ...selected, skipped: [] } : { variant: "no_eligible_profile", skipped: [] };
   assert.deepEqual((await lab.run(f)).result, {
     variant: "superseded",
     cause: "failover_decided",

@@ -7,6 +7,7 @@ import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { showsText } from "@acharapakha/factory-connectors/workspace-clone";
 import { type ActorRef, type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import {
+  checkWorkType,
   githubRepository,
   machineDefaults,
   parseProjectFile,
@@ -29,7 +30,10 @@ import { linearTracker, namesLinear, type OpenTracker } from "./project-source.t
 
 const MAX_FILE = 64 * 1024;
 
-/** Every message is fixed text, a setting's name or a line number. Nothing quotes a file, a login or a driver. */
+/**
+ * Every message is fixed text, a setting's name or a line number. Nothing quotes a file, a login or a driver.
+ * An open ticket is named by its ID.
+ */
 class SetupProblem extends Error {}
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -265,7 +269,7 @@ async function setUp(file: string, env: Env, { namespace, copy, mergeRule, track
         const get = () => copy(github(repo), repo.baseRef, path);
         await get().catch(async (cause) => {
           if (opened || !existsSync(path)) throw cause;
-          // The file can name another repository now than the one that was copied. No ticket has used the copy yet.
+          // The file can name another repository now than the one that was copied, as long as no ticket has used the copy.
           await rm(path, { recursive: true });
           await get();
         });
@@ -303,24 +307,39 @@ const projectSecrets =
   "configuration.connectors names a secret-store. The agent's container can't get project secrets yet, so remove it.";
 const refusals: Record<SetupRefused["code"], string> = {
   owner_proof: "This setting loosens a protection and needs the owner's proof. Setup doesn't support that yet.",
-  unknown_work_type: "No shipped pack has this work type.",
+  unknown_work_type: "No shipped pack has this workType.",
   needs_validator: "This work type needs a validator, and runs of one aren't supported yet.",
   repository_ids: "Two repository IDs differ only in upper and lower case.",
   model_profile: "The profile ID, its model or its effort isn't valid.",
 };
-const provisions: Record<ProvisionError["code"], string> = {
+const provisions: Record<Exclude<ProvisionError["code"], "ticket_open" | "fixed_part" | "loosened">, string> = {
   invalid: "The project or its identities aren't valid.",
   busy: "Another project setup is running. Wait until it ends.",
   lock_lost: "Setup lost its lock with the database connection and stopped. Run the same command again.",
   not_owner: "This installation or project belongs to another login. Use the login of its owner.",
   identity_closed: "Access of the owner or a service was closed. Setup never opens it again.",
-  file_changed:
-    "The project file changed, and tickets were already started with the earlier one, so the project keeps that. " +
-    "Put the earlier values back. To go on with the new ones, end the open tickets first and then give the file a new " +
-    "projectId: that makes a new project, and earlier tickets stay with the old one.",
   not_available: "This project is suspended, archived, reserved or was made another way. Setup can't use it.",
   incomplete: "A result of an earlier step is missing.",
 };
+function provisionMessage({ code, subject }: ProvisionError): string {
+  if (code === "ticket_open")
+    return (
+      `The project file changed, and ${subject ? `ticket ${subject}` : "a ticket"} is still open. It goes on with the ` +
+      "earlier file. Put the earlier values back and start again. Once the ticket has ended or is cancelled, change the file."
+    );
+  if (code === "fixed_part")
+    return (
+      `The project file changed ${subject}. That is fixed once a ticket was started, because finished tickets belong ` +
+      "to it. Put the earlier value back. For another repository, tracker or profile give the file a new projectId: " +
+      "that makes a new project, and earlier tickets stay with the old one."
+    );
+  if (code === "loosened")
+    return (
+      `The project file loosens ${subject}. Once a ticket was started, that needs the owner's proof, and setup doesn't ` +
+      "support that yet. Put the earlier value back, or give the file a new projectId: that makes a new project."
+    );
+  return provisions[code];
+}
 const steps: Partial<Record<SetupStepFailed["step"], string>> = {
   temporal_route: "Check TEMPORAL_ADDRESS and that Temporal runs.",
   storage_root: "Check FACTORY_DATA_ROOT.",
@@ -371,9 +390,12 @@ function keptMessage(kept: readonly ReleaseChange[], image: string): string {
 
 export function setupMessage(error: unknown): string {
   if (error instanceof SetupProblem || error instanceof DamagedPacks) return error.message;
-  if (error instanceof SetupRefused)
-    return `${error.line === undefined ? "" : `Project file, line ${error.line}: `}${refusals[error.code]}`;
-  if (error instanceof ProvisionError) return provisions[error.code];
+  if (error instanceof SetupRefused) {
+    const { code, line, workTypes } = error;
+    const usable = workTypes.length > 0 ? ` Use one of these: ${workTypes.join(", ")}.` : "";
+    return `${line === undefined ? "" : `Project file, line ${line}: `}${refusals[code]}${usable}`;
+  }
+  if (error instanceof ProvisionError) return provisionMessage(error);
   if (error instanceof SetupStepFailed)
     return [
       `Setup failed at step ${error.step}.`,
@@ -395,9 +417,11 @@ export async function projectCommand(
   if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
     throw new SetupProblem("Use: project setup <file>, or project check <file>");
   if (verb === "check") {
-    const { common, presets } = await loadPacks();
+    const { common, presets, workTypes } = await loadPacks();
     // The machine's own values don't decide whether the file is well formed.
-    readProject(await readProjectFile(file), machineDefaults({ image: "none", dataRoot: "/" }, { common, presets }));
+    const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, presets });
+    const { project } = readProject(await readProjectFile(file), defaults);
+    checkWorkType(project.workType, workTypes);
     return "The project file is well formed.";
   }
   const { projectId, kept, image, notes } = await setUp(file, env, {

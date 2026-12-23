@@ -11,6 +11,7 @@ import {
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/intakes.ts";
+import { readSetup } from "../statements/projects.ts";
 import type { Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { enqueueIntent } from "./outbox.ts";
@@ -25,6 +26,8 @@ const ended = ["failed", "closed", "cancelled"];
 export const DUPLICATE_START = "duplicate_start";
 /** Another ticket of the project is at work. The item's ID follows after a colon. */
 export const OPEN_ITEM = "open_item";
+/** The project got another file after the caller read its setup. */
+export const PROJECT_CHANGED = "project_changed";
 /** The start could not be handed to the item's workflow. */
 export const START_NOT_DELIVERED = "start_not_delivered";
 
@@ -33,6 +36,8 @@ interface Source {
   readonly sourceObjectId: string;
   readonly ticket: sql.IntakeTicket;
   readonly workType: string;
+  /** Of the setup that the start was made from. If the project has another one by now, the start is refused. */
+  readonly setupDigest?: string;
 }
 interface Start {
   readonly itemId: string;
@@ -59,10 +64,13 @@ const over = ({ record, status, undelivered }: ReturnType<typeof sql.latestTry.d
   (status !== null && ended.includes(status)) ||
   (status === null && (record.disposition === "dismissed" || undelivered));
 
+/** The ticket at work in this project, if there is one. */
+export const openTicket = async (query: Tx["query"]) => (await query(sql.openTries)).find((found) => !over(found));
+
 /**
  * A project has at most one item at work. The first start stores the ticket, its intake and the start for the relay,
  * in one transaction. A second start of its ticket is stored as a duplicate, and its receipt names the item.
- * A start of another ticket is refused with the name of the open item.
+ * A start of another ticket is refused with the name of the open item, and one made from an earlier setup, too.
  * After the end of an item the next start is a new try with an item ID of its own.
  * `build` makes the start of one try. What it refuses becomes the receipt's refusal.
  */
@@ -75,15 +83,18 @@ export async function submitIntake(
 ): Promise<CommandReceipt> {
   const source = structuredClone(input);
   const { projectId } = ctx;
-  const { connectorInstanceId, sourceObjectId, ticket, workType } = source;
+  const { connectorInstanceId, sourceObjectId, ticket, workType, setupDigest } = source;
   if (!validateId(connectorInstanceId) || !validateId(sourceObjectId) || !validateId(workType))
     throw new Error("Invalid intake source");
   rejectNul(ticket);
   return disposeCommand(ctx, request, async (tx, key) => {
     await tx.query(sql.lockStarts, projectId);
+    // Reading the ticket takes a while. The setup can't change any more now, because this holds the project's row.
+    if (setupDigest !== undefined && (await tx.query(readSetup))[0]?.digest !== setupDigest)
+      return { variant: "declined", decline: refuse(PROJECT_CHANGED) };
     const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
     const running = last !== undefined && !over(last);
-    const open = running ? undefined : (await tx.query(sql.openTries)).find((other) => !over(other));
+    const open = running ? undefined : await openTicket(tx.query);
     if (open) return { variant: "declined", decline: refuse(`${OPEN_ITEM}:${open.itemId}`) };
     const tryNumber = (last?.tryNumber ?? 0) + 1;
     const start = running ? undefined : build(tryNumber);

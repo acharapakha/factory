@@ -54,7 +54,7 @@ Set `PGHOST` to serve items. Then `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_
 - `GetCapabilities` lists the projects the client has a grant on. A project has no stored name yet, so it is called `project-<projectId>`.
 - Every other command on an item is not registered, so clients report that it is not available.
 
-A decline has no field for a reason. Its code is in `recovery.recoveryRef`, such as `closed_ticket` or `open_item:<itemId>`.
+A decline has no field for a reason. Its code is in `recovery.recoveryRef`, such as `closed_ticket` or `open_item:<itemId>`. `project_changed` means that the project got another file while the ticket was read.
 
 ### Factory tools
 
@@ -153,10 +153,10 @@ In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostna
 
 A `work-source` connector has the `connectorInstanceId` `linear:agent:<organization ID>:<organization name>`. Before a project opens, its login is asked for the organization and every team. An active project isn't asked again.
 
-`project check <file>` says whether the file is well formed. It needs no login, no database and no network.
+`project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network.
 
 While tickets are open, a project keeps the release they started with, also when Claude, the image or the factory changed, or when Claude tells no version. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
 
-A changed file is taken as long as no ticket was ever started. Afterwards it is refused, with the way to a new project.
+A changed file is taken while no ticket is open, for example with another `workType` or other settings. The project is closed until the setup has finished. While a ticket is open, the change is refused and the answer names that ticket. Once a ticket was started, `configuration` and `profileId` are fixed, and a file that loosens a protection, also by leaving out a stricter value, is refused. Another `projectId` makes a new project. Stop the services before the change: a worker and a runner read the setup only at their start.
 
 A failed step is named, and the same command repeats it. A second run changes nothing. The output holds fixed text, setting names, line numbers and the project ID. The command loads its parts only when it runs, so the service itself never holds the operator's functions or a Temporal client.
