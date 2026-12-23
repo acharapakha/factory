@@ -58,5 +58,5 @@ test("a folder the host can't open is reported until it is emptied", async (t) =
   assert.deepEqual(await workspace.remove(scope), { ok: false, error: { kind: "not_emptied" } });
   chmodSync(locked, 0o700);
   assert.deepEqual(await workspace.remove(scope), { ok: true, value: undefined });
-  assert.ok(!existsSync(made.value.home));
+  assert.ok(!existsSync(join(dataRoot, "projects/p/runs/r")));
 });

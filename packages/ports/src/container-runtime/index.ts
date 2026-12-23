@@ -20,8 +20,7 @@ export const SAFE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 /** Fixed diagnostic text used in `scan_unavailable.reason` so a scanner's raw unavailable reason never reaches an answer or error. */
 export const SCAN_UNAVAILABLE_REASON = "output scanner unavailable";
 
-export type SandboxProfileClass = "sandbox-base" | "sandbox-agy" | "sandbox-claude" | "sandbox-codex";
-export type SandboxAuthMode = "native_isolated" | "token_in_sandbox_exception";
+export type SandboxProfileClass = "sandbox-base";
 export type ProviderKind = "claude" | "codex" | "agy";
 
 /** One skill folder the host staged for the run, and the digest its content must have. */
@@ -57,8 +56,8 @@ export type OutputScanResult =
   | { readonly kind: "unavailable"; readonly reason: string };
 
 /**
- * Sliding-window output scanner attached to streaming `exec` output. Mandatory when a sandbox runs
- * with `token_in_sandbox_exception`, so credential bytes never leave stdout or stderr.
+ * Sliding-window output scanner attached to streaming `exec` output, so secret bytes it knows never leave stdout or
+ * stderr.
  */
 export interface OutputScanner {
   /** Sliding overlap retained across chunk boundaries (for example 16384 bytes). */
@@ -92,7 +91,6 @@ export interface ContainerRuntimeCapabilities {
   readonly connector: string;
   readonly isolation: "oci_container" | "microvm";
   readonly isolatedGateway: boolean;
-  readonly selectivePathUnmask: boolean;
   readonly seccomp: boolean;
   readonly appArmor: boolean;
   readonly exec: boolean;
@@ -107,8 +105,6 @@ export type ContainerRuntimeHealth =
       readonly security: {
         readonly seccomp: boolean;
         readonly appArmor: boolean;
-        readonly appArmorProfilesLoaded: readonly string[];
-        readonly appArmorSource: "absent" | "policy_folder" | "probe_container";
         readonly isolatedGateway: boolean;
         readonly cgroupVersion: "1" | "2" | "unknown";
       };
@@ -143,7 +139,8 @@ export interface ResourceLimits {
   readonly shmBytes: number;
 }
 
-interface SandboxCreateSpecBase {
+/** Closed specification for creating an isolated agent sandbox. None of its fields is meant for a provider login. */
+export interface SandboxCreateSpec {
   readonly operationId: SafeId;
   readonly scope: Extract<ContainerScope, { readonly kind: "sandbox" }>;
   readonly provider: ProviderKind;
@@ -161,21 +158,9 @@ interface SandboxCreateSpecBase {
   readonly limits?: Partial<ResourceLimits>;
   /** Optional one-shot command for structural probes; defaults to the persistent PID 1 keeper. */
   readonly oneshotCommand?: readonly string[];
+  /** Applies to every exec that brings no scanner of its own. */
+  readonly outputScanner?: OutputScanner;
 }
-
-/**
- * Closed specification for creating an isolated agent sandbox.
- * `outputScanner` is required in `token_in_sandbox_exception` mode.
- */
-export type SandboxCreateSpec =
-  | (SandboxCreateSpecBase & {
-      readonly authMode: "native_isolated";
-      readonly outputScanner?: OutputScanner;
-    })
-  | (SandboxCreateSpecBase & {
-      readonly authMode: "token_in_sandbox_exception";
-      readonly outputScanner: OutputScanner;
-    });
 
 export interface ResourceContainerSpec {
   readonly operationId: SafeId;
@@ -232,7 +217,7 @@ export interface ExecSpec {
   readonly env?: Readonly<Record<string, string>>;
   readonly workdir?: string;
   readonly stdin?: AsyncIterable<Uint8Array> | Uint8Array;
-  /** Inherits the sandbox's scanner when omitted; required under `token_in_sandbox_exception`. */
+  /** Inherits the sandbox's scanner when omitted. */
   readonly outputScanner?: OutputScanner;
   readonly signal?: AbortSignal;
   /** Grace period before forced kill during confirmed cancellation (default 5000 ms). */
@@ -308,7 +293,6 @@ export interface ReapReport {
 export type ContainerRuntimeError =
   | { readonly kind: "invalid_spec"; readonly field: string; readonly reason: string }
   | { readonly kind: "policy_violation"; readonly rule: string; readonly reason: string }
-  | { readonly kind: "apparmor_profile_missing"; readonly profile: string; readonly reason: string }
   | { readonly kind: "image_not_found"; readonly image: string }
   | {
       readonly kind: "image_digest_mismatch";
@@ -467,7 +451,6 @@ export interface SandboxRuntimeContext {
   readonly scope: Extract<ContainerScope, { readonly kind: "sandbox" }>;
   readonly provider: ProviderKind;
   readonly profileClass: SandboxProfileClass;
-  readonly authMode: SandboxAuthMode;
   readonly hasOutputScanner: boolean;
 }
 
@@ -583,19 +566,11 @@ const SANDBOX_RUN_ENV_ALLOWLIST: ReadonlySet<string> = new Set([
   "FACTORY_RUN_TOKEN",
 ]);
 
-const SANDBOX_PROFILE_CLASSES: ReadonlySet<string> = new Set([
-  "sandbox-base",
-  "sandbox-agy",
-  "sandbox-claude",
-  "sandbox-codex",
-]);
-
-const STRICT_SANDBOX_CLASSES: readonly SandboxProfileClass[] = ["sandbox-base", "sandbox-claude", "sandbox-codex"];
+const SANDBOX_PROFILE_CLASSES: ReadonlySet<string> = new Set(["sandbox-base"]);
 
 const RUNTIME_ERROR_KEYS: Readonly<Record<ContainerRuntimeError["kind"], ReadonlySet<string>>> = {
   invalid_spec: new Set(["kind", "field", "reason"]),
   policy_violation: new Set(["kind", "rule", "reason"]),
-  apparmor_profile_missing: new Set(["kind", "profile", "reason"]),
   image_not_found: new Set(["kind", "image"]),
   image_digest_mismatch: new Set(["kind", "image", "expected", "actual"]),
   not_found: new Set(["kind", "resource", "id"]),
@@ -643,7 +618,6 @@ const SANDBOX_SPEC_KEYS: ReadonlySet<string> = new Set([
   "provider",
   "profileClass",
   "image",
-  "authMode",
   "workspace",
   "skills",
   "networkId",
@@ -683,7 +657,6 @@ const SANDBOX_CONTEXT_KEYS: ReadonlySet<string> = new Set([
   "scope",
   "provider",
   "profileClass",
-  "authMode",
   "hasOutputScanner",
 ]);
 const RESOURCE_CONTEXT_KEYS: ReadonlySet<string> = new Set(["kind", "scope"]);
@@ -1192,11 +1165,6 @@ function checkRuntimeError(error: unknown, prefix: string): ContainerRuntimeErro
     case "policy_violation":
       return (
         checkNonEmptyStringNoNul(error.rule, `${prefix}.rule`) ??
-        checkNonEmptyStringNoNul(error.reason, `${prefix}.reason`)
-      );
-    case "apparmor_profile_missing":
-      return (
-        checkNonEmptyStringNoNul(error.profile, `${prefix}.profile`) ??
         checkNonEmptyStringNoNul(error.reason, `${prefix}.reason`)
       );
     case "image_not_found":
@@ -1750,19 +1718,11 @@ function checkEnvMap(env: unknown, field: string): ContainerRuntimeError | null 
   return null;
 }
 
-function checkSandboxEnvAllowlist(
-  env: Readonly<Record<string, string>>,
-  authMode: SandboxAuthMode,
-  profileClass: SandboxProfileClass,
-): ContainerRuntimeError | null {
-  const allowClaudeToken = authMode === "token_in_sandbox_exception" && profileClass === "sandbox-claude";
+/** A provider login, a proxy credential or any other variable is refused by name. */
+function checkSandboxEnvAllowlist(env: Readonly<Record<string, string>>): ContainerRuntimeError | null {
   for (const key of Object.keys(env)) {
-    if (SANDBOX_RUN_ENV_ALLOWLIST.has(key)) continue;
-    if (key === "CLAUDE_CODE_OAUTH_TOKEN" && allowClaudeToken) continue;
-    return policyViolation(
-      "env_allowlist",
-      `environment key "${key}" is not allowed for ${profileClass} under ${authMode}`,
-    );
+    if (!SANDBOX_RUN_ENV_ALLOWLIST.has(key))
+      return policyViolation("env_allowlist", `environment key "${key}" is not allowed in a sandbox`);
   }
   return null;
 }
@@ -1870,19 +1830,6 @@ function checkSandboxImage(
     if (image !== entry.tag) {
       return policyViolation("image_trust", `image does not match local_dev trusted tag for ${profileClass}`);
     }
-    if (profileClass === "sandbox-agy" && typeof entry.expectedImageId === "string") {
-      for (const strictClass of STRICT_SANDBOX_CLASSES) {
-        const strictEntry = Object.hasOwn(imagePolicy.localTrustedImages, strictClass)
-          ? (imagePolicy.localTrustedImages[strictClass] as { readonly expectedImageId?: string })
-          : undefined;
-        if (strictEntry !== undefined && strictEntry.expectedImageId === entry.expectedImageId) {
-          return policyViolation(
-            "image_trust",
-            "sandbox-agy expectedImageId must differ from every strict sandbox image class",
-          );
-        }
-      }
-    }
     return null;
   }
   return invalidSpec("imagePolicy.mode", "must be manifest or local_dev");
@@ -1890,20 +1837,6 @@ function checkSandboxImage(
 
 function hasSocketPath(path: string): boolean {
   return path.split("/").some((segment) => segment.endsWith(".sock"));
-}
-
-function checkProviderProfileConsistency(
-  provider: ProviderKind,
-  profileClass: SandboxProfileClass,
-): ContainerRuntimeError | null {
-  if (
-    (profileClass === "sandbox-claude" && provider !== "claude") ||
-    (profileClass === "sandbox-codex" && provider !== "codex") ||
-    (profileClass === "sandbox-agy" && provider !== "agy")
-  ) {
-    return invalidSpec("provider", `provider "${provider}" does not match profileClass "${profileClass}"`);
-  }
-  return null;
 }
 
 function checkSkills(skills: unknown): ContainerRuntimeError | null {
@@ -1944,12 +1877,6 @@ function checkSandboxSpec(spec: unknown, imagePolicy: unknown): ContainerRuntime
     return invalidSpec("profileClass", "must be a supported sandbox profile class");
   }
   const profileClass = spec.profileClass as SandboxProfileClass;
-  const consistencyErr = checkProviderProfileConsistency(spec.provider, profileClass);
-  if (consistencyErr !== null) return consistencyErr;
-
-  if (spec.authMode !== "native_isolated" && spec.authMode !== "token_in_sandbox_exception") {
-    return invalidSpec("authMode", "must be native_isolated or token_in_sandbox_exception");
-  }
   if (spec.workspace !== "isolated_clone" && spec.workspace !== "read_only_clone" && spec.workspace !== "none") {
     return invalidSpec("workspace", "must be isolated_clone, read_only_clone or none");
   }
@@ -1963,14 +1890,7 @@ function checkSandboxSpec(spec: unknown, imagePolicy: unknown): ContainerRuntime
   const imageErr = checkSandboxImage(spec.image as string, profileClass, imagePolicy);
   if (imageErr !== null) return imageErr;
 
-  if (spec.authMode === "token_in_sandbox_exception" && spec.outputScanner === undefined) {
-    return policyViolation("output_scanner_required", "token_in_sandbox_exception requires an OutputScanner");
-  }
-  const envPolicyErr = checkSandboxEnvAllowlist(
-    spec.env as Readonly<Record<string, string>>,
-    spec.authMode,
-    profileClass,
-  );
+  const envPolicyErr = checkSandboxEnvAllowlist(spec.env as Readonly<Record<string, string>>);
   if (envPolicyErr !== null) return envPolicyErr;
 
   if (spec.limits !== undefined) {
@@ -2098,11 +2018,7 @@ function checkExecSpec(cmd: unknown, context: ContainerRuntimeContext): Containe
     const envErr = checkEnvMap(cmd.env, "env");
     if (envErr !== null) return envErr;
     if (context.kind === "sandbox") {
-      const policyErr = checkSandboxEnvAllowlist(
-        cmd.env as Readonly<Record<string, string>>,
-        context.authMode,
-        context.profileClass,
-      );
+      const policyErr = checkSandboxEnvAllowlist(cmd.env as Readonly<Record<string, string>>);
       if (policyErr !== null) return policyErr;
     }
   }
@@ -2118,14 +2034,6 @@ function checkExecSpec(cmd: unknown, context: ContainerRuntimeContext): Containe
   }
   if (cmd.cancelPolicy !== undefined && cmd.cancelPolicy !== "stop_container" && cmd.cancelPolicy !== "confirm_only") {
     return invalidSpec("cancelPolicy", "must be stop_container or confirm_only");
-  }
-  if (
-    context.kind === "sandbox" &&
-    context.authMode === "token_in_sandbox_exception" &&
-    cmd.outputScanner === undefined &&
-    !context.hasOutputScanner
-  ) {
-    return policyViolation("output_scanner_required", "token_in_sandbox_exception requires an OutputScanner for exec");
   }
   return null;
 }
@@ -2154,14 +2062,6 @@ function checkContainerContext(context: unknown, prefix: string): ContainerRunti
     }
     if (typeof context.profileClass !== "string" || !SANDBOX_PROFILE_CLASSES.has(context.profileClass)) {
       return invalidSpec(`${prefix}.profileClass`, "must be a supported sandbox profile class");
-    }
-    const consistencyErr = checkProviderProfileConsistency(
-      context.provider,
-      context.profileClass as SandboxProfileClass,
-    );
-    if (consistencyErr !== null) return consistencyErr;
-    if (context.authMode !== "native_isolated" && context.authMode !== "token_in_sandbox_exception") {
-      return invalidSpec(`${prefix}.authMode`, "must be native_isolated or token_in_sandbox_exception");
     }
     return checkBoolean(context.hasOutputScanner, `${prefix}.hasOutputScanner`);
   }
@@ -2436,7 +2336,6 @@ export function transitionContainer(
             scope: event.spec.scope,
             provider: event.spec.provider,
             profileClass: event.spec.profileClass,
-            authMode: event.spec.authMode,
             hasOutputScanner: event.spec.outputScanner !== undefined,
           },
         });

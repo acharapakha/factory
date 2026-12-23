@@ -1,18 +1,17 @@
-// Runs the port's conformance suite against a real Docker Engine. It needs the images from
-// images/build.sh and, on a host with AppArmor, the sandbox-agy profile loaded.
+// Runs the port's conformance suite against a real Docker Engine. It needs the image from
+// images/build.sh.
 // Every object carries a label or instance name unique to its fixture, and only those are removed.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
+import { after, before, type TestContext, test } from "node:test";
 import { type EngineTransport, httpTransport } from "@acharapakha/factory-connectors/container-docker";
-import type { ProviderKind, SandboxProfileClass } from "@acharapakha/factory-ports/container-runtime";
 import {
   type ConformanceRuntime,
   containerRuntimeConformance,
 } from "@acharapakha/factory-ports/container-runtime/conformance";
-import { attempt, daemon, docker, idOf, node, removeLabelled, serve, withHostConfig } from "./docker.ts";
+import { attempt, daemon, docker, idOf, isRecord, node, removeLabelled, serve, withHostConfig } from "./docker.ts";
 
 const testLabel = "factory-conformance";
 
@@ -41,7 +40,32 @@ function faulty(faults: Faults): EngineTransport {
   };
 }
 
-const settings = "$HOME/.gemini/antigravity-cli/settings.json";
+// The image itself has no template, so the suite runs one that adds this file, for the hook to restore.
+const settings = ".agent/settings.json";
+const templated = `factory-conformance-${randomUUID()}`;
+before(async () => {
+  const id = idOf(
+    await daemon("POST", "/containers/create", {
+      Image: "sandbox-base:local",
+      User: "0:0",
+      Entrypoint: [
+        "sh",
+        "-c",
+        'mkdir -p "$(dirname "$0")" && echo template > "$0"',
+        `/etc/factory/harness/${settings}`,
+      ],
+    }),
+  );
+  try {
+    await daemon("POST", `/containers/${id}/start`);
+    const end = await daemon("POST", `/containers/${id}/wait`);
+    assert.ok(isRecord(end) && end.StatusCode === 0);
+    await daemon("POST", `/commit?container=${id}&repo=${templated}&tag=local`);
+  } finally {
+    await daemon("DELETE", `/containers/${id}?force=1`);
+  }
+});
+after(() => daemon("DELETE", `/images/${templated}:local`));
 
 async function open(): Promise<ConformanceRuntime> {
   const id = randomUUID();
@@ -63,12 +87,13 @@ async function open(): Promise<ConformanceRuntime> {
     proxyContainerId: authorized,
     transport: faulty(faults),
     now: () => Date.now() + clock,
+    imagePolicy: { mode: "local_dev", localTrustedImages: { "sandbox-base": { tag: `${templated}:local` } } },
   });
   return {
     runtime,
-    sandboxImage: "sandbox-agy:local",
-    sandboxProfileClass: "sandbox-agy",
-    sandboxProvider: "agy",
+    sandboxImage: `${templated}:local`,
+    sandboxProfileClass: "sandbox-base",
+    sandboxProvider: "claude",
     resourceImage: "sandbox-base:local",
     authorizedProxyContainerId: authorized,
     unauthorizedProxyContainerId: unauthorized,
@@ -82,8 +107,8 @@ async function open(): Promise<ConformanceRuntime> {
         ),
       instantFail: ["sh", "-c", "exit 3"],
       sleepLong: ["sleep", "600"],
-      mutateHarnessConfig: (marker) => ["sh", "-c", `printf %s "$1" > "${settings}"`, "sh", marker],
-      readHarnessConfig: ["sh", "-c", `cat "${settings}"`],
+      mutateHarnessConfig: (marker) => ["sh", "-c", `printf %s "$1" > "$HOME/${settings}"`, "sh", marker],
+      readHarnessConfig: ["sh", "-c", `cat "$HOME/${settings}"`],
       resourceEmitLog: serve,
       triggerOom: node("const a=[];for(;;)a.push(Buffer.alloc(16777216,1))"),
       verifyHardening: [
@@ -130,7 +155,7 @@ async function open(): Promise<ConformanceRuntime> {
 
 containerRuntimeConformance("Docker Engine", open);
 
-async function started(t: TestContext, profileClass: SandboxProfileClass, provider: ProviderKind) {
+async function started(t: TestContext) {
   const { runtime, dispose } = await docker();
   t.after(dispose);
   const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" } as const;
@@ -142,10 +167,9 @@ async function started(t: TestContext, profileClass: SandboxProfileClass, provid
   const box = await runtime.createSandbox({
     operationId: "box",
     scope,
-    provider,
-    profileClass,
-    image: `${profileClass}:local`,
-    authMode: "native_isolated",
+    provider: "claude",
+    profileClass: "sandbox-base",
+    image: "sandbox-base:local",
     workspace: "isolated_clone",
     networkId: net.value.id,
     env: {},
@@ -155,24 +179,17 @@ async function started(t: TestContext, profileClass: SandboxProfileClass, provid
   return { runtime, id: box.value.id, scope, network: net.value };
 }
 
-// Why: the suite runs one image. The strict images have another AppArmor profile, and two of them
-// refuse any command but their own, so the keeper and its readiness check take another entrypoint.
-for (const [profileClass, provider] of [
-  ["sandbox-base", "agy"],
-  ["sandbox-claude", "claude"],
-  ["sandbox-codex", "codex"],
-] as const) {
-  test(`${profileClass} becomes ready with every setting read back`, async (t) => {
-    const { runtime, id, scope } = await started(t, profileClass, provider);
-    // A stop signal sent before the keeper listens is lost, and the kill that follows exits with 137.
-    const stopped = await runtime.stop(id, scope);
-    assert.deepEqual(stopped, { ok: true, value: { exitCode: 0, oomKillSeen: false, error: null } });
-  });
-}
+// Why: the suite runs an image made for it. This is the one that agents get.
+test("sandbox-base becomes ready with every setting read back", async (t) => {
+  const { runtime, id, scope } = await started(t);
+  // A stop signal sent before the keeper listens is lost, and the kill that follows exits with 137.
+  const stopped = await runtime.stop(id, scope);
+  assert.deepEqual(stopped, { ok: true, value: { exitCode: 0, oomKillSeen: false, error: null } });
+});
 
-// Why: a CLI reads its prompt until end of file, and may also exit without reading any of it.
+// Why: a command reads its input until end of file, and may also exit without reading any of it.
 test("input reaches the process with an end of file, and an unread input does no harm", async (t) => {
-  const { runtime, id, scope } = await started(t, "sandbox-base", "agy");
+  const { runtime, id, scope } = await started(t);
   const stdin = Buffer.alloc(3_000_000, "x");
   for (const [argv, expected] of [
     [["wc", "-c"], "3000000\n"],

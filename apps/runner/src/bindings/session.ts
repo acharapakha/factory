@@ -75,7 +75,7 @@ export async function openSessionHost(
     profileDir: fileURLToPath(new URL("../../../../images/sandbox-base", import.meta.url)),
     imagePolicy: {
       mode: "manifest",
-      approvedDigests: { "sandbox-base": [image], "sandbox-claude": [], "sandbox-codex": [], "sandbox-agy": [] },
+      approvedDigests: { "sandbox-base": [image] },
     },
     ...(container && { proxyContainerId: container }),
   });

@@ -192,12 +192,9 @@ function setup(t: TestContext, extra: Partial<DockerRuntimeOptions> = {}, ownLim
       mode: "local_dev",
       localTrustedImages: {
         "sandbox-base": { tag: "base" },
-        "sandbox-agy": { tag: "agy" },
-        "sandbox-claude": { tag: "claude" },
-        "sandbox-codex": { tag: "codex" },
       },
     },
-    fs: { isSocket: async () => true, readdir: async () => [], readFile: async () => "" },
+    fs: { isSocket: async () => true },
     transport: daemon.transport,
     ...extra,
   };
@@ -214,7 +211,6 @@ async function sandbox(runtime: ContainerRuntime, change: Partial<SandboxCreateS
     provider: "agy",
     profileClass: "sandbox-base",
     image: "base",
-    authMode: "native_isolated",
     workspace: "isolated_clone",
     networkId: net.id,
     env: { FACTORY_RUN_TOKEN: "canary-value" },
@@ -844,19 +840,19 @@ test("health checks remove this instance's probes once they are stale, and nothi
   assert.equal((await restarted.health()).status, "ok");
   assert.deepEqual([...daemon.networks.keys()], kept);
 });
-// Why: a name can pass to another container after it was listed. An ID cannot.
-test("a container that took over the name of a stale probe is left alone", async (t) => {
+// Why: a name can pass to another network after it was listed. An ID cannot.
+test("a network that took over the name of a stale probe is left alone", async (t) => {
   const { daemon, runtime } = setup(t, { now: () => 10_000_000 });
-  const Name = `/factory-probe-${randomUUID()}`;
+  const Name = `factory-probe-${randomUUID()}`;
   const Id = "a".repeat(64);
-  daemon.containers.set(Id, { Id, Name });
+  daemon.networks.set(Id, { Id, Name });
   const stale = {
     Id: "b".repeat(64),
-    Names: [Name],
+    Name,
     Labels: { "factory.probe": "local", "factory.created_at_ms": "1" },
   };
-  daemon.on.set("GET /containers/json", () => [200, [stale]]);
+  daemon.on.set("GET /networks?", () => [200, [stale]]);
   assert.equal((await runtime.health()).status, "ok");
-  assert.ok(daemon.did(`DELETE /containers/${stale.Id}`));
-  assert.ok(daemon.containers.has(Id));
+  assert.ok(daemon.did(`DELETE /networks/${stale.Id}`));
+  assert.ok(daemon.networks.has(Id));
 });

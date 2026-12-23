@@ -93,9 +93,8 @@ const baseSandboxSpec: SandboxCreateSpec = {
   operationId: "op-sbx-1",
   scope: { kind: "sandbox", projectId: "proj-1", runId: "run-1", assignmentId: "asgn-1" },
   provider: "claude",
-  profileClass: "sandbox-claude",
-  image: `sandbox-claude@sha256:${SHA256_A}`,
-  authMode: "native_isolated",
+  profileClass: "sandbox-base",
+  image: `sandbox-base@sha256:${SHA256_A}`,
   workspace: "isolated_clone",
   networkId: "net-1",
   env: { FACTORY_GATEWAY_URL: "http://10.0.0.2:8080" },
@@ -816,100 +815,41 @@ describe("transitionContainer", () => {
 
   // Why: trust-boundary rules (closed specs, pinned images or explicit local_dev trust, mandatory OutputScanner, closed env allowlist on create and exec, no host network or socket mounts) must fail closed before any daemon call.
   test("enforces policy_violation and invalid_spec guards across create, image trust, env allowlist, exec and exit", () => {
-    // Compile-time check: token_in_sandbox_exception requires outputScanner in SandboxCreateSpec.
-    // @ts-expect-error outputScanner is mandatory in token_in_sandbox_exception mode
-    const missingScannerSpec: SandboxCreateSpec = {
-      ...baseSandboxSpec,
-      authMode: "token_in_sandbox_exception",
-    };
-    assert.equal(
-      failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: missingScannerSpec })).kind,
-      "policy_violation",
-    );
+    // No provider login gets into a sandbox: not by a variable at create or exec, a mode, or an image made for a CLI.
+    const runningSandbox = createRunningSandbox();
+    for (const name of [
+      "CLAUDE_CODE_OAUTH_TOKEN",
+      "ANTHROPIC_API_KEY",
+      "CODEX_API_KEY",
+      "OPENAI_API_KEY",
+      "GEMINI_API_KEY",
+    ]) {
+      const env = { [name]: "placeholder" };
+      const create: ContainerEvent = { type: "create_sandbox", spec: { ...baseSandboxSpec, env } };
+      assert.equal(failed(transitionContainer(absentContainer, create)).kind, "policy_violation", name);
+      const exec: ContainerEvent = { type: "exec", cmd: { argv: ["node", "-v"], env } };
+      assert.equal(failed(transitionContainer(runningSandbox, exec)).kind, "policy_violation", name);
+    }
+    for (const change of [
+      { authMode: "native_isolated" },
+      { authMode: "token_in_sandbox_exception", outputScanner: cleanScanner },
+      { profileClass: "sandbox-claude" },
+      { profileClass: "sandbox-codex", provider: "codex" },
+      { profileClass: "sandbox-agy", provider: "agy" },
+    ]) {
+      const spec = asRuntimeInput<SandboxCreateSpec>({ ...baseSandboxSpec, ...change });
+      assert.equal(
+        failed(transitionContainer(absentContainer, { type: "create_sandbox", spec })).kind,
+        "invalid_spec",
+        JSON.stringify(change),
+      );
+    }
 
-    const tokenClaudeSpec: SandboxCreateSpec = {
-      ...baseSandboxSpec,
-      authMode: "token_in_sandbox_exception",
-      outputScanner: cleanScanner,
-      env: { ...baseSandboxSpec.env, CLAUDE_CODE_OAUTH_TOKEN: "placeholder" },
-    };
-    const runningTokenClaude = createRunningSandbox(tokenClaudeSpec);
-    assert.equal(runningTokenClaude.status, "running");
-    assert.equal(
-      succeeded(
-        transitionContainer(runningTokenClaude, {
-          type: "exec",
-          cmd: { argv: ["claude", "--version"], env: { CLAUDE_CODE_OAUTH_TOKEN: "placeholder" } },
-        }),
-      ).status,
-      "running",
-    );
-
-    // CLAUDE_CODE_OAUTH_TOKEN is forbidden for non-claude profiles and native_isolated mode.
-    assert.equal(
-      failed(
-        transitionContainer(absentContainer, {
-          type: "create_sandbox",
-          spec: {
-            ...baseSandboxSpec,
-            profileClass: "sandbox-codex",
-            provider: "codex",
-            authMode: "token_in_sandbox_exception",
-            outputScanner: cleanScanner,
-            env: { CLAUDE_CODE_OAUTH_TOKEN: "placeholder" },
-          },
-        }),
-      ).kind,
-      "policy_violation",
-    );
-    assert.equal(
-      failed(
-        transitionContainer(absentContainer, {
-          type: "create_sandbox",
-          spec: {
-            ...baseSandboxSpec,
-            authMode: "native_isolated",
-            env: { CLAUDE_CODE_OAUTH_TOKEN: "placeholder" },
-          },
-        }),
-      ).kind,
-      "policy_violation",
-    );
-
-    // Arbitrary credentials and non-allowlisted keys are refused in sandbox create and sandbox exec.
-    assert.equal(
-      failed(
-        transitionContainer(absentContainer, {
-          type: "create_sandbox",
-          spec: { ...baseSandboxSpec, env: { OPENAI_API_KEY: "sk-secret" } },
-        }),
-      ).kind,
-      "policy_violation",
-    );
     assert.equal(
       failed(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
           spec: { ...baseSandboxSpec, env: { NODE_EXTRA_CA_CERTS: "/etc/factory/ca/bundle.pem" } },
-        }),
-      ).kind,
-      "policy_violation",
-    );
-    const runningNative = createRunningSandbox();
-    assert.equal(
-      failed(
-        transitionContainer(runningNative, {
-          type: "exec",
-          cmd: { argv: ["node", "-v"], env: { CODEX_API_KEY: "sk-secret" } },
-        }),
-      ).kind,
-      "policy_violation",
-    );
-    assert.equal(
-      failed(
-        transitionContainer(runningNative, {
-          type: "exec",
-          cmd: { argv: ["node", "-v"], env: { OPENAI_API_KEY: "sk-secret" } },
         }),
       ).kind,
       "policy_violation",
@@ -938,7 +878,7 @@ describe("transitionContainer", () => {
       "invalid_spec",
     );
     const openExec = { argv: ["node", "-v"], privileged: true };
-    assert.equal(failed(transitionContainer(runningNative, { type: "exec", cmd: openExec })).kind, "invalid_spec");
+    assert.equal(failed(transitionContainer(runningSandbox, { type: "exec", cmd: openExec })).kind, "invalid_spec");
 
     // Unpinned tags fail closed by default and pass only under explicit local_dev image trust.
     const unpinnedSandbox: SandboxCreateSpec = { ...baseSandboxSpec, image: "img:latest" };
@@ -946,20 +886,17 @@ describe("transitionContainer", () => {
       failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: unpinnedSandbox })).kind,
       "policy_violation",
     );
-    const localDevPolicy: ImageClassPolicy = {
+    const localDevPolicy = {
       mode: "local_dev",
       localTrustedImages: {
         "sandbox-base": { tag: "sandbox-base:dev", expectedImageId: `sha256:${SHA256_A}` },
-        "sandbox-claude": { tag: "sandbox-claude:dev", expectedImageId: `sha256:${SHA256_A}` },
-        "sandbox-codex": { tag: "sandbox-codex:dev", expectedImageId: `sha256:${SHA256_A}` },
-        "sandbox-agy": { tag: "sandbox-agy:dev", expectedImageId: `sha256:${SHA256_B}` },
       },
-    };
+    } satisfies ImageClassPolicy;
     assert.equal(
       succeeded(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
-          spec: { ...baseSandboxSpec, image: "sandbox-claude:dev" },
+          spec: { ...baseSandboxSpec, image: "sandbox-base:dev" },
           imagePolicy: localDevPolicy,
         }),
       ).status,
@@ -975,15 +912,12 @@ describe("transitionContainer", () => {
       ).kind,
       "policy_violation",
     );
-    const manifestPolicy: ImageClassPolicy = {
+    const manifestPolicy = {
       mode: "manifest",
       approvedDigests: {
         "sandbox-base": [`sandbox-base@sha256:${SHA256_A}`],
-        "sandbox-claude": [`sandbox-claude@sha256:${SHA256_A}`],
-        "sandbox-codex": [`sandbox-codex@sha256:${SHA256_A}`],
-        "sandbox-agy": [`sandbox-agy@sha256:${SHA256_B}`],
       },
-    };
+    } satisfies ImageClassPolicy;
     assert.equal(
       succeeded(
         transitionContainer(absentContainer, {
@@ -998,44 +932,43 @@ describe("transitionContainer", () => {
       failed(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
-          spec: { ...baseSandboxSpec, image: `sandbox-claude@sha256:${SHA256_B}` },
+          spec: { ...baseSandboxSpec, image: `sandbox-base@sha256:${SHA256_B}` },
           imagePolicy: manifestPolicy,
         }),
       ).kind,
       "policy_violation",
     );
 
-    // Every profile entry in imagePolicy (not only the requested profile) must be validated, refusing unknown fields anywhere.
+    // The imagePolicy refuses unknown fields and trust for any other image.
     const dirtyLocalDevPolicy = asRuntimeInput<ImageClassPolicy>({
       mode: "local_dev",
       localTrustedImages: {
-        ...localDevPolicy.localTrustedImages,
-        "sandbox-codex": { tag: "sandbox-codex:dev", expectedImageId: `sha256:${SHA256_A}`, privileged: true },
+        "sandbox-base": { ...localDevPolicy.localTrustedImages["sandbox-base"], privileged: true },
       },
     });
     assert.equal(
       failed(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
-          spec: { ...baseSandboxSpec, image: "sandbox-claude:dev" },
+          spec: { ...baseSandboxSpec, image: "sandbox-base:dev" },
           imagePolicy: dirtyLocalDevPolicy,
         }),
       ).kind,
       "invalid_spec",
     );
-    const badUnusedLocalDevPolicy = asRuntimeInput<ImageClassPolicy>({
+    const otherClassPolicy = asRuntimeInput<ImageClassPolicy>({
       mode: "local_dev",
       localTrustedImages: {
         ...localDevPolicy.localTrustedImages,
-        "sandbox-agy": { tag: "sandbox-agy:dev", expectedImageId: "not-a-sha256" },
+        "sandbox-claude": { tag: "sandbox-claude:dev" },
       },
     });
     assert.equal(
       failed(
         transitionContainer(absentContainer, {
           type: "create_sandbox",
-          spec: { ...baseSandboxSpec, image: "sandbox-claude:dev" },
-          imagePolicy: badUnusedLocalDevPolicy,
+          spec: { ...baseSandboxSpec, image: "sandbox-base:dev" },
+          imagePolicy: otherClassPolicy,
         }),
       ).kind,
       "invalid_spec",
@@ -1140,15 +1073,15 @@ describe("transitionContainer", () => {
       failed(transitionContainer(creatingSbx, { type: "created", handle: { ...sandboxHandle, id: "" } })).kind,
       "invalid_spec",
     );
-    assert.equal(failed(transitionContainer(runningNative, { type: "exec", cmd: { argv: [] } })).kind, "invalid_spec");
-    assert.equal(failed(transitionContainer(runningNative, { type: "cancel_exec", execId: "" })).kind, "invalid_spec");
-    assert.equal(failed(transitionContainer(runningNative, { type: "stop", timeoutMs: -1 })).kind, "invalid_spec");
+    assert.equal(failed(transitionContainer(runningSandbox, { type: "exec", cmd: { argv: [] } })).kind, "invalid_spec");
+    assert.equal(failed(transitionContainer(runningSandbox, { type: "cancel_exec", execId: "" })).kind, "invalid_spec");
+    assert.equal(failed(transitionContainer(runningSandbox, { type: "stop", timeoutMs: -1 })).kind, "invalid_spec");
 
     // Non-boolean force values must fail closed as invalid_spec and never bypass removal protections.
-    const stoppingNative = succeeded(transitionContainer(runningNative, { type: "stop", timeoutMs: 1000 }));
+    const stoppingNative = succeeded(transitionContainer(runningSandbox, { type: "stop", timeoutMs: 1000 }));
     const uncertainNative = succeeded(transitionContainer(stoppingNative, { type: "fail", error: timeoutError }));
     const malformedRemove = asRuntimeInput<ContainerEvent>({ type: "remove", force: "false" });
-    for (const state of [runningNative, stoppingNative, uncertainNative]) {
+    for (const state of [runningSandbox, stoppingNative, uncertainNative]) {
       assert.equal(failed(transitionContainer(state, malformedRemove)).kind, "invalid_spec", state.status);
     }
 
@@ -1162,14 +1095,14 @@ describe("transitionContainer", () => {
       type: "exited",
       exit: { exitCode: null, oomKillSeen: false, error: null },
     });
-    for (const state of [startingNative, runningNative, stoppingNative]) {
+    for (const state of [startingNative, runningSandbox, stoppingNative]) {
       assert.equal(failed(transitionContainer(state, unconfirmedExit)).kind, "invalid_spec", state.status);
     }
   });
 
   // Why: untrusted runtime values (null env, null scope, string argv, null state or event) must return typed invalid_spec errors and never throw exceptions.
   test("returns typed invalid_spec errors instead of throwing on malformed runtime inputs", () => {
-    const runningNative = createRunningSandbox();
+    const runningSandbox = createRunningSandbox();
 
     const malformedCases: readonly (readonly [ContainerState, ContainerEvent])[] = [
       [
@@ -1181,13 +1114,13 @@ describe("transitionContainer", () => {
         { type: "create_sandbox", spec: asRuntimeInput<SandboxCreateSpec>({ ...baseSandboxSpec, scope: null }) },
       ],
       [absentContainer, { type: "create_sandbox", spec: asRuntimeInput<SandboxCreateSpec>(null) }],
-      [runningNative, asRuntimeInput<ContainerEvent>({ type: "exec", cmd: { argv: "sh" } })],
-      [runningNative, asRuntimeInput<ContainerEvent>({ type: "exec", cmd: { argv: ["sh"], env: null } })],
-      [runningNative, asRuntimeInput<ContainerEvent>({ type: "exec", cmd: { argv: ["sh"], workdir: 123 } })],
+      [runningSandbox, asRuntimeInput<ContainerEvent>({ type: "exec", cmd: { argv: "sh" } })],
+      [runningSandbox, asRuntimeInput<ContainerEvent>({ type: "exec", cmd: { argv: ["sh"], env: null } })],
+      [runningSandbox, asRuntimeInput<ContainerEvent>({ type: "exec", cmd: { argv: ["sh"], workdir: 123 } })],
       [asRuntimeInput<ContainerState>(null), { type: "start" }],
-      [runningNative, asRuntimeInput<ContainerEvent>(null)],
+      [runningSandbox, asRuntimeInput<ContainerEvent>(null)],
       [asRuntimeInput<ContainerState>({ status: "toString" }), { type: "start" }],
-      [runningNative, asRuntimeInput<ContainerEvent>({ type: "constructor" })],
+      [runningSandbox, asRuntimeInput<ContainerEvent>({ type: "constructor" })],
     ];
     for (const [state, event] of malformedCases) {
       assert.equal(failed(transitionContainer(state, event)).kind, "invalid_spec");
@@ -1383,18 +1316,17 @@ describe("transitionContainer", () => {
           type: "create_sandbox",
           spec: asRuntimeInput<SandboxCreateSpec>({
             ...baseSandboxSpec,
-            authMode: "token_in_sandbox_exception",
             outputScanner: null,
           }),
         }),
       ).kind,
       "invalid_spec",
     );
-    const runningNative = createRunningSandbox();
+    const runningSandbox = createRunningSandbox();
     assert.equal(
       failed(
         transitionContainer(
-          runningNative,
+          runningSandbox,
           asRuntimeInput<ContainerEvent>({ type: "exec", cmd: { argv: ["node", "-v"], stdin: "bad" } }),
         ),
       ).kind,
@@ -1403,7 +1335,7 @@ describe("transitionContainer", () => {
     assert.equal(
       failed(
         transitionContainer(
-          runningNative,
+          runningSandbox,
           asRuntimeInput<ContainerEvent>({ type: "exec", cmd: { argv: ["node", "-v"], signal: 123 } }),
         ),
       ).kind,
@@ -1413,7 +1345,7 @@ describe("transitionContainer", () => {
     assert.equal(
       failed(
         transitionContainer(
-          runningNative,
+          runningSandbox,
           asRuntimeInput<ContainerEvent>({
             type: "exec",
             cmd: { argv: ["node", "-v"], signal: { aborted: false, privileged: true } },
@@ -1429,7 +1361,7 @@ describe("transitionContainer", () => {
     assert.equal(
       failed(
         transitionContainer(
-          runningNative,
+          runningSandbox,
           asRuntimeInput<ContainerEvent>({ type: "exec", cmd: { argv: ["node", "-v"], signal: spoofedSignal } }),
         ),
       ).kind,
@@ -1439,7 +1371,7 @@ describe("transitionContainer", () => {
     const abortController = new AbortController();
     assert.equal(
       succeeded(
-        transitionContainer(runningNative, {
+        transitionContainer(runningSandbox, {
           type: "exec",
           cmd: { argv: ["node", "-v"], stdin: new Uint8Array([1, 2]), signal: abortController.signal },
         }),
@@ -1457,7 +1389,7 @@ describe("transitionContainer", () => {
       },
     });
     assert.equal(
-      succeeded(transitionContainer(runningNative, { type: "exec", cmd: { argv: throwingGetArgv } })).status,
+      succeeded(transitionContainer(runningSandbox, { type: "exec", cmd: { argv: throwingGetArgv } })).status,
       "running",
     );
     assert.equal(argvGetCalls, 0);
@@ -1469,7 +1401,7 @@ describe("transitionContainer", () => {
       },
     });
     assert.equal(
-      failed(transitionContainer(runningNative, { type: "exec", cmd: { argv: revocableArgv.proxy } })).kind,
+      failed(transitionContainer(runningSandbox, { type: "exec", cmd: { argv: revocableArgv.proxy } })).kind,
       "invalid_spec",
     );
 
@@ -1480,7 +1412,7 @@ describe("transitionContainer", () => {
       },
     });
     assert.equal(
-      failed(transitionContainer(runningNative, { type: "exec", cmd: { argv: throwingLengthDescArgv } })).kind,
+      failed(transitionContainer(runningSandbox, { type: "exec", cmd: { argv: throwingLengthDescArgv } })).kind,
       "invalid_spec",
     );
   });
@@ -1719,7 +1651,6 @@ test("exhaustively proves ownership preservation and absence of non-final dead e
       scope: baseSandboxSpec.scope,
       provider: baseSandboxSpec.provider,
       profileClass: baseSandboxSpec.profileClass,
-      authMode: baseSandboxSpec.authMode,
       hasOutputScanner: false,
     },
   };

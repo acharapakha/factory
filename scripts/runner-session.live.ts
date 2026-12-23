@@ -211,7 +211,10 @@ for (const [name, says] of [
     await assert.rejects(calls["session.runTurn.v1"](execution), { type: "turn_lost" });
     assert.equal(list("quarantine").length, 1);
     assert.deepEqual(list("outputs"), []);
-    assert.deepEqual(reports, ["Output of run run-1 was withheld: exact_match"]);
+    assert.deepEqual(reports, [
+      "Session host: protected_value_shown. The agent had a value that no output may contain. The turn failed",
+      "Output of run run-1 was withheld: exact_match",
+    ]);
   });
 
 const lost = { type: "turn_lost" };

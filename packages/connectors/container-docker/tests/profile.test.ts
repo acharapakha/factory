@@ -14,7 +14,6 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
-import { isDeepStrictEqual } from "node:util";
 import * as docker from "@acharapakha/factory-connectors/container-docker";
 import type {
   ContainerRuntimeResult,
@@ -37,23 +36,16 @@ const profileDir = resolve(import.meta.dirname, "../../../../images/sandbox-base
 const networkId = "a".repeat(64);
 const imageId = `sha256:${"b".repeat(64)}`;
 const image = `example/base@sha256:${"c".repeat(64)}`;
-const agyId = `sha256:${"d".repeat(64)}`;
 const manifest: ImageClassPolicy = {
   mode: "manifest",
   approvedDigests: {
     "sandbox-base": [image],
-    "sandbox-claude": [],
-    "sandbox-agy": [],
-    "sandbox-codex": [],
   },
 };
 const local: Extract<ImageClassPolicy, { mode: "local_dev" }> = {
   mode: "local_dev",
   localTrustedImages: {
     "sandbox-base": { tag: "base:local" },
-    "sandbox-claude": { tag: "claude:local" },
-    "sandbox-codex": { tag: "codex:local" },
-    "sandbox-agy": { tag: "agy:local" },
   },
 };
 const scope = { kind: "sandbox", projectId: "project", runId: "run", assignmentId: "task" } as const;
@@ -62,13 +54,12 @@ const sandbox: SandboxCreateSpec = {
   operationId: "op",
   profileClass: "sandbox-base",
   provider: "agy",
-  authMode: "native_isolated",
   image,
   networkId,
   workspace: "isolated_clone",
   env: { FACTORY_GATEWAY_URL: "http://gateway" },
 };
-const agy: SandboxCreateSpec = { ...sandbox, profileClass: "sandbox-agy", image: "agy:local" };
+const localSandbox: SandboxCreateSpec = { ...sandbox, image: "base:local" };
 const labels = {
   "factory.managed": "true",
   "factory.instance": "local",
@@ -105,7 +96,6 @@ const resourceNetwork = {
   Driver: "bridge",
   Labels: { ...labels, "factory.kind": "resource-network" },
 };
-const rewrite = "/usr/local/bin/sandbox-rewrite";
 const entry = "/usr/local/bin/sandbox-entry";
 const probe = "e".repeat(64);
 
@@ -128,14 +118,9 @@ function fixture(t: TestContext, policy: ImageClassPolicy = manifest) {
     [`/images/${encodeURIComponent(image)}/json`]: {
       Id: imageId,
       RepoDigests: [image],
-      Config: { Labels: { class: "sandbox-agy" } },
+      Config: { Labels: { class: "other" } },
     },
-    ...Object.fromEntries(
-      Object.values(local.localTrustedImages).map(({ tag }) => [
-        `/images/${encodeURIComponent(tag)}/json`,
-        { Id: tag === "agy:local" ? agyId : imageId },
-      ]),
-    ),
+    "/images/base%3Alocal/json": { Id: imageId },
   };
   const options = {
     profileDir,
@@ -145,8 +130,6 @@ function fixture(t: TestContext, policy: ImageClassPolicy = manifest) {
     socketPath: "/test.sock",
     fs: {
       isSocket: async () => true,
-      readdir: async () => ["sandbox-agy.42"],
-      readFile: async (path) => (path.endsWith("/name") ? "sandbox-agy\n" : "enforce\n"),
       readAcl: async () => privateAcl,
     },
     transport: async (request) => {
@@ -247,7 +230,9 @@ for (const [file, change] of [
   ["profile.json", { extra: true }],
   ["profile.json", { user: "0" }],
   ["profile.json", { noNewPrivileges: undefined }],
-  ["profile.json", { exceptions: { "sandbox-agy": [] } }],
+  ["profile.json", { exceptions: {} }],
+  ["profile.json", { nativeLoginTargets: { "sandbox-base": { file: ".codex/auth.json" } } }],
+  ["profile.json", { mounts: [{ source: "/login", target: "/home/sandbox", readOnly: true }] }],
   ["profile.schema.json", { additionalProperties: true }],
   ["seccomp.json", {}],
   ["seccomp.json", { defaultAction: "SCMP_ACT_ALLOW" }],
@@ -270,8 +255,9 @@ for (const [reason, change] of [
   ["foreign digest", { image: `other/${image}` }],
   ["extra capabilities", { CapAdd: ["ALL"] }],
   ["unmounted CA", { env: { SSL_CERT_FILE: "/tmp/file" } }],
-  ["unscanned token", { authMode: "token_in_sandbox_exception" }],
-  ["wrong provider token", { env: { CLAUDE_CODE_OAUTH_TOKEN: "canary" } }],
+  ["a mode of authentication", { authMode: "native_isolated" }],
+  ["a provider's login", { env: { CLAUDE_CODE_OAUTH_TOKEN: "canary" } }],
+  ["a provider's image", { profileClass: "sandbox-claude" }],
   ["higher limits", { limits: { memoryBytes: 4294967297 } }],
   ["zero rounded CPU quota", { limits: { cpus: 1e-12 } }],
   ["host namespace", { networkId: "host" }],
@@ -442,116 +428,32 @@ test("the daemon must confirm the approved digest", async (t) => {
 test("local tags cannot move past an expected immutable ID", async (t) => {
   const { load } = fixture(t, {
     mode: "local_dev",
-    localTrustedImages: { ...local.localTrustedImages, "sandbox-agy": { tag: "agy:local", expectedImageId: imageId } },
+    localTrustedImages: { "sandbox-base": { tag: "base:local", expectedImageId: `sha256:${probe}` } },
   });
-  assert.equal(failure(await load().sandbox(agy)), "image_digest_mismatch");
+  assert.equal(failure(await load().sandbox(localSandbox)), "image_digest_mismatch");
 });
-test("an agy tag resolving to a strict class never grants exceptions", async (t) => {
-  const { routes, load } = fixture(t, local);
-  routes["/images/codex%3Alocal/json"] = { Id: agyId };
-  assert.equal(failure(await load().sandbox(agy)), "policy_violation");
-});
-const agyImage = `example/agy@sha256:${"f".repeat(64)}`;
-const agyManifest: ImageClassPolicy = {
-  mode: "manifest",
-  approvedDigests: { ...manifest.approvedDigests, "sandbox-agy": [agyImage] },
-};
-test("manifest agy cannot share a resolved ID with a strict image", async (t) => {
-  const { routes, load } = fixture(t, agyManifest);
-  routes[`/images/${encodeURIComponent(agyImage)}/json`] = { Id: imageId, RepoDigests: [agyImage] };
-  assert.equal(failure(await load().sandbox({ ...agy, image: agyImage })), "policy_violation");
-});
-test("a missing strict manifest is allowed unless agy itself reports its digest", async (t) => {
-  const { routes, load } = fixture(t, agyManifest);
-  delete routes[`/images/${encodeURIComponent(image)}/json`];
-  const repoDigests = [agyImage];
-  routes[`/images/${encodeURIComponent(agyImage)}/json`] = { Id: agyId, RepoDigests: repoDigests };
-  const translator = load();
-  const spec = { ...agy, image: agyImage };
-  assert.equal(success(await translator.sandbox(spec)).Image, agyId);
-  repoDigests.push(`mirror/${image}`);
-  assert.equal(failure(await translator.sandbox(spec)), "policy_violation");
-});
-test("a malformed strict image inspection is not a missing manifest", async (t) => {
-  const { routes, load } = fixture(t, agyManifest);
-  routes[`/images/${encodeURIComponent(agyImage)}/json`] = { Id: agyId, RepoDigests: [agyImage] };
+test("a malformed image inspection is not a missing image", async (t) => {
+  const { routes, load } = fixture(t);
   routes[`/images/${encodeURIComponent(image)}/json`] = {};
-  assert.equal(failure(await load().sandbox({ ...agy, image: agyImage })), "io");
+  assert.equal(failure(await load().sandbox(sandbox)), "io");
 });
-test("AppArmor in complain mode cannot authorize the agy profile", async (t) => {
-  const { routes, options, calls } = fixture(t, local);
+// Why: the daemon's own AppArmor profile applies only while no other one is named.
+test("a host with AppArmor gets the same request", async (t) => {
+  const { routes, load } = fixture(t);
   routes["/info"] = { ID: "engine", SecurityOptions: ["name=seccomp", "name=apparmor"] };
-  const translate = success(
-    docker.dockerProfile({
-      ...options,
-      fs: { isSocket: async () => true, readdir: async () => ["agy.1"], readFile: async () => "complain" },
-    }),
-  );
-  assert.equal(failure(await translate.sandbox(agy)), "apparmor_profile_missing");
-  assert.ok(calls.every((c) => !c.path.startsWith("/containers/create")));
-});
-for (const armor of [true, false]) {
-  test(`verified agy narrows clone and only unmasks proc, AppArmor ${armor ? "enabled" : "absent"}`, async (t) => {
-    const { routes, load, home } = fixture(t, local);
-    if (armor) routes["/info"] = { ID: "engine", SecurityOptions: ["name=seccomp", "name=apparmor"] };
-    const body = success(await load().sandbox({ ...agy, workspace: "none" }));
-    assert.equal(body.Image, agyId);
-    assert.deepEqual(body.Entrypoint, [entry]);
-    const host = body.HostConfig;
-    assert.deepEqual(host.Mounts, [{ Type: "bind", Source: home, Target: "/home/sandbox", ReadOnly: false }]);
-    assert.deepEqual(host.MaskedPaths, ["/sys/devices/virtual/powercap", "/sys/firmware"]);
-    assert.deepEqual(host.ReadonlyPaths, []);
-    const effective = host.SecurityOpt[1];
-    assert.ok(effective);
-    assert.match(effective, /^seccomp=/);
-    const expected = structuredClone(basePolicy);
-    assert.ok(Array.isArray(expected.syscalls));
-    const rules: unknown[] = expected.syscalls;
-    const clone = rules.find(
-      (rule) =>
-        isRecord(rule) &&
-        Array.isArray(rule.names) &&
-        rule.names[0] === "clone" &&
-        isDeepStrictEqual(rule.args, [{ index: 0, value: 2114060288, op: "SCMP_CMP_MASKED_EQ" }]),
-    );
-    assert.ok(isRecord(clone));
-    clone.args = [{ index: 0, value: 2122448896, op: "SCMP_CMP_MASKED_EQ" }];
-    const { exceptions } = readFixture(join(profileDir, "profile.json"));
-    assert.ok(isRecord(exceptions) && Array.isArray(exceptions["sandbox-agy"]));
-    for (const rule of exceptions["sandbox-agy"])
-      if (isRecord(rule) && isRecord(rule.seccompAllow)) rules.push({ ...rule.seccompAllow, action: "SCMP_ACT_ALLOW" });
-    assert.deepEqual(JSON.parse(effective.slice(8)), expected);
-    assert.deepEqual(host.SecurityOpt.slice(2), armor ? ["apparmor=sandbox-agy"] : []);
-  });
-}
-test("a class-specific token needs scanning and never enters ownership labels", async (t) => {
-  const { load, project } = fixture(t, local);
-  mkdirSync(join(project, "runs/run/home/task"), { recursive: true, mode: 0o700 });
-  const body = success(
-    await load().sandbox({
-      ...sandbox,
-      provider: "claude",
-      profileClass: "sandbox-claude",
-      image: "claude:local",
-      authMode: "token_in_sandbox_exception",
-      outputScanner: { overlapBytes: 32, scan: () => ({ kind: "clean" }) },
-      env: { CLAUDE_CODE_OAUTH_TOKEN: "canary" },
-    }),
-  );
-  assert.deepEqual(body.Entrypoint, [rewrite]);
-  assert.deepEqual(body.Env, ["CLAUDE_CODE_OAUTH_TOKEN=canary"]);
-  assert.ok(!JSON.stringify(body.Labels).includes("canary"));
+  const body = success(await load().sandbox(sandbox));
   assert.deepEqual(body.HostConfig.SecurityOpt, ["no-new-privileges:true", security]);
 });
-test("Codex uses the rewrite helper only for the keeper and enforces the exec environment", async (t) => {
-  const { load, project } = fixture(t, local);
-  mkdirSync(join(project, "runs/run/home/task"), { recursive: true, mode: 0o700 });
-  const codex = { ...sandbox, profileClass: "sandbox-codex", provider: "codex", image: "codex:local" } as const;
-  const translate = load();
-  const argv = ["codex", "--version"];
-  const persistent = success(await translate.sandbox(codex));
-  assert.deepEqual(persistent.Entrypoint, [rewrite]);
-  const oneshot = success(await translate.sandbox({ ...codex, oneshotCommand: argv }));
+test("a run's token never enters ownership labels", async (t) => {
+  const { load } = fixture(t);
+  const body = success(await load().sandbox({ ...sandbox, env: { FACTORY_RUN_TOKEN: "canary" } }));
+  assert.deepEqual(body.Env, ["FACTORY_RUN_TOKEN=canary"]);
+  assert.ok(!JSON.stringify(body.Labels).includes("canary"));
+});
+test("a one-shot command and an exec go through the entrypoint with an allowlisted environment", async (t) => {
+  const translate = fixture(t).load();
+  const argv = ["node", "--version"];
+  const oneshot = success(await translate.sandbox({ ...sandbox, oneshotCommand: argv }));
   assert.deepEqual(oneshot.Entrypoint, [entry]);
   assert.deepEqual(oneshot.Cmd, argv);
 
@@ -562,9 +464,8 @@ test("Codex uses the rewrite helper only for the keeper and enforces the exec en
     context: {
       kind: "sandbox",
       scope,
-      profileClass: codex.profileClass,
-      provider: codex.provider,
-      authMode: "native_isolated",
+      profileClass: sandbox.profileClass,
+      provider: sandbox.provider,
       hasOutputScanner: false,
     },
   };
@@ -672,11 +573,21 @@ test("uncloneable nested inputs return a typed error before transport", async (t
   assert.equal(calls.length, 0);
 });
 
-test("unknown fields in unselected class entries cannot weaken local trust", (t) => {
+test("an image policy cannot hold unknown fields or trust another class of image", (t) => {
   const { options } = fixture(t, local);
-  const policy = structuredClone(local);
-  Object.assign(policy.localTrustedImages["sandbox-codex"], { expectedId: imageId });
-  assert.equal(failure(docker.dockerProfile({ ...options, imagePolicy: policy })), "invalid_spec");
+  const entry = { tag: "base:local" };
+  for (const localTrustedImages of [
+    { "sandbox-base": { ...entry, expectedId: imageId } },
+    { "sandbox-base": entry, "sandbox-claude": { tag: "claude:local" } },
+    { "sandbox-claude": entry },
+  ]) {
+    const imagePolicy = structuredClone(local);
+    Object.assign(imagePolicy, { localTrustedImages });
+    assert.equal(failure(docker.dockerProfile({ ...options, imagePolicy })), "invalid_spec");
+  }
+  const imagePolicy = structuredClone(manifest);
+  Object.assign(imagePolicy, { approvedDigests: { "sandbox-base": [image], "sandbox-codex": [] } });
+  assert.equal(failure(docker.dockerProfile({ ...options, imagePolicy })), "invalid_spec");
 });
 
 test("scanner inspection cannot change the approved environment", async (t) => {
@@ -703,8 +614,8 @@ test("inspecting a scanner cannot switch the image after approval", async (t) =>
       return () => ({ kind: "clean" as const });
     }
   }
-  const input = { ...agy, outputScanner: new Scanner() };
+  const input = { ...localSandbox, outputScanner: new Scanner() };
   const { load: localProfile, routes } = fixture(t, local);
   routes["/images/other%3Alocal/json"] = { Id: `sha256:${probe}` };
-  assert.equal(success(await localProfile().sandbox(input)).Image, agyId);
+  assert.equal(success(await localProfile().sandbox(input)).Image, imageId);
 });
