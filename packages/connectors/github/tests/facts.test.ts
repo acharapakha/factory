@@ -106,7 +106,9 @@ const suites = (list: readonly Record<string, unknown>[], total = list.length) =
       id: i + 1,
       head_sha: SHA_B,
       status: "completed",
+      conclusion: "success",
       latest_check_runs_count: 1,
+      app: { slug: "github-actions" },
       ...suite,
     })),
   });
@@ -838,19 +840,59 @@ describe("connector-github liveFacts", () => {
   const path = `/repos/acme/widget/commits/${SHA_B}/check-suites?per_page=100`;
   const next = `<https://api.github.com/repositories/123/commits/${SHA_B}/check-suites?per_page=100&page=2>; rel="next last"`;
   const second = { id: 9, status: "in_progress" };
+  const idle = { status: "queued", conclusion: null, latest_check_runs_count: 0 };
+  const rulesPath = "/repos/acme/widget/rules/branches/main?per_page=100";
   function changing(before: Response, after: Response) {
     let reads = 0;
     return { [path]: () => (reads++ ? after : before).clone() };
   }
   for (const [label, routes, expected] of [
     ["waits for a suite without a status", { [path]: suites([{ status: null }]) }, "pending"],
+    ["ignores a suite without runs", { [path]: suites([{}, { ...idle, app: { slug: "reviewer" } }]) }, "green"],
+    ["waits for a workflow before its first job", { [path]: suites([{}, idle]) }, "pending"],
+    ["waits for a suite of nobody knows whom", { [path]: suites([{}, { ...idle, app: null }]) }, "pending"],
+    ["waits when another suite took the place", changing(suites([{}]), suites([{ id: 9 }])), "pending"],
+    ...[
+      ["nothing", undefined],
+      ["no list", {}],
+      ["no name", { required_status_checks: [{}] }],
+      ["a broken app", { required_status_checks: [{ context: "ci", integration_id: "7" }] }],
+    ].map(
+      ([what, parameters]) =>
+        [
+          `knows nothing with a rule that asks for ${what}`,
+          { [rulesPath]: json([{ type: "required_status_checks", parameters }]) },
+          "upstream_error",
+        ] as const,
+    ),
     [
-      "ignores a suite without runs",
-      { [path]: suites([{}, { status: "queued", latest_check_runs_count: 0 }]) },
-      "green",
+      "knows nothing with a protection that is no object",
+      { "/repos/acme/widget/branches/main": json({ name: "main", protection: "on" }) },
+      "upstream_error",
     ],
+    ...(
+      [
+        [{ contexts: ["ci"], checks: [{ context: "ci", app_id: -1 }] }, "green"],
+        [{ contexts: ["ci"], checks: [{ context: "ci", app_id: null }] }, "green"],
+        [{ enforcement_level: "off", contexts: [], checks: [] }, "green"],
+        [{ checks: [{ app_id: 7 }] }, "upstream_error"],
+        [{}, "upstream_error"],
+        ["all", "upstream_error"],
+      ] as const
+    ).map(
+      ([required_status_checks, result], i) =>
+        [
+          `reads classic protection ${i + 1}`,
+          { "/repos/acme/widget/branches/main": json({ name: "main", protection: { required_status_checks } }) },
+          result,
+        ] as const,
+    ),
     ["waits when a suite appears meanwhile", changing(suites([{}]), suites([{}, {}])), "pending"],
-    ["waits when a suite was completed meanwhile", changing(suites([second]), suites([{ id: 9 }])), "pending"],
+    [
+      "waits when a suite ended differently meanwhile",
+      changing(suites([{}]), suites([{ conclusion: "failure" }])),
+      "pending",
+    ],
     ["waits when a suite got more runs", changing(suites([{}]), suites([{ latest_check_runs_count: 2 }])), "pending"],
     [
       "waits for a suite on the second page",
@@ -863,6 +905,22 @@ describe("connector-github liveFacts", () => {
     ["trusts no short list", { [path]: suites([{}], 2) }, "truncated_checks"],
     ["trusts no suite of another commit", { [path]: suites([{ head_sha: SHA_A }]) }, "upstream_error"],
     ["trusts no suite without a count", { [path]: suites([{ latest_check_runs_count: "1" }]) }, "upstream_error"],
+    ["knows nothing while the host is busy", { [path]: json({}, 429) }, "upstream_error"],
+    [
+      "knows nothing while the rules can't be read",
+      { "/repos/acme/widget/rules/branches/main?per_page=100": json({}, 502) },
+      "upstream_error",
+    ],
+    [
+      "knows nothing while the branch can't be read",
+      { "/repos/acme/widget/branches/main": json({}, 500) },
+      "upstream_error",
+    ],
+    [
+      "needs no rules where the host has none",
+      { "/repos/acme/widget/rules/branches/main?per_page=100": json({}, 403) },
+      "green",
+    ],
     ["needs the permission", { [path]: json({}, 403) }, "missing_permission"],
   ] as const) {
     test(`check suites: ${label}`, async () => {
@@ -872,6 +930,27 @@ describe("connector-github liveFacts", () => {
       assert.equal(fact.status === "known" ? fact.checks.overall : fact.status === "unknown" && fact.reason, expected);
     });
   }
+
+  // Why: whoever proposes a change asks again after a hiccup, but not after a finding that stays.
+  test("a busy host is told apart from what can't be verified", async () => {
+    for (const [status, reason] of [
+      [502, "upstream_error"],
+      [429, "upstream_error"],
+      [404, null],
+      [422, null],
+    ] as const) {
+      const { host, repo } = createFactsHost(
+        fullOrgRoutes({
+          "/repos/acme/widget/git/ref/heads/main": json({}, status),
+          [`/repos/acme/widget/git/commits/${SHA_B}`]: json({}, status),
+        }),
+      );
+      const target = { repo, branch: "feat/x", headSha: SHA_B, prNumber: 42, effectClass: "merge" as const };
+      const { headIncludesBase, triggers_executor } = okValue(await host.liveFacts(target));
+      assert.deepEqual(headIncludesBase, { status: "unknown", reason: reason ?? "ancestry_unverified" });
+      assert.deepEqual(triggers_executor, { status: "unknown", reason: reason ?? "pushed_workflows_unverified" });
+    }
+  });
 
   test("a push without a proposed SHA leaves ancestry and checks unknown", async () => {
     const { host, repo } = createFactsHost(fullOrgRoutes());

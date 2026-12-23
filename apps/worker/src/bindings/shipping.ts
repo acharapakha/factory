@@ -25,6 +25,8 @@ export interface ShippingOptions {
 /** Plain texts, because the repository may be public and the ticket is not. The item's ID is a hash. */
 const titleOf = (itemId: string) => `Factory change ${itemId.slice(0, 12)}`;
 const BODY = "This change was made by the factory and approved by its owner.";
+/** The connector merges only when every check is green. The repository's rules name those that must exist. */
+const REQUIRED_CHECKS: string[] = [];
 /** The same name that the run was told to use. */
 const branchOf = (itemId: string) => `factory/${itemId}`;
 
@@ -110,6 +112,7 @@ export function shipping({
         expectedOldRevision: null,
         openPr: null,
         mergeMethod: "merge",
+        requiredChecks: REQUIRED_CHECKS,
         textVisibility: { branch: "public", title: "public", body: "public" },
         prDigest: digest([titleOf(itemId), BODY]),
         destinations: { push: destination("branch"), pr: destination("pull-request"), merge: destination("base") },
@@ -153,8 +156,7 @@ export function shipping({
         title: titleOf(change.itemId),
         body: BODY,
         mergeMethod: "merge",
-        // The connector merges only when every check is green. The repository's rules name those that must exist.
-        requiredChecks: [],
+        requiredChecks: REQUIRED_CHECKS,
         labels: summary.labels,
         provenanceDigest: summary.diffDigest,
         openPr: null,

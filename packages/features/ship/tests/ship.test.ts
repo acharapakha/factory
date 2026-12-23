@@ -232,7 +232,7 @@ test("unbound facts are named in the stored failure", async () => {
     [
       "branchHead",
       ({ store }) => {
-        store.live = { ...store.live, ref_state: { status: "unknown", reason: "timeout" } };
+        store.live = { ...store.live, ref_state: { status: "unknown", reason: "missing_permission" } };
       },
     ],
 
@@ -361,7 +361,7 @@ test("classifies both halves of a rename using policy and scope globs", async ()
 
 // Why: an already pushed branch after denial needs a CI finding and must never receive new authority.
 test("a denied merge can report red CI on the pushed head only", async () => {
-  const { store, snapshot, assess } = await fixture();
+  const { store, snapshot, assess } = await fixture({ requiredChecks: ["ci-ok"] });
   assert.ok(snapshot.operation);
   snapshot.operation.state = "needs_owner";
   snapshot.operation.mergeDenied = true;
@@ -371,14 +371,32 @@ test("a denied merge can report red CI on the pushed head only", async () => {
     checks_on_head: { status: "known", checks: { headSha: head, overall: "failed", entries: [] } },
   };
   assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "ci_failed" });
+  assert.deepEqual(store.targets.at(-1)?.requiredChecks, ["ci-ok"]);
   store.live = {
     ...store.live,
     checks_on_head: { status: "known", checks: { headSha: head, overall: "green", entries: [] } },
   };
   assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "inputs_unbound" });
-  store.live = { ...store.live, checks_on_head: { status: "unknown", reason: "timeout" } };
+  store.live = { ...store.live, checks_on_head: { status: "unknown", reason: "missing_permission" } };
   const failed = await assess();
   assert.deepEqual(store.records.get(failed.assessmentRef)?.assessment.findings[0]?.subjects, ["checks"]);
+});
+
+// Why: a verdict without facts that are only late would end the work, though nothing is wrong with it.
+test("a gate that can't read the host just now gives no verdict", async () => {
+  const late = { status: "unknown", reason: "timeout" } as const;
+  for (const [diagnosis, facts] of [
+    [false, { headIncludesBase: late }],
+    [false, { ref_state: late }],
+    [true, { checks_on_head: late }],
+  ] as const) {
+    const { store, snapshot, assess } = await fixture();
+    assert.ok(snapshot.operation);
+    if (diagnosis) Object.assign(snapshot.operation, { state: "needs_owner", mergeDenied: true });
+    store.live = { ...store.live, ...facts };
+    await assert.rejects(assess(), { code: "host_unreadable", nonRetryable: true });
+    assert.equal(store.records.size, 0);
+  }
 });
 
 // Why: the workflow cannot show a scope if evidence storage failed, or ask to approve deployment.
@@ -687,7 +705,7 @@ test("reassessment returns CI and movement reasons without granting fresh author
   store.live = {
     ...store.live,
     ref_state: { status: "known", state: "present", sha: head },
-    checks_on_head: { status: "unknown", reason: "timeout" },
+    checks_on_head: { status: "unknown", reason: "missing_permission" },
   };
   const result = await assess(request);
   assert.partialDeepStrictEqual(result, { variant: "failed", reasonCode: "inputs_unbound" });

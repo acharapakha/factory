@@ -84,7 +84,7 @@ function operationOf(record: unknown, facts: readonly StepScopeFacts[]): Operati
 const CHECKS = {
   green: "passed",
   red: "failed",
-  running: "still running",
+  running: "no result yet: one still runs, a required one is not there, or none has passed",
   missing: "not started for this commit",
 } as const;
 
@@ -107,7 +107,7 @@ function describe(op: Operation, summary: ChangeSummary, checks: StepScopeFacts[
       ? `2. Open a pull request into ${quoted(op.baseBranch)}.`
       : `2. Update pull request #${openPr} into ${quoted(op.baseBranch)}.`,
     `3. Merge it into ${quoted(op.baseBranch)} at ${op.baseRevision} (method: ${op.mergeMethod}).`,
-    `Checks before the merge: ${names.length ? `these must pass: ${names.map(quoted).join(", ")}` : "at least one must pass"}. No check may fail or still be running. Others may be skipped or neutral.`,
+    `Checks before the merge: ${names.length ? `these must pass: ${names.map(quoted).join(", ")}` : "at least one must pass"}. Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.`,
     `Checks now: ${checks ? CHECKS[checks.status] : "unknown"}.`,
     // The check before the push gets no list for any of these yet, so it can't find them.
     "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",

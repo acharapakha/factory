@@ -13,8 +13,13 @@ import {
   type VoidCause,
   widerReach,
 } from "@acharapakha/factory-domain/policy";
+import { HOST_REFUSED_MERGE, HOST_UNREADABLE } from "@acharapakha/factory-ports/code-host";
+import { unread } from "./facts.ts";
 import { move, Refusal, receipt, required, step } from "./records.ts";
 import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, Snapshot } from "./types.ts";
+
+/** A check still runs. */
+export const CI_PENDING = "ci_pending";
 
 function advance(state: AuthorizationState, event: AuthorizationEvent) {
   const result = authorize(state, event);
@@ -61,84 +66,85 @@ function matches(entry: ApprovalStepScope, facts: Snapshot["facts"]) {
   return isDeepStrictEqual(approved, planned);
 }
 
-function targetMatches(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
+/** What each fact says about the approved target. One that couldn't be read says nothing and is null. */
+function targetFacts(op: BrokerOperation, planned: Snapshot, current: Snapshot): readonly (boolean | null)[] {
   const { source } = op;
   const { live, action, facts } = current;
-  if (
-    live?.repo_visibility.status !== "known" ||
-    live.repo_visibility.defaultBranch === source.branch ||
-    live.ref_state.status !== "known" ||
-    facts.headIncludesBase !== true ||
-    !isDeepStrictEqual(facts.targetRef, planned.facts.targetRef)
-  )
-    return false;
-  if (action === "git_push") {
-    // An earlier push can land after its absence was proved. The host then refuses this one, and a probe adopts that one.
-    const landed = receipt(op, planned.facts.stepId).attempts > 0 && facts.branchHead === source.headRevision;
-    const expected = landed ? source.headRevision : source.expectedOldRevision;
-    if ((facts.branchHead ?? null) !== expected) return false;
-    if (source.openPr === null) return true;
-    if (live.pr_state.status !== "known" || planned.live?.pr_state.status !== "known") return false;
-    const { pr } = live.pr_state;
+  if (!live) return [null];
+  const { repo_visibility, ref_state, headIncludesBase, pr_state } = live;
+  // An earlier push can land after its absence was proved. The host then refuses this one, and a probe adopts that one.
+  const landed = receipt(op, planned.facts.stepId).attempts > 0 && facts.branchHead === source.headRevision;
+  const head = action === "git_push" && !landed ? source.expectedOldRevision : source.headRevision;
+  const before = planned.live?.pr_state;
+  const pull = (): boolean | null => {
+    if (action === "git_push" && source.openPr === null) return true;
+    if (pr_state.status === "unknown") return null;
+    if (action === "open_pr") return pr_state.status === "not_applicable";
+    if (pr_state.status !== "known") return false;
+    const { pr } = pr_state;
+    const merge = action === "merge";
+    const text = merge ? planned.rendered?.digest : before?.status === "known" && before.pr.representationDigest;
     return (
-      pr.prNumber === source.openPr &&
+      pr.prNumber === (merge ? op.verifiedPrNumber : source.openPr) &&
       pr.state === "open" &&
       !pr.merged &&
+      !(merge && pr.draft) &&
       pr.headRef === source.branch &&
-      pr.headSha === expected &&
+      pr.headSha === head &&
       pr.baseRef === source.baseBranch &&
       pr.baseSha === source.baseRevision &&
-      pr.representationDigest === planned.live.pr_state.pr.representationDigest
+      pr.representationDigest === text
     );
-  }
-  if (facts.branchHead !== source.headRevision) return false;
-  if (action === "open_pr") return live.pr_state.status === "not_applicable";
-  if (live.pr_state.status !== "known") return false;
-  const { pr } = live.pr_state;
-  if (
-    pr.state !== "open" ||
-    pr.merged ||
-    pr.headRef !== source.branch ||
-    pr.headSha !== source.headRevision ||
-    pr.baseRef !== source.baseBranch ||
-    pr.baseSha !== source.baseRevision
-  )
-    return false;
-  if (action === "update_pr")
-    return (
-      pr.prNumber === source.openPr &&
-      planned.live?.pr_state.status === "known" &&
-      pr.representationDigest === planned.live.pr_state.pr.representationDigest
-    );
-  return !pr.draft && pr.prNumber === op.verifiedPrNumber && pr.representationDigest === planned.rendered?.digest;
+  };
+  return [
+    isDeepStrictEqual(facts.targetRef, planned.facts.targetRef),
+    repo_visibility.status === "known" ? repo_visibility.defaultBranch !== source.branch : null,
+    ref_state.status === "known" ? (facts.branchHead ?? null) === head : null,
+    headIncludesBase.status === "known" ? facts.headIncludesBase === true : null,
+    pull(),
+  ];
 }
 
-const CI_PENDING = "ci_pending";
+/** Whether a fact that was read shows another target than the approved one. No other fact has to be known for that. */
+export function targetChanged(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
+  return targetFacts(op, planned, current).includes(false);
+}
 
 /**
- * Why a merge waits for its checks, or null if there is nothing to wait for. An answer that names more than
- * `ci_pending` goes to the workflow as `recoveryRef`, so the end of the wait can be explained.
+ * What the checks of a merge still wait for, or null if they are green or failed. A wait that needs more words than
+ * "a check runs" goes to the workflow as `recoveryRef`, so its end can be explained.
  */
-export function awaitedChecks({ source }: BrokerOperation, { facts, live }: Snapshot): string | null {
+export function awaitedChecks({ facts, live }: Snapshot): string | null {
   const fact = live?.checks_on_head;
   if (facts.action !== "merge" || !facts.checks || fact?.status !== "known") return null;
-  const { overall, entries, missingRequired = [] } = fact.checks;
-  // A new pull request has no check for some seconds. That is no result, neither a good nor a bad one.
-  if (overall === "none") return "ci_never_started";
-  if (facts.checks.status !== "running" && facts.checks.status !== "missing") return null;
-  // While others still run, a check that isn't there yet is nothing special.
-  const missing =
-    overall === "green"
-      ? source.requiredChecks.filter((name) => !entries.some((e) => e.name === name))
-      : missingRequired;
-  // The name comes from outside, and the reason has to be a plain identifier.
-  if (missing[0] !== undefined)
-    return `ci_check_missing:${missing[0].replace(/[^A-Za-z0-9._:~-]+/g, "_")}`.slice(0, 128);
-  return facts.checks.status === "running" ? CI_PENDING : null;
+  const { overall, awaited = CI_PENDING } = fact.checks;
+  return overall === "pending" || overall === "none" ? awaited : null;
 }
 
-/** The answer to an attempt that waits: nothing is reserved, and the workflow asks again. */
-export const waitRef = (reason: string) => (reason === CI_PENDING ? {} : { recoveryRef: reason });
+/** Whether what the owner approved is no longer what the step would do. */
+function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
+  const { reach } = planned.destination;
+  return {
+    targetPreconditionsMatch: targetFacts(op, planned, current).every((fact) => fact === true),
+    digestMatches: current.facts.finalRepresentationDigest === planned.facts.finalRepresentationDigest,
+    audienceMatches:
+      current.facts.audience === planned.facts.audience && widerReach(current.destination.reach, reach) === reach,
+  };
+}
+
+/**
+ * Whether a refused write may be asked for again under the same approval, and what for. The connector's own refusals
+ * came before anything was sent. The host's refusal has no reason we could trust, so only awaited checks explain it.
+ */
+export function waitAfterRefusal(op: BrokerOperation, planned: Snapshot, current: Snapshot, reason: string) {
+  if (targetChanged(op, planned, current)) return null;
+  if (unread(current, planned)) return HOST_UNREADABLE;
+  if (Object.values(changes(op, planned, current)).includes(false)) return null;
+  const awaited = awaitedChecks(current);
+  if (awaited || reason === HOST_REFUSED_MERGE) return awaited;
+  if (reason === HOST_UNREADABLE) return reason;
+  return current.facts.checks?.status === "green" ? CI_PENDING : null;
+}
 
 /** Gate approval is compulsory even where the per-effect minimum is lower. */
 export function check(
@@ -174,13 +180,10 @@ export function check(
   }
   if (auth.tag !== "rechecking") throw new Refusal("authorization_incomplete");
 
-  const targetPreconditionsMatch = targetMatches(op, planned, current);
-  const digestMatches = current.facts.finalRepresentationDigest === finalRepresentationDigest;
-  const audienceMatches =
-    current.facts.audience === planned.facts.audience &&
-    widerReach(current.destination.reach, planned.destination.reach) === planned.destination.reach;
+  const same = changes(op, planned, current);
+  const { targetPreconditionsMatch, digestMatches, audienceMatches } = same;
   const conditionsSatisfied = action !== "merge" || current.facts.checks?.status === "green";
-  const changed = !targetPreconditionsMatch || !digestMatches || !audienceMatches;
+  const changed = Object.values(same).includes(false);
   const result =
     access.revocationClear !== true
       ? "denied"
@@ -210,7 +213,7 @@ export function check(
   const event = finalCheckEvent(auth, final);
   // The workflow waits for running checks before making another attempt.
   if (event.type === "final_check_condition_unmet") {
-    const awaited = awaitedChecks(op, current);
+    const awaited = awaitedChecks(current);
     if (awaited) return awaited;
   }
   attempt.authorization = advance(auth, event);

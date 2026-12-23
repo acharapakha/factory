@@ -5,9 +5,10 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { githubCodeHost } from "@acharapakha/factory-connectors/github";
+import { githubCodeHost, judgeChecks } from "@acharapakha/factory-connectors/github";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type {
+  CheckEntry,
   ChecksOnHeadFact,
   CodeHost,
   CodeHostError,
@@ -107,24 +108,25 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
     digest({ head: pr.head, base: pr.base, title: pr.title, body: pr.body });
 
   /** Each reading of a pushed commit brings its checks one step closer to green. */
-  const checksOf = (sha: string): ChecksOnHeadFact => {
+  const checksOf = (sha: string, requiredChecks: readonly string[] = []): ChecksOnHeadFact => {
     const left = change((remote) => {
       const now = remote.pending[sha];
       if (now) remote.pending[sha] = now - 1;
       return now;
     });
     if (left === undefined) return { status: "unknown", reason: "unverified_404" };
-    const entry =
-      left > 0
-        ? ({ status: "in_progress", conclusion: null } as const)
-        : ({ status: "completed", conclusion: "success" } as const);
+    const runs = left > 0;
+    const entries: CheckEntry[] = [
+      {
+        name: CHECK,
+        kind: "check_run",
+        ...(runs ? { status: "in_progress", conclusion: null } : { status: "completed", conclusion: "success" }),
+      },
+    ];
+    const required = requiredChecks.map((name) => ({ name, mustSucceed: true }));
     return {
       status: "known",
-      checks: {
-        headSha: sha,
-        overall: left > 0 ? "pending" : "green",
-        entries: [{ name: CHECK, kind: "check_run", ...entry }],
-      },
+      checks: { headSha: sha, entries, ...judgeChecks({ entries, suites: [], required, settled: true }) },
     };
   };
 
@@ -182,7 +184,8 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
     manifest: github.manifest,
     render: github.render,
 
-    async liveFacts({ repo: asked, branch, baseBranch = repo.defaultBranch, headSha, prNumber, pushedCommitTree }) {
+    async liveFacts({ repo: asked, branch, baseBranch = repo.defaultBranch, headSha, prNumber, ...more }) {
+      const { pushedCommitTree, requiredChecks } = more;
       if (!known(asked)) return notHere;
       const [sha, baseSha, pull] = await Promise.all([tip(branch), tip(baseBranch), livePull(prNumber)]);
       // A commit that isn't here yet is looked up in the caller's checked copy, as the real connector does.
@@ -211,7 +214,7 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
           ref_state:
             sha === undefined ? { status: "known", state: "absent" } : { status: "known", state: "present", sha },
           branch_protection: { status: "unknown", reason: "missing_permission" },
-          checks_on_head: headSha === undefined ? { status: "not_applicable" } : checksOf(headSha),
+          checks_on_head: headSha === undefined ? { status: "not_applicable" } : checksOf(headSha, requiredChecks),
           pr_state: pull === undefined ? { status: "not_applicable" } : { status: "known", pr: pull },
           headIncludesBase:
             headSha === undefined || baseSha === undefined || ancestry === undefined
@@ -295,10 +298,14 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
       });
       if (wrong) return unmet(wrong.expected, wrong.actual);
       if (pull.baseSha !== expectedBaseSha) return unmet(expectedBaseSha, pull.baseSha);
-      const checks = checksOf(expectedHeadSha);
-      if (checks.status !== "known" || checks.checks.overall !== "green") return unmet("green", "not green");
-      const missing = request.requiredChecksOnHead.find((name) => name !== CHECK);
-      if (missing !== undefined) return unmet(`check ${missing}`, "absent");
+      const checks = checksOf(expectedHeadSha, request.requiredChecksOnHead);
+      if (checks.status !== "known" || checks.checks.overall !== "green")
+        return fail({
+          kind: "precondition_failed",
+          reason: "ci_not_green_on_head",
+          expected: "green",
+          actual: "not green",
+        });
 
       const tree = await git(repository, "merge-tree", "--write-tree", expectedBaseSha, expectedHeadSha);
       if (tree === undefined || mergeMethod === "rebase")

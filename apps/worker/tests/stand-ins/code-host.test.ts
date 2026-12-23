@@ -101,6 +101,9 @@ test("a change is pushed, waits for its checks and is merged, once", async () =>
     seen.push(checks.status === "known" ? checks.checks.overall : checks.status);
   }
   assert.deepEqual(seen, ["pending", "green"]);
+  const more = await open().liveFacts({ repo, branch, headSha: head, effectClass: "merge", requiredChecks: ["other"] });
+  const { checks_on_head: checks } = value(more);
+  assert.equal(checks.status === "known" && checks.checks.awaited, "ci_check_missing:other");
 
   const receipt = value(await merge(open()));
   const remote = join(folder, "repository.git");

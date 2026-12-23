@@ -24,6 +24,7 @@ export const EFFECT_STEP_EVENTS = [
   "dispatch_started",
   "call_succeeded",
   "call_failed_definitely",
+  "call_never_left",
   "call_ambiguous",
   "reconcile_started",
   "probe_present_matching",
@@ -52,6 +53,7 @@ export type EffectStepTransitionId =
   | "proposed.final_check_denied.denied"
   | "authorized.dispatch_started.dispatching"
   | "dispatching.call_succeeded.observed"
+  | "dispatching.call_never_left.proposed"
   | "dispatching.call_failed_definitely.proposed"
   | "dispatching.call_failed_definitely.needs_owner"
   | "dispatching.call_ambiguous.uncertain"
@@ -124,6 +126,9 @@ export function effectStepStep(
     case "dispatching":
       if (type === "call_succeeded") {
         return { id: "dispatching.call_succeeded.observed", to: "observed" };
+      }
+      if (type === "call_never_left") {
+        return { id: "dispatching.call_never_left.proposed", to: "proposed" };
       }
       if (type === "call_failed_definitely") {
         if (guard("within_retry_budget")) return { id: "dispatching.call_failed_definitely.proposed", to: "proposed" };

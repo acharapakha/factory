@@ -33,8 +33,9 @@ import {
   stepScopeDigest,
   unanswered,
 } from "./decisions.ts";
-import { NOTHING_TO_SHIP, orFailure, orNull } from "./io.ts";
+import { HOST_UNREADABLE, NOTHING_TO_SHIP, orFailure, orNull } from "./io.ts";
 import type { ItemRun } from "./item-run.ts";
+import { type EndReason, reported } from "./reasons.ts";
 
 /** A void sends the operation back to the gate with fresh facts; at this many the owner has to look. */
 const MAX_VOIDS = 3;
@@ -76,7 +77,8 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
     if (problem !== null) return leave(run, "plan_refused", escalated(problem, operationKey));
     move(run, "ship_planned");
 
-    const proposed: ProposalReceipt | null = await run.during(orNull(run.call.proposeEffect(proposal)));
+    const proposed: ProposalReceipt | Unread | null = await patiently(run, () => run.call.proposeEffect(proposal));
+    if (proposed === HOST_UNREADABLE) return leave(run, "gate_unusable", escalated("host_unreadable", operationKey));
     const allowed = proposed?.disposition === "allowed" || proposed?.disposition === "approval_pending";
     if (!allowed || proposed.operationId === undefined) {
       return leave(run, "gate_unusable", escalated("proposal_not_allowed", proposed?.proposalId ?? operationKey));
@@ -84,6 +86,7 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
 
     const previousApprovalId = state.usedApprovals.findLast((used) => used.operationKey === operationKey)?.approvalId;
     const verdict = await assessGate(run, scope, operationKey, previousApprovalId);
+    if (verdict === HOST_UNREADABLE) return leave(run, "gate_unusable", escalated("host_unreadable", operationKey));
     if (verdict === null) return leave(run, "gate_unusable", escalated("gate_not_assessed", operationKey));
     const decision = gateDecision(verdict, proposal);
     if (decision.next === "leave") {
@@ -162,18 +165,33 @@ function leave(run: ItemRun, event: ShipEvent, exit: GateExit): GateExit {
   return exit;
 }
 
-const escalated = (reason: string, findingId: Id): GateExit => ({ result: "escalated", findingId, reason });
+const escalated = (reason: EndReason, findingId: Id): GateExit => ({ result: "escalated", findingId, reason });
+
+type Unread = typeof HOST_UNREADABLE;
+
+/**
+ * The call's answer, or null when it failed for good. A busy code host says nothing about the change, so the question
+ * is put again every minute, as long as a step would wait for it.
+ */
+async function patiently<T>(run: ItemRun, call: () => Promise<T>): Promise<T | Unread | null> {
+  for (const until = now() + CI_WAIT.maxMs; ; ) {
+    const asked = await run.during(orFailure(call()));
+    if ("answer" in asked) return asked.answer;
+    if (asked.failure !== HOST_UNREADABLE) return null;
+    if (now() >= until) return HOST_UNREADABLE;
+    await run.waitUntil(() => false, CI_WAIT.pollMs);
+    await run.running();
+  }
+}
 
 const assessGate = (run: ItemRun, scope: Scope, operationKey: Id, previousApprovalId: Id | undefined) =>
-  run.during(
-    orNull(
-      run.call.assessGate({
-        gateKind: "ship",
-        scope,
-        operationKey,
-        ...(previousApprovalId === undefined ? {} : { previousApprovalId }),
-      }),
-    ),
+  patiently(run, () =>
+    run.call.assessGate({
+      gateKind: "ship",
+      scope,
+      operationKey,
+      ...(previousApprovalId === undefined ? {} : { previousApprovalId }),
+    }),
   );
 
 interface Authority {
@@ -193,7 +211,7 @@ async function dispatchAll(
   const { operationId, approvalId } = authority;
   const { operationKey } = proposal;
   const planned = planOperation(effectIntent(proposal), null);
-  if (!planned.ok) return leave(run, "operation_stopped", escalated(planned.error.problem, approvalId));
+  if (!planned.ok) return leave(run, "operation_stopped", escalated(`ship_plan_${planned.error.problem}`, approvalId));
   let plan: OperationPlan = planned.value;
   state.operation = plan;
   /** Applies one event and gives the time of the next probe, if the machine asks for one. */
@@ -219,8 +237,8 @@ async function dispatchAll(
       : leave(run, "approval_lost", escalated("approval_lost_midway", approvalId));
   };
 
-  // Why the last answer about CI was no result. The broker names it only when no check exists at all.
-  let noCi: Id | undefined;
+  // What the last answer waited for. The broker names it unless a check simply still runs.
+  let awaited: Id | undefined;
   for (let next = nextStep(plan); next !== "done"; next = nextStep(plan)) {
     if (next === "blocked") return leave(run, "operation_stopped", escalated(`operation_${plan.tag}`, approvalId));
     // A pause holds the next step back, but not what a void means for the stage.
@@ -230,7 +248,7 @@ async function dispatchAll(
     const targetRef = proposal.steps.find((step) => step.stepId === stepId)?.targetRef;
     if (state.approval?.state !== "approved" || digest === undefined || targetRef === undefined) return lost();
     if (state.ciWaitUntil !== null && now() >= state.ciWaitUntil) {
-      return leave(run, "wait_exhausted", escalated(noCi ?? "ci_wait_exhausted", approvalId));
+      return leave(run, "wait_exhausted", escalated(awaited ? reported(awaited) : "ci_wait_exhausted", approvalId));
     }
     // Not `during`: a cancel must not leave between the dispatch and what is known of it.
     const dispatched = await orFailure(
@@ -251,11 +269,11 @@ async function dispatchAll(
       return leave(run, "operation_stopped", escalated(`dispatch_${failure}`, approvalId));
     }
     const receipt = answer.receiptState;
-    if (stepId === mergeStepId && receipt === "proposed") {
-      // Nothing was sent: CI has not finished. The same approval is asked for again until it has.
+    if (receipt === "proposed") {
+      // Nothing was sent: CI has not finished, or the host could not be read. The step is asked for again.
       apply(stepId, { type: "final_check_reassessment_required" });
       move(run, "ci_pending");
-      noCi = answer.recoveryRef;
+      awaited = answer.recoveryRef;
       const until = state.ciWaitUntil ?? ((now() + CI_WAIT.maxMs) as Instant);
       await run.waitsForCi(until);
       const wait = Math.min(CI_WAIT.pollMs, until - now());
@@ -266,7 +284,8 @@ async function dispatchAll(
     if (stepId === mergeStepId && receipt === "denied") {
       // The receipt has no reason, so the gate is asked what changed since the approval.
       move(run, "merge_denied");
-      const verdict = await assessGate(run, scope, operationKey, approvalId);
+      const assessed = await assessGate(run, scope, operationKey, approvalId);
+      const verdict = assessed === HOST_UNREADABLE ? null : assessed;
       const reason = verdict?.variant === "failed" ? verdict.reasonCode : null;
       apply(stepId, { type: reason === "ci_failed" ? "final_check_condition_unmet" : "final_check_denied" });
       if (verdict !== null && (reason === "ci_failed" || reason === "head_moved")) {
@@ -275,7 +294,10 @@ async function dispatchAll(
           return leave(run, reason === "ci_failed" ? "ci_failed" : "target_moved", decision.exit);
         }
       }
-      return leave(run, "denial_stands", escalated(reason ?? `operation_${plan.tag}`, approvalId));
+      // The assessment found nothing that explains it, so the host's or the project's rules refused it.
+      const unexplained = verdict !== null && (reason === null || reason === "inputs_unbound");
+      const why = assessed === HOST_UNREADABLE ? "host_unreadable" : (reason ?? "gate_not_assessed");
+      return leave(run, "denial_stands", escalated(unexplained ? "merge_refused" : why, approvalId));
     }
     const events = dispatchEvents(receipt, now());
     if (events.length === 0)

@@ -92,7 +92,7 @@ function workText(work: Work, reason: Partial<Reason>, approvals: readonly strin
     ...(reason.ciWaitUntil === undefined
       ? []
       : [
-          `Shipping: waiting for the checks until ${minute(reason.ciWaitUntil)}. The change is merged when they are green. If they fail or take longer, nothing is merged and the item ends.`,
+          `Shipping: waiting for the checks or for the code host until ${minute(reason.ciWaitUntil)}. The change is merged when they are green. If they fail or take longer, nothing is merged and the item ends.`,
         ]),
     `Stage: ${stage ? `${stage.stageId} (${stateLabel(stage.state)}, traversal ${stage.traversalSeq})` : "Unknown"}`,
     ...taskLines,

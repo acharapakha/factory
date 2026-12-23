@@ -34,6 +34,14 @@ test("a definite failure retries within three attempts and goes to the owner on 
   });
 });
 
+// Why: the budget limits calls to the host. A call that never left must not use it up, however often that happens.
+test("a call that never left spends no attempt", () => {
+  const unsent = [...failOnce.slice(0, 2), { type: "call_never_left" }] as const;
+  const { state, effects } = step(fresh, [...failOnce, ...unsent, ...unsent, ...unsent]);
+  assert.deepEqual(state, { tag: "proposed", stepKey: "push", attempts: 1, applied: "not_applied" });
+  assert.deepEqual(effects.at(-1), { type: "release_authority", stepKey: "push" });
+});
+
 const reconciling = step(fresh, [
   { type: "final_check_allowed" },
   { type: "dispatch_started", at: T0 },

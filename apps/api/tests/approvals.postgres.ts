@@ -532,7 +532,7 @@ test("the inbox and the card show what an approval would push and merge", async 
     `1. Push commit ${head} to the branch "work/topic" of org/repo.`,
     '2. Open a pull request into "main".',
     `3. Merge it into "main" at ${base} (method: squash).`,
-    'Checks before the merge: these must pass: "test". No check may fail or still be running. Others may be skipped or neutral.',
+    'Checks before the merge: these must pass: "test". Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.',
     "Checks now: passed.",
     "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
     "No second agent checked this change. Only you and the repository's checks stand before the merge.",
@@ -754,7 +754,7 @@ test("the card states the weaker rule when no check is named", async (t) => {
   const { consequences } = await as("owner").getApproval(approvalId);
   assert.match(
     consequences.approve,
-    /^Checks before the merge: at least one must pass\. No check may fail or still be running\. Others may be skipped or neutral\.$/m,
+    /^Checks before the merge: at least one must pass\. Every check that the target branch requires must be there\. No check may fail or still be running\. Others may be skipped or neutral\.$/m,
   );
 });
 

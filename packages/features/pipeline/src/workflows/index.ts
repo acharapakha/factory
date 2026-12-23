@@ -2,6 +2,7 @@
 
 /** The pure choices behind the workflow. A namespace, so the worker registers none of them as a workflow. */
 export * as decisions from "./decisions.ts";
+export { END_REASONS } from "./reasons.ts";
 export {
   type Approval,
   type ShipPhase,

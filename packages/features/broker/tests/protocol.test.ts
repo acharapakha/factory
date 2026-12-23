@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ActivityContractError } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import type { CheckEntry } from "@acharapakha/factory-ports/code-host";
 import { fixture, head, old } from "./fakes.ts";
 
 async function beforeMerge() {
@@ -53,30 +52,18 @@ test("widening reach voids an approval on dispatch or proposal refresh", async (
   for (const refresh of [false, true]) {
     const f = fixture();
     await f.ready();
-    f.remote.facts.triggers_executor = { status: "unknown", reason: "timeout" };
+    const job = {
+      workflowPath: ".github/workflows/ci.yml",
+      jobId: "ci",
+      event: "push",
+      source: "pushed" as const,
+      runsOn: ["self-hosted"],
+    };
+    f.remote.facts.triggers_executor = { status: "known", triggeredJobs: [job] };
     if (refresh) await f.propose();
     assert.equal((await f.dispatch(f.request())).receiptState, "denied");
     assert.equal(f.store.grant?.state.tag, "voided");
     assert.equal(f.sends.length, 0);
-  }
-});
-
-// Aggregate success alone cannot establish that every required job passed.
-test("green requires completed success for every required entry", async () => {
-  const pass: CheckEntry = { name: "test", kind: "check_run", status: "completed", conclusion: "success" };
-  for (const [entries, expected] of [
-    [[], "proposed"],
-    [[{ ...pass, name: "lint" }], "proposed"],
-    [[{ ...pass, conclusion: "skipped" }], "denied"],
-    [[pass, { ...pass, conclusion: "failure" }], "denied"],
-    [[pass, { ...pass, conclusion: "skipped" }], "denied"],
-    [[pass, { ...pass, status: "queued", conclusion: null }], "proposed"],
-    [[pass, { ...pass, status: "in_progress", conclusion: "pending" }], "proposed"],
-  ] as const) {
-    const f = await beforeMerge();
-    f.remote.facts.checks_on_head = { status: "known", checks: { headSha: head, overall: "green", entries } };
-    assert.equal((await f.dispatch(f.request("merge"))).receiptState, expected);
-    assert.equal(f.sends.length, 2);
   }
 });
 
@@ -274,25 +261,6 @@ test("unlisted errors retain the use even after the response is lost", async () 
   assert.ok("variant" in proof && proof.variant === "present_matching");
   assert.equal(f.store.grant?.rows[0]?.state, "consumed");
   assert.equal(f.sends.length, 1);
-});
-
-// Even an empty list of required names cannot turn an empty or skipped suite green.
-test("a merge needs evidence of at least one successful job", async () => {
-  const f = fixture();
-  f.store.source.requiredChecks = [];
-  await f.ready();
-  await f.send("push");
-  await f.send("pr");
-  f.remote.facts.checks_on_head = {
-    status: "known",
-    checks: {
-      headSha: head,
-      overall: "green",
-      entries: [{ name: "optional", kind: "check_run", status: "completed", conclusion: "skipped" }],
-    },
-  };
-  assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied");
-  assert.equal(f.sends.length, 2);
 });
 
 // The database keeps one row for each step of an approval, so a second attempt must take the released one again.

@@ -274,6 +274,7 @@ export function fixture(existing = false) {
             checks: {
               headSha: remote.checksHead,
               overall: remote.ci,
+              ...(remote.ci === "none" ? { awaited: "ci_never_started" } : {}),
               entries:
                 remote.ci === "none"
                   ? []

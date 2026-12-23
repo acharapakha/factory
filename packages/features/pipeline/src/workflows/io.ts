@@ -9,6 +9,8 @@ type Activity<N extends ActivityName> = AllActivities[N];
 
 /** What a call answers about a revision that is gone; from the ship plan it means that there is no head to ship. */
 export const NOTHING_TO_SHIP = "stale_revision";
+/** The facts of the code host could not be read just now, and nothing was decided without them. */
+export const HOST_UNREADABLE = "host_unreadable";
 /** Answers that another attempt cannot change. */
 const FINAL = [
   "invalid_request",
@@ -19,6 +21,7 @@ const FINAL = [
   "project_required",
   "unroutable",
   NOTHING_TO_SHIP,
+  HOST_UNREADABLE,
   "runtime_revoked",
   "MIGRATION_REQUIRED",
   "AUTH_ISOLATION_UNSUPPORTED",
