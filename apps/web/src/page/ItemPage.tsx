@@ -1,5 +1,5 @@
 import { Button } from "@astryxdesign/core/Button";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { ApprovalDetail, Board, Change, OpenApproval } from "../reads.ts";
 import { commandFor } from "./commands.ts";
 import { useApproval } from "./connection.ts";
@@ -27,16 +27,36 @@ function Command({ command, label }: { readonly command: string | undefined; rea
   );
 }
 
+/**
+ * A line of the factory that quotes a text of several lines. Each of these begins a new one here, after the written-out
+ * end of the one before. It stands behind an edge, so it never looks like a line of the factory.
+ */
+function Quoted({ text }: { readonly text: string }) {
+  // Two backslashes are one that was in the text, so an `n` after them ends no line.
+  const [first, ...others] = text.split(/(?<=(?<!\\)(?:\\\\)*\\n)/);
+  return (
+    <>
+      {first}
+      {others.map((part, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: the parts never change places
+        <span key={index} className="part">
+          {part}
+        </span>
+      ))}
+    </>
+  );
+}
+
 interface Row extends DiffLine {
   readonly id?: string;
 }
 /** Text that others wrote. Each line is a block of its own, so the rest of a long one never looks like the next. */
-const Lines = ({ rows }: { readonly rows: readonly Row[] }) => (
-  <div className="lines">
+const Lines = ({ rows, parts }: { readonly rows: readonly Row[]; readonly parts?: boolean }) => (
+  <div className={parts ? "lines prose" : "lines"}>
     {rows.map(({ text, sign, file, id }, index) => (
       // biome-ignore lint/suspicious/noArrayIndexKey: the lines never change places
       <div key={index} id={id} data-sign={sign} data-file={file}>
-        {text || " "}
+        {parts ? <Quoted text={text} /> : text || " "}
       </div>
     ))}
   </div>
@@ -92,9 +112,9 @@ const ExactChange = memo(({ change, itemId, request }: { readonly change: Change
       )}
       {writtenOut > 0 && (
         <p>
-          Hidden signs, and bytes that are no text, are written out in {writtenOut}{" "}
+          Hidden characters, and bytes that are no text, are written out in {writtenOut}{" "}
           {writtenOut === 1 ? "line" : "lines"}. Such a line starts with <code>!</code>. There <code>\t</code>,{" "}
-          <code>\r</code>, <code>{"\\u{202e}"}</code> and <code>{"\\x{ff}"}</code> stand for such signs, and{" "}
+          <code>\r</code>, <code>{"\\u{202e}"}</code> and <code>{"\\x{ff}"}</code> stand for such characters, and{" "}
           <code>{"\\\\"}</code> for one backslash.
         </p>
       )}
@@ -154,7 +174,7 @@ const Request = memo(({ detail }: { readonly detail: ApprovalDetail }) => {
       <OpenPoints would={would} />
       <h4>Approving would</h4>
       {untrusted && <p>Parts of this come from the ticket and the agent. They stand in quotes.</p>}
-      <Lines rows={would.map((text) => ({ text, ...(isOpenPoint(text) && { sign: "!" }) }))} />
+      <Lines parts rows={would.map((text) => ({ text, ...(isOpenPoint(text) && { sign: "!" }) }))} />
       <details>
         <summary>Steps and evidence</summary>
         <Lines
@@ -215,11 +235,17 @@ interface ApprovalProps extends Place {
   readonly approval: OpenApproval;
   readonly projectId: string;
   readonly fresh: boolean;
-  readonly now: number;
+  /** Called with the digest of the change, once it was read. */
+  readonly onChange: (request: string, digest: string) => void;
 }
-function Approval({ approval, projectId, itemId, request, fresh, now }: ApprovalProps) {
-  const { approvalId, createdAt, decidable } = approval;
+function Approval({ approval, projectId, itemId, request, fresh, onChange }: ApprovalProps) {
+  const { approvalId, scopeDigest, decidable } = approval;
   const asked = useApproval(approval);
+  const digest =
+    asked.state === "read" && asked.detail.change.state === "shown" ? asked.detail.change.digest : undefined;
+  useEffect(() => {
+    if (digest !== undefined) onChange(`${approvalId} ${scopeDigest}`, digest);
+  }, [approvalId, scopeDigest, digest, onChange]);
   const line: DecideProps["line"] = (verb) => commandFor(projectId, verb, approvalId);
   const title = <h2>{fresh ? "Waits for your approval" : "Waited for your approval"}</h2>;
   if (asked.state !== "read")
@@ -238,7 +264,6 @@ function Approval({ approval, projectId, itemId, request, fresh, now }: Approval
     <>
       <section>
         {title}
-        <Since word="Asked" at={createdAt} now={now} />
         <Request detail={detail} />
       </section>
       <section>
@@ -261,7 +286,7 @@ interface Props {
 }
 /** One item and its approval. The board says what still waits, and a request is shown only as long as it does. */
 export function ItemPage({ itemId, board, fresh, now }: Props) {
-  const { card, startedAt, mergedAs, open } = itemOf(board, itemId, now);
+  const { card, mergedAs, open } = itemOf(board, itemId, now);
   const { approvals, allApprovals, projectId } = board;
   const name = card?.ticket ?? itemId;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -277,6 +302,26 @@ export function ItemPage({ itemId, board, fresh, now }: Props) {
   const present = open.map(({ approvalId, scopeDigest }) => `${approvalId} ${scopeDigest}`);
   if (first === undefined && present[0] !== undefined) setFirst(present[0]);
   const gone = first !== undefined && !present.includes(first);
+  // The change of each request that was read here, by its digest.
+  const [changes, setChanges] = useState<Readonly<Record<string, string>>>({});
+  const onChange = useCallback((request: string, digest: string) => {
+    setChanges((before) => ({ ...before, [request]: digest }));
+  }, []);
+  const [before, after] = [first, present.length === 1 ? present[0] : undefined].map((key) => key && changes[key]);
+  const said =
+    before && after
+      ? before === after
+        ? " The code change is the same. Something else in the request is different."
+        : " The code change is different."
+      : "";
+  // The notice takes the focus, because what had it may be gone.
+  const notice = useRef<HTMLDivElement>(null);
+  const shows = gone && (open.length > 0 || (approvals !== null && allApprovals));
+  const requests = present.join();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each new request is told anew
+  useEffect(() => {
+    if (shows) notice.current?.focus();
+  }, [shows, requests]);
   return (
     <>
       <a href="#/">Back to the board</a>
@@ -294,8 +339,17 @@ export function ItemPage({ itemId, board, fresh, now }: Props) {
                 <Line command={commandFor(projectId, "cancel", itemId)} />
               </>
             )}
-            <Since word="Last change" at={card.at} now={now} />
-            <Since word="Started" at={startedAt} now={now} />
+            <div className="times">
+              <Since word="Started" at={card.startedAt} now={now} />
+              <Since
+                word={["delivered", "failed", "cancelled"].includes(card.state) ? "Ended" : "Last step"}
+                at={card.at}
+                now={now}
+              />
+              {open.map(({ approvalId, createdAt }) => (
+                <Since key={approvalId} word="Asked" at={createdAt} now={now} />
+              ))}
+            </div>
             <PullRequest {...card} />
             {mergedAs !== undefined && (
               <p>
@@ -308,16 +362,15 @@ export function ItemPage({ itemId, board, fresh, now }: Props) {
             This item is not among the {board.items.length} tickets that were started last, so its state is not here.
           </p>
         )}
-        <p className="quiet">All of it in words:</p>
-        <Line command={commandFor(projectId, "status", itemId)} />
       </section>
-      <div role="status">
+      <div role="status" className="notice" ref={notice} tabIndex={-1}>
         {/* That none is left is known only from an inbox that was read to its end. */}
-        {gone && (open.length > 0 || (approvals && allApprovals)) && (
+        {shows && (
           <Warning>
             {open.length === 0
               ? "The request that stood here no longer waits. Don't use its command any more."
               : "The request changed while this page was open. Below stands the new one. Read it again."}
+            {open.length > 0 && said}
           </Warning>
         )}
       </div>
@@ -332,9 +385,13 @@ export function ItemPage({ itemId, board, fresh, now }: Props) {
           request={index + 1}
           projectId={projectId}
           fresh={fresh}
-          now={now}
+          onChange={onChange}
         />
       ))}
+      <section>
+        <p className="quiet">More in the terminal:</p>
+        <Line command={commandFor(projectId, "status", itemId)} />
+      </section>
     </>
   );
 }

@@ -1,5 +1,6 @@
 // What a card says. Pure, so that the words can be read and tested without a browser.
 import type { Board, OpenApproval } from "../reads.ts";
+import { reasonText } from "./reason-text.ts";
 
 type Row = Board["items"][number];
 
@@ -25,7 +26,8 @@ export interface Card {
   readonly says: string;
   /** Whether all that the owner can do about it today is to end the item. */
   readonly onlyEnd?: boolean;
-  /** When the item last changed. */
+  readonly startedAt: string;
+  /** When the item last went a step on. An agent at work gives no sign in between. */
   readonly at?: string;
   readonly pullRequest?: { readonly label: string; readonly url?: string };
 }
@@ -76,32 +78,37 @@ function waitTold(
       return ["unknown", `Waits for something this page doesn't know: ${waitsFor?.kind}.`];
   }
   return over
-    ? ["stuck", "The time to wait for the checks is over, and nothing newer is recorded. Check that the worker runs."]
+    ? ["stuck", `The time to wait for the checks is over, and nothing newer is recorded. ${WORKER}`]
     : undefined;
 }
 
-const WORK: Readonly<Record<string, string>> = { implement: "the change", validate: "the check of the change" };
+/** What an agent does in a stage: what it does now, and what it is there for. */
+const WORK: Readonly<Record<string, readonly [string, string]>> = {
+  implement: ["works on the change", "work on the change"],
+  validate: ["checks the change", "check the change"],
+};
 
+const WORKER = "The terminal in which pnpm factory:up runs says whether the factory's worker is on.";
 const NO_ANSWER = "It can't be answered here or in the terminal yet.";
 
 function agentTold({ status: { tasks, stage } }: Row): Told {
   if (!stage) return ["unknown", "The work runs. Its present step is unknown."];
   if (stage.stageId === "ship") return ["working", "The factory prepares or ships the change."];
-  const work = WORK[stage.stageId] ?? `the step "${stage.stageId}"`;
-  if (tasks.variant === "unknown") return ["waiting", `No agent is recorded at work on ${work} yet.`];
+  const [works, work] = WORK[stage.stageId] ?? [`does the step "${stage.stageId}"`, `do the step "${stage.stageId}"`];
+  if (tasks.variant === "unknown") return ["waiting", `An agent is to ${work}. None is recorded yet.`];
   const phases = tasks.items.flatMap(({ run }) => (run ? [run.phase] : []));
   const has = (...wanted: string[]) => phases.some((phase) => wanted.includes(phase));
   if (has("awaiting_input")) return ["needs_you", `The agent has a question. ${NO_ANSWER}`, true];
   if (has("awaiting_approval")) return ["needs_you", `The agent asks for permission. ${NO_ANSWER}`, true];
   if (has("stopped"))
     return ["needs_you", "The agent's run was stopped and doesn't go on by itself. Cancel the item.", true];
-  if (has("in_turn", "idle")) return ["working", `An agent works on ${work}.`];
+  if (has("in_turn", "idle")) return ["working", `An agent ${works}.`];
   if (has("recovering")) return ["working", "The agent was interrupted. The factory tries to go on."];
   if (has("requested", "admitting", "provisioning", "attached"))
-    return ["working", `An agent is made ready to work on ${work}.`];
+    return ["working", `An agent is made ready to ${work}.`];
   if (phases.length > 0 && phases.every((phase) => ["completed", "cancelled", "failed", "superseded"].includes(phase)))
-    return ["waiting", `The last run on ${work} is over. The factory goes on by itself.`];
-  return ["unknown", `The step for ${work} is under way. What its agent does is unknown.`];
+    return ["waiting", `The last agent that was to ${work} is done. The factory goes on by itself.`];
+  return ["unknown", `An agent is to ${work}. What it does now is unknown.`];
 }
 
 function told(row: Row, now: number, approvalsKnown: boolean): Told {
@@ -112,7 +119,7 @@ function told(row: Row, now: number, approvalsKnown: boolean): Told {
     case "triaging":
     case "ready":
       return at !== undefined && now - Date.parse(at) >= BEGINS_WITHIN_MS
-        ? ["stuck", "The work has not begun. Check that the factory's worker runs."]
+        ? ["stuck", `The work has not begun. ${WORKER}`]
         : ["waiting", "The ticket is accepted. The work has not begun yet."];
     case "awaiting_type":
       return ["needs_you", "Somebody has to choose the kind of work."];
@@ -134,7 +141,7 @@ function told(row: Row, now: number, approvalsKnown: boolean): Told {
     case "closed":
       return ["delivered", ""];
     case "failed":
-      return ["failed", reason.endReason === undefined ? "The reason is unknown." : `Reason: ${reason.endReason}`];
+      return ["failed", reason.endReason === undefined ? "The reason is unknown." : reasonText(reason.endReason)];
     case "cancelled":
       return ["cancelled", ""];
     case "unknown":
@@ -151,6 +158,7 @@ function cardOf(row: Row, now: number, approvalsKnown: boolean): Card {
   return {
     itemId: status.itemId,
     ticket: ticket.key,
+    startedAt: row.startedAt,
     ...(ticket.title !== undefined && { title: ticket.title }),
     state,
     says,
@@ -177,7 +185,6 @@ export function waiting({ items, approvals }: Board): readonly OpenApproval[] {
 export interface ItemView {
   /** Absent for an item that is not in the list. */
   readonly card?: Card;
-  readonly startedAt?: string;
   readonly mergedAs?: string;
   readonly open: readonly OpenApproval[];
 }
@@ -190,11 +197,7 @@ export function itemOf(board: Board, itemId: string, now: number): ItemView {
   const card = cardOf(row, now, approvals !== null && allApprovals);
   const { pullRequest: pull } = row.progress;
   return {
-    card:
-      open.length > 0
-        ? { ...card, onlyEnd: false, state: "needs_you", says: "The change waits for your approval." }
-        : card,
-    startedAt: row.startedAt,
+    card: open.length > 0 ? { ...card, onlyEnd: false, state: "needs_you", says: "" } : card,
     ...(pull.variant === "known" && pull.mergeRevision !== undefined && { mergedAs: pull.mergeRevision }),
     open,
   };
@@ -217,7 +220,8 @@ export function viewOf(board: Board, now: number): View {
     look: of("stuck", "needs_you"),
     underWay: of("working", "waiting"),
     unknown: of("unknown"),
-    ended: of("delivered", "failed", "cancelled"),
+    // The one that ended last comes first. One without a time is last.
+    ended: of("delivered", "failed", "cancelled").toSorted((a, b) => (b.at ?? "").localeCompare(a.at ?? "")),
   };
 }
 
@@ -237,3 +241,7 @@ export function age(instant: string, now: number): string {
   if (hours < 1) return `${minutes} min ago`;
   return hours < 48 ? `${hours} h ${minutes % 60} min ago` : `${Math.floor(hours / 24)} days ago`;
 }
+
+/** Whether both are on the same day, where the browser is. */
+export const sameDay = (instant: string, now: number) =>
+  new Date(instant).toDateString() === new Date(now).toDateString();

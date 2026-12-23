@@ -284,6 +284,11 @@ main > [role="status"]:empty {
 .subjects {
   padding-left: 17px;
 }
+.times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 28px;
+}
 .command {
   display: flex;
   flex-wrap: wrap;
@@ -306,6 +311,17 @@ main > [role="status"]:empty {
   padding-left: 4ch;
   text-indent: -4ch;
   unicode-bidi: bidi-override;
+}
+/* Sentences, so a line is no longer than one can follow. */
+.lines.prose {
+  max-width: 84ch;
+}
+.part {
+  display: block;
+  margin-left: 2ch;
+  padding-left: 2ch;
+  border-left: 2px solid var(--color-border-emphasized);
+  text-indent: 0;
 }
 .lines > [data-file] {
   scroll-margin-top: 110px;
@@ -352,6 +368,8 @@ details[open] > .cards {
 
 a:focus-visible,
 h1:focus-visible,
+.notice:focus-visible,
+.field:focus-within,
 summary:focus-visible {
   outline: 3px solid var(--focus-outline-color);
   outline-offset: 3px;
@@ -359,6 +377,7 @@ summary:focus-visible {
 }
 
 .card a:focus-visible {
+  outline-offset: 0;
   outline-color: #e3b830;
 }
 

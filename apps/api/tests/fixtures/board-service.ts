@@ -186,7 +186,7 @@ function viewOf({ number, hits }: Asked, scenario: string): Approval {
   if (!diff) throw new Error("The approval fixture names no evidence");
   const { scopeDigest: _digest, ...scope } = {
     ...view.scope,
-    policyRevision: `pol-${number}${scenario === "changed" ? "-new" : ""}`,
+    policyRevision: `pol-${number}${["changed", "other-rules"].includes(scenario) ? "-new" : ""}`,
   };
   const scopeDigest = approvalScopeDigest(scope);
   const change = { ...diff, digest: digestOf(changeOf(number, scenario)) };

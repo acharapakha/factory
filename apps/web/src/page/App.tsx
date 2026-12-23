@@ -17,20 +17,29 @@ import {
   useItemId,
 } from "./parts.tsx";
 import { SignIn } from "./SignIn.tsx";
-import { type ApprovalCard, age, type Card, clock, viewOf, waiting } from "./view.ts";
+import { type ApprovalCard, age, type Card, clock, sameDay, viewOf, waiting } from "./view.ts";
 
 /** An answer older than this no longer says how it is now. */
 const FRESH_MS = 60_000;
 const TICK_MS = 5_000;
-const OLDER = "An older one can still be open.";
 
-function ItemCard({ card, word, now }: { readonly card: Card; readonly word: string; readonly now: number }) {
+/** How old the work is. That an agent is alive can't be seen here, only when the item went a step on. */
+function Lasts({ card: { startedAt, at }, now }: { readonly card: Card; readonly now: number }) {
+  return (
+    <p className="since">
+      Started <time dateTime={startedAt}>{age(startedAt, now)}</time>, last step{" "}
+      {at === undefined ? "unknown when" : <time dateTime={at}>{age(at, now)}</time>}
+    </p>
+  );
+}
+
+function ItemCard({ card, ended, now }: { readonly card: Card; readonly ended?: boolean; readonly now: number }) {
   return (
     <li className="card" data-state={card.state}>
       <StateWord state={card.state} />
       <Heading {...card} />
       {card.says && <p>{card.says}</p>}
-      <Since word={word} at={card.at} now={now} />
+      {ended ? <Since word="Ended" at={card.at} now={now} /> : <Lasts card={card} now={now} />}
       <PullRequest {...card} />
     </li>
   );
@@ -74,7 +83,7 @@ function Group({ title, none, count, cards, now }: GroupProps) {
       ) : (
         <ul className="cards">
           {cards.map((card) => (
-            <ItemCard key={card.itemId} card={card} word="Last change" now={now} />
+            <ItemCard key={card.itemId} card={card} now={now} />
           ))}
         </ul>
       )}
@@ -82,8 +91,24 @@ function Group({ title, none, count, cards, now }: GroupProps) {
   );
 }
 
-function Ended({ cards, now }: { readonly cards: readonly Card[]; readonly now: number }) {
+/** What ended today. It is said only when the end of each is known. */
+function today(cards: readonly Card[], now: number): string | undefined {
+  if (cards.some(({ at }) => at === undefined)) return undefined;
+  const count = (state: Card["state"]) =>
+    cards.filter((card) => card.state === state && card.at !== undefined && sameDay(card.at, now)).length;
+  const cancelled = count("cancelled");
+  return `Today: ${count("delivered")} delivered, ${count("failed")} failed${cancelled > 0 ? `, ${cancelled} cancelled` : ""}`;
+}
+
+interface EndedProps {
+  readonly cards: readonly Card[];
+  /** How many tickets were looked at, when there are more. */
+  readonly among: number | undefined;
+  readonly now: number;
+}
+function Ended({ cards, among, now }: EndedProps) {
   if (cards.length === 0) return null;
+  const said = today(cards, now);
   return (
     <details>
       <summary>
@@ -92,10 +117,16 @@ function Ended({ cards, now }: { readonly cards: readonly Card[]; readonly now: 
           const count = cards.filter((card) => card.state === state).length;
           return count > 0 && <StateWord key={state} state={state} count={count} />;
         })}
+        {said !== undefined && (
+          <span>
+            {said}
+            {among !== undefined && ` (of the ${among} started last)`}
+          </span>
+        )}
       </summary>
       <ul className="cards">
         {cards.map((card) => (
-          <ItemCard key={card.itemId} card={card} word="Ended" now={now} />
+          <ItemCard key={card.itemId} card={card} ended now={now} />
         ))}
       </ul>
     </details>
@@ -145,12 +176,14 @@ function Approvals({
 
 function BoardPage({ board, fresh, now }: { board: Board; fresh: boolean; now: number }) {
   const { approvals, look, underWay, unknown, ended } = viewOf(board, now);
-  const open = approvals.length;
+  const need = approvals.length + look.length;
+  // As long as the inbox isn't read to its end, there can be more.
+  const needed = board.allApprovals ? String(need) : need > 0 ? `${need}+` : "?";
   const among = `None of the ${board.items.length} tickets that were started last`;
   const count = board.older ? "?" : "0";
   useEffect(() => {
-    document.title = `${open > 0 ? `(${open}) ` : ""}Factory board`;
-  }, [open]);
+    document.title = `${needed === "0" ? "" : `(${needed}) `}Factory board`;
+  }, [needed]);
   return (
     <>
       <Approvals board={board} open={approvals} fresh={fresh} now={now} />
@@ -159,15 +192,15 @@ function BoardPage({ board, fresh, now }: { board: Board; fresh: boolean; now: n
       ) : (
         <>
           <Group
-            title="Needs a look"
-            none={board.older ? `${among} needs a look. ${OLDER}` : "No ticket is stuck or has a question."}
+            title="Needs you for something else"
+            none={board.older ? `${among} is stuck or has a question.` : "No ticket is stuck or has a question."}
             count={count}
             cards={look}
             now={now}
           />
           <Group
             title="Under way"
-            none={board.older ? `${among} is under way. ${OLDER}` : "Nothing is under way."}
+            none={board.older ? `${among} is under way.` : "Nothing is under way."}
             count={count}
             cards={underWay}
             now={now}
@@ -175,12 +208,12 @@ function BoardPage({ board, fresh, now }: { board: Board; fresh: boolean; now: n
         </>
       )}
       {unknown.length > 0 && <Group title="State unknown" none="" count="" cards={unknown} now={now} />}
-      <Ended cards={ended} now={now} />
+      <Ended cards={ended} among={board.older ? board.items.length : undefined} now={now} />
       {board.older && (
         <section>
           <p className="quiet">
-            Only the {board.items.length} tickets that were started last are here. {OLDER} This lists the same ones and
-            ends with the command for the next older ones:
+            Here are only the {board.items.length} tickets that were started last. An older one can still be open. In
+            the terminal, page by page:
           </p>
           <Line command={commandFor(board.projectId, "list")} />
         </section>
@@ -222,7 +255,7 @@ function Shown({ board, problem, now }: { board: Board; problem: Problem | undef
           <Banner
             className="old"
             status="warning"
-            title={`Old: this is how it was ${age(board.asOf, now)}`}
+            title={`${problem === "offline" || problem === "no_answer" ? "The factory stopped answering. " : ""}This is how it was at ${clock(board.asOf)}.`}
             description={problem === undefined ? "The board asks again." : PROBLEMS[problem]}
           />
         )}

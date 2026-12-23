@@ -31,7 +31,7 @@ A request for an approval is shown only while the board's last answer has it wit
 
 Every command on a page is made in `src/page/commands.ts`. It takes nothing but IDs of the contracts' form, whether they come from an answer or from the page's address, and gives no command otherwise. A file's name never gets into an address: links to files hold numbers.
 
-`src/change-text.ts` is the terminal's own file, copied, because a client app may not import another app. A test keeps the two the same.
+`src/change-text.ts` and `src/page/reason-text.ts` are the terminal's own files, copied, because a client app may not import another app. A test keeps them the same.
 
 ## Interface
 

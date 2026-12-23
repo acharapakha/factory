@@ -281,8 +281,9 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   await critical.getByText("A revert does not bring the data back.").waitFor();
   assert.equal(await page.getByText("approve appr-2").count(), 0, "a decision comes after the change was read");
   await approvals.filter({ hasText: "EX-3" }).getByText("No rule calls it critical").waitFor();
-  assert.equal(await page.title(), "(2) Factory board");
-  const look = region("Needs a look");
+  // Two approvals, two items that need the owner for something else, and one that is stuck.
+  assert.equal(await page.title(), "(5) Factory board");
+  const look = region("Needs you for something else");
   await look
     .filter({ hasText: "EX-4" })
     .getByText(/^The agent has a question\. It can't be answered here/)
@@ -290,14 +291,21 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   await look
     .getByText(/^A check failed: unit_test\. Run it again at the code host by .*\d\d:\d\d, or the item ends/)
     .waitFor();
-  await look.getByText("The work has not begun. Check that the factory's worker runs.").waitFor();
+  await look.getByText("The work has not begun. The terminal in which pnpm factory:up runs says").waitFor();
   await region("Under way").getByText("An agent works on the change.").waitFor();
   await region("State unknown").getByText("EX-9").waitFor();
   // A title is text, whatever is in it.
   await region("Under way").getByText("<img src=x onerror=alert(1)>").waitFor();
   assert.equal(await page.getByText("Move the settings page").isVisible(), false);
   await page.locator("summary").press("Enter");
-  await page.getByText("Reason: ci_failed").waitFor();
+  await page.getByText("CI failed. Nothing was merged. (ci_failed)").waitFor();
+  // The one that ended last comes first. Today's are counted, with a word about how many were looked at.
+  const ended = page.locator("details");
+  assert.match(await ended.getByRole("listitem").first().innerText(), /EX-10/);
+  await ended.getByText(/^Today: \d delivered, 0 failed \(of the 12 started last\)$/).waitFor();
+  await region("Under way")
+    .getByText(/^Started 34 min ago, last step 4 min ago$/)
+    .waitFor();
   await clean();
   await page.setViewportSize({ width: 400, height: 800 });
   assert.equal(await sidewaysScroll(page), 0);
@@ -323,12 +331,9 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   await slept.route("**/data/board", () => {});
   await slept.clock.pauseAt(Date.now() + 1_000);
   await slept.clock.setSystemTime(Date.now() + 3 * 3_600_000);
-  assert.equal(await slept.getByText(/^Old: /).count(), 0);
+  assert.equal(await slept.getByText(/^This is how it was at /).count(), 0);
   await slept.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await slept
-    .getByText("Old: this is how it was 2 h 59 min ago")
-    .or(slept.getByText(/^Old: .* 3 h 0 min/))
-    .waitFor();
+  await slept.getByText(/^This is how it was at .*\d\d:\d\d\.$/).waitFor();
   await asleep.close();
 
   await board.answers("no-inbox");
@@ -339,7 +344,7 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   await spoken.getByText("2 approvals wait for you").waitFor({ state: "attached" });
   await board.answers("all-ended");
   await spoken.getByText("0 approvals wait for you").waitFor({ state: "attached" });
-  const none = /^None of the 3 tickets that were started last is under way\. An older one can still be open\.$/;
+  const none = "None of the 3 tickets that were started last is under way.";
   await region("Under way").getByText(none).waitFor();
   assert.equal(await page.getByText("Nothing is under way.").count(), 0);
   await board.answers("empty");
@@ -420,6 +425,10 @@ test("an item shows the exact change its approval is about, and no command once 
   assert.equal(await sidewaysScroll(page), 0);
   await clean();
 
+  // The lines of the text that the change has about itself stand apart, each with its written-out end before it.
+  const parts = await page.locator(".part").allTextContents();
+  assert.ok(parts.includes("- The page shows it, with a link.\\n"));
+
   // The request is replaced while its first answer is still on its way. What stands here then belongs together.
   const late = Promise.withResolvers<void>();
   const held = Promise.withResolvers<void>();
@@ -460,6 +469,16 @@ test("an item shows the exact change its approval is about, and no command once 
   assert.equal(await copy.count(), 0);
   await page.unroute("**/data/approvals/appr-2");
   await copy.waitFor();
+
+  // Whoever is at a command when the request is replaced hears it, and whether the code is another one.
+  await copy.focus();
+  await board.answers("usual");
+  await page.getByText("Read it again. The code change is different.").waitFor();
+  assert.match(String(await page.evaluate(() => document.activeElement?.textContent)), /^The request changed while/);
+  await page.reload();
+  await copy.focus();
+  await board.answers("other-rules");
+  await page.getByText("The code change is the same. Something else in the request is different.").waitFor();
 
   // Gone from an inbox that was not read to its end is not gone.
   const gone = page.getByText("The request that stood here no longer waits.");
@@ -628,9 +647,12 @@ test("the board has words for every kind of wait that the factory gives", { time
 });
 
 // Why: the terminal and the page must show the same change alike. A client app can't import the other one's file.
-test("the page writes out hidden signs with the same code as the terminal", () => {
-  const [web, cli] = ["../src/change-text.ts", "../../cli/src/change-text.ts"].map((path) =>
-    readFileSync(join(import.meta.dirname, path), "utf8"),
-  );
-  assert.equal(web, cli);
+test("the page has the terminal's own words for a change and for a reason", () => {
+  for (const [web, cli] of [
+    ["../src/change-text.ts", "../../cli/src/change-text.ts"],
+    ["../src/page/reason-text.ts", "../../cli/src/reason-text.ts"],
+  ] as const) {
+    const [ours, theirs] = [web, cli].map((path) => readFileSync(join(import.meta.dirname, path), "utf8"));
+    assert.equal(ours, theirs, web);
+  }
 });
