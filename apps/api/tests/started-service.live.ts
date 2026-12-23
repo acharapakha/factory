@@ -164,7 +164,8 @@ test("a program's login opens approvals and no work, and nothing with the mode o
       assert.deepEqual(authorizedChoices, []);
       await assert.rejects(program.getInbox({ state: "all", limit: 10 }), denied);
     }
-    // Each of these is the owner's or a member's. With a scope meant for approvals, any of them would open.
+    // The scope for approvals must not serve these. A member may read the status, the list and the queue, so for them
+    // nothing else refuses. Spend and resume also ask for the owner.
     const commandId = "program-resumes";
     assert.ok(validateCommandId(commandId) && validateItemId(itemId));
     const resume = {
