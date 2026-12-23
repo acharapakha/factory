@@ -40,7 +40,7 @@ import {
   shipStore,
 } from "@acharapakha/factory-features/ship/activities";
 import type { loadPacks } from "@acharapakha/factory-platform/packs";
-import { type ProjectContext, readItemIntake, readReceipt } from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readItemIntake } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { type ShippingOptions, shipping } from "./shipping.ts";
 

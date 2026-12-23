@@ -14,6 +14,7 @@ tables:
   owns: [intakes]
 external:
   - { name: "@temporalio/activity", verdict: direct, reason: Final activity failures }
+  - { name: "@temporalio/testing", verdict: direct, dev: true, reason: An activity with a heartbeat in its tests }
 ---
 
 # Intake

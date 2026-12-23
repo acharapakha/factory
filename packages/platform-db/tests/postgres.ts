@@ -5644,12 +5644,24 @@ test("a project is set up by the operator alone and opens for its services only 
   await enrol(raw, worker, [[a, "member"]]);
   assert.ok((await db.resolveScope(worker, a)).ok);
   assert.equal((await db.resolveScope(worker, instance)).ok, false);
-  await assert.rejects(directory.claim(claim(a, "changed")), refused("file_changed"));
+  // Until a ticket was started the file can change. The project is closed until its setup has finished again.
+  assert.equal((await directory.claim(claim(a, "changed"))).tag, "provisioning");
+  assert.equal((await db.resolveScope(worker, a)).ok, false);
+  await raw.query("update public.projects set lifecycle=2 where id=$1", [a]);
+  await raw.query("begin");
+  await raw.query(`set local app.project_id='${a}'`);
+  await raw.query(
+    `insert into public.items_projection values ($1,'ticket','task','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+    [a],
+  );
+  await raw.query("commit");
+  await assert.rejects(directory.claim(claim(a)), refused("file_changed"));
+  await directory.claim(claim(a, "changed"));
   await raw.query(
     "update public.project_grants set state=2,revision=revision+1 where target_project_id=$1 and grant_kind=2",
     [a],
   );
-  await assert.rejects(directory.claim(claim(a)), refused("identity_closed"));
+  await assert.rejects(directory.claim(claim(a, "changed")), refused("identity_closed"));
   await raw.query("update public.projects set lifecycle=3 where id=$1", [a]);
   await assert.rejects(directory.claim(claim(a)), refused("not_available"));
   await raw.query("insert into public.projects values ($1,2,1,1)", [absent]);

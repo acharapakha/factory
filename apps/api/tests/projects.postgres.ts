@@ -43,7 +43,6 @@ import {
   recordSettingsLayer,
   revokeRuntimeRelease,
 } from "@acharapakha/factory-platform-db";
-import { migrationPlan } from "@acharapakha/factory-platform-db/migrate";
 import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { aFence, aLogicalTurn, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
@@ -730,11 +729,4 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   write("project.parallelism.max_sessions: 2");
   assert.match(await refused(), /new projectId/);
   assert.deepEqual(await rows(projectId), kept);
-
-  // A newer schema shuts out the build that the ticket needs. Without a newer one nothing is in the way.
-  const secretOf = (role: string) => ({ revealText: () => process.env[`${role.toUpperCase()}_PASSWORD`] ?? "" });
-  const database = { host: service.host, port: service.port, database: service.database, password: secretOf };
-  assert.equal(await migrationPlan().run(database), "ready");
-  const later = migrationPlan([{ tables: {}, sql: ["select 1"] }]);
-  assert.deepEqual(await later.run(database), { openTicketsNeed: "build-1" });
 });

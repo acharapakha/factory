@@ -55,3 +55,5 @@ node --test --test-reporter=tap apps/worker/tests/ship-storage/postgres.ts
 node apps/migrate/src/main.ts
 node --test apps/api/tests/projects.postgres.ts
 node --test apps/api/tests/started-service.live.ts
+# It needs the open ticket of the proofs above, and changes the schema at its end.
+node --test packages/platform-db/tests/open-tickets.postgres.ts
