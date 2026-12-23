@@ -11,6 +11,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -524,13 +525,21 @@ function linearPlugin(home: string): string | undefined {
     .find((folder) => existsSync(join(folder, ".claude-plugin/plugin.json")));
 }
 
-/** The commit that runs, with what was changed in it. */
-async function readBuild(env: NodeJS.ProcessEnv): Promise<string | undefined> {
-  const git = (...args: string[]) => ask("git", ["-C", REPOSITORY, ...args], pick(env, PLAIN));
+/** The commit that runs, with what was changed in it or added to it. Files that Git ignores don't count. */
+export async function readBuild(env: NodeJS.ProcessEnv, repository = REPOSITORY): Promise<string | undefined> {
+  const git = (...args: string[]) => ask("git", ["-C", repository, ...args], pick(env, PLAIN));
   const [head, changes] = [await git("rev-parse", "HEAD"), await git("diff", "HEAD")];
-  if (head === undefined || changes === undefined) return undefined;
-  const changed = changes && `-${createHash("sha256").update(changes).digest("hex").slice(0, 12)}`;
-  return `${head.slice(0, 12)}${changed}`;
+  const added = await git("ls-files", "--others", "--exclude-standard", "-z");
+  if (head === undefined || changes === undefined || added === undefined) return undefined;
+  const hash = createHash("sha256").update(changes);
+  for (const name of added.split("\0").filter(Boolean)) {
+    const file = join(repository, name);
+    const stats = lstatSync(file, { throwIfNoEntry: false });
+    const content = stats?.isFile() ? readFileSync(file) : stats?.isSymbolicLink() ? readlinkSync(file) : "";
+    // With its length, so that no content can pass for the next file's name.
+    hash.update(`\0${name}\0${content.length}\0`).update(content);
+  }
+  return `${head.slice(0, 12)}${changes || added ? `-${hash.digest("hex").slice(0, 12)}` : ""}`;
 }
 
 /** Asks the setup command whether the file is well formed, so its rules are written once. */
