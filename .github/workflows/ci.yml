@@ -43,6 +43,7 @@ jobs:
       local-stack: ${{ steps.changes.outputs.local-stack }}
       images: ${{ steps.changes.outputs.images }}
       container-runtime: ${{ steps.changes.outputs.container-runtime }}
+      live-path: ${{ steps.changes.outputs.live-path }}
       isolation: ${{ steps.isolation.outputs.required }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -88,6 +89,7 @@ jobs:
           # One of its tests installs this repository in a sandbox and runs all tests of the ports.
           job images 'images/|apps/proxy/|packages/ports/|packages/connectors/(container-docker|runtime-claude|workspace-clone)/|packages/features/session/(src/activities/host/|tests/host-fixture\.ts$)|scripts/session-host\.live\.ts$'
           job container-runtime 'images/|packages/ports/(src/container-runtime/|package\.json$)|packages/connectors/(container-docker/|package\.json$)'
+          job live-path 'apps/|deploy/local/|images/|packages/|scripts/(factory-up|first-ticket)'
 
   audit:
     runs-on: ubuntu-latest
@@ -233,6 +235,8 @@ jobs:
       - run: node --test images/test/proxy.test.ts
       # The session host with a stand-in for the provider's CLI: what a crash leaves is cleaned up.
       - run: node --test scripts/session-host.live.ts
+      # The runner's own session host on top of it.
+      - run: node --test scripts/runner-session.live.ts
       - name: image size
         if: always()
         run: docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep '^sandbox-' | tee -a "$GITHUB_STEP_SUMMARY"
@@ -255,6 +259,34 @@ jobs:
       - run: pnpm --filter @acharapakha/factory-connectors run conformance
       - run: pnpm --filter @acharapakha/factory-connectors run sandbox
 
+  live-path:
+    # The whole factory as its owner starts it, on real PostgreSQL, Temporal and containers. Claude, GitHub and Linear
+    # are stand-ins, and every password and login is made for the run, so the printed lines hold nothing secret.
+    needs: prepare
+    if: needs.prepare.outputs.live-path == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { test: factory-up }
+          - { test: first-ticket, worker-dies: after the push }
+          - { test: first-ticket, worker-dies: before the push }
+          - { test: first-ticket, worker-dies: before the opening }
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FIRST_TICKET_LOG: 1
+      FIRST_TICKET_WORKER_DIES: ${{ matrix.worker-dies }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          mode: restore
+      - run: images/build.sh
+      - run: node --test scripts/${{ matrix.test }}.live.ts
+
   package:
     needs: prepare
     if: needs.prepare.outputs.packages != '[]'
@@ -271,7 +303,20 @@ jobs:
     # The single status to require on main. Skipped stages (no packages, or none
     # affected on a PR) pass; any failure or cancellation fails.
     if: always()
-    needs: [prepare, audit, lint, boundaries, isolation, local-stack, trace-storage, images, container-runtime, package]
+    needs:
+      [
+        prepare,
+        audit,
+        lint,
+        boundaries,
+        isolation,
+        local-stack,
+        trace-storage,
+        images,
+        container-runtime,
+        live-path,
+        package,
+      ]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -289,7 +334,7 @@ jobs:
           node scripts/isolation.ts gate "$ISOLATION_REQUIRED" "$ISOLATION_RESULT"
           # A job that depends on the changed files ran if prepare said "true", and was skipped only if it said "false".
           echo "$NEEDS" | jq -e '. as $needs
-            | {"local-stack": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime"}
+            | {"local-stack": "local-stack", "trace-storage": "local-stack", images: "images", "container-runtime": "container-runtime", "live-path": "live-path"}
             | to_entries
             | map(select($needs[.key].result != {"true": "success", "false": "skipped"}[$needs.prepare.outputs[.value] // ""]) | .key)
             | if . == [] then true else error("not run as prepare asked: \(join(", "))") end' > /dev/null

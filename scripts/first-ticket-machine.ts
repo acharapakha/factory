@@ -110,12 +110,13 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 const args = process.argv.slice(2);
 if (args.includes("--mcp-config") && !args.includes("--no-session-persistence") && !process.env.CLAUDE_CONFIG_DIR) {
   const first = !existsSync(${JSON.stringify(turns)});
+  const runner = process.ppid;
   appendFileSync(${JSON.stringify(turns)}, "turn\\n");
   // What no program may print. The test compares it with everything that was printed.
   const { mcpServers } = JSON.parse(readFileSync(args[args.indexOf("--mcp-config") + 1], "utf8"));
   for (const { headers } of Object.values(mcpServers))
     appendFileSync(${JSON.stringify(tokens)}, headers.Authorization.slice("Bearer ".length) + "\\n", { mode: 0o600 });
-  if (first) while (process.ppid !== 1) await new Promise((next) => setTimeout(next, 100));
+  if (first) while (process.ppid === runner) await new Promise((next) => setTimeout(next, 100));
   if (first) process.exit(1);
 }
 process.argv.splice(1, 1, ${JSON.stringify(inRepository("packages/connectors/runtime-claude/tests/acting-claude.ts"))}, ${JSON.stringify(control)});
