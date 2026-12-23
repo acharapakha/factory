@@ -28,13 +28,18 @@ It prints nothing. If the file was there before, close it for others, too: `chmo
 
 ## 2. Set up your approval code
 
-You confirm each merge with a code from an authenticator app. **Run this yourself, in your own terminal.** Its output is secret: don't let an agent run it or read it.
+You confirm each merge with a 6-digit code from an authenticator app on your phone, such as Google Authenticator. Only you have it. **Run this yourself, in your own terminal.** Its output is secret: don't let an agent run it or read it.
 
 ```sh
 FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll
 ```
 
-It shows a secret for your authenticator and asks for a code from it. It worked when it prints `Approval code saved.` and your recovery codes. Keep those somewhere safe: they are shown once.
+The screen leads you through it:
+
+1. Scan the QR code with the app. If you can't scan it, or the window is too small for it, enter the name `Factory` and the key by hand, as a time-based entry.
+2. Type the 6-digit code that the app shows. Your typing stays hidden. You have three tries. After that, delete the new entry from the app and run the command again, because it makes a new key.
+
+It worked when it prints `Approval code saved.` and your recovery codes. One of them replaces the 6-digit code if you lose your phone. Store them somewhere safe: they are shown once.
 
 If you run it again, it warns you first. Going on replaces the entry in your authenticator and all recovery codes; Ctrl-C keeps them. Afterwards delete the old Factory entry from your app.
 

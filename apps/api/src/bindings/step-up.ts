@@ -3,6 +3,7 @@ import { isAbsolute } from "node:path";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { localStepUp, memoryStepUpStore } from "@acharapakha/factory-connectors/stepup-local";
 import type { SecretStore } from "@acharapakha/factory-ports/secret-store";
+import { encodeQR } from "qr";
 
 export const STEP_UP_SECRET_NAME = "stepup/owner";
 
@@ -11,6 +12,7 @@ const MIN_SEED_BYTES = 16;
 const RECOVERY_CODE_COUNT = 10;
 const RECOVERY_CODE_BYTES = 10;
 const MAX_INPUT_LENGTH = 128;
+const NEW_CODE_TRIES = 3;
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const HEX_DIGEST = /^[a-f0-9]{64}$/;
 const HEX_SEED = /^[a-f0-9]+$/;
@@ -22,6 +24,9 @@ export interface StepUpCredentials {
 
 export interface StepUpTerminal {
   readonly isTTY: boolean;
+  /** The size in characters, where the terminal tells it. */
+  readonly columns?: number | undefined;
+  readonly rows?: number | undefined;
   write(text: string): void;
   readHidden(prompt: string): Promise<string>;
 }
@@ -41,6 +46,8 @@ export interface HiddenInputStream {
 
 export interface OutputStream {
   readonly isTTY?: boolean;
+  readonly columns?: number;
+  readonly rows?: number;
   write(chunk: string): unknown;
 }
 
@@ -72,6 +79,72 @@ const REPLACES = `Your approval code is already set up. Going on replaces it:
 - all your recovery codes stop working, and you get new ones
 To keep what you have, press Ctrl-C now. Nothing changes until you have entered a code from the new entry.
 `;
+
+const DELETE_NEW_ENTRY =
+  "Delete the new Factory entry from your app.\nIt is worthless: the next run makes a new key.\n";
+
+/** The first screen. The QR code stands last, so that it and the prompt are visible together. */
+function setupScreen(key: string, qrCode: string | undefined): string {
+  const byHand = `     Name:  Factory
+     Key:   ${key}
+     Type:  time-based
+`;
+  const add = qrCode
+    ? `2. In the app, add an entry and scan the QR code below.
+   If you can't scan it, enter this by hand instead:
+${byHand}`
+    : `2. In the app, add an entry by hand (often called "enter a setup key"):
+${byHand}`;
+  return `
+Set up your approval code
+
+An authenticator app on your phone will show a 6-digit code that keeps changing.
+You confirm each merge with it. Only you have it, so nobody else can approve.
+Everything on this screen is secret. Share it with nobody, also not an AI agent.
+
+1. Open an authenticator app on your phone. If you have none, install one,
+   such as Google Authenticator.
+${add}3. Type the 6-digit code that the app shows for Factory, then press Enter.
+   Your typing stays hidden: nothing appears while you type.
+
+${qrCode ? `${qrCode}\n` : ""}`;
+}
+
+function savedScreen(recoveryCodes: readonly string[], replaced: boolean): string {
+  const next = replaced
+    ? "delete the old Factory entry from your app, and your old recovery codes."
+    : "write the project file, step 3 in deploy/local/README.md.";
+  return `
+Approval code saved.
+
+Your recovery codes. If you lose your phone, one of them replaces the 6-digit
+code. Each works once. Store them safely and not only on that phone: they are
+shown only now.
+
+${recoveryCodes.join("\n")}
+
+When you have stored them, close this window, so that nobody can read it.
+Next: ${next}
+`;
+}
+
+/**
+ * The address as a QR code of half blocks, two rows of squares to a line, or undefined when it and the prompt don't
+ * fit. It sets fixed colours, because a scanner needs dark on light and a terminal's theme can be either.
+ */
+function qrLines(address: string, { columns = 0, rows = 0 }: StepUpTerminal): string | undefined {
+  const squares = encodeQR(address, "raw", { ecc: "low", border: 4 });
+  const lines: string[] = [];
+  for (let y = 0; y < squares.length; y += 2) {
+    const line = (squares[y] ?? []).map((upper, x) => {
+      const lower = squares[y + 1]?.[x] ?? false;
+      if (upper) return lower ? "█" : "▀";
+      return lower ? "▄" : " ";
+    });
+    lines.push(`\u001b[38;5;16;48;5;231m${line.join("")}\u001b[0m`);
+  }
+  return squares.length <= columns && lines.length + 2 <= rows ? lines.join("\n") : undefined;
+}
 
 export function stepUpError(error: StepUpSetupError): string {
   return errorMessages[error.code];
@@ -205,6 +278,8 @@ export function createProcessTerminal(
   const isTTY = Boolean(input.isTTY && output.isTTY && typeof input.setRawMode === "function");
   return {
     isTTY,
+    columns: output.columns,
+    rows: output.rows,
     write(text: string) {
       output.write(text);
     },
@@ -298,6 +373,20 @@ export interface EnrollStepUpOptions {
   readonly generateRecoveryCodes?: () => readonly string[];
 }
 
+/** A few tries are safe here: the new key opens nothing until a right code has confirmed it. */
+async function confirmNewCode(terminal: StepUpTerminal, seed: Uint8Array, now: () => number): Promise<void> {
+  for (let left = NEW_CODE_TRIES - 1; ; left -= 1) {
+    const code = await terminal.readHidden("6-digit code (hidden): ");
+    const at = now();
+    if (!isValidTime(at)) throw new StepUpSetupError("clock");
+    if (await accepts({ seed, recoveryHashes: [] }, code, at)) return;
+    if (left === 0) throw new StepUpSetupError("invalid_code");
+    terminal.write(
+      `That code is not right. Type the one that the app shows now. ${left} ${left === 1 ? "try" : "tries"} left.\n`,
+    );
+  }
+}
+
 export async function enrollStepUp(options: EnrollStepUpOptions = {}): Promise<void> {
   const terminal = options.terminal ?? createProcessTerminal();
   if (!terminal.isTTY) throw new StepUpSetupError("tty");
@@ -330,14 +419,16 @@ export async function enrollStepUp(options: EnrollStepUpOptions = {}): Promise<v
   }
 
   const base32 = encodeBase32(seed);
-  const uri = `otpauth://totp/Factory:owner?secret=${base32}&issuer=Factory&algorithm=SHA1&digits=6&period=30`;
-  terminal.write(`Add this approval secret to your authenticator (shown once):\nSecret: ${base32}\nURI: ${uri}\n`);
-
-  const confirmCode = await terminal.readHidden("Enter a 6-digit code from your authenticator: ");
-  const confirmAt = now();
-  if (!isValidTime(confirmAt)) throw new StepUpSetupError("clock");
-  if (!(await accepts({ seed, recoveryHashes: [] }, confirmCode, confirmAt)))
-    throw new StepUpSetupError("invalid_code");
+  // Six digits, 30 seconds and SHA-1 are what an app takes when the address names none. A short address keeps the QR
+  // code small enough for a terminal of 24 lines.
+  const address = `otpauth://totp/Factory?secret=${base32}&issuer=Factory`;
+  terminal.write(setupScreen(base32, qrLines(address, terminal)));
+  try {
+    await confirmNewCode(terminal, seed, now);
+  } catch (error) {
+    terminal.write(DELETE_NEW_ENTRY);
+    throw error;
+  }
 
   const recoveryHashes = recoveryCodes.map(hashRecoveryCode);
   const record: StoredStepUpRecord = {
@@ -348,7 +439,5 @@ export async function enrollStepUp(options: EnrollStepUpOptions = {}): Promise<v
   const putResult = await store.put(STEP_UP_SECRET_NAME, JSON.stringify(record));
   if (!putResult.ok) throw new StepUpSetupError("store");
 
-  terminal.write(
-    `Approval code saved.\nRecovery codes (shown once; store them safely):\n${recoveryCodes.join("\n")}\n`,
-  );
+  terminal.write(savedScreen(recoveryCodes, existing !== undefined));
 }
