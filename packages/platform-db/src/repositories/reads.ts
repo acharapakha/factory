@@ -44,7 +44,7 @@ export function reads(tx: Tx, projectId: string) {
     },
     /** The bodies stored under a record ID. */
     shipRecord: async (kind: ship.ShipRecordKind, id: string) => (await tx.query(ship.read, kind, id))[0] ?? null,
-    /** The bodies stored for a subject: plans by operation key, assessments by approval ID. */
+    /** The bodies stored for a subject: plans by operation key, assessments by approval ID, acceptances by revision. */
     shipRecords: (kind: ship.ShipRecordKind, subject: string) => tx.query(ship.bySubject, kind, subject),
   });
 }

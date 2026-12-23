@@ -11,16 +11,23 @@ const secret = (role: string) => {
   return value;
 };
 
+const connection = () => ({ host: "127.0.0.1", port: Number(process.env.POSTGRES_PORT), database: "factory" });
+
+/** The login that owns the schema. Projects set up by the operator's command are checked and prepared with it. */
+export async function operatorClient() {
+  const client = new Client({ ...connection(), user: "factory_migrator", password: secret("factory_migrator") });
+  await client.connect();
+  return client;
+}
+
 /** A new active project with one service identity as its member. `instance` also opens the reserved project to it. */
 export async function liveProject(name: string, { instance = false } = {}) {
-  const connection = { host: "127.0.0.1", port: Number(process.env.POSTGRES_PORT), database: "factory" };
   const projectId: string = randomUUID();
   if (!validateProjectId(projectId)) throw new Error("Invalid project");
   const actor: ActorRef = { instanceId: "local", actorId: `${name}-${projectId}`, kind: "service" };
   const { instanceId, kind, actorId } = actor;
   const key = digest({ instanceId, kind, actorId }).slice(7);
-  const owner = new Client({ ...connection, user: "factory_migrator", password: secret("factory_migrator") });
-  await owner.connect();
+  const owner = await operatorClient();
   try {
     await owner.query("insert into public.projects values ($1,1,2,1)", [projectId]);
     await owner.query("insert into public.principals values (decode($1,'hex'),1,1)", [key]);
@@ -39,8 +46,7 @@ export async function liveProject(name: string, { instance = false } = {}) {
     actor,
     /** Runs one statement as the schema owner in this project, to inspect what a service role cannot see. */
     async asOwner(text: string, values: readonly unknown[] = []) {
-      const client = new Client({ ...connection, user: "factory_migrator", password: secret("factory_migrator") });
-      await client.connect();
+      const client = await operatorClient();
       try {
         await client.query(`set app.project_id='${projectId}'`);
         return (await client.query(text, [...values])).rows;
@@ -49,7 +55,7 @@ export async function liveProject(name: string, { instance = false } = {}) {
       }
     },
     options: {
-      ...connection,
+      ...connection(),
       password: { revealText: () => secret("factory_app") },
       max: 4,
       ready: { open: true as const },

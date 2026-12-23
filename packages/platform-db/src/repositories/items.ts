@@ -41,7 +41,7 @@ type Fact = Omit<Extract<LedgerEntry, { eventId: string }>, "aggregate" | "body"
 const schemaId = "urn:factory:pipeline:TransitionRecordRequest:1";
 
 export async function readItem(ctx: ProjectContext, itemId: string) {
-  if (!validateId(itemId)) throw new Error("Invalid item");
+  if (!validateId(itemId)) invalid("item");
   return repository(ctx).run(async (tx) => (await tx.query(sql.item, itemId))[0]);
 }
 export async function readStageOutputs(ctx: ProjectContext, itemId: string) {

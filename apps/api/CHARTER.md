@@ -3,17 +3,22 @@ kind: app
 name: api
 purpose: Start the HTTP service and bind operations to feature handlers.
 imports:
-  [
-    connector-client-auth-file,
-    connector-secrets-file,
-    contracts,
-    feature-gateway,
-    feature-intake,
-    platform-db,
-    platform-scan,
-    ports,
-  ]
+  - connector-client-auth-file
+  - connector-github
+  - connector-runtime-claude
+  - connector-secrets-file
+  - contracts
+  - feature-gateway
+  - feature-intake
+  - feature-projects
+  - feature-session
+  - platform-db
+  - platform-packs
+  - platform-scan
+  - platform-temporal
+  - ports
 external:
+  - { name: "@temporalio/client", verdict: direct, reason: Connect to register a project's namespace during setup }
   - { name: yaml, verdict: direct, dev: true, reason: Reads the shipped work type in the item test }
 ---
 
@@ -87,3 +92,29 @@ node apps/api/src/main.ts stepup enroll
 `FACTORY_SECRETS_ROOT` names an absolute folder with mode 0700. The secret appears once, for an authenticator app. It is stored only after a correct code, which is typed without being shown. The recovery codes appear once and are stored as hashes. A second setup asks for a valid code of the first. Without a terminal for input and output, the command refuses.
 
 The setup can't know which recovery codes an approval has used, so a used one still allows a new setup.
+
+### Project setup
+
+The owner sets up a project from a file:
+
+```sh
+node apps/api/src/main.ts project setup project.yaml
+```
+
+| Variable                                                                  | Meaning                                                                                                            |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `FACTORY_TOKEN`, `FACTORY_LOGIN_ROOT`                                     | The owner's own login. A delegated login is refused. The first login that sets up a project owns the installation. |
+| `FACTORY_SECRETS_ROOT`                                                    | Holds `postgres/factory_migrator` and `postgres/factory_app`.                                                      |
+| `PGHOST`, `PGPORT` (`5432`), `PGDATABASE`                                 | The migrated database.                                                                                             |
+| `TEMPORAL_ADDRESS` (`127.0.0.1:7233`)                                     | Where the project's namespace is registered.                                                                       |
+| `FACTORY_DATA_ROOT`                                                       | Absolute folder with mode 0700 for artifacts and repository copies.                                                |
+| `FACTORY_INSTANCE_ID`                                                     | Names the instance. Its `worker` and `gateway` get access to the project.                                          |
+| `FACTORY_HOST_ID`                                                         | The same as the runner's. The project gets one run slot on this machine.                                           |
+| `FACTORY_WORKFLOW_BUILD`                                                  | The same as the worker's. The release names this build.                                                            |
+| `FACTORY_CLAUDE_PROGRAM`, `FACTORY_CLAUDE_MODEL`, `FACTORY_CLAUDE_EFFORT` | The installed program and the one model profile. The program is asked for its version only.                        |
+| `FACTORY_SANDBOX_IMAGE`                                                   | `<name>@sha256:<digest>`.                                                                                          |
+| `FACTORY_DECISION_ENDPOINT`, `FACTORY_DECISION_MODEL`                     | Optional. Nothing uses them yet.                                                                                   |
+
+In the file, a GitHub repository has the `codeHostInstanceId` `github:gh:<hostname>:<account>` and the `externalRepoId` `<owner>:<name>`. The installed `gh` supplies the login, and only the remote Git calls receive it.
+
+A failed step is named, and the same command repeats it. A second run changes nothing. The output holds fixed text, setting names, line numbers and the project ID. The command loads its parts only when it runs, so the service itself never holds the operator's functions or a Temporal client.

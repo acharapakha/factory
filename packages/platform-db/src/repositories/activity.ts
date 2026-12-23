@@ -48,8 +48,14 @@ export function repository(ctx: ProjectContext) {
 /** Whether the context was opened by an owner of the project, and not only by a member. */
 export const isOwner = (ctx: ProjectContext): boolean => repository(ctx).owner;
 
-export function openRepositories(options: Options) {
-  const store = openStore(options);
+export const openRepositories = (options: Options) => openRepositoriesFor(openStore(options));
+
+export function openRepositoriesFor(
+  store: Pick<
+    ReturnType<typeof openStore>,
+    "close" | "isOwner" | "listProjects" | "resolveScope" | "withMachineTx" | "withProjectTx"
+  >,
+) {
   return {
     close: store.close,
     /** Before a project is known. Recheck the live fence with `checkRunTokenBinding` in the scope it names. */

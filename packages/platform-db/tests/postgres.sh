@@ -40,15 +40,18 @@ address="$("${compose[@]}" port nats 4222)"
 export NATS_PORT="${address##*:}"
 node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db/tests/postgres.ts packages/platform/bus/tests/nats.ts
 # The proofs above install the schema. Each feature and the API then add projects of their own.
-node --test packages/features/*/tests/*.postgres.ts apps/api/tests/*.postgres.ts
+node --test packages/features/*/tests/*.postgres.ts apps/api/tests/items.postgres.ts
+# The session's control activities, on the database the proofs above migrated.
+node --test packages/features/session/tests/control.live.ts
 # A Temporal server from deploy/local, when one is named, takes the starts that the relay delivers.
 if [[ -n ${TEMPORAL_ADDRESS:-} ]]; then node --test apps/worker/tests/item-start.live.ts; fi
 # The migrated database then serves the broker and the gate. Their proof needs features, which this package may not import.
 "${compose[@]}" exec -T postgres psql -qv ON_ERROR_STOP=1 -U factory -d factory < apps/worker/tests/ship-storage/seed.sql
 node --test --test-reporter=tap apps/worker/tests/ship-storage/postgres.ts
-# The started service refuses a schema that the proofs added tables to, so it gets a fresh database.
+# The setup command and the started service refuse the fixtures' schema, and setup a second owner. They get a fresh database.
 "${compose[@]}" exec -T postgres dropdb -U "$POSTGRES_USER" --force "$POSTGRES_DB"
 "${compose[@]}" exec -T postgres createdb -U "$POSTGRES_USER" "$POSTGRES_DB"
 "${compose[@]}" run --rm --no-deps -T postgres-bootstrap
 node apps/migrate/src/main.ts
+node --test apps/api/tests/projects.postgres.ts
 node --test apps/api/tests/started-service.live.ts

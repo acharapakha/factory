@@ -18,6 +18,7 @@ import * as sql from "../statements/releases.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, rejectNul, repository } from "./activity.ts";
 import { labelCursor } from "./evidence.ts";
+import { conflict, invalid, revoked, unbound } from "./refusal.ts";
 
 type Identity = { workflowId: string; effectSeq: number };
 export interface RuntimeReleaseInput {
@@ -43,8 +44,8 @@ export type RuntimeProfile = RuntimeManifest["profiles"][number];
 
 async function liveRelease(tx: Tx, releaseId: string) {
   const [release] = await tx.query(sql.release, releaseId, null);
-  if (!release) throw new Error("Unknown runtime release");
-  if (release.reason !== null) throw new Error("runtime_revoked");
+  if (!release) invalid("Unknown runtime release");
+  if (release.reason !== null) revoked();
   return release;
 }
 
@@ -58,8 +59,8 @@ const activity = recordActivityWith((tx, project) => ({
         !isDeepStrictEqual(existing.manifest, manifest) ||
         existing.compatibilityEvidenceRef !== compatibilityEvidenceRef
       )
-        throw new Error("IDEMPOTENCY_CONFLICT");
-      if (existing.reason !== null) throw new Error("runtime_revoked");
+        conflict();
+      if (existing.reason !== null) revoked();
     } else {
       const [inserted] = await tx.query(
         sql.insertRelease,
@@ -70,13 +71,13 @@ const activity = recordActivityWith((tx, project) => ({
         compatibilityEvidenceRef,
         createdAt,
       );
-      if (!inserted) throw new Error("IDEMPOTENCY_CONFLICT");
+      if (!inserted) conflict();
     }
 
     const [active] = await tx.query(sql.active);
     if (active?.releaseId === releaseId) return { releaseId, manifestId, revision: active.revision };
     if (active && (await tx.query(sql.hasOpenItem))[0])
-      throw new Error("Changing the active release while items are open is not supported yet");
+      invalid("Changing the active release while items are open is not supported yet");
     const revision = (active?.revision ?? 0) + 1;
     await tx.query(sql.activate, project, releaseId, revision, createdAt);
     return { releaseId, manifestId, revision };
@@ -84,18 +85,18 @@ const activity = recordActivityWith((tx, project) => ({
   async revoke(releaseId: string, reason: string, revokedAt: string) {
     await labelCursor(tx);
     const [existing] = await tx.query(sql.release, releaseId, null);
-    if (!existing) throw new Error("Unknown runtime release");
+    if (!existing) invalid("Unknown runtime release");
     if (existing.reason === null) await tx.query(sql.revoke, project, releaseId, reason, revokedAt);
-    else if (existing.reason !== reason) throw new Error("IDEMPOTENCY_CONFLICT");
+    else if (existing.reason !== reason) conflict();
     return true;
   },
   async pin(scope: ResolutionScope, options: StageRuntimePinOptions) {
     const { projectId, itemId, traversalId, itemManifestRef, trigger } = scope;
-    if (trigger.variant === "runtime_revoked") throw new Error("runtime_revoked");
-    if (trigger.variant === "new_eligible_set_promoted") throw new Error("Runtime promotion is not supported yet");
+    if (trigger.variant === "runtime_revoked") revoked();
+    if (trigger.variant === "new_eligible_set_promoted") invalid("Runtime promotion is not supported yet");
     await labelCursor(tx);
     const [item] = await tx.query(sql.item, itemId, null, null);
-    if (!item || item.manifest.manifestId !== itemManifestRef) throw new Error("Unknown item manifest");
+    if (!item || item.manifest.manifestId !== itemManifestRef) invalid("Unknown item manifest");
     const release = await liveRelease(tx, item.manifest.admittedReleaseRef);
     const [prior] = await tx.query(sql.pin, itemId, traversalId);
     const stageRuntimeRef = prior?.stageRuntimeRef ?? options.stageRuntimeRef;
@@ -119,7 +120,7 @@ const activity = recordActivityWith((tx, project) => ({
         JSON.stringify(runtime),
         options.pinnedAt,
       );
-      if (!inserted) throw new Error("IDEMPOTENCY_CONFLICT");
+      if (!inserted) conflict();
     }
     const { runtimeManifestRef, compatibilityEvidenceRef, selectionRevision } = runtime;
     return { variant: "resolved", stageRuntimeRef, runtimeManifestRef, compatibilityEvidenceRef, selectionRevision };
@@ -143,10 +144,10 @@ export async function recordRuntimeRelease(
     !validateId(compatibilityEvidenceRef) ||
     !validateInstant(createdAt)
   )
-    throw new Error("Invalid runtime release");
-  if (manifest.cohort.variant !== "stable") throw new Error("Canary releases are not supported yet");
+    invalid("Invalid runtime release");
+  if (manifest.cohort.variant !== "stable") invalid("Canary releases are not supported yet");
   if (!manifest.compatibilityEvidenceRefs.includes(compatibilityEvidenceRef))
-    throw new Error("Compatibility evidence does not belong to runtime manifest");
+    invalid("Compatibility evidence does not belong to runtime manifest");
   const result = await activity(
     ctx,
     {
@@ -164,7 +165,7 @@ export async function recordRuntimeRelease(
     result.releaseId !== releaseId ||
     result.manifestId !== manifest.manifestId
   )
-    throw new Error("Invalid stored runtime release");
+    invalid("Invalid stored runtime release");
   return { releaseId, manifestId: manifest.manifestId, revision: result.revision };
 }
 
@@ -174,14 +175,14 @@ export async function revokeRuntimeRelease(
   { releaseId, reason, revokedAt }: { releaseId: string; reason: string; revokedAt: string },
 ): Promise<{ releaseId: string; revoked: true }> {
   if (!validateId(releaseId) || !validateId(reason) || !validateInstant(revokedAt))
-    throw new Error("Invalid release revocation");
-  const revoked = await activity(
+    invalid("Invalid release revocation");
+  const result = await activity(
     ctx,
     { ...identity, operation: "releases.revokeRuntimeRelease", input: { releaseId, reason } },
     async ({ area }) => ({ result: await area.revoke(releaseId, reason, revokedAt) }),
   );
-  if (revoked !== true) throw new Error("Invalid stored revocation");
-  return { releaseId, revoked };
+  if (result !== true) invalid("Invalid stored revocation");
+  return { releaseId, revoked: result };
 }
 
 export async function recordItemManifest(
@@ -200,8 +201,8 @@ export async function recordItemManifest(
     manifest.projectId !== projectId ||
     scope.itemId !== manifest.itemId
   )
-    throw new Error("Invalid item manifest");
-  if (manifest.cohort.variant !== "stable") throw new Error("Canary releases are not supported yet");
+    invalid("Invalid item manifest");
+  if (manifest.cohort.variant !== "stable") invalid("Canary releases are not supported yet");
   const hash = digest({ ...scope }).slice(7);
   return repository(ctx).run(async (tx) => {
     await labelCursor(tx);
@@ -211,16 +212,16 @@ export async function recordItemManifest(
         prior.digest !== hash ||
         !isDeepStrictEqual(prior.manifest, { ...manifest, admittedAt: prior.manifest.admittedAt })
       )
-        throw new Error("IDEMPOTENCY_CONFLICT");
+        conflict();
       return prior.manifest;
     }
     const [active] = await tx.query(sql.active);
-    if (!active) throw new Error("EMPTY_ACTIVE_BINDING");
+    if (!active) unbound();
     if (active.releaseId !== manifest.admittedReleaseRef)
-      throw new Error("Item manifest release does not match active release");
+      invalid("Item manifest release does not match active release");
     const release = await liveRelease(tx, active.releaseId);
     if (manifest.pinnedRuntimeRef !== undefined && manifest.pinnedRuntimeRef !== release.manifest.manifestId)
-      throw new Error("Item manifest pin does not match active runtime");
+      invalid("Item manifest pin does not match active runtime");
     const [inserted] = await tx.query(
       sql.insertItem,
       projectId,
@@ -231,13 +232,13 @@ export async function recordItemManifest(
       active.releaseId,
       JSON.stringify(manifest),
     );
-    if (!inserted) throw new Error("IDEMPOTENCY_CONFLICT");
+    if (!inserted) conflict();
     return manifest;
   });
 }
 
 export async function readItemManifest(ctx: ProjectContext, itemId: string): Promise<ItemManifest | undefined> {
-  if (!validateItemId(itemId)) throw new Error("Invalid item");
+  if (!validateItemId(itemId)) invalid("Invalid item");
   return repository(ctx).run(async (tx) => (await tx.query(sql.item, itemId, null, null))[0]?.manifest);
 }
 
@@ -254,14 +255,14 @@ export async function recordStageRuntime(
     !validateId(options.settingsSnapshotRef) ||
     !validateInstant(options.pinnedAt)
   )
-    throw new Error("Invalid runtime resolution");
+    invalid("Invalid runtime resolution");
   const { workflowId, effectSeq } = scope;
   const result = await activity(
     ctx,
     { workflowId, effectSeq, operation: "releases.resolveRuntime.v1", input: { ...scope } },
     async ({ area }) => ({ result: await area.pin(scope, options) }),
   );
-  if (!validateRuntimeResolution(result)) throw new Error("Invalid stored runtime resolution");
+  if (!validateRuntimeResolution(result)) invalid("Invalid stored runtime resolution");
   return result;
 }
 
@@ -270,7 +271,7 @@ export async function readStageRuntime(
   itemId: string,
   traversalId: string,
 ): Promise<StageRuntime | undefined> {
-  if (!validateItemId(itemId) || !validateId(traversalId)) throw new Error("Invalid stage runtime key");
+  if (!validateItemId(itemId) || !validateId(traversalId)) invalid("Invalid stage runtime key");
   return repository(ctx).run(async (tx) => (await tx.query(sql.pin, itemId, traversalId))[0]?.runtime);
 }
 
@@ -279,10 +280,21 @@ export async function readRuntimeProfile(
   runtimeManifestRef: string,
   profileId: string,
 ): Promise<RuntimeProfile | undefined> {
-  if (!validateId(runtimeManifestRef) || !validateId(profileId)) throw new Error("Invalid runtime profile query");
+  if (!validateId(runtimeManifestRef) || !validateId(profileId)) invalid("Invalid runtime profile query");
   return repository(ctx).run(async (tx) => {
     const [release] = await tx.query(sql.release, null, runtimeManifestRef);
-    if (release?.reason) throw new Error("runtime_revoked");
+    if (release?.reason) revoked();
     return release?.manifest.profiles.find((profile) => profile.profileId === profileId);
+  });
+}
+
+/** The release with this runtime manifest, or the active one. A revoked release is returned and says so. */
+export async function readRuntimeRelease(ctx: ProjectContext, runtimeManifestRef?: string) {
+  if (runtimeManifestRef !== undefined && !validateId(runtimeManifestRef)) invalid("Invalid runtime release query");
+  return repository(ctx).run(async (tx) => {
+    const releaseId = runtimeManifestRef === undefined ? (await tx.query(sql.active))[0]?.releaseId : null;
+    if (releaseId === undefined) return undefined;
+    const [release] = await tx.query(sql.release, releaseId, runtimeManifestRef ?? null);
+    return release && { releaseId: release.releaseId, manifest: release.manifest, revoked: release.reason !== null };
   });
 }
