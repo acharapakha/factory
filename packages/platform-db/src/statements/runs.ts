@@ -7,10 +7,68 @@ interface Held {
   fence: C.Fence;
   reason: Bump;
   terminal: boolean;
+  /** False after a stop, a revocation or a successor bump: no attempt may write. */
   active: boolean;
+  ended: boolean;
+}
+const plain = [
+  "requested",
+  "provisioning",
+  "idle",
+  "attached",
+  "awaiting_approval",
+  "awaiting_input",
+  "stopped",
+  "cancelled",
+  "completed",
+  "superseded",
+] as const;
+const failures = ["auth_isolation_unsupported", "provision_failed", "recovery_exhausted"] as const;
+type Interrupt = { kind: "stop" | "cancel" } | { kind: "fence"; reason: C.FenceReason };
+/** The run machine's state in the shape the runs domain defines. */
+export type StoredRunState = { runId: C.RunId } & (
+  | { tag: (typeof plain)[number] }
+  | { tag: "failed"; reason: (typeof failures)[number] }
+  | { tag: "admitting"; attachActive: boolean; turn?: C.LogicalTurn }
+  | { tag: "in_turn" | "recovering"; attachActive: boolean; turn: C.LogicalTurn }
+  | { tag: "suspended"; provisioned: false; turn?: never }
+  | { tag: "suspended"; provisioned: true; turn?: C.LogicalTurn }
+  | { tag: "stopping"; interrupt: Interrupt }
+);
+function interruption(value: unknown): Interrupt | undefined {
+  if (!value || typeof value !== "object" || !("kind" in value)) return undefined;
+  const { kind } = value;
+  if (kind === "stop" || kind === "cancel") return { kind };
+  return kind === "fence" && "reason" in value && C.validateFenceReason(value.reason)
+    ? { kind, reason: value.reason }
+    : undefined;
+}
+function runState(value: unknown): StoredRunState {
+  if (value && typeof value === "object" && "runId" in value && "tag" in value && C.validateRunId(value.runId)) {
+    const { runId, tag } = value;
+    const simple = plain.find((name) => name === tag);
+    if (simple) return { runId, tag: simple };
+    const reason = "reason" in value ? failures.find((name) => name === value.reason) : undefined;
+    if (tag === "failed" && reason) return { runId, tag, reason };
+    const interrupt = "interrupt" in value ? interruption(value.interrupt) : undefined;
+    if (tag === "stopping" && interrupt) return { runId, tag, interrupt };
+    const turn = "turn" in value && C.validateLogicalTurn(value.turn) ? value.turn : undefined;
+    const held = turn ? { turn } : {};
+    if ("attachActive" in value && typeof value.attachActive === "boolean") {
+      const { attachActive } = value;
+      if (tag === "admitting") return { runId, tag, attachActive, ...held };
+      if ((tag === "in_turn" || tag === "recovering") && turn) return { runId, tag, attachActive, turn };
+    }
+    if (tag === "suspended" && "provisioned" in value) {
+      if (value.provisioned === true) return { runId, tag, provisioned: true, ...held };
+      if (value.provisioned === false) return { runId, tag, provisioned: false };
+    }
+  }
+  throw new Error("Invalid run state");
 }
 function decodeFence(row: Readonly<Record<string, unknown>>): Held {
   const { reason, terminal, attempt_id } = row;
+  const { tag } = runState(row.run_state);
   const fence = { runId: row.run_id, generation: counter(row.generation), attemptId: row.prior_attempt_id };
   if (
     !C.validateFence(fence) ||
@@ -19,7 +77,13 @@ function decodeFence(row: Readonly<Record<string, unknown>>): Held {
     (reason !== "new_attempt" && reason !== "stop" && reason !== "successor" && !C.validateFenceReason(reason))
   )
     throw new Error("Invalid stored fence");
-  return { fence, reason, terminal, active: attempt_id !== null };
+  return {
+    fence,
+    reason,
+    terminal,
+    active: attempt_id !== null,
+    ended: tag === "completed" || tag === "cancelled" || tag === "failed" || tag === "superseded",
+  };
 }
 export const lockCreation = declare<[string], void>(
   "callback",
@@ -46,14 +110,41 @@ export const firstFence = declare<[string, string, string], void>(
   "insert into public.run_fences values ($1,$2::varchar,1,$3,$3,'new_attempt',false,jsonb_build_object('tag','requested','runId',$2::varchar),0)",
   () => {},
 );
+export const openRun = declare<[string, string], void>(
+  "callback",
+  "insert into public.run_fences values ($1,$2::varchar,0,null,'none','new_attempt',false,jsonb_build_object('tag','requested','runId',$2::varchar),0) on conflict do nothing",
+  () => {},
+);
+export interface ReservedTurn {
+  logicalTurn: C.LogicalTurn;
+  fence: C.Fence;
+}
+export const readRun = declare<[string], Held & { state: StoredRunState; revision: number; turn: ReservedTurn | null }>(
+  "callback",
+  `select f.*,t.assignment_id,t.logical_turn_seq,t.generation as turn_generation,t.attempt_id as turn_attempt
+ from public.run_fences f left join public.turns t on t.project_id=f.project_id and t.run_id=f.run_id and t.reserved
+ where f.run_id=$1`,
+  (r) => {
+    const base = { ...decodeFence(r), state: runState(r.run_state), revision: counter(r.revision) };
+    if (r.assignment_id === null) return { ...base, turn: null };
+    const logicalTurn = {
+      projectId: r.project_id,
+      assignmentId: r.assignment_id,
+      logicalTurnSeq: counter(r.logical_turn_seq),
+    };
+    const fence = { runId: r.run_id, generation: counter(r.turn_generation), attemptId: r.turn_attempt };
+    if (!C.validateLogicalTurn(logicalTurn) || !C.validateFence(fence)) throw new Error("Invalid turn");
+    return { ...base, turn: { logicalTurn, fence } };
+  },
+);
 export const advanceFence = declare<[string, number, string | null, string, boolean], number>(
   "callback",
   "select public.advance_fence($1,$2,$3,$4,$5) as generation",
   (r) => counter(r.generation),
 );
-export const transition = declare<[string, string, string], C.RunTransitionReceipt>(
+export const transition = declare<[string, string], C.RunTransitionReceipt>(
   "callback",
-  `update public.run_fences set run_state=$3,revision=revision+1 where run_id=$1 and run_state=$2 and not terminal
+  `update public.run_fences set run_state=$2,revision=revision+1 where run_id=$1 and not terminal
  returning run_id,revision,clock_timestamp() as recorded`,
   (r) => {
     if (!(r.recorded instanceof Date)) throw new Error("Invalid run timestamp");
