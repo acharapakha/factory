@@ -358,6 +358,31 @@ describe("the ship stage", () => {
       });
     }
 
+    // The owner must learn that CI never ran at all, but not when a check did appear and only was too slow.
+    for (const appears of [false, true]) {
+      test(`a commit ${appears ? "whose first check is late and slow" : "without any check"} ends it unmerged`, async () => {
+        const { host, fakes } = codeHost(["pending"]);
+        const { "effect.dispatch.v1": dispatch } = fakes;
+        assert.ok(dispatch);
+        let asked = 0;
+        const silent: Fakes = {
+          ...fakes,
+          "effect.dispatch.v1": async (request) => {
+            const answer = await dispatch(request);
+            if (request.stepId !== "merge") return answer;
+            asked += 1;
+            return appears && asked > 1 ? answer : { ...answer, recoveryRef: "ci_never_started" };
+          },
+        };
+        await lab.item(given, silent, async (item) => {
+          await approve(item, "appr-1");
+          await endsWith(item, appears ? "ci_wait_exhausted" : "ci_never_started");
+          assert.equal(asked, 120);
+          assert.deepEqual(host.sent, PREPARED);
+        });
+      });
+    }
+
     for (const reported of [false, true]) {
       test(`a base branch that moved ends it unmerged, ${reported ? "at once when reported" : "at the next ask"}`, async () => {
         const { host, fakes } = codeHost(["pending", "green"]);

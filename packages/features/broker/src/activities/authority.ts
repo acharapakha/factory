@@ -113,6 +113,9 @@ function targetMatches(op: BrokerOperation, planned: Snapshot, current: Snapshot
   return !pr.draft && pr.prNumber === op.verifiedPrNumber && pr.representationDigest === planned.rendered?.digest;
 }
 
+/** Why a merge waits while its commit has no check at all. The workflow gets it as the `recoveryRef` of the answer. */
+export const CI_NOT_STARTED = "ci_never_started";
+
 /** Gate approval is compulsory even where the per-effect minimum is lower. */
 export function check(
   op: BrokerOperation,
@@ -182,7 +185,12 @@ export function check(
   attempt.check = final;
   const event = finalCheckEvent(auth, final);
   // The workflow waits for running checks before making another attempt.
-  if (event.type === "final_check_condition_unmet" && current.facts.checks?.status === "running") return "ci_pending";
+  if (event.type === "final_check_condition_unmet") {
+    if (current.facts.checks?.status === "running") return "ci_pending";
+    // A new pull request has no check for some seconds. That is no result, neither a good nor a bad one.
+    const checks = current.live?.checks_on_head;
+    if (current.facts.checks && checks?.status === "known" && checks.checks.overall === "none") return CI_NOT_STARTED;
+  }
   attempt.authorization = advance(auth, event);
   move(op, stepId, { type: event.type });
   if (event.type === "final_check_reassessment_required")

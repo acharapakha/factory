@@ -219,6 +219,8 @@ async function dispatchAll(
       : leave(run, "approval_lost", escalated("approval_lost_midway", approvalId));
   };
 
+  // Why the last answer about CI was no result. The broker names it only when no check exists at all.
+  let noCi: Id | undefined;
   for (let next = nextStep(plan); next !== "done"; next = nextStep(plan)) {
     if (next === "blocked") return leave(run, "operation_stopped", escalated(`operation_${plan.tag}`, approvalId));
     // A pause holds the next step back, but not what a void means for the stage.
@@ -228,7 +230,7 @@ async function dispatchAll(
     const targetRef = proposal.steps.find((step) => step.stepId === stepId)?.targetRef;
     if (state.approval?.state !== "approved" || digest === undefined || targetRef === undefined) return lost();
     if (state.ciWaitUntil !== null && now() >= state.ciWaitUntil) {
-      return leave(run, "wait_exhausted", escalated("ci_wait_exhausted", approvalId));
+      return leave(run, "wait_exhausted", escalated(noCi ?? "ci_wait_exhausted", approvalId));
     }
     // Not `during`: a cancel must not leave between the dispatch and what is known of it.
     const dispatched = await orFailure(
@@ -253,6 +255,7 @@ async function dispatchAll(
       // Nothing was sent: CI has not finished. The same approval is asked for again until it has.
       apply(stepId, { type: "final_check_reassessment_required" });
       move(run, "ci_pending");
+      noCi = answer.recoveryRef;
       const until = state.ciWaitUntil ?? ((now() + CI_WAIT.maxMs) as Instant);
       await run.waitsForCi(until);
       const wait = Math.min(CI_WAIT.pollMs, until - now());

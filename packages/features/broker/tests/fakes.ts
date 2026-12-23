@@ -274,7 +274,10 @@ export function fixture(existing = false) {
             checks: {
               headSha: remote.checksHead,
               overall: remote.ci,
-              entries: [{ name: "test", kind: "check_run", status: "completed", conclusion: "success" }],
+              entries:
+                remote.ci === "none"
+                  ? []
+                  : [{ name: "test", kind: "check_run", status: "completed", conclusion: "success" }],
             },
           },
           pr_state: input.prNumber

@@ -276,9 +276,25 @@ test("drift voids the decision and records the notification without a send", asy
   }
 });
 
+// Right after the pull request was opened, the host knows no check yet. A refusal would be final, and a merge unchecked.
+test("a merge waits while no check is registered and says so", async () => {
+  const f = fixture();
+  await f.ready();
+  await f.send("push");
+  await f.send("pr");
+  f.remote.ci = "none";
+  const request = f.request("merge");
+  const waiting = await f.dispatch(request);
+  assert.partialDeepStrictEqual(waiting, { receiptState: "proposed", recoveryRef: "ci_never_started" });
+  assert.equal(f.sends.length, 2);
+  f.remote.ci = "green";
+  assert.deepEqual(await f.dispatch(request), waiting);
+  await f.send("merge");
+});
+
 // Only pending checks on the approved head justify waiting.
-test("red, missing or wrong-head CI refuses merge and a moved branch or edited PR voids approval", async () => {
-  for (const field of ["failed", "none", "checksHead", "branch", "body"] as const) {
+test("red or wrong-head CI refuses merge and a moved branch or edited PR voids approval", async () => {
+  for (const field of ["failed", "checksHead", "branch", "body"] as const) {
     const f = fixture();
     await f.ready();
     await f.send("push");
@@ -286,7 +302,7 @@ test("red, missing or wrong-head CI refuses merge and a moved branch or edited P
     if (field === "checksHead") f.remote.checksHead = old;
     if (field === "branch") f.remote.facts.ref_state = { status: "known", state: "present", sha: old };
     if (field === "body") f.remote.bodyDigest = digest("edit");
-    if (field === "none" || field === "failed") f.remote.ci = field;
+    if (field === "failed") f.remote.ci = field;
     assert.equal((await f.dispatch(f.request("merge"))).receiptState, "denied", field);
     assert.equal(f.store.grant?.state.tag, field === "branch" || field === "body" ? "voided" : "approved");
     assert.equal(f.sends.length, 2);

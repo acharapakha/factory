@@ -58,6 +58,8 @@ An absent push counts only on the item's own branch, `factory/<itemId>`. If the 
 proof, the host refuses the second one, and the probe adopts the approved commit. If the item was cancelled
 or its approval voided by then, the branch with the approved commit stays on the host. Nothing removes it.
 The broker alone judges that and passes the judgment on as `authoritative`. The step is then `proposed`
-again, and a new attempt goes through the whole check. A call may leave within one minute of its record,
+again, and a new attempt goes through the whole check. A merge needs a passed check. While a check runs, or none is registered yet, the answer is `proposed` and
+nothing is reserved. With none registered, `recoveryRef` is `ci_never_started`, so the end of the wait can be explained.
+A call may leave within one minute of its record,
 so a sender that was held up cannot act after the settle time. If the settle time ends before the next
 probe is due, the probe activity asks for a retry at that moment.

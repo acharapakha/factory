@@ -3,7 +3,7 @@ import type { StepDispatchRequest, StepDisposition } from "@acharapakha/factory-
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import { operationTransition } from "@acharapakha/factory-domain/effects";
 import type { CodeHostError, CodeHostResult } from "@acharapakha/factory-ports/code-host";
-import { check, covers, invalidate, reservation, settleInvocation } from "./authority.ts";
+import { CI_NOT_STARTED, check, covers, invalidate, reservation, settleInvocation } from "./authority.ts";
 import { inspect, sourceProblem } from "./facts.ts";
 import { move, operation, Refusal, receipt, required, step } from "./records.ts";
 import type {
@@ -146,6 +146,10 @@ async function reserve(
   }
   const access = await tx.access(request, attempt.snapshot.decision);
   const reason = check(op, attempt, grant, access, attempt.snapshot);
+  if (reason === CI_NOT_STARTED) {
+    attempt.answer = { ...refuse(reason, "proposed"), recoveryRef: reason };
+    return attempt.answer;
+  }
   if (reason) return refuse(reason, reason === "ci_pending" ? "proposed" : "denied");
   const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path);
   // A step has one use. The released one of an earlier attempt is taken again.
