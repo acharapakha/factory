@@ -132,7 +132,11 @@ function commitsOf(answer: Buffer, ids: readonly string[]): PublishedCommit[] {
   return commits;
 }
 function commitOf(id: string, headers: string, bytes: Buffer): PublishedCommit {
-  const [, encoding] = /^encoding (.+)$/m.exec(headers) ?? [];
+  // Git ends a header at a line feed only. A regular expression would also end it at a carriage return.
+  const encoding = headers
+    .split("\n")
+    .find((line) => line.startsWith("encoding "))
+    ?.slice("encoding ".length);
   const message = bytes.toString("utf8").trimEnd();
   if (encoding === undefined) return { id, message };
   let text: string | null = null;

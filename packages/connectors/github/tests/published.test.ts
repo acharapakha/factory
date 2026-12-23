@@ -85,6 +85,33 @@ test("a message is read as it is stored, and also as its declared encoding says"
   assert.deepEqual([second?.message, second?.declared], ["other", { encoding: "x-unheard-of", text: null }]);
 });
 
+// Why: only a line feed ends a header for Git and for a host. A stray return must not hide what they decode the message by.
+test("a carriage return in another header doesn't hide the declared encoding", async (t) => {
+  const { root, git, commit } = repository(t);
+  const base = commit("root", {});
+  const headers = ["author", "committer"].map((role) => `${role} Tester <test@example.com> 0 +0000`);
+  const raw = join(root, ".git", "raw-commit");
+  writeFileSync(
+    raw,
+    [
+      `tree ${git("rev-parse", "HEAD^{tree}")}`,
+      `parent ${base}`,
+      ...headers,
+      "note a\rencoding UTF-8",
+      "encoding ISO-8859-1",
+      "",
+      "\u00e9EX-12",
+    ].join("\n"),
+  );
+  const head = git("hash-object", "-t", "commit", "-w", "--literally", raw);
+  const read = await publishedTexts({ mirrorPath: root, baseSha: base, headSha: head });
+  assert.ok(read.ok, JSON.stringify(read));
+  assert.deepEqual(
+    read.value.commits.map(({ message, declared }) => [message, declared]),
+    [["\u00e9EX-12", { encoding: "ISO-8859-1", text: "\u00c3\u00a9EX-12" }]],
+  );
+});
+
 // Why: the owner reads these names. A name that Git wrote with escapes, or an old one left out, would mislead them.
 test("old names and names with special characters are told as they are", async (t) => {
   const { root, git, commit } = repository(t);

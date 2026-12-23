@@ -599,9 +599,10 @@ test("a change that names its ticket says so first, and one without its commit m
   const long = "\u{1f642}".repeat(66_000);
   const many = Array.from({ length: 50 }, () => ({ id: head, message: "\u{1f642}".repeat(3_000) }));
   const declared = { encoding: "SHIFT_JIS", text: "fix\nEX-2" };
-  for (const [name, list] of [
-    ["long", [{ id: head, message: long, declared }]],
-    ["many", many],
+  // Characters are counted, not the two units that each of these takes in memory.
+  for (const [name, list, kept] of [
+    ["long", [{ id: head, message: long, declared }], 10_000],
+    ["many", many, 1_000],
   ] as const) {
     const asked = await ask(name, false, ["test"], { commits: [...list], ticketNamed: [] });
     const view = await as("owner").getApproval(asked.approvalId);
@@ -609,8 +610,12 @@ test("a change that names its ticket says so first, and one without its commit m
       view.actions.some(({ operationId }) => operationId === "SubmitApprovalDecision"),
       name,
     );
-    const cut = view.consequences.approve.match(/\u{1f642}" \[cut: \d+ of (?:66|3)000 characters shown\]$/gmu);
-    assert.equal(cut?.length, list.length, name);
+    const cut = view.consequences.approve.matchAll(/"(\u{1f642}+)" \[cut: (\d+) of (?:66|3)000 characters shown\]$/gmu);
+    assert.deepEqual(
+      Array.from(cut, ([, text = "", said]) => [[...text].length, Number(said)]),
+      list.map(() => [kept, kept]),
+      name,
+    );
     if (name === "long") assert.ok(view.consequences.approve.includes('    declared as "SHIFT_JIS": "fix\\nEX-2"'));
   }
 

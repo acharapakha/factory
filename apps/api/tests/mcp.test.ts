@@ -6,13 +6,14 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
 function start(env: NodeJS.ProcessEnv) {
   const { status, stdout, stderr } = spawnSync(process.execPath, ["src/main.ts"], {
     cwd: new URL("../", import.meta.url),
     env: { FACTORY_API_PORT: "0", ...env },
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: PROGRAM_LIMIT_MS,
   });
   return [status, stdout, stderr];
 }

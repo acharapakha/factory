@@ -101,7 +101,7 @@ export function installClaude(user: string) {
   const control = join(user, "control.json");
   const turns = join(user, "turns");
   const tokens = join(user, "tokens");
-  const work = { path: "greeting.txt", old_text: "Hello", new_text: "Hello, world", message: "Greet the world" };
+  const work = { path: "greeting.txt", old_text: "Hello", new_text: "Hello, world", message: "Say hello to the world" };
   writeFileSync(control, JSON.stringify({ version: "2.1.356", scenario: "completed", leaks: [], work }));
   writeFileSync(
     claude,
