@@ -180,17 +180,11 @@ session:
     - session.bindRunToken.v1
     - session.commitTurn.v1
     - session.fenceAttempt.v1
-    - session.pollQuota.v1
     - session.prepareCommit.v1
-    - session.probe.v1
-    - session.provision.v1
-    - session.readJournal.v1
     - session.readTurn.v1
     - session.recordAssembly.v1
     - session.recordTransition.v1
     - session.reserveTurn.v1
-    - session.runTurn.v1
-    - session.teardown.v1
   caller:
     - pipeline.runWait.v1
     - session.probe.v1

@@ -35,8 +35,8 @@ The gateway owns HTTP admission, dispatch, wire validation and output scanning. 
   - `admit` looks up the token, its live fence, the assembly and the project's denied tools on every call. A database failure answers `POLICY_STORE_UNAVAILABLE`.
   - A run reads and writes its own item only. Another item, or a reference that does not resolve in its item, gets `access_denied`.
   - A read commits the raised labels of the run before it returns content. If that write fails, nothing is returned.
-  - `record_evidence` needs an open turn. The record is attributed to the run and carries the labels of the run and of every input. A repeat gets the first answer and changed content under the same call ID gets a `conflict`. An acknowledged record is committed. While the database is down the call is refused.
-  - `get_work_context` names every field that nothing stores yet, such as summaries, approvals and spend, in `unavailable`. An empty field that is not named there means none. `evidence_read` pages in ledger order. `pipeline_read` is empty and refuses if a message is waiting.
+  - `record_evidence` needs an open turn. The record is attributed to the run and carries the labels of the run and of every input. A repeat gets the first answer and changed content under the same call ID gets a `conflict`. An acknowledged record is committed. While the database is down the call is refused. An item that is nearly full gets `invalid_request` and can still be read.
+  - The description of `get_work_context` names every field it does not fill yet, such as summaries, approvals, sessions and spend. Any other field has what the requested depth includes, so empty means none. `linkedItems` has only links into the item. `evidence_read` pages in ledger order. `pipeline_read` is empty. If a message is waiting it refuses with `invalid_request`, because messages cannot be shown yet.
 
 ## State
 

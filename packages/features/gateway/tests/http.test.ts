@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { request } from "node:http";
 import { test } from "node:test";
 import { decodeProblemCore } from "@acharapakha/factory-contracts";
+import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err } from "@acharapakha/factory-contracts/kernel";
 import { listen, options, run, superseded, token } from "./fixture.ts";
 
@@ -81,6 +82,33 @@ test("one bounded JSON request per admission", async (t) => {
   await refused(await post(url, undefined, "{"), 400, "invalid_request");
   const huge = " ".repeat(1024 * 1024) + list;
   assert.equal((await post(url, undefined, huge)).status, 413);
+});
+
+// Why: a reply repeats the request ID and an unknown protocol version, so a credential in them would reach logs and the transcript.
+test("an ID or version with the token or its digest is refused without repeating it", async (t) => {
+  const url = await listen(t);
+  const hash = digestBytes(Buffer.from(token));
+  for (const id of [token, `x${token}`, hash, hash.slice(7)])
+    for (const method of ["tools/list", "missing"]) {
+      const response = await post(url, undefined, JSON.stringify({ jsonrpc: "2.0", id, method }));
+      const raw = await response.clone().text();
+      assert.ok(!raw.includes(token) && !raw.includes(hash.slice(7)), "The reply repeats a credential");
+      await refused(response, 400, "invalid_request");
+    }
+  for (const version of [token, hash]) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": version,
+      },
+      body: list,
+    });
+    assert.ok(!(await response.clone().text()).includes(version), "The reply repeats a credential");
+    await refused(response, 400, "invalid_request");
+  }
 });
 
 // Why: a protocol decoder may drop unknown fields before the closed tool schema gets to reject them.

@@ -1,3 +1,4 @@
+import type { WorkContext } from "@acharapakha/factory-contracts";
 import type { Tool } from "@modelcontextprotocol/server";
 import type { GatewayOptions } from "./tools.ts";
 
@@ -44,6 +45,25 @@ const evidence = {
   },
 };
 
+/**
+ * Fields of the briefing that are not filled yet, even where something is stored. The description names them, because
+ * the published answer has no place for it and an agent must not take an empty field for an answer.
+ */
+const notProvided = [
+  "adrRefs",
+  "approvals",
+  "humanSteps",
+  "knowledgeRefs",
+  "latestSummary",
+  "openSteers",
+  "openThreads",
+  "pullRequestRefs",
+  "sessionRefs",
+  "spend",
+  "summaryRefs",
+  "transcriptAvailability",
+] as const satisfies readonly (keyof WorkContext)[];
+
 export const definitions = [
   {
     name: "evidence_read",
@@ -78,7 +98,7 @@ export const definitions = [
   },
   {
     name: "get_work_context",
-    description: "Read the briefing for a work item.",
+    description: `Read the briefing for a work item. Not provided yet: ${notProvided.join(", ")}. Empty or missing there means unknown, not none. linkedItems has only links into the item.`,
     inputSchema: {
       type: "object",
       additionalProperties: false,

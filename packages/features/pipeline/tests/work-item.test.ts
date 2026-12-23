@@ -406,6 +406,7 @@ describe("WorkItemWorkflow", () => {
       await item.command({ ...migration, targetManifestRef: "man-3" });
       const { effectSeq } = await item.query<WorkflowCursor>(WORK_ITEM_CURSOR_QUERY);
       await item.finishRun("t1");
+      await item.called("releases.checkMigration.v1");
       const parked = await item.until("parked", ({ item: now }) => now.tag === "parked_migration");
       assert.equal(parked.continuedRuns, 1);
       assert.ok(parked.effectSeq > effectSeq);

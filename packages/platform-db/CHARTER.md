@@ -109,12 +109,12 @@ The statement allowlist also includes `approvals`, `effects`, `ship` and `step-u
 - `readApproval(context, id)` includes the item or run waiter, immutable scope, binding digest, optional evidence bundle, approver, predecessor and reverse successor. A voided approval has its cause in `state.cause` and its database time in `voidedAt`. No message about it is sent, because nothing receives one yet. Read the approval to learn of it. `readReleaseReceipt(context, id)` returns the reviewed copy and source labels. Both return null on a miss.
 - `effectTransaction(context, operationId, decode, work)` loads the broker draft through its decoder. The broker supplies the domain plan, attempt evidence, approval transitions and invocation rows through `operation`, `claim(proposal)` and `lockApproval(id)`. Its store adds source resolution and access checks, which read through `read` on the same transaction. A public reader called inside is refused and rolls the transaction back. Send only after commit. A later transaction saves the result. Uncertainty leaves the invocation reserved. `readEffect(context, operationId)` reads the proposal, operation state, binding digest, ordered step facts and private broker body together. The gate can pass `{ operationKey }` in place of the ID.
 - `readTogether(context, (read) => ...)` runs reads on one read-only snapshot, so all of them see the same commit. `read` has the item, stage outputs, settings layer and snapshot, ledger, change summary, approval, effect and ship records. Example: `readTogether(ctx, async (read) => [await read.approval(id), await read.effect({ operationKey })])`.
-- `keepShipRecord(context, kind, id, build)` stores a plan, an assessment or an accepted revision once and returns what is stored. The first of two writers wins and both get its record. The caller compares when a difference matters.
+- `keepShipRecord(context, kind, id, build)` stores a plan, an assessment or an accepted revision once and returns what is stored. All reads of `build` see one commit. The first of two writers wins and both get its record. The caller compares when a difference matters.
 - Spread all of `stepUpStore(instanceContext)` into the local connector options for the authenticated human. The store serializes every project for that actor. Both clock callbacks read the same database sample during the connector callback. A callback that leaves the state unchanged writes nothing, so a health check never moves the stored clock. A reading below the stored high-water mark rejects the transaction until database time catches up. Connector failures commit the attempt budget. Exceptions roll back.
 
 #### Errors
 
-Every refusal is a `StorageError` with a `code` and `final`. A final one gives the same answer on every retry: a `StorageRefusal`, or a `TransactionError` with `not_found` or `rejected`. Retry the others whole. A lost connection or a database shutdown is `unavailable`, which is a retry. The runs, channel, item and settings repositories still throw plain errors for their own refusals.
+Every refusal is a `StorageError` with a `code` and `final`. A final one gives the same answer on every retry: a `StorageRefusal`, or a `TransactionError` with `not_found` or `rejected`. Retry the others whole. A lost connection, a database shutdown, a statement timeout or a lack of memory or disk is `unavailable`, which is a retry. The item, settings, release and capacity repositories still throw plain errors for most of their own refusals.
 
 #### Way out after a clock jump
 
@@ -174,7 +174,7 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
 
 ### Run evidence
 
-`item_evidence(text, integer)` returns the entries and artifacts of one item in the open project, with bodies and labels. An item over the limit fails.
+`item_evidence(text, integer)` returns the entries and artifacts of one item in the open project, with bodies and labels. An item holds 5,000 of them, including citations. Past that a read gets a final `invalid_request`. Ticket text, findings and turn content are refused before they pass the limit. An agent's records stop at 4,500, so that the item's own facts and its next turns still fit.
 
 - `readRunEvidence(ctx, fence, select)` gives the feature everything stored for the run's own item. It raises the run's labels to those `select` returns and answers after the commit.
 - `recordRunEvidence(ctx, fence, input, servingBuild, derive)` appends an agent's record to its open turn. The key comes from the turn and the call. A repeat gets the stored answer and other content gets `conflict`.

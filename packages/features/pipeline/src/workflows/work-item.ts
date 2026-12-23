@@ -218,8 +218,7 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
  * ever, and no other could start. The error that brought it here is the one to report, so one of its own is dropped.
  */
 async function recordFailure(run: ItemRun): Promise<void> {
-  const { tag } = run.state.item;
-  if (tag === "delivered" || hasEnded(run.state.item)) return;
+  if (hasEnded(run.state.item)) return;
   await run.item({ type: "pipeline_stopped", reasonRef: "workflow_failed" }).catch(() => {});
 }
 

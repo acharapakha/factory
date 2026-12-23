@@ -44,7 +44,7 @@ A decline has no field for a reason. Its code is in `recovery.recoveryRef`, such
 
 ### Factory tools
 
-Set `FACTORY_MCP_PORT` to serve the factory tools of running agents at `http://127.0.0.1:<port>/mcp/v1`. Without it there is no tool server. With it the process starts only when all of this works:
+Set `FACTORY_MCP_PORT` to serve the factory tools of running agents at `http://127.0.0.1:<port>/mcp/v1`. Without it there is no tool server. With it the process starts only when all of this works. Otherwise it stops and names the cause:
 
 - `PGHOST`, `PGPORT` and `PGDATABASE` name the migrated database.
 - `FACTORY_SECRETS_ROOT` holds `postgres/factory_app`.

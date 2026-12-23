@@ -4,7 +4,7 @@ import { validateContract, validateFence, validateItemId, validateProjectId } fr
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { defaults, expired, within } from "./limits.ts";
-import { type GatewayConfig, type GatewayOptions, problem, toolsFor } from "./tools.ts";
+import { clean, type GatewayConfig, type GatewayOptions, problem, toolsFor } from "./tools.ts";
 
 export { type GatewayStoreOptions, gatewayStore } from "../store.ts";
 export type { Admission, GatewayOptions } from "./tools.ts";
@@ -101,13 +101,16 @@ async function handle(request: IncomingMessage, response: ServerResponse, option
   }
   if (!message || typeof message !== "object" || !("method" in message) || message.method === "subscriptions/listen")
     return refuse(response, "invalid_request");
-  const tools = toolsFor(run, options, token, message);
-  if (!tools.ok) return refuse(response, tools.error);
   const headers = new Headers();
   for (const [key, value] of Object.entries(request.headers)) {
     if (typeof value === "string" && (key === "accept" || key === "content-type" || key.startsWith("mcp-")))
       headers.set(key, value);
   }
+  // A reply can repeat the ID and the protocol version.
+  const repeated = ["id" in message ? message.id : null, ...headers.values()];
+  if (!clean(Buffer.from(JSON.stringify(repeated)), token)) return refuse(response, "invalid_request");
+  const tools = toolsFor(run, options, token, message);
+  if (!tools.ok) return refuse(response, tools.error);
   const handler = createMcpHandler(() => tools.value.server);
   const controller = new AbortController();
   response.on("close", () => controller.abort());
