@@ -175,9 +175,32 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       own("gate.recordAccepted.v1", input.scope.projectId);
       const stored = await final(
         "gate.recordAccepted.v1",
-        keepShipRecord(context, "accepted", revision.revisionDigest, async () => ({ body: revision })),
+        keepShipRecord(context, "accepted", revision.revisionDigest, async () => ({
+          body: revision,
+          subjectId: revision.revisionRef,
+        })),
       );
       return accepted(stored);
     },
+  };
+}
+
+/**
+ * Tells whether a revision was accepted for this traversal of this item. The record names its approval, whose stored
+ * assessment names the item. A storage error is thrown, because it says nothing about the acceptance.
+ */
+export function acceptedLookup(context: ProjectContext) {
+  return async (
+    input: Pick<StageRequest, "projectId" | "itemId" | "traversalId"> & { readonly acceptedRevisionRef: string },
+  ): Promise<boolean> => {
+    if (input.projectId !== context.projectId) return false;
+    return readTogether(context, async (read) => {
+      const [revision] = await read.shipRecords("accepted", input.acceptedRevisionRef);
+      if (!validateAcceptedRevision(revision)) return false;
+      const [assessed] = await read.shipRecords("assessment", revision.integrityDecisionRef);
+      if (!record(assessed) || !validateGateAssessment(assessed.assessment)) return false;
+      const { itemId, traversalId } = assessed.assessment.scope;
+      return itemId === input.itemId && traversalId === input.traversalId;
+    });
   };
 }
