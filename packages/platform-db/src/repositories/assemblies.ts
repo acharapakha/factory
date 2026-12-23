@@ -160,6 +160,8 @@ export function bindRunToken(ctx: ProjectContext, input: C.BindRunTokenRequest, 
   return repository(ctx).run(async (tx) => {
     if (!C.validateBindRunTokenRequest(request) || request.projectId !== ctx.projectId || !C.validateInstant(expiresAt))
       superseded();
+    // The fence stays live after a clean end, and its lock keeps the run from ending before the bind.
+    if ((await assertFence(tx, request.fence, true)).ended) superseded("the run has ended");
     const [outcome] = await tx.query(
       sql.bind,
       ...execution(request.fence),
