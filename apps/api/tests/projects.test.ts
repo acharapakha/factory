@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
 function command(args: string[], env: Record<string, string> = {}) {
@@ -18,6 +18,21 @@ function command(args: string[], env: Record<string, string> = {}) {
   return stderr.trim();
 }
 
+/** A login folder with one login, and the token of that login. */
+function loggedIn(t: TestContext) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "project-login-")));
+  t.after(() => rmSync(root, { recursive: true }));
+  const env = { FACTORY_LOGIN_ROOT: root };
+  const { status, stdout } = spawnSync(process.execPath, ["src/main.ts", "login", "create", "laptop"], {
+    cwd: new URL("../", import.meta.url),
+    env,
+    encoding: "utf8",
+    timeout: PROGRAM_LIMIT_MS,
+  });
+  assert.equal(status, 0);
+  return { root, env, token: stdout.trim() };
+}
+
 /** The shipped example, filled in. */
 const example = () =>
   readFileSync(new URL("../../../deploy/local/project.example.yaml", import.meta.url), "utf8")
@@ -28,32 +43,36 @@ const example = () =>
     .replaceAll(/<[^>]+>/g, "value");
 
 // Why: the operator has only this text to go by, and it must never quote a login or start the service instead.
-test("the project command names what is missing and refuses what it can't do", () => {
+test("the project command names what is missing and refuses what it can't do", (t) => {
   assert.equal(command([]), "Use: project setup <file>, or project check <file>");
   assert.equal(command(["delete", "x"]), "Archiving or deleting a project isn't supported yet.");
   assert.equal(command(["setup", "missing.yaml"]), "Can't read the project file as UTF-8 text.");
   assert.equal(command(["setup", "package.json"]), "Set FACTORY_TOKEN.");
-  const wrong = command(["setup", "package.json"], { FACTORY_TOKEN: "synthetic_canary" });
+  const wrong = command(["setup", "package.json"], { ...loggedIn(t).env, FACTORY_TOKEN: "synthetic_canary" });
   assert.match(wrong, /^FACTORY_TOKEN is no valid login/);
   assert.ok(!wrong.includes("synthetic_canary"));
 });
 
+// Why: a good token was called invalid when the login folder was what needed repair.
+test("setup names the login folder or store, not the token, when that is what is wrong", (t) => {
+  const { root, env, token } = loggedIn(t);
+  const setup = (folder: Record<string, string>) =>
+    command(["setup", "package.json"], { ...folder, FACTORY_TOKEN: token });
+  assert.equal(setup({}), "FACTORY_LOGIN_ROOT must be an absolute folder of this user with mode 0700, without links.");
+  writeFileSync(join(root, "logins"), "{");
+  assert.equal(setup(env), "Login store is damaged or missing.");
+  rmSync(join(root, "logins"));
+  assert.equal(setup(env), "No login exists yet. Create one with: login create <device>");
+});
+
 // Why: without this, setup under open tickets blamed Claude for a mistake in the file, and the runner stopped at its start.
 test("setup refuses an effort that Claude doesn't have before it reads or changes anything else", (t) => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "project-setup-")));
-  t.after(() => rmSync(root, { recursive: true }));
-  const logins = { FACTORY_LOGIN_ROOT: root };
-  const { stdout } = spawnSync(process.execPath, ["src/main.ts", "login", "create", "laptop"], {
-    cwd: new URL("../", import.meta.url),
-    env: logins,
-    encoding: "utf8",
-    timeout: PROGRAM_LIMIT_MS,
-  });
+  const { root, env, token } = loggedIn(t);
   const file = join(root, "project.yaml");
   writeFileSync(file, example().replace(/effort: .*/, "effort: bogus"));
   const said = command(["setup", file], {
-    ...logins,
-    FACTORY_TOKEN: stdout.trim(),
+    ...env,
+    FACTORY_TOKEN: token,
     FACTORY_DATA_ROOT: root,
     FACTORY_SANDBOX_IMAGE: `example/sandbox@sha256:${"b".repeat(64)}`,
     FACTORY_CLAUDE_PROGRAM: join(root, "missing"),
