@@ -36,7 +36,7 @@ The gateway owns HTTP admission, dispatch, wire validation and output scanning. 
   - A run reads and writes its own item only. Another item, or a reference that does not resolve in its item, gets `access_denied`.
   - A read commits the raised labels of the run before it returns content. If that write fails, nothing is returned.
   - `record_evidence` needs an open turn. The record is attributed to the run and carries the labels of the run and of every input. A repeat gets the first answer and changed content under the same call ID gets a `conflict`. An acknowledged record is committed. While the database is down the call is refused.
-  - `get_work_context` leaves out what nothing stores yet, such as summaries, approvals and spend. `evidence_read` pages in ledger order. `pipeline_read` is empty and refuses if a message is waiting.
+  - `get_work_context` names every field that nothing stores yet, such as summaries, approvals and spend, in `unavailable`. An empty field that is not named there means none. `evidence_read` pages in ledger order. `pipeline_read` is empty and refuses if a message is waiting.
 
 ## State
 

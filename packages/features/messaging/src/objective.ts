@@ -9,8 +9,8 @@ type Source = RunEvidence["artifacts"][number];
 export function objectiveSources({ artifacts }: Pick<RunEvidence, "artifacts">, assignmentId: AssignmentId) {
   // Storage lists the oldest first.
   const ticket = artifacts.findLast((a) => a.mediaKind === "ticket_objective");
-  const finding = artifacts.findLast((a) => a.mediaKind === "stage_finding" && a.sourceObjectId === assignmentId);
-  return ticket && { ticket, finding };
+  const findings = artifacts.filter((a) => a.mediaKind === "stage_finding" && a.sourceObjectId === assignmentId);
+  return ticket && { ticket, finding: findings.at(-1), findings: findings.length };
 }
 
 /** Fixed text around stored text. The finding is quoted, so nothing in it reads as an instruction of the factory. */

@@ -181,7 +181,23 @@ export function deriveRecord(evidence: RunEvidence, projectId: ProjectId, input:
   return { labels: accepted.value.labels, inputs: [...inputs.values()], parentRefs: parents };
 }
 
-/** The briefing of the run's item. Parts that nothing stores yet stay empty. */
+/** Nothing stores these yet. An agent must not take an empty field for an answer. Remove one when it is read. */
+const unavailable = [
+  "adrRefs",
+  "approvals",
+  "humanSteps",
+  "knowledgeRefs",
+  "latestSummary",
+  "openSteers",
+  "openThreads",
+  "pullRequestRefs",
+  "sessionRefs",
+  "spend",
+  "summaryRefs",
+  "transcriptAvailability",
+] as const;
+
+/** The briefing of the run's item. It names every part that nothing stores yet. */
 export function selectContext(evidence: RunEvidence, projectId: ProjectId, input: GetWorkContextInput) {
   if (input.itemId !== evidence.run.itemId) throw new Refused("access_denied");
   const { entries } = resolved(evidence, projectId);
@@ -191,6 +207,7 @@ export function selectContext(evidence: RunEvidence, projectId: ProjectId, input
     asOfRevision: String(evidence.item.revision),
     depth: input.depth,
     status: evidence.item.status,
+    unavailable,
     entries: entries.map(
       ({ ref, position, observedAt, producer, evidence: body }): BriefingEntryInput => ({
         ref,

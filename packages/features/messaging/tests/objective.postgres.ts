@@ -113,13 +113,22 @@ test("a second run of the same assignment is told what was wrong, and another as
   const first = await startRun(s, "first", { assignment: "build", item: "shared" });
   await s.save("ticket_objective", first, "Fix the login page", untrusted("tracker"));
   assert.equal((await present(s, first)).content.objective, "Fix the login page");
-  await s.save("stage_finding", first, 'The test "login" fails', untrusted("review"));
   await s.asOwner("update public.turns set reserved=false where run_id=$1", [first.runId]);
+  // A successor in the same pass was not sent back.
+  const successor = await startRun(s, "successor", { assignment: "build", item: "shared", traversal: "first" });
+  assert.equal((await present(s, successor)).content.objective, "Fix the login page");
+  await s.asOwner("update public.turns set reserved=false where run_id=$1", [successor.runId]);
   const second = await startRun(s, "second", { assignment: "build", item: "shared" });
+  await assert.rejects(present(s, second), { ...refusal("invalid_request"), message: /nothing says why/ });
+  await s.save("stage_finding", first, 'The test "login" fails', untrusted("review"));
   const { objective } = (await present(s, second)).content;
   assert.ok(objective.startsWith("Fix the login page\n"));
   assert.ok(objective.endsWith(JSON.stringify({ finding: 'The test "login" fails' })));
   assert.deepEqual(await s.received(second.runId), ["review", "tracker"]);
+  await s.asOwner("update public.turns set reserved=false where run_id=$1", [second.runId]);
+  // Sent back again with nothing new stored: the reason of the first time must not be given as this one's.
+  const third = await startRun(s, "third", { assignment: "build", item: "shared" });
+  await assert.rejects(present(s, third), refusal("invalid_request"));
   const other = await startRun(s, "other", { assignment: "review", item: "shared" });
   assert.equal((await present(s, other)).content.objective, "Fix the login page");
 });

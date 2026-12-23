@@ -191,13 +191,18 @@ function batchRequest(input: C.BatchRequest) {
   return request;
 }
 
-/** The turn's existing binding, or the item's evidence to compose its objective from. */
+/** The turn's existing binding, or the item's evidence to compose its objective from and how often its
+ * assignment ran in an earlier pass. */
 export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest) {
   const { logicalTurn, fence } = batchRequest(input);
   return repository(ctx).run(async (tx) => {
     await reserved(tx, ctx.projectId, logicalTurn, fence, { shared: true });
     const [bound] = await tx.query(binding, ...key(logicalTurn));
-    return bound ? { bound } : { evidence: await evidence(ctx, tx, fence.runId) };
+    if (bound) return { bound };
+    const stored = await evidence(ctx, tx, fence.runId);
+    const [earlierPasses] = await tx.query(sql.earlierPasses, fence.runId);
+    if (earlierPasses === undefined) throw new Error("Missing pass count");
+    return { evidence: stored, earlierPasses };
   });
 }
 

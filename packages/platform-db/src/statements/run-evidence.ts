@@ -77,6 +77,14 @@ export const boundRun = declare<[string], { itemId: C.ItemId; assignmentId: C.As
     return { itemId: r.item_id, assignmentId: r.assignment_id };
   },
 );
+/** Earlier passes through the run's stage. A successor in the same pass is not one. */
+export const earlierPasses = declare<[string], number>(
+  "callback",
+  `select count(distinct e.traversal_id) as n from public.runs r join public.runs e
+ on e.project_id=r.project_id and e.item_id=r.item_id and e.assignment_id=r.assignment_id and e.traversal_id<>r.traversal_id
+ where r.run_id=$1`,
+  (r) => counter(r.n),
+);
 export const openTurn = declare<[string, number, string], number>(
   "callback",
   `select logical_turn_seq from public.turns where run_id=$1 and generation=$2 and attempt_id=$3 and reserved

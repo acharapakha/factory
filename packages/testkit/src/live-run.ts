@@ -62,11 +62,11 @@ export type LiveProject = Awaited<ReturnType<typeof openProject>>;
 export async function startRun(
   { projectId, context, asOwner }: Pick<LiveProject, "projectId" | "context" | "asOwner">,
   name: string,
-  { assignment = name, item = name, expiresAt = later() } = {},
+  { assignment = name, item = name, traversal = name, expiresAt = later() } = {},
 ) {
   const itemId = `item-${item}`;
   assert.ok(validateItemId(itemId));
-  const traversalId = `traversal-${name}`;
+  const traversalId = `traversal-${traversal}`;
   await asOwner(
     `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}','manifest',$3,1,'origin')
      on conflict (project_id,item_id) do update set route=excluded.route`,

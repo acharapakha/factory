@@ -61,7 +61,10 @@ export function messagingActivities({ context, files }: MessagingOptions) {
     if (objectiveRef !== undefined) refuse("invalid_request", "The requested objective is not stored");
     const sources = objectiveSources(found.evidence, logicalTurn.assignmentId);
     if (!sources) return refuse("invalid_request", "No ticket text is stored for this item");
-    const { ticket, finding } = sources;
+    const { ticket, finding, findings } = sources;
+    // Each time a stage starts again, the reason must have been stored. An older reason would mislead.
+    if (findings < found.earlierPasses)
+      refuse("invalid_request", "This stage started again, but nothing says why it was sent back");
     const content = objectiveContent(await text(ticket.digest), finding && (await text(finding.digest)));
     // The bytes come first, so a stored digest always has its content.
     const put = await files.put(projectId, content.bytes, content.digest);

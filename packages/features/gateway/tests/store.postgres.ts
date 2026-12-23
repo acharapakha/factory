@@ -135,6 +135,10 @@ test("a run lists its tools, records evidence and reads it back with its standin
     work.entries.map((e) => e.statement),
     ["The build passes", "The build fails on Linux"],
   );
+  // An empty list that is not named here means there is nothing.
+  for (const field of ["approvals", "latestSummary", "spend", "summaryRefs"])
+    assert.ok(work.unavailable?.includes(field), field);
+  for (const field of ["entries", "artifactRefs", "linkedItems"]) assert.ok(!work.unavailable?.includes(field), field);
   assert.equal(await code("pipeline_read", {}), "answered");
 });
 
