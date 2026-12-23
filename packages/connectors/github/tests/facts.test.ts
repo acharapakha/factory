@@ -938,6 +938,33 @@ describe("connector-github liveFacts", () => {
     });
   }
 
+  // Why: before the push the host has no such commit, so its checks can wait. Any other failure must not pass for that.
+  for (const kind of ["check-runs", "check-suites"]) {
+    const noCommit = (sha: string) => json({ message: `No commit found for SHA: ${sha}` }, 422);
+    for (const [label, answer, expected] of [
+      ["unknown commit", () => noCommit(SHA_B), "unverified_404"],
+      ["another unknown commit", () => noCommit(SHA_A), "upstream_error"],
+      ["another 422", () => json({ message: "Validation Failed" }, 422), "upstream_error"],
+      ["a 422 without JSON", () => new Response("no", { status: 422 }), "upstream_error"],
+      [
+        "a time-out",
+        () => {
+          throw new DOMException("Timed out", "TimeoutError");
+        },
+        "timeout",
+      ],
+      ["a 5xx with that message", () => json({ message: `No commit found for SHA: ${SHA_B}` }, 502), "upstream_error"],
+    ] as const) {
+      test(`${kind}: ${label}`, async () => {
+        const url = `/repos/acme/widget/commits/${SHA_B}/${kind}?per_page=100`;
+        const { host, repo } = createFactsHost(fullOrgRoutes({ [url]: answer }));
+        const target = { repo, branch: "feat/x", headSha: SHA_B, effectClass: "git_push" as const };
+        const { checks_on_head: fact } = okValue(await host.liveFacts(target));
+        assert.deepEqual(fact, { status: "unknown", reason: expected });
+      });
+    }
+  }
+
   // Why: whoever proposes a change asks again after a hiccup, but not after a finding that stays.
   test("a busy host is told apart from what can't be verified", async () => {
     for (const [status, reason] of [

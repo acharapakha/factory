@@ -61,9 +61,12 @@ async function observe(
   });
   // A verdict on such a read would end the work, though nothing is wrong with it.
   // Before the push there is nothing to learn from the checks.
+  // After it, a host that doesn't have the commit is only late.
   // Then the commit doesn't fit any more, whether or not anybody can tell what it includes.
   const moved = live.ok && baseMoved(live.value, baseRevision);
+  const late = diagnosis && live.ok && live.value.checks_on_head;
   if (
+    (late && late.status === "unknown" && late.reason === "unverified_404") ||
     unreadForNow(live, [
       ...(moved ? [] : (["headIncludesBase"] as const)),
       "ref_state",

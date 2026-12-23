@@ -401,6 +401,7 @@ test("a gate that can't read the host just now gives no verdict", async () => {
     [false, { headIncludesBase: late }],
     [false, { ref_state: late }],
     [true, { checks_on_head: late }],
+    [true, { checks_on_head: { status: "unknown", reason: "unverified_404" } }],
   ] as const) {
     const { store, snapshot, assess } = await fixture();
     assert.ok(snapshot.operation);

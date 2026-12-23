@@ -36,7 +36,7 @@ import {
 import { rejected, renewOnce } from "./access.ts";
 import { checkMirrorAncestry } from "./git.ts";
 import type { gitRunner } from "./git-runner.ts";
-import { invalid, isTimeout, ok, type Reply, record, validRepo } from "./http.ts";
+import { invalid, isNoCommit, isTimeout, ok, type Reply, record, validRepo } from "./http.ts";
 import { mirrorWorkflows } from "./mirror-workflows.ts";
 import { splitOperation } from "./operation.ts";
 import { normalizePrText, prRepresentationDigest } from "./render.ts";
@@ -121,7 +121,7 @@ function mapErrorReason(error: CodeHostError, truncationReason?: CodeHostUnknown
   if (isTimeout(error)) return "timeout";
   if (truncationReason !== undefined && isTruncatedPagination(error)) return truncationReason;
   if (error.kind === "permission_denied") return "missing_permission";
-  if (is404(error)) return "unverified_404";
+  if (is404(error) || isNoCommit(error)) return "unverified_404";
   return "upstream_error";
 }
 
