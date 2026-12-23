@@ -81,7 +81,7 @@ export function verifyLaunchContent(receipt: AssemblyReceipt, content: unknown):
 
 /**
  * A reviewer's answer counts only for the change that its run was started for, and only if it doesn't contradict itself:
- * an approval has no reason to ask, and a question has one. Everything else is no answer.
+ * an approval has no reason to ask, and a question has one. A NUL can't be stored. Everything else is no answer.
  */
 export function verifyReviewAnswer({ workspace, review }: LaunchContent, answer: unknown): ReviewAnswer | undefined {
   const snapshot = contentSnapshot(answer);
@@ -90,7 +90,10 @@ export function verifyReviewAnswer({ workspace, review }: LaunchContent, answer:
     validateReviewAnswer(snapshot) &&
     snapshot.headRevision === workspace.baseRevision &&
     snapshot.diffDigest === review.diffDigest &&
-    (snapshot.answer === "approve") === (snapshot.reasons.length === 0)
+    (snapshot.answer === "approve") === (snapshot.reasons.length === 0) &&
+    ![snapshot.summary, ...snapshot.lookedAt, ...snapshot.reasons.flatMap(({ text, paths }) => [text, ...paths])].some(
+      (text) => text.includes("\0"),
+    )
     ? snapshot
     : undefined;
 }

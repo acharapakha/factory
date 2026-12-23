@@ -29,6 +29,7 @@ function receiptFor(request: C.AssemblyRequest, { assembly: a, content, snapshot
     a.runtimeManifestRef !== request.runtimeManifestRef ||
     (!request.resumeFromDigest && a.attemptId !== fence.attemptId) ||
     !C.validateLaunchContent(content) ||
+    C.checkRules(content, { schemaId: "urn:factory:session:LaunchContent:1" }).length ||
     content.sandboxImageDigest !== a.sandboxImageDigest ||
     !isDeepStrictEqual(sortSet(content.skills.map((s) => s.digest)), sortSet(a.skillDigests))
   )

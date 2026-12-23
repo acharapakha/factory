@@ -175,10 +175,8 @@ test("status shows the review of the change as a quotation", async (t) => {
   const about = `(run run-2, commit ${"5".repeat(40)})`;
   for (const [scenario, lines] of [
     ["reviewing", [`Review by a second agent: Under way ${about}`]],
-    [
-      "no-review-answer",
-      [`Review by a second agent: No valid answer ${about}. So no second agent has checked this change.`],
-    ],
+    // It may well have looked at the change, so nothing more is said.
+    ["no-review-answer", [`Review by a second agent: No valid answer ${about}`]],
     [
       "reviewed",
       [
@@ -270,6 +268,13 @@ test("status and reason describe the same state of an item that ends in between"
     const { status, endReason } = JSON.parse((await run("status", "item-1", "--json")).stdout);
     assert.deepEqual([status, endReason], ["failed", "ci_failed"], scenario);
   }
+});
+
+// Why: "an agent works on the review" next to "no valid answer" would tell the owner two things at once.
+test("status and review describe the same state of an item that goes on in between", async (t) => {
+  const { stdout } = await (await setup(t, "review-ends-meanwhile")).run("status", "item-1");
+  assert.ok(stdout.startsWith("The factory is preparing or shipping the change.\n"), stdout);
+  assert.match(stdout, /^Review by a second agent: No valid answer /m);
 });
 
 // Why: a second start must not look like a second item, and a refusal must say what to change.

@@ -30,12 +30,28 @@ async function scanned(output: Prepared["output"], value: object, refusal: strin
   throw new Refusal(refusal);
 }
 
+/** How many keys the objects of a parsed value have, at every depth. */
+function keysIn(value: unknown): number {
+  if (typeof value !== "object" || value === null) return 0;
+  const below = Object.values(value).reduce((sum: number, each) => sum + keysIn(each), 0);
+  return below + (Array.isArray(value) ? 0 : Object.keys(value).length);
+}
+/**
+ * Of a repeated key the parser keeps only the last, so an objection could turn into an approval. In valid JSON a string
+ * before a colon is always a key, so a text with more of them than the value repeats one, however it is written.
+ */
+function parseOnce(text: string): unknown {
+  const value: unknown = JSON.parse(text);
+  const written = [...text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)].filter(([, colon]) => colon !== undefined);
+  return written.length === keysIn(value) ? value : undefined;
+}
+
 const MAX_ANSWER_BYTES = 65_536;
 /** Keeps the reviewer's last message if it is a valid answer. Anything else is no answer, and nobody guesses at it. */
 async function keepAnswer(host: SessionHostOptions, { content, output }: Prepared, lastMessage: string) {
   let value: unknown;
   try {
-    if (Buffer.byteLength(lastMessage) <= MAX_ANSWER_BYTES) value = JSON.parse(lastMessage);
+    if (Buffer.byteLength(lastMessage) <= MAX_ANSWER_BYTES) value = parseOnce(lastMessage);
   } catch {
     // The parser's message quotes the text.
   }

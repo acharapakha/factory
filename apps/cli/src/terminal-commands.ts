@@ -8,6 +8,7 @@ import type { Outcome, Verb } from "./index.ts";
 import { startVerb } from "./intake.ts";
 import { commandLine, PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
+import type { Review } from "./review-text.ts";
 import { type OpenApproval, type Progress, type Reason, workText } from "./status-text.ts";
 import { withdrawVerb } from "./withdraw.ts";
 
@@ -327,6 +328,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
           let work = await client.getWorkStatus(id, call);
           let reason: Partial<Reason> = {};
           let progress: Partial<Progress> = {};
+          let review: Partial<Review> = {};
           // A server from before this read says nothing about reasons.
           if (operations.includes("GetWorkReason")) {
             // The reason names no revision. It belongs to the status only when the item did not move around it.
@@ -339,6 +341,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
                 // A check that fails moves the end of the wait, but not the item.
                 ({ ciWaitUntil: until } = await client.getWorkReason(id, call));
               }
+              if (operations.includes("GetWorkReview")) review = await client.getWorkReview(id, call);
               work = await client.getWorkStatus(id, call);
               // A start that is refused has no transition, so its revision stays and only the status changes.
               if (work.revision === before.revision && work.status === before.status && until === reason.ciWaitUntil)
@@ -346,7 +349,6 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
               if (tries === 3) return { status: "refused", code: "request_failed" };
             }
           }
-          const review = operations.includes("GetWorkReview") ? await client.getWorkReview(id, call) : {};
           const approvals = operations.includes("GetInbox") ? await waitingApprovals(client, id, call) : null;
           const given = operations.includes("GetInbox") ? await givenApprovals(client, id, call) : null;
           const givenLines = (given ?? []).map(

@@ -61,10 +61,17 @@ test("a reviewer's answer counts only for its own change and if it doesn't contr
     { ...approve, reasons: ask.reasons },
     { ...ask, reasons: [] },
     { ...approve, note: "one more field" },
+    // PostgreSQL can't store it, so the finished run would fail at its commit.
+    { ...approve, summary: "a\u0000b" },
+    { ...ask, reasons: [{ code: "unsure", text: "Hm.", paths: ["a\u0000b"] }] },
+    { ...approve, lookedAt: ["a\u0000b"] },
     "APPROVED",
     undefined,
   ])
     assert.equal(verifyReviewAnswer(launch, answer), undefined, JSON.stringify(answer));
+  // The six characters of the escape are plain text.
+  const spelled = { ...approve, summary: "a\\u0000b" };
+  assert.deepEqual(verifyReviewAnswer(launch, spelled), spelled);
   const { review: _, ...work } = launch;
   assert.equal(verifyReviewAnswer(work, approve), undefined);
 });

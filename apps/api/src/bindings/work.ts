@@ -139,8 +139,9 @@ const reviewOf = (context: ProjectContext, itemId: WorkReview["itemId"]): Promis
     const found = await read.review(itemId);
     const answerOf = (review: NonNullable<typeof found>): WorkReview["review"] => {
       const { runId, headRevision, phase, answer } = review;
-      // A run that broke keeps its phase, but the item goes on without it.
-      const over = ENDED.includes(phase) || item?.route.at(-1)?.traversalId !== review.traversalId;
+      // A run that broke keeps its phase, but the item goes on without it, or ends in that stage.
+      const left = !item || OVER.includes(item.status) || item.route.at(-1)?.traversalId !== review.traversalId;
+      const over = ENDED.includes(phase) || left;
       if (!answer) return { variant: over ? "unanswered" : "running", runId, headRevision };
       const { schemaVersion: _, ...said } = answer;
       return { variant: "answered", runId, ...said };

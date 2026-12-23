@@ -215,11 +215,13 @@ export function terminalFixture(scenario: string) {
     "agent-at-work",
     "agent-not-there",
     "reviewing",
+    "review-ends-meanwhile",
     "shipping",
     "step-under-way",
     "unknown",
   ];
   let reads = 0;
+  let reviewRead = false;
   let reasons = 0;
   const bindings: Binding[] = [
     [
@@ -256,6 +258,10 @@ export function terminalFixture(scenario: string) {
           omitted: 0,
         });
         const present: Record<string, object> = {
+          // The item goes on right before the first look at its review.
+          "review-ends-meanwhile": reviewRead
+            ? { ...stage("ship"), tasks: none, revision: "2" }
+            : { ...stage("review"), tasks: tasks(run), revision: "1" },
           received: { status: "received", stage: undefined, tasks: none, lastTransitionAt: ago(1) },
           "not-taken-up": { status: "received", stage: undefined, tasks: none, lastTransitionAt: ago(6) },
           "received-before": { status: "received", stage: undefined, tasks: none, lastTransitionAt: undefined },
@@ -298,6 +304,7 @@ export function terminalFixture(scenario: string) {
     [
       "GetWorkReview",
       () => {
+        reviewRead = true;
         const of = { runId: "run-2", headRevision: "5".repeat(40) };
         const said = {
           ...of,
@@ -308,6 +315,7 @@ export function terminalFixture(scenario: string) {
         const known: Record<string, object> = {
           reviewing: { variant: "running", ...of },
           "no-review-answer": { variant: "unanswered", ...of },
+          "review-ends-meanwhile": { variant: "unanswered", ...of },
           reviewed: { ...said, answer: "approve", summary: "Refuses an empty name.", reasons: [] },
           "review-asks": {
             ...said,
