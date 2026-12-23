@@ -1,0 +1,59 @@
+import type { Client, createCommands } from "./commands.ts";
+import { READ_CHANGE } from "./diff-verb.ts";
+import type { Verb } from "./index.ts";
+import { openApprovals } from "./open-approvals.ts";
+import { commandLine, PROGRAM } from "./program.ts";
+import { age, endWord, workText } from "./status-text.ts";
+
+type Row = Awaited<ReturnType<Client["listWork"]>>["items"][number];
+
+const TITLE_LIMIT = 100;
+
+/** The ticket's key and its title. The title comes from outside, so it stands quoted on one line. */
+function heading({ ticket: { key, title } }: Row): string {
+  if (title === undefined) return key;
+  const signs = [...title];
+  return `${key} ${JSON.stringify(signs.length > TITLE_LIMIT ? `${signs.slice(0, TITLE_LIMIT).join("")}...` : title)}`;
+}
+
+function endedLine(row: Row, end: string): string {
+  const { itemId, lastTransitionAt: at } = row.status;
+  return `${heading(row)}: ${end}${at === undefined ? "" : ` ${age(at)} ago`}. Item: ${itemId}`;
+}
+
+export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
+  return {
+    name: "list",
+    summary: "List the items of the project, open ones first and then the newest.",
+    options: { after: { type: "string" } },
+    async run({ args, options, project }) {
+      const { after } = options;
+      if (args.length || (after !== undefined && (typeof after !== "string" || !/^[A-Za-z0-9_-]{1,512}$/.test(after))))
+        return { status: "usage", message: `use ${PROGRAM} list [--after <cursor>]` };
+      return commands.read(project, ["ListWork"], async (scope, call) => {
+        const page = await scope.client.listWork(after === undefined ? {} : { cursor: after }, call);
+        const approvalsOf = await openApprovals(scope, call);
+        const readable = scope.operations.includes(READ_CHANGE);
+        const open: string[] = [];
+        const ended: string[] = [];
+        for (const row of page.items) {
+          const end = endWord(row.status);
+          if (end !== undefined) {
+            ended.push(endedLine(row, end));
+            continue;
+          }
+          const { status: work, reason, progress } = row;
+          const text = workText({ work, reason, progress, approvals: approvalsOf(work.itemId), readable, project });
+          open.push([heading(row), ...text.split("\n").map((line) => `  ${line}`)].join("\n"));
+        }
+        const parts = [
+          ...open,
+          ...(ended.length ? [["Ended:", ...ended.map((line) => `  ${line}`)].join("\n")] : []),
+          ...(page.next === undefined ? [] : [`Older items: ${commandLine(project, "list", "--after", page.next)}`]),
+        ];
+        const nothing = `No ticket of this project was started yet. Start one: ${commandLine(project, "start", "<ticket>")}`;
+        return { status: "ok", data: { ...page }, text: parts.length ? parts.join("\n\n") : nothing };
+      });
+    },
+  };
+}

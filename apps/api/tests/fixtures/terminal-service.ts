@@ -340,6 +340,24 @@ export function terminalFixture(scenario: string) {
         return { ...queue, answer: { at, list } };
       },
     ],
+    [
+      "ListWork",
+      (_principal, input) => {
+        const page = readFixture("work/WorkList/two-items") as { value: Awaited<ReturnType<Client["listWork"]>> };
+        const { projectId, items } = page.value;
+        const [open, failed] = items;
+        if (!open || !failed) throw new Error("The list fixture has too few items");
+        if (scenario === "nothing-started") return { projectId, items: [] };
+        // The newest is over here, so the terminal has to put the open one first.
+        const over = { ...failed, status: { ...failed.status, lastTransitionAt: "2026-01-02T03:04:05.000Z" } };
+        const title = `Fix\n\u202e${"x".repeat(200)}`;
+        // The cursor names the last item of its page, as the service makes it.
+        const next = Buffer.from(open.status.itemId).toString("base64url");
+        if ((input as { cursor?: string }).cursor === next)
+          return { projectId, items: [{ ...over, ticket: { ...over.ticket, key: "EX-0" } }] };
+        return { projectId, items: [over, { ...open, ticket: { ...open.ticket, title } }], next };
+      },
+    ],
     write("StopWork"),
     write("CancelWork"),
     [

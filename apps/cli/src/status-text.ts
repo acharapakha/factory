@@ -290,6 +290,21 @@ function approvalLines({ approvals, readable, project }: Facts): string[] {
   ]);
 }
 
+/** The end of an item in one word, or undefined while it is open. */
+export function endWord({ status }: Work): string | undefined {
+  switch (status) {
+    case "delivered":
+    case "closed":
+      return "Delivered";
+    case "failed":
+      return "Failed";
+    case "cancelled":
+      return "Cancelled";
+    default:
+      return undefined;
+  }
+}
+
 /** What the owner reads. The first line says what happens now, and the second what comes next or who has to act. */
 export function workText(facts: Facts): string {
   const { work, progress } = facts;

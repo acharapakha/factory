@@ -6556,6 +6556,114 @@
           "login_unavailable"
         ]
       }
+    },
+    "/v1/projects/{projectId}/work": {
+      "get": {
+        "operationId": "ListWork",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/WorkListInput_v1/properties/limit" }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/WorkListInput_v1/properties/cursor" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkList_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["reader"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ]
+      }
     }
   },
   "security": [{ "bearer": [] }],
@@ -9884,6 +9992,54 @@
           "cancelled",
           "unknown"
         ]
+      },
+      "WorkList_v1": {
+        "title": "WorkList",
+        "description": "The items that tickets of the project have started, the newest start first. The place of an item never changes, so pages neither repeat nor skip one. All rows of a page come from the same moment. next is there when older items follow.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "items"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "items": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "description": "One item, as its status, reason and progress reads tell it.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["ticket", "startedAt", "status", "reason", "progress"],
+              "properties": {
+                "ticket": {
+                  "description": "The ticket as it was read at the start. Its labels apply to the title, too. title is absent for an item that was started before titles were kept.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["key", "labels"],
+                  "properties": {
+                    "key": { "$ref": "#/components/schemas/Id_v1" },
+                    "title": { "type": "string", "minLength": 1, "maxLength": 500 },
+                    "labels": { "$ref": "#/components/schemas/Labels_v1" }
+                  }
+                },
+                "startedAt": { "$ref": "#/components/schemas/Instant_v1" },
+                "status": { "$ref": "#/components/schemas/WorkStatus_v1" },
+                "reason": { "$ref": "#/components/schemas/WorkReason_v1" },
+                "progress": { "$ref": "#/components/schemas/WorkProgress_v1" }
+              }
+            }
+          },
+          "next": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
+        }
+      },
+      "WorkListInput_v1": {
+        "title": "WorkListInput",
+        "description": "Page through the items of a project. Page size defaults to 25. A cursor comes from the page before.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "cursor": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,512}$" }
+        }
       },
       "WorkProgress_v1": {
         "title": "WorkProgress",

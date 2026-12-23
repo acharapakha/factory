@@ -5,6 +5,8 @@ import {
   validateCancelWork,
   validateItemId,
   validateStopWork,
+  validateWorkListInput,
+  type WorkList,
   type WorkProgress,
   type WorkReason,
   type WorkStatus,
@@ -14,14 +16,16 @@ import { readChange, type StoredWait } from "@acharapakha/factory-features/broke
 import {
   acceptCommand,
   type ProjectContext,
+  type Reads,
   readTogether,
   readWork,
   START_NOT_DELIVERED,
 } from "@acharapakha/factory-platform-db";
 import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
-import type { Binding, Handler } from "./http.ts";
+import { type Binding, type Handler, OperationProblem } from "./http.ts";
 
 type Work = NonNullable<Awaited<ReturnType<typeof readWork>>>;
+type ItemId = WorkStatus["itemId"];
 type Tasks = Extract<WorkStatus["tasks"], { variant: "known" }>;
 type Task = Tasks["items"][number];
 
@@ -58,16 +62,14 @@ function tasksOf({ runs }: Work): WorkStatus["tasks"] {
   return { variant: "known", items: rows.slice(0, MAX_TASKS), omitted: Math.max(0, rows.length - MAX_TASKS) };
 }
 
-async function statusOf(context: ProjectContext, itemId: WorkStatus["itemId"]): Promise<WorkStatus | undefined> {
-  const work = await readWork(context, itemId);
-  if (!work) return undefined;
+function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkStatus {
   const { item, movedAt, intake, traversal } = work;
   // Before its first transition the item is where its start put it, so the start's time counts.
   const begins = !item && neverBegan(work) === undefined ? intake?.record.sourceEvent.observedAt : undefined;
   const lastTransitionAt = movedAt?.toISOString() ?? begins;
   const workTypeId = item?.workType ?? intake?.workType;
   return {
-    projectId: context.projectId,
+    projectId,
     itemId,
     revision: String(item?.revision ?? 0),
     status: item?.status ?? (neverBegan(work) === undefined ? "received" : "failed"),
@@ -88,15 +90,24 @@ const endOf = (ciWaitUntil: string | null, wait: StoredWait | undefined) =>
     ? wait.until
     : ciWaitUntil;
 
-async function reasonOf(context: ProjectContext, itemId: WorkReason["itemId"]): Promise<WorkReason | undefined> {
-  const work = await readWork(context, itemId);
-  if (!work) return undefined;
+/** What the broker and the slots say of items beyond their own state. */
+interface Outside {
+  readonly change: ReturnType<typeof readChange> | undefined;
+  readonly waitsForSlot: boolean;
+}
+async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(itemId: ItemId) => Outside> {
+  const [effects, waiting] = [await read.itemEffects(itemIds), await read.waitingForSlot(itemIds)];
+  return (itemId) => ({
+    change: effects.has(itemId) ? readChange(effects.get(itemId)) : undefined,
+    waitsForSlot: waiting.has(itemId),
+  });
+}
+
+function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work, { change }: Outside): WorkReason {
   const endReason = work.item?.endReason ?? neverBegan(work);
-  const own = work.item?.ciWaitUntil ?? null;
-  const effect = own === null ? null : await readTogether(context, (read) => read.itemEffect(itemId));
-  const ciWaitUntil = endOf(own, effect ? readChange(effect.body).wait : undefined);
+  const ciWaitUntil = endOf(work.item?.ciWaitUntil ?? null, change?.wait);
   return {
-    projectId: context.projectId,
+    projectId,
     itemId,
     ...(endReason && { endReason }),
     ...(ciWaitUntil && { ciWaitUntil }),
@@ -106,27 +117,62 @@ async function reasonOf(context: ProjectContext, itemId: WorkReason["itemId"]): 
 /** The states of an item in which it waits for nothing any more. */
 const OVER = ["delivered", "failed", "closed", "cancelled"];
 
-/** One look at the item, its operation and its slot, so the answer never mixes two moments. */
-const progressOf = (context: ProjectContext, itemId: WorkProgress["itemId"]): Promise<WorkProgress | undefined> =>
+function progressOf(
+  { projectId }: ProjectContext,
+  itemId: ItemId,
+  { item }: Work,
+  { change, waitsForSlot }: Outside,
+): WorkProgress {
+  const { pullRequest, wait } = change ?? { pullRequest: { variant: "none" } as const };
+  const waitsFor =
+    !item || OVER.includes(item.status)
+      ? undefined
+      : // The runs of a cancelled item are being stopped, so none of them waits to start.
+        item.status !== "stopping" && waitsForSlot
+        ? { kind: "run_slot" }
+        : wait && waitsNow(wait, item)
+          ? { kind: wait.kind, ...(wait.reason !== undefined && { reason: wait.reason }) }
+          : undefined;
+  return {
+    projectId,
+    itemId,
+    pullRequest: pullRequest.variant === "known" ? shown(pullRequest) : { variant: pullRequest.variant },
+    ...(waitsFor && { waitsFor }),
+  };
+}
+
+const PAGE_SIZE = 25;
+/** The cursor is the page's last item. A start is never deleted and its place never changes, so it stays good. */
+const cursorOf = (itemId: string) => Buffer.from(itemId).toString("base64url");
+
+/** One page of the project's items, each as its own reads tell it. */
+const listOf = (context: ProjectContext, cursor: string | undefined, limit: number): Promise<WorkList> =>
   readTogether(context, async (read) => {
-    const item = await read.item(itemId);
-    if (!item && !(await read.intake(itemId))) return undefined;
-    const effect = await read.itemEffect(itemId);
-    const { pullRequest, wait } = effect ? readChange(effect.body) : { pullRequest: { variant: "none" } as const };
-    const waitsFor =
-      !item || OVER.includes(item.status)
-        ? undefined
-        : // The runs of a cancelled item are being stopped, so none of them waits to start.
-          item.status !== "stopping" && (await read.waitsForSlot(itemId))
-          ? { kind: "run_slot" }
-          : wait && waitsNow(wait, item)
-            ? { kind: wait.kind, ...(wait.reason !== undefined && { reason: wait.reason }) }
-            : undefined;
+    const after = cursor === undefined ? null : Buffer.from(cursor, "base64url").toString();
+    // Decoding skips what is no Base64, so only the exact text of a cursor counts.
+    if (after !== null && !(cursorOf(after) === cursor && validateItemId(after) && (await read.intake(after))))
+      throw new OperationProblem("invalid_request");
+    const found = await read.startedWork(after, limit + 1);
+    const rows = found.slice(0, limit);
+    const outside = await outsideOf(
+      read,
+      rows.map(({ itemId }) => itemId),
+    );
+    const items: WorkList["items"] = rows.map(({ itemId, ticket, startedAt, work }) => {
+      const { identifier: key, title, objective } = ticket;
+      return {
+        ticket: { key, ...(title && { title }), labels: objective.labels },
+        startedAt: startedAt.toISOString(),
+        status: statusOf(context, itemId, work),
+        reason: reasonOf(context, itemId, work, outside(itemId)),
+        progress: progressOf(context, itemId, work, outside(itemId)),
+      };
+    });
+    const last = items.at(-1)?.status.itemId;
     return {
       projectId: context.projectId,
-      itemId,
-      pullRequest: pullRequest.variant === "known" ? shown(pullRequest) : { variant: pullRequest.variant },
-      ...(waitsFor && { waitsFor }),
+      items,
+      ...(found.length > limit && last !== undefined && { next: cursorOf(last) }),
     };
   });
 
@@ -158,10 +204,15 @@ function shown({
 /** Reads items, stops a run and cancels work. Every other command on an item stays unregistered, so clients say so. */
 export function workBindings(db: Repositories, servingBuild: string): readonly Binding[] {
   const read =
-    <T>(answer: (context: ProjectContext, itemId: WorkStatus["itemId"]) => Promise<T>): Handler =>
+    <T>(answer: (context: ProjectContext, itemId: ItemId, work: Work, outside: Outside) => T): Handler =>
     async (caller, _input, { projectId, id }) => {
       const context = await open(db, caller, projectId);
-      return context && validateItemId(id) ? answer(context, id) : undefined;
+      if (!context || !validateItemId(id)) return undefined;
+      // One look, so the answer never mixes two moments.
+      return readTogether(context, async (reads) => {
+        const work = await reads.work(id);
+        return work ? answer(context, id, work, (await outsideOf(reads, [id]))(id)) : undefined;
+      });
     };
 
   /** Stores the command with its delivery to the item's workflow, which decides. */
@@ -207,6 +258,14 @@ export function workBindings(db: Repositories, servingBuild: string): readonly B
     };
 
   return [
+    [
+      "ListWork",
+      async (caller, input, { projectId }) => {
+        if (!validateWorkListInput(input)) throw new OperationProblem("invalid_request");
+        const context = await open(db, caller, projectId);
+        return context && listOf(context, input.cursor, input.limit ?? PAGE_SIZE);
+      },
+    ],
     ["GetWorkStatus", read(statusOf)],
     ["GetWorkReason", read(reasonOf)],
     ["GetWorkProgress", read(progressOf)],
