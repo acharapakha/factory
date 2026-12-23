@@ -266,7 +266,7 @@ function stopVerb(commands: Commands): Verb {
         if (!run) return { status: "refused", code: "no_open_run" };
         if (chosen.length > 1)
           return { status: "usage", message: "several runs are open; name one of those in status --json" };
-        return commands.submit({
+        const outcome = await commands.submit({
           commandId,
           project: scope.project,
           operation: "StopWork",
@@ -274,6 +274,60 @@ function stopVerb(commands: Commands): Verb {
           send: (client, command, { id, payload }, call) =>
             client.stopWork(id, { commandId: command, schemaId: "urn:factory:work:StopWork:1", payload }, call),
         });
+        if (outcome.status !== "applied") return outcome;
+        const [resume, cancel] = ["resume", "cancel"].map((name) => commandLine(project, name, id));
+        return {
+          ...outcome,
+          note: `The agent's run is being stopped. The item then waits for you, without a limit. Let the run go on with: ${resume} or end the item with: ${cancel}`,
+        };
+      });
+    },
+  };
+}
+
+function resumeVerb(commands: Commands): Verb {
+  return {
+    name: "resume",
+    summary: "Let the stopped run of <item> go on, or the named one: resume <item> [<run>].",
+    options: commandOption,
+    async run({ args, options, project }) {
+      const [id, named] = args;
+      const commandId = options["command-id"] ?? randomUUID();
+      if (args.length < 1 || args.length > 2 || !id || !ID.test(id) || typeof commandId !== "string")
+        return { status: "usage", message: `use ${PROGRAM} resume <item> [<run>] [--command-id <id>]` };
+      return commands.read(project, ["GetWorkStatus", "ResumeWork", "GetCommand"], async (scope, request) => {
+        const { tasks, revision } = await scope.client.getWorkStatus(id, request);
+        const runs = tasks.variant === "known" ? tasks.items.flatMap(({ run }) => run ?? []) : [];
+        // A run that is still being stopped takes the command right after that.
+        const [run, ...others] = runs.filter(
+          ({ runId, phase }) => ["stopping", "stopped"].includes(phase) && runId === (named ?? runId),
+        );
+        if (!run) return { status: "refused", code: "no_stopped_run" };
+        if (others.length)
+          return { status: "usage", message: "several runs are stopped; name one of those in status --json" };
+        if (revision === undefined) return { status: "refused", code: "request_failed" };
+        const outcome = await commands.submit({
+          commandId,
+          project: scope.project,
+          operation: "ResumeWork",
+          input: { id, expectedRevision: revision, runId: run.runId },
+          send: (client, command, { id, expectedRevision, runId }, call) =>
+            client.resumeWork(
+              id,
+              {
+                commandId: command,
+                schemaId: "urn:factory:work:ResumeWork:1",
+                expectedRevision,
+                payload: { target: { variant: "run", runId } },
+              },
+              call,
+            ),
+        });
+        if (outcome.status !== "applied") return outcome;
+        return {
+          ...outcome,
+          note: `The run goes on as soon as a run slot is free. If the agent had finished this step, its result counts. If not, a new session starts the step from its beginning: the files and commits from before the stop are lost. See how far it is with: ${commandLine(project, "status", id)}`,
+        };
       });
     },
   };
@@ -362,6 +416,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
       },
     },
     stopVerb(commands),
+    resumeVerb(commands),
     cancelVerb(commands),
     diffVerb(commands),
     decisionVerb(commands, "approve"),

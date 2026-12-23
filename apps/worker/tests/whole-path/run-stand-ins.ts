@@ -186,6 +186,7 @@ export const provision: StandIn<"session.provision.v1"> =
     world.must(session.assemblyDigest === assemblyDigest, `session ${sessionId} has another assembly`);
     world.must(!session.open, `session ${sessionId} is already open`);
     session.open = true;
+    world.opened.push(sessionId);
     session.tokenHash = digest({ token: attemptId });
     session.tokenBound = false;
     return {
@@ -215,7 +216,9 @@ export const bindRunToken: StandIn<"session.bindRunToken.v1"> =
 
 export const recordTransition: StandIn<"session.recordTransition.v1"> = (world: World) => async (input) => {
   const run = world.known(world.runs.get(input.runId), `run ${input.runId}`);
-  return { runId: input.runId, revision: world.record(run, input), recordedAt: AT };
+  const revision = world.record(run, input);
+  world.runStates.push({ runId: input.runId, state: input.toState });
+  return { runId: input.runId, revision, recordedAt: AT };
 };
 
 export const reserveTurn: StandIn<"session.reserveTurn.v1"> =
@@ -303,6 +306,11 @@ export const runTurn: StandIn<"session.runTurn.v1"> =
       (s) => s.assignmentId === logicalTurn.assignmentId && s.open && s.tokenBound,
     );
     world.must(bound, "the turn has no open session with a bound token");
+    world.turnBegun.push(row);
+    if (world.hold && world.count("session.runTurn.v1") === 1) {
+      await world.hold.promise;
+      throw ApplicationFailure.nonRetryable("the turn was stopped", "CANCELLED");
+    }
     if (world.losses > 0) {
       world.losses -= 1;
       throw ApplicationFailure.nonRetryable("the host was lost", "turn_lost", {
