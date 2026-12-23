@@ -117,9 +117,9 @@ A person sets up their approval code in their own terminal. An agent must never 
 node apps/api/src/main.ts stepup enroll
 ```
 
-`FACTORY_SECRETS_ROOT` names an absolute folder with mode 0700. The secret appears once, for an authenticator app: as a QR code made in this process, where the terminal is large enough, and as a key to type. It is stored only after a correct code, which is typed without being shown. Three tries keep the same secret. Then nothing is stored and the next run makes a new one. The recovery codes appear once and are stored as hashes. A second setup asks for a valid code of the first, with one try. Without a terminal for input and output, the command refuses.
+`FACTORY_SECRETS_ROOT` names an absolute folder with mode 0700. The secret appears once, for an authenticator app: as a QR code made in this process, where the terminal is large enough, and as a key to type. It is stored only after a correct code, which is typed without being shown. Three tries keep the same secret. Then nothing is stored and the next run makes a new one. The recovery codes appear once, before the file is replaced, and are stored as hashes. A second setup asks for a valid code of the first, with one try. Without a terminal for input and output, the command refuses.
 
-The setup can't know which recovery codes an approval has used, so a used one still allows a new setup.
+The setup can't know which recovery codes an approval has used, so a used one still allows a new setup. It doesn't repair a damaged file: the owner deletes that file and sets the code up anew.
 
 ### Project setup
 

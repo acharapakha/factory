@@ -30,10 +30,12 @@ function runWithStepUp(code: string, env: Record<string, string> = {}) {
         'import { join } from "node:path";',
         'import decodeQR from "qr/decode.js";',
         'import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";',
-        'import { createProcessTerminal, encodeBase32, enrollStepUp, loadStepUpCredentials, readStepUpCredentials, STEP_UP_SECRET_NAME, StepUpSetupError } from "./src/bindings/step-up.ts";',
+        'import { createProcessTerminal, enrollStepUp, loadStepUpCredentials, readStepUpCredentials, STEP_UP_SECRET_NAME, StepUpSetupError } from "./src/bindings/step-up.ts";',
         // Made-up test seeds only (RFC 6238 Appendix B ASCII test seed and a second synthetic seed).
         'const MADE_UP_SEED_1 = new Uint8Array(Buffer.from("12345678901234567890", "ascii"));',
         'const MADE_UP_SEED_2 = new Uint8Array(Buffer.from("abcdefghijklmnopqrst", "ascii"));',
+        // Their Base32 as another program made it, so a broken encoder can't confirm itself.
+        'const [KEY_1, KEY_2] = ["GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U"];',
         "const FIXED_NOW = 1_234_567_890_000;",
         "function totpFor(seed, atMs) {",
         "  const step = Math.floor(atMs / 30_000);",
@@ -46,12 +48,13 @@ function runWithStepUp(code: string, env: Record<string, string> = {}) {
         "}",
         // What a camera sees: the colours that the terminal is told to use, without a look at how they were made.
         "function scan(screen) {",
-        '  const lines = screen.split("\\n").filter((line) => /[▀▄█]/.test(line));',
+        '  const lines = screen.split("\\n").filter((line) => line.startsWith("\\u001b["));',
         "  const rows = lines.flatMap((line) => {",
         "    const match = /^\\u001b\\[38;5;16;48;5;231m([ ▀▄█]+)\\u001b\\[0m$/.exec(line);",
         '    assert.ok(match, "each line sets both colours and resets them");',
         '    return ["▀█", "▄█"].map((dark) => [...match[1]].map((ch) => dark.includes(ch)));',
         "  });",
+        '  assert.ok(rows.every((row, y) => row.every((dark, x) => !dark || (Math.min(x, y) >= 4 && x < row.length - 4 && y < row.length - 4))), "a light edge");',
         "  const scale = 4;",
         "  const [width, height] = [rows[0].length * scale, rows.length * scale];",
         "  const data = new Uint8Array(width * height * 4).fill(255);",
@@ -104,9 +107,9 @@ test("enrolls a made-up secret after one valid code and stores only hashed recov
 
     assert.equal(prompts.length, 1);
     const output = writes.join("");
-    const base32 = encodeBase32(MADE_UP_SEED_1);
+    const base32 = KEY_1;
     assert.equal(output.split(base32).length - 1, 1);
-    assert.match(output, new RegExp("Name: +Factory\\n +Key: +" + base32 + "\\n +Type: +time-based\\n"));
+    assert.match(output, new RegExp("Name: +Factory [A-Z2-7]{4}\\n +Key: +" + base32 + "\\n +Type: +time-based\\n"));
 
     const recoveryCodes = (writes[1] ?? "")
       .split("\\n")
@@ -114,7 +117,9 @@ test("enrolls a made-up secret after one valid code and stores only hashed recov
     assert.equal(recoveryCodes.length, 10);
     assert.equal(new Set(recoveryCodes).size, 10);
 
-    assert.match(writes[1], /lose the app or the device[^]*Next: write approvalCode: true into the project file/);
+    assert.match(writes[1], /lose the app or the device/);
+    // The setup alone protects nothing: a factory that takes a yes goes on taking it.
+    assert.match(output, /^Approval code saved\\.[^]*approvalCode: false, a plain yes still approves[^]*approvalCode: true there and start the factory again/m);
 
     const secretPath = join(root, STEP_UP_SECRET_NAME);
     assert.equal(statSync(secretPath).mode & 0o7777, 0o600);
@@ -138,7 +143,7 @@ test("enrolls a made-up secret after one valid code and stores only hashed recov
 // The owner may never have set up an authenticator. The screen alone has to bring them through, on a default terminal.
 test("the screen says what the code is for, and its QR code gives an app the same key", () => {
   runWithStepUp(`
-    const base32 = encodeBase32(MADE_UP_SEED_1);
+    const base32 = KEY_1;
     async function screen(size) {
       const { terminal, writes, prompts } = fakeTerminal([], true, size);
       await assert.rejects(() => enrollStepUp({
@@ -148,17 +153,18 @@ test("the screen says what the code is for, and its QR code gives an app the sam
       return { text: writes[0], after: writes.slice(1).join(""), prompt: prompts[0] };
     }
     const { text, after, prompt } = await screen({ columns: 80, rows: 24 });
-    const order = [/confirm each merge/, /secret/, /\\n1\\. /, /\\n2\\. .*QR code/, /Key:/, /\\n3\\. .*6-digit code/, /[▀▄█]/];
+    const order = [/confirm each merge[^]*approvalCode: true/, /secret/, /\\n1\\. /, /\\n2\\. .*QR code/, /Key:/, /\\n3\\. .*6-digit code/, /[▀▄█]/];
     const found = order.map((part) => text.search(part));
     assert.ok(found.every((at, i) => at >= 0 && (i === 0 || at > found[i - 1])), String(found));
     assert.match(prompt, /hidden/);
     // An app on this computer can't point a camera at the screen.
     assert.match(text, /on your phone or on this computer[^]*app is on this computer[^]*by hand[^]*Key:/);
     // A key that was shown and is not used stays in the app, so the owner has to hear that it is worthless.
-    assert.match(after, /Delete the new Factory entry/);
+    const label = /Name: +Factory ([A-Z2-7]{4})\\n/.exec(text)?.[1];
+    assert.match(after, new RegExp("Delete the entry Factory " + label));
 
     const code = scan(text);
-    assert.equal(code.text, "otpauth://totp/Factory?secret=" + base32 + "&issuer=Factory");
+    assert.equal(code.text, "otpauth://totp/" + label + "?secret=" + base32 + "&issuer=Factory");
     // The code, an empty line and the prompt have to be visible together.
     assert.ok(code.columns <= 80 && code.lines + 2 <= 24, JSON.stringify(code));
     for (const line of text.split("\\n")) assert.ok(line.replace(/\\u001b\\[[0-9;]*m/g, "").length <= 80, line);
@@ -208,14 +214,17 @@ test("three wrong confirmation codes store nothing and show no recovery codes", 
     const { terminal, writes, prompts } = fakeTerminal(["000000", "000001", "000002", right]);
 
     await assert.rejects(
-      () => enrollStepUp({ root, terminal, now: () => FIXED_NOW, generateSeed: () => MADE_UP_SEED_1 }),
+      () => enrollStepUp({
+        root, terminal, now: () => FIXED_NOW, generateSeed: () => MADE_UP_SEED_1,
+        generateRecoveryCodes: () => ["made-up-recovery"],
+      }),
       (error) => error instanceof StepUpSetupError && error.code === "invalid_code",
     );
 
     assert.equal(existsSync(join(root, STEP_UP_SECRET_NAME)), false);
     assert.equal(prompts.length, 3);
-    assert.doesNotMatch(writes.join(""), /recovery codes/i);
-    assert.match(writes.at(-1), /Delete the new Factory entry/);
+    assert.doesNotMatch([...writes, ...prompts].join(""), /recovery codes|made-up-recovery/i);
+    assert.match(writes.at(-1), /Delete the entry Factory/);
     assert.equal(await readStepUpCredentials(fileSecretStore({ root })), undefined);
     `,
     { TEST_ROOT: root },
@@ -343,14 +352,20 @@ test("second setup requires a valid code of the first and rejects wrong codes wi
 
     const denied = fakeTerminal(["999999", firstCode]);
     await assert.rejects(
-      () => enrollStepUp({ root, terminal: denied.terminal, now: () => FIXED_NOW, generateSeed: () => MADE_UP_SEED_2 }),
+      () => enrollStepUp({
+        root, terminal: denied.terminal, now: () => FIXED_NOW, generateSeed: () => MADE_UP_SEED_2,
+        generateRecoveryCodes: () => ["made-up-recovery"],
+      }),
       (error) => error instanceof StepUpSetupError && error.code === "invalid_code",
     );
     // The owner has to know what going on destroys, and how to stop, before any code is asked for.
     // The code that is already set up gets one try.
     assert.deepEqual(denied.beforePrompt, [1]);
     assert.match(denied.writes.join(""), /replaces it:[^]*all your recovery codes stop working[^]*press Ctrl-C now/);
-    assert.ok(!denied.writes.join("").includes(encodeBase32(MADE_UP_SEED_2)));
+    // Neither as text nor as a picture.
+    const seen = [...denied.writes, ...denied.prompts].join("");
+    assert.ok(!seen.includes(KEY_2) && !seen.includes("made-up-recovery"));
+    assert.doesNotMatch(seen, /[▀▄█\\u001b]/);
     assert.deepEqual((await loadStepUpCredentials(root)).seed, MADE_UP_SEED_1);
 
     const secondCode = totpFor(MADE_UP_SEED_2, FIXED_NOW);
@@ -358,7 +373,12 @@ test("second setup requires a valid code of the first and rejects wrong codes wi
     await enrollStepUp({ root, terminal: rotated.terminal, now: () => FIXED_NOW, generateSeed: () => MADE_UP_SEED_2 });
     assert.deepEqual((await loadStepUpCredentials(root)).seed, MADE_UP_SEED_2);
 
-    assert.match(rotated.writes[2], /delete the old Factory entry/);
+    // Both entries stay in the app until the owner deletes one, so their names have to differ.
+    const [old, kept] = [first, rotated].map(({ writes }) => /Name: +(Factory [A-Z2-7]{4})\\n/.exec(writes.join(""))?.[1]);
+    assert.notEqual(old, kept);
+    const end = rotated.writes.join("").split("\\nApproval code saved.")[1];
+    assert.match(end, new RegExp("keep the entry " + kept + " .*delete the older one"));
+    assert.match(end, /approvalCode: false, a plain yes still approves[^]*approvalCode: true there and start the factory again/);
 
     const secondRecoveryCodes = (rotated.writes[2] ?? "")
       .split("\\n")
@@ -375,6 +395,47 @@ test("second setup requires a valid code of the first and rejects wrong codes wi
     `,
     { TEST_ROOT: root },
   );
+});
+
+// Why: the new file ends the old recovery codes. A break right then must not leave the owner with none that work.
+test("the recovery codes are shown before the file is replaced, and saved is said only afterwards", () => {
+  runWithStepUp(`
+    for (const saves of [true, false]) {
+      const { terminal, writes } = fakeTerminal([totpFor(MADE_UP_SEED_1, FIXED_NOW)]);
+      let before;
+      const enrolled = enrollStepUp({
+        store: {
+          health: async () => ({ status: "ok" }),
+          get: async () => ({ ok: false, error: { kind: "not_found" } }),
+          put: async () => {
+            before = writes.join("");
+            return saves ? { ok: true } : { ok: false, error: { kind: "io" } };
+          },
+        },
+        terminal, now: () => FIXED_NOW, generateSeed: () => MADE_UP_SEED_1,
+        generateRecoveryCodes: () => ["made-up-recovery"],
+      });
+      if (saves) await enrolled;
+      else await assert.rejects(enrolled, (error) => error.code === "store");
+      assert.match(before, /made-up-recovery/);
+      assert.doesNotMatch(before, /^Approval code saved/m);
+      const after = writes.join("").slice(before.length);
+      // The store may have replaced the file even when it reports a failure.
+      assert.match(after, saves ? /^Approval code saved\\./m : /may or may not be saved[^]*Keep/);
+      if (!saves) assert.doesNotMatch(after, /Approval code saved/);
+    }
+  `);
+});
+
+// Why: a code drawn for a window that has become smaller wraps, and no app can read it.
+test("the QR code goes by the window's size at the time it is drawn", () => {
+  runWithStepUp(`
+    const output = { isTTY: true, columns: 80, rows: 24, write() {} };
+    const terminal = createProcessTerminal(Object.assign(new EventEmitter(), { isTTY: true, setRawMode() {} }), output);
+    output.columns = 40;
+    output.rows = 10;
+    assert.deepEqual([terminal.columns, terminal.rows], [40, 10]);
+  `);
 });
 
 // Loose permissions or damaged stored records must fail closed without overwriting the file.

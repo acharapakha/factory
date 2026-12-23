@@ -81,12 +81,12 @@ const REPLACES = `Your approval code is already set up. Going on replaces it:
 To keep what you have, press Ctrl-C now. Nothing changes until you have entered a code from the new entry.
 `;
 
-const DELETE_NEW_ENTRY =
-  "Delete the new Factory entry from your app.\nIt is worthless: the next run makes a new key.\n";
+const deleteEntry = (name: string) =>
+  `Delete the entry ${name} from your app.\nIt is worthless: the next run makes a new key.\n`;
 
 /** The first screen. The QR code stands last, so that it and the prompt are visible together. */
-function setupScreen(key: string, qrCode: string | undefined): string {
-  const byHand = `     Name:  Factory
+function setupScreen(name: string, key: string, qrCode: string | undefined): string {
+  const byHand = `     Name:  ${name}
      Key:   ${key}
      Type:  time-based
 `;
@@ -100,32 +100,46 @@ ${byHand}`;
 Set up your approval code
 
 An authenticator app will show a 6-digit code that keeps changing.
-You confirm each merge with it. Only you have it, so nobody else can approve.
+You confirm each merge with it if the project file says approvalCode: true.
+Only you have it, so nobody else can approve then.
 Everything on this screen is secret. Share it with nobody, also not an AI agent.
 
 1. Open an authenticator app, on your phone or on this computer, such as Google
    Authenticator or Apple's Passwords.
-${add}3. Type the 6-digit code that the app shows for Factory, then press Enter.
+${add}3. Type the 6-digit code that the app shows for ${name}, then press Enter.
    Your typing stays hidden: nothing appears while you type.
 
 ${qrCode ? `${qrCode}\n` : ""}`;
 }
 
-function savedScreen(recoveryCodes: readonly string[], replaced: boolean): string {
-  const next = replaced
-    ? "delete the old Factory entry from your app, and your old recovery codes."
-    : "write approvalCode: true into the project file and start the factory.";
+/** Shown before the file is replaced, so that a break right after that can't leave the owner without a working one. */
+function recoveryScreen(recoveryCodes: readonly string[]): string {
+  return `
+Your new recovery codes. They count once "Approval code saved." stands below them.
+If it doesn't appear, keep any older ones too.
+If you lose the app or the device, one of them replaces the 6-digit code. Each
+approves once, but even a used one still allows a new setup, so keep all of them
+secret. Store them safely and not only on that device: they are shown only now.
+
+${recoveryCodes.join("\n")}
+`;
+}
+
+const NOT_SURELY_SAVED = `
+The new code may or may not be saved. Keep the new entry and these recovery codes,
+and any older ones too. Then run the command again.
+`;
+
+function savedScreen(name: string, replaced: boolean): string {
+  const old = replaced
+    ? `In your app, keep the entry ${name} and delete the older one.\nDelete your old recovery codes too.\n\n`
+    : "";
   return `
 Approval code saved.
 
-Your recovery codes. If you lose the app or the device, one of them replaces the
-6-digit code. Each works once. Store them safely and not only on that device:
-they are shown only now.
-
-${recoveryCodes.join("\n")}
-
-When you have stored them, close this window, so that nobody can read it.
-Next: ${next}
+${old}While the project file says approvalCode: false, a plain yes still approves a merge.
+To need the code, write approvalCode: true there and start the factory again.
+When you have stored the recovery codes, close this window, so that nobody can read it.
 `;
 }
 
@@ -301,8 +315,13 @@ export function createProcessTerminal(
   const isTTY = Boolean(input.isTTY && output.isTTY && typeof input.setRawMode === "function");
   return {
     isTTY,
-    columns: output.columns,
-    rows: output.rows,
+    // The window can change until something is drawn.
+    get columns() {
+      return output.columns;
+    },
+    get rows() {
+      return output.rows;
+    },
     write(text: string) {
       output.write(text);
     },
@@ -442,14 +461,17 @@ export async function enrollStepUp(options: EnrollStepUpOptions = {}): Promise<v
   }
 
   const base32 = encodeBase32(seed);
+  // Two entries of the same name can't be told apart after a replacement. Four letters keep the address short.
+  const label = encodeBase32(randomBytes(5)).slice(0, 4);
+  const name = `Factory ${label}`;
   // Six digits, 30 seconds and SHA-1 are what an app takes when the address names none. A short address keeps the QR
   // code small enough for a terminal of 24 lines.
-  const address = `otpauth://totp/Factory?secret=${base32}&issuer=Factory`;
-  terminal.write(setupScreen(base32, qrLines(address, terminal)));
+  const address = `otpauth://totp/${label}?secret=${base32}&issuer=Factory`;
+  terminal.write(setupScreen(name, base32, qrLines(address, terminal)));
   try {
     await confirmNewCode(terminal, seed, now);
   } catch (error) {
-    terminal.write(DELETE_NEW_ENTRY);
+    terminal.write(deleteEntry(name));
     throw error;
   }
 
@@ -459,8 +481,12 @@ export async function enrollStepUp(options: EnrollStepUpOptions = {}): Promise<v
     seedHex: Buffer.from(seed).toString("hex"),
     recoveryHashes,
   };
+  terminal.write(recoveryScreen(recoveryCodes));
   const putResult = await store.put(STEP_UP_SECRET_NAME, JSON.stringify(record));
-  if (!putResult.ok) throw new StepUpSetupError("store");
+  if (!putResult.ok) {
+    terminal.write(NOT_SURELY_SAVED);
+    throw new StepUpSetupError("store");
+  }
 
-  terminal.write(savedScreen(recoveryCodes, existing !== undefined));
+  terminal.write(savedScreen(name, existing !== undefined));
 }
