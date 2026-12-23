@@ -144,6 +144,7 @@ While a ticket is open, a problem with Claude stops only the runner: see the nex
 - **`project setup … The project file changed configuration.repos …`** `configuration` and `profileId` are fixed once a ticket was started. Put the earlier value back. For another repository or tracker, give the file a new `projectId`.
 - **`project setup … The project file loosens …`** A setting that protects, such as `ci.tainted_mode: deny`, can't be taken out or made looser once a ticket was started. Put the earlier value back, or give the file a new `projectId`.
 - **`database migration … only build … can end the open tickets`** You updated the factory while a ticket was open. Run the `git checkout` in the line, end the ticket, then update again.
+- **`database migration … older than its database …`** You started an earlier version after an update. It changed nothing. Start the newer version again, or restore the copy of the database from before the update.
 - **`API … The approval code is required …`** The code's file is damaged. Setting it up again doesn't repair it. Delete `~/.factory/secrets/stepup/owner` and set the code up anew, or write `approvalCode: false`.
 - **`API …` or `worker …` about the database** The database stopped. Look at it with `pnpm stack:logs`.
 - **`worker … Temporal isn't ready …`** Run `pnpm stack:down`, then start again. Your data stays.

@@ -63,7 +63,10 @@ test("classifies only a complete ordered history as ready", () => {
   ]) {
     assert.equal(plan.inspect([{ ...complete[0], ...bad }, ...complete.slice(1)]), "stopped");
   }
-  assert.equal(plan.inspect([...complete, ...complete.slice(0, 1)]), "RECOVERY_PLAN_REQUIRED");
+  // A newer version is named only when its history goes on from this one. Any other history is not explained.
+  const unknown = { ...complete[0], sequence: complete.length + 1, checksum: "f".repeat(64) };
+  assert.equal(plan.inspect([...complete, unknown]), "RECOVERY_PLAN_REQUIRED");
+  assert.equal(plan.inspect([{ ...complete[0], checksum: "0".repeat(64) }, ...complete.slice(1), unknown]), "stopped");
 });
 
 // A mistaken manifest must not approve a wider role just because its grants match the live catalog.
