@@ -1,0 +1,72 @@
+// The mark that says whether a change is critical: what goes into it, and where the evidence names it.
+import {
+  type ApprovalEvidenceBundle,
+  type CriticalMark,
+  type GateAssessment,
+  type Labels,
+  validateCriticalMark,
+} from "@acharapakha/factory-contracts";
+import { type CriticalHit, criticalChange, criticalFindings } from "@acharapakha/factory-domain/policy";
+import type { Reads } from "@acharapakha/factory-platform-db";
+import { fingerprint, recordId } from "./identity.ts";
+import type { ShipSnapshot } from "./types.ts";
+
+type Known = NonNullable<ShipSnapshot["critical"]>;
+export type MarkInputs = { changes: CriticalHit[] } & Omit<Known, "files" | "paths">;
+
+/**
+ * What the rules say about the files. Null when they did not see each file that the approval names. `oneWayPaths` are
+ * those that the policy adds.
+ */
+export function markInputs(
+  { files, paths, ...known }: Known,
+  named: readonly string[],
+  oneWayPaths: readonly string[],
+): MarkInputs | null {
+  if (named.some((path) => !files.some((file) => file.path === path))) return null;
+  return { ...known, changes: criticalChange(files, [...oneWayPaths, ...paths]) };
+}
+
+/** `labels` are those of the evidence, which can be private although the change itself is not. */
+export const markOf = (
+  { changes, ...known }: MarkInputs,
+  findings: GateAssessment["findings"],
+  labels: Labels,
+): CriticalMark => ({ hits: [...changes, ...criticalFindings({ ...known, findings, labels })] });
+
+const KIND = "critical_mark";
+export const markEvidence = (
+  mark: CriticalMark,
+  { assessmentId, scope }: GateAssessment,
+  labels: Labels,
+): ApprovalEvidenceBundle["items"][number] => ({
+  variant: "other",
+  digest: fingerprint(mark),
+  ref: {
+    projectId: scope.projectId,
+    kind: KIND,
+    id: recordId([assessmentId, "mark"]),
+    labels,
+    schemaId: "urn:factory:ship:CriticalMark:1",
+    provenanceRef: assessmentId,
+  },
+});
+
+/**
+ * Whether the owner said no to the approval before this one or took it back, also when that was some approvals ago.
+ * Each mark carries that on, so one that isn't there or isn't the approval's own leaves it unknown from then on.
+ */
+export async function takenBack(
+  read: Pick<Reads, "approval" | "shipRecords">,
+  approvalId: string | undefined,
+): Promise<boolean | "unknown"> {
+  if (approvalId === undefined) return false;
+  const approval = await read.approval(approvalId);
+  const state = approval?.state;
+  if (state?.tag === "denied" || (state?.tag === "voided" && state.cause === "revoked")) return true;
+  const [assessed] = await read.shipRecords("assessment", approvalId);
+  const mark = typeof assessed === "object" && assessed !== null && "mark" in assessed ? assessed.mark : undefined;
+  const [named, ...others] = approval?.bundle?.items.filter(({ ref }) => ref.kind === KIND) ?? [];
+  if (!validateCriticalMark(mark) || others.length > 0 || named?.digest !== fingerprint(mark)) return "unknown";
+  return mark.hits.some(({ rule }) => rule === "taken_back");
+}

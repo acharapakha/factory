@@ -48,14 +48,16 @@ Owns the process of the control worker: its settings, its connections, and the b
 
 `pnpm start` serves the one project in `FACTORY_PROJECTS` until `SIGINT` or `SIGTERM`. It prints `Worker ready for <project ID>` when it takes work, and ends with exit code 1 and the reason when it can't go on.
 
-| Setting                                                                  | Meaning                                                                                    |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
-| `TEMPORAL_ADDRESS`                                                       | Default `127.0.0.1:7233`                                                                   |
-| `PGHOST`, `PGPORT`, `PGDATABASE`, `FACTORY_SECRETS_ROOT`                 | The database, and the folder with its password                                             |
-| `FACTORY_DATA_ROOT`                                                      | The runner's data folder                                                                   |
-| `FACTORY_HOST_ID`                                                        | This machine, as the runner names it. A project that was set up for another one is refused |
-| `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | As the project was set up. Another build or image is refused                               |
-| `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change always waits for the owner. Default none         |
+| Setting                                                                  | Meaning                                                                                                                             |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `TEMPORAL_ADDRESS`                                                       | Default `127.0.0.1:7233`                                                                                                            |
+| `PGHOST`, `PGPORT`, `PGDATABASE`, `FACTORY_SECRETS_ROOT`                 | The database, and the folder with its password                                                                                      |
+| `FACTORY_DATA_ROOT`                                                      | The runner's data folder                                                                                                            |
+| `FACTORY_HOST_ID`                                                        | This machine, as the runner names it. A project that was set up for another one is refused                                          |
+| `FACTORY_INSTANCE_ID`, `FACTORY_WORKFLOW_BUILD`, `FACTORY_SANDBOX_IMAGE` | As the project was set up. Another build or image is refused                                                                        |
+| `FACTORY_CRITICAL_PATHS`                                                 | A JSON list of path patterns whose change always waits for the owner. Default none                                                  |
+| `FACTORY_PASSTHROUGH`                                                    | `false` (the default) or the ID of the worker's project. With `false` an approval that a program gave no longer lets a step be sent |
+| `FACTORY_APPROVAL_CODE`                                                  | Must be `false` when `FACTORY_PASSTHROUGH` names the project                                                                        |
 
 - `src/bindings/service.ts` puts everything together. `serve(config, report, outside)` takes another code host for a test on this machine.
 - `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. **While a called activity has no entry, the worker refuses to start** and names it, because its caller would wait for ever. `tests/activities.test.ts` compares the list with the features' charters. Human steps and migrations are answered with a final refusal.

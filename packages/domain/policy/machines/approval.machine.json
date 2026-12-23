@@ -5,6 +5,7 @@
   "final": ["denied", "expired", "voided", "consumed"],
   "events": [
     "approve",
+    "approve_without_owner",
     "deny",
     "ttl_elapsed",
     "digest_changed",
@@ -20,6 +21,12 @@
       "event": "approve",
       "to": "approved",
       "guard": "eligible_approver_with_step_up"
+    },
+    {
+      "from": "pending",
+      "event": "approve_without_owner",
+      "to": "approved",
+      "guard": "gate_with_nothing_critical"
     },
     {
       "from": "pending",
