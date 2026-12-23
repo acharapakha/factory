@@ -37,11 +37,21 @@ export async function connectBus({ servers, credentials, identity }: BusConfig) 
   void closed.then(() => {
     for (const reject of waiting) reject(new Error("Bus unavailable"));
   });
-  function settled(work: Promise<void>) {
+  function settled(work: Promise<void>, signal?: AbortSignal) {
     const { promise, resolve, reject } = Promise.withResolvers<void>();
+    // NATS has no per-flush cancellation. Disconnect to discard unanswered pings.
+    const abort = () => {
+      reject(signal?.reason);
+      verified = false;
+      void nc.reconnect().catch(() => {});
+    };
+    signal?.addEventListener("abort", abort, { once: true });
     waiting.add(reject);
     work.then(resolve, reject);
-    return promise.finally(() => waiting.delete(reject));
+    return promise.finally(() => {
+      signal?.removeEventListener("abort", abort);
+      waiting.delete(reject);
+    });
   }
   // The broker names the account it bound ahead of its answer to a flush.
   const confirmed = async () => {
@@ -72,7 +82,7 @@ export async function connectBus({ servers, credentials, identity }: BusConfig) 
 
   function permit(allowed: readonly string[] | undefined, topic: string) {
     const subject = `wake.${topic}`;
-    if (!allowed?.includes(subject)) throw new Error("Wake topic not permitted");
+    if (!allowed?.includes(subject)) throw Object.assign(new Error("Wake topic not permitted"), { nonRetryable: true });
     if (!online()) throw new Error("Bus unavailable");
     return subject;
   }
@@ -100,19 +110,24 @@ export async function connectBus({ servers, credentials, identity }: BusConfig) 
   }
 
   return {
+    get projectId() {
+      return projectId;
+    },
     /** Resolves when the bus stops for good, such as after a rotation. Open a new one to continue. */
     closed,
     /** Resolves once the broker has processed the wake. */
-    async publishWake(topic: string, eventId?: Id) {
+    async publishWake(topic: string, eventId?: Id, signal?: AbortSignal) {
+      signal?.throwIfAborted();
       const subject = permit(uc.nats.pub?.allow, topic);
       const wake = { projectId, topic, eventId };
-      if (!validateWakeMessage(wake)) throw new Error("Invalid wake");
+      if (!validateWakeMessage(wake)) throw Object.assign(new Error("Invalid wake"), { nonRetryable: true });
       await withSpan("bus.wake.publish", { projectId }, async () => {
         const trace = headers();
         const { traceparent } = injectTraceContext();
         if (traceparent) trace.set("traceparent", traceparent);
+        signal?.throwIfAborted();
         nc.publish(subject, JSON.stringify(wake), traceparent ? { headers: trace } : {});
-        await settled(nc.flush());
+        await settled(nc.flush(), signal);
       });
     },
     /** Calls `onWake` without content. The caller reads what changed from its own store. */

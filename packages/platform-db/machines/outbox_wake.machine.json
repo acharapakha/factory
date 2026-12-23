@@ -1,9 +1,9 @@
 {
   "description": "Outbox row, wake kind",
   "initial": "pending",
-  "states": ["pending", "published"],
-  "final": ["published"],
-  "events": ["relay_published", "stale"],
+  "states": ["pending", "published", "dead"],
+  "final": ["published", "dead"],
+  "events": ["relay_published", "stale", "publication_rejected", "retry_exhausted"],
   "transitions": [
     {
       "from": "pending",
@@ -14,6 +14,16 @@
       "from": "pending",
       "event": "stale",
       "to": "pending"
+    },
+    {
+      "from": "pending",
+      "event": "publication_rejected",
+      "to": "dead"
+    },
+    {
+      "from": "pending",
+      "event": "retry_exhausted",
+      "to": "dead"
     }
   ]
 }

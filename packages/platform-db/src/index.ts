@@ -33,6 +33,7 @@ export { readMailbox, redirectDelivery, scanMailbox } from "./repositories/mailb
 export type { Intent } from "./repositories/outbox.ts";
 export { acceptCommand } from "./repositories/receipts.ts";
 export { StorageRefusal } from "./repositories/refusal.ts";
+export { listRelayProblems, pollRelay, type RelayAnswer, type RelayTargets, relayOnce } from "./repositories/relay.ts";
 export {
   type RuntimeProfile,
   type RuntimeReleaseInput,
