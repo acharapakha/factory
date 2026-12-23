@@ -29,7 +29,7 @@ const run = promisify(execFile);
 test("an empty home is told everything it lacks, and once it has it the factory starts, stops and starts again", {
   timeout: 1_500_000,
 }, async (t) => {
-  const { user, env, outside, at } = await emptyHome(t);
+  const { user, env, outside, at } = await emptyHome();
   const stack = (command: string) =>
     run(inRepository("deploy/local/stack.sh"), [command], { env, cwd: repository, maxBuffer: 1e8 });
   t.after(() => stack("reset"));

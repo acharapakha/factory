@@ -43,6 +43,11 @@ const ADMISSION: ActivityOptions = { ...CONTROL, startToCloseTimeout: "30m", hea
  * request, so a dispatch keeps its attempt ID and the broker gives the answer it recorded instead of sending again.
  */
 const STEP: ActivityOptions = { startToCloseTimeout: "1m", retry: { ...CONTROL.retry, maximumAttempts: 5 } };
+/**
+ * A lost answer to a dispatch can hide a merge that is done, so the same attempt is asked about for about two hours of
+ * failures. The broker then says that it may have been sent, and a probe looks.
+ */
+const DISPATCH: ActivityOptions = { ...STEP, retry: { ...CONTROL.retry, maximumAttempts: 125 } };
 /** A merge that is done must be recorded, so an outage is waited out, though not for ever. */
 const ACCEPTANCE: ActivityOptions = { ...CONTROL, scheduleToCloseTimeout: "1 day" };
 
@@ -99,7 +104,7 @@ export function declaredCalls(workflowId: string, count: () => number) {
       callActivity("humanDesk.requestStep.v1", CONTROL, i)) as Activity<"humanDesk.requestStep.v1">),
     planShip: counted(((i) => callActivity("gate.planShip.v1", CONTROL, i)) as Activity<"gate.planShip.v1">),
     proposeEffect: counted(((i) => callActivity("effect.propose.v1", CONTROL, i)) as Activity<"effect.propose.v1">),
-    dispatchStep: counted(((i) => callActivity("effect.dispatch.v1", STEP, i)) as Activity<"effect.dispatch.v1">),
+    dispatchStep: counted(((i) => callActivity("effect.dispatch.v1", DISPATCH, i)) as Activity<"effect.dispatch.v1">),
     probeStep: counted(((i) => callActivity("effect.probe.v1", STEP, i)) as Activity<"effect.probe.v1">),
     reconcileStep: counted(((i) => callActivity("effect.reconcile.v1", STEP, i)) as Activity<"effect.reconcile.v1">),
     assessStage: counted(((i) =>

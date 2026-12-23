@@ -21,6 +21,8 @@ import {
   CI_PENDING,
   check,
   covers,
+  failedChecks,
+  hasMerged,
   invalidate,
   noteFailure,
   reservation,
@@ -130,7 +132,7 @@ async function reserve(
   deps: BrokerDependencies,
   tx: BrokerTransaction,
   request: StepDispatchRequest,
-): Promise<StepDisposition | { send: Send; startedAt: Instant }> {
+): Promise<StepDisposition | { send: Send; startedAt: Instant; merged: boolean }> {
   const op = operation(tx, request);
   const { stepId, dispatchAttemptId, approval: key } = request;
   const prior = op.attempts.find((a) => a.request.dispatchAttemptId === dispatchAttemptId);
@@ -196,8 +198,11 @@ async function reserve(
   if (reason) {
     const { live } = attempt.snapshot;
     const moved = reason === "final_check_reassessment_required" && live && baseMoved(live, op.source.baseRevision);
-    return Object.assign(refuse(reason), moved ? { recoveryRef: BASE_MOVED } : {});
+    const failed = reason === "final_check_condition_unmet" ? failedChecks(attempt.snapshot) : undefined;
+    const recoveryRef = moved ? BASE_MOVED : failed;
+    return Object.assign(refuse(reason), recoveryRef === undefined ? {} : { recoveryRef });
   }
+  const merged = hasMerged(op, planned, attempt.snapshot);
   const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path);
   // A step has one use. The released one of an earlier attempt is taken again.
   const others = grant.rows.filter((r) => r.stepScopeDigest !== key.stepScopeDigest || r.state !== "released");
@@ -205,7 +210,7 @@ async function reserve(
   op.approvalId = key.approvalId;
   const startedAt = deps.clock.now();
   move(op, stepId, { type: "dispatch_started", at: startedAt });
-  return { send, startedAt };
+  return { send, startedAt, merged };
 }
 
 // Every other response may follow a mutation, including a rate limit.
@@ -244,20 +249,23 @@ async function readAgain(
   stepId: string,
   error: CodeHostError,
 ) {
-  if (error.kind !== "precondition_failed" || error.reason === undefined) return null;
-  if (!NOT_SENT.has(error.reason) && error.reason !== HOST_REFUSED_MERGE) return null;
+  const nothing = { awaited: null, failed: undefined };
+  if (error.kind !== "precondition_failed" || error.reason === undefined) return nothing;
+  if (!NOT_SENT.has(error.reason) && error.reason !== HOST_REFUSED_MERGE) return nothing;
   const planStep = required(
     op.proposal.steps.find((s) => s.stepId === stepId),
     "unknown_step",
   );
   const resolved = await resolveNow(tx, op);
-  if (!resolved) return HOST_UNREADABLE;
+  if (!resolved) return { awaited: HOST_UNREADABLE, failed: undefined };
   const { mirror } = resolved;
-  if (!mirror) return null;
+  if (!mirror) return nothing;
   const prNumber = op.verifiedPrNumber ?? op.source.openPr;
   const current = await inspect(deps, op.proposal, planStep, { ...op.source, mirror }, prNumber);
   noteFailed(op, current);
-  return waitAfterRefusal(op, step(op, stepId), current, error.reason);
+  const planned = step(op, stepId);
+  const awaited = waitAfterRefusal(op, planned, current, error.reason);
+  return { awaited, failed: targetChanged(op, planned, current) ? undefined : failedChecks(current) };
 }
 
 function rejectWrite(op: BrokerOperation, attempt: Attempt, grant: BrokerApproval, reason: string) {
@@ -298,7 +306,9 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
   const { operationId, stepId } = request;
   const reserved = await deps.store.transaction(operationId, (tx) => reserve(deps, tx, request));
   if (!("send" in reserved)) return reserved;
-  const { send, startedAt } = reserved;
+  const { send, startedAt, merged } = reserved;
+  let until: string | null = null;
+  const isOver = () => until !== null && deps.clock.now() >= Date.parse(until);
 
   const key = required(request.approval, "missing_approval");
   const stopped = await deps.store.transaction(operationId, async (tx) => {
@@ -311,13 +321,20 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       return rejectWrite(op, attempt, grant, "approval_not_usable");
     // The answer to an earlier attempt came after its use was released. This use stands for that write.
     if (answered(op, stepId)) return succeed(op, attempt, grant);
+    // An ask can lie in the queue until the time that the owner was told is over. That says nothing about a merge that is done.
+    until = merged ? null : await tx.waitsUntil(request.scope);
+    if (isOver()) {
+      settleInvocation(grant, attempt, false);
+      move(op, stepId, { type: "call_never_left" });
+      return wait(attempt, CI_PENDING);
+    }
     return null;
   });
   if (stopped) return stopped;
 
   let result: CodeHostResult<WriteReceipt> | undefined;
   // A sender that was held up must not act once its absence may count as proof.
-  const late = deps.clock.now() - startedAt > CALL_LEAVES_WITHIN_MS;
+  const late = deps.clock.now() - startedAt > CALL_LEAVES_WITHIN_MS || isOver();
   try {
     if (!late) result = await send();
   } catch {
@@ -345,8 +362,12 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       }
       if (result.error.kind === "precondition_failed" && result.error.checks)
         noteFailure(op, result.error.checks, new Date(deps.clock.now()).toISOString());
-      const awaited = await readAgain(deps, tx, op, stepId, result.error);
-      if (awaited === null) return rejectWrite(op, attempt, grant, kind);
+      const { awaited, failed } = await readAgain(deps, tx, op, stepId, result.error);
+      if (awaited === null)
+        return Object.assign(
+          rejectWrite(op, attempt, grant, kind),
+          failed === undefined ? {} : { recoveryRef: failed },
+        );
       settleInvocation(grant, attempt, false);
       const reason = reasonOf(result.error);
       const sent = reason === undefined || !NOT_SENT.has(reason);
@@ -354,7 +375,7 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       if (receipt(op, stepId).tag === "proposed") return wait(attempt, awaited);
       // Past the limit of attempts the step is with the owner.
       attempt.reason = kind;
-      attempt.answer = answer(request, "denied");
+      attempt.answer = { ...answer(request, "denied"), ...(failed !== undefined && { recoveryRef: failed }) };
       return attempt.answer;
     }
     return succeed(op, attempt, grant);

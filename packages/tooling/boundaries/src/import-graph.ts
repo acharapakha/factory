@@ -203,6 +203,14 @@ const FIX: Partial<Record<Rule, string>> = {
   "no-circular": "Break the cycle: move the shared part into one of the files, or make one import type-only",
 };
 
+/** Whether the importing package lists the other one. If not, the import resolves only through what the root lists. */
+function declares(from: Unit["pkg"], to: Unit["pkg"]): boolean {
+  const name = to.manifest.name ?? "";
+  return [...DEPENDENCY_FIELDS, "devDependencies" as const].some((field) =>
+    Object.hasOwn(from.manifest[field] ?? {}, name),
+  );
+}
+
 /** Build-time code: a unit's `scripts/` folder. */
 const inScripts = (unit: Unit, path: string): boolean => path.startsWith(`${unit.dir}/scripts/`);
 
@@ -390,6 +398,14 @@ export function checkGraph({ units, charters, edges, typeEdges, reported }: Grap
         flag("undeclared-import", edge, `imports ${missing}. ${FIX["undeclared-import"]}`);
         continue;
       }
+    }
+    if (to !== undefined && to.unit.pkg.dir !== from.unit.pkg.dir && !declares(from.unit.pkg, to.unit.pkg)) {
+      flag(
+        "undeclared-import",
+        edge,
+        `imports ${to.unit.pkg.manifest.name}, which ${from.unit.pkg.dir}/package.json does not list. Add it there, or move the code`,
+      );
+      continue;
     }
     // Into another unit: by its package name and an exported subpath, landing on the file
     // that subpath names. A relative path is already reported by the dependency-cruiser rules.

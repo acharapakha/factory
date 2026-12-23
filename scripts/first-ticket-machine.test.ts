@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { existsSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:net";
 import { type TestContext, test } from "node:test";
@@ -40,24 +41,27 @@ const heldFor = ({ env }: Awaited<ReturnType<typeof emptyHome>>) => Number(env.F
 // Why: the ports are bound minutes after they were chosen and again after each stop. Until then another live test on
 // this machine found them free, too, and the API of one of the two ended at its start.
 test("two live tests side by side never get the same ports", async (t) => {
-  const one = heldFor(await emptyHome(t));
+  const one = heldFor(await emptyHome());
   const drawn = drawNext(t, one);
-  const other = heldFor(await emptyHome(t));
+  const other = heldFor(await emptyHome());
   assert.ok(drawn());
   assert.ok(Math.abs(one - other) >= 16);
 });
 
 // Why: hooks run in the order they were added, so the stack and the programs of a live test stop after the home's own
-// hooks. Another test that got the ports before that would meet them still in use.
-test("the ports stay taken while a live test cleans up", async (t) => {
+// hooks. Another test that got the ports before that would meet them still in use, and the programs still write to the home.
+test("the ports stay taken and the home stays there while a live test cleans up", async (t) => {
   let free: boolean | undefined;
+  let homeIsThere: boolean | undefined;
   await t.test("a live test", async (live) => {
-    const held = heldFor(await emptyHome(live));
+    const home = await emptyHome();
     live.after(async () => {
-      free = await isFree(held);
+      free = await isFree(heldFor(home));
+      homeIsThere = existsSync(home.user);
     });
   });
   assert.equal(free, false);
+  assert.equal(homeIsThere, true);
 });
 
 // Why: a place that can't be used would be missing for the other live tests until this one ends.
@@ -70,7 +74,7 @@ test("a place with a port in use is given back", async (t) => {
   }
   t.after(release);
   const drawn = drawNext(t, place);
-  await emptyHome(t);
+  await emptyHome();
   assert.ok(drawn());
   assert.ok(await isFree(place));
 });
