@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Board, ReadProblem } from "../reads.ts";
+import type { ApprovalDetail, Board, OpenApproval, ReadProblem } from "../reads.ts";
+import { isId } from "./commands.ts";
 
 /** `offline`: the board's own server does not answer. */
 export type Problem = ReadProblem | "offline";
@@ -15,13 +16,14 @@ const EVERY_MS = 5_000;
 const KEY = "board-key";
 export const keepKey = (key: string) => localStorage.setItem(KEY, key);
 
+const WITHIN_MS = 15_000;
+const get = (path: string, signal: AbortSignal) =>
+  fetch(path, { headers: { "X-Board-Key": localStorage.getItem(KEY) ?? "" }, signal });
+
 type Answer = { readonly board: Board } | { readonly problem: Problem | "signed_out" };
 async function ask(): Promise<Answer> {
   try {
-    const response = await fetch("/data/board", {
-      headers: { "X-Board-Key": localStorage.getItem(KEY) ?? "" },
-      signal: AbortSignal.timeout(15_000),
-    });
+    const response = await get("/data/board", AbortSignal.timeout(WITHIN_MS));
     if (response.ok) return { board: await response.json() };
     if (response.status === 401) return { problem: "signed_out" };
     const { problem } = await response.json();
@@ -66,6 +68,51 @@ export function useBoard(): readonly [Connection, signedIn: () => void] {
     };
   }, [signedOut]);
   return [connection, useCallback(() => set({ state: "loading" }), [])];
+}
+
+/** What an approval asks. While it is not `read`, the page asks again by itself. */
+export type Asked =
+  { readonly state: "loading" | "unreadable" } | { readonly state: "read"; readonly detail: ApprovalDetail };
+
+async function askApproval(approvalId: string, signal: AbortSignal): Promise<ApprovalDetail | undefined> {
+  if (!isId(approvalId)) return undefined;
+  try {
+    const response = await get(`/data/approvals/${approvalId}`, signal);
+    return response.ok ? await response.json() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Reads the approval that has this digest. An answer about another one is never given out as this one. It reads again
+ * when the board says something else about whether a decision is possible, until both say the same.
+ */
+export function useApproval({ approvalId, scopeDigest, decidable }: OpenApproval): Asked {
+  const [asked, set] = useState<Asked>({ state: "loading" });
+  useEffect(() => {
+    const over = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const go = async () => {
+      const detail = await askApproval(approvalId, AbortSignal.any([over.signal, AbortSignal.timeout(WITHIN_MS)]));
+      if (over.signal.aborted) return;
+      const same = detail?.approvalId === approvalId && detail.scopeDigest === scopeDigest && detail.pending;
+      set(same ? { state: "read", detail } : { state: "unreadable" });
+      // The digest covers the rest, so one full answer stays true.
+      const whole =
+        same &&
+        detail.decidable === decidable &&
+        detail.change.state !== "unreadable" &&
+        detail.critical.state !== "unknown";
+      if (!whole) timer = setTimeout(go, EVERY_MS);
+    };
+    void go();
+    return () => {
+      over.abort();
+      clearTimeout(timer);
+    };
+  }, [approvalId, scopeDigest, decidable]);
+  return asked;
 }
 
 /** The present moment, for the ages on the page. A page that comes back into sight knows at once how old it is. */

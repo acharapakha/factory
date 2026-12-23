@@ -1,67 +1,28 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
-import { type ReactNode, useEffect } from "react";
-import type { Board, Critical } from "../reads.ts";
+import { type ReactNode, useEffect, useRef } from "react";
+import type { Board } from "../reads.ts";
+import { commandFor, isId } from "./commands.ts";
 import { type Problem, useBoard, useNow } from "./connection.ts";
+import { ItemPage } from "./ItemPage.tsx";
+import {
+  CriticalWord,
+  focusLinkTo,
+  Heading,
+  Line,
+  PROBLEMS,
+  PullRequest,
+  Since,
+  StateWord,
+  useItemId,
+} from "./parts.tsx";
 import { SignIn } from "./SignIn.tsx";
-import { type ApprovalCard, age, type Card, looks, type State, viewOf } from "./view.ts";
+import { type ApprovalCard, age, type Card, clock, viewOf, waiting } from "./view.ts";
 
 /** An answer older than this no longer says how it is now. */
 const FRESH_MS = 60_000;
 const TICK_MS = 5_000;
 const OLDER = "An older one can still be open.";
-
-const PROBLEMS: Readonly<Record<Problem, string>> = {
-  offline: "The board doesn't answer. Check that the factory runs.",
-  no_answer: "The factory doesn't answer. Check that it runs.",
-  login_refused: "The factory no longer accepts the board's login. Start the factory again to give it a new one.",
-};
-
-function clock(instant: string): string {
-  const [at, today] = [new Date(instant), new Date()];
-  const time = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-  return at.toDateString() === today.toDateString()
-    ? time
-    : `${at.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(at.getFullYear() !== today.getFullYear() && { year: "numeric" }) })}, ${time}`;
-}
-
-function Since({ word, at, now }: { readonly word: string; readonly at: string | undefined; readonly now: number }) {
-  if (at === undefined) return <p className="since">{word}: unknown when</p>;
-  return (
-    <p className="since">
-      {word} <time dateTime={at}>{clock(at)}</time>, {age(at, now)}
-    </p>
-  );
-}
-
-function StateWord({ state, count }: { readonly state: State; readonly count?: number }) {
-  const { word, mark } = looks[state];
-  return (
-    <span className="stateWord" data-state={state}>
-      <span aria-hidden="true">{mark}</span> {count === undefined ? word : `${count} ${word.toLowerCase()}`}
-    </span>
-  );
-}
-
-function Heading({ ticket, title }: { readonly ticket: string; readonly title?: string | undefined }) {
-  return (
-    <h3>
-      <code>{ticket}</code> {title}
-    </h3>
-  );
-}
-
-function PullRequest({ pullRequest }: Pick<Card, "pullRequest">) {
-  if (!pullRequest) return null;
-  const text = `Pull request ${pullRequest.label}`;
-  return pullRequest.url === undefined ? (
-    <p>{text}</p>
-  ) : (
-    <a href={pullRequest.url} target="_blank" rel="noreferrer">
-      {text}
-    </a>
-  );
-}
 
 function ItemCard({ card, word, now }: { readonly card: Card; readonly word: string; readonly now: number }) {
   return (
@@ -75,42 +36,29 @@ function ItemCard({ card, word, now }: { readonly card: Card; readonly word: str
   );
 }
 
-function CriticalWord({ critical }: { readonly critical: Critical }) {
-  switch (critical.state) {
-    case "critical":
-      return (
-        <div className="critical">
-          <strong>Critical change</strong>
-          <ul>
-            {critical.reasons.map((reason) => (
-              <li key={reason}>{reason}</li>
-            ))}
-          </ul>
-        </div>
-      );
-    case "not_critical":
-      return <p>Not a critical change</p>;
-    case "unknown":
-      return (
-        <p className="critical">
-          <strong>Unknown whether the change is critical</strong>
-        </p>
-      );
-  }
+interface ApprovalProps {
+  readonly approval: ApprovalCard;
+  readonly projectId: string;
+  readonly fresh: boolean;
+  readonly now: number;
 }
-
-function Approval({ approval, projectId, now }: { approval: ApprovalCard; projectId: string; now: number }) {
-  const { card, title, critical, createdAt, approvalId, itemId } = approval;
+function Approval({ approval, projectId, fresh, now }: ApprovalProps) {
+  const { card, title, critical, createdAt, approvalId, itemId, decidable } = approval;
   return (
     <li className="card" data-state="needs_you">
       <StateWord state="needs_you" />
-      {card ? <Heading {...card} /> : <Heading ticket={itemId ?? "Unknown item"} />}
+      {card ? <Heading {...card} /> : <Heading itemId={itemId} ticket={itemId ?? "Unknown item"} />}
       <p>{title}</p>
       <CriticalWord critical={critical} />
       <Since word="Asked" at={createdAt} now={now} />
       <PullRequest {...card} />
-      <p>To see the change and decide, run in the factory's repository:</p>
-      <pre>{`node apps/cli/src/main.ts --project ${projectId} approve ${approvalId}`}</pre>
+      {itemId !== undefined ? (
+        <p>Open it to see the exact change and the command that decides it.</p>
+      ) : fresh && decidable ? (
+        <Line command={commandFor(projectId, "approve", approvalId)} />
+      ) : (
+        <p>No command stands here: whether it can be decided now is unknown, or it can't.</p>
+      )}
     </li>
   );
 }
@@ -194,7 +142,7 @@ function Approvals({
       {open.length > 0 && (
         <ul className="cards wide">
           {open.map((approval) => (
-            <Approval key={approval.approvalId} approval={approval} projectId={projectId} now={now} />
+            <Approval key={approval.approvalId} approval={approval} projectId={projectId} fresh={fresh} now={now} />
           ))}
         </ul>
       )}
@@ -203,15 +151,63 @@ function Approvals({
   );
 }
 
-function Shown({ board, problem, now }: { board: Board; problem: Problem | undefined; now: number }) {
+function BoardPage({ board, fresh, now }: { board: Board; fresh: boolean; now: number }) {
   const { approvals, look, underWay, unknown, ended } = viewOf(board, now);
-  const fresh = problem === undefined && now - Date.parse(board.asOf) < FRESH_MS;
   const open = approvals.length;
   const among = `None of the ${board.items.length} tickets that were started last`;
   const count = board.older ? "?" : "0";
   useEffect(() => {
     document.title = `${open > 0 ? `(${open}) ` : ""}Factory board`;
   }, [open]);
+  return (
+    <>
+      <Approvals board={board} open={approvals} fresh={fresh} now={now} />
+      {board.items.length === 0 && !board.older ? (
+        <p className="quiet">No ticket of this project was started yet.</p>
+      ) : (
+        <>
+          <Group
+            title="Needs a look"
+            none={board.older ? `${among} needs a look. ${OLDER}` : "No ticket is stuck or has a question."}
+            count={count}
+            cards={look}
+            now={now}
+          />
+          <Group
+            title="Under way"
+            none={board.older ? `${among} is under way. ${OLDER}` : "Nothing is under way."}
+            count={count}
+            cards={underWay}
+            now={now}
+          />
+        </>
+      )}
+      {unknown.length > 0 && <Group title="State unknown" none="" count="" cards={unknown} now={now} />}
+      <Ended cards={ended} now={now} />
+      {board.older && (
+        <section>
+          <p className="quiet">
+            Only the {board.items.length} tickets that were started last are here. {OLDER} This lists the same ones and
+            ends with the command for the next older ones:
+          </p>
+          <Line command={commandFor(board.projectId, "list")} />
+        </section>
+      )}
+    </>
+  );
+}
+
+function Shown({ board, problem, now }: { board: Board; problem: Problem | undefined; now: number }) {
+  const itemId = useItemId();
+  const fresh = problem === undefined && now - Date.parse(board.asOf) < FRESH_MS;
+  const open = waiting(board).length;
+  // Whoever comes back to the board goes on where they left it.
+  const left = useRef(itemId);
+  useEffect(() => {
+    if (itemId === undefined && left.current !== undefined) focusLinkTo(left.current);
+    left.current = itemId;
+  }, [itemId]);
+  const Name = itemId === undefined ? "h1" : "p";
   return (
     <>
       {/* It stays on the page, so that a screen reader says each new number. */}
@@ -221,7 +217,7 @@ function Shown({ board, problem, now }: { board: Board; problem: Problem | undef
           : "It is unknown how many approvals wait for you"}
       </p>
       <header>
-        <h1>Factory board</h1>
+        <Name className="name">Factory board</Name>
         <p>
           Project <code>{board.projectId}</code>
         </p>
@@ -238,35 +234,15 @@ function Shown({ board, problem, now }: { board: Board; problem: Problem | undef
             description={problem === undefined ? "The board asks again." : PROBLEMS[problem]}
           />
         )}
-        <Approvals board={board} open={approvals} fresh={fresh} now={now} />
-        {board.items.length === 0 && !board.older ? (
-          <p className="quiet">No ticket of this project was started yet.</p>
-        ) : (
+        {itemId === undefined ? (
+          <BoardPage board={board} fresh={fresh} now={now} />
+        ) : !isId(itemId) ? (
           <>
-            <Group
-              title="Needs a look"
-              none={board.older ? `${among} needs a look. ${OLDER}` : "No ticket is stuck or has a question."}
-              count={count}
-              cards={look}
-              now={now}
-            />
-            <Group
-              title="Under way"
-              none={board.older ? `${among} is under way. ${OLDER}` : "Nothing is under way."}
-              count={count}
-              cards={underWay}
-              now={now}
-            />
+            <a href="#/">Back to the board</a>
+            <h1>This address names no item</h1>
           </>
-        )}
-        {unknown.length > 0 && <Group title="State unknown" none="" count="" cards={unknown} now={now} />}
-        <Ended cards={ended} now={now} />
-        {board.older && (
-          <p className="quiet">
-            Only the {board.items.length} tickets that were started last are here. {OLDER} This lists the same ones and
-            ends with the command for the next older ones:{" "}
-            <code>node apps/cli/src/main.ts --project {board.projectId} list</code>
-          </p>
+        ) : (
+          <ItemPage key={itemId} itemId={itemId} board={board} fresh={fresh} now={now} />
         )}
       </main>
     </>

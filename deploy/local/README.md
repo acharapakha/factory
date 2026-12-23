@@ -174,7 +174,7 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 
 ## See the board
 
-Open `http://factory.localhost:8093`. It shows what waits for your approval, what needs a look, what is under way and what has ended. It asks again every five seconds while you look at it, and says so when it doesn't know. It only shows: you approve in the terminal, with the command on the card.
+Open `http://factory.localhost:8093`. It shows what waits for your approval, what needs a look, what is under way and what has ended. It asks again every five seconds while you look at it, and says so when it doesn't know. Open a card to see the exact change. It only shows: you approve in the terminal, with the command that stands below the change.
 
 The first time, a browser needs a one-time code. Run this in a second terminal and enter what it prints within five minutes:
 
