@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
+import { commandLine, PROGRAM } from "./program.ts";
 import { reasonText } from "./reason-text.ts";
 import { refusalMessage } from "./refusal-message.ts";
 
@@ -25,7 +26,7 @@ export type Outcome =
       readonly commandId: string;
       readonly project: string;
       readonly result: { readonly kind: string; readonly id: string };
-      /** Said instead of naming the result, when the command came to something else than asked. */
+      /** Said instead of naming the result: what happens now, or that the command came to something else than asked. */
       readonly note?: string;
     }
   | {
@@ -137,12 +138,12 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
 
   const help = (): string =>
     [
-      "Usage: factory [--project <id>] <command> [--json]",
+      `Usage: ${PROGRAM} [--project <id>] <command> [--json]`,
       "",
       "Commands:",
       ...[...verbs.values()].map((verb) => `  ${verb.name.padEnd(12)}${verb.summary}`),
       "",
-      "factory <command> --help describes one command.",
+      `${PROGRAM} <command> --help describes one command.`,
       "Exit: 0 done, 1 refused or failed, 2 wrong usage, 3 pending or unknown.",
     ].join("\n");
 
@@ -150,7 +151,7 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
     const options = Object.entries(verb.options ?? {}).map(
       ([name, { type }]) => ` [--${name}${type === "string" ? " <value>" : ""}]`,
     );
-    return `Usage: factory [--project <id>] ${verb.name}${options.join("")} [--json]\n${verb.summary}`;
+    return `Usage: ${PROGRAM} [--project <id>] ${verb.name}${options.join("")} [--json]\n${verb.summary}`;
   };
 
   return {
@@ -180,7 +181,7 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
         parsed = parseArgs({ args: argv.slice(0, at), options: GLOBALS, allowPositionals: true });
         if (at !== undefined) {
           verb = verbs.get(argv[at] ?? "");
-          if (verb === undefined) return fail("usage", "unknown command; see factory --help");
+          if (verb === undefined) return fail("usage", `unknown command; see ${PROGRAM} --help`);
           parsed = parseArgs({
             args: argv.toSpliced(at, 1),
             options: { ...verb.options, ...GLOBALS },
@@ -189,7 +190,7 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
         }
       } catch {
         const of = verb === undefined ? "" : `${verb.name} `;
-        return fail("usage", `unknown or incomplete option; see factory ${of}--help`);
+        return fail("usage", `unknown or incomplete option; see ${PROGRAM} ${of}--help`);
       }
       const { values, positionals } = parsed;
       const project = typeof values.project === "string" ? values.project : undefined;
@@ -249,7 +250,7 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
               io.out,
               json
                 ? JSON.stringify({ status, commandId })
-                : `the outcome is unknown, the command may not have arrived; check with "factory command ${commandId}", or send the same command again with the same ID.`,
+                : `the outcome is unknown, the command may not have arrived; check with "${commandLine(undefined, "command", commandId)}", or send the same command again with the same ID.`,
             );
             break;
           }

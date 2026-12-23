@@ -45,18 +45,20 @@ function runWithStepUp(code: string, env: Record<string, string> = {}) {
         "function fakeTerminal(answers, isTTY = true) {",
         "  const writes = [];",
         "  const prompts = [];",
+        "  const beforePrompt = [];",
         "  let index = 0;",
         "  const terminal = {",
         "    isTTY,",
         "    write(text) { writes.push(text); },",
         "    async readHidden(prompt) {",
         "      prompts.push(prompt);",
+        "      beforePrompt.push(writes.length);",
         "      const next = answers[index++];",
         '      if (next === undefined) throw new StepUpSetupError("cancelled");',
         "      return next;",
         "    },",
         "  };",
-        "  return { terminal, writes, prompts };",
+        "  return { terminal, writes, prompts, beforePrompt };",
         "}",
         code,
       ].join("\n"),
@@ -198,7 +200,10 @@ test("rejects stepup arguments without echoing them or touching the store", (t) 
     });
     assert.equal(result.status, 1);
     assert.equal(result.stdout, "");
-    assert.equal(result.stderr, "Invalid step-up command. Use: stepup enroll\n");
+    assert.equal(
+      result.stderr,
+      'Invalid step-up command. Use: FACTORY_SECRETS_ROOT="$HOME/.factory/secrets" node apps/api/src/main.ts stepup enroll\n',
+    );
     assert.ok(!result.stderr.includes(canary));
   }
   assert.equal(existsSync(join(root, SECRET_REL_PATH)), false);
@@ -257,7 +262,10 @@ test("second setup requires a valid code of the first and rejects wrong codes wi
       () => enrollStepUp({ root, terminal: denied.terminal, now: () => FIXED_NOW, generateSeed: () => MADE_UP_SEED_2 }),
       (error) => error instanceof StepUpSetupError && error.code === "invalid_code",
     );
-    assert.equal(denied.writes.length, 0);
+    // The owner has to know what going on destroys, and how to stop, before any code is asked for.
+    assert.deepEqual(denied.beforePrompt, [1]);
+    assert.match(denied.writes.join(""), /replaces it:[^]*all your recovery codes stop working[^]*press Ctrl-C now/);
+    assert.ok(!denied.writes.join("").includes(encodeBase32(MADE_UP_SEED_2)));
     assert.deepEqual((await loadStepUpCredentials(root)).seed, MADE_UP_SEED_1);
 
     const secondCode = totpFor(MADE_UP_SEED_2, FIXED_NOW);
@@ -265,7 +273,7 @@ test("second setup requires a valid code of the first and rejects wrong codes wi
     await enrollStepUp({ root, terminal: rotated.terminal, now: () => FIXED_NOW, generateSeed: () => MADE_UP_SEED_2 });
     assert.deepEqual((await loadStepUpCredentials(root)).seed, MADE_UP_SEED_2);
 
-    const secondRecoveryCodes = (rotated.writes[1] ?? "")
+    const secondRecoveryCodes = (rotated.writes[2] ?? "")
       .split("\\n")
       .filter((line) => /^[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}$/.test(line));
     assert.equal(secondRecoveryCodes.length, 10);

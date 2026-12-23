@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
+import { PROGRAM } from "./program.ts";
 import { ID } from "./receipt-store.ts";
 
 export function startVerb(commands: ReturnType<typeof createCommands>): Verb {
@@ -15,7 +16,7 @@ export function startVerb(commands: ReturnType<typeof createCommands>): Verb {
       if (args.length !== 1 || !ticketRef?.trim() || typeof commandId !== "string" || !ID.test(commandId)) {
         return {
           status: "usage",
-          message: "use factory start <ticket> [--work-type <type>] [--command-id <id>]",
+          message: `use ${PROGRAM} start <ticket> [--work-type <type>] [--command-id <id>]`,
         };
       }
       const outcome = await commands.submit({

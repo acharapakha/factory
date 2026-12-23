@@ -6,7 +6,7 @@ const REASONS = new Map<string, string>([
   ["head_moved", "The code or its target changed after the approval. Nothing was merged."],
   ["nothing_to_ship", "The work left no commit to ship."],
   ["no_change_summary", "The agent ended without a stored change."],
-  ["rejected", "The change was rejected."],
+  ["rejected", "You rejected the change. Nothing was merged."],
   ["approval_expired", "The approval expired before it was answered."],
   ["approval_lost_midway", "The approval was withdrawn after shipping had begun."],
   ["approval_voided_repeatedly", "The approval lost its validity too often."],
