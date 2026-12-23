@@ -37,11 +37,11 @@ async function main([command, ...rest]: string[]): Promise<void> {
     console.log(`Open ${addressOf(port)} and enter this code: ${known.newCode()}`);
     return console.log("It works once and for five minutes.");
   }
-  const read = boardReads(
+  const reads = boardReads(
     { baseUrl: setting("FACTORY_API_URL"), token: setting("FACTORY_TOKEN"), projectId: setting("FACTORY_PROJECT") },
     KEEP_MS,
   );
-  const stop = await serveBoard({ port, files: await page(), sessions: known, read });
+  const stop = await serveBoard({ port, files: await page(), sessions: known, reads });
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void stop());
   console.log(`Board ready: ${addressOf(port)}`);
 }

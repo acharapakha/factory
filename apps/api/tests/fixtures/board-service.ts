@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { ClientPrincipal } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
@@ -25,10 +26,12 @@ interface Told {
   readonly endReason?: string;
   readonly pull?: number;
   readonly waitsFor?: Row["progress"]["waitsFor"];
+  /** How many minutes are left for the checks. */
+  readonly waitsOn?: number;
 }
 
 function row(number: number, told: Told): Row {
-  const { title, minutes, status = "running", stage, phase, endReason, pull, waitsFor } = told;
+  const { title, minutes, status = "running", stage, phase, endReason, pull, waitsFor, waitsOn } = told;
   const { projectId, spend, openSteers } = valid<Row["status"]>("work/WorkStatus/waiting");
   const itemId = `item-${number}` as Row["status"]["itemId"];
   const common = { projectId, itemId };
@@ -50,7 +53,11 @@ function row(number: number, told: Told): Row {
       openSteers,
       spend,
     } as Row["status"],
-    reason: { ...common, ...(endReason !== undefined && { endReason }) },
+    reason: {
+      ...common,
+      ...(endReason !== undefined && { endReason }),
+      ...(waitsOn !== undefined && { ciWaitUntil: ago(-waitsOn) }),
+    },
     progress: {
       ...common,
       pullRequest:
@@ -75,6 +82,7 @@ const ITEMS: readonly Told[] = [
     stage: "ship",
     pull: 40,
     waitsFor: { kind: "checks", reason: "ci_failed:unit_test" },
+    waitsOn: 18,
   },
   { title: "<img src=x onerror=alert(1)>", minutes: 1, waitsFor: { kind: "run_slot" }, stage: "implement" },
   { title: "Start the nightly report earlier", minutes: 900, status: "received" },
@@ -84,6 +92,7 @@ const ITEMS: readonly Told[] = [
   { title: "Try another font", minutes: 9000, status: "cancelled" },
 ];
 
+const digestOf = (bytes: Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 interface Asked {
   readonly number: number;
   readonly hits: readonly JsonValue[];
@@ -91,19 +100,101 @@ interface Asked {
 const DATA_LOSS = {
   rule: "stored_data",
   reason: "A revert does not bring the data back.",
-  subjects: ["db/2.sql"],
-  subjectCount: 1,
+  subjects: ["db/2.sql", "db/\u{fe0f}2.sql\n\t\u202e"],
+  subjectCount: 2,
 };
 const ASKED: readonly Asked[] = [
   { number: 2, hits: [DATA_LOSS] },
   { number: 3, hits: [] },
 ];
 
-function viewOf({ number, hits }: Asked): Approval {
+/** What a reader has to see through: hidden signs, a byte that is no text, and a file that has no lines. */
+const TRICKY = Buffer.concat([
+  Buffer.from(
+    [
+      "diff --git a/db/2.sql b/db/2.sql",
+      "--- a/db/2.sql",
+      "+++ b/db/2.sql",
+      "@@ -1,2 +1,2 @@",
+      "-select 1;",
+      "+drop table audit_old; -- \u202eelbat a ton\u200b",
+      `+${"a long line without an end ".repeat(12)}`,
+      " <script>alert(1)</script>",
+      "+",
+    ].join("\n"),
+  ),
+  Buffer.from([0xff, 0x0a]),
+  Buffer.from("diff --git a/logo.png b/logo.png\nGIT binary patch\nliteral 3\nabc\n"),
+]);
+/** More lines than a page shows. */
+const LONG = Buffer.from(
+  `diff --git a/names.txt b/names.txt\n@@ -0,0 +1,6000 @@\n${Array.from({ length: 6_000 }, (_, index) => `+name ${index + 1}\n`).join("")}`,
+);
+const REPLACED = Buffer.from("diff --git a/db/2.sql b/db/2.sql\n@@ -1 +1 @@\n-select 1;\n+drop table invoices;\n");
+const changeOf = (number: number, scenario: string) =>
+  number !== 2 ? LONG : scenario === "changed" ? REPLACED : TRICKY;
+/** The words of a real card, at a real card's length. The two changes differ only in what they are about. */
+function wouldOf(number: number, change: Uint8Array, critical: boolean): string {
+  const title = ITEMS[number - 1]?.title ?? "";
+  const files = [
+    ...Buffer.from(change)
+      .toString("latin1")
+      .matchAll(/^diff --git a\/(.*) b\/\1$/gm),
+  ].map(([, name]) => name);
+  const body = [
+    "What it is for: whoever looks after the data sees at once what is left of the old way and what replaces it.",
+    "## What changed\n- The reader gives back the place instead of throwing.\n- The page shows it, with a link.\n- The report keeps it, so that a later look finds it too.",
+    "## How it was tested\n- Unit tests for the reader and the report.\n- By hand with a broken file.",
+    "## Limits\nA file that can't be opened at all is named without a line.",
+  ].join("\n\n");
+  return [
+    ...(critical
+      ? [
+          "MAKE A CRITICAL CHANGE. Nobody but you should approve it:",
+          '  A revert does not bring the data back. In: "db/2.sql"',
+          "It would also:",
+        ]
+      : []),
+    "push a change and merge it. First what the change says about itself, then what would be done.",
+    `Pull request title: ${JSON.stringify(title)}`,
+    `Pull request text: ${JSON.stringify(body)}`,
+    "Commits: 1, published with these messages:",
+    `  0123456789ab ${JSON.stringify(`${title}\n\nThe reader gives back the place instead of throwing.\n`)}`,
+    `Files changed: ${files.length}`,
+    ...files.map((file) => `  modified "${file}"${file?.endsWith(".png") ? " (binary)" : " +6 -2"}`),
+    "Workflow jobs that each step can start, as the workflow files say. Jobs that another workflow starts are not looked for:",
+    "  The push: none.",
+    "  The pull request:",
+    '    "unit_test" of ".github/workflows/ci.yml"',
+    "  The merge: none.",
+    "Do these steps, each at most once:",
+    `1. Push commit ${"0123456789abcdef".repeat(4)} to the branch "factory/ex-${number}" of example-org/example-repo.`,
+    '2. Open a pull request into "main".',
+    `3. Merge it into "main" at ${"0".repeat(63)}1 (method: squash).`,
+    'Checks before the merge: these must pass: "unit_test". Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.',
+    "Checks now: not started for this commit.",
+    "The ticket's code and address were searched for in all of this and in every added line, and not found.",
+    "Not searched for: other words of the ticket. Compare the texts above and the files yourself.",
+    "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
+    ...(critical
+      ? []
+      : [
+          "No fixed rule calls this change critical. The rules look above all for what can't be taken back, not for mistakes.",
+        ]),
+    "No second agent checked this change. Only you and the repository's checks stand before the merge.",
+  ].join("\n");
+}
+
+function viewOf({ number, hits }: Asked, scenario: string): Approval {
   const { voidCause: _, successorApprovalId: _next, ...view } = valid<Approval>("human-desk/ApprovalView/replacement");
   const [diff] = view.bundle.items;
   if (!diff) throw new Error("The approval fixture names no evidence");
-  const { scopeDigest: _digest, ...scope } = { ...view.scope, policyRevision: `pol-${number}` };
+  const { scopeDigest: _digest, ...scope } = {
+    ...view.scope,
+    policyRevision: `pol-${number}${["changed", "other-rules"].includes(scenario) ? `-${scenario}` : ""}`,
+  };
+  const scopeDigest = approvalScopeDigest(scope);
+  const change = { ...diff, digest: digestOf(changeOf(number, scenario)) };
   const mark = {
     variant: "other",
     digest: digest({ hits }),
@@ -114,9 +205,20 @@ function viewOf({ number, hits }: Asked): Approval {
     entryId: `entry-${number}`,
     state: "pending",
     title: `Merge the change for EX-${number} into main`,
-    actions: [],
-    scope: { ...scope, approvalId: `appr-${number}`, scopeDigest: approvalScopeDigest(scope) },
-    bundle: { ...view.bundle, items: [...view.bundle.items, mark] },
+    consequences: { ...view.consequences, approve: wouldOf(number, changeOf(number, scenario), hits.length > 0) },
+    actions:
+      scenario === "undecidable"
+        ? []
+        : [
+            {
+              operationId: "SubmitApprovalDecision",
+              targetId: `appr-${number}`,
+              expectedDigest: scopeDigest,
+              stepUpRequired: true,
+            },
+          ],
+    scope: { ...scope, approvalId: `appr-${number}`, scopeDigest },
+    bundle: { ...view.bundle, items: [change, ...view.bundle.items.slice(1), mark] },
   } as Approval;
 }
 
@@ -139,6 +241,10 @@ export function boardFixture() {
     }),
     visibleProjects: () => [{ projectId: "proj-1", name: "one" }],
   };
+  // After "decided" the first one no longer waits. Its item goes on.
+  const waiting = () =>
+    ["empty", "all-ended"].includes(scenario) ? [] : scenario.startsWith("decided") ? ASKED.slice(1) : ASKED;
+  const asked = (id: string | undefined) => ASKED.find(({ number }) => `appr-${number}` === id);
   type Binding = readonly [
     string,
     (caller: ClientPrincipal, input: unknown, params: Readonly<Record<string, string>>) => unknown,
@@ -151,7 +257,9 @@ export function boardFixture() {
         items:
           scenario === "empty"
             ? []
-            : ITEMS.map((told, index) => row(index + 1, told)).slice(scenario === "all-ended" ? 9 : 0),
+            : ITEMS.map((told, index) =>
+                row(index + 1, scenario === "stopping" && index === 1 ? { ...told, status: "stopping" } : told),
+              ).slice(scenario === "all-ended" ? 9 : 0),
         ...(["usual", "all-ended"].includes(scenario) && { next: "aXRlbS0x" }),
       }),
     ],
@@ -162,8 +270,8 @@ export function boardFixture() {
         const page = valid<Page>("human-desk/DeskPage/basic");
         const [entry] = page.entries;
         if (!entry) throw new Error("The inbox fixture has no entry");
-        const entries = (["empty", "all-ended"].includes(scenario) ? [] : ASKED).map((each) => {
-          const shown = viewOf(each);
+        const entries = waiting().map((each) => {
+          const shown = viewOf(each, scenario);
           const { projectId, entryId, revision, labels, provenanceRef, disclosureScopeRef } = shown;
           const value = { variant: "inline", data: { variant: "approval", view: shown } };
           return {
@@ -179,20 +287,50 @@ export function boardFixture() {
           };
         });
         const { next: _, ...rest } = page;
-        return { ...rest, entries };
+        return { ...rest, entries, ...(scenario === "decided-unread" && { next: "more" }) };
       },
     ],
     [
       "GetApprovalMark",
       (_caller, _input, { id }) => {
-        const found = ASKED.find(({ number }) => `appr-${number}` === id);
+        const found = asked(id);
         if (!found) return undefined;
         const { hits } = found;
-        const { scopeDigest } = viewOf(found).scope;
+        const { scopeDigest } = viewOf(found, scenario).scope;
         const state = hits.length ? "critical" : "not_critical";
         return { projectId: "proj-1", approvalId: id, scopeDigest, state, mark: { hits } };
       },
     ],
   ];
+  bindings.push(
+    [
+      "GetApproval",
+      (_caller, _input, { id }) => {
+        const found = asked(id);
+        return found && viewOf(found, scenario);
+      },
+    ],
+    [
+      "GetEntryEvidence",
+      (_caller, _input, { entryId, id }) => {
+        const found = asked(entryId);
+        if (!found || scenario === "no-change") throw new Error("The change is away");
+        const { projectId, labels, provenanceRef, disclosureScopeRef } = viewOf(found, scenario);
+        const bytes = scenario === "other-change" ? Buffer.from("+something else\n") : changeOf(found.number, scenario);
+        return {
+          projectId,
+          entryId,
+          memberId: id,
+          mediaType: "text/x-diff",
+          byteCount: bytes.length,
+          digest: digestOf(changeOf(found.number, scenario)),
+          bytes: bytes.toString("base64"),
+          labels,
+          provenanceRef,
+          disclosureScopeRef,
+        };
+      },
+    ],
+  );
   return { options, bindings };
 }

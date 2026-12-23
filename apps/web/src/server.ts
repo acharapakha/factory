@@ -15,7 +15,10 @@ export interface BoardServer {
   /** The files of the built page by path. `/` is the page itself. */
   readonly files: ReadonlyMap<string, PageFile>;
   readonly sessions: ReturnType<typeof sessions>;
-  readonly read: () => Promise<unknown>;
+  readonly reads: {
+    readonly board: () => Promise<object>;
+    readonly approval: (id: string) => Promise<object>;
+  };
 }
 
 const HEADERS = {
@@ -30,6 +33,20 @@ const HEADERS = {
 const LOGIN_BYTES = 1024;
 /** Any program that serves another port of the same name gets the cookie. This value it never sees. */
 const KEY_HEADER = "x-board-key";
+/** The shape of an ID in the factory's contracts. */
+const APPROVAL = /^\/data\/approvals\/([A-Za-z0-9][A-Za-z0-9._:~-]{0,127})$/;
+
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
+/**
+ * Every text that the page gets, with each sign written out that a browser hides, that ends a line or that turns a text
+ * around. So a file's name can't look like another one. A text of several lines is sent as a list of them.
+ */
+const written = (body: object): string =>
+  JSON.stringify(body, (_, value: unknown) =>
+    typeof value === "string"
+      ? value.replace(UNSEEN, (sign) => `\\u{${sign.codePointAt(0)?.toString(16) ?? ""}}`)
+      : value,
+  );
 
 async function codeIn(request: IncomingMessage): Promise<string | undefined> {
   const parts: Buffer[] = [];
@@ -47,8 +64,8 @@ async function codeIn(request: IncomingMessage): Promise<string | undefined> {
   }
 }
 
-/** Serves the page and one read. It knows no path that changes the factory, and never sends the factory's login. */
-function answer({ port, files, sessions, read }: BoardServer) {
+/** Serves the page and two reads. It knows no path that changes the factory, and never sends the factory's login. */
+function answer({ port, files, sessions, reads }: BoardServer) {
   // Cookies don't keep ports apart, and two factories can run side by side.
   const cookie = `board-${port}`;
   const sessionOf = ({ headers }: IncomingMessage) =>
@@ -60,7 +77,7 @@ function answer({ port, files, sessions, read }: BoardServer) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const say = (status: number, body: object, headers: Record<string, string> = {}) => {
       response.writeHead(status, { ...HEADERS, "Content-Type": "application/json", ...headers });
-      response.end(JSON.stringify(body));
+      response.end(written(body));
     };
     const { method, url: path, headers } = request;
     // Another site can point a name of its own at this machine. Its pages then have another Host.
@@ -83,13 +100,15 @@ function answer({ port, files, sessions, read }: BoardServer) {
       );
     }
     if (method !== "GET") return say(405, { problem: "method" }, { Allow: "GET" });
-    if (path === "/data/board") {
+    const approvalId = APPROVAL.exec(path ?? "")?.[1];
+    const read = approvalId === undefined ? path === "/data/board" && reads.board : () => reads.approval(approvalId);
+    if (read) {
       if (!ownPage) return say(403, { problem: "other_page" });
       const key = headers[KEY_HEADER];
       if (!sessions.knows(sessionOf(request), typeof key === "string" ? key : undefined))
         return say(401, { problem: "signed_out" });
       try {
-        return say(200, (await read()) as object);
+        return say(200, await read());
       } catch (error) {
         if (error instanceof ReadFailed) return say(502, { problem: error.problem });
         throw error;

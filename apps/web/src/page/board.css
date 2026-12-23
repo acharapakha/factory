@@ -127,14 +127,17 @@ form {
 }
 
 h1,
+.name,
 h2,
 h3,
+h4,
 strong {
   color: var(--strong);
   font-weight: 700;
   line-height: 1.35;
 }
-h1 {
+h1,
+.name {
   font-size: 1.7rem;
 }
 h2,
@@ -142,6 +145,10 @@ h2,
   color: var(--strong);
   font-size: 1.25rem;
   font-weight: 700;
+}
+/* The notice about old data stays at the top and must not cover the place that a link leads to. */
+h2[id] {
+  scroll-margin-top: 110px;
 }
 h3 {
   font-size: 1.05rem;
@@ -171,6 +178,13 @@ a {
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+/* The name of an item is a link of full height, without more room between the lines of a card. */
+h3 a {
+  display: block;
+  margin-block: -10px;
+  padding-block: 10px;
 }
 
 .quiet,
@@ -229,6 +243,9 @@ section {
 .card a {
   color: var(--card-link);
 }
+.card h3 {
+  --card-link: var(--strong);
+}
 .stateWord {
   color: var(--word);
   font-weight: 700;
@@ -240,6 +257,83 @@ section {
 }
 .critical strong {
   color: var(--card-red);
+}
+
+.warn {
+  padding: 12px 16px;
+  background: #494731;
+  border: 1px solid #b58900;
+  border-radius: 10px;
+}
+/* An empty notice takes no room, and stays, so that a screen reader says what appears in it. */
+main > [role="status"]:empty {
+  margin-bottom: -36px;
+}
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 28px;
+  list-style: none;
+}
+.points {
+  display: grid;
+  gap: 6px;
+  max-width: 80ch;
+  padding-left: 17px;
+}
+/* Two names can differ in white space alone. */
+.files code,
+.subjects code {
+  white-space: pre-wrap;
+}
+.subjects {
+  padding-left: 17px;
+}
+.command {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+/* Text that others wrote: in the order of its signs, whatever script they are from, and without joined signs. */
+.lines {
+  padding: 14px 16px;
+  background: #04323d;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  font-family: var(--font-family-code);
+  font-size: 0.85rem;
+  font-variant-ligatures: none;
+  white-space: pre-wrap;
+}
+.lines > div {
+  direction: ltr;
+  padding-left: 4ch;
+  text-indent: -4ch;
+  unicode-bidi: bidi-override;
+}
+.lines > [data-file] {
+  scroll-margin-top: 110px;
+  padding-block: 8px 2px;
+  color: var(--strong);
+  font-weight: 700;
+}
+.lines > [data-file]:not(:first-child) {
+  margin-top: 14px;
+  border-top: 2px solid var(--color-border-emphasized);
+}
+.lines > [data-sign="+"] {
+  background: #0b414b;
+}
+.lines > [data-sign="-"] {
+  background: #3f353d;
+}
+.lines > [data-sign="@"] {
+  color: #67b7ee;
+}
+.lines > [data-sign="!"] {
+  background: #494731;
+  color: var(--strong);
 }
 
 summary {
@@ -262,6 +356,7 @@ details[open] > .cards {
 }
 
 a:focus-visible,
+h1:focus-visible,
 summary:focus-visible {
   outline: 3px solid var(--focus-outline-color);
   outline-offset: 3px;
