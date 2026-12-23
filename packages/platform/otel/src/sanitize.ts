@@ -2,7 +2,7 @@ import { validateProjectId } from "@acharapakha/factory-contracts";
 import type { HrTime, SpanContext } from "@opentelemetry/api";
 import type { Resource } from "@opentelemetry/resources";
 import type { ReadableLogRecord } from "@opentelemetry/sdk-logs";
-import type { ReadableSpan } from "@opentelemetry/sdk-trace-node";
+import type { ReadableSpan } from "@opentelemetry/sdk-trace";
 import { type AttributeValue, allowed } from "./attributes.ts";
 import { validSpanId, validTraceId } from "./context.ts";
 import { LOG_EVENT_CODES, type MetricProject, type PreventedReason, SPAN_OPERATION_NAMES } from "./names.ts";

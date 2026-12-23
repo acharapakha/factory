@@ -1,11 +1,20 @@
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
-import { type Attributes, context, propagation, type Span, SpanStatusCode, trace } from "@opentelemetry/api";
-import { logs, SeverityNumber } from "@opentelemetry/api-logs";
+import {
+  type Attributes,
+  context,
+  logs,
+  propagation,
+  SeverityNumber,
+  type Span,
+  SpanStatusCode,
+  trace,
+} from "@opentelemetry/api";
+import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { LoggerProvider, type ReadableLogRecord } from "@opentelemetry/sdk-logs";
-import { NodeTracerProvider, type ReadableSpan } from "@opentelemetry/sdk-trace-node";
+import { type ReadableSpan, TracerProvider } from "@opentelemetry/sdk-trace";
 import {
   type GenAiSpanAttrs,
   type GenAiUsageResult,
@@ -15,7 +24,7 @@ import {
 } from "./attributes.ts";
 import { configure, type TelemetryConfig, type TelemetryInitError } from "./config.ts";
 import { propagator } from "./context.ts";
-import { pipeline, type Sink } from "./export.ts";
+import { pipeline, type Sink, TRANSPORT } from "./export.ts";
 import { instruments } from "./metrics.ts";
 import type {
   EvidenceOutcome,
@@ -69,7 +78,7 @@ function setup(config: Required<TelemetryConfig>) {
   const metrics = instruments(config.metrics, resource, channel);
   const spanOut = channel<ReadableSpan, ReadableSpan[]>(
     "span",
-    traces.mode === "disabled" ? undefined : new OTLPTraceExporter({ url: traces.url, timeoutMillis: 5000 }),
+    traces.mode === "disabled" ? undefined : new OTLPTraceExporter({ url: traces.url, ...TRANSPORT }),
     (items) => items,
   );
   const logOut = channel<ReadableLogRecord, ReadableLogRecord[]>(
@@ -78,10 +87,10 @@ function setup(config: Required<TelemetryConfig>) {
       ? undefined
       : destination.mode === "stdout"
         ? stdout
-        : new OTLPLogExporter({ url: destination.url, timeoutMillis: 5000 }),
+        : new OTLPLogExporter({ url: destination.url, ...TRANSPORT }),
     (items) => items,
   );
-  const provider = new NodeTracerProvider({
+  const provider = new TracerProvider({
     // The SDK exposes its resource to instrumentation. Keep the export resource private.
     resource: resourceFromAttributes(resource.attributes),
     spanProcessors: [
@@ -129,7 +138,9 @@ function setup(config: Required<TelemetryConfig>) {
       },
     ],
   });
-  provider.register({ propagator });
+  trace.setGlobalTracerProvider(provider);
+  context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  propagation.setGlobalPropagator(propagator);
   logs.setGlobalLoggerProvider(loggerProvider);
   let closing: Promise<void> | undefined;
   async function close() {
