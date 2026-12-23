@@ -80,6 +80,10 @@ export interface Board {
   /** Whether the inbox was read to its end. */
   readonly allApprovals: boolean;
 }
+/** What the agents of one item used. A unit that is absent is not known. */
+export interface ItemUsage {
+  readonly quantitiesByUnit: readonly { readonly unit: string; readonly quantity: number }[];
+}
 export type ReadProblem = "login_refused" | "no_answer";
 export class ReadFailed extends Error {
   readonly problem: ReadProblem;
@@ -246,6 +250,16 @@ export function boardReads(
     }
   }
 
+  async function usage(itemId: string): Promise<ItemUsage> {
+    try {
+      const { quantitiesByUnit } = await client.getSpend(itemId, "own", { signal: AbortSignal.timeout(WITHIN_MS) });
+      return { quantitiesByUnit: quantitiesByUnit.map(({ unit, quantity }) => ({ unit, quantity })) };
+    } catch (error) {
+      tell(error);
+      throw new ReadFailed("no_answer");
+    }
+  }
+
   let last: { readonly answer: Promise<Board>; readonly at: number; over: boolean } | undefined;
   const board = (): Promise<Board> => {
     // However long the factory takes, all tabs together ask it one question at a time.
@@ -258,5 +272,5 @@ export function boardReads(
     last = asked;
     return asked.answer;
   };
-  return { board, approval };
+  return { board, approval, usage };
 }

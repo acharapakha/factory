@@ -3,10 +3,11 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { ApprovalDetail, Board, Change, OpenApproval } from "../reads.ts";
 import { filesNamed, warningsIn } from "./card-lines.ts";
 import { commandFor } from "./commands.ts";
-import { useApproval } from "./connection.ts";
+import { useApproval, useUsage } from "./connection.ts";
 import { type DiffLine, readDiff } from "./diff.ts";
 import { CriticalWord, Line, PullRequest, placeOn, Since, StateWord, Warning } from "./parts.tsx";
-import { itemOf } from "./view.ts";
+import { usageLines } from "./usage-text.ts";
+import { clock, itemOf } from "./view.ts";
 
 function Command({ command, label }: { readonly command: string | undefined; readonly label: string }) {
   const [said, say] = useState("");
@@ -286,6 +287,26 @@ function Approval({ approval, projectId, itemId, request, fresh, onChange }: App
   );
 }
 
+/** In the terminal's words. Like there, nothing is said before the first agent has begun. */
+function Usage({ itemId, step }: { readonly itemId: string; readonly step: string }) {
+  const used = useUsage(itemId, step);
+  if (used.state !== "read")
+    return (
+      <p className="quiet">
+        {used.state === "loading"
+          ? "Reading the agent time and tokens…"
+          : "Agent time and tokens: Unknown. They can't be read. Reload the page to ask again."}
+      </p>
+    );
+  const lines = usageLines(used.usage);
+  if (lines.length === 0) return null;
+  return (
+    <p className="quiet">
+      {lines.join(". ")}. Read at {clock(used.at)}.
+    </p>
+  );
+}
+
 interface Props {
   readonly itemId: string;
   readonly board: Board;
@@ -294,7 +315,7 @@ interface Props {
 }
 /** One item and its approval. The board says what still waits, and a request is shown only as long as it does. */
 export function ItemPage({ itemId, board, fresh, now }: Props) {
-  const { card, mergedAs, open } = itemOf(board, itemId, now);
+  const { card, step, mergedAs, open } = itemOf(board, itemId, now);
   const { approvals, allApprovals, projectId } = board;
   const name = card?.ticket ?? itemId;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -373,6 +394,7 @@ export function ItemPage({ itemId, board, fresh, now }: Props) {
                 <Since key={approvalId} word="Asked" at={createdAt} now={now} />
               ))}
             </div>
+            {step !== undefined && <Usage itemId={itemId} step={step} />}
             <PullRequest {...card} />
             {mergedAs !== undefined && (
               <p>

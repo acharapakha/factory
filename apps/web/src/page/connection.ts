@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { ApprovalDetail, Board, OpenApproval, ReadProblem } from "../reads.ts";
+import type { ApprovalDetail, Board, ItemUsage, OpenApproval, ReadProblem } from "../reads.ts";
 import { isId } from "./commands.ts";
 
 /** `offline`: the board's own server does not answer. */
@@ -113,6 +113,37 @@ export function useApproval({ approvalId, scopeDigest, decidable }: OpenApproval
     };
   }, [approvalId, scopeDigest, decidable]);
   return asked;
+}
+
+/** What an item used, and when that was read. An agent at work uses more in the meantime. */
+export type Used =
+  | { readonly state: "loading" | "unreadable" }
+  | { readonly state: "read"; readonly usage: ItemUsage; readonly at: string };
+
+async function askUsage(itemId: string, signal: AbortSignal): Promise<Used> {
+  try {
+    const response = await get(`/data/usage/${itemId}`, signal);
+    if (response.ok) return { state: "read", usage: await response.json(), at: new Date().toISOString() };
+  } catch {
+    // Said below, like every other answer that is none.
+  }
+  return { state: "unreadable" };
+}
+
+/** Reads once when the page opens and once at each new step of the item. A read that failed is not repeated. */
+export function useUsage(itemId: string, step: string): Used {
+  const [used, set] = useState<Used>({ state: "loading" });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each new step is a reason to read
+  useEffect(() => {
+    const over = new AbortController();
+    const go = async () => {
+      const answer = await askUsage(itemId, AbortSignal.any([over.signal, AbortSignal.timeout(WITHIN_MS)]));
+      if (!over.signal.aborted) set(answer);
+    };
+    void go();
+    return () => over.abort();
+  }, [itemId, step]);
+  return used;
 }
 
 /** The present moment, for the ages on the page. A page that comes back into sight knows at once how old it is. */

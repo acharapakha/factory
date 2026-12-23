@@ -33,7 +33,7 @@ Every command on a page is made in `src/page/commands.ts`. It takes nothing but 
 
 `src/page/card-lines.ts` lists the lines of a request that are harmless. Every other line of the factory stands in the box that the owner reads before a decision. `scripts/board-words.test.ts` holds the list against the code that writes the lines.
 
-`src/change-text.ts` and `src/page/reason-text.ts` are the terminal's own files, copied, because a client app may not import another app. A test keeps them the same.
+`src/change-text.ts`, `src/page/reason-text.ts` and `src/page/usage-text.ts` are the terminal's own files, copied, because a client app may not import another app. A test keeps them the same.
 
 ## Interface
 
@@ -43,12 +43,13 @@ Every command on a page is made in `src/page/commands.ts`. It takes nothing but 
 - `POST /login` with `{"code"}` opens a session of 30 days. It needs two values: a cookie that no script can read, and a key that the page keeps for its own origin and sends along. A browser gives the cookie to every port of `factory.localhost`, so the cookie alone opens nothing. Only the page itself may send this request.
 - `GET /data/board` gives the newest items, the open approvals and whether each is critical. It needs a session. All tabs share an answer for 4 seconds, and one question at a time.
 - `GET /data/approvals/<id>` gives one approval with its exact change, under the same rules. The change is sent only when its bytes have the digest that the approval names. At most 5,000 lines are sent, with the number of the others.
+- `GET /data/usage/<id>` gives the agent time and the tokens of one item, under the same rules. The page of an item asks when it opens and at each new step of the item, never for the list. If it fails, only that line of the page says so.
 - Every text in an answer has its control, direction and invisible characters written out, line ends too.
 - Nothing else is served. Another `Host` is refused, so a foreign name that points at this machine reaches nothing.
 
 ## Limit
 
-The factory has no login yet that can only read. The one this server holds is the owner's, so whoever takes over the server's process could do what the owner can in the terminal: start and cancel work, and approve where no code is asked for. This code calls only five reads: `ListWork`, `GetInbox`, `GetApproval`, `GetApprovalMark` and `GetEntryEvidence`. The login has a name of its own, `web`, so it can be ended alone.
+The factory has no login yet that can only read. The one this server holds is the owner's, so whoever takes over the server's process could do what the owner can in the terminal: start and cancel work, and approve where no code is asked for. This code calls only six reads: `ListWork`, `GetInbox`, `GetApproval`, `GetApprovalMark`, `GetEntryEvidence` and `GetSpend`. The login has a name of its own, `web`, so it can be ended alone.
 
 ## State
 

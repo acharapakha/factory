@@ -197,6 +197,8 @@ export function waiting({ items, approvals }: Board): readonly OpenApproval[] {
 export interface ItemView {
   /** Absent for an item that is not in the list. */
   readonly card?: Card;
+  /** Another one each time the item goes a step on. As absent as the card. */
+  readonly step?: string;
   readonly mergedAs?: string;
   readonly open: readonly OpenApproval[];
 }
@@ -209,6 +211,7 @@ export function itemOf(board: Board, itemId: string, now: number): ItemView {
   const { way, ...card } = cardOf(row, now, approvals !== null && allApprovals);
   const { pullRequest: pull } = row.progress;
   return {
+    step: `${row.status.revision} ${row.status.status}`,
     card: open.length > 0 ? { ...card, state: "needs_you", says: "" } : { ...card, ...(way && { way }) },
     ...(pull.variant === "known" && pull.mergeRevision !== undefined && { mergedAs: pull.mergeRevision }),
     open,

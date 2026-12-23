@@ -18,6 +18,7 @@ export interface BoardServer {
   readonly reads: {
     readonly board: () => Promise<object>;
     readonly approval: (id: string) => Promise<object>;
+    readonly usage: (itemId: string) => Promise<object>;
   };
 }
 
@@ -33,8 +34,8 @@ const HEADERS = {
 const LOGIN_BYTES = 1024;
 /** Any program that serves another port of the same name gets the cookie. This value it never sees. */
 const KEY_HEADER = "x-board-key";
-/** The shape of an ID in the factory's contracts. */
-const APPROVAL = /^\/data\/approvals\/([A-Za-z0-9][A-Za-z0-9._:~-]{0,127})$/;
+/** The reads about one thing. The end has the shape of an ID in the factory's contracts. */
+const ONE = /^\/data\/(approvals|usage)\/([A-Za-z0-9][A-Za-z0-9._:~-]{0,127})$/;
 
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
 /**
@@ -64,7 +65,7 @@ async function codeIn(request: IncomingMessage): Promise<string | undefined> {
   }
 }
 
-/** Serves the page and two reads. It knows no path that changes the factory, and never sends the factory's login. */
+/** Serves the page and three reads. It knows no path that changes the factory, and never sends the factory's login. */
 function answer({ port, files, sessions, reads }: BoardServer) {
   // Cookies don't keep ports apart, and two factories can run side by side.
   const cookie = `board-${port}`;
@@ -100,8 +101,11 @@ function answer({ port, files, sessions, reads }: BoardServer) {
       );
     }
     if (method !== "GET") return say(405, { problem: "method" }, { Allow: "GET" });
-    const approvalId = APPROVAL.exec(path ?? "")?.[1];
-    const read = approvalId === undefined ? path === "/data/board" && reads.board : () => reads.approval(approvalId);
+    const [, kind, id] = ONE.exec(path ?? "") ?? [];
+    const read =
+      id === undefined
+        ? path === "/data/board" && reads.board
+        : () => (kind === "usage" ? reads.usage(id) : reads.approval(id));
     if (read) {
       if (!ownPage) return say(403, { problem: "other_page" });
       const key = headers[KEY_HEADER];
