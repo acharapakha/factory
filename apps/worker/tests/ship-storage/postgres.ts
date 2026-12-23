@@ -1067,15 +1067,19 @@ test("an item never has two open approvals, whatever the order in which they are
   assert.deepEqual(await open(), [third.id]);
   assert.equal((await readApproval(f.service, third.id))?.previousApprovalId, second.id);
 
-  // A request that never arrived is still named by the next one. The one before it is closed all the same.
-  const unasked = await assess(there, third.id);
-  const fourth = await assess(here, unasked.id);
+  // The owner says no between the assessment and the request. This approval would not know of it, but the next one does.
+  const unaware = await assess(there, third.id);
+  await f.atDesk(async ({ area }) => ({ result: await area.close(third.id, "revoked") }));
+  await assert.rejects(Promise.resolve(unaware.ask()), refused("late_answer"));
+  assert.deepEqual(await open(), []);
+  const fourth = await assess(there, third.id);
+  assert.notEqual(fourth.id, unaware.id);
   await fourth.ask();
   assert.deepEqual(await open(), [fourth.id]);
 
-  // The owner says no between the assessment and the request. The next approval would not know of it.
-  const fifth = await assess(there, fourth.id);
-  await f.atDesk(async ({ area }) => ({ result: await area.close(fourth.id, "revoked") }));
-  await assert.rejects(Promise.resolve(fifth.ask()), refused("late_answer"));
-  assert.deepEqual(await open(), []);
+  // A request that never arrived is still named by the next one. The one before it is closed all the same.
+  const unasked = await assess(here, fourth.id);
+  const fifth = await assess(there, unasked.id);
+  await fifth.ask();
+  assert.deepEqual(await open(), [fifth.id]);
 });
