@@ -67,7 +67,7 @@ const command = `
   import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
   import { once } from "node:events";
   import { projectCommand, setupMessage } from "./src/bindings/projects.ts";
-  const { args, fail, wait, live, tracker, holds } = JSON.parse(process.argv[1]);
+  const { args, fail, wait, live, tracker, holds, rule } = JSON.parse(process.argv[1]);
   const pause = async () => {
     process.stdout.write("waiting\\n");
     process.stdin.resume();
@@ -93,6 +93,7 @@ const command = `
         git("-c", "user.email=" + email, "commit", "--quiet", "--message=one");
       }
     },
+    mergeRule: async () => rule === "broken" ? broken() : rule,
     tracker: () => ({
       health: async () => {
         console.log("Linear was asked");
@@ -115,6 +116,8 @@ const command = `
   }`;
 interface Conditions {
   fail?: "copy" | "namespace";
+  /** What the target branch lacks on GitHub, or a read that fails. */
+  rule?: string;
   wait?: "copy" | "namespace";
   /** Why the ticket tracker can't be used. */
   tracker?: string;
@@ -775,6 +778,10 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   // Neither GitHub nor what a newer factory supports may come between the owner and the open ticket.
   write();
   assert.match(await run({ fail: "copy" }), /is active/);
+  // What the branch lacks on GitHub is only said, and a rule that can't be read doesn't stop anything either.
+  assert.match(await run({ rule: "GitHub requires no check" }), /is active\.[\s\S]*\nGitHub requires no check\n/);
+  assert.match(await run({ rule: "broken" }), /is active\.[\s\S]*\nIt couldn't be read whether GitHub requires checks/);
+  assert.doesNotMatch(await run(), /GitHub requires/);
   // The line about the approval code isn't the project's, so the owner may write either value at any time.
   for (const line of ["approvalCode: false", "approvalCode: true"]) {
     write();

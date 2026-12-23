@@ -1,4 +1,4 @@
-import type { EffectProposal, StepDispatchRequest } from "@acharapakha/factory-contracts";
+import type { EffectProposal, Scope, StepDispatchRequest } from "@acharapakha/factory-contracts";
 import type { Decision } from "@acharapakha/factory-domain/policy";
 import { effectTransaction, type ProjectContext, type Reads, StorageError } from "@acharapakha/factory-platform-db";
 import { isOperation } from "../stored-operation.ts";
@@ -31,6 +31,8 @@ export function brokerStore(context: ProjectContext, resolver: BrokerResolver): 
               resolve: (proposal: EffectProposal, recorded?: PullRequestText) =>
                 resolver.resolve(proposal, read, recorded),
               access: (request: StepDispatchRequest, decision: Decision) => resolver.access(request, decision, read),
+              waitsUntil: async ({ itemId }: Scope) =>
+                itemId === undefined ? null : ((await read.item(itemId))?.ciWaitUntil ?? null),
               // Nothing receives a notification yet, so none is stored. The approval keeps its cause and time.
               lockApproval: async (approvalId: string) => {
                 const grant = await lock(approvalId);
