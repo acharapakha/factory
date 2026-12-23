@@ -58,6 +58,9 @@ test("every setting of the host is required, and a second project is refused", (
   }
   assert.match(start({ ...env, FACTORY_TEST_STAND_INS: "1" }), /Unset FACTORY_CLAUDE_PROGRAM/);
   assert.match(start({ ...env, FACTORY_ALLOWED_HOSTS: "example.invalid" }), /FACTORY_PROXY_ID_FILE/);
+  // A run of an earlier start may still be connected to the proxy, so the proxy counts without any host now, too.
+  const proxy = { FACTORY_PROXY_ID_FILE: "/nonexistent/proxy.id", FACTORY_PROXY_SETTINGS: "/nonexistent/settings" };
+  assert.match(start({ ...env, ...proxy }), /proxy's container is not known/);
   assert.match(start({ ...env, FACTORY_SANDBOX_IMAGE: "sandbox-base:local" }), /by digest/);
   const second = `${env.FACTORY_PROJECTS},22222222-aaaa-4111-8111-111111111111`;
   assert.match(start({ ...env, FACTORY_PROJECTS: second }), /exactly one project/);

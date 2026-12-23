@@ -73,7 +73,7 @@ export interface HostSettings {
   /** Where the API answers this runner, and the file with the key for it. */
   readonly live: { readonly url: string; readonly keyFile: string };
   readonly accountFile: string;
-  /** Without a list of hosts a sandbox reaches no network at all. */
+  /** With an empty list of hosts a sandbox reaches no network at all. A run of an earlier start may have had some. */
   readonly proxy?: { readonly hosts: readonly string[]; readonly idFile: string; readonly settingsFile: string };
 }
 
@@ -121,7 +121,7 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     toolsUrl: setting("FACTORY_MCP_URL"),
     live: { url: setting("FACTORY_RUNNER_URL"), keyFile: path("FACTORY_RUNNER_KEY_FILE") },
     accountFile: path("FACTORY_ACCOUNT_FILE"),
-    ...(hosts.length > 0 && {
+    ...((hosts.length > 0 || env.FACTORY_PROXY_ID_FILE || env.FACTORY_PROXY_SETTINGS) && {
       proxy: { hosts, idFile: path("FACTORY_PROXY_ID_FILE"), settingsFile: path("FACTORY_PROXY_SETTINGS") },
     }),
   };
