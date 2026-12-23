@@ -72,6 +72,7 @@ export {
   acceptCommand,
   type CommandRequest,
   declineCommand,
+  readDeliveredCommand,
   readReceipt,
   replayCommand,
 } from "./repositories/receipts.ts";
@@ -107,6 +108,7 @@ export {
   readCommittedTurn,
   readEndedRuns,
   readReservation,
+  readRunItem,
   readRunState,
   readRunTransition,
   readTurn,

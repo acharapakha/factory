@@ -155,6 +155,15 @@ export const transition = declare<[string, string], C.RunTransitionReceipt>(
     return receipt;
   },
 );
+/** The item of a run. A run has none before its first session is assembled. */
+export const itemOfRun = declare<[string], C.ItemId>(
+  "callback",
+  "select item_id from public.runs where run_id=$1",
+  ({ item_id: itemId }) => {
+    if (!C.validateItemId(itemId)) throw new Error("Invalid stored run");
+    return itemId;
+  },
+);
 /** Runs of these whose item has ended. An item that is stopping has not. */
 export const endedRuns = declare<[readonly string[]], C.RunId>(
   "callback",

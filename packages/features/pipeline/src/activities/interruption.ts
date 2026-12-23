@@ -1,27 +1,47 @@
 import type { RunTransitionRequest } from "@acharapakha/factory-contracts";
-import { type ProjectContext, readItemIntake, readReceipt } from "@acharapakha/factory-platform-db";
+import {
+  type ProjectContext,
+  readDeliveredCommand,
+  readItemIntake,
+  readRunItem,
+} from "@acharapakha/factory-platform-db";
 
-/** Why an item ends its runs without a command: its workflow failed, or its stage can't be finished. */
+/**
+ * Why an item ends its runs without a command: its workflow failed, or its stage can't be finished. The item stores
+ * its own end only after its runs have closed, so nothing stored can confirm these two.
+ */
 const ITEM_REASONS: readonly string[] = ["unfinishable", "workflow_failed"];
 /** An item and its tasks share this part of their names. */
 const ITEM_OR_TASK = /^(?:item-([0-9a-f]{64})|task-([0-9a-f]{64})-\d+)$/;
 
+const runNamedBy = (payload: unknown) =>
+  payload && typeof payload === "object" && "runId" in payload ? payload.runId : undefined;
+
 /**
- * What the owner's stored command asked for, or that an item of this project gave its run up. Nothing in this version
- * revokes a release or starts a successor, so a run that names another cause is refused.
+ * What the owner's stored command asked of this run, or that the run's own item gave it up. A command that was
+ * declined, or that is for another item or run, asks nothing of it. A run is linked to its item when its first session
+ * is assembled; before that only the run that a command names can be compared. Nothing in this version revokes a
+ * release or starts a successor, so a run that names another cause is refused.
  */
 export async function readInterruption(
   context: ProjectContext,
-  { commandKey, causeRef }: Pick<RunTransitionRequest, "commandKey" | "causeRef">,
+  { runId, commandKey, causeRef }: Pick<RunTransitionRequest, "runId" | "commandKey" | "causeRef">,
 ): Promise<{ readonly type: "stop_authorized" | "run_cancelled" } | undefined> {
+  const itemId = await readRunItem(context, runId);
+  const another = (named: string) => itemId !== undefined && named !== itemId;
   if (commandKey !== undefined) {
-    const operation = (await readReceipt(context, { commandKey }))?.operationName;
-    if (operation === "StopWork") return { type: "stop_authorized" };
-    return operation === "CancelWork" ? { type: "run_cancelled" } : undefined;
+    const command = await readDeliveredCommand(context, commandKey);
+    if (!command || command.receipt.disposition === "declined" || another(command.target)) return undefined;
+    const named = runNamedBy(command.payload);
+    if (named !== undefined && named !== runId) return undefined;
+    const { operationName } = command.receipt;
+    if (operationName === "StopWork") return { type: "stop_authorized" };
+    return operationName === "CancelWork" ? { type: "run_cancelled" } : undefined;
   }
   if (causeRef === undefined) return undefined;
   if (ITEM_REASONS.includes(causeRef)) return { type: "run_cancelled" };
   const [, item, ofTask] = ITEM_OR_TASK.exec(causeRef) ?? [];
-  const id = item ?? ofTask;
-  return id && (await readItemIntake(context, `item-${id}`)) ? { type: "run_cancelled" } : undefined;
+  const id = `item-${item ?? ofTask}`;
+  if ((item ?? ofTask) === undefined || another(id)) return undefined;
+  return (await readItemIntake(context, id)) ? { type: "run_cancelled" } : undefined;
 }

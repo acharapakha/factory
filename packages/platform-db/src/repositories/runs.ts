@@ -375,6 +375,11 @@ export async function readTurnSeal(ctx: ProjectContext, input: C.BatchRequest) {
     return { writer, sealed };
   });
 }
+/** The item a run works for. Undefined before the run's first session is assembled. */
+export async function readRunItem(ctx: ProjectContext, runId: C.RunId) {
+  if (!C.validateRunId(runId)) invalid("run");
+  return repository(ctx).run(async (tx) => (await tx.query(sql.itemOfRun, runId))[0]);
+}
 /** The runs among these whose item has ended. A run that isn't stored is not among them. */
 export async function readEndedRuns(ctx: ProjectContext, runIds: readonly string[]) {
   const asked = [...runIds];

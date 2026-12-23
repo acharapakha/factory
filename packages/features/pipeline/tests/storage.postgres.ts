@@ -8,8 +8,15 @@ import {
   validateItemId,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { acceptCommand, readWork, recordRunTransition, submitIntake } from "@acharapakha/factory-platform-db";
-import { testRunRules } from "@acharapakha/factory-testkit";
+import {
+  acceptCommand,
+  type RelayTargets,
+  readWork,
+  recordRunTransition,
+  relayOnce,
+  submitIntake,
+} from "@acharapakha/factory-platform-db";
+import { aFence, testRunRules } from "@acharapakha/factory-testkit";
 import { clean, openProject, startRun } from "@acharapakha/factory-testkit/live-run";
 import { type PipelineOptions, pipelineActivities, readInterruption } from "../src/activities/index.ts";
 
@@ -86,9 +93,10 @@ const command = (commandId: string, operationName: string, target: string) => ({
 });
 
 // Why: this decides which event ends a run. A stop taken for a cancel ends work that the owner only wanted to pause, and
-// a cause that nobody stored would let a workflow's mistake end a run.
-test("only a stored command or an item of this project interrupts a run", async (t) => {
-  const { openAsClient, context, projectId } = await setup(t);
+// a command that was refused or that is for other work must not end this one.
+test("only a stored command for this run or its own item interrupts it", async (t) => {
+  const project = await setup(t);
+  const { openAsClient, context, projectId } = project;
   const owner = await openAsClient();
   const name = "a".repeat(64);
   const itemId = `item-${name}`;
@@ -104,29 +112,57 @@ test("only a stored command or an item of this project interrupts a run", async 
     () => ({ ok: true, value: { itemId } }),
     () => ({ code: "invalid_request", recovery: { variant: "none" } }),
   );
-  const why = async (named: Parameters<typeof readInterruption>[1]) => (await readInterruption(context, named))?.type;
-  for (const [operation, event] of [
-    ["StopWork", "stop_authorized"],
-    ["CancelWork", "run_cancelled"],
-    ["RetryWork", undefined],
-  ] as const) {
+  const { runId } = await startRun(project, "one", { item: name });
+  const { runId: other } = await startRun(project, "two");
+  const { runId: early } = aFence({ runId: "run-early" });
+  type Named = Parameters<typeof readInterruption>[1];
+  const why = async (named: Omit<Named, "runId">, of = runId) =>
+    (await readInterruption(context, { runId: of, ...named }))?.type;
+  const give = async (operation: string, named?: RunId) => {
     let stored = "";
-    await acceptCommand(owner, command(operation, operation, itemId), (commandKey) => {
+    await acceptCommand(owner, command(`${operation}-${named}`, operation, itemId), (commandKey) => {
       stored = commandKey;
       return {
         contract: "urn:factory:pipeline:OwnerCommand:1",
-        payload: { variant: "cancel", commandKey, projectId, itemId, reasonRef: "owner_cancelled" },
+        payload: {
+          variant: "cancel",
+          commandKey,
+          projectId,
+          itemId,
+          reasonRef: "owner_cancelled",
+          ...(named && { runId: named }),
+        },
       };
     });
-    assert.equal(await why({ commandKey: stored }), event, operation);
-  }
+    return { commandKey: stored };
+  };
+  const stop = await give("StopWork");
+  const cancel = await give("CancelWork");
+  assert.deepEqual([await why(stop), await why(cancel)], ["stop_authorized", "run_cancelled"]);
+  assert.equal(await why(await give("RetryWork")), undefined);
   assert.equal(await why({ commandKey: "00000000-0000-4000-8000-000000000001" }), undefined);
+  // The run of another item, and a run that has no session yet and so no item in storage.
+  assert.deepEqual([await why(cancel, other), await why(cancel, early)], [undefined, "run_cancelled"]);
+  const one = await give("CancelWork", runId);
+  assert.deepEqual([await why(one), await why(one, early)], ["run_cancelled", undefined]);
+
+  const targets: RelayTargets = {
+    publishWake: async () => {},
+    check: async () => "absent",
+    dispatch: async ({ contract }) =>
+      contract === "urn:factory:pipeline:OwnerCommand:1"
+        ? { variant: "declined", decline: { code: "invalid_request", recovery: { variant: "none" } } }
+        : "delivered",
+  };
+  while (await relayOnce(context, targets));
+  assert.deepEqual([await why(cancel), await why(cancel, early)], [undefined, undefined]);
 
   for (const causeRef of ["unfinishable", "workflow_failed", itemId, `task-${name}-1`])
     assert.equal(await why({ causeRef }), "run_cancelled", causeRef);
-  const other = "0".repeat(64);
-  for (const causeRef of [`item-${other}`, `task-${other}-1`, `${itemId}x`, "successor"])
-    assert.equal(await why({ causeRef }), undefined, causeRef);
+  const absent = "0".repeat(64);
+  for (const causeRef of [`item-${absent}`, `task-${absent}-1`, `${itemId}x`, "successor"])
+    assert.equal(await why({ causeRef }, early), undefined, causeRef);
+  assert.equal(await why({ causeRef: itemId }, other), undefined);
   assert.equal(await why({}), undefined);
 });
 
