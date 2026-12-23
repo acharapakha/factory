@@ -21,12 +21,12 @@ async function listener(t: TestContext) {
 // Why: the SDK follows HTTP_PROXY, for this machine's own collector too. Telemetry then went to somebody else's program.
 test("every signal reaches the collector directly, whatever proxy the environment names", async (t) => {
   const [collector, proxy] = [await listener(t), await listener(t)];
-  const before = process.env.HTTP_PROXY;
+  // An exception for this machine would hide a proxy that is used. This file is a process of its own.
+  for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]) {
+    delete process.env[name];
+    delete process.env[name.toLowerCase()];
+  }
   process.env.HTTP_PROXY = proxy.url;
-  t.after(() => {
-    if (before === undefined) delete process.env.HTTP_PROXY;
-    else process.env.HTTP_PROXY = before;
-  });
   const to = (signal: string) => ({ mode: "otlp_http", url: `${collector.url}/v1/${signal}` }) as const;
   const telemetry = start({ traces: to("traces"), logs: to("logs"), metrics: to("metrics") });
   await withSpan("container.op", { projectId: PROJECT }, async () =>
