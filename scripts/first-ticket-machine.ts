@@ -22,17 +22,21 @@ const PLACE = 16;
 /**
  * The first of `count` free ports. They are bound only later and again after each stop, so they lie below the ports that
  * Linux (from 32768) and macOS (from 49152) give to connections. One of those can be in use again at any moment.
- * The port before them stays bound until the test ends, so that another live test on this machine takes other ones.
+ * The port before them stays bound until this process ends, so that another live test on this machine takes other ones.
+ * A hook would release it too early: hooks run in the order they were added, so the stack and the programs stop later.
  */
-async function freePorts(t: TestContext, count: number): Promise<number> {
+async function freePorts(count: number): Promise<number> {
   for (let tries = 0; tries < 100; tries += 1) {
     const held = createServer();
     const place = randomInt(20_000 / PLACE, 32_768 / PLACE) * PLACE;
     if (!(await listens(held, place))) continue;
-    t.after(() => held.close());
     const first = place + 1;
     const free = await Promise.all(Array.from({ length: count }, (_, next) => isFree(first + next)));
-    if (free.every(Boolean)) return first;
+    if (free.every(Boolean)) {
+      held.unref();
+      return first;
+    }
+    await new Promise((done) => held.close(done));
   }
   throw new Error(`No ${count} free ports in a row in 100 tries`);
 }
@@ -54,7 +58,7 @@ export async function emptyHome(t: TestContext) {
   t.after(() => rmSync(user, { recursive: true, force: true }));
   const names = ["POSTGRES", "TEMPORAL", "TEMPORAL_UI", "NATS", "OTLP_GRPC", "OTLP_HTTP", "JAEGER_UI"];
   // The factory uses three ports from its first one on.
-  const first = await freePorts(t, names.length + 3);
+  const first = await freePorts(names.length + 3);
   const ports = Object.fromEntries(names.map((name, index) => [`${name}_PORT`, String(first + index)]));
   const env = {
     ...process.env,

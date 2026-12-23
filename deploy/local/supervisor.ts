@@ -50,8 +50,8 @@ const SITS_OUT = 75;
 /** For the last lines of a program that has ended. */
 const DRAIN_MS = 2_000;
 
-/** Lines that only follow the message of an error that Node prints: its stack, its values and Node's version. */
-const AFTER_MESSAGE = /^(\s|[}\]]|$|Node\.js v)/;
+/** Lines of Node that aren't the message of an error: its stack, its values, Node's version and warnings. */
+const NOT_THE_MESSAGE = /^(\s|[}\]]|$|Node\.js v|\(node:|\(Use `node)/;
 
 /** Signals the program and what it started. A group that is gone is what we want. */
 function send(child: ChildProcess, signal: NodeJS.Signals): void {
@@ -88,11 +88,13 @@ export async function supervise(options: Supervision): Promise<void> {
     // A group of its own: Ctrl-C in the terminal reaches only this process, which then stops the others in order.
     const child = spawn(file, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     const ready = Promise.withResolvers<"ready">();
-    let last = "";
+    let message = "";
+    let other = "";
     for (const stream of [child.stdout, child.stderr])
       createInterface({ input: stream }).on("line", (line) => {
         report(`[${program.name}] ${line}`);
-        if (!last || !AFTER_MESSAGE.test(line)) last = line;
+        if (!NOT_THE_MESSAGE.test(line)) message = line;
+        else other = line.trim() || other;
         if (program.ready?.test(line)) ready.resolve("ready");
       });
     const drained = new Promise<void>((resolve) => child.once("close", () => resolve()));
@@ -107,7 +109,8 @@ export async function supervise(options: Supervision): Promise<void> {
         child.stderr.destroy();
         if (code === 0) return done;
         // The reason is usually the last thing a program says, and may be far up among the others' lines by now.
-        return `${code === null ? `was stopped by ${by}` : `ended with exit code ${code}`}${last && `: ${last}`}`;
+        const reason = message || other;
+        return `${code === null ? `was stopped by ${by}` : `ended with exit code ${code}`}${reason && `: ${reason}`}`;
       },
       (error: Error) => `could not start: ${error.message}`,
     );

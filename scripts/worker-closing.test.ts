@@ -51,3 +51,18 @@ test("after a failure a database that doesn't answer can't hold the worker", { t
   hangUp();
   await normal;
 });
+
+// Why: a step that fails, also at once, must neither replace the reason of the failure nor skip the steps after it.
+test("everything is closed, the last opened first, though steps fail", async () => {
+  const closed: string[] = [];
+  const step = (name: string, fail?: () => Promise<never>) => () => {
+    closed.push(name);
+    return fail?.() ?? Promise.resolve();
+  };
+  const atOnce = step("third", () => {
+    throw new Error("at once");
+  });
+  const later = step("second", () => Promise.reject(new Error("later")));
+  await closeAll([step("first"), later, atOnce, step("fourth")], true);
+  assert.deepEqual(closed, ["fourth", "third", "second", "first"]);
+});
