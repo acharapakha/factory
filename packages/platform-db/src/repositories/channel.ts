@@ -7,6 +7,7 @@ import * as sql from "../statements/channel.ts";
 import * as turns from "../statements/runs.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
 import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
+import { saveChangeSummary } from "./assemblies.ts";
 import type { LedgerEntry } from "./evidence.ts";
 import type { Intent } from "./outbox.ts";
 import { conflict, invalid, superseded } from "./refusal.ts";
@@ -213,6 +214,8 @@ export async function stageMessage(ctx: ProjectContext, input: C.BatchRequest, v
 interface Checkpoint {
   completion: Extract<C.TurnExecutionResult, { variant: "completed" }>;
   resultRef?: string;
+  /** What the result changed. A result with a commit needs it, and nothing else has one. */
+  summary?: C.ChangeSummary;
   labels: C.Labels;
   publication?: {
     pipelineId: string;
@@ -230,7 +233,7 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
     c.turnOutcome === "waiting_for" ||
     publication?.proposals.some((p) => "wait" in p || p.message.kind === "question" || "spawn" in p || "ask" in p) ||
     Object.keys(data).some(
-      (k) => !["completion", "resultRef", "labels", "publication", "entries", "intents"].includes(k),
+      (k) => !["completion", "resultRef", "summary", "labels", "publication", "entries", "intents"].includes(k),
     ) ||
     data.intents?.some((i) => i.kind === "dispatch" && i.contract === "pipeline.spawnRequested.v1")
   )
@@ -247,6 +250,10 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
     !C.validateContract("urn:factory:common:Labels:1", data.labels).ok
   )
     invalid("Invalid checkpoint");
+  const { summary } = data;
+  if (summary && (!C.validateChangeSummary(summary) || C.checkRules(summary).length)) invalid("change summary");
+  if (summary?.headRevision !== (c.turnOutcome === "result" ? c.wipCommit : undefined))
+    invalid("A change summary belongs to every result with a commit, and to nothing else");
   const outcome: C.CommittedTurn = {
     logicalTurn: command.logicalTurn,
     checkpointId: command.checkpointId,
@@ -329,6 +336,7 @@ async function checkpoint(
   // The seal covers the completion and the fence that wrote it, however often the turn was adopted since.
   if (row.sealed ? row.sealed !== digest(json(data.completion)) : !equal(row.fence, data.completion.fence))
     superseded();
+  if (data.summary) await saveChangeSummary(tx, t.projectId, row.lineage, data.summary);
   const [binding] = await tx.query(sql.binding, ...key(t));
   if (!binding || binding.batch.variant === "empty" || binding.batch.batchId !== batchId) invalid("Invalid batch");
   const staged = (await tx.query(sql.lockSlots, ...key(t))).map((s) =>

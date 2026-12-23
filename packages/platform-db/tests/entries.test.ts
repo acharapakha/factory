@@ -57,7 +57,6 @@ test("no package entry opens a transaction", () => {
     "recordApproval",
     "recordAssembly",
     "recordCapacityPool",
-    "recordChangeSummary",
     "recordCitation",
     "recordItemManifest",
     "recordItemTransition",

@@ -6,7 +6,7 @@ import * as sql from "../statements/assemblies.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import { conflict, invalid, stale, superseded } from "./refusal.ts";
-import { assertFence, bytes, execution, isLive, json, reserved } from "./runs.ts";
+import { assertFence, bytes, execution, isLive, json } from "./runs.ts";
 
 type Assembly = { assembly: C.SessionAssembly; content: C.LaunchContent; snapshotId: string };
 function receiptFor(request: C.AssemblyRequest, { assembly: a, content, snapshotId }: Assembly): C.AssemblyReceipt {
@@ -201,38 +201,31 @@ export async function recordTranscript(
     return transcriptId;
   });
 }
-/** A recovered turn can have no assembly of its own. The newest one in its lineage then names the workspace. */
-export async function recordChangeSummary(ctx: ProjectContext, input: C.BatchRequest, value: C.ChangeSummary) {
-  const turn = structuredClone(input);
-  const summary = structuredClone(value);
-  if (!C.validateBatchRequest(turn)) invalid("turn");
-  if (!C.validateChangeSummary(summary) || C.checkRules(summary).length || !C.validateId(summary.headRevision))
-    invalid("change summary");
-  return repository(ctx).run(async (tx) => {
-    const { lineage } = await reserved(tx, ctx.projectId, turn.logicalTurn, turn.fence, { shared: true, sealed: true });
-    let found: Awaited<ReturnType<typeof stored>>;
-    for (const fence of lineage.toReversed()) {
-      found = await stored(tx, fence);
-      if (found) break;
-    }
-    if (!found) invalid("the turn has no assembly");
-    const { request, content } = found;
-    if (
-      !content.workspace ||
-      content.workspace.repository !== summary.repository ||
-      content.workspace.baseRevision !== summary.baseRevision ||
-      (await tx.query(sql.activeItem, request.itemId, request.traversalId))[0] === undefined
-    )
-      stale("STALE_BASE");
-    const hash = digest(json(summary));
-    const fields = [request.itemId, summary.headRevision, bytes(hash)] as const;
-    if (
-      !(await tx.query(sql.insertSummary, ctx.projectId, ...fields, JSON.stringify(summary)))[0] &&
-      !(await tx.query(sql.sameSummary, ...fields))[0]
-    )
-      conflict();
-    return hash;
-  });
+/**
+ * Part of the turn's commit, so work that was given up leaves no summary behind. A recovered turn can have no assembly
+ * of its own. The newest one in its lineage then names the workspace.
+ */
+export async function saveChangeSummary(tx: Tx, project: string, lineage: C.Fence[], summary: C.ChangeSummary) {
+  let found: Awaited<ReturnType<typeof stored>>;
+  for (const fence of lineage.toReversed()) {
+    found = await stored(tx, fence);
+    if (found) break;
+  }
+  if (!found) invalid("the turn has no assembly");
+  const { request, content } = found;
+  if (
+    !content.workspace ||
+    content.workspace.repository !== summary.repository ||
+    content.workspace.baseRevision !== summary.baseRevision ||
+    (await tx.query(sql.activeItem, request.itemId, request.traversalId))[0] === undefined
+  )
+    stale("STALE_BASE");
+  const fields = [request.itemId, summary.headRevision, bytes(digest(json(summary)))] as const;
+  if (
+    !(await tx.query(sql.insertSummary, project, ...fields, JSON.stringify(summary)))[0] &&
+    !(await tx.query(sql.sameSummary, ...fields))[0]
+  )
+    conflict();
 }
 export async function readChangeSummary(ctx: ProjectContext, itemId: string, headRevision: string) {
   if (!C.validateItemId(itemId) || !C.validateId(headRevision)) invalid("summary identity");

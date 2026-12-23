@@ -56,15 +56,11 @@ export async function prepareCommit({ context, files }: ControlOptions, request:
   const sealed = await readSealed(files, logicalTurn, journalRef);
   if (sealed.record.digest !== journalDigest || sealed.record.batchId !== batchId)
     refuse("IDEMPOTENCY_CONFLICT", "The sealed journal differs from the reported one");
-  // Only the attempt that ran the turn, or the exact completion that this attempt adopted, may leave a summary.
+  // Only the attempt that ran the turn, or the exact completion that this attempt adopted, may commit.
   const { writer, sealed: adopted } = await db.readTurnSeal(context, { logicalTurn, fence });
   if (!isDeepStrictEqual(sealed.record.fence, writer) || (adopted && adopted !== digest(json(sealed.completion))))
     refuse("attempt_superseded", "The journal is not the one that this attempt holds");
   const command = commandFor(sealed, fence);
-  // Stored before the commit: a committed result without its summary could never ship. Alone it changes nothing.
-  // It isn't part of the commit activity, because a repeated commit no longer holds the turn.
-  const summary = await readSummary(files, sealed);
-  if (summary) await db.recordChangeSummary(context, { logicalTurn, fence }, summary);
   return command;
 }
 
@@ -77,10 +73,17 @@ export async function commitTurn({ context, files }: ControlOptions, command: Tu
   if (!isDeepStrictEqual(commandFor(sealed, fence), command))
     refuse("IDEMPOTENCY_CONFLICT", "The checkpoint differs from the sealed journal");
   const { completion } = sealed;
+  // Stored with the commit: a turn that is given up must not leave its change behind.
+  const summary = await readSummary(files, sealed);
   return db.commitTurn(
     context,
     command,
-    { completion, labels: none, ...(completion.turnOutcome === "result" && { resultRef: journalRef }) },
+    {
+      completion,
+      labels: none,
+      ...(summary && { summary }),
+      ...(completion.turnOutcome === "result" && { resultRef: journalRef }),
+    },
     channelRules,
   );
 }

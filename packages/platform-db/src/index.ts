@@ -16,7 +16,6 @@ export {
   readLaunchBinding,
   readLaunchContent,
   recordAssembly,
-  recordChangeSummary,
   recordTranscript,
 } from "./repositories/assemblies.ts";
 export {
