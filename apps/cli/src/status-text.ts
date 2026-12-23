@@ -1,6 +1,7 @@
 import type { Client } from "./commands.ts";
 import { commandLine } from "./program.ts";
 import { reasonText } from "./reason-text.ts";
+import { span, usageLines } from "./usage-text.ts";
 
 export type Work = Awaited<ReturnType<Client["getWorkStatus"]>>;
 export type Reason = Awaited<ReturnType<Client["getWorkReason"]>>;
@@ -31,13 +32,6 @@ const minute = (instant: string) => `${new Date(instant).toISOString().slice(0, 
 
 /** How long ago it was. The clocks of two machines can differ, so a moment that is still to come counts as now. */
 export const age = (instant: string) => span(Math.floor((Date.now() - Date.parse(instant)) / 60_000));
-
-function span(minutes: number): string {
-  const hours = Math.floor(minutes / 60);
-  if (minutes < 1) return "less than a minute";
-  if (hours < 1) return `${minutes} min`;
-  return hours < 48 ? `${hours} h ${minutes % 60} min` : `${Math.floor(hours / 24)} days`;
-}
 
 /** Nothing for a server from before this read. */
 function pullRequestLines({ pullRequest }: Partial<Progress>, over: boolean): string[] {
@@ -310,23 +304,6 @@ export function endWord({ status }: Work): string | undefined {
   }
 }
 
-/** Agent time and tokens. New and cached input stand apart, because a cached token is far cheaper. */
-function usageLines({ usage }: Facts): string[] {
-  const amount = (unit: string) => usage?.quantitiesByUnit.find((quantity) => quantity.unit === unit)?.quantity;
-  const count = (unit: string) => (amount(unit) ?? 0).toLocaleString("en-US");
-  const seconds = amount("agent_seconds") ?? 0;
-  const [turns, missing] = [amount("turns") ?? 0, amount("turns_without_tokens") ?? 0];
-  const tokens =
-    amount("output_tokens") === undefined
-      ? "None counted yet"
-      : `${count("new_input_tokens")} new input, ${count("cached_input_tokens")} cached input, ${count("output_tokens")} output`;
-  const without = `. Without ${missing} of ${turns} turns: still at work, failed, or no numbers arrived`;
-  return [
-    ...(seconds > 0 ? [`Agent time: ${span(Math.floor(seconds / 60))}`] : []),
-    ...(turns > 0 ? [`Tokens: ${tokens}${missing > 0 ? without : ""}`] : []),
-  ];
-}
-
 /** What the owner reads. The first line says what happens now, and the second what comes next or who has to act. */
 export function workText(facts: Facts): string {
   const { work, progress } = facts;
@@ -339,7 +316,7 @@ export function workText(facts: Facts): string {
     `Next: ${next}`,
     ...(end ? [] : approvalLines(facts)),
     ...(at === undefined ? [] : [`${end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at)} ago`]),
-    ...usageLines(facts),
+    ...(facts.usage ? usageLines(facts.usage) : []),
     ...pullRequestLines(progress, end !== undefined),
     `Item: ${work.itemId}`,
   ].join("\n");

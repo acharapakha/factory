@@ -1,0 +1,397 @@
+/* Solarized dark, in the variables of the component library. */
+@layer astryx-theme {
+  :root {
+    --color-background-body: #002b36;
+    --color-background-surface: #073642;
+    --color-background-card: #073642;
+    --color-background-popover: #073642;
+    --color-background-muted: #03313c;
+    --color-neutral: #0f4552;
+    --color-overlay-hover: rgb(238 232 213 / 8%);
+    --color-overlay-pressed: rgb(238 232 213 / 14%);
+    --color-text-primary: #c5cfcf;
+    --color-text-secondary: #93a1a1;
+    --color-text-disabled: #8b9d9f;
+    --color-text-accent: #4dd0c6;
+    --color-icon-primary: #c5cfcf;
+    --color-icon-secondary: #93a1a1;
+    --color-accent: #2aa198;
+    --color-accent-muted: #2aa19833;
+    --color-on-accent: #002b36;
+    --color-border: #1d4a55;
+    --color-border-emphasized: #6b828a;
+    --color-border-control: #6b828a;
+    --color-warning: #b58900;
+    --color-warning-muted: #494731;
+    --color-on-warning: #002b36;
+    --color-text-warning: #e3b830;
+    --color-icon-warning: #e3b830;
+    --color-border-warning: #897328;
+    --color-on-warning-muted: #e3b830;
+    --focus-outline-width: 3px;
+    --focus-outline-style: solid;
+    --focus-outline-color: #b58900;
+    --focus-outline-offset: 3px;
+    --radius-element: 8px;
+    --radius-container: 10px;
+    --size-element-sm: 44px;
+    --size-element-md: 44px;
+    --size-element-lg: 48px;
+    --font-family-body: Inter, system-ui, -apple-system, sans-serif;
+    --font-family-heading: var(--font-family-body);
+    --font-family-code: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --text-body-size: 1rem;
+    --text-body-leading: 1.65;
+    --text-label-size: 1rem;
+    --text-supporting-size: 0.9rem;
+  }
+}
+
+:root {
+  --strong: #eee8d5;
+  --link: #4ea8e6;
+  /* The same two colours, lighter: they stand on the fill of a card. */
+  --card-link: #9fd2f7;
+  --card-red: #ffb3b0;
+  /* 17px, as a share of the browser's own text size, so that a larger setting works. */
+  font-size: 106.25%;
+  color-scheme: dark;
+}
+
+body {
+  background: var(--color-background-body);
+  color: var(--color-text-primary);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+[data-state] {
+  --fill: #04323d;
+  --edge: #1d4a55;
+  --word: #93a1a1;
+}
+[data-state="stuck"],
+[data-state="failed"] {
+  --fill: #3f353d;
+  --edge: #aa5557;
+  --word: #ff8582;
+}
+[data-state="needs_you"] {
+  --fill: #494731;
+  --edge: #897328;
+  --word: #e3b830;
+}
+[data-state="waiting"] {
+  --fill: #0a3e4f;
+  --edge: #154f67;
+  --word: #67b7ee;
+}
+[data-state="working"] {
+  --fill: #0b414b;
+  --edge: #14585f;
+  --word: #5cd4ca;
+}
+[data-state="unknown"] {
+  --edge: #6b828a;
+  --word: #c5cfcf;
+}
+
+header,
+main {
+  width: min(1200px, 100% - 40px);
+  margin-inline: auto;
+}
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 28px;
+  padding-top: 28px;
+}
+main {
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+  padding-block: 28px 80px;
+}
+.alone {
+  max-width: 560px;
+  gap: 20px;
+  padding-top: 72px;
+}
+form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+h1,
+.name,
+h2,
+h3,
+h4,
+strong {
+  color: var(--strong);
+  font-weight: 700;
+  line-height: 1.35;
+}
+h1,
+.name {
+  font-size: 1.7rem;
+}
+h2,
+.endedWord {
+  color: var(--strong);
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+/* The notice about old data stays at the top and must not cover the place that a link leads to. */
+h2[id] {
+  scroll-margin-top: 110px;
+}
+h3 {
+  font-size: 1.05rem;
+}
+p {
+  max-width: 70ch;
+}
+code,
+pre {
+  font-family: var(--font-family-code);
+  font-size: 0.88em;
+}
+pre {
+  padding: 10px 14px;
+  background: var(--color-background-body);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  color: var(--strong);
+  white-space: pre-wrap;
+}
+a {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  min-height: 44px;
+  color: var(--link);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* The name of an item is a link of full height, without more room between the lines of a card. */
+h3 a {
+  display: block;
+  margin-block: -10px;
+  padding-block: 10px;
+}
+
+.quiet,
+.count,
+.since {
+  color: var(--color-text-secondary);
+}
+.problem {
+  color: var(--color-text-warning);
+}
+.spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.problem:empty {
+  display: none;
+}
+section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr));
+  gap: 16px;
+}
+.cards.wide {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 32rem), 1fr));
+}
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 20px;
+  background: var(--fill);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+}
+.card .since {
+  color: var(--color-text-primary);
+  font-size: 0.94rem;
+}
+/* It stays in view: everything below it may have changed. */
+.old {
+  position: sticky;
+  top: 8px;
+  z-index: 1;
+  border: 1px solid #b58900;
+  border-radius: 10px;
+}
+.card a {
+  color: var(--card-link);
+}
+.card h3 {
+  --card-link: var(--strong);
+}
+.stateWord {
+  color: var(--word);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.critical {
+  padding-left: 14px;
+  border-left: 3px solid var(--card-red);
+}
+.critical strong {
+  color: var(--card-red);
+}
+
+.warn {
+  padding: 12px 16px;
+  background: #494731;
+  border: 1px solid #b58900;
+  border-radius: 10px;
+}
+/* An empty notice takes no room, and stays, so that a screen reader says what appears in it. */
+main > [role="status"]:empty {
+  margin-bottom: -36px;
+}
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 28px;
+  list-style: none;
+}
+.points {
+  display: grid;
+  gap: 6px;
+  max-width: 80ch;
+  padding-left: 17px;
+}
+/* Two names can differ in white space alone. */
+.files code,
+.subjects code {
+  white-space: pre-wrap;
+}
+.subjects {
+  padding-left: 17px;
+}
+.times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 28px;
+}
+.command {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+/* Text that others wrote: in the order of its signs, whatever script they are from, and without joined signs. */
+.lines {
+  padding: 14px 16px;
+  background: #04323d;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  font-family: var(--font-family-code);
+  font-size: 0.85rem;
+  font-variant-ligatures: none;
+  white-space: pre-wrap;
+}
+.lines > div {
+  direction: ltr;
+  padding-left: 4ch;
+  text-indent: -4ch;
+  unicode-bidi: bidi-override;
+}
+/* Sentences, so a line is no longer than one can follow. */
+.lines.prose {
+  max-width: 84ch;
+}
+.part {
+  display: block;
+  margin-left: 2ch;
+  padding-left: 2ch;
+  border-left: 2px solid var(--color-border-emphasized);
+  text-indent: 0;
+}
+.lines > [data-file] {
+  scroll-margin-top: 110px;
+  padding-block: 8px 2px;
+  color: var(--strong);
+  font-weight: 700;
+}
+.lines > [data-file]:not(:first-child) {
+  margin-top: 14px;
+  border-top: 2px solid var(--color-border-emphasized);
+}
+.lines > [data-sign="+"] {
+  background: #0b414b;
+}
+.lines > [data-sign="-"] {
+  background: #3f353d;
+}
+.lines > [data-sign="@"] {
+  color: #67b7ee;
+}
+.lines > [data-sign="!"] {
+  background: #494731;
+  color: var(--strong);
+}
+
+summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 22px;
+  min-height: 44px;
+  cursor: pointer;
+}
+summary::before {
+  content: "▸";
+  color: var(--color-text-secondary);
+}
+details[open] > summary::before {
+  content: "▾";
+}
+details[open] > .cards {
+  margin-top: 14px;
+}
+
+a:focus-visible,
+h1:focus-visible,
+.notice:focus-visible,
+.field:focus-within,
+summary:focus-visible {
+  outline: 3px solid var(--focus-outline-color);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.card a:focus-visible {
+  outline-offset: 0;
+  outline-color: #e3b830;
+}
+
+@media (max-width: 700px) {
+  :root {
+    font-size: 103.125%;
+  }
+  header,
+  main {
+    width: calc(100% - 32px);
+  }
+}

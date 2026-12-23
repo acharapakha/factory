@@ -36,6 +36,11 @@ try {
       `This version changes the database, and only build ${outcome.openTicketsNeed} can end the open tickets. ` +
         `Go back to it (git checkout ${outcome.openTicketsNeed.split("-")[0]}), let them end or cancel them, then update again.`,
     );
+  if (outcome === "RECOVERY_PLAN_REQUIRED")
+    throw new Reason(
+      "This version of the factory is older than its database and can't use it. Nothing in the database was changed. " +
+        "Start the newer version again, or restore the copy of the database from before the update.",
+    );
   if (outcome !== "ready") throw new Error("Not ready");
 } catch (error) {
   process.stderr.write(`Migration stopped.${error instanceof Reason ? ` ${error.message}` : ""}\n`);
