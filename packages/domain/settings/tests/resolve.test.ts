@@ -797,6 +797,7 @@ test("diff reports a dropped denial as a loosening", () => {
 // Why: whatever the entry exports, other packages may build on; internal helpers and constants must stay free to change.
 test("the entry exposes the rules and no helper", async () => {
   assert.deepEqual(Object.keys(await import("../src/index.ts")).sort(), [
+    "SETUP_STEPS",
     "applyLayerPatch",
     "applyWorkTypeOverrides",
     "bindingRemovalTransition",
