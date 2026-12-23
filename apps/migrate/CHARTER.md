@@ -20,6 +20,8 @@ Binds the file secret store and starts the migration runner. Only platform-db ow
 
 While a ticket is open, a new step of the schema is refused, and the message names the build that can end the ticket. That build refuses a newer schema, so without this the ticket could never end. Without a new step nothing is in the way.
 
+A database that has all steps of this version and more was updated by a newer one. This version then changes nothing, and the message says so and what to do.
+
 ## State
 
 none
