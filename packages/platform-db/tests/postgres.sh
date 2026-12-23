@@ -28,8 +28,11 @@ for role in factory_migrator factory_app factory_proxy factory_ingress factory_s
 done
 "${compose[@]}" up -d --wait --wait-timeout 120 postgres nats
 "${compose[@]}" run --rm --no-deps -T postgres-bootstrap
-# Only one proof needs Temporal, so it starts beside the others.
-{ "${compose[@]}" run --rm --no-deps -T temporal-schema && "${compose[@]}" up -d --no-deps --wait temporal; } &
+# Only one proof needs Temporal, so it starts beside the others. The limits also bound how long the cleanup waits for it.
+{
+  timeout 90 "${compose[@]}" run --rm --no-deps -T temporal-schema &&
+    timeout 90 "${compose[@]}" up -d --no-deps --wait temporal
+} &
 temporal=$!
 address="$("${compose[@]}" port postgres 5432)"
 export PGPORT="${address##*:}" POSTGRES_PORT="${address##*:}"

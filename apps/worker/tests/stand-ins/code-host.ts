@@ -57,10 +57,11 @@ export type DiskCodeHost = Pick<
 
 const CHECK = "test";
 /**
- * A write lands here at once or never, so the connector's own minutes would only be waited out. It is longer than the
- * minute after which a killed worker's step is looked for, so the first look still finds an absence that proves nothing.
+ * A write lands here at once or never, so the connector's own minutes would only be waited out. A killed worker's step
+ * is looked for a minute after it began. The rest is reserve, so that this first look finds an absence that proves
+ * nothing yet, also when the next worker starts slowly.
  */
-const SETTLE_TIME = "75s";
+export const SETTLE_TIME_MS = 90_000;
 const environment = {
   PATH: process.env.PATH,
   HOME: "/nonexistent",
@@ -189,7 +190,7 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
     manifest: () =>
       github.manifest().map((effect) => ({
         ...effect,
-        absenceAuthoritativeAfter: effect.absenceAuthoritativeAfter === "never" ? "never" : SETTLE_TIME,
+        absenceAuthoritativeAfter: effect.absenceAuthoritativeAfter === "never" ? "never" : `${SETTLE_TIME_MS}ms`,
       })),
     render: github.render,
 

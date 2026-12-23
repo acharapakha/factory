@@ -21,16 +21,17 @@ export const ACCOUNT = "owner@example.invalid";
  * Linux (from 32768) and macOS (from 49152) give to connections. One of those can be in use again at any moment.
  */
 async function freePorts(count: number): Promise<number> {
-  for (;;) {
+  for (let tries = 0; tries < 100; tries += 1) {
     const first = randomInt(20_000, 32_768 - count);
     const free = await Promise.all(Array.from({ length: count }, (_, next) => isFree(first + next)));
     if (free.every(Boolean)) return first;
   }
+  throw new Error(`No ${count} free ports in a row in 100 tries`);
 }
 const isFree = (port: number) =>
-  new Promise<boolean>((done) => {
+  new Promise<boolean>((done, fail) => {
     const server = createServer();
-    server.once("error", () => done(false));
+    server.once("error", (error: NodeJS.ErrnoException) => (error.code === "EADDRINUSE" ? done(false) : fail(error)));
     server.listen(port, "127.0.0.1", () => server.close(() => done(true)));
   });
 

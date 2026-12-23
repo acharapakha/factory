@@ -3,7 +3,7 @@
 //   node scripts/first-ticket-program.ts setup <project file> | api | worker | up
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { projectCommand, setupMessage } from "../apps/api/src/bindings/projects.ts";
 import { serve as serveApi } from "../apps/api/src/bindings/serve.ts";
@@ -42,21 +42,32 @@ function dies(moment: string): void {
   rmSync(file);
   process.kill(process.pid, "SIGKILL");
 }
+/** Tells the test when a write was tried and when a look found nothing. A killed process has told it, too. */
+const tell = (what: string) => appendFileSync(join(outside, "calls"), `${Date.now()} ${what}\n`);
 const mortal: typeof host = {
   ...host,
   async pushBranch(request) {
+    tell("push");
     dies("before the push");
     const sent = await host.pushBranch(request);
     dies("after the push");
     return sent;
   },
   async openPr(request) {
+    tell("open");
     dies("before the opening");
     return host.openPr(request);
   },
   async probeRef(request) {
     dies("before the proof");
-    return host.probeRef(request);
+    const found = await host.probeRef(request);
+    if (found.ok && found.result.variant === "absent") tell("no push");
+    return found;
+  },
+  async probePr(request) {
+    const found = await host.probePr(request);
+    if (found.ok && found.result.variant === "absent") tell("no open");
+    return found;
   },
 };
 
