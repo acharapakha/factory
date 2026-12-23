@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:ApprovalMark:1
+title: ApprovalMark
+description: >-
+  Whether the change behind an approval is critical, from the mark that the approval's own digest covers. `critical` has
+  at least one hit in `mark`. `unknown` means that no such mark is stored, and has none. It is never a second judgment.
+type: object
+additionalProperties: false
+required: [projectId, approvalId, scopeDigest, state]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  approvalId: { $ref: "urn:factory:common:Id:1" }
+  scopeDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  state: { type: string, enum: [critical, not_critical, unknown] }
+  mark: { $ref: "urn:factory:ship:CriticalMark:1" }

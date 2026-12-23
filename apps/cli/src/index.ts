@@ -61,7 +61,7 @@ export interface Verb {
     ask(question: string): Promise<string>;
     requireHiddenInput(): void;
     askHidden(question: string): Promise<string>;
-    show(lines: readonly string[]): void;
+    show(lines: readonly string[], data?: Readonly<Record<string, unknown>>): void;
   }): Promise<Outcome>;
 }
 
@@ -213,8 +213,8 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
           ask: (question) => ask(io, prompt(question)),
           requireHiddenInput: () => requireHiddenInput(io.input),
           askHidden: (question) => askHidden(io, prompt(question)),
-          show: (lines) => {
-            if (json) return writeLine(io.err, JSON.stringify({ lines }));
+          show: (lines, data) => {
+            if (json) return writeLine(io.err, JSON.stringify({ lines, ...data }));
             for (const line of lines) writeLine(io.err, line);
           },
         });

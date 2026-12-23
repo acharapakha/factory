@@ -331,6 +331,36 @@ test("without a terminal an approval names the digest, and only where the code i
   assert.equal((await strict.observed()).applied, 0);
 });
 
+// Why: an agent may approve what isn't critical. With anything else it must get no further, and it has to learn why from
+// the program's output. Then not even a challenge is asked for.
+test("--unless-critical approves only what is known not to be critical", async (t) => {
+  for (const [scenario, state, code] of [
+    ["critical", "critical", "approval_critical"],
+    ["no-mark", "unknown", "approval_critical_unknown"],
+    ["other-mark", "unknown", "approval_critical_unknown"],
+    ["no-code", "not_critical", undefined],
+  ] as const) {
+    const { run, observed } = await setup(t, scenario);
+    const card = (await run("approve", "appr-1", "--json")).stderr.split("\n")[0] ?? "";
+    const { lines, critical } = JSON.parse(card);
+    assert.equal(critical.state, state, scenario);
+    if (state === "critical") assert.deepEqual(critical.hits[0].subjects, ["a.sql"]);
+    const digest = /sha256:[a-f0-9]{64}$/.exec(lines.at(-1))?.[0] ?? "";
+    const { status, stderr } = await run("approve", "appr-1", "--yes", digest, "--unless-critical", "--json");
+    const { applied, writes } = await observed();
+    if (code === undefined) {
+      assert.deepEqual([status, applied], [0, 1], stderr);
+      continue;
+    }
+    assert.equal(status, 1);
+    assert.equal(JSON.parse(stderr.trim().split("\n").at(-1) ?? "").code, code);
+    assert.deepEqual(writes, []);
+    // The owner still can.
+    const owner = await run("approve", "appr-1", "--yes", digest);
+    assert.equal(owner.status, 0, owner.stderr);
+  }
+});
+
 // Snapshot what the executable actually displays, including control characters in an approval title.
 snapshot.setDefaultSnapshotSerializers([(value) => String(value)]);
 for (const state of ["empty", "pending", "voided", "approved", "revoked", "started", "unreadable"]) {

@@ -1,0 +1,18 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "approvalId": "appr-1",
+    "scopeDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "state": "critical",
+    "mark": {
+      "hits": [
+        {
+          "rule": "stored_data",
+          "reason": "A revert does not bring the data back.",
+          "subjects": ["db/migrations/2.sql"],
+          "subjectCount": 1
+        }
+      ]
+    }
+  }
+}

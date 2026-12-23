@@ -9,7 +9,14 @@ import {
   validateId,
 } from "@acharapakha/factory-contracts";
 import type { GateFacts } from "@acharapakha/factory-domain/decisions";
-import { joinLabels, matchProtected, outsideScope } from "@acharapakha/factory-domain/policy";
+import {
+  type CriticalHit,
+  criticalChange,
+  joinLabels,
+  matchProtected,
+  outsideScope,
+  STORED_DATA,
+} from "@acharapakha/factory-domain/policy";
 import { baseMoved, type CodeHost, host_unreadable, unreadForNow } from "@acharapakha/factory-ports/code-host";
 import { fingerprint, isJson } from "./identity.ts";
 import { matchPlan, stepProblem } from "./plan.ts";
@@ -27,6 +34,7 @@ export interface Bound {
   policyVersion: string;
   bindingDigest: Digest;
   diagnosis: boolean;
+  critical: { changes: CriticalHit[] } & Omit<NonNullable<ShipSnapshot["critical"]>, "files" | "paths">;
 }
 
 export function unknownLabels(source: string): Labels {
@@ -137,6 +145,7 @@ export async function bind(
     summary.headRevision !== source.headRevision
   )
     return "changeSummary";
+  if (!data.critical) return "changedFiles";
   const { headRevision, baseRevision } = summary;
   if (!changeSet || changeSet.headRevision !== headRevision) return "changeSet";
   if (!changeSet.labels || !validateContract("urn:factory:common:Labels:1", changeSet.labels).ok) return "labels";
@@ -181,7 +190,11 @@ export async function bind(
   if (typeof observed === "string") return observed;
   const paths = summary.files.map((file) => file.path);
   const hits = matchProtected(paths, policy.protectedPaths);
-  const oneWay = matchProtected(paths, ["**/migrations/**", "**/*.sql", ...policy.oneWayPaths]);
+  const oneWay = matchProtected(paths, [...STORED_DATA, ...policy.oneWayPaths]);
+  const { files, paths: criticalPaths, ...critical } = data.critical;
+  // The approval names the files of the summary, so the rules must have seen each of them.
+  if (paths.some((path) => !files.some((file) => file.path === path))) return "changedFiles";
+  const changes = criticalChange(files, [...policy.oneWayPaths, ...criticalPaths]);
   const facts: GateFacts = {
     gateKind: input.gateKind,
     headRevision,
@@ -220,5 +233,6 @@ export async function bind(
     policyVersion: policy.version,
     bindingDigest,
     diagnosis,
+    critical: { ...critical, changes },
   };
 }

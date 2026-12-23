@@ -101,6 +101,7 @@ export function approvalBindings({
       "GetApprovalChallenge",
       (principal, _input, params) => send(api.readChallenge(caller(principal, params), params.id ?? "")),
     ],
+    ["GetApprovalMark", (principal, _input, params) => send(api.readMark(caller(principal, params), params.id ?? ""))],
     [
       "GetApprovalQuestion",
       (principal, _input, params) => send(api.readQuestion(caller(principal, params), params.id ?? "")),

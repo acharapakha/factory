@@ -84,6 +84,7 @@ export type { WorkContext } from "./types/evidence/WorkContext.ts";
 export type { WorkSummary } from "./types/evidence/WorkSummary.ts";
 export type { AnswerAsk } from "./types/human-desk/AnswerAsk.ts";
 export type { ApprovalChallenge } from "./types/human-desk/ApprovalChallenge.ts";
+export type { ApprovalMark } from "./types/human-desk/ApprovalMark.ts";
 export type { ApprovalQuestion } from "./types/human-desk/ApprovalQuestion.ts";
 export type { ApprovalRef } from "./types/human-desk/ApprovalRef.ts";
 export type { ApprovalView } from "./types/human-desk/ApprovalView.ts";
@@ -406,6 +407,7 @@ export type { UpdateProjectSettings } from "./types/settings/UpdateProjectSettin
 export type { UpdateUserSettings } from "./types/settings/UpdateUserSettings.ts";
 export type { VerifySettingsChallenge } from "./types/settings/VerifySettingsChallenge.ts";
 export type { ChangeSummary } from "./types/ship/ChangeSummary.ts";
+export type { CriticalMark } from "./types/ship/CriticalMark.ts";
 export type { GateAssessment } from "./types/ship/GateAssessment.ts";
 export type { GateAssessmentInput } from "./types/ship/GateAssessmentInput.ts";
 export type { GateOwnerReason } from "./types/ship/GateOwnerReason.ts";
@@ -586,6 +588,7 @@ export {
 export {
   validateAnswerAsk,
   validateApprovalChallenge,
+  validateApprovalMark,
   validateApprovalQuestion,
   validateApprovalRef,
   validateApprovalView,
@@ -946,6 +949,7 @@ export {
 } from "./validators/settings-write.js";
 export {
   validateChangeSummary,
+  validateCriticalMark,
   validateGateAssessment,
   validateGateAssessmentInput,
   validateGateOwnerReason,

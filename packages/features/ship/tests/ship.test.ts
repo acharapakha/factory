@@ -8,6 +8,7 @@ import {
   verifyApprovalScopeDigest,
   verifyStepScopeDigest,
 } from "@acharapakha/factory-contracts/digest";
+import type { ShipSnapshot } from "../src/activities/index.ts";
 import { base, completed, fixture, head, merged, Store, stage } from "./fixture.ts";
 
 // Why: replay must not publish twice and rework must not inherit an old approval.
@@ -361,6 +362,8 @@ test("classifies both halves of a rename using policy and scope globs", async ()
     deletions: 1,
     binary: false,
   });
+  assert.ok(snapshot.critical);
+  snapshot.critical.files = snapshot.summary.files.map(({ path }) => ({ path, change: "changed" }));
   const result = await assess();
   assert.partialDeepStrictEqual(result, { variant: "failed", reasonCode: "out_of_scope" });
   const findings = store.records.get(result.assessmentRef)?.assessment.findings;
@@ -744,9 +747,54 @@ test("migration and SQL paths are one-way by default", async () => {
   assert.ok(snapshot.summary);
   const paths = ["src/migrations/change.ts", "src/schema.sql"];
   snapshot.summary.files = paths.map((path) => ({ path, status: "added", additions: 1, deletions: 0, binary: false }));
+  assert.ok(snapshot.critical);
+  snapshot.critical.files = paths.map((path) => ({ path, change: "added" }));
   const result = await assess();
   assert.equal(result.variant, "owner_required");
   const record = store.records.get(result.assessmentRef)?.assessment;
   assert.deepEqual(record?.findings.find((f) => f.code === "one_way_door")?.subjects, paths);
   assert.equal(record?.questions.find((q) => q.question === "reversibility")?.answer, "one_way");
+});
+
+// Why: an agent may approve what isn't critical, so the approval must cover the very mark that said so.
+test("the mark is stored with the assessment and is part of what the approval covers", async () => {
+  const { snapshot, assess, store } = await fixture();
+  const marked = async () => {
+    const verdict = await assess();
+    assert.equal(verdict.variant, "owner_required");
+    const record = store.records.get(verdict.assessmentRef);
+    assert.ok(record?.mark && record.bundle);
+    const item = record.bundle.items.find(({ ref }) => ref.kind === "critical_mark");
+    assert.equal(item?.digest, digest(JSON.parse(JSON.stringify(record.mark))));
+    assert.ok(item && verdict.approvalScope.evidenceRefs.includes(item.ref.id));
+    assert.equal(verdict.approvalScope.evidenceDigest, digest(JSON.parse(JSON.stringify(record.bundle))));
+    return record.mark.hits.map(({ rule }) => rule);
+  };
+  assert.deepEqual(await marked(), []);
+  assert.ok(snapshot.critical && snapshot.policy);
+  const { critical, policy } = snapshot;
+  const changes: [Partial<ShipSnapshot>, string][] = [
+    [{ critical: { ...critical, paths: ["src/**"] } }, "project_path"],
+    [{ policy: { ...policy, oneWayPaths: ["src/**"] } }, "project_path"],
+    [{ critical: { ...critical, files: [...critical.files, { path: "a.sql", change: "added" }] } }, "stored_data"],
+    [{ critical: { ...critical, ownSources: [] } }, "open_finding"],
+    [{ critical: { ...critical, ticketNamed: ["title: x"] } }, "private_text"],
+    [{ critical: { ...critical, takenBack: true } }, "taken_back"],
+  ];
+  for (const [change, rule] of changes) {
+    store.snapshot = { ...snapshot, ...change };
+    assert.deepEqual(await marked(), [rule]);
+  }
+});
+
+// Why: a file that the rules never saw would pass as harmless.
+test("a change whose files were not all judged gets no approval", async () => {
+  const { snapshot, assess, store } = await fixture();
+  assert.ok(snapshot.critical);
+  for (const critical of [null, { ...snapshot.critical, files: [] }]) {
+    store.snapshot = { ...snapshot, critical };
+    const verdict = await assess();
+    assert.equal(verdict.variant, "failed");
+    assert.deepEqual(store.records.get(verdict.assessmentRef)?.assessment.findings[0]?.subjects, ["changedFiles"]);
+  }
 });

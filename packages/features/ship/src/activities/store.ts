@@ -5,6 +5,7 @@ import {
   type ShipPlan,
   type StageRequest,
   validateAcceptedRevision,
+  validateCriticalMark,
   validateGateAssessment,
   validateShipPlan,
   validateStageRequest,
@@ -30,9 +31,17 @@ export interface ShipResolver {
     input: GateAssessmentInput,
     source: ShipSource,
     read: Reads,
-  ): Promise<Omit<ShipSnapshot, "source" | "operation" | "steps" | "summary">>;
+  ): Promise<
+    Omit<ShipSnapshot, "source" | "operation" | "steps" | "summary" | "critical"> & {
+      critical: Omit<NonNullable<ShipSnapshot["critical"]>, "ticketNamed" | "takenBack"> | null;
+    }
+  >;
   /** The broker's reader of its own operation record. */
-  shipment(body: unknown): { mergeDenied: boolean; completion: MergeSnapshot["completion"] | null };
+  shipment(body: unknown): {
+    mergeDenied: boolean;
+    ticketNamed: readonly string[];
+    completion: MergeSnapshot["completion"] | null;
+  };
 }
 
 interface Pinned {
@@ -73,6 +82,16 @@ async function shipped(read: Reads, operationKey: string) {
     .filter(isPinned)
     .find(({ plan }) => plan.proposal.commandId === effect.proposal.commandId);
   return pinned ? { effect, source: pinned.source } : null;
+}
+
+/** Whether the owner said no to the approval before this one or took it back, also when that was some approvals ago. */
+async function takenBack(read: Reads, approvalId: string | undefined): Promise<boolean> {
+  if (approvalId === undefined) return false;
+  const state = (await read.approval(approvalId))?.state;
+  if (state?.tag === "denied" || (state?.tag === "voided" && state.cause === "revoked")) return true;
+  const [assessed] = await read.shipRecords("assessment", approvalId);
+  const mark = record(assessed) ? assessed.mark : undefined;
+  return validateCriticalMark(mark) && mark.hits.some(({ rule }) => rule === "taken_back");
 }
 
 /** Binds the gate's store to the project's database. */
@@ -117,9 +136,15 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           if (!found || !itemId) return null;
           const { effect, source } = found;
           const { proposal, state, bindingDigest, steps } = effect;
-          const { mergeDenied } = shipment("gate.assess.v1", effect.body);
+          const { mergeDenied, ticketNamed } = shipment("gate.assess.v1", effect.body);
+          const { critical, ...facts } = await resolver.facts(input, source, read);
           return {
-            ...(await resolver.facts(input, source, read)),
+            ...facts,
+            critical: critical && {
+              ...critical,
+              ticketNamed,
+              takenBack: await takenBack(read, input.previousApprovalId),
+            },
             source,
             operation: { proposal, state, bindingDigest, mergeDenied },
             steps,

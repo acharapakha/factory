@@ -98,6 +98,8 @@ export interface Project {
   readonly effort: string;
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
   readonly approvalCode: boolean;
+  /** Paths whose change always waits for the owner, besides what the factory's own rules find. */
+  readonly criticalPaths: readonly string[];
 }
 /** What a project needs on this machine. */
 export interface Machine {
@@ -143,7 +145,7 @@ export function plan(
   };
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
-  const { projectId, profileId, model, effort, approvalCode } = machine.project;
+  const { projectId, profileId, model, effort, approvalCode, criticalPaths } = machine.project;
   const own = addresses(env);
   const temporal = { TEMPORAL_ADDRESS: `${LOOPBACK}:${stack.temporalPort}`, FACTORY_PROJECTS: projectId };
   // Setup records these, and every other program must be started with the same ones.
@@ -248,7 +250,7 @@ export function plan(
       name: "worker",
       command: [node, "apps/worker/src/main.ts"],
       cwd,
-      env: { ...plain, ...database, ...temporal, ...same },
+      env: { ...plain, ...database, ...temporal, ...same, FACTORY_CRITICAL_PATHS: JSON.stringify(criticalPaths) },
       ready: /^Worker ready /,
       // Open tickets of another build wait for that build. The owner can still see and cancel them.
       maySitOut: true,
@@ -341,6 +343,16 @@ const enrolment = ({ secrets }: Places) =>
   "Set up your approval code. Run this in your own terminal, from the repository's folder. Its output is secret: " +
   `don't let an agent run it or read it.\n     FACTORY_SECRETS_ROOT='${secrets}' node apps/api/src/main.ts stepup enroll`;
 
+function pathList(text: string): string[] | undefined {
+  try {
+    const paths: unknown = JSON.parse(/^criticalPaths:[ \t]*(\[.*\])[ \t]*(?:#.*)?$/m.exec(text)?.[1] ?? "");
+    const named = (path: unknown): path is string => typeof path === "string" && path !== "";
+    return Array.isArray(paths) && paths.every(named) ? paths : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Reads the lines of the project file that the other programs need. Setup is the one that checks the file. */
 export function readProject(at: Places): Project | string[] {
   const file = projectFile(at);
@@ -357,8 +369,10 @@ export function readProject(at: Places): Project | string[] {
   const code = /^approvalCode[ \t]*:/m.test(text) ? value("approvalCode") : "true";
   if (code !== "true" && code !== "false")
     return [`${file} must say approvalCode: true or approvalCode: false. With false a plain yes approves a merge.`];
+  const criticalPaths = /^criticalPaths[ \t]*:/m.test(text) ? pathList(text) : [];
+  if (!criticalPaths) return [`${file} must give criticalPaths on one line, like this: criticalPaths: ["infra/**"]`];
   return projectId && profileId && model && effort
-    ? { file, projectId, profileId, model, effort, approvalCode: code === "true" }
+    ? { file, projectId, profileId, model, effort, approvalCode: code === "true", criticalPaths }
     : [`${file} needs the lines projectId, profileId, model and effort, each with its value.`];
 }
 

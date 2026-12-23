@@ -57,6 +57,8 @@ export function readShipment(body: unknown) {
   const merge =
     seen?.variant === "present_matching" && seen.evidence.probe === "pr_merged_at_sha" ? seen.evidence : null;
   return {
+    /** Where the change names its ticket. An operation from before the search was made can't say it. */
+    ticketNamed: source.published?.ticketNamed.map(({ place, name }) => `${place}: ${name}`) ?? ["not searched"],
     /** The merge was refused after everything before it had been proved. */
     mergeDenied: last?.answer?.receiptState === "denied" && before.every((s) => proved(s.stepId)),
     completion:

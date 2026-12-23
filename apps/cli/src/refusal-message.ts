@@ -42,6 +42,14 @@ const MESSAGES = new Map<string, string>([
     "The digest after --yes is not the digest of this request. Nothing was approved. Read the card above first.",
   ],
   [
+    "approval_critical",
+    "This change is critical, for the reasons at the top of the card. Nothing was approved. Only the owner should decide it, without --unless-critical.",
+  ],
+  [
+    "approval_critical_unknown",
+    "Nobody can say whether this change is critical. Nothing was approved. Only the owner should decide it, without --unless-critical.",
+  ],
+  [
     "approval_code_required",
     "This factory asks for a code, and --yes does not replace it. Nothing was approved. Run the command at a terminal without --yes.",
   ],

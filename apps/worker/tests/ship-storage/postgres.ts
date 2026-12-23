@@ -328,6 +328,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string) {
         amendments: [],
         justifications: [],
         actor: control,
+        critical: { files: [{ path: "src/a.ts", change: "changed" }], paths: [], ownSources: ["text"] },
         evidence: [{ variant: "diff", digest: diffDigest, ref }],
       };
     },
@@ -670,6 +671,14 @@ test("a void between the reservation and the call stops the send", async (t) => 
   const approval = await readApproval(f.service, f.approvalId);
   assert.ok(approval?.state.tag === "voided" && approval.voidedAt !== null);
   assert.equal(approval.state.cause, "revoked");
+  // The next assessment of the same change has to know that the owner took it back, and the first one could not.
+  const { scope: where, operationKey } = f.proposal;
+  const taken = async (before?: string) => {
+    const input = { gateKind: "ship" as const, scope: where, operationKey };
+    const read = await f.gateStore.readGate(before === undefined ? input : { ...input, previousApprovalId: before });
+    return read?.critical?.takenBack;
+  };
+  assert.deepEqual([await taken(), await taken(f.approvalId)], [false, true]);
   assert.equal((await f.operation()).state, "refused");
   assert.equal((await f.dispatch("push")).receiptState, "denied");
   assert.deepEqual(f.sent, []);

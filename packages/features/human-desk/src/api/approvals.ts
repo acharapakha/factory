@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   type ActorRef,
   type ApprovalChallenge,
+  type ApprovalMark,
   type ApprovalQuestion,
   type ApprovalView,
   type Causation,
@@ -30,6 +31,7 @@ import {
   type ProjectContext,
   readApproval,
   readApprovalChallenge,
+  readTogether,
   recordApproval,
   recordCitation,
   replayCommand,
@@ -38,6 +40,7 @@ import {
 import type { StepUp } from "@acharapakha/factory-ports/step-up";
 import { approvalFact, approvalPolicy, requestFactId } from "../approval-record.ts";
 import { type Card, card, type StoredApproval } from "./card.ts";
+import { markOf } from "./mark.ts";
 
 export type ApprovalProblem =
   | "invalid_request"
@@ -408,6 +411,15 @@ export function approvalApi(deps: ApprovalApiDeps) {
       answered(async () => {
         const asked = await question(caller, approvalId);
         return asked ? ok(asked) : err("access_denied");
+      }),
+
+    readMark: (caller: Caller, approvalId: string): Answer<ApprovalMark> =>
+      answered(async () => {
+        const found = await open(caller, approvalId);
+        if (!found) return err("access_denied");
+        const { ctx, stored } = found;
+        const mark = await readTogether(ctx, (read) => markOf(read, stored));
+        return ok({ projectId: caller.projectId, approvalId, scopeDigest: stored.state.scope.scopeDigest, ...mark });
       }),
 
     decide: (
