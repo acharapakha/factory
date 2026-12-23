@@ -73,8 +73,8 @@ const REASONS = new Map<string, string>([
     "The agent met a value that must stay secret, such as a login or the address of your account. The output was withheld, and the work was stopped. Find out how the value got into the repository or the commands before you start the ticket again.",
   ],
   [
-    "protected_value_unchecked",
-    "The agent was stopped, and it could not be checked whether it met a value that must stay secret. So the work was stopped, too. Check that the factory's runner works, and look for such a value in the repository before you start the ticket again.",
+    "run_end_unproven",
+    "An agent's run ended, but it could not be shown that nothing of it goes on and that the agent met no value that must stay secret. So the work was stopped, too. Check that the factory's runner works, and look for such a value in the repository before you start the ticket again.",
   ],
   ["no_route", "The plan has no way on from this result."],
   ["route_needs_a_choice", "The plan has several ways on from this result, and nothing could choose."],

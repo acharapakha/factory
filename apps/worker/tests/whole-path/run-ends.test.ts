@@ -1,0 +1,200 @@
+// Every way in which the run of a review can end, with the real item and run workflows, and whether the item goes on.
+
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+import type { JournalRef } from "@acharapakha/factory-contracts";
+import { validateAssignmentId, validateItemId } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
+import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
+import type { WorkItemStart } from "@acharapakha/factory-features/pipeline/workflows";
+import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
+import { checked, itemStart, Lab, shippedType } from "./lab.ts";
+import * as run from "./run-stand-ins.ts";
+import { type Line, standIn, TABLE } from "./table.ts";
+import type { World } from "./world.ts";
+
+/** Real time: the server skips none while a turn runs. The turn of a review begins long before. */
+const LIMIT_MS = 1_000;
+
+/** The item's second run is its review. The first has closed by then. */
+const reviewing = (world: World) => world.runs.size > 1;
+const lineOf = (name: ActivityName): Line => TABLE.find((line) => line.name === name) ?? assert.fail(name);
+
+/** The activity as it is, but in the review it fails: for good, or each time it is tried again. */
+function fails(name: ActivityName, how: "for good" | "for ever" = "for good", when = (_: unknown) => true): Line {
+  const bind = (world: World) => {
+    const bound = lineOf(name).bind(world);
+    const apply = async (target: typeof bound.run, self: unknown, input: unknown[]): Promise<unknown> => {
+      if (!reviewing(world) || !when(input[0])) return Reflect.apply(target, self, input);
+      throw how === "for good" ? ApplicationFailure.nonRetryable("refused", "invalid_request") : new Error("no answer");
+    };
+    return { name, run: new Proxy(bound.run, { apply }) };
+  };
+  return { name, bind };
+}
+const has = (input: unknown, key: string, value: string) =>
+  typeof input === "object" && input !== null && Reflect.get(input, key) === value;
+/** Between its turns a run gives its slot back, too, and can't go on without that. */
+const atEnd = (input: unknown) => !has(input, "reason", "wait");
+const refusedFence = fails("session.fenceAttempt.v1", "for good", (input) => !has(input, "variant", "new_attempt"));
+const refusedEnd = fails("session.recordTransition.v1", "for good", (input) => has(input, "toState", "cancelled"));
+
+type Journal = "lost" | "exposed" | "started" | "missing" | "unreadable";
+/**
+ * The review's turn works until its journal is asked for, and is then cut off, or ends `well` all the same. The host
+ * can also `lose` it at once. Each read of the journal gets the next of these answers, and the last one again.
+ */
+function turn(journals: readonly [Journal, ...Journal[]], end: "cut off" | "well" | "lost" = "cut off"): Line[] {
+  const asked = Promise.withResolvers<void>();
+  let reads = 0;
+  return [
+    standIn("session.runTurn.v1", (world) => async (input) => {
+      if (!reviewing(world)) return run.runTurn(world)(input);
+      world.turnStarted.push(input.fence.runId);
+      if (end === "lost") {
+        const loss = { kind: "process_killed", errorClass: "transient", submissionPhase: "submitted", reason: "lost" };
+        throw ApplicationFailure.nonRetryable("lost", "turn_lost", loss);
+      }
+      if (end === "well") {
+        await new Promise((resolve) => setTimeout(resolve, 2 * LIMIT_MS));
+        return run.runTurn(world)(input);
+      }
+      await Promise.race([asked.promise, new Promise((resolve) => setTimeout(resolve, 4 * LIMIT_MS))]);
+      throw new CancelledFailure("stopped");
+    }),
+    standIn("session.readJournal.v1", (world) => async (input): Promise<JournalRef> => {
+      const { projectId, runId, logicalTurn, fence } = input;
+      world.live(fence);
+      const journal = journals[Math.min(reads, journals.length - 1)];
+      reads += 1;
+      asked.resolve();
+      if (journal === "unreadable") throw ApplicationFailure.nonRetryable("unreadable", "journal_unavailable");
+      if (journal === "missing") return { variant: "missing", projectId, runId, logicalTurn };
+      const row = world.turn(logicalTurn);
+      const id = { journalId: "journal-review", digest: digest("journal-review") };
+      const found = { variant: "found", projectId, runId, logicalTurn, fence: row.fence, batchId: row.batchId, ...id };
+      if (journal === "started") return { ...found, variant: "found", phase: "started" };
+      const reason = journal === "exposed" ? "protected_value_shown" : "interrupted";
+      const loss = { kind: "runtime_error", errorClass: "fatal", submissionPhase: "unknown", reason } as const;
+      return { ...found, variant: "found", phase: "lost", loss };
+    }),
+  ];
+}
+
+const UNPROVEN = "run_end_unproven";
+const SHOWN = "protected_value_shown";
+/** What the review meets, who ends it, and why the item ends then. Without a reason the item goes on to its owner. */
+type Row = readonly [name: string, lines: readonly Line[], reason: string | null, by?: "owner"];
+const ROWS: readonly Row[] = [
+  ["nothing", [], null],
+  ["a cut off turn with its journal", turn(["lost"]), null],
+  ["a late good end", turn(["lost"], "well"), null],
+  ["a cut off turn that showed a protected value", turn(["exposed"]), SHOWN],
+  ["a journal that says only that the turn began", turn(["started"]), UNPROVEN],
+  ["no journal", turn(["missing"]), UNPROVEN],
+  ["an unreadable journal", turn(["unreadable"]), UNPROVEN],
+  ["a refused fence", [...turn(["lost"]), refusedFence], UNPROVEN],
+
+  // The owner cancels the run alone, and the item stays active.
+  ["a cut off turn with its journal, by the owner", turn(["lost"]), null, "owner"],
+  ["a cut off turn that showed a protected value, by the owner", turn(["exposed"]), SHOWN, "owner"],
+  ["no journal, by the owner", turn(["missing"]), UNPROVEN, "owner"],
+
+  // The turn is lost, and its recovery fails.
+  ["a lost turn whose journal is read only at the second try", turn(["unreadable", "exposed"], "lost"), SHOWN],
+  ["a lost turn whose journal can't be read", turn(["unreadable"], "lost"), UNPROVEN],
+  ["a shown value, and a turn that can't be given up", [...turn(["exposed"]), fails("session.abandonTurn.v1")], SHOWN],
+  ["a shown value, and an end that can't be recorded", [...turn(["exposed"]), refusedEnd], SHOWN],
+  ["a shown value, and a refused fence", [...turn(["exposed"]), refusedFence], SHOWN],
+
+  // A call that the run needs fails for good. What it did before is not known then, so its end shows nothing.
+  ...(
+    [
+      "scheduling.chooseProfile.v1",
+      "scheduling.admit.v1",
+      "session.recordAssembly.v1",
+      "session.provision.v1",
+      "session.bindRunToken.v1",
+      "session.recordTransition.v1",
+      "session.reserveTurn.v1",
+      "messaging.bindBatch.v1",
+      "messaging.present.v1",
+      "session.prepareCommit.v1",
+      "session.commitTurn.v1",
+      "session.readTurn.v1",
+    ] as const
+  ).map((name): Row => [`${name} failing`, [fails(name)], UNPROVEN]),
+  ["session.abandonTurn.v1 failing", [...turn(["lost"]), fails("session.abandonTurn.v1")], UNPROVEN],
+];
+/** The run has to wait for its own limits here. */
+const ENDLESS: readonly Row[] = [
+  // Clearing up proves nothing, so its failure stops nothing, and it has a limit on every way out.
+  ...(["scheduling.release.v1", "session.teardown.v1", "context.recordSummary.v1"] as const).flatMap((name): Row[] => [
+    [`${name} failing at the end`, [fails(name, "for good", atEnd)], null],
+    [`${name} without an end`, [fails(name, "for ever", atEnd)], null],
+    [`${name} without an end after a cancel`, [...turn(["lost"]), fails(name, "for ever", atEnd)], null],
+  ]),
+  [
+    "a call that fails, and a release without an end",
+    [fails("messaging.present.v1"), fails("scheduling.release.v1", "for ever", atEnd)],
+    UNPROVEN,
+  ],
+  ["a call without an end", [...turn(["lost"]), fails("session.abandonTurn.v1", "for ever")], UNPROVEN],
+];
+
+// Why: the item goes on without a review that was ended, so a protected value that it met, or an agent that still works,
+// would be passed over in silence. Only the run's own word lets it go on, so a new way to fail ends the item.
+// The server skips no time any more once a turn outlived its workflow, so the rows that need that have their own.
+for (const [title, rows] of [
+  ["the end of a review's run", ROWS],
+  ["the end of a review's run that waits for its limits", ENDLESS],
+] as const)
+  describe(title, () => {
+    let lab: Lab;
+    before(async () => {
+      lab = await Lab.open();
+    });
+    after(() => lab.close());
+
+    async function start(projectId: Parameters<typeof itemStart>[0]): Promise<WorkItemStart> {
+      const itemId = checked("item-1", validateItemId);
+      const usual = itemStart(projectId, itemId);
+      const { implement, ship } = usual.stagePlans;
+      const [task] = implement?.tasks ?? [];
+      assert.ok(implement && ship && task);
+      const review = { gates: [], tasks: [{ ...task, taskId: checked(`review-${itemId}`, validateAssignmentId) }] };
+      return {
+        ...usual,
+        observeWindowMs: 100,
+        workDefinition: shippedType("ticket-with-review"),
+        stagePlans: { implement, review: { ...review, timeLimitMs: LIMIT_MS }, ship },
+      };
+    }
+
+    for (const [name, lines, reason, by] of rows)
+      test(`${name}: the item ${reason === null ? "goes on" : `ends with ${reason}`}`, async () => {
+        const named = new Set(lines.map((line) => line.name));
+        const table = [...TABLE.filter((line) => !named.has(line.name)), ...lines];
+        await lab.ticket(
+          table,
+          async (ticket) => {
+            // The merge then waits for nothing: the server skips no time once a turn outlived its workflow.
+            ticket.world.ciPending = 0;
+            await ticket.start();
+            if (by === "owner") {
+              const runId = await ticket.world.turnStarted.next();
+              await ticket.cancelRun(runId);
+            }
+            if (reason === null) {
+              await ticket.resolve(await ticket.askedAfterLimits(4 * LIMIT_MS), "approved");
+              assert.equal((await ticket.end()).item.tag, "closed");
+            } else {
+              const { item, lastEscalation } = await ticket.end();
+              assert.deepEqual([item.tag, lastEscalation], ["failed", reason]);
+              assert.equal(ticket.world.count("gate.planShip.v1"), 0);
+            }
+          },
+          start,
+        );
+      });
+  });
