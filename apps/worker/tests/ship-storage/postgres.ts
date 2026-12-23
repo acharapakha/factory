@@ -281,7 +281,7 @@ function shipSource(branch: string, tip: Tip): ShipSource {
 async function asOperator(text: string, values: readonly unknown[]) {
   const client = await operatorClient();
   try {
-    await client.query("select set_config('app.project_id', $1, false)", [projectId]);
+    await client.query(`set app.project_id='${projectId}'`);
     return (await client.query(text, [...values])).rows;
   } finally {
     await client.end();
