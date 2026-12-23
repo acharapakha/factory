@@ -129,6 +129,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       executing = new AbortController();
       const signal = AbortSignal.any([
         executing.signal,
+        p.exposed,
         ...(context
           ? [context.cancellationSignal, AbortSignal.timeout(Math.max(1, context.info.startToCloseTimeoutMs - 15000))]
           : []),

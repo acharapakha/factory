@@ -514,6 +514,22 @@ for (const size of [65536, 65537]) {
   });
 }
 
+async function callTool(f: ReturnType<typeof fixtureHost>, command: string) {
+  const url = f.specs[0]?.workspaceToolsUrl;
+  assert.ok(url);
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { authorization: `Bearer ${f.state.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "run", arguments: { command } },
+    }),
+  });
+  return response.text();
+}
+
 // An unconfirmed stop from the tool server must lead to forced removal, even when the CLI ends normally.
 test("a lost tool command forces removal and reports the failed close", async (t) => {
   const f = fixtureHost(t);
@@ -522,19 +538,7 @@ test("a lost tool command forces removal and reports the failed close", async (t
   f.options.containers.stop = async () => broken;
   f.state.turn = async function* () {
     yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
-    const url = f.specs[0]?.workspaceToolsUrl;
-    assert.ok(url);
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { authorization: `Bearer ${f.state.token}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: "run", arguments: { command: "true" } },
-      }),
-    });
-    await response.text();
+    await callTool(f, "true");
     yield { type: "turn.completed", stopReason: "end" };
   };
   const a = await f.open();
@@ -542,6 +546,45 @@ test("a lost tool command forces removal and reports the failed close", async (t
   await assert.rejects(a.run(execution), lost("tools_close_failed"));
   assert.deepEqual(f.errors, ["tools_close_failed"]);
   assert.deepEqual(f.steps.slice(-6), ["remove-sandbox", "empty", "remove-empty", "network", "workspace", "view"]);
+});
+
+// Why: whoever printed a protected value has it in the container and could write it into a commit in another form. The
+// login of the run's own proxy is in the container's environment, so listing that must not cost the whole turn.
+test("an answer with a protected value ends the turn, and the proxy's login is only withheld", async (t) => {
+  for (const [printed, ends] of [
+    [() => email, true],
+    [(env: Record<string, string>) => JSON.stringify(env), false],
+  ] as const) {
+    const f = fixtureHost(t);
+    f.options.proxy = { containerId: "proxy", settingsFile: join(f.root, "settings.json") };
+    f.options.repository = async () => ({ path: f.workspace, hosts: ["registry.npmjs.org"] });
+    f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+    f.state.head = "1".repeat(40);
+    const { exec } = f.options.containers;
+    f.options.containers.exec = async (id, owner, command, ...rest) => {
+      const done = await exec(id, owner, command, ...rest);
+      if (!done.ok || !command.argv.includes("print")) return done;
+      const text = printed({ ...f.sandboxes[0]?.env });
+      const stdout = (async function* () {
+        yield Buffer.from(text);
+      })();
+      return { ok: true, value: { ...done.value, stdout } };
+    };
+    let answer = "";
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      answer = await callTool(f, "print");
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const a = await f.open();
+    await a.ready();
+    if (ends) await assert.rejects(a.run(execution), lost("protected_value_shown"));
+    else assert.equal((await a.run(execution)).variant, "completed");
+    assert.match(answer, /withheld because it contains a protected value/);
+    assert.equal(f.steps.includes("interrupt"), ends);
+    assert.deepEqual(f.errors.slice(0, 1), ["exact_match"]);
+    await a.end();
+  }
 });
 
 // A new attempt on the same worker continues the session. A session the runtime no longer knows is never resumed:
