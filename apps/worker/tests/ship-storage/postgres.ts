@@ -8,6 +8,7 @@ import {
   validateApprovalEvidenceBundle,
   validateCommandId,
   validateDigest,
+  validateItemId,
   validateProjectId,
   validateStageRequest,
 } from "@acharapakha/factory-contracts";
@@ -20,7 +21,12 @@ import {
   brokerStore,
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
-import { type ShipSource, shipActivities, shipStore } from "@acharapakha/factory-features/ship/activities";
+import {
+  acceptedLookup,
+  type ShipSource,
+  shipActivities,
+  shipStore,
+} from "@acharapakha/factory-features/ship/activities";
 import {
   keepShipRecord,
   openRepositories,
@@ -222,13 +228,14 @@ function instant(value: number): value is Instant {
 async function factory(t: TestContext, itemId: string) {
   const password = process.env.FACTORY_APP_PASSWORD;
   assert.ok(password);
+  const ready = { open: true };
   const db = openRepositories({
     host: "127.0.0.1",
     port: Number(process.env.POSTGRES_PORT),
     database: "factory",
     password: { revealText: () => password },
     max: 3,
-    ready: { open: true },
+    ready,
   });
   t.after(() => db.close());
   const scope = async (who: ActorRef | ClientPrincipal) => {
@@ -397,7 +404,7 @@ async function factory(t: TestContext, itemId: string) {
     });
   return {
     ...{ after, approvalId, approve, assess, atDesk, broker, brokerStore: stored, dispatch, gate, gateStore },
-    ...{ mergeStepId, operation, operationId, probe, proposal, request, sent, service, verdict },
+    ...{ mergeStepId, operation, operationId, probe, proposal, ready, request, sent, service, verdict },
   };
 }
 
@@ -465,6 +472,25 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
   assert.equal(revision.integrityDecisionRef, approvalId);
   assert.deepEqual(revision.approver, owner.actor);
   assert.deepEqual(await accept(), revision);
+
+  // The workflow knows only the reference. Another item naming it must not pass as merged.
+  const isAccepted = acceptedLookup(f.service);
+  const shipped = { ...f.request, acceptedRevisionRef: revision.revisionRef };
+  assert.equal(await isAccepted(shipped), true);
+  const another = "withdrawn";
+  assert.ok(validateItemId(another));
+  for (const other of [
+    { itemId: another },
+    { traversalId: "earlier" },
+    { projectId: elsewhere },
+    { acceptedRevisionRef: "unknown" },
+  ])
+    assert.equal(await isAccepted({ ...shipped, ...other }), false, JSON.stringify(other));
+  // An outage says nothing about the acceptance, so the caller tries again.
+  f.ready.open = false;
+  await assert.rejects(isAccepted(shipped), { code: "unavailable", final: false });
+  f.ready.open = true;
+
   const revisionDigest = digest("corrupt");
   await keepShipRecord(f.service, "accepted", revisionDigest, async () => ({ body: {} }));
   await assert.rejects(
