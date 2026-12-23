@@ -97,7 +97,8 @@ const CHECK_STATUS = { green: "green", failed: "red", pending: "running", none: 
 
 /**
  * Whether a fact the step depends on couldn't be read. That says nothing about the target: it is neither a change nor a
- * reason to refuse. The last three may stay unknown as they were when the owner approved.
+ * reason to refuse. Who sees the repository may stay unknown as it was when the owner approved. The jobs may also become
+ * unknown for another lasting reason, because the push itself makes their files readable. Their reach is compared.
  */
 export function unread({ live, action }: Snapshot, planned: Snapshot) {
   if (!live) return true;
@@ -110,7 +111,8 @@ export function unread({ live, action }: Snapshot, planned: Snapshot) {
     ...(action === "merge" ? [checks_on_head] : []),
   ];
   if (needed.some(({ status }) => status === "unknown")) return true;
-  return (["audience", "integrations", "triggers_executor"] as const).some(
+  if (unreadForNow({ ok: true, value: live }, ["triggers_executor"])) return true;
+  return (["audience", "integrations"] as const).some(
     (name) => live[name].status === "unknown" && !isDeepStrictEqual(live[name], planned.live?.[name]),
   );
 }

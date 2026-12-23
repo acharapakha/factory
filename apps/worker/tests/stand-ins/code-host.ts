@@ -114,7 +114,7 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
       if (now) remote.pending[sha] = now - 1;
       return now;
     });
-    if (left === undefined) return { status: "unknown", reason: "unverified_404" };
+    if (left === undefined) return { status: "unknown", reason: "upstream_error" };
     const runs = left > 0;
     const entries: CheckEntry[] = [
       {
@@ -197,7 +197,6 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
           : (await git(place, "cat-file", "-t", baseSha)) === "commit"
             ? (await git(place, "merge-base", "--is-ancestor", baseSha, headSha)) !== undefined
             : undefined;
-      const none = { appInstallations: [] };
       return {
         ok: true,
         value: {
@@ -208,9 +207,12 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
             ownerType: "User",
             defaultBranch: repo.defaultBranch,
           },
-          audience: { status: "known", members: [], teams: [], ...none },
-          integrations: { status: "known", webhooks: [], ...none },
-          triggers_executor: { status: "known", triggeredJobs: [] },
+          // As GitHub answers for a person's repository and a login that doesn't administer it.
+          audience: { status: "unknown", reason: "app_installations_unenumerable" },
+          integrations: { status: "unknown", reason: "missing_permission" },
+          triggers_executor: pushed
+            ? { status: "known", triggeredJobs: [] }
+            : { status: "unknown", reason: "pushed_workflows_unverified" },
           ref_state:
             sha === undefined ? { status: "known", state: "absent" } : { status: "known", state: "present", sha },
           branch_protection: { status: "unknown", reason: "missing_permission" },

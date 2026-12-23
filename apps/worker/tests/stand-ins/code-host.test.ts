@@ -89,7 +89,13 @@ afterEach(() => rmSync(folder, { recursive: true, force: true }));
 test("a change is pushed, waits for its checks and is merged, once", async () => {
   const before = await facts(open());
   assert.equal(before.ref_state.status === "known" && before.ref_state.state, "absent");
-  assert.equal(before.checks_on_head.status, "unknown");
+  // What GitHub told about a commit nobody had pushed. A stand-in that knew more hid that no proposal was possible.
+  const unknown = (reason: string) => ({ status: "unknown", reason });
+  assert.deepEqual(before.checks_on_head, unknown("upstream_error"));
+  assert.deepEqual(before.triggers_executor, unknown("pushed_workflows_unverified"));
+  assert.deepEqual(before.integrations, unknown("missing_permission"));
+  assert.deepEqual(before.branch_protection, unknown("missing_permission"));
+  assert.deepEqual(before.pr_state, { status: "not_applicable" });
   assert.equal(before.headIncludesBase.status === "known" && before.headIncludesBase.includesBase, true);
 
   value(await push(open()));

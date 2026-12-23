@@ -1056,11 +1056,8 @@ async function fetchChecksOnHead(
 }
 
 async function fetchPrState(session: ReadSession, target: CodeHostLiveFactsTarget): Promise<PrStateFact> {
-  if (target.prNumber === undefined) {
-    return target.effectClass === "update_pr" || target.effectClass === "merge"
-      ? unknownFact("upstream_error")
-      : { status: "not_applicable" };
-  }
+  // Before a pull request is opened nobody can name it, also not for the merge that is to follow.
+  if (target.prNumber === undefined) return { status: "not_applicable" };
   if (!session.canQuery("pull_requests")) return unknownFact("missing_permission");
   const res = await session.get(`${session.repoUrl}/pulls/${target.prNumber}`);
   if (!res.ok) return unknownFact(mapErrorReason(res.error));
