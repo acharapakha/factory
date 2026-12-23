@@ -24,7 +24,7 @@ const run = promisify(execFile);
 const ok = <T>(value: T): AttachViewResult<T> => ({ ok: true, value });
 const fail = (error: AttachViewError): AttachViewResult<never> => ({ ok: false, error });
 const unsafe = () => fail({ kind: "unsafe", reason: "private viewer storage changed or is insecure" });
-const unavailable = () => fail({ kind: "unavailable", reason: "viewer is unavailable" });
+const unavailable = (reason = "viewer is unavailable") => fail({ kind: "unavailable", reason });
 const invalidTerminal = () => fail({ kind: "invalid_terminal", reason: "expected a supported terminal" });
 const unknownView = () => fail({ kind: "unknown_view" });
 const env = {
@@ -425,10 +425,19 @@ export function tmuxAttachView<T, G>({
     const { promise: ended, resolve } = Promise.withResolvers<ViewerEnd>();
     const viewer = Object.freeze({ ended });
     let ending: ViewerEnd | undefined;
-    let timer: NodeJS.Timeout | undefined;
+    const waiting = new AbortController();
+    const { signal } = waiting;
+    let look: ChildProcess | undefined;
+    // Any end of the viewer ends the wait at once. A look that hangs may ignore SIGTERM, which is all that a signal sends.
+    const stopWaiting = () => {
+      waiting.abort();
+      look?.kill("SIGKILL");
+    };
+    let timer = setTimeout(renew, 500);
     const end = (reason: ViewerEnd) => {
-      if (ending) return;
+      if (ending || !clients.has(viewer)) return;
       ending = reason;
+      stopWaiting();
       clearTimeout(timer);
       client.kill();
       timer = setTimeout(() => client.kill("SIGKILL"), timeout);
@@ -441,11 +450,17 @@ export function tmuxAttachView<T, G>({
       const privateSocket = safe(storage, true);
       watchers.delete(viewer);
       clients.delete(viewer);
+      stopWaiting();
       // tmux can close the client before the renderer connection ends.
       if (!ending && !session.lost) {
         try {
           if (!privateSocket) session.lost = true;
-          else await run("tmux", ["-S", storage.path, "has-session", "-t", "view"], { env, timeout });
+          else
+            await run("tmux", ["-S", storage.path, "has-session", "-t", "view"], {
+              env,
+              timeout,
+              killSignal: "SIGKILL",
+            });
         } catch {
           session.lost = true;
         }
@@ -459,25 +474,37 @@ export function tmuxAttachView<T, G>({
       if (!live || !safe(storage, watchers.size > 0)) end("revoked");
       else if (!ending) timer = setTimeout(renew, 500);
     }
+    // The client can start late, so only its end or the time limit of a tmux step ends the wait, not a count of looks.
+    let late = false;
+    const limit = setTimeout(() => {
+      late = clients.has(viewer) && !ending;
+      end("lost");
+    }, timeout);
     try {
-      for (let attempt = 0; attempt < 20; attempt++) {
-        if (!safe(storage, true) || ending) break;
-        const { stdout } = await run("tmux", ["-S", storage.path, "list-clients", "-F", "#{client_pid}"], {
-          env,
-          timeout,
-        });
-        if (!ending && clients.has(viewer) && stdout.split("\n").includes(String(client.pid)) && safe(storage, true)) {
-          timer = setTimeout(renew, 500);
+      while (!signal.aborted && safe(storage, true)) {
+        const looking = run("tmux", ["-S", storage.path, "list-clients", "-F", "#{client_pid}"], { env });
+        look = looking.child;
+        const { stdout } = await looking;
+        if (stdout.split("\n").includes(String(client.pid))) {
+          clearTimeout(limit);
+          // The grant may have been withdrawn since the last renewal.
+          if (!(await check(access, session.target))) end("revoked");
+          if (signal.aborted || !safe(storage, true)) break;
           return ok(viewer);
         }
-        await delay(10);
+        await delay(10, undefined, { signal });
       }
     } catch {
       // The client must be reaped even if the server vanished during attach.
     }
+    clearTimeout(limit);
+    const gone = !ending && !clients.has(viewer);
     end("lost");
-    await ended;
-    return unavailable();
+    const reason = await ended;
+    if (late) return unavailable("the viewer's client did not attach in time");
+    if (reason === "revoked") return fail({ kind: "denied" });
+    if (reason === "stopped") return unknownView();
+    return unavailable(gone ? "the viewer's client ended before it attached" : undefined);
   }
 
   return {
