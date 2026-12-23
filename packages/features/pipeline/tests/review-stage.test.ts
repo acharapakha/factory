@@ -108,27 +108,34 @@ describe("the shipped type with a review", () => {
     });
   });
 
-  // Why: nothing of the review may still work when the change ships, and what it says after its time is not a review.
-  test("the item waits for the end of a review that is over, and doesn't count its late result", async () => {
-    const assessed: string[] = [];
-    const counting: Fakes = {
-      "pipeline.assessStage.v1": async ({ requestId, ...stageOf }) => {
-        assessed.push(stageOf.stageId);
-        return { variant: "passed", evidence: { ...stageOf, assessmentRef: requestId, outputs: [], checkpoints: [] } };
-      },
-    };
-    await lab.item(limited("lingers"), counting, async (item) => {
-      await item.until("the review runs", reviewRuns);
-      await item.sleep("29 minutes");
-      await item.sleep("2 minutes");
-      assert.equal((await cancels(item)).length, 1);
-      assert.equal((await item.state()).stage?.traversal.stageId, "review");
-      await item.finishRun("review-1");
-      await delivers(item);
-      assert.ok(assessed.includes("implement"));
-      assert.ok(!assessed.includes("review"));
+  // Why: nothing of the review may still work when the change ships. A run returns a result after its cancel only if it
+  // had completed before, so throwing that away would lose a review that was in time, also one that says no.
+  for (const profile of ["lingers", "held"])
+    test(`the item waits for the end of a review that is over, and ${profile === "lingers" ? "counts the result of one that had completed" : "has none of one that was cancelled"}`, async () => {
+      const assessed: string[] = [];
+      const counting: Fakes = {
+        "pipeline.assessStage.v1": async ({ requestId, ...stageOf }) => {
+          assessed.push(stageOf.stageId);
+          return {
+            variant: "passed",
+            evidence: { ...stageOf, assessmentRef: requestId, outputs: [], checkpoints: [] },
+          };
+        },
+      };
+      await lab.item(limited(profile), counting, async (item) => {
+        await item.until("the review runs", reviewRuns);
+        await item.sleep("29 minutes");
+        await item.sleep("2 minutes");
+        assert.equal((await cancels(item)).length, 1);
+        if (profile === "lingers") {
+          assert.equal((await item.state()).stage?.traversal.stageId, "review");
+          await item.finishRun("review-1");
+        }
+        await delivers(item);
+        assert.ok(assessed.includes("implement"));
+        assert.equal(assessed.includes("review"), profile === "lingers");
+      });
     });
-  });
 
   // Why: nobody can list every way in which a run can fail. Only its own word lets the item go on without it.
   for (const profile of ["breaks", "unproven_gives_up", "unproven_moves", "unproven_puzzles", "unproven_misfits"])
@@ -151,6 +158,16 @@ describe("the shipped type with a review", () => {
         assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef });
       });
     });
+
+  // Why: the owner cancelled for another reason, and would never learn that an agent saw a login.
+  test("a review that shows a protected value while the item is cancelled is the reason of its end", async () => {
+    await lab.item(limited("shows_late"), {}, async (item) => {
+      await item.until("the review runs", reviewRuns);
+      await item.command({ variant: "cancel", reasonRef: "owner_cancelled" });
+      const { item: ended, lastEscalation } = await item.result();
+      assert.deepEqual([ended.tag, lastEscalation], ["cancelled", "protected_value_shown"]);
+    });
+  });
 
   // Why: a run that has to leave its provider can wait for a person at that moment. Once the step is done, its task
   // would start again, with the provider that is gone.

@@ -1314,7 +1314,7 @@ for (const [name, handed] of [
       if (++calls === 1 && !handed) await giveUp(f);
       throw new Error("no connection");
     };
-    await assert.rejects(lab.run(f), endedWith("cancel_overdue", /didn't end in time/));
+    await assert.rejects(lab.run(f), endedWith("end_overdue", /didn't in time/));
     const { startTime, closeTime } = await lab.handle(f).describe();
     assert.ok(closeTime);
     const minutes = (closeTime.getTime() - startTime.getTime()) / 60_000;
@@ -1322,6 +1322,102 @@ for (const [name, handed] of [
     assert.ok(calls > 1);
     assert.equal(fences.at(-1), "stop");
     assert.ok(f.releases.length);
+  });
+
+// Why: nobody cancelled these runs, so without a limit of their own they would hold the item and its slot for ever.
+test("a run whose lost turn can never be given up ends within minutes", async () => {
+  const f = fixture();
+  const fences = fencesOf(f);
+  f.snapshot.values["run.max_recoveries"] = 0;
+  loseTurn(f);
+  f.fakes["session.abandonTurn.v1"] = async () => {
+    throw new Error("no connection");
+  };
+  await assert.rejects(lab.run(f), endedWith("end_overdue", /didn't in time/));
+  const { startTime, closeTime } = await lab.handle(f).describe();
+  assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 13 * 60_000);
+  assert.equal(fences.at(-1), "stop");
+});
+test("a stopped run whose slot can never be given back still answers the owner", async () => {
+  const f = fixture();
+  cutOff(f, "lost", () => command(f, "stop"));
+  const release = f.fakes["scheduling.release.v1"];
+  assert.ok(release);
+  let refused = 0;
+  f.fakes["scheduling.release.v1"] = async (i) => {
+    if (i.reason !== "interrupted") return release(i);
+    refused++;
+    throw new Error("no connection");
+  };
+  f.hooks.transition = async (i) => {
+    if (i.toState === "stopped") await command(f, "cancel");
+  };
+  assert.equal((await lab.run(f)).result.variant, "cancelled");
+  const { startTime, closeTime } = await lab.handle(f).describe();
+  assert.ok(closeTime && closeTime.getTime() - startTime.getTime() < 10 * 60_000);
+  assert.ok(refused > 1);
+});
+
+// Why: the host told of the value only once. If the run forgets it when storage fails, the owner never learns of it.
+test("a shown value stays the reason when its turn can't be recorded and its journal can't be read", async () => {
+  const f = fixture();
+  const loss = {
+    kind: "runtime_error",
+    errorClass: "fatal",
+    submissionPhase: "unknown",
+    reason: "protected_value_shown",
+  };
+  f.fakes["session.runTurn.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("lost", "turn_lost", loss);
+  };
+  f.fakes["session.readJournal.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("unreadable", "journal_unavailable");
+  };
+  f.hooks.transition = async (i) => {
+    if (i.toState === "recovering") throw ApplicationFailure.nonRetryable("refused", "invalid_request");
+  };
+  await assert.rejects(lab.run(f), endedWith("protected_value_shown", /protected value/));
+});
+
+// Why: a run goes on in a new history after some turns, and must not forget there that one of them left no journal.
+for (const known of [true, false])
+  test(`a run cancelled in a later history ${known ? "returns its outcome" : "still knows of a turn without a journal"}`, async (t) => {
+    const lab = await ownLab(t);
+    const f = fixture();
+    f.snapshot.values["run.turns_per_history"] = 1;
+    keepWorking(f);
+    nonNative(f);
+    const last = known ? 2 : 3;
+    const asked = Promise.withResolvers<void>();
+    f.fakes["session.runTurn.v1"] = async (i) => {
+      f.executions.push(i);
+      if (f.executions.length === last) {
+        await lab.handle(f).signal("session.runCommand.v1", { kind: "cancel", projectId, causeRef: "stage_time_over" });
+        await Promise.race([asked.promise, setTimeout(5_000, undefined, { ref: false })]);
+        throw new CancelledFailure("cut off");
+      }
+      if (known || f.executions.length === 2) return completion(i, "continue");
+      const lost = { kind: "process_killed", errorClass: "transient", submissionPhase: "submitted", reason: "lost" };
+      throw ApplicationFailure.nonRetryable("lost", "turn_lost", lost);
+    };
+    f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
+      const cut = f.executions.at(-1);
+      assert.ok(cut);
+      if (f.executions.length !== last) return { variant: "missing", projectId, runId, logicalTurn };
+      asked.resolve();
+      const { journalRef: journalId, journalDigest: digest } = completion(cut);
+      const loss = {
+        kind: "runtime_error",
+        errorClass: "fatal",
+        submissionPhase: "unknown",
+        reason: "stopped",
+      } as const;
+      const turn = { projectId, runId, logicalTurn, fence: cut.fence, batchId: cut.batchId };
+      return { variant: "found", ...turn, journalId, digest, phase: "lost", loss };
+    };
+    if (known) assert.equal((await lab.run(f)).result.variant, "cancelled");
+    else await assert.rejects(lab.run(f), endedWith("run_end_unproven", /isn't shown/));
+    assert.equal(f.executions.length, last);
   });
 
 // Why: control owns the deadline decision even when its clock lags behind workflow time.

@@ -235,10 +235,12 @@ async function recordFailure(run: ItemRun): Promise<string[]> {
   const { item } = run.state;
   if (item.tag !== "delivered" && hasEnded(item)) return [];
   const end = item.tag === "delivered" ? "observe_window_elapsed" : "pipeline_stopped";
-  return run.item(end === "pipeline_stopped" ? { type: end, reasonRef: "workflow_failed" } : { type: end }).then(
-    () => [],
-    (error: unknown) => [`the end of the item is not stored (${reasonOf(error)})`],
-  );
+  return run
+    .item(end === "pipeline_stopped" ? { type: end, reasonRef: run.shown() ?? "workflow_failed" } : { type: end })
+    .then(
+      () => [],
+      (error: unknown) => [`the end of the item is not stored (${reasonOf(error)})`],
+    );
 }
 
 /**
@@ -253,7 +255,7 @@ async function finishCancel(run: ItemRun): Promise<void> {
   const underWay = operation?.tag === "in_progress" || operation?.tag === "needs_owner";
   // A merge that ends the item delivers it. Here stages were left to do after it.
   const merged = shipPhase === "shipped" ? "cancelled_after_merge" : null;
-  await run.finishCancel(underWay ? "cancelled_with_ship_operation_in_progress" : merged);
+  await run.finishCancel(run.shown() ?? (underWay ? "cancelled_with_ship_operation_in_progress" : merged));
 }
 
 /** Takes the item from its intake signal to its first stage; false when intake turns it away. */

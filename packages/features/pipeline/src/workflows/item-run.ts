@@ -420,21 +420,21 @@ export class ItemRun {
     const task = assignmentId && tasks[assignmentId];
     const own = task && "runId" in task && task.runId === runId ? task : undefined;
     // The owner has to find out how the value got there, so the item says it.
-    if (endedBy(error, "protected_value_shown")) {
-      this.state.unfinishable = "protected_value_shown";
+    if (endedBy(error, SHOWN)) {
+      this.state.unfinishable = SHOWN;
       return;
     }
     if (own && !this.#mayFail()) {
       // The item has one profile for a task, so a successor would meet the provider the run just had to leave.
       if (outcome?.variant === "superseded") {
-        this.state.unfinishable = "run_needs_another_provider";
+        this.#endsWith("run_needs_another_provider");
         return;
       }
       // Every new run would meet the same thing. The detail tells the owner, or the factory's makers, what was seen.
       for (const type of MISFITS) {
         const detail = endedBy(error, type)?.details?.[0];
         if (typeof detail === "string") {
-          this.state.unfinishable = `${type}:${detail}`;
+          this.#endsWith(`${type}:${detail}`);
           return;
         }
       }
@@ -458,10 +458,25 @@ export class ItemRun {
     if (own?.tag === "running") await this.task(own.assignmentId, runEnded(outcome));
   }
 
+  #endsWith(reason: EndReason): void {
+    if (this.shown() === null) this.state.unfinishable = reason;
+  }
+
+  /** An agent was shown a protected value. Whatever else ends the item, this is the reason that the owner has to see. */
+  shown(): typeof SHOWN | null {
+    return this.state.unfinishable === SHOWN ? SHOWN : null;
+  }
+
   /** The work type goes on to another stage when this one fails, so no run's failure ends the item. */
   #mayFail(): boolean {
     const stageId = this.state.stage?.traversal.stageId;
     return stageId !== undefined && failureLeadsOn(this.state.workDefinition, stageId) !== undefined;
+  }
+
+  /** Tells the open runs to end, and waits until they have. One that had completed before still hands its result in. */
+  async endRuns(causeRef: Id): Promise<void> {
+    for (const [runId] of this.openRuns()) await this.commandRun(runId, "cancel", { causeRef });
+    await this.joinRuns();
   }
 
   async commandRun(runId: RunId, kind: RunCommandSignal["kind"], cause: Cause): Promise<void> {
@@ -500,7 +515,7 @@ export class ItemRun {
     const { runs } = this.state;
     if (runs[runId] !== assignmentId) return;
     if (this.#mayFail()) this.givenUp ??= "unfinishable";
-    else this.state.unfinishable = "run_needs_another_provider";
+    else this.#endsWith("run_needs_another_provider");
   }
 
   /** A signal to a child that already closed has nothing left to do. */
@@ -704,6 +719,7 @@ function endedBy(error: unknown, type: string): ApplicationFailure | undefined {
   return error instanceof ApplicationFailure && error.type === type ? error : endedBy(error.cause, type);
 }
 
+const SHOWN = "protected_value_shown";
 /** The agent's program isn't what the factory can work with. */
 const MISFITS = ["unknown_frame", "program_mismatch"] as const;
 /** A run that the owner stopped got no new session. */
@@ -714,7 +730,7 @@ const NOT_RESUMED = ["provision_failed", "auth_isolation_unsupported"] as const;
  * have shown a protected value. Every end that doesn't say so, whatever it is, counts as one that nobody may pass over.
  */
 function saysSafe(returned: RunOutcome | null, error: unknown): boolean {
-  // A run returns its outcome only then, or when it completed and nobody had cut it short. Otherwise it fails.
+  // A run returns its outcome only then, or when it completed before anybody cancelled it. Otherwise it fails.
   if (returned !== null) return true;
   return [...MISFITS, ...NOT_RESUMED].some((type) => {
     const said: unknown = endedBy(error, type)?.details?.[1];

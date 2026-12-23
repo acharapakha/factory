@@ -201,9 +201,13 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime, li
     await run.waitUntil(() => state.item.tag === "running" || run.givenUp !== null, left());
     if ((left() ?? 1) <= 0) run.givenUp ??= "stage_time_over";
     if (run.givenUp !== null) {
-      // Whatever its runs still answer, the stage has failed.
-      const [first] = run.taskStates();
-      return fail(run, run.givenUp, first?.assignmentId);
+      await run.endRuns(run.givenUp);
+      // A run that had completed before the cancel reached it was in time, and its result counts like any other.
+      if (taskMove(plan.tasks, state.tasks) !== "done") {
+        const [first] = run.taskStates();
+        return fail(run, run.givenUp, first?.assignmentId);
+      }
+      await run.running();
     }
     await endUnfinishable(run);
     switch (taskMove(plan.tasks, state.tasks)) {
