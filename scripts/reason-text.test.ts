@@ -23,3 +23,13 @@ test("the end of an item without a workflow has words, and names the operation t
   assert.notEqual(reasonText(WORKFLOW_MISSING), WORKFLOW_MISSING);
   assert.match(reasonText(`${GONE_WHILE_SHIPPING}:operation-1`), /may be merged.*operation-1/);
 });
+
+// Why: each of these asks something else of the owner, and only the detail tells them apart.
+test("a program that doesn't fit gets the advice for what was seen", () => {
+  for (const [detail, advice] of [
+    ["frame_after_result", /Update the factory/],
+    ["hook_ran", /Setting sources/],
+    ["host_tool_answered", /Start the factory again/],
+  ] as const)
+    assert.match(reasonText(`program_mismatch:${detail}`), advice);
+});

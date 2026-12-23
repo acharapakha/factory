@@ -1,3 +1,11 @@
+const STARTED_OTHERWISE =
+  "The agent's program started with something this factory switches off, such as a hook, a skill, a tool, a tool server " +
+  "or another permission mode. Settings that an organization manages can do that. Run `claude` and enter /status: the " +
+  'line "Setting sources" names them. If there are none, update the factory. Then start the ticket again.';
+const NOT_AS_CHECKED =
+  "The agent's program is not as the factory's check found it, or it doesn't tell its version. Start the factory " +
+  "again: it checks the program and says how to go on. Then start the ticket again.";
+
 /** What a stored reason means for the owner. The code itself is always shown with it. */
 const REASONS = new Map<string, string>([
   // Why an item ended.
@@ -88,6 +96,19 @@ const REASONS = new Map<string, string>([
     "unknown_frame",
     "The agent's program printed something this factory doesn't know. Update the factory, then start the ticket again.",
   ],
+  [
+    "program_mismatch",
+    "The agent's program worked in a way this factory doesn't know. Update the factory, then start the ticket again.",
+  ],
+  ["program_mismatch:hook_ran", STARTED_OTHERWISE],
+  ["program_mismatch:commands_or_skills_loaded", STARTED_OTHERWISE],
+  ["program_mismatch:permission_mode_mismatch", STARTED_OTHERWISE],
+  ["program_mismatch:tool_server_mismatch", STARTED_OTHERWISE],
+  ["program_mismatch:tool_list_mismatch", STARTED_OTHERWISE],
+  ["program_mismatch:program_version_mismatch", NOT_AS_CHECKED],
+  ["program_mismatch:program_version_unknown", NOT_AS_CHECKED],
+  ["program_mismatch:host_tool_answered", NOT_AS_CHECKED],
+  ["program_mismatch:subagent_started", NOT_AS_CHECKED],
   ["workflow_failed", "The factory failed while it worked on this item."],
   ["owner_cancelled", "You cancelled it."],
   ["cancelled_with_ship_operation_in_progress", "You cancelled it while it was shipping. Check the repository."],
@@ -129,7 +150,10 @@ const FAMILIES = [
 ] as const;
 
 export function reasonText(code: string): string {
-  // What a reason names, such as an item, follows its code after a colon.
-  const text = REASONS.get(code.split(":")[0] ?? code) ?? FAMILIES.find(([start]) => code.startsWith(start))?.[1];
+  // What a reason names, such as an item, follows its code after a colon. Some of these have words of their own.
+  const text =
+    REASONS.get(code) ??
+    REASONS.get(code.split(":")[0] ?? code) ??
+    FAMILIES.find(([start]) => code.startsWith(start))?.[1];
   return text === undefined ? code : `${text} (${code})`;
 }

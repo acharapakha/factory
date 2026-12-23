@@ -422,6 +422,7 @@ describe("WorkItemWorkflow", () => {
       ["moves", "run_needs_another_provider"],
       ["shows", "protected_value_shown"],
       ["puzzles", "unknown_frame:system_mystery"],
+      ["misfits", "program_mismatch:hook_ran"],
     ] as const)
       test(`a run that ends by ${reason} ends the item with that reason`, async () => {
         await lab.item({ stagePlans: { build: stage(task("t1", profile), task("t2", "held")) } }, {}, async (item) => {
