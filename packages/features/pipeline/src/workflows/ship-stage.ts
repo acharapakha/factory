@@ -77,7 +77,7 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
     await run.waitsForCi(null);
     await run.running();
 
-    // Planned again at every pass: the same head has the same operation key, a new head a new key and approval.
+    // Planned again at every pass: in one traversal the same head has the same operation key, a new head a new one.
     const request = stageRequest(run, scope);
     const { requestId } = request;
     const plan = await run.during(orFailure(run.call.planShip(request)));
@@ -228,7 +228,8 @@ async function join(run: ItemRun, scope: StageScope, moved: GateExit): Promise<"
   run.state.joins += 1;
   // The number is the record's identity, so no two joins of the item can share one, in whatever pass.
   const request = { ...stageRequest(run, scope), number: run.state.joins };
-  const asked = await run.during(orFailure(run.call.joinBase(request)));
+  // A pass that began beside an unfinished join would plan the old commit, and the join would then change what ships.
+  const asked = await run.outlast(orFailure(run.call.joinBase(request)));
   // The owner can have stopped the item meanwhile. Whatever the join gave waits until they let it go on.
   await run.running();
   if ("failure" in asked) return leave(run, "join_failed", escalated("join_failed", request.requestId));

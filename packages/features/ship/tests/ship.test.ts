@@ -27,6 +27,9 @@ test("plans pin the original request, key the operation by head and base, and up
   const same = await plan({ ...stage, requestId: "again" });
   assert.equal(same.proposal.operationKey, proposal.operationKey);
   assert.equal(same.proposal.inputDigest, proposal.inputDigest);
+  // Two passes can join to the same commit. The broker would refuse the second one under the first one's operation.
+  const later = await plan({ ...stage, traversalId: "later", requestId: "later" });
+  assert.notEqual(later.proposal.operationKey, proposal.operationKey);
   assert.ok(store.source);
   const { source } = store;
   store.source = { ...source, baseRevision: merged };

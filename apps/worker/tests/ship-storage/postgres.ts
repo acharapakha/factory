@@ -1082,4 +1082,12 @@ test("an item never has two open approvals, whatever the order in which they are
   const fifth = await assess(there, unasked.id);
   await fifth.ask();
   assert.deepEqual(await open(), [fifth.id]);
+  // It then arrives after all, and so does one that follows a request that never arrived. Both are older.
+  await assert.rejects(Promise.resolve(unasked.ask()), refused("approval_conflict"));
+  const missing = await assess(here, fifth.id);
+  const late = await assess(there, missing.id);
+  const newest = await assess(here, late.id);
+  await newest.ask();
+  await assert.rejects(Promise.resolve(late.ask()), refused("approval_conflict"));
+  assert.deepEqual(await open(), [newest.id]);
 });

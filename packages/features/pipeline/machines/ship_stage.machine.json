@@ -1,5 +1,5 @@
 {
-  "description": "Ship stage of a work item: each pass plans the operation for the current head, gets the owner's approval, sends its steps and waits for CI before the merge. A target branch that moved before anything was sent is joined with the change, a few times at most, and the pass starts again. A revoked runtime starts the pass again as long as nothing was sent. An item has at most one open approval: the request for the next one closes the one before, and the gate always hears of that one. A finding leaves the stage and routing decides where it leads",
+  "description": "Ship stage of a work item: each pass plans the operation for the current head, gets the owner's approval, sends its steps and waits for CI before the merge. A target branch that moved before anything was sent is joined with the change, a few times at most, and the pass starts again. A revoked runtime starts the pass again as long as nothing was sent, and lets a join end first. The accepted merge is recorded whatever happens to the runtime. An item has at most one open approval: the request for the next one closes the one before, and the gate always hears of that one. A finding leaves the stage and routing decides where it leads",
   "initial": "planning",
   "states": [
     "planning",
@@ -179,6 +179,16 @@
     },
     {
       "from": "dispatching",
+      "event": "runtime_revoked",
+      "to": "planning"
+    },
+    {
+      "from": "awaiting_ci",
+      "event": "runtime_revoked",
+      "to": "planning"
+    },
+    {
+      "from": "reassessing",
       "event": "runtime_revoked",
       "to": "planning"
     },

@@ -290,8 +290,13 @@ const SHIP_STEPS = {
     all_steps_verified: "recording",
     wait_exhausted: "escalated",
   },
-  awaiting_ci: { wait_ended: "dispatching" },
-  reassessing: { ci_failed: "finding", target_moved: "finding", denial_stands: "escalated" },
+  awaiting_ci: { wait_ended: "dispatching", runtime_revoked: "planning" },
+  reassessing: {
+    ci_failed: "finding",
+    target_moved: "finding",
+    denial_stands: "escalated",
+    runtime_revoked: "planning",
+  },
   recording: { acceptance_stored: "shipped", acceptance_missing: "escalated" },
 } as const satisfies Partial<Record<ShipPhase, Readonly<Record<string, ShipStep>>>>;
 

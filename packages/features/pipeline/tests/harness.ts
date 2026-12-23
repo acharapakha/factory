@@ -494,7 +494,7 @@ export class Item {
     return this.#handle.signal(name, payload);
   }
 
-  sleep(duration: "2 days" | "3 hours" | "10 minutes" | "1 minute"): Promise<void> {
+  sleep(duration: "2 days" | "3 hours" | "10 minutes" | "1 minute" | "2 seconds"): Promise<void> {
     return this.#env.sleep(duration);
   }
 

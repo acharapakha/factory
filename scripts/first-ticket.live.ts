@@ -236,6 +236,7 @@ test("a ticket is worked on, approved and merged once, though the runner and the
 
   const third = await start();
   let card = shown.text;
+  let read = "";
   if (newMain) {
     let nextId = "";
     await item("the second approval request", 300_000, third.ended, (text) => {
@@ -250,6 +251,7 @@ test("a ticket is worked on, approved and merged once, though the runner and the
     assert.match(card, /Commits: 1, published with these messages:\n\s+[0-9a-f]{12} "Say hello to the world"\n/);
     // Other people's work is not a part of what the owner approves.
     assert.ok(card.includes("greeting.txt") && !card.includes("other.txt"), card);
+    read = (await factory(["diff", nextId, "--json"])).text;
     // A code opens one approval only.
     const fresh = await until("the next code", 60_000, () => (codeOf(secret) === code ? undefined : codeOf(secret)));
     const again = await factory(["approve", nextId, "--unless-critical"], fresh);
@@ -294,6 +296,16 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   if (newMain) {
     assert.equal(git("show", "main:other.txt"), "Other work\n");
     assert.equal(git("rev-list", "--first-parent", `${newMain}..main`).trim().split("\n").length, 1);
+    // What the owner approved is what was pushed: one commit on the new main, with exactly the diff that they could read.
+    const seen = JSON.parse(read);
+    const pushed = git("rev-parse", "main^2").trim();
+    assert.equal(seen.commit, pushed);
+    assert.ok(card.includes(seen.scopeDigest), card);
+    assert.equal(git("show", "-s", "--format=%P", pushed).trim(), newMain);
+    const same = ["--no-renames", "--no-ext-diff", "--no-textconv", "--binary", "--full-index"];
+    const diff = git("diff", ...same, newMain, pushed);
+    assert.equal(Buffer.from(seen.bytes, "base64").toString(), diff);
+    assert.equal(seen.diffDigest, `sha256:${createHash("sha256").update(diff).digest("hex")}`);
   }
   assert.equal(await third.stop(), "stopped");
 

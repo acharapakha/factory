@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -154,7 +154,15 @@ test("what a commit of the change took out again stays behind, and the messages 
 test("a change that main already holds, or a repository that is too large, is not joined", async (t) => {
   const f = fixture(t, { f: NINE }, { f: NINE.replace("1", "one") }, { f: NINE.replace("1", "one"), g: "g\n" });
   assert.deepEqual((await f.run()).made, { variant: "contained" });
-  assert.deepEqual((await f.run({ maxBytes: 100 })).made, { variant: "refused", kind: "too_large" });
+  const sizeOf = (repository: string) =>
+    readdirSync(join(repository, "objects"), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .reduce((sum, entry) => sum + statSync(join(entry.parentPath, entry.name)).size, 0);
+  const [change, main] = [sizeOf(f.change), sizeOf(f.main)];
+  // Each side alone would fit.
+  const tooLarge = await f.run({ maxBytes: change + main - 1 });
+  assert.deepEqual(tooLarge.made, { variant: "refused", kind: "too_large" });
+  assert.deepEqual((await f.run({ maxBytes: change + main })).made, { variant: "contained" });
 });
 
 // Why: both sides are written by others. A merge driver, a filter or a hook that ran would run on the owner's machine

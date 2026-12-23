@@ -15,6 +15,7 @@ import type { Clock } from "@acharapakha/factory-contracts/kernel";
 import {
   listOpenApprovals,
   type ProjectContext,
+  type Reads,
   readTogether,
   recordApproval,
   StorageError,
@@ -48,6 +49,20 @@ function reviewOf(body: unknown) {
     : null;
 }
 
+/**
+ * The approvals that come before this one, newest first. The gate's assessments name them, also those whose request
+ * never arrived, so an approval that is missing here is a later one.
+ */
+async function earlierOnes(read: Pick<Reads, "shipRecords">, previous: string | undefined): Promise<string[]> {
+  const ids: string[] = [];
+  for (let id = previous; id !== undefined && !ids.includes(id); ) {
+    ids.push(id);
+    const [assessed] = await read.shipRecords("assessment", id);
+    id = reviewOf(assessed)?.assessment.previousApprovalId;
+  }
+  return ids;
+}
+
 async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest): Promise<ApprovalRef> {
   if (input.variant !== "open") return refuse("a step cannot be attached to an open approval");
   const { scope, approvalScope, authorizationRef, proposalRef } = input;
@@ -57,12 +72,13 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
   const { approvalId, scopeDigest } = approvalScope;
   const ctx = await deps.context(projectId);
 
-  const { stored, review, effect } = await readTogether(ctx, async (read) => {
+  const { stored, review, effect, earlier } = await readTogether(ctx, async (read) => {
     const record = reviewOf((await read.shipRecord("assessment", authorizationRef))?.body);
     return {
       stored: await read.approval(approvalId),
       review: record,
       effect: await read.effect(proposalRef),
+      earlier: await earlierOnes(read, record?.assessment.previousApprovalId),
     };
   });
   // A repeat is answered from what is stored: the operation may have moved on since.
@@ -100,7 +116,7 @@ async function request(deps: ApprovalRequestDeps, input: PolicyApprovalRequest):
       },
       approvalPolicy,
       async ({ area, labelCursor }) => {
-        const before = await area.replace(itemId, assessment.previousApprovalId);
+        const before = await area.replace(itemId, earlier);
         // A no that came after the assessment is in no mark, so this approval would forget it.
         const saidNo = before?.tag === "denied" || (before?.tag === "voided" && before.cause === "revoked");
         if (saidNo && !review.knowsOfNo) throw new StorageRefusal("late_answer", "the owner said no meanwhile");

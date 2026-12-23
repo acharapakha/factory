@@ -62,20 +62,21 @@ class Clash extends Error {
   }
 }
 
-/** A repository is too large for one more copy of it. */
+/** The repositories are too large for one more copy of them. */
 export class TooLarge extends Error {}
 
-/** The folder with a repository's objects, which borrows none from elsewhere and holds `maxBytes` at most. */
+/** The folder with a repository's objects and their size. It borrows none from elsewhere and holds `maxBytes` at most. */
 async function ownObjects(repository: string, maxBytes = Number.POSITIVE_INFINITY) {
   const objects = join(repository, "objects");
   for (const path of [repository, objects]) requireValid((await lstat(path)).isDirectory());
   let size = 0;
   for await (const entry of await opendir(objects, { recursive: true })) {
     requireValid((entry.isFile() || entry.isDirectory()) && !/^(http-)?alternates$/i.test(entry.name));
-    if (Number.isFinite(maxBytes) && entry.isFile()) size += (await lstat(join(entry.parentPath, entry.name))).size;
+    if (maxBytes !== Number.POSITIVE_INFINITY && entry.isFile())
+      size += (await lstat(join(entry.parentPath, entry.name))).size;
     if (size > maxBytes) throw new TooLarge("The repository is too large");
   }
-  return objects;
+  return { objects, size };
 }
 
 // Only the pack operations see another repository's objects. Git always runs in a new bare repository, so no setting,
@@ -114,13 +115,15 @@ export function mirror(cwd: string, length: number) {
   }
 
   const init = () => git(["init", "--bare", "--template=", `--object-format=${length === 64 ? "sha256" : "sha1"}`]);
-  /** Takes a commit and all it needs from another repository. */
+  /** Takes a commit and all it needs from another repository, and gives the size of all objects there. */
   async function take(repository: string, head: string, maxBytes?: number) {
+    const { objects, size } = await ownObjects(repository, maxBytes);
     await git(
       ["pack-objects", "--revs", "--no-reuse-object", "--no-reuse-delta", "objects/pack/pack"],
       Buffer.from(`${head}\n`),
-      { ...environment, GIT_OBJECT_DIRECTORY: await ownObjects(repository, maxBytes) },
+      { ...environment, GIT_OBJECT_DIRECTORY: objects },
     );
+    return size;
   }
 
   async function fetch(runPath: string, base: string, head: string) {

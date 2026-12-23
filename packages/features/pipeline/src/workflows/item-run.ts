@@ -162,6 +162,21 @@ export class ItemRun {
     return call;
   }
 
+  /**
+   * `during` for work whose result is stored and changes what comes next. A revocation takes hold only at the next
+   * wait, so that nothing starts again beside work that is still going on.
+   */
+  async outlast<T>(call: Promise<T>): Promise<T> {
+    let settled = false;
+    const mark = () => {
+      settled = true;
+    };
+    call.then(mark, mark);
+    await this.settle(() => settled || isOver(this.state.item));
+    if (isOver(this.state.item)) throw new ItemEnded();
+    return call;
+  }
+
   /** `during` for what must be known before the item closes: a cancel is carried out meanwhile and does not leave. */
   async finish<T>(call: Promise<T>): Promise<T> {
     let settled = false;

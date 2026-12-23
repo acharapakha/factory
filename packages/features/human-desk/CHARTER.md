@@ -64,7 +64,7 @@ delivery and the closing transaction, including late reports and waiter notifica
 - **Owns:** the request, the card, the inbox page, the challenge and decision commands, and which stored refusal becomes which answer.
 - **Uses:** the approval and challenge machines of domain-policy, the step-up port for the owner's answers, and storage for the transaction that joins decision, receipt, fact and signal.
 - **Relies on:** the gate's stored assessment for what may be asked, and the broker's stored operation for what would be sent. The app names the one person who may approve, and says whether that person wants a code and whether programs may approve.
-- **Holds:** an item has at most one open approval. The request for the next one closes the one before in the same transaction. It is refused when a later request came first, and when the owner said no after the assessment, since the card would not show that.
+- **Holds:** an item has at most one open approval. The request for the next one closes the one before in the same transaction. It is refused unless the gate's assessments show that the stored one came before it, and when the owner said no after the assessment, since the card would not show that.
 - **Left out:** an approval inside a run (`invalid_request`), a step added to an open approval (`invalid_request`), taking an approval back once a step was sent, and a notice after five wrong codes.
 
 ### Desk conversations

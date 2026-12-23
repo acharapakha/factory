@@ -17,7 +17,7 @@ export interface JoinRequest {
   readonly main: { readonly path: string; readonly revision: string };
   readonly labels: Labels;
   readonly protectedPaths: readonly string[];
-  /** How large the objects of either side may be. A join copies them up to three times. */
+  /** How large the objects of both sides together may be. A join copies them up to three times. */
   readonly maxBytes?: number;
 }
 
@@ -58,8 +58,8 @@ export async function joinBase(host: Pick<PushHost, "scanner" | "stage">, reques
     await mkdir(dir, { mode: 0o700 });
     const git = mirror(dir, headRevision.length);
     await git.init();
-    await git.take(change.path, headRevision, maxBytes);
-    await git.take(main.path, main.revision, maxBytes);
+    const taken = await git.take(change.path, headRevision, maxBytes);
+    await git.take(main.path, main.revision, maxBytes - taken);
     if (!(await git.descends(baseRevision, main.revision))) return { variant: "rewritten" };
     const merged = await git.merge(main.revision, headRevision);
     if ("clashes" in merged) return { variant: "clash", files: merged.clashes };

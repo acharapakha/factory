@@ -81,6 +81,8 @@ export type ShipStageTransitionId =
   | "joining.runtime_revoked.planning"
   | "awaiting_approval.runtime_revoked.planning"
   | "dispatching.runtime_revoked.planning"
+  | "awaiting_ci.runtime_revoked.planning"
+  | "reassessing.runtime_revoked.planning"
   | "dispatching.operation_stopped.escalated"
   | "dispatching.all_steps_verified.recording"
   | "awaiting_ci.wait_ended.dispatching"
@@ -207,11 +209,17 @@ export function shipStageStep(
       }
       return null;
     case "awaiting_ci":
+      if (type === "runtime_revoked") {
+        return { id: "awaiting_ci.runtime_revoked.planning", to: "planning" };
+      }
       if (type === "wait_ended") {
         return { id: "awaiting_ci.wait_ended.dispatching", to: "dispatching" };
       }
       return null;
     case "reassessing":
+      if (type === "runtime_revoked") {
+        return { id: "reassessing.runtime_revoked.planning", to: "planning" };
+      }
       if (type === "ci_failed") {
         return { id: "reassessing.ci_failed.finding", to: "finding" };
       }

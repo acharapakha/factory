@@ -92,6 +92,7 @@ describe("a target branch that moved before the push", () => {
       );
       assert.ok(first && second);
       assert.equal(second.steps[0]?.artifactRevision, revisionOf("op-key-1.2"));
+      assert.notEqual(first.steps[0]?.artifactRevision, second.steps[0]?.artifactRevision);
       for (const of of [
         (scope: ApprovalScope) => scope.scopeDigest,
         (scope: ApprovalScope) => scope.evidenceDigest,
@@ -146,6 +147,57 @@ describe("a target branch that moved before the push", () => {
         joins.map(({ number }) => number),
         [1, 2],
       );
+      assert.equal(host.sent.length, 3);
+    });
+  });
+
+  // Why: a pass that starts beside a join that isn't done plans the old commit and asks for another join. That one finds
+  // nothing to do, because the first one was stored meanwhile, and the ticket would end.
+  test("a runtime that is revoked during a join waits for it, and the next pass ships what it made", async () => {
+    const working = Promise.withResolvers<void>();
+    const { host, fakes } = restless(1, "gate", async () => {
+      await working.promise;
+      host.base = 2;
+      return { variant: "joined", headRevision: "3".repeat(40), baseRevision: "2".repeat(40) };
+    });
+    await lab.item(given, fakes, async (item) => {
+      await item.until("joining", (s) => s.shipPhase === "joining");
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      await item.sleep("2 seconds");
+      const plans = item.inputs("gate.planShip.v1").length;
+      working.resolve();
+      assert.equal(plans, 1);
+      await approve(item, "appr-1.2");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.equal(item.inputs("gate.joinBase.v1").length, 1);
+      assert.deepEqual(host.sent, ["op-key-1.2 push", "op-key-1.2 pr", "op-key-1.2 merge"]);
+    });
+  });
+
+  // Why: the first push can wait too, while the code host can't be read. Nothing was sent, so the stage starts again.
+  test("a runtime that is revoked while the first push waits for the code host asks again", async () => {
+    const { host, fakes } = codeHost(["green"]);
+    const { "effect.dispatch.v1": dispatch } = fakes;
+    assert.ok(dispatch);
+    let readable = false;
+    const unread: Fakes = {
+      ...fakes,
+      "effect.dispatch.v1": async (request) => {
+        const { operationId, stepId } = request;
+        return readable
+          ? dispatch(request)
+          : { operationId, stepId, receiptState: "proposed", recoveryRef: "host_unreadable", observationRefs: [] };
+      },
+    };
+    await lab.item(given, unread, async (item) => {
+      await approve(item, "appr-1");
+      await item.until("waiting", (s) => s.shipPhase === "awaiting_ci");
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      await item.until("asked again", (s) => approvalPending(s) && s.approval?.approvalId === "appr-1-next");
+      assert.equal((await item.state()).ciWaitUntil, null);
+      readable = true;
+      await approve(item, "appr-1-next");
+      assert.equal((await item.result()).item.tag, "closed");
       assert.equal(host.sent.length, 3);
     });
   });
