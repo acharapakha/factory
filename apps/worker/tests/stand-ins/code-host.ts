@@ -215,6 +215,10 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
             : { status: "unknown", reason: "pushed_workflows_unverified" },
           ref_state:
             sha === undefined ? { status: "known", state: "absent" } : { status: "known", state: "present", sha },
+          base_ref:
+            baseSha === undefined
+              ? { status: "known", state: "absent" }
+              : { status: "known", state: "present", sha: baseSha },
           branch_protection: { status: "unknown", reason: "missing_permission" },
           checks_on_head: headSha === undefined ? { status: "not_applicable" } : checksOf(headSha, requiredChecks),
           pr_state: pull === undefined ? { status: "not_applicable" } : { status: "known", pr: pull },

@@ -1,9 +1,11 @@
 import {
+  BASE_SHA_MOVED,
   CHECKS_CHANGED,
   CHECKS_NOT_GREEN,
   type CodeHostResult,
   type MergePrRequest,
   type MergeReceipt,
+  PR_NOT_OPEN,
 } from "@acharapakha/factory-ports/code-host";
 import {
   fetchChecksOnHead,
@@ -65,7 +67,7 @@ export function prepareMerge(req: MergePrRequest, now: () => number) {
     const { headRef } = initial.value.pr;
     const validatePr = ({ pr, marker }: typeof initial.value) => {
       if (pr.headRef.startsWith("poc/")) return violation("poc_merge_forbidden");
-      if (pr.state !== "open" || pr.draft || pr.merged) return precondition("pr_not_open");
+      if (pr.state !== "open" || pr.draft || pr.merged) return precondition(PR_NOT_OPEN);
       if (
         marker !== originalMarker ||
         pr.headRef !== headRef ||
@@ -90,7 +92,7 @@ export function prepareMerge(req: MergePrRequest, now: () => number) {
     for (let pass = 0; pass < 2; pass++) {
       const live = await lookupBranchRef(s, baseRef);
       if (live.state !== "present") return unreadable();
-      if (live.sha !== baseSha) return precondition("base_sha_moved");
+      if (live.sha !== baseSha) return precondition(BASE_SHA_MOVED);
       const ancestry = await fetchHeadIncludesBase(s, target, baseRef, live);
       if (ancestry.status !== "known") return unreadable();
       if (!ancestry.includesBase || ancestry.baseSha !== baseSha || ancestry.headSha !== headSha)
@@ -103,7 +105,7 @@ export function prepareMerge(req: MergePrRequest, now: () => number) {
       if (previous !== undefined && current !== previous) return precondition(CHECKS_CHANGED);
       previous = current;
       const drift =
-        (await moved(s, headRef, headSha, "head_sha_moved")) ?? (await moved(s, baseRef, baseSha, "base_sha_moved"));
+        (await moved(s, headRef, headSha, "head_sha_moved")) ?? (await moved(s, baseRef, baseSha, BASE_SHA_MOVED));
       if (drift) return drift;
       const latest = await readPr(s, repo, prNumber);
       if (!latest.ok) return unreadable();

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { type GhExec, githubCodeHost } from "@acharapakha/factory-connectors/github";
+import { type GhExec, githubCodeHost, pullRequestUrl } from "@acharapakha/factory-connectors/github";
 import {
   type Destination,
   type EffectDeclaration,
@@ -1606,4 +1606,18 @@ test("gh recovery messages survive health and probe error mapping", async () => 
     [health.status === "unavailable" && health.reason, !ref.ok && ref.failure.reason, !pr.ok && pr.failure.reason],
     [signIn, signIn, signIn],
   );
+});
+
+// Why: the owner opens this address. It comes from the login that opened the pull request, never from a text.
+test("the address of a pull request names the host of the login that opened it", () => {
+  const repo = { owner: "octo", name: "widget" };
+  for (const [instance, address] of [
+    ["github:gh:github.com:octocat", "https://github.com/octo/widget/pull/7"],
+    ["github:gh:github.example.com:octocat", "https://github.example.com/octo/widget/pull/7"],
+    ["github:installation:34", "https://github.com/octo/widget/pull/7"],
+    ["github:gh:evil.example/x?:octocat", undefined],
+    ["other:gh:github.com:octocat", undefined],
+  ] as const)
+    assert.equal(pullRequestUrl(instance, repo, 7), address, instance);
+  assert.equal(pullRequestUrl("github:installation:34", { owner: "octo/..", name: "widget" }, 7), undefined);
 });

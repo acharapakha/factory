@@ -330,6 +330,15 @@ test("the gate uses live ancestry, the expected remote ref and the committed val
     headIncludesBase: { status: "known", headSha: head, baseBranch: "main", baseSha: merged, includesBase: false },
   };
   assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "head_moved" });
+  // The copy of the repository doesn't have the new commit yet, or the comparison fails just now.
+  for (const reason of ["ancestry_unverified", "timeout"] as const) {
+    store.live = {
+      ...original,
+      base_ref: { status: "known", state: "present", sha: merged },
+      headIncludesBase: { status: "unknown", reason },
+    };
+    assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "head_moved" });
+  }
   store.live = { ...original, ref_state: { status: "known", state: "present", sha: merged } };
   assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "head_moved" });
   store.live = original;

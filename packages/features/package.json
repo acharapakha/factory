@@ -8,6 +8,7 @@
   "exports": {
     "./accounting/activities": "./accounting/src/activities/index.ts",
     "./broker/activities": "./broker/src/activities/index.ts",
+    "./broker/api": "./broker/src/api/index.ts",
     "./check-in/activities": "./check-in/src/activities/index.ts",
     "./context/activities": "./context/src/activities/index.ts",
     "./gateway/api": "./gateway/src/api/index.ts",

@@ -1319,7 +1319,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:b2e07845ce2ee79367d8bd23d5207ffc36c16b320e381472fd3c1157a46c9b6d"
+      "digest": "sha256:28a00f871b459fc4be3654778b5378d5e5ba0f875953a980d3cc607986e67020"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2898,6 +2898,12 @@
       "name": "WorkDefinition",
       "major": 1,
       "digest": "sha256:473750c8496426f760546c981026d037e9f4b1b213afd3ecf81de54c57abfb73"
+    },
+    "urn:factory:work:WorkProgress:1": {
+      "family": "work",
+      "name": "WorkProgress",
+      "major": 1,
+      "digest": "sha256:9df5fadd67e2877455297021bb54a81644f4bdd249e0d0911ea9f28eeeaf924d"
     },
     "urn:factory:work:WorkReason:1": {
       "family": "work",
@@ -6346,6 +6352,26 @@
       "status": 200,
       "outputSchemaId": "urn:factory:evidence:WorkContext:1",
       "outputDigest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b"
+    },
+    {
+      "operationId": "GetWorkProgress",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/progress",
+      "actors": ["reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:WorkProgress:1",
+      "outputDigest": "sha256:9df5fadd67e2877455297021bb54a81644f4bdd249e0d0911ea9f28eeeaf924d"
     },
     {
       "operationId": "GetWorkReason",

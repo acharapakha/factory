@@ -6,6 +6,7 @@ import { connect } from "node:net";
 import { type TestContext, test } from "node:test";
 import { decodeProblemCore } from "@acharapakha/factory-contracts";
 import { principal } from "./fixtures/client-sessions.ts";
+import { PROGRAM_LIMIT_MS } from "./fixtures/programs.ts";
 
 const route = "/v1/projects/project-1/resources/resource-1/retire";
 const body = {
@@ -72,7 +73,7 @@ async function expectProblem(response: Response, status: number, code: string, r
   return body;
 }
 
-test("login precedes version, and version precedes target and input", { timeout: 5000 }, async (t) => {
+test("login precedes version, and version precedes target and input", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { base, observed, send } = await open(t);
   const versions = await fetch(`${base}/versions`, { headers: { authorization: "Bearer synthetic-throw" } });
   assert.equal(versions.status, 200);
@@ -92,7 +93,9 @@ test("login precedes version, and version precedes target and input", { timeout:
   assert.deepEqual((await observed()).calls, []);
 });
 
-test("store failures are retryable and discard details, including thrown credentials", { timeout: 5000 }, async (t) => {
+test("store failures are retryable and discard details, including thrown credentials", {
+  timeout: PROGRAM_LIMIT_MS,
+}, async (t) => {
   const { observed, send } = await open(t);
   for (const token of [
     "synthetic-down",
@@ -117,7 +120,7 @@ test("store failures are retryable and discard details, including thrown credent
 });
 
 test("only validated input, route parameters and the verified principal reach the handler", {
-  timeout: 5000,
+  timeout: PROGRAM_LIMIT_MS,
 }, async (t) => {
   const { observed, send } = await open(t);
   const success = await send();
@@ -143,7 +146,7 @@ test("only validated input, route parameters and the verified principal reach th
   assert.equal((await observed()).calls.length, 1);
 });
 
-test("unknown and forbidden resources return the same problem", { timeout: 5000 }, async (t) => {
+test("unknown and forbidden resources return the same problem", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { observed, send } = await open(t);
   function retire(resourceId: string) {
     return send(
@@ -161,7 +164,7 @@ test("unknown and forbidden resources return the same problem", { timeout: 5000 
   assert.equal((await observed()).calls.length, 2);
 });
 
-test("slow and oversized bodies are refused and the connection closes", { timeout: 5000 }, async (t) => {
+test("slow and oversized bodies are refused and the connection closes", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { base, observed } = await open(t);
   const port = Number(new URL(base).port);
   for (const framing of [
@@ -190,7 +193,7 @@ test("slow and oversized bodies are refused and the connection closes", { timeou
   assert.deepEqual((await observed()).calls, []);
 });
 
-test("a request with two content types is refused", { timeout: 5000 }, async (t) => {
+test("a request with two content types is refused", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { base, observed } = await open(t);
   const refused = request(base + route, {
     method: "POST",
@@ -203,7 +206,7 @@ test("a request with two content types is refused", { timeout: 5000 }, async (t)
   assert.deepEqual((await observed()).calls, []);
 });
 
-test("overlapping requests keep their own callers", { timeout: 5000 }, async (t) => {
+test("overlapping requests keep their own callers", { timeout: PROGRAM_LIMIT_MS }, async (t) => {
   const { base, send } = await open(t, 1500);
   const input = JSON.stringify(body);
   const alice = request(base + route, {

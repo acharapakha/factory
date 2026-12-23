@@ -84,8 +84,17 @@ export async function readPr(s: ReadSession, repo: CodeHostRepo, n: number) {
   return decodePr(s, repo, n, result.value.body);
 }
 
+const prAddress = (hostname: string, { owner, name }: CodeHostRepo, n: number) =>
+  `https://${hostname}/${owner}/${name}/pull/${n}`;
+
+/** The address of a pull request that an instance of this connector opened, or undefined for another connector's. */
+export function pullRequestUrl(connectorInstanceId: string, repo: CodeHostRepo, n: number): string | undefined {
+  const login = /^github:(?:gh:([a-z0-9.-]+):[^:]+|installation:[^:]+)$/.exec(connectorInstanceId);
+  return login && validRepo(repo.owner, repo.name) ? prAddress(login[1] ?? "github.com", repo, n) : undefined;
+}
+
 export function prUrl(hostname: string, repo: CodeHostRepo, n: number, raw: Record<string, unknown>) {
-  const url = `https://${hostname}/${repo.owner}/${repo.name}/pull/${n}`;
+  const url = prAddress(hostname, repo, n);
   return typeof raw.html_url === "string" && raw.html_url.toLowerCase() === url.toLowerCase()
     ? raw.html_url
     : undefined;

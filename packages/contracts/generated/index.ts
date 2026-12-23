@@ -481,6 +481,7 @@ export type { StopWork } from "./types/work/StopWork.ts";
 export type { SubmitSteer } from "./types/work/SubmitSteer.ts";
 export type { TaskStatus } from "./types/work/TaskStatus.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
+export type { WorkProgress } from "./types/work/WorkProgress.ts";
 export type { WorkReason } from "./types/work/WorkReason.ts";
 export type { WorkStatus } from "./types/work/WorkStatus.ts";
 export {
@@ -1025,6 +1026,7 @@ export {
   validateSubmitSteer,
   validateTaskStatus,
   validateWorkDefinition,
+  validateWorkProgress,
   validateWorkReason,
   validateWorkStatus,
 } from "./validators/work.js";

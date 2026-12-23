@@ -11,6 +11,7 @@ imports:
   - connector-stepup-local
   - connector-workspace-clone
   - contracts
+  - feature-broker
   - feature-gateway
   - feature-human-desk
   - feature-intake
@@ -46,7 +47,7 @@ The HTTP binding accepts an injected request-bound client authenticator. Without
 Set `PGHOST` to serve items. Then `PGHOST`, `PGPORT`, `PGDATABASE` and `FACTORY_SECRETS_ROOT` must name a working database, as for the factory tools, or the process does not start. Without `PGHOST` these operations are refused.
 
 - `SubmitIntake` reads the ticket and stores its start with the receipt. A repeat of the command answers from storage. While the tracker gives no answer (a limit, a timeout, an outage), nothing is stored and the caller can repeat the command. Until something supplies a project's setup, each start is declined with `project_not_set_up`.
-- `GetWorkStatus` answers what is stored and says `unknown` for the rest. `GetWorkReason` has why the item ended and until when it waits for CI.
+- `GetWorkStatus` answers what is stored and says `unknown` for the rest. `GetWorkReason` has why the item ended and until when it waits for CI. `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks or the code host. It reads what the broker and the slots recorded, and asks the code host nothing.
 - `StopWork` and `CancelWork` store the command for the item's workflow, which decides. `GetCommand` shows the answer. Only a person who owns the project can start, stop or cancel. A member can read.
 - `GetCapabilities` lists the projects the client has a grant on. A project has no stored name yet, so it is called `project-<projectId>`.
 - Every other command on an item is not registered, so clients report that it is not available.
@@ -138,7 +139,7 @@ A `work-source` connector has the `connectorInstanceId` `linear:agent:<organizat
 
 `project check <file>` says whether the file is well formed. It needs no login, no database and no network.
 
-While tickets are open, a project keeps the release they started with, also when Claude, the image or the factory changed. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
+While tickets are open, a project keeps the release they started with, also when Claude, the image or the factory changed, or when Claude tells no version. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
 
 A changed file is taken as long as no ticket was ever started. Afterwards it is refused, with the way to a new project.
 
