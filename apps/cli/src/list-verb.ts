@@ -43,7 +43,9 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
             continue;
           }
           const { status: work, reason, progress } = row;
-          const text = workText({ work, reason, progress, approvals: approvalsOf(work.itemId), readable, project });
+          // Time and tokens are one more question to the server for each item, so only the status of one item has them.
+          const facts = { work, reason, progress, approvals: approvalsOf(work.itemId), usage: null };
+          const text = workText({ ...facts, readable, project });
           open.push([heading(row), ...text.split("\n").map((line) => `  ${line}`)].join("\n"));
         }
         const parts = [

@@ -3,11 +3,12 @@ import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
 import { read as approval } from "../statements/approvals.ts";
 import { summary } from "../statements/assemblies.ts";
-import { waitingForSlot } from "../statements/capacity.ts";
+import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
+import { head } from "../statements/core.ts";
 import { bodiesOfItems, read as effect } from "../statements/effects.ts";
 import { startedItems } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
-import { runResult } from "../statements/runs.ts";
+import { itemTurns, itemUsage, runResult } from "../statements/runs.ts";
 import { lastSnapshot } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
@@ -70,6 +71,13 @@ export function reads(tx: Tx, projectId: string) {
       new Map((await tx.query(bodiesOfItems, itemIds.map(known))).map(({ itemId, body }) => [itemId, body])),
     /** Those of the items whose next run waits for a slot. */
     waitingForSlot: async (itemIds: readonly string[]) => new Set(await tx.query(waitingForSlot, itemIds.map(known))),
+    /** What the item's runs have used so far, and up to which fact of the project that is known. */
+    async itemUsage(itemId: string) {
+      const [counted = { turns: 0, uncounted: 0 }] = await tx.query(itemTurns, known(itemId));
+      const [seconds = 0] = await tx.query(agentSeconds, itemId);
+      const [position = 0] = await tx.query(head);
+      return { ...counted, attempts: await tx.query(itemUsage, itemId), agentSeconds: seconds, position };
+    },
     /** The bodies stored under a record ID. */
     shipRecord: async (kind: ship.ShipRecordKind, id: string) => (await tx.query(ship.read, kind, id))[0] ?? null,
     /** The bodies stored for a subject: plans by operation key, assessments by approval ID, acceptances by revision. */

@@ -31,8 +31,18 @@ export interface RunsQuestion {
 export interface ProjectQuestion {
   readonly projectId: ProjectId;
 }
+/** Numbers and the run's ID. Nothing of what was said or done in the turn. */
+export interface TurnUsed {
+  readonly runId: RunId;
+  /** Which attempt of the run it was. */
+  readonly generation: number;
+  readonly turn: number;
+  readonly newInputTokens: number;
+  readonly cachedInputTokens: number;
+  readonly outputTokens: number;
+}
 export const MAX_RUNS = 100;
-/** What the session host may ask. All but the last two are about a run that must still be the live one. */
+/** What the session host may ask. All but the last three are about a run that must still be the live one. */
 export interface HostQuestions {
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
   /** What the named attempt was given to run, or `undefined` when it held the turn and was never given a batch. */
@@ -49,6 +59,8 @@ export interface HostQuestions {
   ended(question: RunsQuestion): Promise<readonly RunId[]>;
   /** Whether a started ticket of the project has not ended yet. */
   open(question: ProjectQuestion): Promise<boolean>;
+  /** Stores what an attempt at a turn used. The first numbers stay. */
+  used(question: TurnUsed): Promise<true>;
 }
 
 export const HOST_KEY = /^[A-Za-z0-9_-]{43,512}$/;
@@ -91,6 +103,17 @@ const asksForRuns = (value: unknown): value is RunsQuestion =>
 const asksForProject = (value: unknown): value is ProjectQuestion =>
   isObject(value) && Object.keys(value).length === 1 && "projectId" in value && validateProjectId(value.projectId);
 
+const COUNTS = ["generation", "turn", "newInputTokens", "cachedInputTokens", "outputTokens"];
+const isUsage = (value: unknown): value is TurnUsed => {
+  if (!isObject(value)) return false;
+  const { runId, ...counts } = Object.fromEntries(Object.entries(value));
+  return (
+    validateRunId(runId) &&
+    Object.keys(counts).length === COUNTS.length &&
+    COUNTS.every((name) => Number.isSafeInteger(counts[name]) && Number(counts[name]) >= 0)
+  );
+};
+
 export const answers = {
   binding: (value: unknown): value is "bound" | "unbound" | "attempt_superseded" =>
     value === "bound" || value === "unbound" || value === "attempt_superseded",
@@ -116,6 +139,7 @@ export const answers = {
   staged: (value: unknown): value is RequestIdentity[] => isList(value) && value.every(isIdentity),
   ended: areRuns,
   open: (value: unknown): value is boolean => typeof value === "boolean",
+  used: (value: unknown): value is true => value === true,
 };
 
 /** Answers one question, or `undefined` for a question that doesn't exist or isn't well formed. */
@@ -124,6 +148,7 @@ export function ask(host: HostQuestions, name: string, question: unknown): Promi
   if (name === "original") return validateJournalRequest(question) ? host.original(question) : undefined;
   if (name === "ended") return asksForRuns(question) ? host.ended(question) : undefined;
   if (name === "open") return asksForProject(question) ? host.open(question) : undefined;
+  if (name === "used") return isUsage(question) ? host.used(question) : undefined;
   if (!validateTurnExecution(question)) return undefined;
   if (name === "policy") return host.policy(question);
   if (name === "turn") return host.turn(question);

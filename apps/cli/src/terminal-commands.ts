@@ -9,9 +9,18 @@ import { listVerb } from "./list-verb.ts";
 import { openApprovals } from "./open-approvals.ts";
 import { commandLine, PROGRAM } from "./program.ts";
 import { digest, ID } from "./receipt-store.ts";
-import { type Progress, type Reason, workText } from "./status-text.ts";
+import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
 
 type Commands = ReturnType<typeof createCommands>;
+
+/** What the item has used. Only the owner may see it. Whatever goes wrong here, the rest of the status stands. */
+async function usageOf(client: Client, itemId: string, call: Parameters<Client["getSpend"]>[2]): Promise<Usage | null> {
+  try {
+    return await client.getSpend(itemId, "own", call);
+  } catch {
+    return null;
+  }
+}
 
 /** The item of an approval that was just decided. The decision stands, so a failed read only leaves the item unnamed. */
 async function itemOfApproval(client: Client, approvalId: string, call: Parameters<Client["getInbox"]>[1]) {
@@ -328,6 +337,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
             }
           }
           const approvals = (await openApprovals(scope, call))(id);
+          const usage = operations.includes("GetSpend") ? await usageOf(client, id, call) : null;
           return {
             status: "ok",
             data: {
@@ -335,8 +345,17 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
               ...reason,
               ...progress,
               waitingApprovals: approvals?.map(({ approvalId }) => approvalId) ?? null,
+              usage,
             },
-            text: workText({ work, reason, progress, approvals, readable: operations.includes(READ_CHANGE), project }),
+            text: workText({
+              work,
+              reason,
+              progress,
+              approvals,
+              usage,
+              readable: operations.includes(READ_CHANGE),
+              project,
+            }),
           };
         });
       },
