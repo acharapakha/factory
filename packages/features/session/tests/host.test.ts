@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { validateAssemblyReceipt, validateJournalRequest } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
@@ -390,7 +391,8 @@ for (const reader of ["stop", "recovery"] as const)
     f.state.turn = async function* () {
       yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
       reading = read();
-      if (reader === "stop") await interrupted.promise;
+      // Without the end that is tested here, the turn completes and the test fails.
+      if (reader === "stop") await Promise.race([interrupted.promise, setTimeout(3_000, undefined, { ref: false })]);
       yield { type: "turn.completed", stopReason: "end" };
     };
     await a.ready();

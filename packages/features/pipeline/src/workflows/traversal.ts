@@ -1,7 +1,7 @@
 // One pass of the item through one stage: select the runtime, run the tasks, resolve the gates, route.
 
 import type { Id, ResolutionScope, Scope, StageRuntime } from "@acharapakha/factory-contracts";
-import type { RunId } from "@acharapakha/factory-contracts/kernel";
+import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { reconcileBackoffMs } from "@acharapakha/factory-domain/effects";
 import type { StageState, ValidWorkType } from "@acharapakha/factory-domain/work";
 import { ApplicationFailure, ParentClosePolicy, uuid4 } from "@temporalio/workflow";
@@ -39,6 +39,8 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
 
   let exit: GateExit | null = null;
   let trigger: ResolutionScope["trigger"] = { variant: "stage_entered" };
+  const limit: Limit = {};
+  run.givenUp = null;
   while (exit === null) {
     try {
       // After a revocation: its runs have to be gone, and what they left unfinished starts again.
@@ -46,7 +48,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
       for (const { tag, assignmentId } of run.taskStates()) {
         if (tag === "cancelled") state.tasks[assignmentId] = { tag: "pending", assignmentId };
       }
-      exit = await passThrough(run, def, plan, scope, trigger);
+      exit = await passThrough(run, def, plan, scope, trigger, limit);
     } catch (error) {
       state.awaitedEvidence = null;
       if (!(error instanceof RuntimeRevoked)) throw error;
@@ -69,12 +71,13 @@ async function passThrough(
   plan: StagePlan,
   scope: Parameters<typeof selectRuntime>[1],
   trigger: ResolutionScope["trigger"],
+  limit: Limit,
 ): Promise<GateExit> {
   const { runtime, tag } = await selectRuntime(run, scope, trigger);
   if (tag === "planning") {
     await run.stage({ type: "plan_accepted", taskIds: plan.tasks.map(({ taskId }) => taskId) });
   }
-  if (!(await runTasks(run, plan, runtime))) return { result: "clean" };
+  if (!(await runTasks(run, plan, runtime, limit))) return { result: "clean" };
   const exit: GateExit = ships(plan) ? await ship(run, def, scope) : { result: "clean" };
   return exit.result === "clean" || exit.result === "shipped" ? assess(run, scope, exit) : exit;
 }
@@ -183,27 +186,34 @@ async function selectRuntime(
   }
 }
 
-/** Runs the tasks in dependency order until all are done, or false once one failed. */
-async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime): Promise<boolean> {
+/** When the stage has to be over. It is set as its first task may start, and a revocation doesn't move it. */
+interface Limit {
+  until?: number;
+}
+
+/** Runs the tasks in dependency order until all are done, or false once one failed or the stage was given up. */
+async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime, limit: Limit): Promise<boolean> {
   const { state } = run;
+  if (plan.timeLimitMs !== undefined) limit.until ??= Date.now() + plan.timeLimitMs;
+  const left = () => (limit.until === undefined ? undefined : limit.until - Date.now());
   for (;;) {
-    await run.running();
-    if (state.unfinishable !== null) {
-      await run.cancelTasks("unfinishable");
-      await run.joinRuns();
-      await run.running();
-      await run.stop(state.unfinishable);
+    // A pause holds up what comes next, but not the end of the stage.
+    await run.waitUntil(() => state.item.tag === "running" || run.givenUp !== null, left());
+    if ((left() ?? 1) <= 0) run.givenUp ??= "stage_time_over";
+    if (run.givenUp !== null) {
+      // Whatever its runs still answer, the stage has failed.
+      const [first] = run.taskStates();
+      return fail(run, run.givenUp, first?.assignmentId);
     }
+    await endUnfinishable(run);
     switch (taskMove(plan.tasks, state.tasks)) {
       case "failed": {
         const failed = run.taskStates().find((task) => task.tag === "failed");
-        if (failed) await run.cancelTasks(failed.assignmentId);
-        await run.joinRuns();
-        if (failed) await run.stage({ type: "task_failed_after_retries", assignmentId: failed.assignmentId });
-        return false;
+        return fail(run, failed?.assignmentId ?? "unfinishable", failed?.assignmentId);
       }
       case "done":
         await run.joinRuns();
+        await endUnfinishable(run);
         await run.stage({ type: "all_tasks_done" });
         return true;
       case "start":
@@ -212,10 +222,33 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime): P
       case "wait":
         await run.waitUntil(
           () =>
-            taskMove(plan.tasks, state.tasks) !== "wait" || state.item.tag !== "running" || state.unfinishable !== null,
+            taskMove(plan.tasks, state.tasks) !== "wait" ||
+            state.item.tag !== "running" ||
+            state.unfinishable !== null ||
+            run.givenUp !== null,
+          left(),
         );
     }
   }
+}
+
+/** Ends the item when a run found that no other run may follow, or didn't show that work may go on without it. */
+async function endUnfinishable(run: ItemRun): Promise<void> {
+  if (run.state.unfinishable === null) return;
+  await run.cancelTasks("unfinishable");
+  await run.joinRuns();
+  await run.running();
+  await run.stop(run.state.unfinishable);
+}
+
+/** The stage has failed. Its runs are ended and its steps withdrawn, and only what the runs then say lets the item go on. */
+async function fail(run: ItemRun, cause: Id, assignmentId: AssignmentId | undefined): Promise<false> {
+  await run.cancelTasks(cause);
+  await run.joinRuns();
+  await run.running();
+  await endUnfinishable(run);
+  if (assignmentId) await run.stage({ type: "task_failed_after_retries", assignmentId });
+  return false;
 }
 
 async function startTask(run: ItemRun, plan: TaskPlan, runtime: StageRuntime): Promise<void> {

@@ -138,7 +138,7 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   });
   setHandler(receiveSignal("pipeline.successorRequested.v1"), (raw) => {
     const { projectId, assignmentId, runId } = raw as SuccessorRequestedSignal;
-    if (projectId === state.projectId) run.post("step", async () => run.refuseSuccessor(runId, assignmentId));
+    if (projectId === state.projectId) run.post("step", () => run.refuseSuccessor(runId, assignmentId));
   });
   setHandler(receiveUpdate("pipeline.ownerCommand.v1"), (...[raw]: unknown[]) => run.submit(raw as OwnerCommand), {
     validator: (...[raw]: unknown[]) => {

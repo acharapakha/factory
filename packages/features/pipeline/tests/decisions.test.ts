@@ -40,6 +40,18 @@ function valid(definition: WorkDefinition): ValidWorkType {
 // Why: anything the workflow cannot carry out must stop the item before it starts, never pass silently later.
 describe("planProblem", () => {
   const build = stage(task("t1"));
+  const setup = {
+    ...task("t1"),
+    humanSetup: { variant: "agent_request", preparationRef: crypto.randomUUID() } as const,
+  };
+  const failingTo = (stageId: string): WorkDefinition => {
+    const definition = workType("build", "ship");
+    const to = { variant: "stage", stageId } as const;
+    return {
+      ...definition,
+      edges: [...definition.edges, { edgeId: "failed", from: "build", onOutcome: "escalated", to }],
+    };
+  };
   const cases: readonly [string, WorkDefinition, Record<string, StagePlan>, RegExp][] = [
     ["a stage without a plan", workType("build", "ship"), { build }, /has no plan/],
     ["a stage without work", workType("build"), { build: stage() }, /nothing to do/],
@@ -51,6 +63,24 @@ describe("planProblem", () => {
       { ...workType("build"), requiredOutputs: [{ outputId: "report", stageId: "build" }] },
       { build },
       /does not record/,
+    ],
+    [
+      "a stage that follows its own failure",
+      failingTo("build"),
+      { build, ship: build },
+      /repeated after its own failure/,
+    ],
+    [
+      "a person's step in a stage that may fail",
+      failingTo("ship"),
+      { build: stage(setup), ship: build },
+      /can be given/,
+    ],
+    [
+      "a person's step in a stage with a time limit",
+      workType("build"),
+      { build: { ...stage(setup), timeLimitMs: 60_000 } },
+      /can be given/,
     ],
   ];
   for (const [name, definition, plans, problem] of cases) {
