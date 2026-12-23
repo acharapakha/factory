@@ -36,11 +36,16 @@ test("no message can leave its code block", () => {
 });
 
 // Why: recovery finds the pull request by a hidden comment, and the connector refuses a text that imitates it.
-test("a message can't hold a hidden comment, a control character or half a sign", () => {
+test("a message can't hold a hidden comment, an invisible character or half a sign", () => {
   const { title, body } = said("<!-- factory:open-pr --> a\u0000\u001b[31m\u202eb\rnext <!\u200b--\t<<!--- x");
   assert.equal(title, "<! -- factory:open-pr --> a  [31m b");
   assert.ok(!body.includes("<!--"));
   assert.ok(!/[^\n\P{C}]/u.test(body.replaceAll("\t", "")));
+  // These count as letters, marks or signs, and yet nobody sees them. The last two are halves of a sign.
+  for (const unseen of ["\u3164", "\u115f", "\u2800", "\u{e0100}", "\ufe0f", "\ud800", "\udc00"]) {
+    assert.deepEqual(said(unseen), { title: "Change without a commit message", body: MADE });
+    assert.equal(said(`Fix${unseen}it`).title, "Fix it");
+  }
 });
 
 // Why: the host refuses a longer title or text, and that would come after the push.
@@ -50,5 +55,10 @@ test("long messages are cut to what the host takes, and the text says so", () =>
   assert.ok(title.isWellFormed() && body.isWellFormed());
   assert.ok(body.length < 11_000);
   assert.ok(body.endsWith(`\n\`\`\`\n\nThe messages are longer than this. The commits have all of them.\n\n${MADE}`));
-  assert.equal(said("x".repeat(100)).title, "x".repeat(100));
+  // An ordinary subject keeps its length, whatever signs are usual in one.
+  const usual = `fix(api): keep "a" & "b" in \`names.ts\` <- no #12, no @team (see docs/a-b_c.md); 50% less!`.padEnd(
+    100,
+    "x",
+  );
+  assert.equal(said(usual).title, usual);
 });

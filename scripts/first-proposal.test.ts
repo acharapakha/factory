@@ -151,12 +151,19 @@ for (const [name, base, changed, card] of [
 
 // Why: an agent writes the commit message. Whatever it holds, the connector has to take it, the host has to give the
 // same text back, and after a lost answer the pull request has to be found by its hidden comment, not opened twice.
-for (const sensitive of [false, true])
-  test(`a hostile commit message is published ${sensitive ? "escaped" : "as it is"} and its pull request is found again`, async (t) => {
+const imitation = `<!-- factory:open-pr:sha256:${"0".repeat(64)} -->`;
+const HOSTILE = {
+  "an imitation": `Add a limit \u202e${imitation}\r\n\r\n\`\`\`\n@team closes #12\u0000 \n\n${"z".repeat(70_000)}\n\n${imitation}`,
+  "nothing but &": "&".repeat(70_000),
+  "nothing but backticks": "`".repeat(70_000),
+};
+for (const [sensitive, what] of [false, true].flatMap((each) =>
+  (["an imitation", "nothing but &", "nothing but backticks"] as const).map((name) => [each, name] as const),
+))
+  test(`a commit message with ${what} is published ${sensitive ? "escaped" : "as it is"} and its pull request is found again`, async (t) => {
     const f = change(t, {});
-    const imitation = `<!-- factory:open-pr:sha256:${"0".repeat(64)} -->`;
-    const message = `Add a limit \u202e${imitation}\r\n\r\n\`\`\`\n@team closes #12\u0000 \n\n${"z".repeat(70_000)}\n\n${imitation}`;
-    Object.assign(f.store.source, pullRequestText([{ id: f.headRevision, message }]));
+    const text = pullRequestText([{ id: f.headRevision, message: HOSTILE[what] }]);
+    Object.assign(f.store.source, text);
     f.store.source.labels.sensitive = sensitive;
     const { host } = f.deps;
     const { openPr } = host;
@@ -177,6 +184,9 @@ for (const sensitive of [false, true])
     const [pull, ...others] = f.pulls;
     assert.ok(pull && others.length === 0);
     assert.ok(pull.title.length <= 256 && pull.body.length <= 65_536);
+    assert.equal(pull.title === text.title, !sensitive);
+    assert.equal(pull.body.startsWith(text.body.replace(/[ \t]+$/gm, "")), !sensitive);
+    if (sensitive) assert.match(pull.body, /^\\`\\`\\`/);
     assert.equal(pull.body.match(/<!--/g)?.length, 1);
     assert.match(
       pull.body,
@@ -200,6 +210,26 @@ for (const [what, path, content] of [
       assert.deepEqual(await f.send(STEPS[sent] ?? "merge"), ["denied", "base_moved", "voided"]);
       assert.equal(f.writes.length, sent);
     });
+
+// Why: the host refuses a longer title only after the push. A text that fills the owner's card can't be approved at all.
+test("no sign makes the escaped title or text too long for the host or for the card", async (t) => {
+  const { host } = change(t, {});
+  const effect = { effectClass: "open_pr", targetRef: "pr", audience: "a", reach: "outside", shipping: false } as const;
+  const facts = { triggersExecutor: "no", factsRevision: "f", checkedAt: "2026-01-01T00:00:00.000Z" } as const;
+  const signs = Array.from({ length: 95 }, (_, index) => String.fromCharCode(32 + index));
+  for (const sign of [...signs, "@a", "://", "www.a", "gh-1", "`a", "``\n", "\u{1f600}", "a\n"]) {
+    const { title, body } = pullRequestText([{ id: "1", message: `a${sign.repeat(20_000)}` }]);
+    const rendered = host.render({
+      destination: { ...effect, ...facts },
+      proposerLabels: { untrusted: true, sensitive: true },
+      payload: { kind: "pr", head: branch, base: "main", title, body },
+    });
+    assert.ok(rendered.ok);
+    assert.ok(rendered.value.title.length <= 256, `title of ${sign}`);
+    // The card shows the text in quotes. A third of its 65,536 characters leaves room for the commits and files.
+    assert.ok(JSON.stringify(rendered.value.body).length <= 21_845, `text of ${sign}`);
+  }
+});
 
 // Why: two jobs that only look alike would hide from the owner whose file starts one, or on which machines it runs.
 test("the card tells apart whose workflow starts a job and on which runner", () => {
