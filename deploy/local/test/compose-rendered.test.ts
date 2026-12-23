@@ -69,6 +69,7 @@ test("the live check accepts free ports and names what drifted", (t) => {
     [`services: { nats: { volumes: ["nats-data:/\${POSTGRES_PASSWORD}"] } }`, /nats.*volumes/],
     ["services: { temporal-ui: { ports: ['0.0.0.0:0:8080'] } }", /temporal-ui.*127\.0\.0\.1/],
     ["services: { temporal: { networks: [data] } }", /temporal.*networks/],
+    ["services: { temporal: { environment: { TEMPORAL_BROADCAST_ADDRESS: '' } } }", /temporal.*loopback/],
   ] as const) {
     const result = check(drift);
     assert.equal(result.status, 1, drift);
