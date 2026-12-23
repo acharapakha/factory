@@ -43,6 +43,7 @@ import {
   recordItemTransition,
   recordSettingsLayer,
   revokeRuntimeRelease,
+  submitIntake,
 } from "@acharapakha/factory-platform-db";
 import { openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { aFence, aLogicalTurn, testRunRules } from "@acharapakha/factory-testkit";
@@ -222,6 +223,16 @@ settings:
   };
   return { projectId, file, write, run, refused };
 }
+
+/** Adds a ticket tracker to a project file. */
+const withTracker = (file: string, reference: string) =>
+  writeFileSync(
+    file,
+    readFileSync(file, "utf8").replace(
+      "connectors: [",
+      `connectors: [{port: work-source, connector: connector-linear, slot: main, requiredCapabilities: [], connectorInstanceId: "${reference}", enrollmentGeneration: 1, configDigest: "sha256:${"a".repeat(64)}"}, `,
+    ),
+  );
 
 const tables = [
   "projects",
@@ -531,14 +542,7 @@ test("setup refuses other logins, closed identities, changed files and loosened 
 // A wrong organization or team would show only when the first ticket is started, and then the file was fixed for ever.
 test("the tracker is asked before the project opens, and a typo can be repaired until a ticket was started", async () => {
   const { projectId, file, write, run, refused } = project("tracked");
-  const linear = (reference: string) =>
-    writeFileSync(
-      file,
-      readFileSync(file, "utf8").replace(
-        "connectors: [",
-        `connectors: [{port: work-source, connector: connector-linear, slot: main, requiredCapabilities: [], connectorInstanceId: "${reference}", enrollmentGeneration: 1, configDigest: "sha256:${"a".repeat(64)}"}, `,
-      ),
-    );
+  const linear = (reference: string) => withTracker(file, reference);
   linear("linear:example");
   assert.match(await refused(), /linear:agent:<organization ID>:<organization name>/);
   assert.equal(await lifecycle(projectId), undefined);
@@ -578,6 +582,138 @@ test("a repository that names the address of the Claude account is refused befor
     assert.doesNotMatch(text, /owner@example/i);
     assert.equal(await lifecycle(projectId), 5);
   }
+});
+
+// Why: a project could never get other settings or another work type after its first ticket.
+test("a project takes a changed file once its tickets have ended, but keeps its repository", async (t) => {
+  const { projectId, file, write, run, refused } = project("changing");
+  await run();
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const db = openRepositories(service);
+  t.after(() => db.close());
+  const scope = await db.resolveScope(login.value, projectId);
+  assert.ok(scope.ok);
+  const labels = { sensitive: false, untrusted: true, sSources: [], uSources: ["source"] };
+  const started = await submitIntake(
+    scope.value,
+    {
+      commandId: "start",
+      operationName: "SubmitIntake",
+      target: "EX-7",
+      preconditions: {},
+      payload: { ticketRef: "EX-7" },
+      originalSchemaId: "urn:factory:intake:SubmitIntake:1",
+      causation: { variant: "root", correlationId: "start" },
+      servingBuild: "test",
+    },
+    {
+      connectorInstanceId: "tracker",
+      sourceObjectId: "id-7",
+      ticket: { identifier: "EX-7", objective: { text: "text", labels } },
+      workType: "ticket_without_validation",
+    },
+    () => ({ ok: true, value: { itemId: "item-7" } }),
+    () => ({ code: "invalid_request", recovery: { variant: "none" } }),
+  );
+  assert.equal(started.disposition, "applied");
+  const before = await rows(projectId);
+  write("project.parallelism.max_sessions: 2");
+  assert.match(await refused(), /ticket EX-7 is still open.*Put the earlier values back/);
+  assert.deepEqual(await rows(projectId), before);
+  await within(
+    projectId,
+    `insert into public.items_projection values ('${projectId}','item-7','ticket_without_validation','closed',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+  );
+
+  const own = readFileSync(file, "utf8");
+  writeFileSync(file, own.replace("octo:widget", "octo:wrong"));
+  assert.match(await refused(), /changed configuration\.repos\..*new projectId/);
+  assert.deepEqual(await rows(projectId), before);
+  writeFileSync(file, own);
+  // The copy may hold what an ended ticket began from, so a failure on the way never throws it away.
+  assert.match(await refused({ fail: "copy" }), /repository_copy.*isn't open yet/);
+  assert.ok(existsSync(join(data, "sources", projectId, "repo", "origin")));
+  assert.match(await run(), /is active/);
+  const values = (await readProjectSetup(scope.value))?.snapshot?.values;
+  assert.equal(values?.["project.parallelism.max_sessions"], 2);
+
+  // Stricter is always possible. Taking it out again loosens a protection, although the file names no setting then.
+  write("ci.tainted_mode: deny");
+  await run();
+  const strict = await rows(projectId);
+  write();
+  assert.match(await refused(), /loosens ci\.tainted_mode\..*owner's proof/);
+  write("ci.tainted_mode: deny");
+  writeFileSync(file, readFileSync(file, "utf8").replace("configId: config", "configId: other"));
+  assert.match(await refused(), /changed configuration\.configId\./);
+  assert.deepEqual(await rows(projectId), strict);
+});
+
+// Why: a ticket that was read under the earlier file must not start with settings that the project no longer has.
+test("a start is refused when the project gets another file while its ticket is read", async (t) => {
+  const { projectId, file, write, run } = project("overtaken");
+  const reference = "linear:agent:0b1c:example";
+  withTracker(file, reference);
+  await run();
+  const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+  assert.ok(login.ok);
+  const code = `
+    import { once } from "node:events";
+    import { openRepositories } from "@acharapakha/factory-platform-db";
+    import { intakeBindings } from "./src/bindings/intake.ts";
+    import { projectSource } from "./src/bindings/project-source.ts";
+    import { itemSource } from "./tests/fixtures/items-service.ts";
+    const { caller, projectId } = JSON.parse(process.argv[1]);
+    const { FACTORY_APP_PASSWORD, POSTGRES_PORT, PGDATABASE } = process.env;
+    const db = openRepositories({
+      host: "127.0.0.1", port: Number(POSTGRES_PORT), database: PGDATABASE, max: 2,
+      password: { revealText: () => FACTORY_APP_PASSWORD }, ready: { open: true },
+    });
+    const { reader } = itemSource(projectId);
+    let paused = false;
+    const source = await projectSource(({ connectorInstanceId, allowedTeamIds: [teamId] }) => ({
+      async getIssue(ref) {
+        if (!paused) {
+          paused = true;
+          console.log("reading");
+          process.stdin.resume();
+          await once(process.stdin, "end");
+        }
+        const { value } = await reader.getIssue(ref);
+        const { state, authorship } = value;
+        const own = { teamId, state: { ...state, teamId }, authorship: { ...authorship, connectorInstanceId } };
+        return { ok: true, value: { ...value, ...own } };
+      },
+    }));
+    const [[, submit]] = intakeBindings({ db, servingBuild: "test", source });
+    const start = (commandId) =>
+      submit(caller, { commandId, schemaId: "urn:factory:intake:SubmitIntake:1", payload: { ticketRef: "EX-1" } }, { projectId });
+    console.log(JSON.stringify([await start("early"), await start("again")]));
+    await db.close();
+  `;
+  const input = JSON.stringify({ caller: login.value, projectId });
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", code, input], {
+    cwd: new URL("../", import.meta.url),
+    env: process.env,
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  t.after(() => child.kill("SIGKILL"));
+  const closed = once(child, "close");
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (text: string) => {
+    output += text;
+  });
+  await Promise.race([once(child.stdout, "data"), closed]);
+  assert.equal(output, "reading\n");
+  write("project.parallelism.max_sessions: 2");
+  withTracker(file, reference);
+  await run();
+  child.stdin.end();
+  await closed;
+  const [early, again] = JSON.parse(output.slice("reading\n".length));
+  assert.deepEqual(early.decline?.recovery, { variant: "ref", recoveryRef: "project_changed" });
+  assert.equal(again.disposition, "applied", output);
 });
 
 // Nothing but this command prepares a project, so what it stores has to be enough for a first run.
@@ -789,9 +925,9 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
     assert.match(await run(), /is active/);
   }
   write(undefined, "retired_type");
-  assert.match(await refused(), /new projectId/);
+  assert.match(await refused(), /a ticket is still open/);
   write("project.parallelism.max_sessions: 2");
-  assert.match(await refused(), /new projectId/);
+  assert.match(await refused(), /a ticket is still open/);
   assert.deepEqual(await rows(projectId), kept);
   // An update of the factory can change how it starts Claude. Nobody changed the model then, so it isn't blamed.
   write();

@@ -82,6 +82,7 @@ const FAMILIES = [
   "operation_",
   "ship_plan_",
   "plan_rejected_",
+  "program_mismatch:",
   "route_to_",
   "unknown_frame:",
 ] as const;

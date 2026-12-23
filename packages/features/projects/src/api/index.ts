@@ -1,15 +1,15 @@
 import {
   checkRules,
-  settingsKeyMeta,
   validateId,
   validateProjectConfiguration,
   validateProjectId,
   validateSettingsPatchForProject,
 } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import { diff, type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
+import { type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
 import { isMap, isNode, isScalar } from "yaml";
 import { criticalPathsOf, mapping, readProjectYaml } from "../project-yaml.ts";
+import { gatedChanges } from "../store.ts";
 
 export {
   githubRepository,
@@ -21,6 +21,7 @@ export {
   SERVED_TOOLS,
 } from "../release.ts";
 export {
+  checkWorkType,
   type SetupHost,
   type SetupInput,
   SetupRefused,
@@ -113,11 +114,9 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
       ...(reason && "key" in reason ? location(reason.key) : ["settings"]),
     );
   }
-  const ownerProof = diff(before.value, after.value).flatMap(({ path, direction }) => {
-    const gate = settingsKeyMeta[path.key].widenGate;
-    if (gate === "none" || direction === "tighten") return [];
+  const ownerProof = gatedChanges(before.value, after.value).map(({ path, gate }) => {
     const source = "member" in path ? ["settings", path.key, path.member] : location(path.key);
-    return [{ ...path, gate, line: line(...source) }];
+    return { ...path, gate, line: line(...source) };
   });
   return ok({
     projectId,

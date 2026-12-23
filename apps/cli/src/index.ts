@@ -49,7 +49,13 @@ export type Outcome =
       readonly projects?: readonly string[] | undefined;
     }
   | { readonly status: "usage"; readonly message: string }
-  | { readonly status: "pending" | "unknown"; readonly commandId: string };
+  | { readonly status: "pending"; readonly commandId: string }
+  | {
+      readonly status: "unknown";
+      readonly commandId: string;
+      /** This computer has no record of sending the command to this API. */
+      readonly unsent?: boolean;
+    };
 
 export interface Verb {
   readonly name: string;
@@ -255,12 +261,14 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             break;
           }
           case "unknown": {
-            const { status, commandId } = outcome;
+            const { status, commandId, unsent } = outcome;
             writeLine(
               io.out,
               json
                 ? JSON.stringify({ status, commandId })
-                : `the outcome is unknown, the command may not have arrived; check with "${commandLine(undefined, "command", commandId)}", or send the same command again with the same ID.`,
+                : unsent
+                  ? `No command with ID ${commandId} was sent from this computer to this API. Check the ID, FACTORY_API_URL and FACTORY_STATE_DIR.`
+                  : `the outcome is unknown, the command may not have arrived; check with "${commandLine(undefined, "command", commandId)}", or send the same command again with the same ID.`,
             );
             break;
           }

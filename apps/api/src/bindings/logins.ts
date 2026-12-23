@@ -8,6 +8,8 @@ export const clientAuth = logins.clientAuth;
 const messages: Record<LoginError["code"], string> = {
   locked:
     "Login store locked by another command. Remove the .writer folder in FACTORY_LOGIN_ROOT only if no login command is running.",
+  folder: "FACTORY_LOGIN_ROOT must be an absolute folder of this user with mode 0700, without links.",
+  none: "No login exists yet. Create one with: login create <device>",
   store: "Login store is damaged or missing.",
   clock: "Cannot issue a login. Check the system clock.",
   name: "Invalid login name.",
