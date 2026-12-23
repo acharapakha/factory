@@ -1,0 +1,240 @@
+import { isDeepStrictEqual } from "node:util";
+import * as C from "@acharapakha/factory-contracts";
+import { digest, sortSet, verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
+import type { ProjectContext } from "../bindings.ts";
+import * as sql from "../statements/assemblies.ts";
+import type { Tx } from "../transaction.ts";
+import { repository } from "./activity.ts";
+import { conflict, invalid, stale, superseded } from "./refusal.ts";
+import { assertFence, bytes, execution, isLive, json, reserved } from "./runs.ts";
+
+type Assembly = { assembly: C.SessionAssembly; content: C.LaunchContent; snapshotId: string };
+function receiptFor(request: C.AssemblyRequest, { assembly: a, content, snapshotId }: Assembly): C.AssemblyReceipt {
+  const { projectId, assignmentId, sessionId, provider, fence } = request;
+  if (
+    !C.validateId(snapshotId) ||
+    !C.validateSessionAssembly(a) ||
+    C.checkRules(a).length ||
+    a.projectId !== projectId ||
+    a.itemId !== request.itemId ||
+    a.traversalId !== request.traversalId ||
+    a.assignmentId !== assignmentId ||
+    a.runId !== fence.runId ||
+    a.sessionId !== sessionId ||
+    a.provider !== provider ||
+    a.profileId !== request.profileId ||
+    a.runtimeManifestRef !== request.runtimeManifestRef ||
+    (!request.resumeFromDigest && a.attemptId !== fence.attemptId) ||
+    !C.validateLaunchContent(content) ||
+    content.sandboxImageDigest !== a.sandboxImageDigest ||
+    !isDeepStrictEqual(sortSet(content.skills.map((s) => s.digest)), sortSet(a.skillDigests))
+  )
+    invalid("assembly");
+  const assemblyDigest = digest(
+    json({
+      ...a,
+      toolSchemaRefs: sortSet(a.toolSchemaRefs),
+      skillDigests: sortSet(a.skillDigests),
+      toolDigests: sortSet(a.toolDigests),
+    }),
+  );
+  if (request.resumeFromDigest && request.resumeFromDigest !== assemblyDigest) conflict();
+  return {
+    projectId,
+    assignmentId,
+    sessionId,
+    provider,
+    ...fence,
+    assemblyDigest,
+    launchContentDigest: digest(json(content)),
+    authorityCeilingRef: a.authorityCeilingRef,
+  };
+}
+
+export async function recordAssembly(
+  ctx: ProjectContext,
+  input: C.AssemblyRequest,
+  decision: Assembly | C.AssemblyRefusal,
+) {
+  const request = structuredClone(input);
+  const data = structuredClone(decision);
+  if (!C.validateAssemblyRequest(request) || request.projectId !== ctx.projectId) superseded();
+  const { projectId, itemId, traversalId, assignmentId, fence, provider, sessionId } = request;
+  return repository(ctx).run(async (tx) => {
+    await assertFence(tx, fence, true);
+    const [prior] = await tx.query(sql.result, ...execution(fence));
+    const result = "refused" in data ? data : receiptFor(request, data);
+    if (!C.validateAssemblyReceipt(result) && !C.validateAssemblyRefusal(result))
+      throw new Error("Invalid assembly result");
+    if (prior) {
+      if (!isDeepStrictEqual(prior.request, request) || !isDeepStrictEqual(prior.result, result)) conflict();
+      if ("assembly" in data && !isDeepStrictEqual((await tx.query(sql.session, sessionId))[0], data)) conflict();
+      return prior.result;
+    }
+    const [manifest] = await tx.query(sql.activeItem, itemId, traversalId);
+    // A traversal the item has left never becomes active again. Another manifest needs a new selection.
+    if (manifest === undefined) superseded("STALE_TRAVERSAL");
+    if ("assembly" in data && manifest !== data.assembly.itemManifestRef) stale("item manifest");
+    const identity = [fence.runId, itemId, traversalId, assignmentId, provider] as const;
+    await tx.query(sql.saveRun, projectId, ...identity);
+    if (!(await tx.query(sql.matchingRun, ...identity))[0]) conflict();
+    if ("assembly" in data && "assemblyDigest" in result) {
+      if (request.resumeFromDigest) {
+        const [original] = await tx.query(sql.session, sessionId);
+        if (!original || !isDeepStrictEqual(original, data) || original.assembly.attemptId === fence.attemptId)
+          conflict();
+      } else if (
+        !(
+          await tx.query(
+            sql.saveAssembly,
+            projectId,
+            sessionId,
+            ...execution(fence),
+            data.snapshotId,
+            bytes(result.assemblyDigest),
+            JSON.stringify(data.assembly),
+            JSON.stringify(data.content),
+            data.assembly.machineId,
+          )
+        )[0]
+      )
+        conflict();
+    }
+    await tx.query(
+      sql.saveResult,
+      projectId,
+      ...execution(fence),
+      "refused" in result ? null : sessionId,
+      "refused" in result ? null : bytes(result.assemblyDigest),
+      JSON.stringify(request),
+      JSON.stringify(result),
+    );
+    return result;
+  });
+}
+
+async function stored(tx: Tx, fence: C.Fence) {
+  const [row] = await tx.query(sql.result, ...execution(fence));
+  if (!row || "refused" in row.result) return undefined;
+  const { result: receipt, request } = row;
+  const [session] = await tx.query(sql.session, receipt.sessionId);
+  const content = verifyLaunchContent(receipt, session?.content);
+  if (!session || !content) conflict();
+  return { receipt, request, content, assembly: session.assembly };
+}
+async function launch(tx: Tx, project: string, receipt: C.AssemblyReceipt) {
+  if (!C.validateAssemblyReceipt(receipt) || receipt.projectId !== project) superseded();
+  const { runId, generation, attemptId } = receipt;
+  const fence = { runId, generation, attemptId };
+  await assertFence(tx, fence);
+  const found = await stored(tx, fence);
+  if (!found || !isDeepStrictEqual(found.receipt, receipt)) conflict();
+  return found;
+}
+/**
+ * What the live fence was launched with. A resumed session keeps its first assembly, so `assembly.attemptId` here
+ * names the current attempt. `receipt.assemblyDigest` stays the digest of the stored assembly.
+ */
+export async function readLaunchBinding(ctx: ProjectContext, input: C.Fence) {
+  const fence = structuredClone(input);
+  return repository(ctx).run(async (tx) => {
+    await assertFence(tx, fence);
+    const found = (await stored(tx, fence)) ?? invalid("the attempt has no assembly");
+    return { ...found, assembly: { ...found.assembly, attemptId: fence.attemptId } };
+  });
+}
+export function readLaunchContent(ctx: ProjectContext, receipt: C.AssemblyReceipt) {
+  const input = structuredClone(receipt);
+  return repository(ctx).run(async (tx) => (await launch(tx, ctx.projectId, input)).content);
+}
+export function bindRunToken(ctx: ProjectContext, input: C.BindRunTokenRequest, expiresAt: string) {
+  const request = structuredClone(input);
+  return repository(ctx).run(async (tx) => {
+    if (!C.validateBindRunTokenRequest(request) || request.projectId !== ctx.projectId || !C.validateInstant(expiresAt))
+      superseded();
+    const [outcome] = await tx.query(
+      sql.bind,
+      ...execution(request.fence),
+      bytes(request.assemblyDigest),
+      bytes(request.tokenHash),
+      expiresAt,
+    );
+    if (outcome === "attempt_superseded") superseded();
+    if (outcome !== "bound") conflict();
+    return request.fence;
+  });
+}
+/** Changes nothing. A miss is `unbound`, so a host can ask again while the bind is in flight. */
+export async function checkRunTokenBinding(
+  ctx: ProjectContext,
+  input: C.BindRunTokenRequest,
+): Promise<"bound" | "unbound" | "attempt_superseded"> {
+  const request = structuredClone(input);
+  if (!C.validateBindRunTokenRequest(request) || request.projectId !== ctx.projectId) invalid("token binding");
+  const { projectId, fence, assemblyDigest, tokenHash } = request;
+  return repository(ctx).run(async (tx) => {
+    if (!(await isLive(tx, fence))) return "attempt_superseded";
+    const [found] = await tx.query(sql.lookupToken, bytes(tokenHash));
+    if (!found) return "unbound";
+    const { expiresAt: _, ...binding } = found;
+    return isDeepStrictEqual(binding, { projectId, fence, assemblyDigest }) ? "bound" : "unbound";
+  });
+}
+export async function recordTranscript(
+  ctx: ProjectContext,
+  input: C.AssemblyReceipt,
+  transcriptId: string,
+  artifactRef: string,
+  retainedUntil: string,
+) {
+  const receipt = structuredClone(input);
+  if (!C.validateId(transcriptId) || !C.validateId(artifactRef) || !C.validateInstant(retainedUntil))
+    invalid("transcript");
+  return repository(ctx).run(async (tx) => {
+    await launch(tx, ctx.projectId, receipt);
+    const fields = [transcriptId, receipt.sessionId, artifactRef, retainedUntil] as const;
+    if (
+      !(await tx.query(sql.insertTranscript, ctx.projectId, ...fields))[0] &&
+      !(await tx.query(sql.sameTranscript, ...fields))[0]
+    )
+      conflict();
+    return transcriptId;
+  });
+}
+/** A recovered turn can have no assembly of its own. The newest one in its lineage then names the workspace. */
+export async function recordChangeSummary(ctx: ProjectContext, input: C.BatchRequest, value: C.ChangeSummary) {
+  const turn = structuredClone(input);
+  const summary = structuredClone(value);
+  if (!C.validateBatchRequest(turn)) invalid("turn");
+  if (!C.validateChangeSummary(summary) || C.checkRules(summary).length || !C.validateId(summary.headRevision))
+    invalid("change summary");
+  return repository(ctx).run(async (tx) => {
+    const { lineage } = await reserved(tx, ctx.projectId, turn.logicalTurn, turn.fence, { shared: true, sealed: true });
+    let found: Awaited<ReturnType<typeof stored>>;
+    for (const fence of lineage.toReversed()) {
+      found = await stored(tx, fence);
+      if (found) break;
+    }
+    if (!found) invalid("the turn has no assembly");
+    const { request, content } = found;
+    if (
+      !content.workspace ||
+      content.workspace.repository !== summary.repository ||
+      content.workspace.baseRevision !== summary.baseRevision ||
+      (await tx.query(sql.activeItem, request.itemId, request.traversalId))[0] === undefined
+    )
+      stale("STALE_BASE");
+    const hash = digest(json(summary));
+    const fields = [request.itemId, summary.headRevision, bytes(hash)] as const;
+    if (
+      !(await tx.query(sql.insertSummary, ctx.projectId, ...fields, JSON.stringify(summary)))[0] &&
+      !(await tx.query(sql.sameSummary, ...fields))[0]
+    )
+      conflict();
+    return hash;
+  });
+}
+export async function readChangeSummary(ctx: ProjectContext, itemId: string, headRevision: string) {
+  if (!C.validateItemId(itemId) || !C.validateId(headRevision)) invalid("summary identity");
+  return repository(ctx).run(async (tx) => (await tx.query(sql.summary, itemId, headRevision))[0]);
+}

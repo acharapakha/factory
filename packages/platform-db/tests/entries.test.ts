@@ -9,20 +9,66 @@ test("no package entry opens a transaction", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.deepEqual(manifest.exports, { ".": "./src/index.ts", "./migrate": "./src/migrate.ts" });
   assert.deepEqual(Object.keys(root), [
+    "StorageError",
+    "StorageRefusal",
+    "TransactionError",
+    "abandonTurn",
     "acceptCommand",
+    "admitCapacitySlot",
+    "bindBatch",
+    "bindRunToken",
+    "checkRunTokenBinding",
+    "commitTurn",
+    "effectTransaction",
+    "fenceAttempt",
+    "keepShipRecord",
     "listCitations",
     "listPositions",
+    "listRelayProblems",
     "openRepositories",
+    "pollRelay",
+    "readApproval",
+    "readBinding",
+    "readCapacityPools",
+    "readChangeSummary",
+    "readEffect",
     "readItem",
+    "readItemManifest",
+    "readLaunchBinding",
+    "readLaunchContent",
     "readLedger",
+    "readMailbox",
+    "readReleaseReceipt",
+    "readRunState",
+    "readRuntimeProfile",
     "readSettingsLayer",
     "readStageOutputs",
+    "readStageRuntime",
+    "readTogether",
+    "readTurn",
     "readiness",
     "recordActivity",
+    "recordApproval",
+    "recordAssembly",
+    "recordCapacityPool",
+    "recordChangeSummary",
     "recordCitation",
+    "recordItemManifest",
     "recordItemTransition",
+    "recordRunTransition",
+    "recordRuntimeRelease",
     "recordSettingsLayer",
     "recordSnapshot",
+    "recordStageRuntime",
+    "recordTranscript",
+    "redirectDelivery",
+    "relayOnce",
+    "releaseCapacitySlot",
+    "reserveTurn",
+    "revokeRuntimeRelease",
+    "scanMailbox",
+    "stageMessage",
+    "stepUpStore",
   ]);
   assert.deepEqual(Object.keys(migrate), ["migrationPlan"]);
 });
@@ -37,7 +83,7 @@ test("only statement modules declare SQL and only the live suite uses the proof 
     if (!path.endsWith(".ts") || path === "tests/entries.test.ts") continue;
     const source = readFileSync(new URL(path, base), "utf8");
     if (/["'][^"']*\/declare\.ts["']/.test(source)) {
-      assert.match(path, /^src\/statements\/(core|delivery|evidence|settings|items|citations|ledger)\.ts$/);
+      assert.match(path, /^src\/statements\/[a-z-]+\.ts$/);
       declarations.push(path);
     }
     if (source.replace(/export \{[^}]*\} from "\.\/declare\.ts";/g, "").includes("declareForLiveProofOnly"))

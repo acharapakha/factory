@@ -1,11 +1,15 @@
 import {
   type ActorRef,
   type ClientPrincipal,
+  type Digest,
   validateClientPrincipal,
+  validateDigest,
   validateId,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { err } from "@acharapakha/factory-contracts/kernel";
+import { StorageRefusal, TransactionError } from "../errors.ts";
+import { lookupToken } from "../statements/assemblies.ts";
 import {
   advance,
   claimActivity,
@@ -18,15 +22,20 @@ import {
 import { consume } from "../statements/delivery.ts";
 import { ledgerPage } from "../statements/evidence.ts";
 import { openStore, type ProjectContext } from "../store.ts";
-import { type Options, type ProjectTx, TransactionError, type Tx } from "../transaction.ts";
+import type { Options, ProjectTx, Tx } from "../transaction.ts";
 import { type Artifact, appendEntries, type LedgerEntry, labelCursor, raise } from "./evidence.ts";
 import { enqueueIntent, type Intent } from "./outbox.ts";
+import { conflict, invalid } from "./refusal.ts";
 
 interface Repository {
   ownerChannel: string | undefined;
   actor: ActorRef;
   principalScopeId: string | undefined;
   run<T>(write: (tx: ProjectTx) => Promise<T>): Promise<T>;
+  /** Read-only, with every read on the same commit. */
+  snapshot<T>(read: (tx: Tx) => Promise<T>): Promise<T>;
+  /** As `run`, with every read on the same commit. A row committed by another since then gives `conflict`. */
+  runOnSnapshot<T>(write: (tx: Tx) => Promise<T>): Promise<T>;
 }
 const issued = new WeakMap<ProjectContext, Repository>();
 export function repository(ctx: ProjectContext) {
@@ -39,6 +48,11 @@ export function openRepositories(options: Options) {
   const store = openStore(options);
   return {
     close: store.close,
+    /** Before a project is known. Recheck the live fence with `checkRunTokenBinding` in the scope it names. */
+    lookupRunToken: async (tokenHash: Digest) =>
+      validateDigest(tokenHash)
+        ? (await store.withMachineTx((tx) => tx.query(lookupToken, Buffer.from(tokenHash.slice(7), "hex"))))[0]
+        : undefined,
     async resolveScope(principal: ActorRef | ClientPrincipal, ref: string) {
       if (!principal || typeof principal !== "object") return err("not_found" as const);
       const identity = structuredClone(principal);
@@ -53,6 +67,8 @@ export function openRepositories(options: Options) {
           actor,
           principalScopeId: client?.principalScopeId,
           run: (fn) => store.withProjectTx(context, fn),
+          snapshot: (fn) => store.withProjectTx(context, fn, "read"),
+          runOnSnapshot: (fn) => store.withProjectTx(context, fn, "write"),
         });
       }
       return scope;
@@ -63,9 +79,9 @@ export async function listPositions(ctx: ProjectContext) {
   return repository(ctx).run((tx) => tx.query(positions));
 }
 
-async function page(tx: Tx, after: number, limit: number) {
+export async function page(tx: Tx, after: number, limit: number) {
   if (!Number.isSafeInteger(after) || after < 0 || !Number.isInteger(limit) || limit < 1 || limit > 100)
-    throw new Error("Invalid ledger page");
+    invalid("Invalid ledger page");
   return tx.query(ledgerPage, after, limit);
 }
 
@@ -75,7 +91,7 @@ export function readLedger(ctx: ProjectContext, after: number, limit: number) {
 
 // PostgreSQL text and jsonb cannot represent NUL, including in an object key.
 export function rejectNul(value: unknown) {
-  if (typeof value === "string" && value.includes("\0")) throw new Error("INVALID_NUL");
+  if (typeof value === "string" && value.includes("\0")) invalid("INVALID_NUL");
   if (value && typeof value === "object") {
     for (const [key, item] of Object.entries(value)) {
       rejectNul(key);
@@ -148,8 +164,27 @@ async function assignPositions(tx: Tx, project: string, events: Emitted) {
   }
 }
 
+/** Refuses area work after the labels are locked, so a row that the area locks is always locked before them. */
+function areaFirst(tx: Tx) {
+  let labels = false;
+  const mark = <A extends readonly unknown[], R>(call: (...args: A) => R) => {
+    return (...args: A) => {
+      labels = true;
+      return call(...args);
+    };
+  };
+  const area: Tx = {
+    query: (statement, ...values) =>
+      labels ? Promise.reject(new StorageRefusal("lock_order", "area after labels")) : tx.query(statement, ...values),
+  };
+  return { area, mark };
+}
+
 // Only repository modules bind operations. The package entry exports the resulting functions.
-export function recordActivityWith<Area extends object>(bind: (tx: Tx, projectId: string) => Area) {
+export function recordActivityWith<Area extends object>(
+  bind: (tx: Tx, projectId: string) => Area,
+  lockOrder: "any" | "area_first" = "any",
+) {
   return async function recordActivity(
     ctx: ProjectContext,
     request: Request,
@@ -175,12 +210,18 @@ export function recordActivityWith<Area extends object>(bind: (tx: Tx, projectId
         // A concurrent insert waits. READ COMMITTED gives the second lookup a fresh snapshot.
         const stored = prior ?? (await lookup());
         if (!stored) throw new Error("Activity result missing");
-        if (stored.operation !== operation || stored.digest !== hash) throw new Error("IDEMPOTENCY_CONFLICT");
+        if (stored.operation !== operation || stored.digest !== hash) conflict();
         return stored.result;
       }
       const output = await tx.duringWrite((scoped) => {
-        const area = Object.freeze(bind(scoped, project));
-        return write(Object.freeze({ ...operations(scoped, project), area }));
+        const ops = operations(scoped, project);
+        if (lockOrder === "any") return write(Object.freeze({ ...ops, area: Object.freeze(bind(scoped, project)) }));
+        const order = areaFirst(scoped);
+        const area = Object.freeze(bind(order.area, project));
+        const labelCursor = order.mark(ops.labelCursor);
+        return write(
+          Object.freeze({ ...ops, labelCursor, raiseContextLabels: order.mark(ops.raiseContextLabels), area }),
+        );
       });
       const batch = structuredClone(output);
       rejectNul(batch);

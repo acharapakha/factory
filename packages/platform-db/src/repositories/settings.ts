@@ -5,6 +5,7 @@ import { instanceProject } from "../directory.ts";
 import * as sql from "../statements/settings.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
+import { invalid } from "./refusal.ts";
 
 const validators = {
   machine: C.validateSettingsPatchForMachine,
@@ -20,7 +21,7 @@ interface Identity {
   workflowId: string;
   effectSeq: number;
 }
-interface Source {
+export interface Source {
   layer: Layer;
   subjectId: string;
 }
@@ -30,6 +31,8 @@ export interface SettingsLayerRevision extends Source {
   hash: C.Digest;
 }
 const bytes = (hash: C.Digest) => Buffer.from(hash.slice(7), "hex");
+export const snapshotId = ({ projectId, machineId, revision }: C.SettingsSnapshot) =>
+  digest({ project: projectId, machine: machineId, revision });
 const machineKey = (id: string) => bytes(digestBytes(Buffer.from(id)));
 
 function checkLayer(layer: Layer, values: unknown): asserts values is Partial<C.SettingsValues> {
@@ -45,7 +48,7 @@ function checkLayer(layer: Layer, values: unknown): asserts values is Partial<C.
     throw new Error("Invalid settings layer");
 }
 
-async function latest(
+export async function latest(
   tx: Tx,
   project: string,
   { layer, subjectId }: Source,
@@ -55,7 +58,7 @@ async function latest(
     !Object.hasOwn(validators, layer) ||
     (layer === "machine" || layer === "user") !== (project === instanceProject)
   )
-    throw new Error("Invalid settings scope");
+    invalid("Invalid settings scope");
   const [row] =
     layer === "machine"
       ? await tx.query(sql.latestMachine, subjectId)
@@ -133,7 +136,7 @@ const activity = recordActivityWith((tx, project) => ({
       resolvedAt,
     };
     if (!C.validateSettingsSnapshot(snapshot)) throw new Error("Invalid settings snapshot");
-    const id = digest({ project, machine, revision });
+    const id = snapshotId(snapshot);
     await tx.query(
       sql.insertSnapshot,
       project,

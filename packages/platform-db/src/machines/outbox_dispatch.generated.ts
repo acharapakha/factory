@@ -15,6 +15,8 @@ export const OUTBOX_DISPATCH_EVENTS = [
   "contract_validation_failed",
   "stale",
   "target_rejected",
+  "consumer_declined",
+  "retry_exhausted",
 ] as const;
 export const OUTBOX_DISPATCH_GUARDS = [] as const;
 
@@ -26,7 +28,9 @@ export type OutboxDispatchTransitionId =
   | "pending.duplicate_rejected.delivered"
   | "pending.contract_validation_failed.dead"
   | "pending.stale.pending"
-  | "pending.target_rejected.delivered";
+  | "pending.target_rejected.dead"
+  | "pending.consumer_declined.delivered"
+  | "pending.retry_exhausted.dead";
 
 export const OUTBOX_DISPATCH_INITIAL = "pending" satisfies OutboxDispatchTag;
 
@@ -65,7 +69,13 @@ export function outboxDispatchStep(
         return { id: "pending.stale.pending", to: "pending" };
       }
       if (type === "target_rejected") {
-        return { id: "pending.target_rejected.delivered", to: "delivered" };
+        return { id: "pending.target_rejected.dead", to: "dead" };
+      }
+      if (type === "consumer_declined") {
+        return { id: "pending.consumer_declined.delivered", to: "delivered" };
+      }
+      if (type === "retry_exhausted") {
+        return { id: "pending.retry_exhausted.dead", to: "dead" };
       }
       return null;
     default:

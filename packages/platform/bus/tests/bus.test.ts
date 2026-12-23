@@ -11,11 +11,12 @@ const [first, second] = aProjectPair().map(({ turn }) => createAccount(turn.proj
 assert.ok(first && second);
 
 /** Speaks enough of the protocol to confirm an account. It enforces nothing, so refusals come from the bus. */
-async function permissiveBroker(t: TestContext, account: string) {
+async function permissiveBroker(t: TestContext, account: string, onPublish?: () => void) {
   const info = (fields: object) => `INFO ${JSON.stringify({ version: "2.15.4", max_payload: 1024, ...fields })}\r\n`;
   const server = createServer((socket) => {
     socket.on("error", () => {}).write(info({ nonce: "nonce" }));
     socket.on("data", (data) => {
+      if (data.toString().includes("PUB wake.")) onPublish?.();
       for (const _ of data.toString().matchAll(/^PING\r\n/gm))
         socket.write(`PONG\r\n${info({ remote_account: account })}`);
     });
@@ -45,7 +46,7 @@ test("rejects topics outside the signed credential", async (t) => {
   const reader = await connectBus({ servers, ...(await issueCredentials(first, "api", [topic])) });
   const publisher = await connectBus({ servers, ...(await issueCredentials(first, "worker", [topic])) });
   t.after(() => Promise.all([reader.drain(), publisher.drain()]));
-  await assert.rejects(reader.publishWake(topic), /Wake topic not permitted/);
+  await assert.rejects(reader.publishWake(topic), { message: "Wake topic not permitted", nonRetryable: true });
   await assert.rejects(publisher.publishWake("lease.denied"), /Wake topic not permitted/);
   await assert.rejects(
     reader.subscribeWake("lease.*", () => {}),
@@ -59,4 +60,28 @@ test("draining twice succeeds", async (t) => {
   const bus = await connectBus({ servers, ...(await issueCredentials(first, "api", [topic])) });
   await Promise.all([bus.drain(), bus.drain()]);
   await bus.drain();
+});
+
+// A cancelled flush must not be reported as broker confirmation.
+test("wake publishing observes cancellation before sending and during the flush", async (t) => {
+  const controller = new AbortController();
+  let publishes = 0;
+  const servers = await permissiveBroker(t, first.account.account, () => {
+    publishes++;
+    controller.abort();
+  });
+  const config = await issueCredentials(first, "worker", [topic]);
+  const bus = await connectBus({ servers, ...config });
+  t.after(() => bus.drain());
+  await assert.rejects(bus.publishWake(topic, "event", controller.signal), { name: "AbortError" });
+  await assert.rejects(bus.publishWake(topic, "event", controller.signal), { name: "AbortError" });
+  assert.equal(publishes, 1);
+});
+
+test("bus reports its provisioned project", async (t) => {
+  const servers = await permissiveBroker(t, first.account.account);
+  const config = await issueCredentials(first, "worker", [topic]);
+  const bus = await connectBus({ servers, ...config });
+  t.after(() => bus.drain());
+  assert.equal(bus.projectId, config.identity.projectId);
 });

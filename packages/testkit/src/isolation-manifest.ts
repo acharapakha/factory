@@ -32,6 +32,8 @@ export const required = [
   "item facts rebuild the route, lineage and edge counts within each project",
   "item writers serialize revisions and reject wait cycles",
   "owner citations require the authenticated channel and list only local rows",
+  "runtime releases pin manifests and stage runtimes, refuse revoked releases and block change while items are open",
+  "capacity slots serialize polls and withdrawals, preserve host affinity and require the original fence",
 ];
 
 export const unverified = [
@@ -43,3 +45,34 @@ export const unverified = [
   "Scoped search and resource leasing, telemetry canaries and secret scanning",
   "Quarantine and rebuild visibility, remediation and restore before admission",
 ];
+
+required.push(
+  "approval waiters and successors stay with one item and project",
+  "one owner session may spend a matching approval proof once before expiry",
+  "approval storage locks in one order and lets one of two racing decisions win",
+  "reads inside an effect transaction and in one snapshot see one state",
+  "step-up survives restart and refuses a regressing database clock",
+  "step-up conformance: PostgreSQL",
+  "approval reservations serialize per step and settle only on definite results",
+  "relay skips locks, polls missed wakes and fences expired claims",
+  "relay isolates dead contracts and requires evidence before retrying",
+  "relay recovers consumer results and commits receipts with delivery",
+);
+
+// Promote the session cases together so a partial run cannot certify this group.
+required.push(
+  "assemblies pin run identity, launch content and per-head change summaries",
+  "both token callers lose the binding on a fence bump or expiry",
+  "one reservation wins and native adoption and cleanup preserve its number",
+  "a sealed checkpoint survives attempt replacement without a second launch",
+  "checkpoint replay, publication and delivery acknowledgement are atomic",
+  "run facts follow the machine and compare the prior state before assembly",
+  "a concurrent fence bump admits no partial or late checkpoint",
+  "a repeated turn write after a lost commit reply finds the first one",
+  "an abandoned turn gives its mail back to the next one and ends its staged rows",
+  "a run transition is decided on the locked state, repeats by request and inherits raised labels",
+);
+const sessionProof = unverified.indexOf(
+  "Live run-token lookup and fencing, checkpoint races and activity crash recovery",
+);
+if (sessionProof >= 0) unverified.splice(sessionProof, 1);

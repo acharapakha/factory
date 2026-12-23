@@ -1,0 +1,288 @@
+import { isDeepStrictEqual } from "node:util";
+import {
+  type AdmissionScope,
+  type ItemManifest,
+  type ResolutionScope,
+  type RuntimeManifest,
+  type RuntimeResolution,
+  type StageRuntime,
+  validateContract,
+  validateId,
+  validateInstant,
+  validateItemId,
+  validateRuntimeResolution,
+} from "@acharapakha/factory-contracts";
+import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import type { ProjectContext } from "../bindings.ts";
+import * as sql from "../statements/releases.ts";
+import type { Tx } from "../transaction.ts";
+import { recordActivityWith, rejectNul, repository } from "./activity.ts";
+import { labelCursor } from "./evidence.ts";
+
+type Identity = { workflowId: string; effectSeq: number };
+export interface RuntimeReleaseInput {
+  releaseId: string;
+  manifest: RuntimeManifest;
+  compatibilityEvidenceRef: string;
+  createdAt: string;
+}
+
+export interface RuntimeReleaseRecord {
+  releaseId: string;
+  manifestId: string;
+  revision: number;
+}
+
+export interface StageRuntimePinOptions {
+  stageRuntimeRef: string;
+  settingsSnapshotRef: string;
+  pinnedAt: string;
+}
+
+export type RuntimeProfile = RuntimeManifest["profiles"][number];
+
+async function liveRelease(tx: Tx, releaseId: string) {
+  const [release] = await tx.query(sql.release, releaseId, null);
+  if (!release) throw new Error("Unknown runtime release");
+  if (release.reason !== null) throw new Error("runtime_revoked");
+  return release;
+}
+
+const activity = recordActivityWith((tx, project) => ({
+  async activate({ releaseId, manifest, compatibilityEvidenceRef, createdAt }: RuntimeReleaseInput) {
+    await labelCursor(tx);
+    const { manifestId } = manifest;
+    const [existing] = await tx.query(sql.release, releaseId, null);
+    if (existing) {
+      if (
+        !isDeepStrictEqual(existing.manifest, manifest) ||
+        existing.compatibilityEvidenceRef !== compatibilityEvidenceRef
+      )
+        throw new Error("IDEMPOTENCY_CONFLICT");
+      if (existing.reason !== null) throw new Error("runtime_revoked");
+    } else {
+      const [inserted] = await tx.query(
+        sql.insertRelease,
+        project,
+        releaseId,
+        manifestId,
+        JSON.stringify(manifest),
+        compatibilityEvidenceRef,
+        createdAt,
+      );
+      if (!inserted) throw new Error("IDEMPOTENCY_CONFLICT");
+    }
+
+    const [active] = await tx.query(sql.active);
+    if (active?.releaseId === releaseId) return { releaseId, manifestId, revision: active.revision };
+    if (active && (await tx.query(sql.hasOpenItem))[0])
+      throw new Error("Changing the active release while items are open is not supported yet");
+    const revision = (active?.revision ?? 0) + 1;
+    await tx.query(sql.activate, project, releaseId, revision, createdAt);
+    return { releaseId, manifestId, revision };
+  },
+  async revoke(releaseId: string, reason: string, revokedAt: string) {
+    await labelCursor(tx);
+    const [existing] = await tx.query(sql.release, releaseId, null);
+    if (!existing) throw new Error("Unknown runtime release");
+    if (existing.reason === null) await tx.query(sql.revoke, project, releaseId, reason, revokedAt);
+    else if (existing.reason !== reason) throw new Error("IDEMPOTENCY_CONFLICT");
+    return true;
+  },
+  async pin(scope: ResolutionScope, options: StageRuntimePinOptions) {
+    const { projectId, itemId, traversalId, itemManifestRef, trigger } = scope;
+    if (trigger.variant === "runtime_revoked") throw new Error("runtime_revoked");
+    if (trigger.variant === "new_eligible_set_promoted") throw new Error("Runtime promotion is not supported yet");
+    await labelCursor(tx);
+    const [item] = await tx.query(sql.item, itemId, null, null);
+    if (!item || item.manifest.manifestId !== itemManifestRef) throw new Error("Unknown item manifest");
+    const release = await liveRelease(tx, item.manifest.admittedReleaseRef);
+    const [prior] = await tx.query(sql.pin, itemId, traversalId);
+    const stageRuntimeRef = prior?.stageRuntimeRef ?? options.stageRuntimeRef;
+    const runtime: StageRuntime = prior?.runtime ?? {
+      projectId,
+      itemId,
+      traversalId,
+      itemManifestRef,
+      runtimeManifestRef: release.manifest.manifestId,
+      selectionRevision: 0,
+      settingsSnapshotRef: options.settingsSnapshotRef,
+      compatibilityEvidenceRef: release.compatibilityEvidenceRef,
+    };
+    if (!prior) {
+      const [inserted] = await tx.query(
+        sql.insertPin,
+        project,
+        itemId,
+        traversalId,
+        stageRuntimeRef,
+        JSON.stringify(runtime),
+        options.pinnedAt,
+      );
+      if (!inserted) throw new Error("IDEMPOTENCY_CONFLICT");
+    }
+    const { runtimeManifestRef, compatibilityEvidenceRef, selectionRevision } = runtime;
+    return { variant: "resolved", stageRuntimeRef, runtimeManifestRef, compatibilityEvidenceRef, selectionRevision };
+  },
+}));
+
+function runtimeJson(value: unknown): value is RuntimeManifest & JsonValue {
+  return validateContract("urn:factory:releases:RuntimeManifest:1", value).ok;
+}
+
+export async function recordRuntimeRelease(
+  ctx: ProjectContext,
+  identity: Identity,
+  value: RuntimeReleaseInput,
+): Promise<RuntimeReleaseRecord> {
+  const input = structuredClone(value);
+  const { releaseId, manifest, compatibilityEvidenceRef, createdAt } = input;
+  if (
+    !validateId(releaseId) ||
+    !runtimeJson(manifest) ||
+    !validateId(compatibilityEvidenceRef) ||
+    !validateInstant(createdAt)
+  )
+    throw new Error("Invalid runtime release");
+  if (manifest.cohort.variant !== "stable") throw new Error("Canary releases are not supported yet");
+  if (!manifest.compatibilityEvidenceRefs.includes(compatibilityEvidenceRef))
+    throw new Error("Compatibility evidence does not belong to runtime manifest");
+  const result = await activity(
+    ctx,
+    {
+      ...identity,
+      operation: "releases.recordRuntimeRelease",
+      input: { releaseId, manifest, compatibilityEvidenceRef },
+    },
+    async ({ area }) => ({ result: await area.activate(input) }),
+  );
+  if (
+    !result ||
+    typeof result !== "object" ||
+    !("revision" in result) ||
+    typeof result.revision !== "number" ||
+    result.releaseId !== releaseId ||
+    result.manifestId !== manifest.manifestId
+  )
+    throw new Error("Invalid stored runtime release");
+  return { releaseId, manifestId: manifest.manifestId, revision: result.revision };
+}
+
+export async function revokeRuntimeRelease(
+  ctx: ProjectContext,
+  identity: Identity,
+  { releaseId, reason, revokedAt }: { releaseId: string; reason: string; revokedAt: string },
+): Promise<{ releaseId: string; revoked: true }> {
+  if (!validateId(releaseId) || !validateId(reason) || !validateInstant(revokedAt))
+    throw new Error("Invalid release revocation");
+  const revoked = await activity(
+    ctx,
+    { ...identity, operation: "releases.revokeRuntimeRelease", input: { releaseId, reason } },
+    async ({ area }) => ({ result: await area.revoke(releaseId, reason, revokedAt) }),
+  );
+  if (revoked !== true) throw new Error("Invalid stored revocation");
+  return { releaseId, revoked };
+}
+
+export async function recordItemManifest(
+  ctx: ProjectContext,
+  scopeInput: AdmissionScope,
+  manifestInput: ItemManifest,
+): Promise<ItemManifest> {
+  const [scope, manifest] = structuredClone([scopeInput, manifestInput] as const);
+  rejectNul(scope);
+  rejectNul(manifest);
+  const { projectId } = ctx;
+  if (
+    !validateContract("urn:factory:releases:AdmissionScope:1", scope, { projectId }).ok ||
+    !validateContract("urn:factory:releases:ItemManifest:1", manifest, { projectId }).ok ||
+    scope.projectId !== projectId ||
+    manifest.projectId !== projectId ||
+    scope.itemId !== manifest.itemId
+  )
+    throw new Error("Invalid item manifest");
+  if (manifest.cohort.variant !== "stable") throw new Error("Canary releases are not supported yet");
+  const hash = digest({ ...scope }).slice(7);
+  return repository(ctx).run(async (tx) => {
+    await labelCursor(tx);
+    const [prior] = await tx.query(sql.item, scope.itemId, scope.admissionId, manifest.manifestId);
+    if (prior) {
+      if (
+        prior.digest !== hash ||
+        !isDeepStrictEqual(prior.manifest, { ...manifest, admittedAt: prior.manifest.admittedAt })
+      )
+        throw new Error("IDEMPOTENCY_CONFLICT");
+      return prior.manifest;
+    }
+    const [active] = await tx.query(sql.active);
+    if (!active) throw new Error("EMPTY_ACTIVE_BINDING");
+    if (active.releaseId !== manifest.admittedReleaseRef)
+      throw new Error("Item manifest release does not match active release");
+    const release = await liveRelease(tx, active.releaseId);
+    if (manifest.pinnedRuntimeRef !== undefined && manifest.pinnedRuntimeRef !== release.manifest.manifestId)
+      throw new Error("Item manifest pin does not match active runtime");
+    const [inserted] = await tx.query(
+      sql.insertItem,
+      projectId,
+      scope.itemId,
+      manifest.manifestId,
+      scope.admissionId,
+      hash,
+      active.releaseId,
+      JSON.stringify(manifest),
+    );
+    if (!inserted) throw new Error("IDEMPOTENCY_CONFLICT");
+    return manifest;
+  });
+}
+
+export async function readItemManifest(ctx: ProjectContext, itemId: string): Promise<ItemManifest | undefined> {
+  if (!validateItemId(itemId)) throw new Error("Invalid item");
+  return repository(ctx).run(async (tx) => (await tx.query(sql.item, itemId, null, null))[0]?.manifest);
+}
+
+export async function recordStageRuntime(
+  ctx: ProjectContext,
+  scopeInput: ResolutionScope,
+  pinInput: StageRuntimePinOptions,
+): Promise<RuntimeResolution> {
+  const [scope, options] = structuredClone([scopeInput, pinInput] as const);
+  if (
+    !validateContract("urn:factory:releases:ResolutionScope:1", scope, { projectId: ctx.projectId }).ok ||
+    scope.projectId !== ctx.projectId ||
+    !validateId(options.stageRuntimeRef) ||
+    !validateId(options.settingsSnapshotRef) ||
+    !validateInstant(options.pinnedAt)
+  )
+    throw new Error("Invalid runtime resolution");
+  const { workflowId, effectSeq } = scope;
+  const result = await activity(
+    ctx,
+    { workflowId, effectSeq, operation: "releases.resolveRuntime.v1", input: { ...scope } },
+    async ({ area }) => ({ result: await area.pin(scope, options) }),
+  );
+  if (!validateRuntimeResolution(result)) throw new Error("Invalid stored runtime resolution");
+  return result;
+}
+
+export async function readStageRuntime(
+  ctx: ProjectContext,
+  itemId: string,
+  traversalId: string,
+): Promise<StageRuntime | undefined> {
+  if (!validateItemId(itemId) || !validateId(traversalId)) throw new Error("Invalid stage runtime key");
+  return repository(ctx).run(async (tx) => (await tx.query(sql.pin, itemId, traversalId))[0]?.runtime);
+}
+
+export async function readRuntimeProfile(
+  ctx: ProjectContext,
+  runtimeManifestRef: string,
+  profileId: string,
+): Promise<RuntimeProfile | undefined> {
+  if (!validateId(runtimeManifestRef) || !validateId(profileId)) throw new Error("Invalid runtime profile query");
+  return repository(ctx).run(async (tx) => {
+    const [release] = await tx.query(sql.release, null, runtimeManifestRef);
+    if (release?.reason) throw new Error("runtime_revoked");
+    return release?.manifest.profiles.find((profile) => profile.profileId === profileId);
+  });
+}

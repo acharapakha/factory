@@ -1,0 +1,132 @@
+import * as C from "@acharapakha/factory-contracts";
+import { declare } from "./declare.ts";
+
+type Execution = [string, number, string];
+export const activeItem = declare<[string, string], string | null>(
+  "callback",
+  `select manifest_id from public.items_projection where item_id=$1 and status='running'
+  and route->-1->>'traversalId'=$2 for share`,
+  (r) => {
+    if (r.manifest_id !== null && !C.validateId(r.manifest_id)) throw new Error("Invalid manifest");
+    return r.manifest_id;
+  },
+);
+export const saveRun = declare<[string, string, string, string, string, string], void>(
+  "callback",
+  "insert into public.runs values ($1,$2,$3,$4,$5,$6) on conflict do nothing",
+  () => {},
+);
+export const matchingRun = declare<[string, string, string, string, string], boolean>(
+  "callback",
+  "select from public.runs where run_id=$1 and item_id=$2 and traversal_id=$3 and assignment_id=$4 and provider=$5",
+  () => true,
+);
+export const saveAssembly = declare<[string, string, ...Execution, string, Buffer, string, string, string], boolean>(
+  "callback",
+  `insert into public.session_assemblies select $1,$2,$3,$4,$5,snapshot_id,$7,$8,$9
+ from public.settings_snapshots where snapshot_id=$6 and machine_id=$10
+ on conflict do nothing returning true`,
+  () => true,
+);
+interface Session {
+  assembly: C.SessionAssembly;
+  content: C.LaunchContent;
+  snapshotId: string;
+}
+export const session = declare<[string], Session>(
+  "callback",
+  `select assembly,v.launch_content,snapshot_id from public.session_assemblies
+ join public.visible_launch_content v using(project_id,session_id) where session_id=$1`,
+  (r) => {
+    if (
+      !C.validateSessionAssembly(r.assembly) ||
+      !C.validateLaunchContent(r.launch_content) ||
+      !C.validateId(r.snapshot_id)
+    )
+      throw new Error("Invalid stored assembly");
+    return { assembly: r.assembly, content: r.launch_content, snapshotId: r.snapshot_id };
+  },
+);
+export const saveResult = declare<[string, ...Execution, string | null, Buffer | null, string, string], void>(
+  "callback",
+  "insert into public.assembly_results values ($1,$2,$3,$4,$5,$6,$7,$8)",
+  () => {},
+);
+export const result = declare<Execution, { request: C.AssemblyRequest; result: C.AssemblyReceipt | C.AssemblyRefusal }>(
+  "callback",
+  "select request,result from public.assembly_results where run_id=$1 and generation=$2 and attempt_id=$3",
+  (r) => {
+    if (
+      !C.validateAssemblyRequest(r.request) ||
+      (!C.validateAssemblyReceipt(r.result) && !C.validateAssemblyRefusal(r.result))
+    )
+      throw new Error("Invalid stored assembly result");
+    return { request: r.request, result: r.result };
+  },
+);
+export const bind = declare<[...Execution, Buffer, Buffer, string], string>(
+  "callback",
+  "select public.bind_run_token($1,$2,$3,$4,$5,$6) as outcome",
+  (r) => {
+    if (typeof r.outcome !== "string") throw new Error("Invalid binding result");
+    return r.outcome;
+  },
+);
+export interface RunToken {
+  projectId: C.ProjectId;
+  fence: C.Fence;
+  assemblyDigest: C.Digest;
+  expiresAt: string;
+}
+export const lookupToken = declare<[Buffer], RunToken | undefined>(
+  "callback",
+  "select auth.lookup_run_token($1) as result",
+  ({ result }) => {
+    if (result === null) return undefined;
+    if (
+      !result ||
+      typeof result !== "object" ||
+      !("projectId" in result && "runId" in result && "attemptId" in result && "generation" in result) ||
+      !("assemblyDigest" in result && "expiresAt" in result)
+    )
+      throw new Error("Invalid token binding");
+    const { projectId, assemblyDigest, expiresAt, runId, attemptId, generation } = result;
+    const fence = { runId, attemptId, generation };
+    if (
+      !C.validateProjectId(projectId) ||
+      !C.validateFence(fence) ||
+      !C.validateDigest(assemblyDigest) ||
+      !C.validateInstant(expiresAt)
+    )
+      throw new Error("Invalid token binding");
+    return { projectId, fence, assemblyDigest, expiresAt };
+  },
+);
+export const insertTranscript = declare<[string, string, string, string, string], boolean>(
+  "callback",
+  "insert into public.transcripts values ($1,$2,$3,$4,$5,null) on conflict do nothing returning true",
+  () => true,
+);
+export const sameTranscript = declare<[string, string, string, string], boolean>(
+  "callback",
+  "select from public.transcripts where transcript_id=$1 and session_id=$2 and artifact_ref=$3 and retained_until=$4",
+  () => true,
+);
+export const insertSummary = declare<[string, string, string, Buffer, string], boolean>(
+  "callback",
+  "insert into public.change_summaries values ($1,$2,$3,$4,$5) on conflict do nothing returning true",
+  () => true,
+);
+export const sameSummary = declare<[string, string, Buffer], boolean>(
+  "callback",
+  "select from public.change_summaries where item_id=$1 and head_revision=$2 and summary_digest=$3",
+  () => true,
+);
+export const summary = declare<[string, string], C.ChangeSummary>(
+  "callback",
+  "select body from public.visible_change_summaries where item_id=$1 and head_revision=$2",
+  (r) => {
+    if (!C.validateChangeSummary(r.body)) throw new Error("Invalid saved summary");
+    return r.body;
+  },
+);
