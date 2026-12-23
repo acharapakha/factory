@@ -84,7 +84,7 @@ function ownPort(connector: CharterFrontMatter, ports: Unit, edge: Edge): boolea
 }
 
 /** Test code anywhere in a unit: a tests folder or a test file. */
-const TEST = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
+export const TEST = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
 
 /** The package a third-party edge reaches, from its resolved path; undefined for anything else. */
 function thirdParty(edge: Edge): string | undefined {

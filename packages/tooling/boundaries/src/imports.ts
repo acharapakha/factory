@@ -69,6 +69,12 @@ const CONFORMANCE = "^packages/ports/src/(|.*/)conformance(/|\\.ts$)";
 const PRIVATE_PROOF = "^packages/platform-db/tests/postgres\\.ts$";
 const PROVED = "^packages/platform-db/src/(admin|bindings|statements)\\.ts$";
 
+/** The `tests-through-entry-points` allowance, for the files a test reaches through helpers. */
+function testMayImport(unit: Unit, test: string, target: string): boolean {
+  if (new RegExp(PRIVATE_PROOF).test(test) && new RegExp(PROVED).test(target)) return true;
+  return targetFiles(unit).some((entry) => new RegExp(entry).test(target));
+}
+
 const isImportRule = (value: string): value is ImportRule => RULES.C3.some((rule) => rule === value);
 
 /** Escapes text for a regular expression. Folder and package names come from the file system and package.json. */
@@ -411,7 +417,16 @@ export async function checkImports(root: string, units: readonly Unit[]): Promis
   return [
     ...imports,
     ...graph,
-    ...checkSources({ root, units, charters, files, imported: runtimeImported(edgesOf(output), units) }),
+    ...checkSources({
+      root,
+      units,
+      charters,
+      files,
+      imported: runtimeImported(edgesOf(output), units),
+      edges: [...edgesOf(output), ...edgesOf(types)],
+      reported,
+      testMayImport,
+    }),
   ];
 }
 

@@ -35,6 +35,8 @@ for (const fixture of [
   "fx-npm-alias-dep",
   "fx-test-internal-beside-proof",
   "fx-test-internal-from-proof",
+  "fx-test-helper-reach",
+  "fx-test-helper-reexport",
   // The import forms and zones C3 must catch, each alone with its rule.
   "fx-domain-to-domain",
   "fx-type-only-feature",
@@ -242,5 +244,7 @@ assert.match(stdout, /^ok {3}ok-input-shapes \[isolated\] C6 alone: passed$/m);
 assert.match(stdout, /^ok {3}ok-client-app \[isolated\] C8 alone: passed$/m);
 // A server app may start a binding by a literal path, and has the three allowed scripts.
 assert.match(stdout, /^ok {3}ok-app-allowed-forms \[isolated\] C8 alone: passed$/m);
+// A helper may use a private file for its own work, as long as it passes no private name on.
+assert.match(stdout, /^ok {3}ok-test-helper-own-use \[isolated\] C3 alone: passed$/m);
 // Every generated function, called with declared names, passes C5.
 assert.match(stdout, /^ok {3}ok-calls-every-kind \[isolated\] C5 alone: passed$/m);
