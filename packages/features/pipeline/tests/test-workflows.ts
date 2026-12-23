@@ -37,6 +37,7 @@ async function run({ runId, profileId, assignmentId }: RunStart): Promise<RunOut
   if (profileId === "moves") return { variant: "superseded", runId, cause: "failover_decided" };
   if (profileId === "breaks") throw ApplicationFailure.nonRetryable("the run broke");
   if (profileId === "shows") throw ApplicationFailure.nonRetryable("shown", "protected_value_shown");
+  if (profileId === "puzzles") throw ApplicationFailure.nonRetryable("unknown", "unknown_frame", "system_mystery");
   if (profileId === "gives_up") return { variant: "failed", runId, cause: "recovery_exhausted" };
   if (profileId === "held") await condition(() => told !== null);
   if (profileId === "lingers") await condition(() => told === "finish");
