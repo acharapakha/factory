@@ -115,6 +115,9 @@ test("a ticket starts once, and only its project sees it", async (t) => {
 
   const status = await owner.getWorkStatus(id);
   assert.deepEqual([status.status, status.revision, status.tasks.variant], ["received", "0", "unknown"]);
+  // Without a time nobody could tell a start of a moment ago from one that no worker takes up.
+  const waited = Date.now() - Date.parse(status.lastTransitionAt ?? "");
+  assert.ok(waited >= 0 && waited < 60_000, status.lastTransitionAt);
   for (const hidden of [
     () => stranger.getWorkStatus(id),
     () => stranger.getCommand("one"),

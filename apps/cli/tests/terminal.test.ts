@@ -72,7 +72,24 @@ test("an action without a revision can still be approved", async (t) => {
 
 // Why: "what is going on, and does somebody have to do something?" is the whole question. The first two lines answer it.
 for (const [scenario, told] of [
-  ["received", "The ticket is accepted. The work on it has not begun yet.\nNext: the factory's worker takes it up."],
+  [
+    "received",
+    "The ticket is accepted. The work on it has not begun yet.\nNext: the factory's worker takes it up. Nobody has to do anything now.\nLast change: ",
+  ],
+  // A worker that is off records nothing, so only the time can tell.
+  [
+    "not-taken-up",
+    "The ticket is accepted. The work on it has not begun yet.\nNext: somebody has to check that the factory's worker runs. The work begins when the worker takes it up.\nLast change: ",
+  ],
+  [
+    "received-before",
+    "The ticket is accepted. The work on it has not begun yet.\nNext: the factory's worker takes it up.\nPull request: ",
+  ],
+  [
+    "run-stopped",
+    "The agent's run on the change was stopped. It doesn't go on by itself.\nNext: somebody has to cancel the item. The factory can't let a stopped run go on yet.\n  End the item now: node apps/cli/src/main.ts cancel item-1\n",
+  ],
+  ["one-asks", "The agent has a question.\nNext: somebody has to answer it."],
   [
     "agent-at-work",
     "An agent is working on the change.\nNext: the factory checks the change and asks for an approval. Nobody has to do anything now.",
@@ -95,7 +112,7 @@ for (const [scenario, told] of [
   ],
   [
     "red-wait",
-    "A check on the pull request failed: unit_test, ci-ok.\nNext: somebody has to run the failed check again at the code host. The factory waits until 2099-01-02 05:04 UTC for that, and merges the change only when all checks are green. If they are not green by 2099-01-02 05:04 UTC, nothing is merged and the item ends.\n  End the item now: node apps/cli/src/main.ts cancel item-1\n",
+    "A check on the pull request failed: unit_test, ci-ok.\nNext: somebody has to run the failed check again at the code host. The factory waits until 2099-01-02 05:04 UTC for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.\n  End the item now: node apps/cli/src/main.ts cancel item-1\n",
   ],
   // The end after a failure and the end of the whole wait come from different moments, an hour or more apart.
   [
@@ -141,15 +158,12 @@ for (const [scenario, told] of [
 }
 
 // Why: a wait of a minute and one of a day look the same without its beginning.
-test("status says since when the present step runs", async (t) => {
+test("status says when the item last changed", async (t) => {
   const { run } = await setup(t, "agent-at-work");
-  assert.match(
-    (await run("status", "item-1")).stdout,
-    /^This step began: \d{4}-\d\d-\d\d \d\d:\d\d UTC, 2 h 5 min ago$/m,
-  );
+  assert.match((await run("status", "item-1")).stdout, /^Last change: \d{4}-\d\d-\d\d \d\d:\d\d UTC, 2 h 5 min ago$/m);
   // The records can lack it. Then nothing is said of it.
-  const { stdout } = await (await setup(t, "received")).run("status", "item-1");
-  assert.doesNotMatch(stdout, /began/);
+  const { stdout } = await (await setup(t, "received-before")).run("status", "item-1");
+  assert.doesNotMatch(stdout, /Last change/);
 });
 
 // Why: the ID and the command are what the owner needs. Both must stand alone to be copied.
@@ -163,8 +177,8 @@ test("status names the waiting approval, since when it waits and how to decide i
   );
   assert.match(stdout, /^ {2}See and approve: node apps\/cli\/src\/main\.ts --project proj-1 approve appr-1$/m);
   assert.match(stdout, /^ {2}Reject: node apps\/cli\/src\/main\.ts --project proj-1 reject appr-1 "<reason>"$/m);
-  // The step began before the approval was asked for.
-  assert.doesNotMatch(stdout, /This step began/);
+  // The time of the approval is the one that counts here.
+  assert.doesNotMatch(stdout, /Last change/);
 });
 
 // Why: another item's approval or a cut list must never pass for "nobody has to do anything".

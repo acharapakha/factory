@@ -1011,7 +1011,10 @@ test("status links the pull request and names what the item waits for and the me
   const since = new Date(Date.now() - 10 * 60_000);
   await record({ attempts: [red], redSince: since.toISOString() });
   assert.equal(await end(), new Date(since.getTime() + 30 * 60_000).toISOString());
-  assert.match(await status(), /^A check on the pull request failed: unit_test\.\nNext: .* The factory waits until /);
+  assert.match(
+    await status(),
+    /^A check on the pull request failed: unit_test\.\nNext: .* The factory waits until .* for a new run to begin\./,
+  );
   await record({ redSince: new Date(Date.now() + 45 * 60_000).toISOString() });
   assert.equal(await end(), ownEnd);
   // The worker is off, so nobody records the end.

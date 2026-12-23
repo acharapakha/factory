@@ -121,6 +121,10 @@ export function terminalFixture(scenario: string) {
   const NOTHING_OPEN = [
     "other-item",
     "received",
+    "not-taken-up",
+    "received-before",
+    "run-stopped",
+    "one-asks",
     "agent-at-work",
     "agent-not-there",
     "shipping",
@@ -152,13 +156,28 @@ export function terminalFixture(scenario: string) {
         const none = { variant: "unknown" };
         const stage = (stageId: string) => ({ stage: { stageId, traversalSeq: 1, state: "unknown" } });
         const run = { runId: "run-1", phase: "in_turn" };
+        const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000 - 5_000).toISOString();
+        // As the service tells them: only a phase in which the run works counts as "running".
+        const tasks = (...runs: { runId: string; phase: string }[]) => ({
+          variant: "known",
+          items: runs.map((each, index) => ({
+            assignmentId: `task-${index + 1}`,
+            state: each.phase === "in_turn" ? "running" : "unknown",
+            run: each,
+          })),
+          omitted: 0,
+        });
         const present: Record<string, object> = {
-          received: { status: "received", stage: undefined, tasks: none, lastTransitionAt: undefined },
+          received: { status: "received", stage: undefined, tasks: none, lastTransitionAt: ago(1) },
+          "not-taken-up": { status: "received", stage: undefined, tasks: none, lastTransitionAt: ago(6) },
+          "received-before": { status: "received", stage: undefined, tasks: none, lastTransitionAt: undefined },
+          "run-stopped": { ...stage("implement"), tasks: tasks({ runId: "run-1", phase: "stopped" }) },
+          "one-asks": { ...stage("implement"), tasks: tasks(run, { runId: "run-2", phase: "awaiting_input" }) },
           "agent-not-there": { ...stage("implement"), tasks: none },
           "agent-at-work": {
             ...stage("implement"),
-            tasks: { variant: "known", items: [{ assignmentId: "task-1", state: "running", run }], omitted: 0 },
-            lastTransitionAt: new Date(Date.now() - 125 * 60_000 - 5_000).toISOString(),
+            tasks: tasks(run),
+            lastTransitionAt: ago(125),
           },
           shipping: { ...stage("ship"), tasks: none },
           "step-under-way": { ...stage("ship"), tasks: none },
