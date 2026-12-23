@@ -34,6 +34,24 @@ test("each published place that names the ticket by code or address is listed on
   );
 });
 
+// Why: a host can show a message in the encoding that the commit declares, and the stored bytes can say something else.
+test("a message is searched in both its forms", () => {
+  const texts = {
+    commits: [
+      { ...commit("a", "fix \u2014EX-12"), declared: { encoding: "SHIFT_JIS", text: "fix \u7ab6\u5fc3X-12" } },
+      { ...commit("b", "fix"), declared: { encoding: "other", text: "EX-12" } },
+      { ...commit("c", "fix"), declared: { encoding: "unknown", text: null } },
+    ],
+    names: [],
+    added: [],
+  };
+  const { ticketNamed } = publishedChange(texts, ticket, quiet);
+  assert.deepEqual(
+    ticketNamed.map(({ name }) => name),
+    ["a", "b"],
+  );
+});
+
 // Why: a warning for another number or word would teach the owner to read past it.
 test("a longer number or word is not the ticket's code", () => {
   const text = "EX-123 HEX-12 EX-1 EX 12 EX-12b";

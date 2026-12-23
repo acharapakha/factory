@@ -3,6 +3,9 @@ import type { StepDispatchRequest, StepDisposition } from "@acharapakha/factory-
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import { operationTransition } from "@acharapakha/factory-domain/effects";
 import {
+  BASE_MOVED,
+  BASE_SHA_MOVED,
+  baseMoved,
   CALL_LEAVES_WITHIN_MS,
   CHECKS_CHANGED,
   CHECKS_NOT_GREEN,
@@ -10,6 +13,8 @@ import {
   type CodeHostResult,
   HOST_REFUSED_MERGE,
   HOST_UNREADABLE,
+  host_unreadable,
+  PR_NOT_OPEN,
 } from "@acharapakha/factory-ports/code-host";
 import {
   awaitedChecks,
@@ -105,6 +110,16 @@ function wait(attempt: Attempt, reason: string) {
   return attempt.answer;
 }
 
+/** The change as it is now, or null when it can't be read just now. That says nothing about the change. */
+async function resolveNow(tx: BrokerTransaction, op: BrokerOperation) {
+  try {
+    return await tx.resolve(op.proposal);
+  } catch (error) {
+    if (error instanceof host_unreadable) return null;
+    throw error;
+  }
+}
+
 async function reserve(
   deps: BrokerDependencies,
   tx: BrokerTransaction,
@@ -146,11 +161,11 @@ async function reserve(
     throw new Refusal("dependencies_not_verified");
   const planned = step(op, stepId);
   if (!key) return refuse("approval_not_usable");
-  const resolved = await tx.resolve(op.proposal);
-  const { mirror, ...source } = resolved;
-  const problem = sourceProblem(deps, resolved);
-  if (!problem && isDeepStrictEqual(op.source, source))
-    attempt.snapshot = await inspect(deps, op.proposal, planStep, resolved, op.verifiedPrNumber ?? source.openPr);
+  const resolved = await resolveNow(tx, op);
+  const { mirror = null, ...source } = resolved ?? {};
+  const problem = resolved && sourceProblem(deps, resolved);
+  if (resolved && !problem && isDeepStrictEqual(op.source, source))
+    attempt.snapshot = await inspect(deps, op.proposal, planStep, resolved, op.verifiedPrNumber ?? resolved.openPr);
 
   const grant = await tx.lockApproval(key.approvalId);
   if (grant?.state.tag !== "approved") return refuse("approval_not_usable");
@@ -159,6 +174,7 @@ async function reserve(
     invalidate(grant, "digest_changed");
     return refuse("digest_changed");
   }
+  if (!resolved) return wait(attempt, HOST_UNREADABLE);
   if (!covers(op, grant, attempt)) return refuse("scope_mismatch");
   if (!attempt.snapshot) {
     invalidate(grant, "target_changed");
@@ -169,7 +185,11 @@ async function reserve(
   const access = await tx.access(request, attempt.snapshot.decision);
   const reason = check(op, attempt, grant, access, attempt.snapshot);
   if (reason && reason === awaitedChecks(attempt.snapshot)) return wait(attempt, reason);
-  if (reason) return refuse(reason);
+  if (reason) {
+    const { live } = attempt.snapshot;
+    const moved = reason === "final_check_reassessment_required" && live && baseMoved(live, op.source.baseRevision);
+    return Object.assign(refuse(reason), moved ? { recoveryRef: BASE_MOVED } : {});
+  }
   const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path);
   // A step has one use. The released one of an earlier attempt is taken again.
   const others = grant.rows.filter((r) => r.stepScopeDigest !== key.stepScopeDigest || r.state !== "released");
@@ -193,17 +213,17 @@ const REJECTIONS = new Set<CodeHostError["kind"]>([
 ]);
 
 /**
- * The host refuses a push whose branch is no longer as expected. If the step was sent before, that is most likely the
- * first push, which landed after all. A probe tells: it adopts the approved commit, and any other one goes to the owner.
+ * A push is refused when its branch is no longer as expected, and a merge when the pull request is closed or the target
+ * branch moved. If the step was sent before, that is most likely the first call, which landed after all. A probe tells:
+ * it adopts the approved commit, and any other one goes to the owner.
  */
-function landedBefore(op: BrokerOperation, stepId: string, refusal: CodeHostError["kind"]) {
+function landedBefore(op: BrokerOperation, stepId: string, refusal: CodeHostError) {
+  if (receipt(op, stepId).attempts <= 1) return false;
   const { action } = step(op, stepId);
-  return (
-    action === "git_push" &&
-    receipt(op, stepId).attempts > 1 &&
-    (refusal === "precondition_failed" || refusal === "conflict")
-  );
+  if (action === "merge") return reasonOf(refusal) === PR_NOT_OPEN || reasonOf(refusal) === BASE_SHA_MOVED;
+  return action === "git_push" && (refusal.kind === "precondition_failed" || refusal.kind === "conflict");
 }
+const reasonOf = (error: CodeHostError) => (error.kind === "precondition_failed" ? error.reason : undefined);
 
 /** The connector's own reasons. They came before anything was sent, so such an attempt isn't counted. */
 const NOT_SENT: ReadonlySet<string> = new Set([HOST_UNREADABLE, CHECKS_NOT_GREEN, CHECKS_CHANGED]);
@@ -222,7 +242,9 @@ async function readAgain(
     op.proposal.steps.find((s) => s.stepId === stepId),
     "unknown_step",
   );
-  const { mirror } = await tx.resolve(op.proposal);
+  const resolved = await resolveNow(tx, op);
+  if (!resolved) return HOST_UNREADABLE;
+  const { mirror } = resolved;
   if (!mirror) return null;
   const prNumber = op.verifiedPrNumber ?? op.source.openPr;
   const current = await inspect(deps, op.proposal, planStep, { ...op.source, mirror }, prNumber);
@@ -298,10 +320,7 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     // A success is kept even when a probe came first: a write that was answered is never repeated.
     if (result?.ok) attempt.receipt = result.value;
     if (!inFlight(op, attempt)) return attempt.answer ?? answer(request, "uncertain");
-    if (
-      !result ||
-      (!result.ok && (!REJECTIONS.has(result.error.kind) || landedBefore(op, stepId, result.error.kind)))
-    ) {
+    if (!result || (!result.ok && (!REJECTIONS.has(result.error.kind) || landedBefore(op, stepId, result.error)))) {
       attempt.reason = result?.error.kind ?? (late ? "sender_held_up" : "connector_exception");
       move(op, stepId, { type: "call_ambiguous" });
       attempt.answer = answer(request, "uncertain");
@@ -310,10 +329,15 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
     if (!result.ok) {
       const { kind } = result.error;
+      if (reasonOf(result.error) === BASE_SHA_MOVED) {
+        const denied = rejectWrite(op, attempt, grant, kind);
+        invalidate(grant, "target_changed");
+        return Object.assign(denied, { recoveryRef: BASE_MOVED });
+      }
       const awaited = await readAgain(deps, tx, op, stepId, result.error);
       if (awaited === null) return rejectWrite(op, attempt, grant, kind);
       settleInvocation(grant, attempt, false);
-      const reason = "reason" in result.error ? result.error.reason : undefined;
+      const reason = reasonOf(result.error);
       const sent = reason === undefined || !NOT_SENT.has(reason);
       move(op, stepId, { type: sent ? "call_failed_definitely" : "call_never_left" });
       if (receipt(op, stepId).tag === "proposed") return wait(attempt, awaited);

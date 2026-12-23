@@ -19,7 +19,10 @@ interface Claim {
   intent: ({ kind: "dispatch" } & Dispatch) | { kind: "wake"; topic: string; eventId: string };
 }
 
-/** A command waits for the start of its item. Sent before it, the command would find no workflow and be refused for good. */
+/**
+ * A command waits for the start of its item and of its runs. Sent before the item's, it would find no workflow and be
+ * refused for good. Sent before a run's, it could end the item while that run is on its way.
+ */
 export const claim = declare<[string, number, number | null], Claim>(
   "callback",
   `with due as (
@@ -27,8 +30,9 @@ export const claim = declare<[string, number, number | null], Claim>(
     where project_id=$1 and state=1 and ($3::smallint is null or kind=$3) and next_try<=statement_timestamp()
       and (claim_until is null or claim_until<=statement_timestamp())
       and (contract is distinct from 'urn:factory:pipeline:OwnerCommand:1' or not exists (
-        select from public.outbox s where s.project_id=c.project_id and s.target_ref=c.target_ref and s.state=1
-        and s.contract='urn:factory:pipeline:BoundIntakeSignal:1'
+        select from public.outbox s where s.project_id=c.project_id and s.state=1
+        and ((s.contract='urn:factory:pipeline:BoundIntakeSignal:1' and s.target_ref=c.target_ref)
+          or (s.contract='urn:factory:session:RunStart:1' and s.payload->>'itemId'=c.target_ref))
       ))
     order by next_try,id limit 1 for update skip locked
   )
@@ -37,8 +41,9 @@ export const claim = declare<[string, number, number | null], Claim>(
   from due where o.project_id=due.project_id and o.id=due.id
   returning o.id,claim_id,attempt_count,extract(epoch from (statement_timestamp()-created_at))::float8 age,
     kind,topic,event_id,target_ref,contract,payload,preconditions,dedupe_key,receipt_key,
-    contract='urn:factory:pipeline:BoundIntakeSignal:1' and exists (
-      select from public.items_projection i where i.project_id=o.project_id and i.item_id=o.target_ref
+    contract in ('urn:factory:pipeline:BoundIntakeSignal:1','urn:factory:session:RunStart:1') and exists (
+      select from public.items_projection i where i.project_id=o.project_id
+      and i.item_id=case contract when 'urn:factory:session:RunStart:1' then o.payload->>'itemId' else o.target_ref end
       and i.status in ('delivered','failed','closed','cancelled')
     ) as ended`,
   ({

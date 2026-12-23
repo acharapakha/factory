@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { brokerActivities } from "../src/activities/index.ts";
-import { fixture, head, old } from "./fakes.ts";
+import { fixture, head, merged, old } from "./fakes.ts";
 
 type Fixture = ReturnType<typeof fixture>;
 const MINUTE = 60_000;
@@ -348,6 +348,83 @@ for (const when of ["before the check", "during the push"]) {
     assert.equal(uses(f), "consumed");
     assert.equal(f.sends.length, 0);
     await f.send("pr");
+  });
+}
+
+/** What the host shows after the merge: the target branch is at the merge commit, and the pull request is closed. */
+function mergeLands(f: Fixture) {
+  const { liveFacts } = f.host;
+  f.host.liveFacts = async (target) => {
+    const read = await liveFacts(target);
+    if (!read.ok) return read;
+    const { pr_state } = read.value;
+    const pr = pr_state.status === "known" && ({ ...pr_state.pr, state: "closed", merged: true } as const);
+    const base_ref = { status: "known", state: "present", sha: merged } as const;
+    const headIncludesBase = { status: "known", headSha: head, baseBranch: "main", baseSha: merged } as const;
+    return {
+      ok: true,
+      value: {
+        ...read.value,
+        base_ref,
+        headIncludesBase: { ...headIncludesBase, includesBase: false },
+        pr_state: pr ? { status: "known", pr } : pr_state,
+      },
+    };
+  };
+}
+
+// Why: the merge itself moves the target branch. If its answer got lost, that must never pass for somebody else's
+// commit: the item would end as not merged although it was. A probe says what happened.
+for (const when of ["the first call", "a call before the second check", "a call before the second one is refused"]) {
+  test(`a merge whose answer was lost is found as merged: ${when}`, async () => {
+    const f = fixture();
+    const adopted = async () => {
+      const found = await f.probe("merge", "reconciling");
+      assert.ok("variant" in found && found.variant === "present_matching");
+      const { operationId } = f.store.op;
+      const by = { variant: "probe", probeEvidenceRef: found.evidenceRef, reconcileAttempt: 1 } as const;
+      await f.api["effect.reconcile.v1"]({ ...by, operationId, stepId: "merge", scope: f.proposal.scope });
+      assert.equal(uses(f), "consumed");
+      assert.equal(f.store.grant?.state.tag, "consumed");
+      assert.equal(receiptOf(f, "merge"), "verified");
+    };
+    if (when === "the first call") {
+      await f.ready();
+      await f.send("push");
+      await f.send("pr");
+      f.host.mergePr = async () => {
+        mergeLands(f);
+        throw new Error("connection reset");
+      };
+      const request = f.request("merge");
+      for (const ask of [request, request, f.request("merge")]) {
+        const { receiptState, recoveryRef } = await f.dispatch(ask);
+        assert.deepEqual([receiptState, recoveryRef], ["uncertain", undefined]);
+      }
+      return adopted();
+    }
+    const { show } = await dies(f, "merge");
+    f.time.value += 5 * MINUTE;
+    await f.probe("merge", "reconciling");
+    assert.equal(receiptOf(f, "merge"), "proposed");
+    show();
+    const early = when === "a call before the second check";
+    if (early) {
+      mergeLands(f);
+      // The branch moved, and whether by this merge can't be read. That is no reason to void anything.
+      f.remote.facts.pr_state = { status: "unknown", reason: "timeout" };
+      const waiting = await f.dispatch(f.request("merge"));
+      assert.deepEqual([waiting.receiptState, waiting.recoveryRef], ["proposed", "host_unreadable"]);
+      f.remote.facts = {};
+    }
+    f.host.mergePr = async () => {
+      if (!early) mergeLands(f);
+      const reason = early ? "pr_not_open" : "base_sha_moved";
+      return { ok: false, error: { kind: "precondition_failed", reason, expected: "a", actual: "b" } };
+    };
+    const { receiptState, recoveryRef } = await f.dispatch(f.request("merge"));
+    assert.deepEqual([receiptState, recoveryRef], ["uncertain", undefined]);
+    await adopted();
   });
 }
 

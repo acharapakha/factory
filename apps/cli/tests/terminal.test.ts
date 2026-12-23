@@ -106,15 +106,30 @@ test("status says why an item ended and until when it waits for CI", async (t) =
   for (const [scenario, line] of [
     [
       "ended",
-      "Item item-1: failed\nWhy it ended: CI failed. Nothing was merged. (ci_failed)\nSpend: 1.25 USD (measured)\n",
+      "Item item-1: failed\nWhy it ended: CI failed. Nothing was merged. (ci_failed)\nPull request: https://github.com/example-org/example-repo/pull/12\nSpend: 1.25 USD (measured)\n",
     ],
     ["new-reason", "Item item-1: failed\nWhy it ended: from_a_newer_server\n"],
     ["cancelled", "Item item-1: cancelled\nWhy it ended: You cancelled it. (owner_cancelled)\n"],
-    ["closed", "Item item-1: delivered\nThe change is merged. The work on this ticket is done.\n"],
+    [
+      "closed",
+      "Item item-1: delivered\nThe change is merged. The work on this ticket is done.\nPull request: https://github.com/example-org/example-repo/pull/12\nMerge commit: 4444444444444444444444444444444444444444\n",
+    ],
     [
       "ci-wait",
-      "Item item-1: running\nShipping: waiting for the checks or for the code host until 2026-01-02 05:04 UTC. The change is merged when they are green.",
+      "Item item-1: running\nPull request: https://github.com/example-org/example-repo/pull/12\nWaiting for the checks on the pull request until 2099-01-02 05:04 UTC. The change is merged only when they are green. If they fail or take longer, nothing is merged and the item ends. No check has appeared for the commit yet.\n",
     ],
+    [
+      "host-wait",
+      "Item item-1: running\nPull request: Unknown. The factory's records can't tell whether one was opened. Look in the repository.\nWaiting for the code host, which can't be read at the moment. The factory asks again until 2099-01-02 05:04 UTC.\n",
+    ],
+    ["slot-wait", "Item item-1: running\nPull request: None yet\nWaiting for a free run slot.\n"],
+    [
+      "quiet",
+      "Item item-1: running\nPull request: None yet\nWaiting for: Unknown. The records name nothing that it waits for now. It may be at work.\nWaiting for your approval: None\n",
+    ],
+    // Its task says what it waits for.
+    ["other-item", "Item item-1: running\nPull request: None yet\nWaiting for your approval: None\n"],
+    ["no-address", "Item item-1: running\nPull request: #12 in example-org/example-repo. Its address is unknown.\n"],
   ] as const) {
     const { run } = await setup(t, scenario);
     const { stdout } = await run("status", "item-1");
@@ -122,6 +137,45 @@ test("status says why an item ended and until when it waits for CI", async (t) =
   }
   const { run } = await setup(t, "ended");
   assert.equal(JSON.parse((await run("status", "item-1", "--json")).stdout).endReason, "ci_failed");
+});
+
+// Why: the merge is known a moment before the item stops waiting. Two lines must not say opposite things.
+test("status names no wait for a merge that is recorded or under way", async (t) => {
+  const { stdout } = await (await setup(t, "just-merged")).run("status", "item-1");
+  assert.match(stdout, /^Merge commit: 4{40}$/m);
+  assert.doesNotMatch(stdout, /the checks|only when they are green|Waiting for: /);
+  // A new server says itself what the item waits for. Its silence means that a step is under way.
+  const underWay = await (await setup(t, "step-under-way")).run("status", "item-1");
+  assert.doesNotMatch(underWay.stdout, /the checks/);
+});
+
+// Why: an item can end well without a merge, or on a server that can't tell. Only a recorded merge proves one.
+test("status says that a change is merged only when its merge is recorded", async (t) => {
+  const { stdout } = await (await setup(t, "no-merge")).run("status", "item-1");
+  assert.ok(
+    stdout.startsWith("Item item-1: delivered\nThe work on this ticket is done.\nPull request: None\n"),
+    stdout,
+  );
+});
+
+// Why: a worker that is off records nothing more, so a time that has passed would be shown as a wait for ever.
+test("status says when the time to wait is over", async (t) => {
+  for (const scenario of ["wait-over", "wait-over-before-progress"]) {
+    const { stdout } = await (await setup(t, scenario)).run("status", "item-1");
+    assert.match(stdout, /^The time to wait .* was over at 2026-01-02 05:04 UTC\. Nothing newer is recorded\.$/m);
+    assert.doesNotMatch(stdout, /^Shipping|^Waiting for the/m);
+  }
+});
+
+// Why: an older server can't say it, and "none" or "unknown" would then be the terminal's own invention.
+test("status says nothing of the pull request when the server can't be asked", async (t) => {
+  const { run } = await setup(t, "before-progress");
+  const { stdout, status } = await run("status", "item-1");
+  assert.equal(status, 0);
+  assert.doesNotMatch(stdout, /Pull request|Waiting for: Unknown/);
+  assert.match(stdout, /^Shipping: waiting for the checks or for the code host until 2099-01-02 05:04 UTC\./m);
+  const quiet = await (await setup(t, "quiet-before-progress")).run("status", "item-1");
+  assert.ok(quiet.stdout.startsWith("Item item-1: running\nWaiting for your approval: None\n"), quiet.stdout);
 });
 
 // Why: two reads can meet the item before and after its end. A failed item without a reason would tell the owner nothing.

@@ -3,6 +3,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ChangeSummary, StepScopeFacts } from "@acharapakha/factory-contracts";
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
+import { jobLines } from "./jobs.ts";
 
 export type StoredApproval = NonNullable<Awaited<ReturnType<Reads["approval"]>>>;
 export type Card = { readonly shown: true; readonly title: string; readonly text: string } | Unshown;
@@ -11,8 +12,10 @@ interface Unshown {
   readonly text: string;
 }
 
-/** The limit of the text field on the wire. A longer change is refused, never cut. */
+/** The limit of the text field on the wire. Only commit messages are shortened. A change that is still longer is refused. */
 const MAX_TEXT = 65_536;
+/** Longest commit message on a card. The next one counts when the card is too long with the one before. */
+const MESSAGE_LIMITS = [10_000, 1_000, 100];
 const unshown = (reason: string): Unshown => ({ shown: false, text: `Approving is not possible: ${reason}` });
 
 type Node = Readonly<Record<string, unknown>>;
@@ -26,6 +29,12 @@ function quoted(text: string): string {
   );
 }
 
+interface Commit {
+  readonly id: string;
+  readonly message: string;
+  /** The message as the commit's own encoding gives it, when that reads differently. */
+  readonly declared?: { readonly encoding: string; readonly text: string | null };
+}
 interface Operation {
   readonly repository: string;
   readonly branch: string;
@@ -37,21 +46,28 @@ interface Operation {
   readonly requiredChecks: readonly string[];
   readonly title: string;
   readonly body: string;
-  readonly commits: readonly { readonly id: string; readonly message: string }[];
+  readonly commits: readonly Commit[];
   /** Where the change names its own ticket. */
   readonly ticketNamed: readonly { readonly place: string; readonly name: string }[];
+  /** What the steps can start, one line each. */
+  readonly jobs: readonly string[];
 }
 
-/** A list of entries that hold exactly these two texts, or null. */
-function pairs<A extends string, B extends string>(value: unknown, a: A, b: B): Record<A | B, string>[] | null;
-function pairs(value: unknown, a: string, b: string): Record<string, string>[] | null {
+/** Every entry read, or null when one of them can't be. */
+function allOf<T>(value: unknown, read: (entry: Node) => T | null): T[] | null {
   if (!Array.isArray(value)) return null;
-  const list: readonly unknown[] = value;
-  const found = list.flatMap((entry) => {
-    const [first, second] = isNode(entry) ? [entry[a], entry[b]] : [];
-    return typeof first === "string" && typeof second === "string" ? [{ [a]: first, [b]: second }] : [];
-  });
-  return found.length === list.length ? found : null;
+  const entries: readonly unknown[] = value;
+  const found = entries.flatMap((entry) => (isNode(entry) ? (read(entry) ?? []) : []));
+  return found.length === entries.length ? found : null;
+}
+function commitOf({ id, message, declared }: Node): Commit | null {
+  if (typeof id !== "string" || typeof message !== "string") return null;
+  if (declared === undefined) return { id, message };
+  if (!isNode(declared)) return null;
+  const { encoding, text } = declared;
+  return typeof encoding === "string" && (text === null || typeof text === "string")
+    ? { id, message, declared: { encoding, text } }
+    : null;
 }
 
 /** The part of the broker's record that says in words what its digests cover. Null when any of it is missing. */
@@ -61,8 +77,12 @@ function operationOf(record: unknown, facts: readonly StepScopeFacts[]): Operati
   const { repo, branch, baseBranch, baseRevision, headRevision, mergeMethod, requiredChecks, openPr, published } =
     record.source;
   const steps: readonly unknown[] = record.steps;
-  const commits = isNode(published) ? pairs(published.commits, "id", "message") : null;
-  const ticketNamed = isNode(published) ? pairs(published.ticketNamed, "place", "name") : null;
+  const commits = isNode(published) ? allOf(published.commits, commitOf) : null;
+  const ticketNamed = isNode(published)
+    ? allOf(published.ticketNamed, ({ place, name }) =>
+        typeof place === "string" && typeof name === "string" ? { place, name } : null,
+      )
+    : null;
   const rendered = steps.map((step) => (isNode(step) && isNode(step.rendered) ? step.rendered : null))[1];
   if (
     !rendered ||
@@ -101,6 +121,7 @@ function operationOf(record: unknown, facts: readonly StepScopeFacts[]): Operati
     body,
     commits,
     ticketNamed,
+    jobs: jobLines(steps, quoted),
   };
 }
 
@@ -111,14 +132,40 @@ const CHECKS = {
   missing: "not started for this commit",
 } as const;
 
-function describe(op: Operation, summary: ChangeSummary, checks: StepScopeFacts["checks"]): string {
+/** As the wire counts them. */
+const lengthOf = (text: string) => {
+  let count = 0;
+  for (const _ of text) count += 1;
+  return count;
+};
+/** The start of a text that has more than `limit` characters, with how much of it that is. */
+function shortened(text: string, limit: number): string {
+  const all = lengthOf(text);
+  if (all <= limit) return quoted(text);
+  const start = [...text.slice(0, 2 * limit)].slice(0, limit).join("");
+  return `${quoted(start)} [cut: ${limit} of ${all} characters shown]`;
+}
+
+function describe(
+  op: Operation,
+  summary: ChangeSummary,
+  checks: StepScopeFacts["checks"],
+  messageLimit: number,
+): string {
   const { requiredChecks: names, openPr } = op;
   const files = summary.files.map(
     ({ path, status, additions, deletions, binary }) =>
       `  ${status} ${quoted(path)}${binary ? " (binary)" : ` +${additions} -${deletions}`}`,
   );
   const named = op.ticketNamed.map(({ place, name }) => `  ${place} ${quoted(name)}`);
-  const commits = op.commits.map(({ id, message }) => `  ${id.slice(0, 12)} ${quoted(message)}`);
+  const commits = op.commits.flatMap(({ id, message, declared }) => [
+    `  ${id.slice(0, 12)} ${shortened(message, messageLimit)}`,
+    ...(declared
+      ? [
+          `    declared as ${shortened(declared.encoding, 40)}: ${declared.text === null ? "this encoding can't be read here" : shortened(declared.text, messageLimit)}`,
+        ]
+      : []),
+  ]);
   // Text from outside comes first. However long it is, it can't push what would really happen out of sight.
   return [
     ...(named.length > 0
@@ -131,10 +178,12 @@ function describe(op: Operation, summary: ChangeSummary, checks: StepScopeFacts[
     "push a change and merge it. First what the change says about itself, then what would be done.",
     `Pull request title: ${quoted(op.title)}`,
     `Pull request text: ${quoted(op.body)}`,
-    `Commits: ${commits.length}, published with these messages:`,
+    `Commits: ${op.commits.length}, published with these messages:`,
     ...commits,
     `Files changed: ${files.length}`,
     ...files,
+    "Workflow jobs that each step can start, as the workflow files say. Jobs that another workflow starts are not looked for:",
+    ...op.jobs,
     "Do these steps, each at most once:",
     `1. Push commit ${op.headRevision} to the branch ${quoted(op.branch)} of ${op.repository}.`,
     openPr === null
@@ -194,8 +243,11 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
     !bundle?.items.some(({ variant, digest }) => variant === "diff" && digest === summary.diffDigest)
   )
     return unshown("the list of changed files cannot be read.");
-  const text = describe(operation, summary, effect.steps[2]?.checks);
-  if (text.length > MAX_TEXT) return unshown("the change is too large to show in full.");
+  // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
+  const text = MESSAGE_LIMITS.map((limit) => describe(operation, summary, effect.steps[2]?.checks, limit)).find(
+    (each) => lengthOf(each) <= MAX_TEXT,
+  );
+  if (text === undefined) return unshown("the change is too large to show in full.");
   // The title stands at the top of the card and in the inbox.
   const title = operation.ticketNamed.length > 0 ? `[Names its ticket] ${operation.title}` : operation.title;
   return { shown: true, title, text } as const;

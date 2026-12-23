@@ -12,8 +12,20 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
-import { recordItemTransition, relayOnce } from "@acharapakha/factory-platform-db";
-import { clean, now, openProject } from "@acharapakha/factory-testkit/live-run";
+import {
+  admitCapacitySlot,
+  fenceAttempt,
+  type RelayTargets,
+  readRunState,
+  recordCapacityPool,
+  recordItemManifest,
+  recordItemTransition,
+  recordRuntimeRelease,
+  recordStageRuntime,
+  relayOnce,
+} from "@acharapakha/factory-platform-db";
+import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
+import { clean, now, openProject, startRun } from "@acharapakha/factory-testkit/live-run";
 import { principal } from "./fixtures/client-sessions.ts";
 
 async function setup(t: TestContext) {
@@ -200,6 +212,7 @@ test("status and reason follow the stored item, and stop and cancel are handed t
         sent = contract;
         return contract.includes("OwnerCommand") ? ("uncertain" as const) : ("delivered" as const);
       },
+      inspect: async () => ({ state: "open" }) as const,
       publishWake: async () => {},
     };
     await relayOnce(context, targets, undefined, "dispatch");
@@ -223,6 +236,220 @@ test("status and reason follow the stored item, and stop and cancel are handed t
     itemId: id,
     endReason: "ci_wait_exhausted",
   });
+});
+
+/** Items whose runs ask for a slot as a run does: it selects its item's runtime first. No slot is there at first. */
+async function slotProject(t: TestContext) {
+  const project = await setup(t);
+  const { context, projectId, asOwner, start } = project;
+  const release = aRelease({ profiles: ["profile"] });
+  await recordRuntimeRelease(context, { workflowId: "setup", effectSeq: 0 }, release);
+  const open = async (name: string, ticket: string) => {
+    const itemId = (await start(name, ticket)).resultingRef?.id;
+    assert.ok(validateItemId(itemId));
+    const component = release.manifest.sandboxImage;
+    await recordItemManifest(
+      context,
+      { projectId, itemId, admissionId: `admission-${name}`, workType: "ticket", riskRef: "risk" },
+      {
+        projectId,
+        itemId,
+        manifestId: `manifest-${name}`,
+        admittedReleaseRef: release.releaseId,
+        workflowBuild: { ...component, kind: "workflow_build" },
+        pack: { ...component, kind: "work_type_pack" },
+        effectiveWorkDefinitionRef: "work",
+        contractMajors: {},
+        cohort: { variant: "stable" },
+        followPolicyRef: "pinned",
+        admittedAt: now,
+      },
+    );
+    const ask = async (generation: number) => {
+      const { runId, attemptId } = aFence({ runId: `run-${name}`, attemptId: `${name}-${generation}` });
+      const attempt = { projectId, runId, variant: "new_attempt", attemptId, requestId: attemptId } as const;
+      const fence = await fenceAttempt(context, attempt, testRunRules);
+      const { assignmentId } = aLogicalTurn();
+      await recordStageRuntime(
+        context,
+        {
+          projectId,
+          itemId,
+          traversalId: "stage",
+          itemManifestRef: `manifest-${name}`,
+          workflowId: `run/${runId}`,
+          effectSeq: generation,
+          trigger: { variant: "provision_session", assignmentId, sessionId: attemptId },
+        },
+        { stageRuntimeRef: `stage-${name}`, settingsSnapshotRef: "settings", pinnedAt: now },
+      );
+      const request = { projectId, requestId: attemptId, runId, assignmentId, fence, profileId: "profile" };
+      const admit = () => admitCapacitySlot(context, request, { reservationId: attemptId, grantedAt: now });
+      assert.equal((await admit()).variant, "unavailable");
+      return admit;
+    };
+    /** Its own state comes with its first transition. */
+    const become = (status: string) =>
+      asOwner(
+        `insert into public.items_projection values ($1,$2,'task',$3,0,'{"variant":"stable"}','manifest','[]',1,'origin')
+         on conflict (project_id,item_id) do update set status=excluded.status`,
+        [projectId, itemId, status],
+      );
+    const nothing = { projectId, itemId, pullRequest: { variant: "none" } };
+    return { itemId, ask, become, nothing, waits: { ...nothing, waitsFor: { kind: "run_slot" } } };
+  };
+  return { ...project, open };
+}
+
+// Why: a run that waits for its first slot isn't linked to its item yet. The owner would see an item that does nothing.
+test("the progress of an item says that its next run waits for a slot, until it has one or ends", async (t) => {
+  const { open, owner, member, stranger, context } = await slotProject(t);
+  const { itemId: id, ask, become, nothing, waits } = await open("one", "EX-1");
+  assert.deepEqual(await owner.getWorkProgress(id), nothing);
+  await ask(1);
+  await become("running");
+  assert.deepEqual(await owner.getWorkProgress(id), waits);
+  assert.deepEqual(await member.getWorkProgress(id), waits);
+  const admit = await ask(2);
+  assert.deepEqual(await owner.getWorkProgress(id), waits);
+  await recordCapacityPool(context, {
+    poolId: "pool",
+    hostId: "host",
+    profileId: "profile",
+    provider: "local",
+    providerAccountRef: "account",
+    totalSlots: 1,
+    updatedAt: now,
+  });
+  assert.equal((await admit()).variant, "granted");
+  // The request of the first attempt is still stored. Nobody waits for it any more.
+  assert.deepEqual(await owner.getWorkProgress(id), nothing);
+  for (const hidden of [stranger.getWorkProgress(id), owner.getWorkProgress("item-none")])
+    await assert.rejects(hidden, problem("access_denied"));
+});
+
+// Why: a run that was killed keeps its request. The next item must not seem to wait because of it.
+test("a run that an ended item left behind doesn't count for the next item", async (t) => {
+  const { open, owner } = await slotProject(t);
+  const ended = await open("one", "EX-1");
+  await ended.ask(1);
+  await ended.become("failed");
+  const next = await open("two", "EX-2");
+  await next.become("running");
+  assert.deepEqual(await owner.getWorkProgress(next.itemId), next.nothing);
+  await next.ask(1);
+  assert.deepEqual(await owner.getWorkProgress(next.itemId), next.waits);
+});
+
+// Why: the run of a cancelled item takes its request back a moment later. Until then the item seemed to wait to start.
+test("a cancelled item waits for no slot", async (t) => {
+  const { open, owner } = await slotProject(t);
+  const item = await open("one", "EX-1");
+  await item.ask(1);
+  await item.become("stopping");
+  assert.deepEqual(await owner.getWorkProgress(item.itemId), item.nothing);
+});
+
+/** One item whose workflow no longer answers, and the owner's cancels of it. */
+async function lostItem(t: TestContext) {
+  const project = await setup(t);
+  const { start, owner, context, projectId, asOwner } = project;
+  const id = (await start("one")).resultingRef?.id;
+  assert.ok(validateItemId(id));
+  const relay = async (inspect: RelayTargets["inspect"]) => {
+    await asOwner("update public.outbox set next_try=now() where project_id=$1 and state=1", [projectId]);
+    return relayOnce(
+      context,
+      {
+        check: async () => "absent",
+        dispatch: async ({ contract }) => (contract.includes("OwnerCommand") ? "target_not_found" : "delivered"),
+        inspect,
+        publishWake: async () => {},
+      },
+      undefined,
+      "dispatch",
+    );
+  };
+  const neverAsked: RelayTargets["inspect"] = async () => assert.fail("only a cancel asks");
+  assert.equal((await relay(neverAsked))?.state, "delivered");
+  const cancel = async (name: string) => {
+    const { revision } = await owner.getWorkStatus(id);
+    assert.ok(validateCommandId(name) && revision);
+    const { disposition } = await owner.cancelWork(id, {
+      commandId: name,
+      schemaId: "urn:factory:work:CancelWork:1",
+      expectedRevision: revision,
+      payload: { target: { variant: "item" } },
+    });
+    assert.equal(disposition, "accepted");
+  };
+  return { ...project, id, relay, cancel };
+}
+
+// Why: one open item keeps every other out. The end must come with proof, and only then may the next one start.
+test("a cancel of an item whose workflow is gone frees the project once its run is gone, too", async (t) => {
+  const project = await lostItem(t);
+  const { id, relay, cancel, start, owner, context, projectId, asOwner } = project;
+  const { fence } = await startRun(project, "lost", { item: id.slice("item-".length) });
+  const operation = "operation-1";
+  await asOwner("insert into public.operations values ($1,$2,'ship','digest',$3,'in_progress','digest','{}')", [
+    projectId,
+    operation,
+    JSON.stringify({ scope: { projectId, itemId: id } }),
+  ]);
+  await asOwner("insert into public.steps values ($1,$2,'merge',0,'{}',$3)", [
+    projectId,
+    operation,
+    JSON.stringify({ tag: "uncertain", applied: "unknown" }),
+  ]);
+  await cancel("cancel");
+  // The second one was started and stored nothing.
+  const closed = { state: "closed", runs: [fence.runId, "run-unstored"] } as const;
+  const still = async (inspect: RelayTargets["inspect"], name: string) => {
+    assert.equal((await relay(inspect))?.state, "pending");
+    const { decline } = await start(name, "EX-2");
+    assert.deepEqual(decline?.recovery, { variant: "ref", recoveryRef: `open_item:${id}` });
+    assert.equal((await owner.getCommand("cancel")).disposition, "accepted");
+  };
+  await still(async () => {
+    throw new Error("offline");
+  }, "two");
+  await still(async ({ kind }) => (kind === "run" ? { state: "open" } : closed), "three");
+
+  assert.equal((await relay(async () => closed))?.state, "delivered");
+  assert.equal((await owner.getCommand("cancel")).disposition, "applied");
+  assert.equal((await owner.getWorkStatus(id)).status, "failed");
+  assert.equal((await owner.getWorkReason(id)).endReason, `workflow_gone_while_shipping:${operation}`);
+  const run = await readRunState(context, fence.runId);
+  // A late turn of the attempt finds the run stopped.
+  assert.deepEqual([run?.state.tag, run?.reason, run?.active], ["cancelled", "stop", false]);
+  const tokens = await asOwner("select from public.run_tokens where run_id=$1 and revoked_at is null", [fence.runId]);
+  assert.equal(tokens.length, 0);
+  assert.equal((await start("four", "EX-5")).resultingRef?.kind, "item");
+});
+
+// Why: a server that was emptied knows no workflow either. Only time tells that apart from one that was deleted.
+test("a missing workflow ends its item only after the server's retention", async (t) => {
+  const { id, relay, cancel, owner, context, projectId, asOwner } = await lostItem(t);
+  // It ended between its first attempt and its first record, so it has no time of its own.
+  const { runId, attemptId } = aFence({ runId: "run-silent", attemptId: "silent-first" });
+  const attempt = { projectId, runId, variant: "new_attempt", attemptId, requestId: "silent-first" } as const;
+  await fenceAttempt(context, attempt, testRunRules);
+  const missing: RelayTargets["inspect"] = async () => ({ state: "missing" });
+  await cancel("early");
+  assert.equal((await relay(missing))?.state, "dead");
+  assert.deepEqual((await owner.getCommand("early")).decline, {
+    code: "unroutable",
+    recovery: { variant: "ref", recoveryRef: "workflow_missing" },
+  });
+  assert.equal((await owner.getWorkStatus(id)).status, "received");
+  await asOwner("update public.outbox set delivered_at=delivered_at-interval '8 days' where project_id=$1", [
+    projectId,
+  ]);
+  await cancel("late");
+  assert.equal((await relay(missing))?.state, "delivered");
+  assert.equal((await owner.getWorkReason(id)).endReason, "workflow_gone");
+  assert.equal((await readRunState(context, runId))?.state.tag, "cancelled");
 });
 
 // Why: a member may look. What spends the owner's money or ends the owner's work is the owner's to decide.

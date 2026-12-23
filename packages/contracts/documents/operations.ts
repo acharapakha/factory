@@ -403,6 +403,14 @@ export const operations = [
     input: { kind: "choice", name: "depth", choices: ["summary", "decisions", "full"] },
   },
   {
+    operationId: "GetWorkProgress",
+    method: "GET",
+    path: "/v1/projects/{projectId}/work/{id}/progress",
+    scope: "project",
+    status: 200,
+    input: null,
+  },
+  {
     operationId: "GetWorkReason",
     method: "GET",
     path: "/v1/projects/{projectId}/work/{id}/reason",

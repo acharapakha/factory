@@ -7,86 +7,183 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fixture } from "../packages/features/broker/tests/fakes.ts";
+import { jobLines } from "../packages/features/human-desk/src/api/jobs.ts";
 import { git, github } from "./github-http.ts";
 
 const branch = "factory/item";
-const workflow = (runsOn: string) => `
-on: [push, pull_request]
+const CI = ".github/workflows/ci.yml";
+const workflow = (runsOn: string, on = "[push, pull_request]", job = "test") => `
+on: ${on}
 jobs:
-  test:
+  ${job}:
     strategy: { matrix: { os: [ubuntu-latest] } }
     runs-on: ${runsOn}
     steps: [{ run: "true" }]
 `;
+const STEPS = ["push", "pr", "merge"] as const;
+type Files = Readonly<Record<string, string>>;
 
 /** A repository with one commit on its base, and a second one that only the local copy has. */
-function change(t: TestContext, runsOn: string | null) {
+function change(t: TestContext, base: Files, changed: Files = {}, seen = false) {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "first-proposal-")));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const mirror = join(folder, "mirror");
   git(folder, "init", "--quiet", "--initial-branch=main", mirror);
-  const commit = (text: string) => {
-    writeFileSync(join(mirror, "README.md"), text);
+  mkdirSync(join(mirror, ".github/workflows"), { recursive: true });
+  const commit = (text: string, files: Files) => {
+    for (const [path, content] of Object.entries({ ...files, "README.md": text }))
+      writeFileSync(join(mirror, path), content);
     git(mirror, "add", "--all");
     git(mirror, "commit", "--quiet", "--message", text);
     return git(mirror, "rev-parse", "HEAD");
   };
-  if (runsOn !== null) {
-    mkdirSync(join(mirror, ".github/workflows"), { recursive: true });
-    writeFileSync(join(mirror, ".github/workflows/ci.yml"), workflow(runsOn));
-  }
-  const baseRevision = commit("Hello");
+  const baseRevision = commit("Hello", base);
   const remote = github(folder);
-  const headRevision = commit("Hello, reader");
+  const headRevision = commit("Hello, reader", changed);
   const f = fixture();
   Object.assign(f.store.source, { baseRevision, headRevision, requiredChecks: [] });
   f.store.source.mirror = { path: mirror, headSha: headRevision };
-  Object.assign(f.host, remote.host);
+  const { liveFacts } = remote.host;
+  Object.assign(f.host, remote.host, {
+    // An organization whose login may read who sees the repository. Only then can the jobs alone decide the reach.
+    async liveFacts(target: Parameters<typeof liveFacts>[0]) {
+      const read = await liveFacts(target);
+      if (!seen || !read.ok) return read;
+      const audience = { status: "known", members: [], teams: [], appInstallations: [] };
+      const integrations = { status: "known", webhooks: [], appInstallations: [] };
+      return { ok: true, value: { ...read.value, audience, integrations } };
+    },
+  });
   t.after(() => remote.host.dispose());
   // The connector goes by the clock of the machine.
   Object.defineProperty(f.time, "value", { get: () => Date.now() });
-  return { ...f, ...remote, baseRevision, headRevision };
+  const shown = () => jobLines(f.store.op.steps, JSON.stringify);
+  const send = async (step: (typeof STEPS)[number]) => {
+    const { receiptState, recoveryRef } = await f.dispatch(f.request(step));
+    if (receiptState !== "observed") return [receiptState, recoveryRef, f.store.grant?.state.tag];
+    const proof = await f.probe(step);
+    return ["variant" in proof && proof.variant];
+  };
+  return { ...f, ...remote, baseRevision, headRevision, shown, send };
 }
 
-// Why: a stand-in that knows more than GitHub hid that no first proposal could ever be made. The approval also has to
-// outlive the facts that its own push makes known.
-for (const [name, runsOn] of [
-  ["no workflow", null],
-  ["a workflow", "ubuntu-latest"],
-  ["a workflow whose runner can't be named", `\${{ matrix.os }}`],
+// Why: a stand-in that knows more than GitHub hid that no first proposal could ever be made.
+test("a commit that only the local copy has gives the facts that a proposal needs", async (t) => {
+  const f = change(t, { [CI]: workflow("ubuntu-latest") });
+  const { repo, baseBranch } = f.store.source;
+  const pushedCommitTree = { commitSha: f.headRevision, mirrorPath: f.store.source.mirror?.path ?? "" };
+  const target = { repo, branch, baseBranch, headSha: f.headRevision };
+  for (const effectClass of ["git_push", "open_pr", "merge"] as const) {
+    // These answers were read from GitHub itself.
+    const facts = {
+      integrations: { status: "unknown", reason: "missing_permission" },
+      ref_state: { status: "known", state: "absent" },
+      base_ref: { status: "known", state: "present", sha: f.baseRevision },
+      checks_on_head: { status: "unknown", reason: "upstream_error" },
+      branch_protection: { status: "unknown", reason: "missing_permission" },
+      pr_state: { status: "not_applicable" },
+    };
+    const triggers_executor = { status: "unknown", reason: "pushed_workflows_unverified" };
+    assert.partialDeepStrictEqual(await f.host.liveFacts({ ...target, effectClass }), {
+      ok: true,
+      value: { ...facts, triggers_executor },
+    });
+    assert.partialDeepStrictEqual(await f.host.liveFacts({ ...target, effectClass, pushedCommitTree }), {
+      ok: true,
+      value: { ...facts, triggers_executor: { status: "known" }, headIncludesBase: { status: "known" } },
+    });
+  }
+});
+
+const job = (events: string, name = "test") => `    "${CI}" job "${name}", runner "ubuntu-latest" (on ${events})`;
+const unnamed = "unknown, because a job names its runner only when it runs.";
+// Why: the owner decides on the jobs that the card names. The approval has to outlive the facts that its own push makes
+// known, also where the jobs alone decide how far the change reaches.
+for (const [name, base, changed, card] of [
+  ["no workflow", {}, {}, ["  The push: none.", "  The pull request: none.", "  The merge: none."]],
+  [
+    "a workflow",
+    { [CI]: workflow("ubuntu-latest") },
+    {},
+    ["  The push:", job("push"), "  The pull request:", job("pull_request"), "  The merge:", job("push")],
+  ],
+  [
+    "a workflow that the change adds",
+    {},
+    { [CI]: workflow("ubuntu-latest") },
+    ["  The push:", job("push"), "  The pull request:", job("pull_request"), "  The merge:", job("push")],
+  ],
+  [
+    "a workflow that the change alters",
+    { [CI]: workflow("ubuntu-latest", "pull_request") },
+    { [CI]: workflow("ubuntu-latest", "[push, create]", "build") },
+    [
+      "  The push:",
+      job("push, create", "build"),
+      "  The pull request:",
+      job("pull_request; from the workflow files the repository has now"),
+      "  The merge:",
+      job("push", "build"),
+    ],
+  ],
+  [
+    "a workflow whose runner can't be named",
+    { [CI]: workflow(`\${{ matrix.os }}`) },
+    {},
+    [`  The push: ${unnamed}`, `  The pull request: ${unnamed}`, `  The merge: ${unnamed}`],
+  ],
 ] as const)
-  test(`with ${name}, a change nobody has pushed is proposed, approved and merged under one approval`, async (t) => {
-    const f = change(t, runsOn);
-    const { repo, baseBranch } = f.store.source;
-    const pushedCommitTree = { commitSha: f.headRevision, mirrorPath: f.store.source.mirror?.path ?? "" };
-    const target = { repo, branch, baseBranch, headSha: f.headRevision, pushedCommitTree };
-    for (const effectClass of ["git_push", "open_pr", "merge"] as const) {
-      const live = await f.host.liveFacts({ ...target, effectClass });
-      // These answers were read from GitHub itself, for a commit that only the local copy had.
-      assert.partialDeepStrictEqual(live, {
-        ok: true,
-        value: {
-          triggers_executor: { status: "unknown", reason: "pushed_workflows_unverified" },
-          integrations: { status: "unknown", reason: "missing_permission" },
-          ref_state: { status: "known", state: "absent" },
-          headIncludesBase: { status: "known", includesBase: true },
-          checks_on_head: { status: "unknown", reason: "upstream_error" },
-          branch_protection: { status: "unknown", reason: "missing_permission" },
-          pr_state: { status: "not_applicable" },
-        },
-      });
-    }
-    await f.propose();
-    f.store.approve();
-    for (const step of ["push", "pr", "merge"]) {
-      const { receiptState, recoveryRef } = await f.dispatch(f.request(step));
-      assert.deepEqual([step, receiptState, recoveryRef], [step, "observed", undefined]);
-      const proof = await f.probe(step);
-      assert.equal("variant" in proof && proof.variant, "present_matching", step);
-    }
-    assert.deepEqual(f.writes, ["push", "open", "merge"]);
-    assert.equal(git(f.store.source.mirror?.path ?? "", "rev-parse", "HEAD"), f.headRevision);
-    assert.equal(f.tip(branch), f.headRevision);
-    assert.notEqual(f.tip("main"), f.baseRevision);
-    assert.equal(f.store.grant?.state.tag, "consumed");
-  });
+  for (const seen of [false, true])
+    test(`with ${name}, one approval covers the push, the opening and the merge${seen ? " when the audience is known" : ""}`, async (t) => {
+      const f = change(t, base, changed, seen);
+      await f.propose();
+      assert.deepEqual(f.shown(), card);
+      const free = seen && Object.keys({ ...base, ...changed }).length === 0;
+      assert.equal(f.store.op.steps[1]?.destination.reach, free ? "project_inert" : "project_active");
+      f.store.approve();
+      for (const step of STEPS) assert.deepEqual([step, ...(await f.send(step))], [step, "present_matching"]);
+      assert.deepEqual(f.writes, ["push", "open", "merge"]);
+      assert.equal(f.tip(branch), f.headRevision);
+      assert.notEqual(f.tip("main"), f.baseRevision);
+      assert.equal(f.store.grant?.state.tag, "consumed");
+    });
+
+// Why: the owner approved the change for the target branch as it was, and saw the jobs that its workflows start. Before
+// the push, the local copy doesn't have the new commit, so nothing can tell what it includes.
+for (const [what, path, content] of [
+  ["a file", "other.txt", "Another file"],
+  ["the workflows", CI, workflow("ubuntu-latest", "[push, pull_request]", "another")],
+] as const)
+  for (const sent of [0, 1, 2])
+    test(`the approval falls when somebody changes ${what} of the target branch after ${sent} steps`, async (t) => {
+      const f = change(t, { [CI]: workflow("ubuntu-latest") });
+      await f.propose();
+      f.store.approve();
+      for (const step of STEPS.slice(0, sent)) assert.deepEqual(await f.send(step), ["present_matching"]);
+      f.commitToBase(path, content);
+      assert.deepEqual(await f.send(STEPS[sent] ?? "merge"), ["denied", "base_moved", "voided"]);
+      assert.equal(f.writes.length, sent);
+    });
+
+// Why: two jobs that only look alike would hide from the owner whose file starts one, or on which machines it runs.
+test("the card tells apart whose workflow starts a job and on which runner", () => {
+  const known = (event: string, source: string, runner: object = { runsOn: ["prod"] }) => {
+    return { source, workflowPath: CI, jobId: "test", event, ...runner };
+  };
+  const step = (...triggeredJobs: object[]) => ({ live: { triggers_executor: { status: "known", triggeredJobs } } });
+  const unknown = { live: { triggers_executor: { status: "unknown", reason: "too_many_jobs" } } };
+  const merge = step(known("push", "pushed", { runsOn: ["x64"], runnerGroup: "prod" }));
+  const opening = step(
+    known("pull_request", "pushed"),
+    known("pull_request", "base"),
+    known("pull_request_target", "base"),
+  );
+  assert.deepEqual(jobLines([unknown, opening, merge], JSON.stringify), [
+    "  The push: unknown, because the workflow files name more jobs than can be listed.",
+    "  The pull request:",
+    `    "${CI}" job "test", runner "prod" (on pull_request)`,
+    `    "${CI}" job "test", runner "prod" (on pull_request_target; from the workflow files the repository has now)`,
+    "  The merge:",
+    `    "${CI}" job "test", runner group "prod", "x64" (on push)`,
+  ]);
+});

@@ -62,6 +62,9 @@ export const HOST_UNREADABLE = "host_unreadable";
 export const CHECKS_NOT_GREEN = "ci_not_green_on_head";
 export const CHECKS_CHANGED = "ci_changed";
 export const HOST_REFUSED_MERGE = "host_refused_merge";
+/** Reasons of a merge that was not sent. An earlier call that landed after all leaves the same traces. */
+export const BASE_SHA_MOVED = "base_sha_moved";
+export const PR_NOT_OPEN = "pr_not_open";
 
 /** Target repository coordinates on the code host. */
 export interface CodeHostRepo {
@@ -86,7 +89,7 @@ export interface CodeHostCapabilities {
 /**
  * Connector effect declaration structurally matching `urn:factory:security:EffectDeclaration:1`.
  * `live_facts` lists the reach-evaluation facts known to `domain-policy`; precondition and merge
- * facts (`ref_state`, `branch_protection`, `checks_on_head`, `pr_state`) are returned alongside
+ * facts (`ref_state`, `base_ref`, `branch_protection`, `checks_on_head`, `pr_state`) are returned alongside
  * them by `liveFacts(target)` without inflating reach floors when safe.
  */
 export interface CodeHostEffectDeclaration {
@@ -201,6 +204,7 @@ export type CodeHostUnknownFactReason =
   | "dynamic_runs_on"
   | "reusable_workflow_unresolved"
   | "workflow_parse_error"
+  | "too_many_jobs"
   | "truncated_audience"
   | "truncated_integrations"
   | "truncated_tree"
@@ -233,6 +237,12 @@ export function unreadForNow(
     return fact.status === "unknown" && PASSING_REASONS.has(fact.reason);
   });
 }
+
+/** The target branch is no longer at the commit that the change was made for. Only new work can be merged. */
+export const BASE_MOVED = "base_moved";
+/** Whether that was read. A target branch that can't be read says nothing. */
+export const baseMoved = ({ base_ref: base }: CodeHostLiveFacts, baseRevision: string) =>
+  base.status === "known" && (base.state === "absent" || base.sha !== baseRevision);
 
 /** Ends an activity that would decide on such a read. Temporal takes the class name as the type of the failure. */
 export class host_unreadable extends Error {
@@ -304,6 +314,8 @@ export interface TriggeredWorkflowJob {
   readonly jobId: string;
   readonly event: string;
   readonly runsOn: readonly string[];
+  /** A group is no label: a runner has to be in it and have all labels. */
+  readonly runnerGroup?: string;
 }
 
 export type TriggersExecutorFact =
@@ -397,6 +409,8 @@ export interface CodeHostLiveFacts {
   readonly triggers_executor: TriggersExecutorFact;
   readonly integrations: IntegrationsFact;
   readonly ref_state: RefStateFact;
+  /** Where the target branch is now. Known also when nothing can tell whether the change includes that commit. */
+  readonly base_ref: RefStateFact;
   readonly branch_protection: BranchProtectionFact;
   readonly checks_on_head: ChecksOnHeadFact;
   readonly pr_state: PrStateFact;

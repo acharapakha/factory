@@ -33,7 +33,7 @@ import {
   stepScopeDigest,
   unanswered,
 } from "./decisions.ts";
-import { HOST_UNREADABLE, NOTHING_TO_SHIP, orFailure, orNull } from "./io.ts";
+import { BASE_MOVED, HOST_UNREADABLE, NOTHING_TO_SHIP, orFailure, orNull } from "./io.ts";
 import type { ItemRun } from "./item-run.ts";
 import { type EndReason, reported } from "./reasons.ts";
 
@@ -280,6 +280,15 @@ async function dispatchAll(
       await run.waitUntil(() => state.approval?.state !== "approved", wait);
       move(run, "wait_ended");
       continue;
+    }
+    if (receipt === "denied" && answer.recoveryRef === BASE_MOVED) {
+      // Asking the owner again would not help: only new work can include the new commits.
+      return leave(run, "target_moved", {
+        result: "finding",
+        findingId: approvalId,
+        kind: "local_fix",
+        reason: BASE_MOVED,
+      });
     }
     if (stepId === mergeStepId && receipt === "denied") {
       // The receipt has no reason, so the gate is asked what changed since the approval.

@@ -54,6 +54,15 @@ export const read = declare<[string | null, string | null], Saved>(
     return { operationId, proposal, state, bindingDigest, steps, body };
   },
 );
+/** The broker's record of the operation that the item last asked its owner about. No other step reaches the host. */
+export const bodyOfItem = declare<[string], { body: unknown }>(
+  "callback",
+  `select o.body from public.approvals a
+ cross join lateral jsonb_array_elements(a.scope->'steps') s
+ join public.operations o on o.project_id=a.project_id and o.operation_key=s->>'operationKey'
+ where a.item_id=$1 and a.run_id is null order by a.opened_at desc,a.approval_id desc limit 1`,
+  ({ body }) => ({ body }),
+);
 export const lockSteps = declare<[string], void>(
   "callback",
   "select step_id from public.steps where operation_id=$1 order by step_id for update",

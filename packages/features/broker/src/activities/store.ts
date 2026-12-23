@@ -1,14 +1,7 @@
-import {
-  type EffectProposal,
-  type StepDispatchRequest,
-  validateDigest,
-  validateEffectProposal,
-  validateId,
-  validateOperationState,
-  validateStepScopeFacts,
-} from "@acharapakha/factory-contracts";
+import type { EffectProposal, StepDispatchRequest } from "@acharapakha/factory-contracts";
 import type { Decision } from "@acharapakha/factory-domain/policy";
 import { effectTransaction, type ProjectContext, type Reads, StorageError } from "@acharapakha/factory-platform-db";
+import { isOperation } from "../stored-operation.ts";
 import { Refusal } from "./records.ts";
 import type { BrokerAccess, BrokerOperation, BrokerStore, ShipSource } from "./types.ts";
 
@@ -18,26 +11,6 @@ export interface BrokerResolver {
   access(request: StepDispatchRequest, decision: Decision, read: Reads): Promise<BrokerAccess>;
 }
 
-const record = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-// Only this feature writes these bodies, and storage compares one with its own columns before use.
-function isOperation(body: unknown): body is BrokerOperation {
-  if (!record(body)) return false;
-  const { operationId, proposal, plan, source, bindingDigest, steps, attempts, observations } = body;
-  return (
-    validateId(operationId) &&
-    validateEffectProposal(proposal) &&
-    record(plan) &&
-    validateOperationState(plan.tag) &&
-    record(source) &&
-    validateDigest(bindingDigest) &&
-    Array.isArray(steps) &&
-    steps.every((s) => record(s) && validateStepScopeFacts(s.facts)) &&
-    Array.isArray(attempts) &&
-    Array.isArray(observations)
-  );
-}
 function decode(body: unknown): BrokerOperation {
   if (!isOperation(body)) throw new Refusal("invalid_stored_operation");
   return body;

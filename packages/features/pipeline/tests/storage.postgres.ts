@@ -147,6 +147,7 @@ test("only a stored command for this run or its own item interrupts it", async (
   assert.deepEqual([await why(one), await why(one, early)], ["run_cancelled", undefined]);
 
   const targets: RelayTargets = {
+    inspect: async () => ({ state: "open" }),
     publishWake: async () => {},
     check: async () => "absent",
     dispatch: async ({ contract }) =>
