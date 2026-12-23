@@ -43,12 +43,7 @@ async function setup(t: TestContext) {
 
   // The operations are the app's own, so they run as in the service: in their own process.
   const code = `
-    import pg from "../../packages/platform-db/node_modules/pg/lib/index.js";
     import { openRepositories } from "@acharapakha/factory-platform-db";
-    let asked = 0;
-    const plain = pg.Client.prototype.query;
-    pg.Client.prototype.query = function (...args) { asked += 1; return plain.apply(this, args); };
-    process.on("message", () => process.send(asked));
     import { commandBindings } from "./src/bindings/commands.ts";
     import { startHttp } from "./src/bindings/http.ts";
     import { intakeBindings } from "./src/bindings/intake.ts";
@@ -70,14 +65,8 @@ async function setup(t: TestContext) {
   const child = spawn(process.execPath, ["--input-type=module", "--eval", code], {
     cwd: new URL("../", import.meta.url),
     env: { ...process.env, PROJECT: projectId },
-    stdio: ["ignore", "pipe", "inherit", "ipc"],
+    stdio: ["ignore", "pipe", "inherit"],
   });
-  const queries = async () => {
-    const answer = once(child, "message");
-    child.send("count");
-    const [count]: unknown[] = await answer;
-    return Number(count);
-  };
   const closed = once(child, "close");
   t.after(async () => {
     child.kill("SIGKILL");
@@ -99,7 +88,7 @@ async function setup(t: TestContext) {
       payload: { ticketRef },
     });
   };
-  return { ...project, queries, owner: client("owner"), member: client("member"), stranger: client("stranger"), start };
+  return { ...project, owner: client("owner"), member: client("member"), stranger: client("stranger"), start };
 }
 const problem = (code: string) => (error: unknown) => error instanceof ApiError && error.problem.code === code;
 
@@ -413,24 +402,32 @@ test("the list pages through every started item, newest first, and only for its 
     assert.deepEqual(progress, await owner.getWorkProgress(status.itemId));
   }
 
-  const paged = [];
   let cursor: string | undefined;
-  do {
+  for (const [index, item] of items.entries()) {
     const page = await owner.listWork({ limit: 1, ...(cursor !== undefined && { cursor }) });
-    paged.push(...page.items);
-    cursor = page.next;
-  } while (cursor !== undefined && paged.length < 9);
-  assert.deepEqual(paged, items);
+    assert.deepEqual(page.items, [item]);
+    assert.equal(page.next !== undefined, index < items.length - 1);
+    cursor = page.next ?? cursor;
+  }
+
+  // Someone with rights in another project sees only that one, and a cursor of this one means nothing there.
+  const other = await setup(t);
+  await other.start("elsewhere");
+  const elsewhere = await other.owner.listWork();
+  assert.equal(elsewhere.items.length, 1);
+  assert.ok(!ids.includes(elsewhere.items[0]?.status.itemId ?? ""));
+  assert.deepEqual(await owner.listWork(), { projectId, items });
+  assert.ok(cursor);
+  await assert.rejects(other.owner.listWork({ cursor }), problem("invalid_request"));
 
   // An item from before titles were kept still has its place.
   await asOwner("update public.intakes set ticket=ticket-'title' where project_id=$1", [projectId]);
   assert.equal((await owner.listWork({ limit: 1 })).items[0]?.ticket.title, undefined);
   await assert.rejects(stranger.listWork(), problem("access_denied"));
-  for (const wrong of ["item-none", "\0"])
-    await assert.rejects(
-      owner.listWork({ cursor: Buffer.from(wrong).toString("base64url") }),
-      problem("invalid_request"),
-    );
+  const encoded = (text: string) => Buffer.from(text).toString("base64url");
+  // The last one decodes to a good item ID all the same.
+  for (const wrong of [encoded("item-none"), encoded("\0"), `${cursor}A`])
+    await assert.rejects(owner.listWork({ cursor: wrong }), problem("invalid_request"));
 });
 
 /** One item whose workflow no longer answers, and the owner's cancels of it. */
@@ -554,67 +551,4 @@ test("a member reads items and can't start, stop or cancel one", async (t) => {
       }),
   ])
     await assert.rejects(command, problem("access_denied"));
-});
-
-// TEMPORARY: how long a full page takes. Removed before review.
-test("time a page of 25", { timeout: 300_000 }, async (t) => {
-  const project = await setup(t);
-  const { start, owner, projectId, asOwner, queries } = project;
-  const id = (await start("first")).resultingRef?.id ?? "";
-  await startRun(project, "seed", { item: id.slice("item-".length) });
-  const measure = async (name: string, ask: () => Promise<unknown>) => {
-    await ask();
-    const before = await queries();
-    await ask();
-    const count = (await queries()) - before;
-    const times: number[] = [];
-    for (let i = 0; i < 100; i += 1) {
-      const from = performance.now();
-      await ask();
-      times.push(performance.now() - from);
-    }
-    times.sort((a, b) => a - b);
-    console.log(
-      `TIMING ${name}: ${count} queries, median ${times[50]?.toFixed(1)} ms, p95 ${times[95]?.toFixed(1)} ms`,
-    );
-  };
-  const clone = (table: string, from: string, changes: string, series: string) =>
-    asOwner(
-      `insert into public.${table} select (jsonb_populate_record(r,jsonb_build_object(${changes}))).* from public.${table} r,${series} where r.project_id=$1 and ${from}`,
-      [projectId],
-    );
-  const grow = async (first: number, last: number) => {
-    const items = `generate_series(${first},${last}) n`;
-    await clone(
-      "intakes",
-      "r.source_object_id not like 't%'",
-      "'intake_id','intake-t'||n,'item_id','item-t'||n,'source_object_id','t'||n,'received_at',r.received_at-n*interval '1 minute'",
-      items,
-    );
-    await clone(
-      "items_projection",
-      "r.item_id not like 'item-t%'",
-      `'item_id','item-t'||n,'route',jsonb_build_array(jsonb_build_object('stageId','build','traversalId','trv-'||n))`,
-      items,
-    );
-    const runs = `${items},generate_series(1,10) k`;
-    await clone("run_fences", "r.run_id='run-seed'", "'run_id','run-t'||n||'-'||k,'attempt_id','at-'||n||'-'||k", runs);
-    await clone(
-      "runs",
-      "r.run_id='run-seed'",
-      "'run_id','run-t'||n||'-'||k,'attempt_id','at-'||n||'-'||k,'item_id','item-t'||n,'traversal_id','trv-'||n,'assignment_id','as-'||k",
-      runs,
-    );
-  };
-  const all = async (name: string) => {
-    assert.equal((await owner.listWork()).items.length, 25);
-    await measure(`${name}: page of 25`, () => owner.listWork());
-    await measure(`${name}: page of 100`, () => owner.listWork({ limit: 100 }));
-    await measure(`${name}: page of 1`, () => owner.listWork({ limit: 1 }));
-    await measure(`${name}: one status`, () => owner.getWorkStatus("item-t1"));
-  };
-  await grow(1, 100);
-  await all("100 items, 1000 runs");
-  await grow(101, 4000);
-  await all("4000 items, 40000 runs");
 });
