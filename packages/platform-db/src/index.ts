@@ -34,6 +34,20 @@ export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
 export { readItem, readStageOutputs, recordItemTransition } from "./repositories/items.ts";
 export { readMailbox, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export type { Intent } from "./repositories/outbox.ts";
+export {
+  hasOpenItems,
+  type OwnerLayer,
+  type ProjectClaim,
+  type ProjectDirectory,
+  type ProjectIdentities,
+  type ProjectPosition,
+  type ProjectSetup,
+  ProvisionError,
+  type ResolvedSettings,
+  readActiveRelease,
+  readProjectSetup,
+  type StoredSetup,
+} from "./repositories/projects.ts";
 export { type Reads, readApproval, readEffect, readTogether } from "./repositories/reads.ts";
 export { acceptCommand } from "./repositories/receipts.ts";
 export { listRelayProblems, pollRelay, type RelayAnswer, type RelayTargets, relayOnce } from "./repositories/relay.ts";
@@ -43,6 +57,7 @@ export {
   type RuntimeReleaseRecord,
   readItemManifest,
   readRuntimeProfile,
+  readRuntimeRelease,
   readStageRuntime,
   recordItemManifest,
   recordRuntimeRelease,

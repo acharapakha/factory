@@ -12,6 +12,8 @@ import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/capacity.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { labelCursor } from "./evidence.ts";
+import { conflict, invalid, superseded } from "./refusal.ts";
+import { assertFence } from "./runs.ts";
 
 export interface CapacityPoolInput {
   poolId: string;
@@ -37,7 +39,7 @@ export async function recordCapacityPool(ctx: ProjectContext, value: CapacityPoo
     totalSlots < 1 ||
     !validateInstant(updatedAt)
   )
-    throw new Error("Invalid capacity pool");
+    invalid("Invalid capacity pool");
   return repository(ctx).run(async (tx) => {
     await labelCursor(tx);
     const [pool] = await tx.query(
@@ -51,14 +53,13 @@ export async function recordCapacityPool(ctx: ProjectContext, value: CapacityPoo
       totalSlots,
       updatedAt,
     );
-    if (!pool) throw new Error("IDEMPOTENCY_CONFLICT");
+    if (!pool) conflict();
     return pool;
   });
 }
 
 export async function readCapacityPools(ctx: ProjectContext, profileId: string, hostId?: string) {
-  if (!validateId(profileId) || (hostId !== undefined && !validateId(hostId)))
-    throw new Error("Invalid capacity pool query");
+  if (!validateId(profileId) || (hostId !== undefined && !validateId(hostId))) invalid("Invalid capacity pool query");
   return repository(ctx).run((tx) => tx.query(sql.pools, profileId, hostId ?? null));
 }
 
@@ -76,12 +77,14 @@ export async function admitCapacitySlot(
     !validateInstant(grantedAt) ||
     (hostId !== undefined && !validateId(hostId))
   )
-    throw new Error("Invalid capacity admission request");
+    invalid("Invalid capacity admission request");
 
   const { requestId, runId, profileId, fence } = request;
   const hash = digest({ ...request, fence: { ...fence }, hostId: hostId ?? null }).slice(7);
   const unavailable = { variant: "unavailable", reason: "no_slot" } as const;
   return repository(ctx).run<SlotDisposition>(async (tx) => {
+    // The fence comes before the label lock, as in a run transition.
+    await assertFence(tx, fence);
     await labelCursor(tx);
     const [row] = await tx.query(sql.reservation, requestId);
     if (
@@ -91,7 +94,7 @@ export async function admitCapacitySlot(
         row.generation !== fence.generation ||
         (row.digest !== null && row.digest !== hash))
     )
-      throw new Error("IDEMPOTENCY_CONFLICT");
+      conflict();
     if (!row?.digest)
       await tx.query(sql.remember, ctx.projectId, requestId, runId, fence.attemptId, fence.generation, hash);
     if (row?.released) return unavailable;
@@ -109,12 +112,20 @@ export async function admitCapacitySlot(
       (last.generation > fence.generation ||
         (last.generation === fence.generation && last.attemptId !== fence.attemptId))
     )
-      throw new Error("attempt_superseded");
-    if (last && (last.held || (hostId !== undefined && last.hostId !== hostId))) return unavailable;
-    const [pool] = await tx.query(sql.available, profileId, last?.hostId ?? hostId ?? null);
-    if (!pool) return unavailable;
-    if (!(await tx.query(sql.grantSlot, requestId, reservationId, pool.poolId, grantedAt))[0])
-      throw new Error("IDEMPOTENCY_CONFLICT");
+      superseded();
+    if (last?.held) return { ...unavailable, heldBy: [runId] };
+    if (last && hostId !== undefined && last.hostId !== hostId) return unavailable;
+    const host = last?.hostId ?? hostId ?? null;
+    let [pool] = await tx.query(sql.available, profileId, host);
+    if (!pool) {
+      const holders = await tx.query(sql.holders, profileId, host);
+      // A run that was killed after its last stored state never releases its slot itself.
+      for (const { requestId: abandoned, ended } of holders)
+        if (ended) await tx.query(sql.release, abandoned, grantedAt, "run_ended");
+      [pool] = await tx.query(sql.available, profileId, host);
+      if (!pool) return holders.length ? { ...unavailable, heldBy: holders.map((h) => h.runId) } : unavailable;
+    }
+    if (!(await tx.query(sql.grantSlot, requestId, reservationId, pool.poolId, grantedAt))[0]) conflict();
     return { variant: "granted", reservationIds: [reservationId], generation: fence.generation, hostId: pool.hostId };
   });
 }
@@ -131,16 +142,16 @@ export async function releaseCapacitySlot(
     request.projectId !== ctx.projectId ||
     !validateInstant(releasedAt)
   )
-    throw new Error("Invalid capacity release request");
+    invalid("Invalid capacity release request");
   const { requestId, runId, fence, reservationIds, generation, reason } = request;
   return repository(ctx).run<ReleaseDisposition>(async (tx) => {
     await labelCursor(tx);
     const [row] = await tx.query(sql.reservation, requestId);
     if (!row) {
-      if (reservationIds) throw new Error("IDEMPOTENCY_CONFLICT");
+      if (reservationIds) conflict();
       await tx.query(sql.remember, ctx.projectId, requestId, runId, fence.attemptId, fence.generation, null);
     } else {
-      if (row.runId !== runId) throw new Error("IDEMPOTENCY_CONFLICT");
+      if (row.runId !== runId) conflict();
       if (fence.generation < row.generation || (generation !== undefined && generation < row.generation))
         return { variant: "stale_generation", currentGeneration: row.generation };
       if (
@@ -149,7 +160,7 @@ export async function releaseCapacitySlot(
         (reservationIds &&
           (generation !== row.generation || reservationIds.length !== 1 || reservationIds[0] !== row.reservationId))
       )
-        throw new Error("IDEMPOTENCY_CONFLICT");
+        conflict();
       if (row.released) return { variant: "already_released" };
     }
     await tx.query(sql.release, requestId, releasedAt, reason ?? null);

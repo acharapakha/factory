@@ -1,0 +1,351 @@
+import { isDeepStrictEqual } from "node:util";
+import {
+  type ActorRef,
+  type SettingsPatchFor,
+  type SettingsValues,
+  type ToolCatalogueEntry,
+  validateSettingsPatchForMachine,
+  validateSettingsPatchForProject,
+  validateSettingsPatchForUser,
+} from "@acharapakha/factory-contracts";
+import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import {
+  applyLayerPatch,
+  type ProjectEvent,
+  type ProjectState,
+  projectTransition,
+  type ResolutionInputs,
+  resolve,
+  SETUP_STEPS,
+  type SetupStep,
+} from "@acharapakha/factory-domain/settings";
+import {
+  hasOpenItems,
+  type OwnerLayer,
+  type ProjectContext,
+  type ProjectDirectory,
+  type ProjectPosition,
+  type ProjectSetup,
+  ProvisionError,
+  type ResolvedSettings,
+  readActiveRelease,
+  readCapacityPools,
+  readRuntimeRelease,
+  readSettingsLayer,
+  recordCapacityPool,
+  recordRuntimeRelease,
+  recordSettingsLayer,
+  recordSnapshot,
+  type SettingsLayerRevision,
+} from "@acharapakha/factory-platform-db";
+import type { parseProjectFile } from "./api/index.ts";
+import { type Packs, type RuntimeFacts, runtimeManifest, unservedEntries } from "./release.ts";
+
+/**
+ * The processes of one instance that act for themselves: the control worker and the server of the run's tools. Each
+ * project grants them member access to itself, the lowest right that opens a project.
+ */
+export const serviceIdentities = (instanceId: string) =>
+  ({
+    worker: { instanceId, kind: "service", actorId: "worker" },
+    gateway: { instanceId, kind: "service", actorId: "gateway" },
+  }) as const satisfies Record<string, ActorRef>;
+
+type Parsed = Extract<ReturnType<typeof parseProjectFile>, { ok: true }>["value"];
+
+/** The file or the host's settings can't be used. Nothing was written. */
+export class SetupRefused extends Error {
+  readonly code: "owner_proof" | "unknown_work_type" | "needs_validator" | "repository_ids" | "model_profile";
+  readonly line: number | undefined;
+  constructor(code: SetupRefused["code"], line?: number) {
+    super(`Project setup refused: ${code}`);
+    this.code = code;
+    this.line = line;
+  }
+}
+
+/** A step did not finish. The same command repeats it. `active` says that the project keeps working as before. */
+export class SetupStepFailed extends Error {
+  readonly step: SetupStep;
+  readonly active: boolean;
+  constructor(step: SetupStep, active: boolean, cause: unknown) {
+    super(`Project setup failed at ${step}`, { cause });
+    this.step = step;
+    this.active = active;
+  }
+}
+
+export interface SetupInput {
+  readonly project: Parsed;
+  readonly owner: ActorRef;
+  /** Names the instance in the identity of each of its services. */
+  readonly instanceId: string;
+  readonly machineId: string;
+  readonly model: { readonly model: string; readonly effort: string };
+  readonly defaults: Omit<ResolutionInputs, "layers">;
+  readonly packs: Packs;
+  readonly catalogue: readonly ToolCatalogueEntry[];
+}
+
+export interface SetupHost {
+  readonly directory: ProjectDirectory;
+  readonly repositories: {
+    resolveScope(
+      principal: ActorRef,
+      ref: string,
+    ): Promise<{ ok: true; value: ProjectContext } | { ok: false; error: unknown }>;
+  };
+  ensureNamespace(projectId: string): Promise<unknown>;
+  ensureFolders(projectId: string): Promise<unknown>;
+  copyRepository(projectId: string, repo: ProjectSetup["configuration"]["repos"][number]): Promise<unknown>;
+  runtimeFacts(): Promise<RuntimeFacts>;
+  now(): string;
+}
+
+function stateOf({ projectId, tag, step }: ProjectPosition): ProjectState {
+  if (tag !== "provisioning_failed") return { projectId, tag };
+  const known = SETUP_STEPS.find((name) => name === step);
+  if (!known) throw new Error("Unknown setup step");
+  return { projectId, tag, step: known };
+}
+
+/** An active project stays as it is. */
+const advance = (event: ProjectEvent) => (position: ProjectPosition) => {
+  if (position.tag === "active") return position;
+  const moved = projectTransition(stateOf(position), event);
+  if (!moved.ok) throw new Error(`Project lifecycle refuses ${event.type}`);
+  return moved.value.state;
+};
+
+const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
+
+function profileFor({ profileId }: Parsed, { model, effort }: SetupInput["model"]) {
+  const values: unknown = {
+    "user.model_profiles.{id}": { [profileId]: { provider: "claude", model, effort, modelClass: "coding" } },
+  };
+  if (!validateSettingsPatchForUser(values)) throw new SetupRefused("model_profile");
+  return values;
+}
+
+function check({ project, packs, model }: SetupInput) {
+  // The first configuration is the one thing a new project may choose without a separate proof.
+  const gated = project.ownerProof.find(({ key }) => key !== "project.configuration");
+  if (gated) throw new SetupRefused("owner_proof", gated.line);
+  const workType = packs.workTypes.find(({ definition }) => definition.typeId === project.workType);
+  if (!workType) throw new SetupRefused("unknown_work_type");
+  // A session can't be assembled for a validator yet, so a run of such a type would never finish.
+  if (workType.stageBindings.some(({ primaryRole }) => primaryRole === "validator"))
+    throw new SetupRefused("needs_validator");
+  // The disk may not tell upper from lower case, and two repositories must not share one copy.
+  const { repos } = project.configuration;
+  if (new Set(repos.map(({ repoId }) => repoId.toLowerCase())).size !== repos.length)
+    throw new SetupRefused("repository_ids");
+  return profileFor(project, model);
+}
+
+type Values = Partial<SettingsValues>;
+
+/** Append a layer only if its values differ from the newest one. */
+async function ensureLayer(
+  ctx: ProjectContext,
+  layer: "user" | "project",
+  subjectId: string,
+  current: SettingsLayerRevision | undefined,
+  values: Values,
+  effectiveFrom: string,
+) {
+  const hash = digest(json(values));
+  if (current?.hash === hash) return current;
+  const expectedRevision = current?.revision ?? 0;
+  await recordSettingsLayer(
+    ctx,
+    { workflowId: `project-setup/${layer}/${subjectId}/${expectedRevision}/${hash.slice(7)}`, effectSeq: 0 },
+    { layer, subjectId, expectedRevision, values, effectiveFrom },
+  );
+  const stored = await readSettingsLayer(ctx, { layer, subjectId });
+  if (stored?.hash !== hash) throw new Error("The settings changed meanwhile");
+  return stored;
+}
+
+function settled<T>(result: { ok: true; value: T } | { ok: false; error: readonly { code: string }[] }): T {
+  if (!result.ok) throw new Error(result.error[0]?.code ?? "Invalid settings");
+  return result.value;
+}
+
+/**
+ * The file is the whole project layer, apart from the lists that protect: an entry an earlier try stored stays, even
+ * if the file no longer names it.
+ */
+function projectValues({ settings }: Parsed, stored: Values, unserved: readonly string[] = []) {
+  const patch = { ...settings };
+  for (const key of ["policy.hard_deny", "policy.protected_paths"] as const) {
+    const added = key === "policy.hard_deny" ? unserved : [];
+    const entries = new Set([...(stored[key] ?? []), ...(settings[key] ?? []), ...added]);
+    if (entries.size > 0) patch[key] = [...entries].sort();
+  }
+  return settled(applyLayerPatch("project", {}, patch));
+}
+
+/** Reads the layers and works out their next values. Nothing is written, so everything that can refuse does it here. */
+async function planSettings(
+  { project, owner, machineId, defaults, packs }: SetupInput,
+  profile: SettingsPatchFor<"user">,
+  ctx: ProjectContext,
+  instance: ProjectContext,
+) {
+  const machine = await readSettingsLayer(instance, { layer: "machine", subjectId: machineId });
+  const user = await readSettingsLayer(instance, { layer: "user", subjectId: owner.actorId });
+  const stored = await readSettingsLayer(ctx, { layer: "project", subjectId: ctx.projectId });
+  const userValues = settled(applyLayerPatch("user", user?.values ?? {}, profile));
+  const values = projectValues(project, stored?.values ?? {});
+  const machineValues = machine?.values ?? {};
+  if (
+    !validateSettingsPatchForMachine(machineValues) ||
+    !validateSettingsPatchForUser(userValues) ||
+    !validateSettingsPatchForProject(values)
+  )
+    throw new Error("Invalid settings");
+  const layers = {
+    machine: { revision: machine?.revision ?? 0, values: machineValues },
+    user: { revision: 1, values: userValues },
+    project: { revision: 1, values },
+  };
+  const effective = settled(resolve({ ...defaults, layers })).values;
+  const next = projectValues(project, stored?.values ?? {}, unservedEntries(packs, effective));
+  return { machine, user, userValues, stored, next };
+}
+
+async function recordSettings(
+  { owner, machineId, defaults }: SetupInput,
+  plan: Awaited<ReturnType<typeof planSettings>>,
+  ctx: ProjectContext,
+  instance: ProjectContext,
+  at: string,
+): Promise<ResolvedSettings> {
+  const { projectId } = ctx;
+  const { machine } = plan;
+  const user = await ensureLayer(instance, "user", owner.actorId, plan.user, plan.userValues, at);
+  const layer = await ensureLayer(ctx, "project", projectId, plan.stored, plan.next, at);
+  const ownerLayer: OwnerLayer = { ...user, layer: "user" };
+  const basis = digest(
+    json({
+      ...(machine && { machine: [machine.revision, machine.hash] }),
+      user: [user.revision, user.hash],
+      project: [layer.revision, layer.hash],
+      defaults,
+    }),
+  );
+  const snapshot = await recordSnapshot(
+    ctx,
+    {
+      workflowId: `project-setup/snapshot/${machineId}/${basis.slice(7)}`,
+      effectSeq: 0,
+      machineId,
+      resolvedAt: at,
+      provenanceRef: "project-setup",
+      labels: { sensitive: false, untrusted: false, sSources: [], uSources: [] },
+      ...(machine && { machine }),
+      user,
+    },
+    { scope: { projectId }, applyPoint: "next_session" },
+    (layers) => settled(resolve({ ...defaults, layers })),
+  );
+  return { snapshot, ownerLayer };
+}
+
+/** The release for what is installed now, if this project may run it. */
+async function planRelease(input: SetupInput, host: SetupHost, ctx: ProjectContext) {
+  const manifest = runtimeManifest(input.project.profileId, await host.runtimeFacts(), input.catalogue);
+  if ((await readRuntimeRelease(ctx, manifest.manifestId))?.revoked) throw new Error("runtime_revoked");
+  const active = await readActiveRelease(ctx);
+  const current = active?.releaseId === manifest.manifestId;
+  if (active && !current && (await hasOpenItems(ctx))) throw new Error("Open items keep their release");
+  return { manifest, current, revision: active?.revision ?? 0 };
+}
+
+async function recordRelease(
+  { manifest, current, revision }: Awaited<ReturnType<typeof planRelease>>,
+  ctx: ProjectContext,
+  at: string,
+) {
+  if (current) return;
+  const releaseId = manifest.manifestId;
+  // The active revision belongs to the identity: going back to an earlier release is a change of its own.
+  await recordRuntimeRelease(
+    ctx,
+    { workflowId: `project-setup/release/${revision}/${releaseId}`, effectSeq: 0 },
+    { releaseId, manifest, compatibilityEvidenceRef: "not-tested", createdAt: at },
+  );
+}
+
+/** One run at a time on this host. Another slot of this profile is refused and never changed. */
+async function planSlot({ project, machineId: hostId }: SetupInput, ctx: ProjectContext) {
+  const { profileId, provider } = project;
+  const slot = { poolId: "main", hostId, profileId, provider, providerAccountRef: "host-login", totalSlots: 1 };
+  const pools = await readCapacityPools(ctx, profileId);
+  if (pools.length > 0 && !isDeepStrictEqual(pools, [slot])) throw new Error("The project has another slot");
+  return pools.length > 0 ? undefined : slot;
+}
+
+/**
+ * Sets up a project, or finishes a setup that stopped. Each step can be repeated, and a repeated setup with the same
+ * file on the same host writes nothing. The project opens for its services only after the last step.
+ */
+export async function setUpProject(input: SetupInput, host: SetupHost): Promise<void> {
+  const profile = check(input);
+  await host.directory.exclusively((held) => runSteps(input, profile, host, held));
+}
+
+async function runSteps(
+  input: SetupInput,
+  profile: SettingsPatchFor<"user">,
+  host: SetupHost,
+  held: () => Promise<void>,
+) {
+  const { project, owner } = input;
+  const { provider, profileId, workType, allowedTeamIds, configuration, projectId } = project;
+  const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration };
+  const identities = { projectId, owner, services: Object.values(serviceIdentities(input.instanceId)) };
+  const claim = { ...identities, setup, digest: digest(json({ setup, settings: project.settings })) };
+  const { directory } = host;
+  let position = await directory.claim(claim);
+  if (position.tag === "provisioning_failed")
+    position = await directory.move(identities, advance({ type: "provision_retried" }));
+
+  async function step<T>(name: SetupStep, work: () => Promise<T>): Promise<T> {
+    await held();
+    try {
+      return await work();
+    } catch (cause) {
+      // If the failure can't be stored, the project stays in provisioning and the command still names the step.
+      const failed = await held()
+        .then(() => directory.move(identities, advance({ type: "self_check_failed", step: name })))
+        .catch(() => position);
+      throw new SetupStepFailed(name, failed.tag === "active", cause);
+    }
+  }
+  const open = async (ref: string) => {
+    const scope = await host.repositories.resolveScope(owner, ref);
+    if (!scope.ok) throw new ProvisionError("identity_closed");
+    return scope.value;
+  };
+
+  await step("temporal_route", () => host.ensureNamespace(projectId));
+  await step("storage_root", () => host.ensureFolders(projectId));
+  await step("repository_copy", async () => {
+    for (const repo of configuration.repos) await host.copyRepository(projectId, repo);
+  });
+  // Everything that can refuse comes before the first write, so an active project is never half updated.
+  const release = await step("runtime_release", async () => planRelease(input, host, await open(projectId)));
+  const slot = await step("capacity", async () => planSlot(input, await open(projectId)));
+  const settings = await step("settings", async () => {
+    const [ctx, instance] = [await open(projectId), await open("_instance")];
+    return recordSettings(input, await planSettings(input, profile, ctx, instance), ctx, instance, host.now());
+  });
+  await step("runtime_release", async () => recordRelease(release, await open(projectId), host.now()));
+  if (slot)
+    await step("capacity", async () => {
+      await recordCapacityPool(await open(projectId), { ...slot, updatedAt: host.now() });
+    });
+  await step("access", () => directory.move(identities, advance({ type: "all_scopes_self_checked" }), settings));
+}

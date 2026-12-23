@@ -39,6 +39,7 @@ export const activate = declare<[string, string, number, string], void>(
 );
 
 interface Release {
+  releaseId: string;
   manifest: RuntimeManifest;
   compatibilityEvidenceRef: string;
   reason: string | null;
@@ -46,17 +47,18 @@ interface Release {
 
 export const release = declare<[string | null, string | null], Release>(
   "callback",
-  `select manifest,compatibility_evidence_ref,reason from public.runtime_releases
+  `select release_id,manifest,compatibility_evidence_ref,reason from public.runtime_releases
    left join public.runtime_revocations using(project_id,release_id)
    where release_id=$1 or manifest_id=$2`,
-  ({ manifest, compatibility_evidence_ref: compatibilityEvidenceRef, reason }) => {
+  ({ release_id: releaseId, manifest, compatibility_evidence_ref: compatibilityEvidenceRef, reason }) => {
     if (
+      !validateId(releaseId) ||
       !validateRuntimeManifest(manifest) ||
       !validateId(compatibilityEvidenceRef) ||
       (reason !== null && !validateId(reason))
     )
       throw new Error("Invalid runtime release");
-    return { manifest, compatibilityEvidenceRef, reason };
+    return { releaseId, manifest, compatibilityEvidenceRef, reason };
   },
 );
 

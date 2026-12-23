@@ -34,7 +34,7 @@ async function objectStore(mirrorPath: string) {
   }
 }
 
-const environment = {
+export const environment = {
   PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
   HOME: "/nonexistent",
   LC_ALL: "C",
@@ -43,7 +43,7 @@ const environment = {
   GIT_TERMINAL_PROMPT: "0",
 };
 
-const flags = [
+export const flags = [
   "-c",
   "core.hooksPath=/dev/null",
   "-c",
@@ -54,7 +54,7 @@ const flags = [
   "http.followRedirects=false",
 ];
 const sha = (value: unknown) => typeof value === "string" && GIT_OBJECT_ID.test(value) && !/^0+$/.test(value);
-const validBranch = (branch: unknown) => typeof branch === "string" && GIT_BRANCH_NAME.test(branch);
+export const validBranch = (branch: unknown) => typeof branch === "string" && GIT_BRANCH_NAME.test(branch);
 const ambiguous = () => fail({ kind: "ambiguous", operation: "git_push", reason: "Git push outcome unknown" });
 
 function failure(
@@ -80,7 +80,17 @@ function probeError(error: CodeHostError) {
   }
 }
 
-type Access = (
+/** The credential reaches Git only through its environment, never through an argument or a stored file. */
+export function authorization(hostname: string, token: { reveal(): string }) {
+  const basic = Buffer.from(`x-access-token:${token.reveal()}`).toString("base64");
+  return {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: `http.https://${hostname}/.extraHeader`,
+    GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
+  };
+}
+
+export type Access = (
   repo: CodeHostRepo,
   permission: "push" | "read",
 ) => Promise<CodeHostResult<{ token: { reveal(): string } }>>;
@@ -166,7 +176,6 @@ export function gitOperations(
       if (init.code !== 0) return unavailable("Could not prepare Git repository");
       const result = await access({ owner, name }, objects ? "push" : "read");
       if (!result.ok) return result;
-      const basic = Buffer.from(`x-access-token:${result.value.token.reveal()}`).toString("base64");
       return ok(
         await execute(
           [
@@ -179,9 +188,7 @@ export function gitOperations(
           {
             ...environment,
             ...(objects && { GIT_OBJECT_DIRECTORY: objects }),
-            GIT_CONFIG_COUNT: "1",
-            GIT_CONFIG_KEY_0: `http.https://${hostname}/.extraHeader`,
-            GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
+            ...authorization(hostname, result.value.token),
           },
         ),
       );

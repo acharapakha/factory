@@ -7,7 +7,8 @@ description: >-
   A grant names the runner host for this slot. Once provisioned, every grant for the run must name
   the host holding its clone and home, even after slot release. If that host has no capacity, return
   unavailable. On binding_exhausted, hostId routes quota polls for the selected provider account
-  without granting a slot or changing the provisioning host.
+  without granting a slot or changing the provisioning host. When every slot is taken, heldBy names the
+  runs that hold them.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -26,6 +27,14 @@ oneOf:
     properties:
       variant: { const: unavailable }
       reason: { type: string, enum: [no_slot, project_suspended] }
+      heldBy:
+        {
+          type: array,
+          minItems: 1,
+          items: { $ref: "urn:factory:common:RunId:1" },
+          uniqueItems: true,
+          x-factory-set: true,
+        }
   - type: object
     additionalProperties: false
     required: [variant, providerAccountRef, hostId]

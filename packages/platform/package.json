@@ -11,6 +11,7 @@
     "./bus/provision": "./bus/src/provision.ts",
     "./fault-hook": "./fault-hook/src/index.ts",
     "./otel": "./otel/src/index.ts",
+    "./packs": "./packs/src/index.ts",
     "./scan": "./scan/src/index.ts",
     "./scan/engine": "./scan/src/engine.ts",
     "./temporal": "./temporal/src/index.ts"

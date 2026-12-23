@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
-import type { RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
+import { after, before, type TestContext, test } from "node:test";
+import type { ProfileChoiceRequest, RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { at, completion, exhausted, fixture, Lab, projectId, selected, turnContentDigest } from "./harness.ts";
 
 const lab = new Lab();
 before(() => lab.open());
 after(() => lab.env.teardown());
+/** For a run that continues as new: the test server can stop skipping time after that. */
+async function ownLab(t: TestContext) {
+  const own = new Lab();
+  await own.open();
+  t.after(() => own.env.teardown());
+  return own;
+}
 type Fixture = ReturnType<typeof fixture>;
 function command(f: Fixture, kind: RunCommandSignal["kind"]) {
   return lab.handle(f).signal("session.runCommand.v1", { kind, projectId, commandKey: crypto.randomUUID() });
@@ -202,7 +209,8 @@ for (const sealed of [true, false]) {
 }
 
 // Why: continuation must keep the same session and monotonically ordered facts.
-test("continues only between turns with bounded history growth", async () => {
+test("continues only between turns with bounded history growth", async (t) => {
+  const lab = await ownLab(t);
   const f = fixture();
   f.snapshot.values["check_in.triggers"].every_turns = 100;
   f.fakes["session.runTurn.v1"] = async (i) =>
@@ -468,11 +476,12 @@ test("ignores malformed and cross-project commands", async () => {
 });
 
 // Why: a later check on a turn can repeat even if the first failure changes.
-test("counts all committed failure signatures across histories", async () => {
+test("counts all committed failure signatures across histories", async (t) => {
+  const lab = await ownLab(t);
   const f = fixture();
   f.snapshot.values["run.turns_per_history"] = 1;
   f.snapshot.values["check_in.triggers"].same_failure_repeats = 2;
-  const inbox = await parent(1);
+  const inbox = await parent(1, lab);
   f.fakes["session.runTurn.v1"] = async (i) =>
     completion(i, i.logicalTurn.logicalTurnSeq === 1 ? "continue" : "result");
   f.fakes["session.readTurn.v1"] = async (i) => ({
@@ -501,9 +510,10 @@ test("counts all committed failure signatures across histories", async () => {
 });
 
 // Why: a spawn result is scoped to the requested ladder step and cannot reset the original deadline.
-test("binds only the requested spawn and assesses the expired ask", async () => {
+test("binds only the requested spawn and assesses the expired ask", async (t) => {
+  const lab = await ownLab(t);
   const f = fixture();
-  const inbox = await parent(2);
+  const inbox = await parent(2, lab);
   askFirst(f);
   f.snapshot.values["run.turns_per_history"] = 1;
   const decisions: string[] = [];
@@ -979,8 +989,8 @@ function gate(f: Fixture, triggerId: string, action: "offer" | "release" | "advi
         : { ...base, variant: "release", ...(action === "advice" ? { advice: { switchApproach: true } } : {}) },
     );
 }
-function parent(count: number) {
-  return lab.env.client.workflow.start("Inbox", { workflowId: "wi/item", taskQueue: "control", args: [count] });
+function parent(count: number, on = lab) {
+  return on.env.client.workflow.start("Inbox", { workflowId: "wi/item", taskQueue: "control", args: [count] });
 }
 
 // Why: an anonymous occurrence can close behind a named head, or both may be offered at once.
@@ -1218,4 +1228,114 @@ test("rechecks an ineligible initial profile on settings activation", async () =
   });
   assert.ok(!states(f).includes("stopped"));
   assert.equal(result.variant, "completed");
+});
+
+/** The run failed, and its first cause carries this code and message. */
+function endedWith(type: string, message: RegExp) {
+  return (error: unknown) => {
+    assert.ok(error instanceof Error && error.name === "WorkflowFailedError", String(error));
+    let cause: unknown = error;
+    while (cause instanceof Error && cause.cause) cause = cause.cause;
+    assert.ok(cause instanceof ApplicationFailure, String(cause));
+    assert.equal(cause.type, type);
+    assert.match(cause.message, message);
+    return true;
+  };
+}
+
+// Why: a run that waits for its profile to come back would hold its item for ever.
+for (const other of [{ profileId: "other" }, { provider: "other" }])
+  test(`ends when the choice names another ${Object.keys(other)[0]}`, async () => {
+    const f = fixture();
+    const asked: ProfileChoiceRequest[] = [];
+    f.fakes["scheduling.chooseProfile.v1"] = async (i) => {
+      asked.push(i);
+      return { ...selected, skipped: [], ...other };
+    };
+    await assert.rejects(lab.run(f), endedWith("contract_violation", /The run needs profile/));
+    assert.deepEqual(
+      asked.map(({ provider, profileId }) => ({ provider, profileId })),
+      [{ provider: f.start.provider, profileId: f.start.profileId }],
+    );
+    assert.equal(f.executions.length, 0);
+  });
+
+// Why: a refused profile stays refused, so the run has to end with the scheduler's reason.
+test("ends with the reason when its profile is refused", async () => {
+  const f = fixture();
+  let calls = 0;
+  f.fakes["scheduling.chooseProfile.v1"] = async () => {
+    calls++;
+    throw ApplicationFailure.nonRetryable("No slot for this profile", "invalid_request");
+  };
+  await assert.rejects(lab.run(f), endedWith("invalid_request", /No slot for this profile/));
+  assert.equal(calls, 1);
+});
+
+// Why: a resumed run given another profile asked for a successor and stayed open until one started.
+test("ends when a resumed run is given another profile", async () => {
+  const f = fixture();
+  keepWorking(f);
+  let stopped = false;
+  f.hooks.transition = async (i) => {
+    if (i.toState === "in_turn" && !stopped) await command(f, "stop");
+    if (i.toState === "stopped" && !stopped) {
+      stopped = true;
+      await command(f, "resume");
+    }
+  };
+  f.fakes["scheduling.chooseProfile.v1"] = async () => ({
+    ...selected,
+    skipped: [],
+    ...(stopped ? { profileId: "other" } : {}),
+  });
+  await assert.rejects(lab.run(f), endedWith("contract_violation", /The run needs profile/));
+});
+
+// Why: nothing can read this limit again, so waiting for its end would hold the item for ever.
+test("ends when no reading can end a plan limit", async () => {
+  const f = fixture();
+  limitTurn(f);
+  let polls = 0;
+  f.fakes["session.pollQuota.v1"] = async ({ provider, providerAccountRef }) => {
+    polls++;
+    return { variant: "unavailable", provider, providerAccountRef, observedAt: at };
+  };
+  f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: 0 });
+  const quota = f.fakes["usage.quotaState.v1"];
+  assert.ok(quota);
+  f.fakes["usage.quotaState.v1"] = async (i) => ({
+    ...(await quota(i)),
+    freshness: "unknown",
+    availability: "unknown",
+  });
+  await assert.rejects(lab.run(f), endedWith("quota_unreadable", /plan limit/));
+  assert.equal(polls, 1);
+});
+
+// Why: the owner has to see which run to look at when another one waits for its slot.
+test("names the run that holds the slot while it waits", async () => {
+  const f = fixture();
+  const admit = f.fakes["scheduling.admit.v1"];
+  assert.ok(admit);
+  const holder = fixture("holder").start.runId;
+  const waiting = Promise.withResolvers<void>();
+  let free = false;
+  let polls = 0;
+  f.fakes["scheduling.admit.v1"] = async (i) => {
+    if (free) return admit(i);
+    if (++polls > 1) waiting.resolve();
+    return { variant: "unavailable", reason: "no_slot", heldBy: [holder] };
+  };
+  const slotHeldBy = () => lab.handle(f).query("slotHeldBy");
+  let granted: unknown;
+  f.hooks.transition = async (i) => {
+    if (i.toState === "in_turn") granted = await slotHeldBy();
+  };
+  await lab.run(f, async () => {
+    await waiting.promise;
+    assert.deepEqual(await slotHeldBy(), ["holder"]);
+    free = true;
+  });
+  assert.deepEqual(granted, []);
 });

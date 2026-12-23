@@ -5,7 +5,7 @@ import { declare } from "./declare.ts";
 export { declareForLiveProofOnly, isDeclared, isForCallbacks, type Statement, seal } from "./declare.ts";
 
 const writable: readonly unknown[] = [lifecycle.active, lifecycle.suspended];
-const authority = (held: string, kind: string, kinds: readonly unknown[]) =>
+const authority = (held: string, kind: string, kinds: readonly unknown[], opening = writable) =>
   declare<[principal: string, project: string], { readonly readOnly: boolean; readonly version: string } | undefined>(
     "private",
     `select p.lifecycle, ${kind} as grant_kind, g.revision
@@ -14,8 +14,8 @@ const authority = (held: string, kind: string, kinds: readonly unknown[]) =>
        and (p.kind<>${projectKind.instance} or ${kind}=${grantKind.owner}) and ${kind} in (${kinds.join()})
      order by grant_kind limit 1 for share`,
     (row) => {
-      const readOnly = row.lifecycle === lifecycle.archived;
-      const opens = readOnly || writable.includes(row.lifecycle);
+      const readOnly = opening === writable && row.lifecycle === lifecycle.archived;
+      const opens = readOnly || opening.includes(row.lifecycle);
       if (!opens || !kinds.includes(row.grant_kind) || !Number.isSafeInteger(row.revision)) return undefined;
       return { readOnly, version: `${row.grant_kind}:${row.revision}` };
     },
@@ -27,6 +27,8 @@ export const authorities = Object.freeze({
   binding: authority("public.connector_bindings g on g.connector_instance_id", "0", [0]),
   grant: authority(grants, "g.grant_kind", [grantKind.owner, grantKind.member]),
   operator: authority(grants, "g.grant_kind", [grantKind.operator]),
+  // The setup command alone asks for this one. No service serves a project before it is active.
+  setup: authority(grants, "g.grant_kind", [grantKind.owner], [lifecycle.provisioning, lifecycle.active]),
 });
 
 export const recordAudit = declare<

@@ -12,3 +12,9 @@ export function stale(detail?: string): never {
 export function conflict(detail?: string): never {
   throw new StorageRefusal("IDEMPOTENCY_CONFLICT", detail);
 }
+export function revoked(): never {
+  throw new StorageRefusal("runtime_revoked");
+}
+export function unbound(): never {
+  throw new StorageRefusal("EMPTY_ACTIVE_BINDING");
+}

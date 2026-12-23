@@ -10,6 +10,17 @@ import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { diff, type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
 import { isAlias, isMap, isNode, isScalar, LineCounter, parseDocument, visit } from "yaml";
 
+export { type Packs, type RuntimeFacts, repositoryPath, SERVED_TOOLS } from "../release.ts";
+export {
+  type SetupHost,
+  type SetupInput,
+  SetupRefused,
+  SetupStepFailed,
+  serviceIdentities,
+  setUpProject,
+} from "../store.ts";
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const fields = ["projectId", "provider", "profileId", "workType", "allowedTeamIds", "configuration", "settings"];
 function mapping(input: unknown): input is Record<string, unknown> {
   return typeof input === "object" && input !== null && !Array.isArray(input);
@@ -51,7 +62,8 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   if (!mapping(input)) return fail("expected_project");
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   const { projectId, provider, profileId, workType, allowedTeamIds, configuration, settings = {} } = input;
-  if (!validateProjectId(projectId)) return fail("invalid_project", "projectId");
+  // The contract allows any text without spaces. The database knows a project by this exact form only.
+  if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
   if (provider !== "claude") return fail("unsupported_provider", "provider");
   if (!validateId(profileId)) return fail("invalid_profile", "profileId");
   if (!validateId(workType)) return fail("invalid_work_type", "workType");
@@ -60,6 +72,9 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   if (!validateProjectConfiguration(configuration))
     return schemaError("configuration", validateProjectConfiguration.errors?.[0]);
   if (!configuration.repos.length) return fail("missing_repository", "configuration", "repos");
+  // A project's secret store is the one field that would give its secrets to the agent's container.
+  const secrets = configuration.connectors.findIndex(({ port }) => port === "secret-store");
+  if (secrets >= 0) return fail("project_secrets", "configuration", "connectors", String(secrets), "port");
   const violation = checkRules(configuration)[0];
   if (violation) return fail(violation.rule, "configuration", ...violation.path.split("/").slice(1));
   if (!validateSettingsPatchForProject(settings))
