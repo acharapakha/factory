@@ -69,7 +69,6 @@ async function startRun(runId: string) {
       provider: "claude",
       profileClass: "sandbox-base",
       image,
-      authMode: "native_isolated",
       workspace: "isolated_clone",
       env: { HTTPS_PROXY: url, HTTP_PROXY: url, NO_PROXY: "" },
     }),
@@ -144,9 +143,6 @@ before(async () => {
         mode: "local_dev",
         localTrustedImages: {
           "sandbox-base": { tag: image },
-          "sandbox-agy": { tag: "sandbox-agy:local" },
-          "sandbox-claude": { tag: "sandbox-claude:local" },
-          "sandbox-codex": { tag: "sandbox-codex:local" },
         },
       },
     }),

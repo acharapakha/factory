@@ -2,5 +2,5 @@
 services:
   jaeger:
     environment:
-      TRACE_TTL: 60s
+      TRACE_TTL: 30s
       TRACE_MAINTENANCE: 10s

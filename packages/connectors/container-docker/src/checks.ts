@@ -105,52 +105,40 @@ export async function verifyNetwork(client: Client, instance: string, id: string
   return ok(undefined);
 }
 
-const strictClasses = ["sandbox-base", "sandbox-claude", "sandbox-codex"] as const;
 const immutable = /^sha256:[a-f0-9]{64}$/;
-const imageAlias = () => violation("image_trust", "sandbox-agy must differ from every strict image");
+const only = (map: unknown): map is Record<"sandbox-base", unknown> =>
+  record(map) && Object.keys(map).length === 1 && Object.hasOwn(map, "sandbox-base");
 
-function strictDigests(policy: Extract<ImageClassPolicy, { mode: "manifest" }>) {
-  return new Set(strictClasses.flatMap((name) => policy.approvedDigests[name].map((ref) => ref.slice(-64))));
-}
-
+/** Trust for any other class of image is refused, not ignored. */
 export function validPolicy(policy: ImageClassPolicy): boolean {
-  const classes = [...strictClasses, "sandbox-agy"] as const;
   if (policy.mode === "manifest") {
-    const map = policy.approvedDigests;
-    if (
-      !classes.every(
-        (name) =>
-          Array.isArray(map[name]) &&
-          map[name].every((ref) => typeof ref === "string" && /^[\w./:-]+@sha256:[a-f0-9]{64}$/.test(ref)),
-      )
-    )
-      return false;
-    const strict = strictDigests(policy);
-    return !map["sandbox-agy"].some((ref) => strict.has(ref.slice(-64)));
+    const map: unknown = policy.approvedDigests;
+    if (!only(map)) return false;
+    const refs = map["sandbox-base"];
+    return (
+      Array.isArray(refs) && refs.every((ref) => typeof ref === "string" && /^[\w./:-]+@sha256:[a-f0-9]{64}$/.test(ref))
+    );
   }
   if (policy.mode !== "local_dev") return false;
-  const map = policy.localTrustedImages;
+  const map: unknown = policy.localTrustedImages;
+  if (!only(map)) return false;
+  const entry = map["sandbox-base"];
   return (
-    classes.every((name) => {
-      const entry = map[name];
-      return (
-        record(entry) &&
-        Object.keys(entry).every((key) => key === "tag" || key === "expectedImageId") &&
-        typeof entry.tag === "string" &&
-        /^[\w][\w./:-]*$/.test(entry.tag) &&
-        (entry.expectedImageId === undefined ||
-          (typeof entry.expectedImageId === "string" && immutable.test(entry.expectedImageId)))
-      );
-    }) && strictClasses.every((name) => map[name].tag !== map["sandbox-agy"].tag)
+    record(entry) &&
+    Object.keys(entry).every((key) => key === "tag" || key === "expectedImageId") &&
+    typeof entry.tag === "string" &&
+    /^[\w][\w./:-]*$/.test(entry.tag) &&
+    (entry.expectedImageId === undefined ||
+      (typeof entry.expectedImageId === "string" && immutable.test(entry.expectedImageId)))
   );
 }
 
-async function inspect(
+export async function verifyImage(
   client: Client,
-  image: string,
-  expected?: string,
-  forbidden?: Set<string>,
+  policy: ImageClassPolicy,
+  { image, profileClass }: Pick<SandboxCreateSpec, "image" | "profileClass">,
 ): Promise<Outcome<string>> {
+  const expected = policy.mode === "local_dev" ? policy.localTrustedImages[profileClass].expectedImageId : undefined;
   const result = await client.call("inspectImage", image, "GET", `/images/${encodeURIComponent(image)}/json`);
   if (!result.ok) return result;
   const data = result.value;
@@ -159,44 +147,5 @@ async function inspect(
     return fail({ kind: "image_digest_mismatch", image, expected, actual: data.Id });
   if (image.includes("@") && (!Array.isArray(data.RepoDigests) || !data.RepoDigests.includes(image)))
     return fail({ kind: "image_digest_mismatch", image, expected: image, actual: data.Id });
-  if (forbidden && Array.isArray(data.RepoDigests)) {
-    for (const ref of data.RepoDigests) {
-      if (typeof ref !== "string") return io("invalid image digest");
-      if (forbidden.has(ref.slice(-64))) return imageAlias();
-    }
-  }
   return ok(data.Id);
-}
-
-export async function verifyImage(
-  client: Client,
-  policy: ImageClassPolicy,
-  { image, profileClass }: Pick<SandboxCreateSpec, "image" | "profileClass">,
-) {
-  if (policy.mode === "manifest") {
-    if (profileClass !== "sandbox-agy") return inspect(client, image);
-    const selected = await inspect(client, image, undefined, strictDigests(policy));
-    if (!selected.ok) return selected;
-    for (const name of strictClasses) {
-      for (const ref of policy.approvedDigests[name]) {
-        const strict = await inspect(client, ref);
-        if (!strict.ok) {
-          if (strict.error.kind === "image_not_found") continue;
-          return strict;
-        }
-        if (selected.value === strict.value) return imageAlias();
-      }
-    }
-    return selected;
-  }
-  const map = policy.localTrustedImages;
-  const selected = await inspect(client, image, map[profileClass].expectedImageId);
-  if (!selected.ok || profileClass !== "sandbox-agy") return selected;
-  for (const name of strictClasses) {
-    const { tag, expectedImageId } = map[name];
-    const strict = await inspect(client, tag, expectedImageId);
-    if (!strict.ok) return strict;
-    if (selected.value === strict.value) return imageAlias();
-  }
-  return selected;
 }

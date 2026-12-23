@@ -2,7 +2,7 @@
 // programs and services outside. Shared by the live runs of the whole factory.
 
 import { spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -16,28 +16,22 @@ export const repository = realpathSync(join(import.meta.dirname, ".."));
 export const inRepository = (path: string) => join(repository, path);
 export const ACCOUNT = "owner@example.invalid";
 
-async function freePort(): Promise<string> {
-  const server = createServer().listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("No port");
-  server.close();
-  await once(server, "close");
-  return String(address.port);
-}
-
-/** The first of three free ports. */
-async function freePorts(): Promise<string> {
-  for (;;) {
-    const first = Number(await freePort());
-    const free = await Promise.all([1, 2].map((next) => isFree(first + next)));
-    if (first <= 65_533 && free.every(Boolean)) return String(first);
+/**
+ * The first of `count` free ports. They are bound only later and again after each stop, so they lie below the ports that
+ * Linux (from 32768) and macOS (from 49152) give to connections. One of those can be in use again at any moment.
+ */
+async function freePorts(count: number): Promise<number> {
+  for (let tries = 0; tries < 100; tries += 1) {
+    const first = randomInt(20_000, 32_768 - count);
+    const free = await Promise.all(Array.from({ length: count }, (_, next) => isFree(first + next)));
+    if (free.every(Boolean)) return first;
   }
+  throw new Error(`No ${count} free ports in a row in 100 tries`);
 }
 const isFree = (port: number) =>
-  new Promise<boolean>((done) => {
+  new Promise<boolean>((done, fail) => {
     const server = createServer();
-    server.once("error", () => done(false));
+    server.once("error", (error: NodeJS.ErrnoException) => (error.code === "EADDRINUSE" ? done(false) : fail(error)));
     server.listen(port, "127.0.0.1", () => server.close(() => done(true)));
   });
 
@@ -46,8 +40,9 @@ export async function emptyHome(t: TestContext) {
   const user = realpathSync(mkdtempSync(join(tmpdir(), "first-ticket-")));
   t.after(() => rmSync(user, { recursive: true, force: true }));
   const names = ["POSTGRES", "TEMPORAL", "TEMPORAL_UI", "NATS", "OTLP_GRPC", "OTLP_HTTP", "JAEGER_UI"];
-  const ports: Record<string, string> = {};
-  for (const name of names) ports[`${name}_PORT`] = await freePort();
+  // The factory uses three ports from its first one on.
+  const first = await freePorts(names.length + 3);
+  const ports = Object.fromEntries(names.map((name, index) => [`${name}_PORT`, String(first + index)]));
   const env = {
     ...process.env,
     ...ports,
@@ -56,7 +51,7 @@ export async function emptyHome(t: TestContext) {
     PATH: `${user}:${process.env.PATH}`,
     COMPOSE_PROJECT_NAME: `first-ticket-${randomBytes(4).toString("hex")}`,
     COMPOSE_ENV_FILES: "/dev/null",
-    FACTORY_PORT: await freePorts(),
+    FACTORY_PORT: String(first + names.length),
   };
   const outside = join(user, "outside");
   mkdirSync(outside);
@@ -112,12 +107,13 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 const args = process.argv.slice(2);
 if (args.includes("--mcp-config") && !args.includes("--no-session-persistence") && !process.env.CLAUDE_CONFIG_DIR) {
   const first = !existsSync(${JSON.stringify(turns)});
+  const runner = process.ppid;
   appendFileSync(${JSON.stringify(turns)}, "turn\\n");
   // What no program may print. The test compares it with everything that was printed.
   const { mcpServers } = JSON.parse(readFileSync(args[args.indexOf("--mcp-config") + 1], "utf8"));
   for (const { headers } of Object.values(mcpServers))
     appendFileSync(${JSON.stringify(tokens)}, headers.Authorization.slice("Bearer ".length) + "\\n", { mode: 0o600 });
-  if (first) while (process.ppid !== 1) await new Promise((next) => setTimeout(next, 100));
+  if (first) while (process.ppid === runner) await new Promise((next) => setTimeout(next, 100));
   if (first) process.exit(1);
 }
 process.argv.splice(1, 1, ${JSON.stringify(inRepository("packages/connectors/runtime-claude/tests/acting-claude.ts"))}, ${JSON.stringify(control)});

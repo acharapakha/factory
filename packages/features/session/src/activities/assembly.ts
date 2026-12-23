@@ -203,7 +203,6 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
     toolEntries: host.catalogue.filter(({ name }) => host.servedTools.includes(name)),
     revokedDigests: release.revoked ? [manifest.digest] : [],
     // The login stays outside the sandbox. The session host proves that before each start, or refuses it.
-    authMode: "native_isolated",
     ...(original && { resumeFrom: original.assembly }),
   });
   if (!result.ok) return refusal(result.error);

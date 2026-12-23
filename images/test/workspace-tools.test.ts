@@ -94,9 +94,6 @@ function engine(t: TestContext) {
         mode: "local_dev",
         localTrustedImages: {
           "sandbox-base": image("sandbox-base"),
-          "sandbox-agy": image("sandbox-agy"),
-          "sandbox-claude": image("sandbox-claude"),
-          "sandbox-codex": image("sandbox-codex"),
         },
       },
     }),
@@ -138,7 +135,6 @@ function engine(t: TestContext) {
       await runtime.createSandbox({
         ...sandbox,
         operationId: "box",
-        authMode: "native_isolated",
         env: {},
         limits: { memoryBytes: 512 * 1024 * 1024 },
         ...(skills && { skills }),

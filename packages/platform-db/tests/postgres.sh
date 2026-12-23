@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A private Compose project ensures the drift probes never touch a developer's stack.
 set -euo pipefail
-export NATS_PORT=0 POSTGRES_PORT=0 POSTGRES_USER=factory POSTGRES_DB=factory PGHOST=127.0.0.1 PGDATABASE=factory
+export NATS_PORT=0 POSTGRES_PORT=0 TEMPORAL_PORT=0 POSTGRES_USER=factory POSTGRES_DB=factory PGHOST=127.0.0.1 PGDATABASE=factory
 export POSTGRES_PASSWORD FACTORY_PASSWORD TEMPORAL_DB_PASSWORD
 POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 FACTORY_PASSWORD="$POSTGRES_PASSWORD"
@@ -13,6 +13,8 @@ export FACTORY_SECRETS_ROOT
 FACTORY_SECRETS_ROOT="$(mktemp -d)"
 FACTORY_SECRETS_ROOT="$(cd "$FACTORY_SECRETS_ROOT" && pwd -P)"
 cleanup() {
+  # What is still starting could not be taken down.
+  wait
   rm -rf -- "$FACTORY_SECRETS_ROOT"
   "${compose[@]}" down --volumes --remove-orphans
 }
@@ -26,6 +28,12 @@ for role in factory_migrator factory_app factory_proxy factory_ingress factory_s
 done
 "${compose[@]}" up -d --wait --wait-timeout 120 postgres nats
 "${compose[@]}" run --rm --no-deps -T postgres-bootstrap
+# Only one proof needs Temporal, so it starts beside the others. The limits also bound how long the cleanup waits for it.
+{
+  timeout 90 "${compose[@]}" run --rm --no-deps -T temporal-schema &&
+    timeout 90 "${compose[@]}" up -d --no-deps --wait temporal
+} &
+temporal=$!
 address="$("${compose[@]}" port postgres 5432)"
 export PGPORT="${address##*:}" POSTGRES_PORT="${address##*:}"
 export NATS_PROVISIONING="$FACTORY_SECRETS_ROOT/nats" NATS_ANONYMOUS_PORT
@@ -43,8 +51,9 @@ node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db
 node --test packages/features/*/tests/*.postgres.ts apps/api/tests/{items,approvals}.postgres.ts
 # The session's control activities, on the database the proofs above migrated.
 node --test packages/features/session/tests/control.live.ts
-# A Temporal server from deploy/local, when one is named, takes the starts that the relay delivers.
-if [[ -n ${TEMPORAL_ADDRESS:-} ]]; then node --test apps/worker/tests/item-start.live.ts; fi
+# A Temporal server takes the starts that the relay delivers.
+wait "$temporal"
+TEMPORAL_ADDRESS="$("${compose[@]}" port temporal 7233)" node --test apps/worker/tests/item-start.live.ts
 # The migrated database then serves the broker and the gate. Their proof needs features, which this package may not import.
 "${compose[@]}" exec -T postgres psql -qv ON_ERROR_STOP=1 -U factory -d factory < apps/worker/tests/ship-storage/seed.sql
 node --test --test-reporter=tap apps/worker/tests/ship-storage/postgres.ts

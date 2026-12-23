@@ -166,7 +166,7 @@ interface ContainerRecord {
 
 const AUTHORIZED_PROXY_ID = "proxy-authorized-1";
 const UNAUTHORIZED_PROXY_ID = "proxy-unauthorized-9";
-const SANDBOX_IMAGE = `sandbox-claude@sha256:${"1".repeat(64)}`;
+const SANDBOX_IMAGE = `sandbox-base@sha256:${"1".repeat(64)}`;
 const RESOURCE_IMAGE = `postgres@sha256:${"2".repeat(64)}`;
 
 const STUB_COMMANDS: ConformanceCommands = {
@@ -395,7 +395,6 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
         connector: "in-memory-stub",
         isolation: "oci_container",
         isolatedGateway: !faults.isolatedGatewayFalseEverywhere,
-        selectivePathUnmask: true,
         seccomp: true,
         appArmor: false,
         exec: true,
@@ -411,8 +410,6 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
         security: {
           seccomp: true,
           appArmor: false,
-          appArmorProfilesLoaded: [],
-          appArmorSource: "absent",
           isolatedGateway: !faults.isolatedGatewayFalseEverywhere,
           cgroupVersion: "2",
         },
@@ -653,8 +650,8 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
       const mounts: { readonly source: string; readonly target: string; readonly readOnly: boolean }[] = [
         {
           source: faults.shareHomeAcrossAssignments
-            ? `${dataRoot}/projects/${spec.scope.projectId}/harness-home/${spec.provider}/shared`
-            : `${dataRoot}/projects/${spec.scope.projectId}/harness-home/${spec.provider}/${spec.scope.assignmentId}`,
+            ? `${dataRoot}/projects/${spec.scope.projectId}/shared-home`
+            : `${dataRoot}/projects/${spec.scope.projectId}/runs/${spec.scope.runId}/home/${spec.scope.assignmentId}`,
           target: "/home/sandbox",
           readOnly: false,
         },
@@ -689,7 +686,6 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
           scope: spec.scope,
           provider: spec.provider,
           profileClass: spec.profileClass,
-          authMode: spec.authMode,
           hasOutputScanner: spec.outputScanner !== undefined,
         },
         operationId: spec.operationId,
@@ -1249,8 +1245,8 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
     const mounts: ExpectedMount[] = [
       {
         source: faults.shareHomeAcrossAssignments
-          ? `${dataRoot}/projects/${scope.projectId}/harness-home/claude/shared`
-          : `${dataRoot}/projects/${scope.projectId}/harness-home/claude/${scope.assignmentId}`,
+          ? `${dataRoot}/projects/${scope.projectId}/shared-home`
+          : `${dataRoot}/projects/${scope.projectId}/runs/${scope.runId}/home/${scope.assignmentId}`,
         target: "/home/sandbox",
         readOnly: false,
       },
@@ -1268,7 +1264,7 @@ function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBe
   return {
     runtime,
     sandboxImage: SANDBOX_IMAGE,
-    sandboxProfileClass: "sandbox-claude",
+    sandboxProfileClass: "sandbox-base",
     sandboxProvider: "claude",
     resourceImage: RESOURCE_IMAGE,
     authorizedProxyContainerId: AUTHORIZED_PROXY_ID,
