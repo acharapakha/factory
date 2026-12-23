@@ -32,7 +32,7 @@ configuration:
       enrollmentGeneration: 1
       configDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
     - port: work-source
-      connector: connector-linear-agent
+      connector: connector-linear
       slot: main
       requiredCapabilities: []
       # The organization's ID, then its name as it stands in Linear's addresses.

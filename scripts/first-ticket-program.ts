@@ -1,0 +1,53 @@
+// The factory's own programs with a stand-in for GitHub and one for the ticket tracker. scripts/first-ticket.live.ts
+// starts them in place of the real entries. Everything else is what the owner runs.
+//   node scripts/first-ticket-program.ts setup <project file> | api | worker
+
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { projectCommand, setupMessage } from "../apps/api/src/bindings/projects.ts";
+import { serve as serveApi } from "../apps/api/src/bindings/serve.ts";
+import { fileTicketSource } from "../apps/api/tests/stand-ins/ticket-source.ts";
+import { serve as serveWork } from "../apps/worker/src/bindings/service.ts";
+import { parseWorkerConfig } from "../apps/worker/src/bindings/worker.ts";
+import { diskCodeHost } from "../apps/worker/tests/stand-ins/code-host.ts";
+
+/** The other side of the network: the repository, its pull requests and the tickets. */
+const outside = process.env.FIRST_TICKET_OUTSIDE ?? "";
+const repo = { owner: "octo", name: "widget", defaultBranch: "main" };
+const host = diskCodeHost({ folder: outside, repo, pendingReads: 2 });
+
+const git = (...args: string[]) =>
+  execFileSync("git", args, {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+  }).trim();
+/** A bare copy of one branch, brought up to date by each call. */
+function copy(branch: string, path: string): string {
+  if (!existsSync(path))
+    git("clone", "--quiet", "--bare", "--single-branch", "--branch", branch, host.repository, path);
+  git("-C", path, "fetch", "--quiet", host.repository, `+refs/heads/${branch}:refs/heads/${branch}`);
+  return git("-C", path, "rev-parse", `refs/heads/${branch}`);
+}
+
+const [name, ...args] = process.argv.slice(2);
+try {
+  if (name === "setup") {
+    const from = { copy: async (_: unknown, branch: string, path: string) => void copy(branch, path) };
+    console.log(await projectCommand(["setup", ...args], process.env, from));
+  } else if (name === "api")
+    await serveApi(process.env, {
+      tracker: ({ connectorInstanceId }) => fileTicketSource(join(outside, "tickets.json"), connectorInstanceId),
+    });
+  else if (name === "worker")
+    await serveWork(parseWorkerConfig(process.env), console.error, {
+      codeHost: () => ({
+        ...host,
+        mirrorRepository: async ({ branch, path }) => ({ ok: true, value: { revision: copy(branch, path) } }),
+      }),
+    });
+  else throw new Error("Unknown program");
+} catch (error) {
+  console.error(name === "setup" ? setupMessage(error) : error);
+  process.exit(1);
+}
