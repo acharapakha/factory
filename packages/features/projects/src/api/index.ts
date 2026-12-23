@@ -8,8 +8,9 @@ import {
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
 import { isMap, isNode, isScalar } from "yaml";
-import { criticalPathsOf, mapping, passthroughOf, readProjectYaml } from "../project-yaml.ts";
+import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { gatedChanges } from "../store.ts";
+import { criticalPathsOf, passthroughOf } from "../switches.ts";
 
 export {
   githubRepository,

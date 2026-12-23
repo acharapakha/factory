@@ -2,7 +2,7 @@
 // meaning, and what can't be read counts as critical.
 import type { CriticalMark, GateAssessment, Labels } from "@acharapakha/factory-contracts";
 import { matchProtected } from "./compile.ts";
-import { holdsLimits, MODE_GUARD_REASON, modeGuard } from "./mode-guard.ts";
+import { decidesWithin, MODE_GUARD_REASON, modeGuard } from "./mode-guard.ts";
 import { reachesOut, unclear } from "./workflows.ts";
 
 /** One file that differs between two commits. A renamed file is one removed and one added. */
@@ -47,7 +47,7 @@ function among(files: readonly ChangedFile[], globs: readonly string[]) {
 
 /** Whether a rule reads the texts of this file, and not only its name. */
 export const contentMatters = (path: string): boolean =>
-  holdsLimits(path) || matchProtected([path], [...PUBLISHED, ...PACKAGES, ...WORKFLOWS]).length > 0;
+  decidesWithin(path) || matchProtected([path], [...PUBLISHED, ...PACKAGES, ...WORKFLOWS]).length > 0;
 
 const unread = ({ path, change, before, after }: ChangedFile) =>
   contentMatters(path) &&

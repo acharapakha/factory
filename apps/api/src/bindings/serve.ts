@@ -4,7 +4,7 @@ import { clientAuth } from "./logins.ts";
 import { startMcp } from "./mcp.ts";
 import { linearTracker, type OpenTracker } from "./project-source.ts";
 import { startRunnerAnswers } from "./runner.ts";
-import { approvalNeedsCode, programsMayApprove } from "./step-up.ts";
+import { approvalNeedsCode, programsMayApprove } from "./switches.ts";
 
 /** The outside world of the service. A test on this machine brings its own tickets. */
 export interface Outside {

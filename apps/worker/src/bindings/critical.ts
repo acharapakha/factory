@@ -10,6 +10,20 @@ import { contentMatters } from "@acharapakha/factory-features/ship/activities";
 export const approverStillCounts = (approver: ActorRef | null | undefined, passthrough: boolean): boolean =>
   approver != null && (passthrough || approver.via === undefined);
 
+/** Whether programs may approve in this project. As in the API, never while an approval needs a code. */
+export function programsMayApprove(
+  { FACTORY_PASSTHROUGH: named = "false", FACTORY_APPROVAL_CODE: code }: Readonly<Record<string, string | undefined>>,
+  own: string,
+) {
+  if (named !== "false" && named !== own)
+    throw new Error("FACTORY_PASSTHROUGH must be false or the project of FACTORY_PROJECTS");
+  if (named === own && code !== "false")
+    throw new Error(
+      "FACTORY_PASSTHROUGH needs FACTORY_APPROVAL_CODE=false: programs can't approve where a code is needed",
+    );
+  return named === own;
+}
+
 /** A finished change in the host's sealed mirror. */
 interface Change {
   readonly mirrorPath: string;

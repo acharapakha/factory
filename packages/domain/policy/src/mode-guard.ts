@@ -8,87 +8,97 @@ import { isWorkflow, workflowOf } from "./workflows.ts";
 export const MODE_GUARD_REASON =
   "It changes the rules that decide which changes need you. It can be taken back, but until then those rules could let anything through.";
 
-/**
- * What works the mark out, passes it on and refuses by it. Each of these files holds that and little else, so that
- * ordinary work on the features around them doesn't ask the owner. New rules of this kind belong into one of them.
- */
+/** What exists only to work the mark out, to pass it on, to refuse by it or to read the switches. Any change counts. */
 const GUARDED = [
-  "packages/domain/policy/src/critical.ts",
-  "packages/domain/policy/src/mode-guard.ts",
-  "packages/domain/policy/src/workflows.ts",
+  "packages/domain/policy/machines/approval.machine.json",
+  "packages/domain/policy/src/machines/approval.generated.ts",
   "packages/domain/policy/src/approval.ts",
   "packages/domain/policy/src/compile.ts",
+  "packages/domain/policy/src/critical.ts",
+  "packages/domain/policy/src/machine.ts",
+  "packages/domain/policy/src/mode-guard.ts",
+  "packages/domain/policy/src/workflows.ts",
   "packages/domain/decisions/src/assess-gate.ts",
   "packages/features/ship/src/activities/mark.ts",
   "packages/features/broker/src/activities/ticket-named.ts",
   "packages/features/human-desk/src/api/mark.ts",
   "packages/features/human-desk/src/api/who-approves.ts",
+  "packages/features/projects/src/switches.ts",
   "packages/connectors/github/src/changed-files.ts",
-  "apps/worker/src/bindings/critical.ts",
   "apps/api/src/bindings/program-reach.ts",
+  "apps/api/src/bindings/switches.ts",
+  "apps/worker/src/bindings/critical.ts",
   "apps/cli/src/critical.ts",
   "scripts/critical-changes.ts",
+  "scripts/isolation.ts",
 ];
 /**
- * Where larger files hold a program to its limits. Whoever takes one of these out or rewrites it needs the owner. Other
- * work on these files doesn't.
+ * Larger files that also do other things, and the names in them by which they decide or pass a decision on. A change
+ * counts when it touches a piece of code with such a name, or adds one. Other work on these files doesn't ask.
  */
-const ENFORCED = new Map([
+const WATCHED = new Map([
   [
     "packages/features/human-desk/src/api/approvals.ts",
+    ["approveWithoutOwner", "isOwner", "ownerScope", "programMay", "programMayWithdraw", "roleOf", "roleOfCaller"],
+  ],
+  ["packages/platform-db/src/repositories/approvals.ts", ["approveWithoutOwner", "mayApprove", "nothingCritical"]],
+  ["packages/platform-db/src/repositories/activity.ts", ["actsFor", "grantee", "isOwner", "sponsor"]],
+  ["packages/features/broker/src/activities/authority.ts", ["approverConfigured", "approverEligible"]],
+  ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable"]],
+  ["packages/features/ship/src/activities/assess.ts", ["mark", "markEvidence", "markOf"]],
+  ["packages/features/ship/src/activities/bind.ts", ["critical", "markInputs"]],
+  ["packages/features/ship/src/activities/store.ts", ["critical", "takenBack", "ticketNamed"]],
+  ["packages/features/session/src/activities/host/push.ts", ["leadsToOne", "protectedPaths", "unnamed", "unsafeLink"]],
+  ["packages/features/projects/src/api/index.ts", ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf"]],
+  ["apps/api/src/bindings/approvals.ts", ["approvalCode", "owner", "passthrough"]],
+  ["apps/api/src/bindings/items.ts", ["approvalCode", "approving", "owner", "passthrough", "programReach"]],
+  ["apps/api/src/bindings/serve.ts", ["approvalCode", "approvalNeedsCode", "passthrough", "programsMayApprove"]],
+  [
+    "apps/worker/src/bindings/shipping.ts",
+    ["approverEligible", "approverStillCounts", "critical", "criticalFacts", "criticalPaths", "passthrough"],
+  ],
+  ["apps/worker/src/bindings/service.ts", ["criticalPaths", "passthrough"]],
+  ["apps/worker/src/bindings/worker.ts", ["criticalPaths", "passthrough", "programsMayApprove"]],
+  [
+    "deploy/local/factory.ts",
     [
-      "if (!project.ok || (owner && !isOwner(project.value))) return null;",
-      'if (!owner && (decision !== "approve" || note !== undefined || code)) return err("access_denied");',
-      'if (!owner && !programMayWithdraw(principal, stored.approver)) return err("access_denied");',
-      "await area.approveWithoutOwner(response, programMay)",
+      ...["FACTORY_APPROVAL_CODE", "FACTORY_CRITICAL_PATHS", "FACTORY_PASSTHROUGH", "approvalCode", "criticalPaths"],
+      ...["criticalPathsOf", "passthrough", "passthroughOf"],
     ],
   ],
-  [
-    "packages/platform-db/src/repositories/approvals.ts",
-    [
-      "const nothingCritical = await mayApprove(read, now);",
-      'if (now?.startedSteps.length !== 0) refuse("operation_already_started");',
-    ],
-  ],
-  [
-    "packages/platform-db/src/repositories/activity.ts",
-    ['if (scope.ok && grantee !== actor && !store.isOwner(scope.value)) return err("not_found" as const);'],
-  ],
-  ["packages/features/broker/src/activities/authority.ts", ["approverConfigured: access.approverEligible,"]],
-  ["apps/api/src/bindings/items.ts", ["const approving = programReach(db, owner, passthrough);"]],
-  ["apps/api/src/bindings/step-up.ts", ["if (needsCode) throw new StartError("]],
-  ["apps/worker/src/bindings/shipping.ts", ["approverEligible: approverStillCounts(given?.approver, passthrough),"]],
-  ["apps/worker/src/bindings/worker.ts", ['if (named === own && code !== "false") throw new Error(']],
 ]);
-/** Whether the text of this file says if a limit is still there. */
-export const holdsLimits = (path: string): boolean => ENFORCED.has(path);
-const oneLine = (text = "") => text.replace(/\s+/g, " ");
-const limitsLost = ({ path, before, after }: ChangedFile) =>
-  (ENFORCED.get(path) ?? [])
-    .filter((limit) => oneLine(before).includes(limit) && !oneLine(after).includes(limit))
-    .map((limit) => `${path}: no longer has ${limit}`);
-const GATE = "ci-ok";
+/** Whether the text of this file says if a decision in it changed. */
+export const decidesWithin = (path: string): boolean => WATCHED.has(path);
 
-function gate(text: string | undefined) {
-  const { jobs = {} } = workflowOf(text ?? "") ?? {};
-  return jobs[GATE];
+/** Strings are matched first, so that a sign in one starts no comment. */
+const NOTES = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
+/** Not a comment, and no sentence for a reader: what a message says decides nothing. */
+const codeOf = (part: string) => (part.startsWith("/") ? " " : /^["'].* /.test(part) ? '""' : part);
+/** The pieces of code that have the name, without layout, in a fixed order. */
+function piecesWith(name: string, text = ""): string {
+  const code = text.replace(NOTES, codeOf).replace(/\s+/g, " ");
+  const named = new RegExp(`\\b${name}\\b`);
+  const pieces = code.split(/[;,{}]/).map((piece) => piece.trim());
+  return JSON.stringify(pieces.filter((piece) => named.test(piece)).sort());
 }
+const decisionsTouched = ({ path, before, after }: ChangedFile) =>
+  (WATCHED.get(path) ?? [])
+    .filter((name) => piecesWith(name, before) !== piecesWith(name, after))
+    .map((name) => `${path}: ${name}`);
 
-/** The jobs that the job `ci-ok` waits for. Null when the file has no such job or its list can't be read. */
-function gateNeeds(text: string | undefined): string[] | null {
-  const needs = gate(text)?.needs;
-  const list: unknown[] = typeof needs === "string" ? [needs] : Array.isArray(needs) ? needs : [];
-  const names = list.filter((name) => typeof name === "string");
-  return names.length > 0 && names.length === list.length ? names : null;
+const GATE = "ci-ok";
+/** The job on which a merge waits, by its ID or its shown name, and what the workflow sets for its steps. */
+function gate(text: string | undefined): string | undefined {
+  const { shared, jobs = {} } = workflowOf(text ?? "") ?? {};
+  const own = Object.entries(jobs).filter(([id, { name }]) => id === GATE || name === GATE);
+  return own.length > 0 ? JSON.stringify([shared?.env, shared?.defaults, own]) : undefined;
 }
 
 export function modeGuard(files: readonly ChangedFile[], matching: (globs: readonly string[]) => string[]): string[] {
-  const loosened = files.flatMap(({ path, before, after }) => {
-    if (!isWorkflow(path) || !gate(before)) return [];
-    const needed = gateNeeds(before);
-    const now = gateNeeds(after);
-    if (!needed || !now) return [`${path}: the list of ${GATE} can't be read`];
-    return needed.filter((name) => !now.includes(name)).map((name) => `${path}: ${GATE} no longer needs ${name}`);
-  });
-  return [...matching(GUARDED), ...files.flatMap(limitsLost), ...loosened];
+  const gates = files.filter(({ path, before, after }) => isWorkflow(path) && gate(before) !== gate(after));
+  return [
+    ...matching(GUARDED),
+    ...files.flatMap(decisionsTouched),
+    ...gates.map(({ path }) => `${path}: the job ${GATE}`),
+  ];
 }

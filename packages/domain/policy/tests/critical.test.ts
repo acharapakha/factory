@@ -203,6 +203,12 @@ test("a change to the rules themselves needs the owner, and says that it can be 
     "packages/domain/policy/src/workflows.ts",
     "packages/domain/policy/src/approval.ts",
     "packages/domain/policy/src/compile.ts",
+    "packages/domain/policy/src/machine.ts",
+    "packages/domain/policy/machines/approval.machine.json",
+    "packages/domain/policy/src/machines/approval.generated.ts",
+    "packages/features/projects/src/switches.ts",
+    "apps/api/src/bindings/switches.ts",
+    "scripts/isolation.ts",
     "apps/api/src/bindings/program-reach.ts",
     "packages/domain/decisions/src/assess-gate.ts",
     "packages/features/ship/src/activities/mark.ts",
@@ -220,30 +226,86 @@ test("a change to the rules themselves needs the owner, and says that it can be 
   // Ordinary work on the features around them doesn't ask.
   const around = ["apps/worker/src/bindings/shipping.ts", "apps/cli/src/terminal-commands.ts"];
   assert.deepEqual(rules(around.map((file) => changed(file, "a", "b"))), []);
-  // The larger files that hold a program to its limits, and how many of them. Taking one out asks, and other work there
-  // doesn't. The count is wrong once a limit is written differently from what the rule looks for.
+});
+
+const source = (file: string) => readFileSync(new URL(`../../../../${file}`, import.meta.url), "utf8");
+
+// Why: these files do much besides, so only the code that decides may ask. Once a name in them changes without the rule,
+// the rule sees nothing. So each file has to give as many as are counted here.
+test("in the larger files only the code that decides who approves needs the owner", () => {
   for (const [file, count] of [
-    ["packages/features/human-desk/src/api/approvals.ts", 4],
-    ["packages/platform-db/src/repositories/approvals.ts", 2],
-    ["packages/platform-db/src/repositories/activity.ts", 1],
-    ["packages/features/broker/src/activities/authority.ts", 1],
-    ["apps/api/src/bindings/items.ts", 1],
-    ["apps/api/src/bindings/step-up.ts", 1],
-    ["apps/worker/src/bindings/shipping.ts", 1],
-    ["apps/worker/src/bindings/worker.ts", 1],
+    ["packages/features/human-desk/src/api/approvals.ts", 7],
+    ["packages/platform-db/src/repositories/approvals.ts", 3],
+    ["packages/platform-db/src/repositories/activity.ts", 4],
+    ["packages/features/broker/src/activities/authority.ts", 2],
+    ["packages/features/broker/src/activities/dispatch.ts", 1],
+    ["packages/features/ship/src/activities/assess.ts", 3],
+    ["packages/features/ship/src/activities/bind.ts", 2],
+    ["packages/features/ship/src/activities/store.ts", 3],
+    ["packages/features/session/src/activities/host/push.ts", 4],
+    ["packages/features/projects/src/api/index.ts", 4],
+    ["apps/api/src/bindings/approvals.ts", 3],
+    ["apps/api/src/bindings/items.ts", 5],
+    ["apps/api/src/bindings/serve.ts", 4],
+    ["apps/worker/src/bindings/shipping.ts", 6],
+    ["apps/worker/src/bindings/service.ts", 2],
+    ["apps/worker/src/bindings/worker.ts", 3],
+    ["deploy/local/factory.ts", 8],
   ] as const) {
-    const text = readFileSync(new URL(`../../../../${file}`, import.meta.url), "utf8");
-    const [[rule, ...limits] = [], ...others] = rules([changed(file, text, "// Nothing left.\n")]);
-    assert.deepEqual([rule, limits.length, others], ["mode_guard", count, []], file);
-    const flat = text.replace(/\s+/g, " ");
-    for (const lost of limits) {
-      const limit = lost.slice(`${file}: no longer has `.length);
-      assert.deepEqual(rules([changed(file, text, flat.replace(limit, ""))]), [["mode_guard", lost]]);
-    }
-    assert.deepEqual(rules([removed(file, text)]), [["mode_guard", ...limits]]);
-    assert.deepEqual(rules([changed(file, text, `${text}\n// More.\n`)]), []);
+    const text = source(file);
+    const [[rule, ...names] = [], ...others] = rules([changed(file, text, "// Nothing left.\n")]);
+    assert.deepEqual([rule, names.length, others], ["mode_guard", count, []], file);
+    assert.deepEqual(rules([removed(file, text)]), [["mode_guard", ...names]]);
+    // Other code, another layout and every comment pass, also one with such a name in it.
+    const name = names[0]?.split(": ")[1];
+    const more = `${text.replaceAll("\n", "\n\n")}\nexport const more = 1;\n// ${name}\n/* ${name} */\n`;
+    assert.deepEqual(rules([changed(file, text, more)]), [], file);
     assert.deepEqual(rules([{ path: file, change: "changed" }]), [["unreadable", file]]);
   }
+});
+
+// Why: a line that is still there proves little. It can stand in a comment, or something after it can overrule it.
+test("a decision that is commented out, overruled or answered in advance needs the owner", () => {
+  for (const [file, old, now] of [
+    [
+      "apps/worker/src/bindings/shipping.ts",
+      "approverEligible: approverStillCounts(given?.approver, passthrough),",
+      "// approverEligible: approverStillCounts(given?.approver, passthrough),\napproverEligible: true,",
+    ],
+    [
+      "apps/worker/src/bindings/shipping.ts",
+      "approverEligible: approverStillCounts(given?.approver, passthrough),",
+      "/* approverEligible: approverStillCounts(given?.approver, passthrough), */",
+    ],
+    [
+      "packages/platform-db/src/repositories/approvals.ts",
+      "expectedDigest, nothingCritical }",
+      "expectedDigest, nothingCritical: true }",
+    ],
+    [
+      "packages/features/human-desk/src/api/approvals.ts",
+      "await area.approveWithoutOwner(response, programMay)",
+      "await area.approveWithoutOwner(response, async () => true)",
+    ],
+    [
+      "packages/features/ship/src/activities/assess.ts",
+      "const mark = markOf(bound.critical, assessment.findings, bound.bundle.labels);",
+      "const mark: CriticalMark = { hits: [] };",
+    ],
+    [
+      "deploy/local/factory.ts",
+      'FACTORY_PASSTHROUGH: passthrough ? projectId : "false"',
+      "FACTORY_PASSTHROUGH: projectId",
+    ],
+  ] as const) {
+    const text = source(file);
+    assert.equal(text.split(old).length, 2, `${file}: ${old}`);
+    assert.equal(rules([changed(file, text, text.replace(old, now))])[0]?.[0], "mode_guard", now);
+  }
+});
+
+// Why: a merge waits for this one job. Whoever empties it lets every later change through without its checks.
+test("a change to the job that a merge waits for needs the owner", () => {
   const path = ".github/workflows/ci.yml";
   const gated = (needs: string, name = "ci-ok") =>
     flow(`if: true`).replace(
@@ -251,19 +313,29 @@ test("a change to the rules themselves needs the owner, and says that it can be 
       `  ${name}:\n    # Needs all.\n    needs:${needs}\n    runs-on: ubuntu-latest\n  a:`,
     );
   const all = gated(" [lint, test-a]");
-  const long = gated("\n      [\n        test-a, # slow\n        lint,\n        more,\n      ]");
-  assert.deepEqual(rules([changed(path, all, long)]), []);
-  assert.deepEqual(rules([changed(path, all, gated("\n      - lint\n      - test-a", '"ci-ok"'))]), []);
-  assert.deepEqual(rules([changed(path, long, all)]), [["mode_guard", `${path}: ci-ok no longer needs more`]]);
-  const lost = [["mode_guard", `${path}: the list of ci-ok can't be read`]];
-  assert.deepEqual(rules([changed(path, all, gated(" [1]"))]), lost);
+  const asks = [["mode_guard", `${path}: the job ci-ok`]];
+  // Another layout of the same job is no change, and other jobs are not looked at here.
+  assert.deepEqual(rules([changed(path, all, gated("\n      - lint # First.\n      - test-a", '"ci-ok"'))]), []);
+  assert.deepEqual(rules([changed(path, all, all.replace("if: true", "if: false"))]), []);
+  for (const after of [
+    gated(" [lint]"),
+    gated(" [1]"),
+    all.replace("needs:", 'steps:\n      - run: "true"\n    needs:'),
+    all.replace("jobs:", 'defaults:\n  run:\n    shell: "true {0}"\njobs:'),
+    flow("if: true"),
+  ])
+    assert.deepEqual(rules([changed(path, all, after)]), asks, after);
+  assert.deepEqual(rules([removed(path, all)]), asks);
+  // A second job of that name could answer in its place.
+  const other = ".github/workflows/other.yml";
+  assert.deepEqual(rules([changed(other, flow("if: true"), flow("name: ci-ok"))]), [
+    ["mode_guard", `${other}: the job ci-ok`],
+  ]);
   // A job can name such a folder in any case of letters.
   const loud = ".github/Workflows/ci.yml";
-  assert.deepEqual(rules([changed(loud, long, all)]), [["mode_guard", `${loud}: ci-ok no longer needs more`]]);
+  assert.deepEqual(rules([changed(loud, all, gated(" [lint]"))]), [["mode_guard", `${loud}: the job ci-ok`]]);
   const action = ".github/Actions/own/action.yml";
   assert.deepEqual(rules([changed(action, "a", "b")]), [["outside_effect", action]]);
-  assert.deepEqual(rules([changed(path, gated(" [lint]", '"ci-ok"'), flow("if: true"))]), lost);
-  assert.deepEqual(rules([removed(path, gated(" [lint]", '"ci-ok"'))]), lost);
 });
 
 const finding = (rule: string, code: string, ...subjects: string[]): CriticalGateFacts["findings"][number] => ({

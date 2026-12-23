@@ -15,6 +15,7 @@ import {
   type SupportedNamespaceMode,
   type WorkerRegistration,
 } from "@acharapakha/factory-platform/temporal";
+import { programsMayApprove } from "./critical.ts";
 import type { DatabasePlace } from "./database.ts";
 
 export interface WorkerConfig {
@@ -46,17 +47,6 @@ function pathList(text = "[]"): string[] {
     // Refused below, like every other wrong value.
   }
   throw new Error("FACTORY_CRITICAL_PATHS must be a JSON list of paths");
-}
-
-/** Whether programs may approve in this project. As in the API, never while an approval needs a code. */
-function programsMayApprove({ FACTORY_PASSTHROUGH: named = "false", FACTORY_APPROVAL_CODE: code }: Env, own: string) {
-  if (named !== "false" && named !== own)
-    throw new Error("FACTORY_PASSTHROUGH must be false or the project of FACTORY_PROJECTS");
-  if (named === own && code !== "false")
-    throw new Error(
-      "FACTORY_PASSTHROUGH needs FACTORY_APPROVAL_CODE=false: programs can't approve where a code is needed",
-    );
-  return named === own;
 }
 
 /** Parses and validates the worker's environment. Refuses `shared` mode and anything but one project. */

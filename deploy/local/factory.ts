@@ -21,7 +21,8 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { criticalPathsOf, passthroughOf, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
+import { readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
+import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
