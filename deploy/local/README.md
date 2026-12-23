@@ -34,7 +34,7 @@ cp deploy/local/project.example.yaml ~/.factory/project.yaml
 
 Open the copy and replace every value in angle brackets. The comments say what each one is. Linear's teams and organization are named by their IDs, not by their short keys. Linear doesn't show the organization's ID. Write `linear:agent:unknown:unknown`: the first start then stops at step `ticket_tracker` and names the right value. Put it into the file and start again. The file holds no password. The first start asks Linear whether the organization and the teams are right.
 
-Until you start the first ticket you can correct the file as often as you like. After that the project keeps it, except for the lines `approvalCode`, `criticalPaths` and `passthrough`.
+You can always change the lines `approvalCode`, `criticalPaths` and `passthrough`, and the rest of the file while no ticket is open. Once a first ticket was started, `configuration` and `profileId` stay as they are, and no setting that protects can be taken out or made looser. Each change counts from the next start.
 
 ## 3. Start
 
