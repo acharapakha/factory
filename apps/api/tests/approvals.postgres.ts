@@ -1080,7 +1080,11 @@ test("the terminal program finds, approves and rejects through the API", async (
   const { ask, state, terminal } = await open(t);
   const wanted = await ask("typed");
   const status = await terminal(["status", wanted.itemId]);
-  assert.match(status.text, new RegExp(`^Waiting for your approval: ${wanted.approvalId}$`, "m"));
+  assert.match(
+    status.text,
+    /^The change is ready and waits for an approval\.\nNext: it has to be approved or rejected\./,
+  );
+  assert.match(status.text, new RegExp(`^  See and approve: .* approve ${wanted.approvalId}$`, "m"));
 
   const approve = ["approve", wanted.approvalId, "--command-id", `typed-${wanted.id}`];
   const wrong = await terminal(["approve", wanted.approvalId], { typed: "not-a-code" });
@@ -1116,7 +1120,7 @@ test("status links the pull request and names what the item waits for and the me
     ]);
   const waiting = await status();
   assert.match(waiting, /^Pull request: None yet$/m);
-  assert.match(waiting, new RegExp(`^Waiting for your approval: ${asked.approvalId}$`, "m"));
+  assert.match(waiting, new RegExp(`^Approval: ${asked.approvalId}$`, "m"));
 
   const attempt = (fields: object) => ({ request: { stepId: "merge" }, ...fields });
   const unreadable = attempt({ reason: "host_unreadable", answer: { receiptState: "proposed" } });
@@ -1132,7 +1136,7 @@ test("status links the pull request and names what the item waits for and the me
   );
   assert.match(await status(), /^Waiting for the code host, which can't be read at the moment\./m);
   await record({ attempts: [attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_never_started" } })] });
-  assert.match(await status(), /^Waiting for the checks on the pull request until .* No check has appeared/m);
+  assert.match(await status(), /^Waiting for the checks on the pull request\. No check has appeared/);
 
   // The failure has an earlier end than the item's own wait, and never a later one.
   const red = attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_failed:unit_test" } });
@@ -1141,7 +1145,10 @@ test("status links the pull request and names what the item waits for and the me
   const since = new Date(Date.now() - 10 * 60_000);
   await record({ attempts: [red], redSince: since.toISOString() });
   assert.equal(await end(), new Date(since.getTime() + 30 * 60_000).toISOString());
-  assert.match(await status(), /^A check on the pull request failed: unit_test\..* The factory waits until /m);
+  assert.match(
+    await status(),
+    /^A check on the pull request failed: unit_test\.\nNext: .* The factory waits until .* for a new run to begin\./,
+  );
   await record({ redSince: new Date(Date.now() + 45 * 60_000).toISOString() });
   assert.equal(await end(), ownEnd);
   // The worker is off, so nobody records the end.
