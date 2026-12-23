@@ -156,6 +156,28 @@ const byNeed = (a: OpenApproval, b: OpenApproval) =>
   Number(a.critical.state === "not_critical") - Number(b.critical.state === "not_critical") ||
   a.createdAt.localeCompare(b.createdAt);
 
+export interface ItemView {
+  /** Absent for an item that is not in the list. */
+  readonly card?: Card;
+  readonly startedAt?: string;
+  readonly mergedAs?: string;
+  readonly open: readonly OpenApproval[];
+}
+/** One item and what waits for the owner on it. */
+export function itemOf({ items, approvals, allApprovals }: Board, itemId: string, now: number): ItemView {
+  const row = items.find(({ status }) => status.itemId === itemId);
+  const open = (approvals ?? []).filter((approval) => approval.itemId === itemId);
+  if (!row) return { open };
+  const card = cardOf(row, now, approvals !== null && allApprovals);
+  const { pullRequest: pull } = row.progress;
+  return {
+    card: open.length > 0 ? { ...card, state: "needs_you", says: "The change waits for your approval." } : card,
+    startedAt: row.startedAt,
+    ...(pull.variant === "known" && pull.mergeRevision !== undefined && { mergedAs: pull.mergeRevision }),
+    open,
+  };
+}
+
 /** Sorts what the factory said. An item whose approval is open stands on top and not a second time below. */
 export function viewOf({ items, approvals, allApprovals }: Board, now: number): View {
   const cards = items.map((row) => cardOf(row, now, approvals !== null && allApprovals));

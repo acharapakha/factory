@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { ClientPrincipal } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
@@ -84,6 +85,7 @@ const ITEMS: readonly Told[] = [
   { title: "Try another font", minutes: 9000, status: "cancelled" },
 ];
 
+const digestOf = (bytes: Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 interface Asked {
   readonly number: number;
   readonly hits: readonly JsonValue[];
@@ -99,11 +101,46 @@ const ASKED: readonly Asked[] = [
   { number: 3, hits: [] },
 ];
 
-function viewOf({ number, hits }: Asked): Approval {
+/** What a reader has to see through: hidden signs, a byte that is no text, and a file that has no lines. */
+const TRICKY = Buffer.concat([
+  Buffer.from(
+    [
+      "diff --git a/db/2.sql b/db/2.sql",
+      "--- a/db/2.sql",
+      "+++ b/db/2.sql",
+      "@@ -1,2 +1,2 @@",
+      "-select 1;",
+      "+drop table audit_old; -- \u202eelbat a ton\u200b",
+      `+${"a long line without an end ".repeat(12)}`,
+      " <script>alert(1)</script>",
+      "+",
+    ].join("\n"),
+  ),
+  Buffer.from([0xff, 0x0a]),
+  Buffer.from("diff --git a/logo.png b/logo.png\nGIT binary patch\nliteral 3\nabc\n"),
+]);
+/** More lines than a page shows. */
+const LONG = Buffer.from(
+  `diff --git a/names.txt b/names.txt\n@@ -0,0 +1,6000 @@\n${Array.from({ length: 6_000 }, (_, index) => `+name ${index + 1}\n`).join("")}`,
+);
+const changeOf = (number: number) => (number === 2 ? TRICKY : LONG);
+const WOULD = `MAKE A CRITICAL CHANGE. Nobody but you should approve it:
+  A revert does not bring the data back. In: "db/2.sql"
+It would also:
+push a change and merge it. First what the change says about itself, then what would be done.
+Pull request title: "Drop the old audit columns"
+3. Merge it into "main" at 0000000000000000000000000000000000000001 (method: squash).`;
+
+function viewOf({ number, hits }: Asked, scenario: string): Approval {
   const { voidCause: _, successorApprovalId: _next, ...view } = valid<Approval>("human-desk/ApprovalView/replacement");
   const [diff] = view.bundle.items;
   if (!diff) throw new Error("The approval fixture names no evidence");
-  const { scopeDigest: _digest, ...scope } = { ...view.scope, policyRevision: `pol-${number}` };
+  const { scopeDigest: _digest, ...scope } = {
+    ...view.scope,
+    policyRevision: `pol-${number}${scenario === "changed" ? "-new" : ""}`,
+  };
+  const scopeDigest = approvalScopeDigest(scope);
+  const change = { ...diff, digest: digestOf(changeOf(number)) };
   const mark = {
     variant: "other",
     digest: digest({ hits }),
@@ -114,9 +151,20 @@ function viewOf({ number, hits }: Asked): Approval {
     entryId: `entry-${number}`,
     state: "pending",
     title: `Merge the change for EX-${number} into main`,
-    actions: [],
-    scope: { ...scope, approvalId: `appr-${number}`, scopeDigest: approvalScopeDigest(scope) },
-    bundle: { ...view.bundle, items: [...view.bundle.items, mark] },
+    consequences: { ...view.consequences, approve: number === 2 ? WOULD : "push a change and merge it." },
+    actions:
+      scenario === "undecidable"
+        ? []
+        : [
+            {
+              operationId: "SubmitApprovalDecision",
+              targetId: `appr-${number}`,
+              expectedDigest: scopeDigest,
+              stepUpRequired: true,
+            },
+          ],
+    scope: { ...scope, approvalId: `appr-${number}`, scopeDigest },
+    bundle: { ...view.bundle, items: [change, ...view.bundle.items.slice(1), mark] },
   } as Approval;
 }
 
@@ -139,6 +187,10 @@ export function boardFixture() {
     }),
     visibleProjects: () => [{ projectId: "proj-1", name: "one" }],
   };
+  // After "decided" the first one no longer waits. Its item goes on.
+  const waiting = () =>
+    ["empty", "all-ended"].includes(scenario) ? [] : scenario === "decided" ? ASKED.slice(1) : ASKED;
+  const asked = (id: string | undefined) => ASKED.find(({ number }) => `appr-${number}` === id);
   type Binding = readonly [
     string,
     (caller: ClientPrincipal, input: unknown, params: Readonly<Record<string, string>>) => unknown,
@@ -148,8 +200,11 @@ export function boardFixture() {
       "ListWork",
       () => ({
         projectId: "proj-1",
-        items: scenario === "empty" ? [] : ITEMS.map((told, index) => row(index + 1, told)),
-        ...(scenario === "usual" && { next: "aXRlbS0x" }),
+        items:
+          scenario === "empty"
+            ? []
+            : ITEMS.map((told, index) => row(index + 1, told)).slice(scenario === "all-ended" ? 9 : 0),
+        ...(["usual", "all-ended"].includes(scenario) && { next: "aXRlbS0x" }),
       }),
     ],
     [
@@ -159,8 +214,8 @@ export function boardFixture() {
         const page = valid<Page>("human-desk/DeskPage/basic");
         const [entry] = page.entries;
         if (!entry) throw new Error("The inbox fixture has no entry");
-        const entries = (scenario === "empty" ? [] : ASKED).map((each) => {
-          const shown = viewOf(each);
+        const entries = waiting().map((each) => {
+          const shown = viewOf(each, scenario);
           const { projectId, entryId, revision, labels, provenanceRef, disclosureScopeRef } = shown;
           const value = { variant: "inline", data: { variant: "approval", view: shown } };
           return {
@@ -182,14 +237,44 @@ export function boardFixture() {
     [
       "GetApprovalMark",
       (_caller, _input, { id }) => {
-        const found = ASKED.find(({ number }) => `appr-${number}` === id);
+        const found = asked(id);
         if (!found) return undefined;
         const { hits } = found;
-        const { scopeDigest } = viewOf(found).scope;
+        const { scopeDigest } = viewOf(found, scenario).scope;
         const state = hits.length ? "critical" : "not_critical";
         return { projectId: "proj-1", approvalId: id, scopeDigest, state, mark: { hits } };
       },
     ],
   ];
+  bindings.push(
+    [
+      "GetApproval",
+      (_caller, _input, { id }) => {
+        const found = asked(id);
+        return found && viewOf(found, scenario);
+      },
+    ],
+    [
+      "GetEntryEvidence",
+      (_caller, _input, { entryId, id }) => {
+        const found = asked(entryId);
+        if (!found || scenario === "no-change") throw new Error("The change is away");
+        const { projectId, labels, provenanceRef, disclosureScopeRef } = viewOf(found, scenario);
+        const bytes = scenario === "other-change" ? Buffer.from("+something else\n") : changeOf(found.number);
+        return {
+          projectId,
+          entryId,
+          memberId: id,
+          mediaType: "text/x-diff",
+          byteCount: bytes.length,
+          digest: digestOf(changeOf(found.number)),
+          bytes: bytes.toString("base64"),
+          labels,
+          provenanceRef,
+          disclosureScopeRef,
+        };
+      },
+    ],
+  );
   return { options, bindings };
 }

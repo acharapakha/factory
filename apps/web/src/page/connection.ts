@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Board, ReadProblem } from "../reads.ts";
+import type { ApprovalDetail, Board, ReadProblem } from "../reads.ts";
 
 /** `offline`: the board's own server does not answer. */
 export type Problem = ReadProblem | "offline";
@@ -11,11 +11,18 @@ export type Connection =
   | { readonly state: "shown"; readonly board: Board; readonly problem?: Problem };
 
 const EVERY_MS = 5_000;
+/** Kept for this origin alone, so no other port gets it. The cookie opens nothing without it. */
+const KEY = "board-key";
+export const keepKey = (key: string) => localStorage.setItem(KEY, key);
+
+const WITHIN_MS = 15_000;
+const get = (path: string, signal: AbortSignal) =>
+  fetch(path, { headers: { "X-Board-Key": localStorage.getItem(KEY) ?? "" }, signal });
 
 type Answer = { readonly board: Board } | { readonly problem: Problem | "signed_out" };
 async function ask(): Promise<Answer> {
   try {
-    const response = await fetch("/data/board", { signal: AbortSignal.timeout(15_000) });
+    const response = await get("/data/board", AbortSignal.timeout(WITHIN_MS));
     if (response.ok) return { board: await response.json() };
     if (response.status === 401) return { problem: "signed_out" };
     const { problem } = await response.json();
@@ -62,12 +69,56 @@ export function useBoard(): readonly [Connection, signedIn: () => void] {
   return [connection, useCallback(() => set({ state: "loading" }), [])];
 }
 
-/** The present moment, for the ages on the page. */
+/** What an approval asks. While it is not `read`, the page asks again by itself. */
+export type Asked =
+  { readonly state: "loading" | "unreadable" } | { readonly state: "read"; readonly detail: ApprovalDetail };
+
+async function askApproval(approvalId: string, signal: AbortSignal): Promise<ApprovalDetail | undefined> {
+  try {
+    const response = await get(`/data/approvals/${approvalId}`, signal);
+    return response.ok ? await response.json() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Reads the approval that has this digest. An answer about another one is never given out as this one. */
+export function useApproval(approvalId: string, scopeDigest: string): Asked {
+  const [asked, set] = useState<Asked>({ state: "loading" });
+  useEffect(() => {
+    const over = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const go = async () => {
+      const detail = await askApproval(approvalId, AbortSignal.any([over.signal, AbortSignal.timeout(WITHIN_MS)]));
+      if (over.signal.aborted) return;
+      const same = detail?.scopeDigest === scopeDigest && detail.pending;
+      set(same ? { state: "read", detail } : { state: "unreadable" });
+      // The digest covers the rest, so one full answer stays true.
+      const whole = same && detail.change.state !== "unreadable" && detail.critical.state !== "unknown";
+      if (!whole) timer = setTimeout(go, EVERY_MS);
+    };
+    void go();
+    return () => {
+      over.abort();
+      clearTimeout(timer);
+    };
+  }, [approvalId, scopeDigest]);
+  return asked;
+}
+
+/** The present moment, for the ages on the page. A page that comes back into sight knows at once how old it is. */
 export function useNow(everyMs: number): number {
   const [now, set] = useState(Date.now);
   useEffect(() => {
-    const timer = setInterval(() => set(Date.now()), everyMs);
-    return () => clearInterval(timer);
+    const look = () => set(Date.now());
+    const timer = setInterval(look, everyMs);
+    document.addEventListener("visibilitychange", look);
+    addEventListener("pageshow", look);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", look);
+      removeEventListener("pageshow", look);
+    };
   }, [everyMs]);
   return now;
 }

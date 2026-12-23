@@ -1,4 +1,5 @@
 // What the board and the page of an item both show.
+import { useSyncExternalStore } from "react";
 import type { Critical } from "../reads.ts";
 import type { Problem } from "./connection.ts";
 import { age, type Card, looks, type State } from "./view.ts";
@@ -9,19 +10,7 @@ export const PROBLEMS: Readonly<Record<Problem, string>> = {
   login_refused: "The factory no longer accepts the board's login. Start the factory again to give it a new one.",
 };
 
-function ItemCard({ card, word, now }: { readonly card: Card; readonly word: string; readonly now: number }) {
-  return (
-    <li className="card" data-state={card.state}>
-      <StateWord state={card.state} />
-      <Heading {...card} />
-      {card.says && <p>{card.says}</p>}
-      <Since word={word} at={card.at} now={now} />
-      <PullRequest {...card} />
-    </li>
-  );
-}
-
-function clock(instant: string): string {
+export function clock(instant: string): string {
   const [at, today] = [new Date(instant), new Date()];
   const time = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
   return at.toDateString() === today.toDateString()
@@ -29,7 +18,15 @@ function clock(instant: string): string {
     : `${at.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(at.getFullYear() !== today.getFullYear() && { year: "numeric" }) })}, ${time}`;
 }
 
-export function Since({ word, at, now }: { readonly word: string; readonly at: string | undefined; readonly now: number }) {
+export function Since({
+  word,
+  at,
+  now,
+}: {
+  readonly word: string;
+  readonly at: string | undefined;
+  readonly now: number;
+}) {
   if (at === undefined) return <p className="since">{word}: unknown when</p>;
   return (
     <p className="since">
@@ -47,12 +44,19 @@ export function StateWord({ state, count }: { readonly state: State; readonly co
   );
 }
 
-export function Heading({ ticket, title }: { readonly ticket: string; readonly title?: string | undefined }) {
-  return (
-    <h3>
+interface Name {
+  readonly itemId?: string | undefined;
+  readonly ticket: string;
+  readonly title?: string | undefined;
+}
+/** The name of an item, as the link to its page when there is one. */
+export function Heading({ itemId, ticket, title }: Name) {
+  const name = (
+    <>
       <code>{ticket}</code> {title}
-    </h3>
+    </>
   );
+  return <h3>{itemId === undefined ? name : <a href={itemLink(itemId)}>{name}</a>}</h3>;
 }
 
 export function PullRequest({ pullRequest }: Pick<Card, "pullRequest">) {
@@ -92,4 +96,15 @@ export function CriticalWord({ critical }: { readonly critical: Critical }) {
 }
 
 export const PROGRAM = "node apps/cli/src/main.ts";
-export const itemLink = (itemId: string) => `#/items/${itemId}`;
+const ITEM = "#/items/";
+const itemLink = (itemId: string) => `${ITEM}${itemId}`;
+/** The item that the page's address names. */
+const itemIn = (hash: string) => (hash.startsWith(ITEM) ? hash.slice(ITEM.length) : undefined);
+export const linkTo = (itemId: string) =>
+  document.querySelector<HTMLElement>(`a[href="${itemLink(CSS.escape(itemId))}"]`);
+
+const onHash = (changed: () => void) => {
+  addEventListener("hashchange", changed);
+  return () => removeEventListener("hashchange", changed);
+};
+export const useItemId = () => useSyncExternalStore(onHash, () => itemIn(location.hash));

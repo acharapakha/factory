@@ -31,6 +31,8 @@ const HEADERS = {
   "X-Content-Type-Options": "nosniff",
 };
 const LOGIN_BYTES = 1024;
+/** Any program that serves another port of the same name gets the cookie. This value it never sees. */
+const KEY_HEADER = "x-board-key";
 /** The shape of an ID in the factory's contracts. */
 const APPROVAL = /^\/data\/approvals\/([A-Za-z0-9][A-Za-z0-9._:~-]{0,127})$/;
 
@@ -91,7 +93,7 @@ function answer({ port, files, sessions, reads }: BoardServer) {
       const age = SESSION_MS / 1000;
       return say(
         200,
-        {},
+        { key: entry.key },
         { "Set-Cookie": `${cookie}=${entry.session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}` },
       );
     }
@@ -100,7 +102,9 @@ function answer({ port, files, sessions, reads }: BoardServer) {
     const read = approvalId === undefined ? path === "/data/board" && reads.board : () => reads.approval(approvalId);
     if (read) {
       if (!ownPage) return say(403, { problem: "other_page" });
-      if (!sessions.knows(sessionOf(request))) return say(401, { problem: "signed_out" });
+      const key = headers[KEY_HEADER];
+      if (!sessions.knows(sessionOf(request), typeof key === "string" ? key : undefined))
+        return say(401, { problem: "signed_out" });
       try {
         return say(200, await read());
       } catch (error) {
