@@ -289,6 +289,12 @@ test("a lookup without a local record reports unknown", async (t) => {
     stdout: '{"status":"unknown","commandId":"cmd-missing"}\n',
     stderr: "",
   });
+  assert.deepEqual(await f.lookup("cmd-missing", []), {
+    status: 3,
+    stdout:
+      "No command with ID cmd-missing was sent from this computer to this API. Check the ID, FACTORY_API_URL and FACTORY_STATE_DIR.\n",
+    stderr: "",
+  });
   assert.deepEqual(f.paths, []);
 });
 
