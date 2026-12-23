@@ -9,7 +9,7 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import { RuntimeFault, type SessionProfile } from "@acharapakha/factory-ports/worker-runtime";
 
 /** Changes when this connector starts or reads the program differently. */
-export const ADAPTER_VERSION = "claude-host-1";
+export const ADAPTER_VERSION = "claude-host-2";
 
 /** The two tool servers of a session. Tool names carry the server: `mcp__<server>__<tool>`. */
 export const SERVERS = ["factory", "sandbox"] as const;
@@ -27,12 +27,14 @@ const TOKEN = /^[A-Za-z0-9_-]{43,512}$/;
  */
 const TOOL_CALL_MS = 2 * 60 * 60 * 1000 + 60_000;
 
-/** Each switch closes one route the arguments leave open. */
+/** Each switch turns off something the arguments leave on. */
 export const SWITCHES = {
   /** Otherwise `@/path` in a ticket text puts that host file into the prompt. */
   CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
   /** Otherwise notes kept from other sessions reach this one. */
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+  /** Otherwise the program can go on without the answer of a call that takes longer than two minutes. */
+  CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
   /** Otherwise the program can replace the version that was checked. */
   DISABLE_AUTOUPDATER: "1",
 } as const;

@@ -113,6 +113,26 @@ describe("recordings of the real program", () => {
     assert.equal(args.includes("--session-id"), false);
   });
 
+  // Why: the program prints these lines in the middle of good work, and a line taken for unknown ends the ticket.
+  for (const [scenario, calls] of [
+    // One call of 35 seconds. The line about it names the call as its parent, which is no subagent.
+    ["long-call", 1],
+    ["compaction", 2],
+  ] as const)
+    test(`${scenario}: lines that only report progress change nothing`, async () => {
+      const events = await play({ scenario });
+      assert.deepEqual(
+        events.map((event) => event.type),
+        [
+          "session.started",
+          ...Array.from({ length: calls }, () => ["tool.requested", "tool.completed"]).flat(),
+          "assistant.text",
+          "usage",
+          "turn.completed",
+        ],
+      );
+    });
+
   // Why: each of these ends in a way that could be taken for success or for another cause.
   const endings: readonly (readonly [scenario: string, last: object])[] = [
     // Recorded with an interrupt: a failed result, then exit code 0.
@@ -246,6 +266,7 @@ describe("the start", () => {
       TMPDIR: join(root, "tmp"),
       CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+      CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0",
       DISABLE_AUTOUPDATER: "1",
     });
     assert.equal(cwd, join(root, "work"));
