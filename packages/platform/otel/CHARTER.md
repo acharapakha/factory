@@ -4,11 +4,19 @@ name: otel
 purpose: Export content-free OpenTelemetry traces, metrics and structured logs.
 imports: [kernel, contracts, platform-scan]
 external:
-  - { name: "@opentelemetry/api", verdict: direct, reason: "active spans and trace context" }
-  - { name: "@opentelemetry/api-logs", verdict: direct, reason: "logger registration and severities" }
+  - {
+      name: "@opentelemetry/api",
+      verdict: direct,
+      reason: "active spans, trace context, logger registration and severities",
+    }
+  - {
+      name: "@opentelemetry/context-async-hooks",
+      verdict: direct,
+      reason: "keeps the active span over asynchronous calls",
+    }
   - { name: "@opentelemetry/core", verdict: direct, reason: "export result codes" }
   - { name: "@opentelemetry/resources", verdict: direct, reason: "explicit service resource" }
-  - { name: "@opentelemetry/sdk-trace-node", verdict: direct, reason: "Node tracer and span processor" }
+  - { name: "@opentelemetry/sdk-trace", verdict: direct, reason: "tracer and span processor" }
   - { name: "@opentelemetry/sdk-logs", verdict: direct, reason: "log record processor" }
   - { name: "@opentelemetry/sdk-metrics", verdict: direct, reason: "instruments and delta collection" }
   - { name: "@opentelemetry/exporter-trace-otlp-http", verdict: direct, reason: "OTLP trace transport" }

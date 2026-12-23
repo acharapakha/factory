@@ -7,6 +7,8 @@ import { holdsToken } from "./tokens.ts";
 const MAX_BYTES = 256 * 1024;
 const MAX_RECORDS = 1024;
 const TIMEOUT = 5000;
+/** The collector is reached directly. By itself the SDK follows HTTP_PROXY, for this machine's own collector too. */
+export const TRANSPORT = { timeoutMillis: TIMEOUT, keepAlive: true, httpAgentOptions: { proxyEnv: {} } };
 export interface Sink<T> {
   export(data: T, done: (result: ExportResult) => void): void;
   shutdown(): Promise<void>;
