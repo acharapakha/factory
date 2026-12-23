@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:SendBackApproval:1
+title: SendBackApproval
+$comment: "lifecycle: draft."
+description: >-
+  Close the displayed request for good and have the same work tried again, starting from this change. `note` says what
+  should be different. The agent reads it word for word, and it is stored. The factory writes it into nothing that it
+  publishes.
+type: object
+additionalProperties: false
+required: [expectedDigest, note]
+properties:
+  expectedDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  note: { type: string, minLength: 1, maxLength: 16384, pattern: "\\S" }

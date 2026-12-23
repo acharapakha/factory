@@ -47,7 +47,7 @@ const WATCHED = new Map([
   ["packages/features/broker/src/activities/dispatch.ts", ["approval_not_usable"]],
   ["packages/features/ship/src/activities/assess.ts", ["mark", "markEvidence", "markOf"]],
   ["packages/features/ship/src/activities/bind.ts", ["critical", "markInputs"]],
-  ["packages/features/ship/src/activities/store.ts", ["critical", "takenBack", "ticketNamed"]],
+  ["packages/features/ship/src/activities/store.ts", ["critical", "sentBack", "takenBack", "ticketNamed"]],
   ["packages/features/session/src/activities/host/push.ts", ["leadsToOne", "protectedPaths", "unnamed", "unsafeLink"]],
   ["packages/features/projects/src/api/index.ts", ["approvalCode", "criticalPathsOf", "passthrough", "passthroughOf"]],
   ["apps/api/src/bindings/approvals.ts", ["approvalCode", "owner", "passthrough"]],

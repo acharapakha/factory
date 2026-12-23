@@ -330,6 +330,7 @@ async function factory(t: TestContext, itemId: string, lateMerge?: string) {
         validation: { status: "missing" },
         declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
         steers: { status: "present", steers: [] },
+        mayReturn: false,
         amendments: [],
         justifications: [],
         actor: control,
@@ -729,6 +730,21 @@ test("a change whose approval was taken back before its first step is asked abou
   assert.deepEqual(f.sent, []);
   assert.equal((await f.dispatch("push", next)).receiptState, "observed");
   assert.deepEqual(f.sent, ["push"]);
+});
+
+// Why: the owner wrote what should be different, so only they can say whether the next version does it. A pass after
+// that has no approval before it that could carry their no on.
+test("once the owner sent a change back, every later version of the ticket waits for them", async (t) => {
+  const f = await factory(t, "corrected");
+  const { scope: where, operationKey } = f.proposal;
+  const asked = async () =>
+    (await f.gateStore.readGate({ gateKind: "ship", scope: where, operationKey }))?.critical?.sentBack;
+  assert.equal(await asked(), false);
+  await keepShipRecord(f.service, "sent_back", "sent-back-before", async () => ({
+    body: { approvalId: "sent-back-before", citationRef: "note", number: 1 },
+    subjectId: "corrected",
+  }));
+  assert.equal(await asked(), true);
 });
 
 // The owner withdraws after the use was reserved and before the call. Nothing may leave, and the reason stays readable.

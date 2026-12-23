@@ -29,6 +29,7 @@ import type {
   ResourceRegisterInput,
   ResourceRetireInput,
   ResumeWork,
+  SendBackApproval,
   SettingsExplainRequest,
   SpendRollup,
   StopWork,
@@ -60,6 +61,7 @@ import {
   validateApprovalChallenge,
   validateApprovalMark,
   validateApprovalQuestion,
+  validateApprovalReturns,
   validateApprovalView,
   validateAskDesk,
   validateConversationInput,
@@ -74,6 +76,7 @@ import {
   validateHumanStepView,
   validateInboxInput,
   validateIssueApprovalChallenge,
+  validateSendBackApproval,
   validateWithdrawApproval,
 } from "../generated/validators/human-desk.js";
 import { validateSubmitIntake, validateTicketQueue, validateTicketQueueInput } from "../generated/validators/intake.js";
@@ -751,6 +754,51 @@ export function createClient(options: ClientOptions) {
           result.commandId === body.commandId &&
           result.originalSchemaId === body.schemaId &&
           result.operationName === "WithdrawApproval",
+        body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
+      );
+    },
+    async getApprovalReturns(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/approvals/${segment(id)}/returns`,
+        "GET",
+        200,
+        validateApprovalReturns,
+        call,
+        (result) => result.approvalId === id,
+        undefined,
+        { schemaId: "urn:factory:human-desk:ApprovalReturns:1" },
+      );
+    },
+    async sendBackApproval(
+      id: string,
+      body: Command<SendBackApproval, "urn:factory:human-desk:SendBackApproval:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:human-desk:SendBackApproval:1" ||
+        !validateSendBackApproval(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/approvals/${segment(id)}/send-back`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "SendBackApproval",
         body,
         { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );

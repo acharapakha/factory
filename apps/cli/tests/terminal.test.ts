@@ -522,6 +522,54 @@ test("withdraw takes an approval back while nothing was sent, and says so otherw
   }
 });
 
+// Why: "send back" stops this change for good and pays for another run. The owner must know which of the two remain, and
+// a way that ends in a refusal must not be offered.
+test("send-back is offered, sent once with the owner's words, and refused where there is no way back", async (t) => {
+  for (const [returns, offered, left] of [
+    ["possible:0", /^ {2}Send it back to the agent: .*send-back appr-1 "<.*>"$/m, /send it back once more\./],
+    ["possible:1", /^ {2}Sent back so far: 1 of 2 times$/m, /send it back no more: approve it or reject it\./],
+  ] as const) {
+    const { run, observed } = await setup(t, `returns:${returns}`);
+    assert.match((await run("status", "item-1")).stdout, offered);
+    const { status, stdout, stderr } = await run("send-back", "appr-1", "Keep the old name");
+    assert.equal(status, 0, stderr);
+    assert.match(stdout, left);
+    const { writes } = await observed();
+    assert.equal(writes.length, 1);
+    assert.partialDeepStrictEqual(writes[0], {
+      operationName: "SendBackApproval",
+      payload: { note: "Keep the old name" },
+    });
+  }
+  for (const [returns, code] of [
+    ["used_up:2", "return_used_up"],
+    ["unsupported", "return_unsupported"],
+    ["sent_back:1", "approval_closed"],
+    ["closed", "approval_closed"],
+  ] as const) {
+    const { run, observed } = await setup(t, `returns:${returns}`);
+    assert.doesNotMatch((await run("status", "item-1")).stdout, /send-back/);
+    const { status, stderr } = await run("send-back", "appr-1", "Keep the old name");
+    assert.equal(status, 1);
+    assert.match(stderr, new RegExp(code), returns);
+    assert.deepEqual((await observed()).writes, []);
+  }
+  // The answer to a named command got lost. The server knows the command, so it is asked and not this program.
+  const lost = await setup(t, "returns:sent_back:1");
+  const again = await lost.run("send-back", "appr-1", "Keep the old name", "--command-id", "return-1");
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /send it back once more\./);
+
+  const { run, observed } = await setup(t, "returns:possible:0");
+  for (const args of [["appr-1"], ["appr-1", " "], ["appr-1", "two", "notes"]])
+    assert.equal((await run("send-back", ...args)).status, 2);
+  assert.deepEqual((await observed()).writes, []);
+  // A server from before this says so itself.
+  const older = await setup(t);
+  assert.doesNotMatch((await older.run("status", "item-1")).stdout, /send-back/);
+  assert.equal((await older.run("send-back", "appr-1", "Keep it")).status, 1);
+});
+
 // Snapshot what the executable actually displays, including control characters in an approval title.
 snapshot.setDefaultSnapshotSerializers([(value) => String(value)]);
 for (const state of ["empty", "pending", "voided", "approved", "revoked", "started", "unreadable"]) {

@@ -26,6 +26,7 @@ export const SHIP_STAGE_EVENTS = [
   "gate_unusable",
   "approved",
   "rejected",
+  "sent_back",
   "approval_unusable",
   "approval_lost",
   "ci_pending",
@@ -56,6 +57,7 @@ export type ShipStageTransitionId =
   | "assessing.gate_unusable.escalated"
   | "awaiting_approval.approved.dispatching"
   | "awaiting_approval.rejected.finding"
+  | "awaiting_approval.sent_back.finding"
   | "awaiting_approval.approval_unusable.escalated"
   | "awaiting_approval.approval_lost.planning"
   | "awaiting_approval.approval_lost.escalated"
@@ -125,6 +127,9 @@ export function shipStageStep(
       }
       if (type === "rejected") {
         return { id: "awaiting_approval.rejected.finding", to: "finding" };
+      }
+      if (type === "sent_back") {
+        return { id: "awaiting_approval.sent_back.finding", to: "finding" };
       }
       if (type === "approval_unusable") {
         return { id: "awaiting_approval.approval_unusable.escalated", to: "escalated" };

@@ -8,6 +8,7 @@ import {
   type Provenance,
   type SessionAssembly,
   toolCatalogue,
+  validateCitation,
   validateItemId,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
@@ -17,6 +18,7 @@ import {
   openRepositories,
   type ProjectContext,
   recordAssembly,
+  recordCitation,
   recordSnapshot,
   reserveTurn,
 } from "@acharapakha/factory-platform-db";
@@ -74,6 +76,44 @@ export async function openProject(t: TestContext) {
   return { ...project, db, ready, context: scope.value, provenance, received, openAsClient };
 }
 export type LiveProject = Awaited<ReturnType<typeof openProject>>;
+
+/** Words of the owner about an item. As in a real installation, their login names another instance than the services. */
+export async function citeOwner(
+  { db, asOwner, projectId, provenance }: Pick<LiveProject, "db" | "asOwner" | "projectId" | "provenance">,
+  itemId: string,
+  citationId: string,
+  text: string,
+) {
+  const actor = { instanceId: "owners-login", actorId: "owner", kind: "human" } as const;
+  const key = digest(actor).slice(7);
+  await asOwner("insert into public.principals values (decode($1,'hex'),1,1) on conflict do nothing", [key]);
+  await asOwner("insert into public.project_grants values (decode($1,'hex'),$2,1,1,1) on conflict do nothing", [
+    key,
+    projectId,
+  ]);
+  const ids = { principalScopeId: "owner", accountId: "owner", sessionId: "owner", clientId: "cli" };
+  const owner = await db.resolveScope(
+    { kind: "client", actor, origin: "human", verifiedOwnerChannel: true, channel: "cli", ...ids },
+    projectId,
+  );
+  assert.ok(owner.ok);
+  const source = { ...provenance(citationId, clean), sourceKind: "owner_verbatim" as const, producer: actor };
+  const citation: unknown = {
+    citationId,
+    projectId,
+    kind: "owner_verbatim",
+    channel: "cli",
+    text,
+    textDigest: digestBytes(Buffer.from(text)),
+    itemId,
+    receivedAt: source.observedAt,
+    actor,
+    labels: clean,
+    provenanceRef: citationId,
+  };
+  if (!validateCitation(citation)) assert.fail(JSON.stringify(validateCitation.errors));
+  await recordCitation(owner.value, { workflowId: citationId, effectSeq: 0 }, citation, source);
+}
 
 /** One item with a run that has a bound token and an open turn. */
 export async function startRun(

@@ -36,8 +36,17 @@ definition:
       to:
         variant: terminate
         outcomeId: delivered
-    # A run that starts again is not told what was wrong. So red CI, a base branch that moved or a missing commit end the
-    # item with that reason instead of sending it back to implement.
+    # What the owner sends back is worked on again, at most twice, and the new run is told the owner's words.
+    - edgeId: ship_sent_back
+      from: ship
+      onOutcome: sent_back
+      to:
+        variant: stage
+        stageId: implement
+      cap: 2
+      onCap: ship_rejected
+    # Nobody tells a new run about anything else that was wrong. So red CI, a base branch that moved or a missing commit
+    # end the item with that reason instead of sending it back to implement.
     - edgeId: ship_ci_failed
       from: ship
       onOutcome: ship_condition_unmet
@@ -84,7 +93,8 @@ definition:
   lineageRules:
     maximumDepth: 3
   limits:
-    maxTransitions: 2
+    # implement to ship, and twice back and to ship again.
+    maxTransitions: 5
 verificationLevel: minimal
 humanInteraction: gated
 # Without a validator no policy may ever merge this on its own.

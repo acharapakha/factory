@@ -4,6 +4,8 @@ title: LaunchContent
 $comment: "lifecycle: draft."
 description: >-
   Host input pinned by AssemblyReceipt.launchContentDigest. Omit workspace for a run without a clone.
+  With workspace.start the clone begins at an earlier attempt's commit, read from the host's sealed mirror of that turn.
+  The change is still counted from baseRevision, and a run that adds no commit to that start made none.
   Resolve each skill by ID and verify its bytes before mounting it read-only.
 type: object
 additionalProperties: false
@@ -16,6 +18,13 @@ properties:
     properties:
       repository: { $ref: "urn:factory:common:Id:1" }
       baseRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+      start:
+        type: object
+        additionalProperties: false
+        required: [headRevision, journalId]
+        properties:
+          headRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+          journalId: { type: string, pattern: "^journal-[0-9a-f]{64}$" }
   model: { type: string, minLength: 1 }
   effort: { $ref: "urn:factory:common:Id:1" }
   sandboxImageDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }

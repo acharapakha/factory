@@ -7545,6 +7545,10 @@ const schema127 = {
     approvalId: { $ref: "urn:factory:common:Id:1" },
     scopeDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
     state: { type: "string", enum: ["approved", "denied", "expired", "voided"] },
+    sentBack: {
+      description: "The owner wants the work changed and tried again. Present only with state denied.",
+      const: true,
+    },
     voidCause: {
       type: "string",
       enum: ["digest_changed", "policy_tightened", "revoked", "item_cancelled", "target_changed"],
@@ -7643,6 +7647,7 @@ function validate39(
           key0 === "approvalId" ||
           key0 === "scopeDigest" ||
           key0 === "state" ||
+          key0 === "sentBack" ||
           key0 === "voidCause"
         )
       ) {
@@ -7796,15 +7801,14 @@ function validate39(
         errors++;
       }
     }
-    if (data.voidCause !== undefined) {
-      let data4 = data.voidCause;
-      if (typeof data4 !== "string") {
+    if (data.sentBack !== undefined) {
+      if (true !== data.sentBack) {
         const err13 = {
-          instancePath: instancePath + "/voidCause",
-          schemaPath: "#/properties/voidCause/type",
-          keyword: "type",
-          params: { type: "string" },
-          message: "must be string",
+          instancePath: instancePath + "/sentBack",
+          schemaPath: "#/properties/sentBack/const",
+          keyword: "const",
+          params: { allowedValue: true },
+          message: "must be equal to constant",
         };
         if (vErrors === null) {
           vErrors = [err13];
@@ -7813,21 +7817,16 @@ function validate39(
         }
         errors++;
       }
-      if (
-        !(
-          data4 === "digest_changed" ||
-          data4 === "policy_tightened" ||
-          data4 === "revoked" ||
-          data4 === "item_cancelled" ||
-          data4 === "target_changed"
-        )
-      ) {
+    }
+    if (data.voidCause !== undefined) {
+      let data5 = data.voidCause;
+      if (typeof data5 !== "string") {
         const err14 = {
           instancePath: instancePath + "/voidCause",
-          schemaPath: "#/properties/voidCause/enum",
-          keyword: "enum",
-          params: { allowedValues: schema127.properties.voidCause.enum },
-          message: "must be equal to one of the allowed values",
+          schemaPath: "#/properties/voidCause/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
         };
         if (vErrors === null) {
           vErrors = [err14];
@@ -7836,9 +7835,32 @@ function validate39(
         }
         errors++;
       }
+      if (
+        !(
+          data5 === "digest_changed" ||
+          data5 === "policy_tightened" ||
+          data5 === "revoked" ||
+          data5 === "item_cancelled" ||
+          data5 === "target_changed"
+        )
+      ) {
+        const err15 = {
+          instancePath: instancePath + "/voidCause",
+          schemaPath: "#/properties/voidCause/enum",
+          keyword: "enum",
+          params: { allowedValues: schema127.properties.voidCause.enum },
+          message: "must be equal to one of the allowed values",
+        };
+        if (vErrors === null) {
+          vErrors = [err15];
+        } else {
+          vErrors.push(err15);
+        }
+        errors++;
+      }
     }
   } else {
-    const err15 = {
+    const err16 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -7846,9 +7868,9 @@ function validate39(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err15];
+      vErrors = [err16];
     } else {
-      vErrors.push(err15);
+      vErrors.push(err16);
     }
     errors++;
   }

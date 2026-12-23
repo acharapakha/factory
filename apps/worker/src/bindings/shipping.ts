@@ -14,6 +14,8 @@ import type { ShipResolver } from "@acharapakha/factory-features/ship/activities
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
 import { approverStillCounts, criticalFacts } from "./critical.ts";
 
+type Item = NonNullable<Awaited<ReturnType<Reads["item"]>>>;
+
 export interface ShippingOptions {
   readonly projectId: ProjectId;
   readonly machineId: string;
@@ -45,6 +47,22 @@ const REQUIRED_CHECKS: string[] = [];
 /** The same name that the run was told to use. */
 const branchOf = (itemId: string) => `factory/${itemId}`;
 
+interface EarlierWork {
+  /** The change that the assignment finished in an earlier pass. Undefined on its first pass. */
+  earlier(
+    scope: { readonly itemId: string; readonly assignmentId: string; readonly traversalId: string },
+    read: Reads,
+  ): Promise<{ readonly headRevision: string; readonly journalId: string } | undefined>;
+}
+
+/** Whether a change that the owner sends back from this pass is worked on again. Not every work type has such a way. */
+function leadsBack({ definition }: WorkTypePackEntry, { route }: Item, traversalId: string | undefined): boolean {
+  const at = route.find((step) => step.traversalId === traversalId)?.stageId;
+  return definition.edges.some(
+    ({ from, onOutcome, to }) => from === at && onOutcome === "sent_back" && to.variant === "stage",
+  );
+}
+
 /**
  * What the ship gate and the broker need to know of a change. Everything comes from storage and from the files of the
  * host on this machine, and nothing from the workflow.
@@ -58,17 +76,29 @@ export function shipping({
   service,
   criticalPaths,
   passthrough,
-}: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts"> {
+}: ShippingOptions): BrokerResolver & Pick<ShipResolver, "source" | "facts"> & EarlierWork {
   const { repoId, baseRef, connectorInstanceId, place } = repository;
   const repo = { ...place.repo, defaultBranch: baseRef };
 
   /** The change of the last stage that ran before this traversal, and the host's sealed mirror of its commit. */
   async function changeOf(itemId: string | undefined, traversalId: string | undefined, read: Reads) {
-    const [item, intake] = itemId ? await Promise.all([read.item(itemId), read.intake(itemId)]) : [];
-    if (!itemId || !item || intake?.repository !== repoId || !intake.baseRevision) return null;
+    const item = itemId ? await read.item(itemId) : null;
+    if (!itemId || !item) return null;
     const at = item.route.findIndex((step) => step.traversalId === traversalId);
-    for (const step of item.route.slice(0, Math.max(at, 0)).reverse()) {
-      const runs = await read.traversalRuns(itemId, step.traversalId);
+    const before = item.route.slice(0, Math.max(at, 0)).reverse();
+    return changeIn(
+      itemId,
+      item,
+      before.map((step) => step.traversalId),
+      read,
+    );
+  }
+  /** The change of the first of these passes that had a run. */
+  async function changeIn(itemId: string, item: Item, passes: readonly string[], read: Reads) {
+    const intake = await read.intake(itemId);
+    if (intake?.repository !== repoId || !intake.baseRevision) return null;
+    for (const pass of passes) {
+      const runs = await read.traversalRuns(itemId, pass);
       if (runs.length === 0) continue;
       const [run, ...others] = runs.filter(({ phase, headRevision }) => phase === "completed" && headRevision !== null);
       // Two finished changes would need a choice, and nothing says which of them the owner means.
@@ -82,7 +112,17 @@ export function shipping({
       const named = { identifier: ticket.identifier, id: record.sourceObject.sourceObjectId };
       const { uSources: ownSources } = ticket.objective.labels;
       const { baseRevision } = intake;
-      return { item, itemId, ticket: named, ownSources, summary, headRevision, baseRevision, mirrorPath: path };
+      return {
+        item,
+        itemId,
+        ticket: named,
+        ownSources,
+        summary,
+        headRevision,
+        baseRevision,
+        journalId,
+        mirrorPath: path,
+      };
     }
     return null;
   }
@@ -118,6 +158,15 @@ export function shipping({
   });
 
   return {
+    async earlier({ itemId, assignmentId, traversalId }, read) {
+      const pass = await read.earlierPass(itemId, assignmentId, traversalId);
+      if (!pass) return undefined;
+      const item = await read.item(itemId);
+      const change = item && (await changeIn(itemId, item, [pass], read));
+      // Begun anew it would lose the change that somebody wants corrected.
+      if (!change) throw new StorageRefusal("invalid_request", "the earlier change of this stage can't be found");
+      return { headRevision: change.headRevision, journalId: change.journalId };
+    },
     async source({ itemId, traversalId }, read) {
       const change = await changeOf(itemId, traversalId, read);
       if (!change) return null;
@@ -159,7 +208,8 @@ export function shipping({
       const layer = await read.settingsLayer({ layer: "project", subjectId: projectId });
       const added = layer?.values["policy.protected_paths"] ?? [];
       const protectedPaths = [...new Set([...values["policy.protected_paths"], ...added])];
-      const mergePolicy = workTypes.find(({ definition }) => definition.typeId === change?.item.workType)?.mergePolicy;
+      const workType = workTypes.find(({ definition }) => definition.typeId === change?.item.workType);
+      const mergePolicy = workType?.mergePolicy;
       const current = change?.headRevision === source.headRevision ? change : null;
       return {
         ...(current && { mirrorPath: current.mirrorPath }),
@@ -171,6 +221,7 @@ export function shipping({
         validation: { status: "missing" },
         declaredScope: null,
         steers: { status: "present", steers: [] },
+        mayReturn: change !== null && workType !== undefined && leadsBack(workType, change.item, traversalId),
         amendments: [],
         justifications: [],
         actor: service,

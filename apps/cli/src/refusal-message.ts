@@ -52,6 +52,14 @@ const MESSAGES = new Map<string, string>([
     "A step of this approval was already sent, or may have been, so it can't be taken back. To end the work, cancel its item.",
   ],
   [
+    "return_used_up",
+    "This ticket's change was sent back as often as it can be. Nothing was sent. Approve this one, or reject it and start the ticket again.",
+  ],
+  [
+    "return_unsupported",
+    "The work on this ticket began in a way that knows no way back. Nothing was sent. Approve the change, or reject it and start the ticket again.",
+  ],
+  [
     "approval_digest_differs",
     "The digest after --yes is not the digest of this request. Nothing was approved. Read the card above first.",
   ],

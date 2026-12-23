@@ -45,6 +45,9 @@ export function reads(tx: Tx, projectId: string) {
     },
     traversalRuns: (itemId: string, traversalId: string) =>
       tx.query(items.traversalRuns, [known(itemId)], [known(traversalId)]),
+    /** The last other pass in which this assignment finished a change, or null on its first pass. */
+    earlierPass: async (itemId: string, assignmentId: string, traversalId: string) =>
+      (await tx.query(items.earlierPass, known(itemId), known(assignmentId), known(traversalId)))[0] ?? null,
     /** The journal of the turn that gave the run's result. */
     runResult: async (runId: string) => (await tx.query(runResult, known(runId)))[0] ?? null,
     stageOutputs: (itemId: string) => tx.query(items.outputs, known(itemId)),
@@ -82,6 +85,8 @@ export function reads(tx: Tx, projectId: string) {
     shipRecord: async (kind: ship.ShipRecordKind, id: string) => (await tx.query(ship.read, kind, id))[0] ?? null,
     /** The bodies stored for a subject: plans by operation key, assessments by approval ID, acceptances by revision. */
     shipRecords: (kind: ship.ShipRecordKind, subject: string) => tx.query(ship.bySubject, kind, subject),
+    /** Each time that the item's finished change went back to its agent, the oldest first. */
+    sentBack: (itemId: string) => tx.query(ship.sentBack, known(itemId)),
     /** The keys of the tracker's tickets whose item can still do something. */
     ticketsAtWork: (connectorInstanceId: string) => ticketsAtWork(tx, known(connectorInstanceId)),
   });

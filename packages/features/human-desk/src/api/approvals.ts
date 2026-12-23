@@ -5,6 +5,7 @@ import {
   type ApprovalChallenge,
   type ApprovalMark,
   type ApprovalQuestion,
+  type ApprovalReturns,
   type ApprovalView,
   type Causation,
   type ClientPrincipal,
@@ -20,6 +21,7 @@ import {
   type Labels,
   type ProjectId,
   type Ref,
+  type SendBackApproval,
   type SubmitApprovalDecision,
   validateItemId,
   type WithdrawApproval,
@@ -45,6 +47,7 @@ import { approvalFact, approvalPolicy, requestFactId } from "../approval-record.
 import { type Card, card, type StoredApproval } from "./card.ts";
 import { changeOf } from "./change.ts";
 import { markOf } from "./mark.ts";
+import { mayReturn, returnsOf } from "./returns.ts";
 import { programMay, programMayWithdraw, type Role, roleOf } from "./who-approves.ts";
 
 export type ApprovalProblem =
@@ -90,6 +93,7 @@ interface Proof {
 const DECIDE = "SubmitApprovalDecision";
 const CHALLENGE = "IssueApprovalChallenge";
 const WITHDRAW = "WithdrawApproval";
+const SEND_BACK = "SendBackApproval";
 const PLAIN: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
 
 /** What storage says when it refuses. Anything else is a fault and is thrown on. */
@@ -293,7 +297,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
       schemaId,
       expectedRevision,
       payload,
-    }: Command<IssueApprovalChallenge | SubmitApprovalDecision | WithdrawApproval>,
+    }: Command<IssueApprovalChallenge | SubmitApprovalDecision | WithdrawApproval | SendBackApproval>,
   ) {
     const causation: Causation = { variant: "request", requestId: commandId, correlationId: commandId };
     const { principalScopeId, actor } = principal;
@@ -329,7 +333,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
   }
 
   /** Why the card the caller answers is not the one that stands now, if it isn't. */
-  function stale(stored: StoredApproval, command: Command<IssueApprovalChallenge | SubmitApprovalDecision>) {
+  function stale(stored: StoredApproval, command: Command<{ readonly expectedDigest: string }>) {
     const { expectedRevision, payload } = command;
     return (
       stored.state.tag !== "pending" ||
@@ -338,7 +342,10 @@ export function approvalApi(deps: ApprovalApiDeps) {
     );
   }
 
-  /** The owner's reason word for word, checked. `store` keeps it before the decision that names it. Null when it can't be kept. */
+  /**
+   * The owner's reason word for word, checked. `quote` goes into the write that names it, and `store` keeps it before one.
+   * Null when it can't be kept.
+   */
   function reason(ctx: ProjectContext, principal: ClientPrincipal, itemId: ItemId, text: string) {
     if (!principal.verifiedOwnerChannel) throw new Error("Not an owner channel");
     const { actor, channel } = principal;
@@ -359,16 +366,25 @@ export function approvalApi(deps: ApprovalApiDeps) {
       provenanceRef: citationId,
     });
     if (!citation.ok) return null;
-    const store = () =>
-      recordCitation(ctx, { workflowId: `approval-note/${citationId}`, effectSeq: 0 }, citation.value, {
+    const quote = {
+      citation: citation.value,
+      provenance: {
         provenanceId: citationId,
-        sourceKind: "owner_verbatim",
+        sourceKind: "owner_verbatim" as const,
         producer: actor,
         parentRefs: [],
         observedAt: receivedAt,
         labels: PLAIN,
-      });
-    return { store };
+      },
+    };
+    const store = () =>
+      recordCitation(
+        ctx,
+        { workflowId: `approval-note/${citationId}`, effectSeq: 0 },
+        quote.citation,
+        quote.provenance,
+      );
+    return { quote, store };
   }
 
   return {
@@ -578,6 +594,63 @@ export function approvalApi(deps: ApprovalApiDeps) {
               labelCursor: await labelCursor(),
             });
             return { result: approvalId, entries: [fact] };
+          },
+          principal,
+        );
+        receipt ??= await replayCommand(ctx, request);
+        return receipt ? ok(receipt) : err("POLICY_STORE_UNAVAILABLE");
+      }),
+
+    readReturns: (caller: Caller, approvalId: string): Answer<ApprovalReturns> =>
+      answered(async () => {
+        const found = await openAsOwner(caller, approvalId);
+        if (!found) return err("access_denied");
+        const { ctx, stored } = found;
+        const returns = await readTogether(ctx, (read) => returnsOf(read, stored));
+        return ok({ projectId: caller.projectId, approvalId, scopeDigest: stored.state.scope.scopeDigest, ...returns });
+      }),
+
+    /**
+     * Closes the request for good and has the work tried again with the owner's words. Only the owner may: a program
+     * would give an agent orders that nobody read.
+     */
+    sendBack: (caller: Caller, approvalId: string, command: Command<SendBackApproval>): Answer<CommandReceipt> =>
+      answered(async () => {
+        const found = await openAsOwner(caller, approvalId);
+        if (!found) return err("access_denied");
+        const { ctx, stored } = found;
+        const { principal } = caller;
+        const { commandId, payload } = command;
+        const { expectedDigest, note } = payload;
+        const { request, identity, resultingRef } = commandOf(caller, SEND_BACK, approvalId, command);
+        const itemId = itemOf(stored);
+        const said = reason(ctx, principal, itemId, note);
+        if (!said) return err("invalid_request");
+        const earlier = await replayCommand(ctx, request);
+        if (earlier) return ok(earlier);
+        if (stale(stored, command)) return err("stale_revision");
+        const citationRef = said.quote.citation.citationId;
+        let receipt: CommandReceipt | undefined;
+        await recordApproval(
+          ctx,
+          identity,
+          approvalPolicy,
+          async ({ area, labelCursor }) => {
+            await area.sendBack({ commandId, approvalId, expectedDigest, decision: "deny", citationRef }, mayReturn);
+            receipt = await area.apply(request, resultingRef);
+            const fact = approvalFact({
+              approvalId,
+              itemId,
+              scopeDigest: expectedDigest,
+              state: "sent_back",
+              labels: PLAIN,
+              actor: principal.actor,
+              servingBuild: deps.servingBuild,
+              at: iso(Date.now()),
+              causation: request.causation,
+              labelCursor: await labelCursor(),
+            });
+            return { result: approvalId, entries: [fact], quotes: [said.quote] };
           },
           principal,
         );

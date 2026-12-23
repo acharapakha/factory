@@ -5,6 +5,7 @@ import type { Instant, Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import { type RefusalCode, StorageRefusal } from "../errors.ts";
 import * as sql from "../statements/approvals.ts";
+import { type SentBack, save } from "../statements/ship.ts";
 import { clock } from "../statements/step-up.ts";
 import { principalKey, type Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
@@ -127,7 +128,10 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         )
           refuse("invalid_request", "approval");
         if (previousApprovalId !== undefined) await lockApproval(previousApprovalId);
-        if ((await tx.query(sql.itemEnded, w.itemId))[0]) refuse("stale_revision", "the item is over or stopping");
+        if ((await tx.query(sql.itemEndedAlone, w.itemId))[0]) refuse("stale_revision", "the item is over or stopping");
+        // An item asks about one change at a time. With two open requests the owner could answer the one nobody waits for.
+        if (scope.kind === "gate" && !run && (await tx.query(sql.gateWaits, w.itemId))[0])
+          refuse("approval_conflict", "the item already waits for its owner");
         if (
           !(
             await tx.query(
@@ -225,6 +229,36 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         await saveApproval(tx, project, result.value.state, repo.actor, response);
         return result.value.state.tag;
       },
+      /**
+       * Closes the request and records that its change goes back to the agent, in one transaction. So no crash leaves a
+       * request that was sent back and can still be approved. `mayReturn` judges it as it stands under its lock.
+       */
+      async sendBack(
+        input: C.ApprovalResponse,
+        mayReturn: (read: Reads, approval: sql.StoredApproval) => Promise<boolean>,
+      ) {
+        const response = structuredClone(input);
+        const { approvalId, expectedDigest, decision, citationRef } = response;
+        if (!C.validateApprovalResponse(response) || decision !== "deny" || !citationRef)
+          refuse("invalid_request", "return");
+        const state = await lockApproval(approvalId);
+        const read = reads(tx, project);
+        const now = await read.approval(approvalId);
+        if (!now) refuse("unknown_approval");
+        const { itemId } = now.waiter;
+        if (state.tag !== "pending") refuse("late_answer", "return");
+        if (state.scope.scopeDigest !== expectedDigest) refuse("digest_mismatch", "return");
+        // Two requests of one item could otherwise both see its last return as free.
+        if ((await tx.query(sql.itemEndedAlone, itemId))[0]) refuse("stale_revision", "the item is over or stopping");
+        if (!(await mayReturn(read, now))) refuse("invalid_request", "this change can't go back");
+        const result = policy.approval(state, { type: "deny" });
+        if (!result.ok) refuse(result.error.rejected);
+        const number = (await read.sentBack(itemId)).length + 1;
+        const record: SentBack = { approvalId, citationRef, number };
+        if (!(await tx.query(save, project, "sent_back", approvalId, itemId, JSON.stringify(record)))[0])
+          refuse("approval_conflict", "already sent back");
+        await saveApproval(tx, project, result.value.state, repo.actor, response, true);
+      },
       /** Takes an approval back. The broker locks the same row before it sends a step, so one of the two comes first. */
       async withdraw(approvalId: string, expectedDigest: C.Digest) {
         const state = await lockApproval(approvalId);
@@ -262,6 +296,7 @@ export async function saveApproval(
   state: sql.ApprovalState,
   actor?: C.ActorRef,
   response?: C.ApprovalResponse,
+  sentBack = false,
 ) {
   const { approvalId, scopeDigest } = state.scope;
   const [waiter] = await tx.query(
@@ -289,6 +324,7 @@ export async function saveApproval(
       scopeDigest,
       state: state.tag,
       ...(state.tag === "voided" ? { voidCause: state.cause } : {}),
+      ...(sentBack && { sentBack: true }),
     },
   });
 }

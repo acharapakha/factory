@@ -5,6 +5,7 @@ import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { SAFE_ID } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
 import { objectId } from "./git.ts";
+import { mirrorPath } from "./mirrors.ts";
 import { hash, requireHost } from "./private.ts";
 import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 
@@ -12,7 +13,12 @@ export async function localSource(host: SessionHostOptions, workspace: LaunchCon
   if (!workspace) return { hosts: [] };
   const { path, hosts } = await host.repository(workspace.repository);
   requireHost(isAbsolute(path) && !path.startsWith("//"), "local_repository_required");
-  return { repository: { path, baseRevision: workspace.baseRevision }, hosts };
+  const { start, baseRevision } = workspace;
+  // The repository never had the earlier commit. The mirror of the turn that made it has it with all before it.
+  const repository = start
+    ? { path: mirrorPath(host.root, start.journalId), baseRevision: start.headRevision }
+    : { path, baseRevision };
+  return { repository, hosts };
 }
 
 export async function stageSkills(host: SessionHostOptions, root: string, skills: LaunchContent["skills"]) {

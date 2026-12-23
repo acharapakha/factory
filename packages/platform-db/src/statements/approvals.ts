@@ -144,6 +144,18 @@ export const itemEnded = declare<[string], boolean>(
   "select status in ('stopping','delivered','failed','closed','cancelled') as ended from public.items_projection where item_id=$1 for share",
   ({ ended }) => ended === true,
 );
+/** The same, and nobody else decides about the item until the transaction ends. For what must count the item's rows. */
+export const itemEndedAlone = declare<[string], boolean>(
+  "callback",
+  "select status in ('stopping','delivered','failed','closed','cancelled') as ended from public.items_projection where item_id=$1 for no key update",
+  ({ ended }) => ended === true,
+);
+/** Whether the owner is asked about a change of the item right now. */
+export const gateWaits = declare<[string], boolean>(
+  "callback",
+  "select from public.approvals where item_id=$1 and run_id is null and state='pending' and scope->>'kind'='gate' limit 1",
+  () => true,
+);
 /** Everything of an item that could still be answered or used, also what one of its runs waits for. */
 export const openOfItem = declare<[string], string>(
   "callback",

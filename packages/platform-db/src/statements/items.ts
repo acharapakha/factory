@@ -248,3 +248,18 @@ export const traversalRuns = declare<[items: readonly string[], traversals: read
     return { itemId, runId, assignmentId, phase, headRevision };
   },
 );
+/**
+ * The last other pass in which this assignment finished a change. The stored route can't say it: it forgets a pass once
+ * its stage is entered again.
+ */
+export const earlierPass = declare<[item: string, assignment: string, traversal: string], string>(
+  "callback",
+  `select r.traversal_id from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
+ join public.visible_change_summaries s on (s.project_id,s.item_id,s.head_revision)=(r.project_id,r.item_id,r.head_revision)
+ where r.item_id=$1 and r.assignment_id=$2 and r.traversal_id<>$3 and f.run_state->>'tag'='completed'
+ order by public.run_began_at(r.run_id) desc,r.run_id desc limit 1`,
+  ({ traversal_id: traversalId }) => {
+    if (!validateId(traversalId)) throw new Error("Invalid stored run");
+    return traversalId;
+  },
+);

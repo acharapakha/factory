@@ -167,6 +167,7 @@ export async function fixture(overrides: Partial<ShipSource> = {}) {
     validation: { status: "missing" },
     declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
     steers: { status: "present", steers: [] },
+    mayReturn: false,
     amendments: [],
     justifications: [],
     actor: { actorId: "gate", instanceId: "instance", kind: "service" },
@@ -176,6 +177,7 @@ export async function fixture(overrides: Partial<ShipSource> = {}) {
       ownSources: ["text"],
       ticketNamed: [],
       takenBack: false,
+      sentBack: false,
     },
     evidence: [
       {

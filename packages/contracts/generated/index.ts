@@ -87,6 +87,7 @@ export type { ApprovalChallenge } from "./types/human-desk/ApprovalChallenge.ts"
 export type { ApprovalMark } from "./types/human-desk/ApprovalMark.ts";
 export type { ApprovalQuestion } from "./types/human-desk/ApprovalQuestion.ts";
 export type { ApprovalRef } from "./types/human-desk/ApprovalRef.ts";
+export type { ApprovalReturns } from "./types/human-desk/ApprovalReturns.ts";
 export type { ApprovalView } from "./types/human-desk/ApprovalView.ts";
 export type { AskDesk } from "./types/human-desk/AskDesk.ts";
 export type { BindingFacts } from "./types/human-desk/BindingFacts.ts";
@@ -138,6 +139,7 @@ export type { RecordReportRequest } from "./types/human-desk/RecordReportRequest
 export type { RecordStepReceipt } from "./types/human-desk/RecordStepReceipt.ts";
 export type { RecordStepRequest } from "./types/human-desk/RecordStepRequest.ts";
 export type { RemindSchedule } from "./types/human-desk/RemindSchedule.ts";
+export type { SendBackApproval } from "./types/human-desk/SendBackApproval.ts";
 export type { StepNotificationReceipt } from "./types/human-desk/StepNotificationReceipt.ts";
 export type { StepNotificationRequest } from "./types/human-desk/StepNotificationRequest.ts";
 export type { StepObservation } from "./types/human-desk/StepObservation.ts";
@@ -596,6 +598,7 @@ export {
   validateApprovalMark,
   validateApprovalQuestion,
   validateApprovalRef,
+  validateApprovalReturns,
   validateApprovalView,
   validateAskDesk,
   validateBindingFacts,
@@ -647,6 +650,7 @@ export {
   validateRecordStepReceipt,
   validateRecordStepRequest,
   validateRemindSchedule,
+  validateSendBackApproval,
   validateStepNotificationReceipt,
   validateStepNotificationRequest,
   validateStepObservation,

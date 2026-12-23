@@ -102,7 +102,8 @@ async function unavailable(store: ShipStore, input: GateAssessmentInput, source:
 
 export async function assess(store: ShipStore, host: GateHost, input: GateAssessmentInput): Promise<GateVerdict> {
   if (input.gateKind !== "ship") return unavailable(store, input, "gateKind");
-  const bound = await bind(input, await store.readGate(input), host);
+  const data = await store.readGate(input);
+  const bound = await bind(input, data, host);
   if (typeof bound === "string") return unavailable(store, input, bound);
   const { facts, baseRevision, policyVersion, bindingDigest } = bound;
   const finding = assessGate(facts);
@@ -133,6 +134,7 @@ export async function assess(store: ShipStore, host: GateHost, input: GateAssess
     bundle,
     approvalScope,
     mark,
+    ...(data?.mayReturn && { mayReturn: true }),
   });
   return { variant: "owner_required", assessmentRef, reasons: finding.reasons, approvalScope };
 }

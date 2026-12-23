@@ -59,6 +59,8 @@ const skills = [...new Set([...common.commonSkills, ...lead.skills, ...ticket.st
 const workspace = { repository: "repo", baseRevision: "a".repeat(40) };
 
 interface Facts {
+  /** An earlier change that this attempt goes on from. */
+  start?: { headRevision: string; journalId: string };
   model?: string;
   image?: string;
   skill?: string;
@@ -168,7 +170,7 @@ async function setup(t: TestContext, facts: Facts = {}) {
     packs,
     catalogue,
     servedTools,
-    workspace: async () => workspace,
+    workspace: async () => ({ ...workspace, ...(facts.start && { start: facts.start }) }),
     snapshot(identity, request) {
       assert.ok(request.scope.sessionId, "a deny stored for the session needs its ID");
       const profile = { provider: "claude", model: current.model, effort: "high", modelClass: "coding" } as const;
@@ -264,6 +266,17 @@ test("the same facts give the same launch digest, and another skill, model or im
   assert.equal(await launch({}), receipt.launchContentDigest);
   for (const change of [{ model: "other" }, { image: "other" }, { skill: "other" }])
     assert.notEqual(await launch(change), receipt.launchContentDigest, JSON.stringify(change));
+});
+
+// Why: an agent that isn't told of its earlier change does the ticket twice, and one that quotes the owner's note publishes it.
+test("a second attempt is told where its earlier change is, and to keep the owner's words to itself", async (t) => {
+  const start = { headRevision: "b".repeat(40), journalId: `journal-${"0".repeat(64)}` };
+  const { attempt, assemble, files } = await setup(t, { start });
+  const receipt = assembled(await assemble(await attempt("session")));
+  const content = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
+  assert.deepEqual(content?.workspace, { ...workspace, start });
+  assert.match(content.rules, new RegExp(`git diff ${workspace.baseRevision} HEAD`));
+  assert.match(content.rules, /Don't quote it or speak of it in a commit message/);
 });
 
 // A tool the gateway drops in silence, or one the host's check doesn't expect, would leave the agent without it.

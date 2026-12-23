@@ -24,6 +24,7 @@ import { consume } from "../statements/delivery.ts";
 import { ledgerPage } from "../statements/evidence.ts";
 import { openStore, type ProjectContext } from "../store.ts";
 import { isProject, type Options, type ProjectTx, type Tx } from "../transaction.ts";
+import { appendQuote, checkedQuote, type Quote } from "./citing.ts";
 import { type Artifact, appendEntries, type LedgerEntry, labelCursor, raise } from "./evidence.ts";
 import { enqueueIntent, type Intent } from "./outbox.ts";
 import { conflict, invalid } from "./refusal.ts";
@@ -142,6 +143,8 @@ interface Batch {
   entries?: readonly LedgerEntry[];
   artifacts?: readonly Artifact[];
   intents?: readonly Intent[];
+  /** Words of the caller that belong to this write. They are stored with it or not at all. */
+  quotes?: readonly Quote[];
 }
 
 function operations(tx: Tx, project: string) {
@@ -226,7 +229,7 @@ export function recordActivityWith<Area extends object>(
     request: Request,
     write: (ops: Readonly<ReturnType<typeof operations>> & { readonly area: Readonly<Area> }) => Promise<Batch>,
   ): Promise<JsonValue> {
-    const { actor, run } = repository(ctx);
+    const { actor, ownerChannel, run } = repository(ctx);
     const { workflowId, effectSeq, operation, input } = request;
     if (
       typeof workflowId !== "string" ||
@@ -261,9 +264,11 @@ export function recordActivityWith<Area extends object>(
       });
       const batch = structuredClone(output);
       rejectNul(batch);
-      if (Object.keys(batch).some((field) => !["result", "entries", "artifacts", "intents"].includes(field)))
+      if (Object.keys(batch).some((field) => !["result", "entries", "artifacts", "intents", "quotes"].includes(field)))
         throw new Error("Unsupported activity output");
       const result = canonicalJson(batch.result);
+      for (const quote of batch.quotes ?? [])
+        await appendQuote(tx, checkedQuote(quote, { actor, ownerChannel, projectId: project }), await labelCursor(tx));
       const events = await appendEntries(tx, project, actor, batch.entries ?? [], batch.artifacts ?? []);
       for (const intent of batch.intents ?? []) await enqueueIntent(tx, project, intent);
       const [saved] = await tx.query(

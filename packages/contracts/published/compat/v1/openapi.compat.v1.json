@@ -5066,6 +5066,21 @@
           }
         }
       }
+    },
+    "/schemas/human-desk/ApprovalReturns/v1": {
+      "post": {
+        "operationId": "ApprovalReturns_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApprovalReturns_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApprovalReturns_v1" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6894,6 +6909,21 @@
           "method": { "type": "string", "enum": ["totp", "yes"] },
           "expiresAt": { "$ref": "#/components/schemas/Instant_v1" },
           "state": { "type": "string", "enum": ["issued", "verified", "locked", "expired", "cancelled"] }
+        }
+      },
+      "ApprovalReturns_v1": {
+        "title": "ApprovalReturns",
+        "description": "Whether an approval's change can go back to the agent, and how often that already happened to its ticket. `possible` is the only state in which it can. `used_up` means that `used` reached `limit`, and `unsupported` that the work began with a kind of work or a build that knows no way back. `sent_back` and `closed` mean that this request was answered.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "approvalId", "scopeDigest", "state", "used", "limit"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "approvalId": { "$ref": "#/components/schemas/Id_v1" },
+          "scopeDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+          "state": { "type": "string", "enum": ["possible", "used_up", "unsupported", "sent_back", "closed"] },
+          "used": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "limit": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
         }
       },
       "ApprovalView_v1": {

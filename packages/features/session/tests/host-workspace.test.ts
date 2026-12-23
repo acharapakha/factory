@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -73,6 +73,77 @@ test("freezes the sandbox, checks the commit, and keeps only the mirror after te
   ]);
   assert.equal(f.sandboxes[1]?.workspace, "isolated_clone");
 });
+
+// Why: a change that was sent back is corrected, not begun anew. The approval must cover the whole of it, and an agent
+// that changed nothing must not get the old change asked about again as if it were new.
+// An agent may also throw its change away and build another. What is checked and shown is then that whole change.
+for (const [corrects, does, files] of [
+  [true, "adds to it", ["file", "more"]],
+  [true, "builds something else", ["more"]],
+  [false, "adds nothing", []],
+] as const)
+  test(`a second attempt starts from the first one's commit and ${does}`, async (t) => {
+    const first = changed(t);
+    let mirror = "";
+    first.options.stage = async (_id, _summary, _diff, path) => {
+      mirror = path;
+    };
+    const a = await first.open();
+    await a.ready();
+    await a.run(execution);
+    await a.end();
+    const { head: earlier } = first.state;
+    assert.ok(earlier && first.launch.workspace);
+
+    const f = fixtureHost(t);
+    const journalId = `journal-${"0".repeat(64)}`;
+    cpSync(mirror, join(f.root, `${journalId}.git`), { recursive: true });
+    f.launch.workspace = { ...first.launch.workspace, start: { headRevision: earlier, journalId } };
+    const given: unknown[] = [];
+    const { prepare } = f.options.workspace;
+    f.options.workspace.prepare = async (request) => {
+      given.push(request.repository);
+      assert.ok(request.repository);
+      mkdirSync(f.workspace);
+      git(f.workspace, "init", "--quiet", "--template=", "--initial-branch=work");
+      git(f.workspace, "fetch", "--quiet", "--", request.repository.path, request.repository.baseRevision);
+      git(f.workspace, "reset", "--quiet", "--hard", request.repository.baseRevision);
+      if (files.length === 1) git(f.workspace, "reset", "--quiet", "--hard", `${earlier}~1`);
+      if (corrects) {
+        writeFileSync(join(f.workspace, "more"), "third");
+        git(f.workspace, "add", "more");
+        git(f.workspace, "commit", "-qm", "correct it");
+      }
+      f.state.head = git(f.workspace, "rev-parse", "HEAD");
+      return prepare(request);
+    };
+    let summary: ChangeSummary | undefined;
+    f.options.stage = async (_id, changes) => {
+      summary = changes;
+    };
+    const b = await f.open();
+    await b.ready();
+    const result = await b.run(execution);
+    assert.deepEqual(given, [{ path: join(f.root, `${journalId}.git`), baseRevision: earlier }]);
+    if (corrects) {
+      assert.equal(result.wipCommit, f.state.head);
+      assert.partialDeepStrictEqual(summary, {
+        repository: "repo",
+        baseRevision: first.launch.workspace.baseRevision,
+        headRevision: f.state.head,
+        commitCount: files.length,
+      });
+      assert.deepEqual(
+        summary?.files.map(({ path }) => path),
+        files,
+      );
+    } else {
+      assert.equal(result.wipCommit, undefined);
+      assert.equal(summary, undefined);
+      assert.deepEqual(f.errors, ["no_commit"]);
+    }
+    await b.end();
+  });
 
 // Why: the agent wrote the address into its commit, so it has it. Another try could commit it in another form.
 test("a commit with the account address ends the turn for good", async (t) => {

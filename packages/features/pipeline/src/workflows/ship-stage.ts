@@ -28,6 +28,7 @@ import {
   type GateExit,
   gateDecision,
   type ShipEvent,
+  saidNo,
   shipPlanProblem,
   shipTransition,
   stepScopeDigest,
@@ -133,7 +134,7 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
     await run.waitUntil(() => state.approval?.state !== "pending");
     switch (state.approval?.state) {
       case "denied":
-        return leave(run, "rejected", { result: "finding", findingId: approvalId, kind: "rejected" });
+        return leave(run, ...saidNo(state.approval));
       case "expired":
         return leave(run, "approval_unusable", escalated("approval_expired", approvalId));
       case "approved": {

@@ -40,7 +40,7 @@ import {
   shipStore,
 } from "@acharapakha/factory-features/ship/activities";
 import type { loadPacks } from "@acharapakha/factory-platform/packs";
-import { type ProjectContext, readItemIntake } from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readTogether } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { type ShippingOptions, shipping } from "./shipping.ts";
 
@@ -141,12 +141,13 @@ export function controlActivities(options: ControlOptions): readonly Implemented
       catalogue,
       servedTools: SERVED_TOOLS,
       snapshot,
-      async workspace(itemId) {
-        const intake = await readItemIntake(context, itemId);
-        return intake?.repository && intake.baseRevision
-          ? { repository: intake.repository, baseRevision: intake.baseRevision }
-          : undefined;
-      },
+      workspace: (scope) =>
+        readTogether(context, async (read) => {
+          const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
+          if (!repository || !baseRevision) return undefined;
+          const start = await resolver.earlier(scope, read);
+          return { repository, baseRevision, ...(start && { start }) };
+        }),
       artifacts: files,
     }),
     ...listed(

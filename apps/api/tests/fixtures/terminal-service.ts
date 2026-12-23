@@ -409,6 +409,15 @@ export function terminalFixture(scenario: string) {
     write("StopWork"),
     write("ResumeWork"),
     write("WithdrawApproval"),
+    write("SendBackApproval"),
+    [
+      "GetApprovalReturns",
+      () => {
+        const [, state = "possible", used = "0"] = scenario.split(":");
+        const { approvalId, scopeDigest } = pending.scope;
+        return { projectId: "proj-1", approvalId, scopeDigest, state, used: Number(used), limit: 2 };
+      },
+    ],
     write("CancelWork"),
     [
       "GetApproval",
@@ -535,8 +544,11 @@ export function terminalFixture(scenario: string) {
         };
       },
     ]);
-  const served = scenario.endsWith("before-progress")
-    ? bindings.filter(([name]) => name !== "GetWorkProgress")
-    : bindings;
+  const missing = new Set([
+    ...(scenario.endsWith("before-progress") ? ["GetWorkProgress"] : []),
+    // The other scenarios stand for a server from before a change could go back.
+    ...(scenario.startsWith("returns:") ? [] : ["GetApprovalReturns", "SendBackApproval"]),
+  ]);
+  const served = bindings.filter(([name]) => !missing.has(name));
   return { options, bindings: scenario === "unbound" ? [] : served, observed: () => ({ writes, applied }) };
 }

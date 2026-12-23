@@ -1,6 +1,7 @@
 import type { Client } from "./commands.ts";
 import { commandLine } from "./program.ts";
 import { reasonText } from "./reason-text.ts";
+import type { Returns } from "./send-back.ts";
 
 export type Work = Awaited<ReturnType<Client["getWorkStatus"]>>;
 export type Reason = Awaited<ReturnType<Client["getWorkReason"]>>;
@@ -10,6 +11,8 @@ export type Usage = Awaited<ReturnType<Client["getSpend"]>>;
 export interface OpenApproval {
   readonly approvalId: string;
   readonly createdAt: string;
+  /** Unset when the server can't say it or nobody asked. */
+  readonly returns?: Returns | undefined;
 }
 interface Facts {
   readonly work: Work;
@@ -283,15 +286,31 @@ function endTold({ work, reason: { endReason }, progress }: Facts): Told | undef
   }
 }
 
+function returnLines(approvalId: string, returns: Returns | undefined, project: string | undefined): string[] {
+  const times = returns && `${returns.used} of ${returns.limit} times`;
+  switch (returns?.state) {
+    case "possible":
+      return [
+        `  Send it back to the agent: ${commandLine(project, "send-back", approvalId)} "<what should be different>"`,
+        ...(returns.used > 0 ? [`  Sent back so far: ${times}`] : []),
+      ];
+    case "used_up":
+      return [`  Sent back so far: ${times}. It can't go back again.`];
+    default:
+      return [];
+  }
+}
+
 /** The approvals with the commands that decide them. */
 function approvalLines({ approvals, readable, project }: Facts): string[] {
   if (approvals === null) return ["Approval: Unknown. The inbox can't be read in full, so one may be waiting."];
-  return approvals.flatMap(({ approvalId, createdAt }) => [
+  return approvals.flatMap(({ approvalId, createdAt, returns }) => [
     `Approval: ${approvalId}`,
     `  Asked for: ${minute(createdAt)}, ${age(createdAt)} ago`,
     ...(readable ? [`  Read the exact change: ${commandLine(project, "diff", approvalId)}`] : []),
     `  See and approve: ${commandLine(project, "approve", approvalId)}`,
     `  Reject: ${commandLine(project, "reject", approvalId)} "<reason>"`,
+    ...returnLines(approvalId, returns, project),
   ]);
 }
 

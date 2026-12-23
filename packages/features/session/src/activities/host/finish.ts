@@ -24,8 +24,11 @@ function texts(value: unknown): string[] {
 
 async function freeze(host: SessionHostOptions, p: Prepared, request: TurnExecution, id: string, revision: string) {
   const { resources, content, folders } = p;
-  const { workspace } = content;
-  requireHost(workspace && folders.workspace && resources.plan.workspace === "isolated_clone", "workspace_missing");
+  requireHost(
+    content.workspace && folders.workspace && resources.plan.workspace === "isolated_clone",
+    "workspace_missing",
+  );
+  const { repository, baseRevision } = content.workspace;
   let summaryDigest: Digest | undefined;
   const checked = await checkPush(
     {
@@ -37,7 +40,8 @@ async function freeze(host: SessionHostOptions, p: Prepared, request: TurnExecut
     },
     {
       ...(await host.policy(request, revision)),
-      ...workspace,
+      repository,
+      baseRevision,
       headRevision: revision,
       sourceBranch: "work",
       runPath: folders.workspace,
@@ -74,9 +78,10 @@ export async function finish(
   let wipCommit: string | undefined;
   let summaryDigest: Digest | undefined;
   if (content.workspace) {
-    const base = content.workspace.baseRevision;
+    const { baseRevision: base, start } = content.workspace;
     const revision = await head(box, base);
-    if (revision !== base) {
+    // What an earlier attempt committed is not the work of this one.
+    if (revision !== base && revision !== start?.headRevision) {
       requireHost(resources.plan.workspace === "isolated_clone", "validator_changed");
       wipCommit = revision;
     } else if (final && resources.plan.workspace === "isolated_clone") host.report("no_commit");

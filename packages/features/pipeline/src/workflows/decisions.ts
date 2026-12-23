@@ -258,6 +258,7 @@ const SHIP_STEPS = {
   awaiting_approval: {
     approved: "dispatching",
     rejected: "finding",
+    sent_back: "finding",
     approval_unusable: "escalated",
     approval_lost: { may_ask_again: "planning", otherwise: "escalated" },
   },
@@ -353,6 +354,12 @@ export function resolveApproval(current: Approval | null, resolved: PipelineAppr
   if (current?.approvalId !== resolved.approvalId || current.scopeDigest !== resolved.scopeDigest) return current;
   const open = current.state === "pending" || (current.state === "approved" && resolved.state === "voided");
   return open ? resolved : current;
+}
+
+/** How the stage ends when the owner said no: with the end of the work, or with another attempt at it. */
+export function saidNo({ approvalId, sentBack }: Approval): readonly [ShipEvent, GateExit] {
+  const kind = sentBack === true ? "sent_back" : "rejected";
+  return [kind, { result: "finding", findingId: approvalId, kind }];
 }
 
 /**

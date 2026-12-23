@@ -27,13 +27,13 @@ Messaging owns mailbox custody across attempts and logical turns, and what a tur
 
 The session checkpoint alone may also update staged requests and deliveries and publish messages.
 Ask and spawn tables are reserved in the registry. Storage refuses those requests.
-Intake stores the ticket text and the ship gate stores a finding, both with `recordItemText` of `platform-db`. Messaging only reads them.
+Intake stores the ticket text and the ship gate stores a finding, both with `recordItemText` of `platform-db`. The desk stores the owner's words as a citation, with a record for each time they sent the change back. Messaging only reads them.
 
 ## Interface
 
 `./activities` exports `messagingActivities({ context, files })` for one project's control worker.
 
-- `messaging.bindBatch.v1` gives a turn its objective and no message. The objective is the item's newest ticket text. When the same assignment was sent back, it also quotes the newest finding. The content goes to the project's file store first and is then registered with the labels of everything it was made from. A repeat keeps the first content. Tickets and findings count as untrusted, whoever stored them. Without ticket text, or with an empty text, the call is refused. So is a stage that starts again without a stored finding for each earlier pass.
+- `messaging.bindBatch.v1` gives a turn its objective and no message. The objective is the item's newest ticket text. When the same assignment was sent back, it also quotes the newest finding and everything the owner wrote when they sent the item's change back. The content goes to the project's file store first and is then registered with the labels of everything it was made from. A repeat keeps the first content. Tickets and findings count as untrusted, whoever stored them. The owner's words keep their own labels. Without ticket text, or with an empty text, the call is refused. So is a stage that starts again without a stored finding or words of the owner for each earlier pass, and a turn whose words of the owner can't be found.
 - `messaging.present.v1` raises the run's labels in the transaction that confirms the live turn. Only then does it name the content digest.
 - `messaging.scanMailbox.v1` settles what an abandoned turn left and answers empty. It refuses if a message is waiting, because no turn can be given one yet.
 - `messaging.resolveWait.v1`, `messaging.redirect.v1` and `messaging.publishOwner.v1` refuse with `invalid_request`.
