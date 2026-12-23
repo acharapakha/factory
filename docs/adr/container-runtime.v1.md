@@ -23,8 +23,8 @@ Two of its protections exist only on Linux: AppArmor, and file permissions betwe
 
 - **The Engine API over a local Unix socket, with Node built-ins.** No Docker client library and no `docker` command. Engine 28.0.0 (API 1.48) is the oldest that can make a bridge without a gateway.
 - **Separate calls for a sandbox and a resource container.** The connector derives the mounts, limits and profile of a sandbox itself, so no caller can leave one out.
-- **Nothing the engine says is taken on trust.** Every container is compared with its request after create, before start and after start. One that differs is removed or stopped.
-- **A cancelled command ends its container.** The engine can't end a single command, and closing its stream leaves it running.
+- **Nothing the engine says is taken on trust.** Every container is compared with its request after create, before start and after start. One that differs is removed after its create, refused before its start and stopped after it. A refused one stays until the caller removes it.
+- **A cancelled command in a sandbox ends the sandbox.** The engine can't end a single command, and closing its stream leaves it running. A resource container serves more than one command, so its caller chooses: stop the container too, or only learn that the command may still run.
 - **On Linux, a named access rule for the sandbox's user** on folders that only the runner owns. No root is needed, and no other user of the host can read them.
 - **A CI job of its own, `container-runtime`,** builds the images, loads the AppArmor profile and runs both suites on the runner's own engine. It runs when the images, the connector, its port or their toolchain change, and `ci-ok` waits for it. A runner without AppArmor fails, so the coverage can't vanish unnoticed. Unit tests of the connector need no Docker and stay with their package.
 
