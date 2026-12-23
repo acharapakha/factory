@@ -15,7 +15,7 @@ export interface Tracker {
   readonly allowedTeamIds: readonly string[];
 }
 /** Reads a project's tickets and says whether its login can. */
-export type TicketReader = IntakeSource["reader"] & Pick<WorkSource, "health">;
+export type TicketReader = IntakeSource["reader"] & Pick<WorkSource, "health" | "listQueue">;
 /** The reader of a project's tickets, or undefined when nothing on this machine can read them. */
 export type OpenTracker = (tracker: Tracker) => TicketReader | undefined;
 /** Whether this names an organization of Linear in the form that the reader needs. */
@@ -55,8 +55,8 @@ export function linearTracker(env: NodeJS.ProcessEnv): OpenTracker {
 /** Finds what a start needs to know of its project in what the setup stored. */
 export async function projectSource(tracker: OpenTracker) {
   const { workTypes } = await loadPacks();
-  const readers = new Map<string, IntakeSource["reader"]>();
-  return async (context: ProjectContext): Promise<IntakeSource | undefined> => {
+  const readers = new Map<string, { digest: string; reader: TicketReader }>();
+  return async (context: ProjectContext): Promise<(IntakeSource & { reader: TicketReader }) | undefined> => {
     const stored = await readProjectSetup(context);
     if (!stored?.snapshot) return undefined;
     const { provider, profileId, workType: typeId, allowedTeamIds, configuration } = stored.setup;
@@ -64,13 +64,16 @@ export async function projectSource(tracker: OpenTracker) {
     const connector = configuration.connectors.find(({ port }) => port === "work-source");
     if (!workType || !connector) return undefined;
     const { connectorInstanceId } = connector;
-    // One reader for each project, because it waits for its own processes.
-    const reader = readers.get(context.projectId) ?? tracker({ connectorInstanceId, allowedTeamIds });
+    // One reader for each project, because it waits for its own processes. Another file can allow other teams.
+    const { digest } = stored;
+    const known = readers.get(context.projectId);
+    const reader = known?.digest === digest ? known.reader : tracker({ connectorInstanceId, allowedTeamIds });
     if (!reader) return undefined;
-    readers.set(context.projectId, reader);
+    readers.set(context.projectId, { digest, reader });
     return {
       reader,
       workType,
+      setupDigest: digest,
       project: {
         projectId: context.projectId,
         connectorInstanceId,

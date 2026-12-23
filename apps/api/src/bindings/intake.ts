@@ -16,6 +16,8 @@ export interface IntakeSource {
   readonly project: Parameters<typeof buildWorkItemStart>[0];
   /** The project's own work type. */
   readonly workType: WorkTypePackEntry;
+  /** Of the setup that all this comes from. A start is refused if the project got another one meanwhile. */
+  readonly setupDigest?: string;
 }
 interface Options {
   readonly db: Repositories;
@@ -55,7 +57,7 @@ export function intakeBindings({ db, servingBuild, source }: Options): readonly 
         if (earlier) return earlier;
         const setup = await source(context);
         if (!setup) return decline("project_not_set_up", "unroutable");
-        const { reader, project } = setup;
+        const { reader, project, setupDigest } = setup;
         if (workType !== undefined && workType !== project.workType) return decline("work_type_mismatch");
         const ticket = await readTicket(reader, project, ticketRef);
         if (!ticket.ok) {
@@ -72,6 +74,7 @@ export function intakeBindings({ db, servingBuild, source }: Options): readonly 
               sourceObjectId: id,
               ticket: { identifier, objective, ...(title !== undefined && { title }) },
               workType: project.workType,
+              ...(setupDigest === undefined ? {} : { setupDigest }),
             },
             (tryNumber) => buildWorkItemStart(project, setup.workType, ticket.value, tryNumber),
             refusal,

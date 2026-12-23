@@ -35,6 +35,7 @@ import type {
   SubmitApprovalDecision,
   SubmitIntake,
   SubmitSteer,
+  TicketQueueInput,
   UpdateMachineSettings,
   UpdateProjectSettings,
   UpdateUserSettings,
@@ -75,7 +76,7 @@ import {
   validateIssueApprovalChallenge,
   validateWithdrawApproval,
 } from "../generated/validators/human-desk.js";
-import { validateSubmitIntake } from "../generated/validators/intake.js";
+import { validateSubmitIntake, validateTicketQueue, validateTicketQueueInput } from "../generated/validators/intake.js";
 import {
   validateCapabilities,
   validateCreateProjectRequest,
@@ -191,6 +192,23 @@ export function createClient(options: ClientOptions) {
           result.operationName === "SubmitIntake",
         body,
         { schemaId: "urn:factory:commands:CommandReceipt:1" },
+      );
+    },
+    async getTicketQueue(filters: TicketQueueInput = {}, call?: CallOptions) {
+      if (!validateTicketQueueInput(filters)) throw new TypeError("Invalid request");
+      const query = new URLSearchParams();
+      for (const [name, value] of Object.entries(filters)) {
+        if (value !== undefined) query.set(name, String(value));
+      }
+      return request(
+        `/v1/projects/${segment(projectId)}/tickets${query.size ? `?${query.toString()}` : ""}`,
+        "GET",
+        200,
+        validateTicketQueue,
+        call,
+        undefined,
+        undefined,
+        { schemaId: "urn:factory:intake:TicketQueue:1" },
       );
     },
     async listWork(filters: WorkListInput = {}, call?: CallOptions) {

@@ -1,0 +1,106 @@
+import {
+  type ProjectId,
+  type TicketList,
+  type TicketQueue,
+  validateId,
+  validateTicketQueueInput,
+} from "@acharapakha/factory-contracts";
+import { readQueue } from "@acharapakha/factory-features/intake/api";
+import type { ProjectContext } from "@acharapakha/factory-platform-db";
+import { open, type Repositories } from "./commands.ts";
+import type { Binding } from "./http.ts";
+
+interface Tracker {
+  readonly name: string;
+  readonly reader: Parameters<typeof readQueue>[0];
+}
+interface Known {
+  readonly reader: Tracker["reader"];
+  asked?: { readonly wall: number; readonly steady: number };
+  running?: Promise<void> | undefined;
+  answer?: { readonly at: number; readonly list: TicketList };
+  failure?: { readonly at: number; readonly reason: string } | undefined;
+}
+
+/** A look at the tracker can cost its owner part of a plan, so an answer serves everybody for this long. */
+const FRESH_MS = 600_000;
+/** The least time between two questions, whoever wants them. Without it one caller could use up the owner's plan. */
+const GAP_MS = 60_000;
+/** Shorter than the time that a client waits for an answer. */
+const PATIENCE_MS = 20_000;
+
+const instant = (at: number) => new Date(at).toISOString();
+
+/** The last answer of each project's tracker. It is gone after a restart, and the next caller asks again. */
+export function ticketQueues({ now = Date.now, steady = () => performance.now(), patienceMs = PATIENCE_MS } = {}) {
+  const projects = new Map<ProjectId, Known>();
+
+  /** The normal clock can be set back, and the steady one may stand still while the machine sleeps. */
+  const sinceAsked = ({ asked }: Known) =>
+    asked ? Math.max(now() - asked.wall, steady() - asked.steady) : Number.POSITIVE_INFINITY;
+
+  async function ask(known: Known) {
+    known.asked = { wall: now(), steady: steady() };
+    // A reader that throws is broken, and the caller learns no more than that nothing came.
+    const result = await readQueue(known.reader).catch(() => ({ ok: false, error: "unavailable" }) as const);
+    const at = now();
+    if (result.ok) known.answer = { at, list: result.value };
+    known.failure = result.ok ? undefined : { at, reason: result.error };
+    known.running = undefined;
+  }
+
+  return async (projectId: ProjectId, tracker: Tracker | undefined, askNow: boolean): Promise<TicketQueue> => {
+    if (!tracker || !validateId(tracker.name)) return { projectId, asking: false };
+    const { reader } = tracker;
+    const last = projects.get(projectId);
+    // A changed project file gives another reader. It may no longer allow the teams of the old answer.
+    const known: Known = last?.reader === reader ? last : { reader };
+    projects.set(projectId, known);
+    // A failed question counts too: a tracker that is down must not be asked again by every caller.
+    const since = sinceAsked(known);
+    const tooEarly = askNow && !known.running && since < GAP_MS;
+    if (!known.running && since >= (askNow ? GAP_MS : FRESH_MS)) known.running = ask(known);
+    if (known.running) {
+      const patience = Promise.withResolvers<void>();
+      const timer = setTimeout(patience.resolve, patienceMs);
+      await Promise.race([known.running, patience.promise]);
+      clearTimeout(timer);
+    }
+    const { answer, failure, running } = known;
+    return {
+      projectId,
+      source: tracker.name,
+      asking: running !== undefined,
+      ...(tooEarly && { refreshFrom: instant(now() + GAP_MS - since) }),
+      ...(answer && { answer: { at: instant(answer.at), list: answer.list } }),
+      ...(failure && { failure: { at: instant(failure.at), reason: failure.reason } }),
+    };
+  };
+}
+
+type Source = (
+  context: ProjectContext,
+) => Promise<
+  { readonly reader: Tracker["reader"]; readonly project: { readonly connectorInstanceId: string } } | undefined
+>;
+
+/** Reads what waits in the project's tracker. Nothing of it is stored or started. */
+export function ticketBindings(db: Repositories, source: Source, queue = ticketQueues()): readonly Binding[] {
+  return [
+    [
+      "GetTicketQueue",
+      async (caller, input, { projectId }) => {
+        const context = await open(db, caller, projectId);
+        if (!context) return undefined;
+        if (!validateTicketQueueInput(input)) throw new Error("Invalid input");
+        const setup = await source(context);
+        // The rest of the instance's name says whose workspace it is, which a reader has no need to know.
+        const [name = ""] = setup?.project.connectorInstanceId.split(":") ?? [];
+        const answer = await queue(context.projectId, setup && { name, reader: setup.reader }, input.refresh === "now");
+        // The project file may have changed meanwhile and not allow these tickets any more. The next call asks anew.
+        const same = (await source(context))?.reader === setup?.reader;
+        return same ? answer : { projectId: context.projectId, source: name, asking: true };
+      },
+    ],
+  ];
+}

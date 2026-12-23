@@ -340,6 +340,108 @@
         }
       }
     },
+    "/v1/projects/{projectId}/tickets": {
+      "get": {
+        "operationId": "GetTicketQueue",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/TicketQueueInput_v1/properties/refresh" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TicketQueue_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["reader"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ]
+      }
+    },
     "/v1/projects/{projectId}/work": {
       "get": {
         "operationId": "ListWork",
@@ -8711,6 +8813,113 @@
           "workType": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
         }
       },
+      "TicketList_v1": {
+        "title": "TicketList",
+        "description": "One answer of a project's tracker about its open tickets. complete says whether tickets holds all of them. Neither the order nor ready says which ticket is started next: a person starts each one.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tickets", "complete", "backlog"],
+        "properties": {
+          "tickets": {
+            "description": "Ordered by priority, those without one last, and then by age with the oldest first.",
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["key", "title", "url", "state", "priority", "createdAt", "ready", "dependsOn"],
+              "properties": {
+                "key": { "$ref": "#/components/schemas/Id_v1" },
+                "title": {
+                  "description": "Untrusted text from the tracker. A longer title ends with an ellipsis.",
+                  "type": "string",
+                  "maxLength": 500
+                },
+                "url": { "type": "string", "format": "uri", "maxLength": 2048, "pattern": "^https://" },
+                "state": {
+                  "description": "unstarted is marked as to do, and started is being worked on by anyone.",
+                  "type": "string",
+                  "enum": ["unstarted", "started"]
+                },
+                "priority": { "type": "string", "enum": ["urgent", "high", "medium", "low", "none"] },
+                "createdAt": { "$ref": "#/components/schemas/Instant_v1" },
+                "ready": {
+                  "description": "Whether every ticket in dependsOn is closed. A cancelled or unknown one is not.",
+                  "type": "boolean"
+                },
+                "dependsOn": {
+                  "description": "The tickets that must be closed first. cancelled means that the work never happened, so a person has to decide whether it is still needed.",
+                  "type": "array",
+                  "maxItems": 100,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["key", "state"],
+                    "properties": {
+                      "key": { "$ref": "#/components/schemas/Id_v1" },
+                      "state": { "type": "string", "enum": ["open", "closed", "cancelled", "unknown"] }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "complete": { "type": "boolean" },
+          "backlog": {
+            "description": "Open tickets that nobody has marked as to do. There can be more than count unless complete is true.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["count", "complete"],
+            "properties": {
+              "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "complete": { "type": "boolean" }
+            }
+          }
+        }
+      },
+      "TicketQueue_v1": {
+        "title": "TicketQueue",
+        "description": "What a project's tracker last said about its open tickets. All callers share one answer. An old one stays, with its time, while the tracker can't be read. source is the name of the tracker, such as linear. It is absent when the project has none that can be read. refreshFrom is there when a refresh came too early after the last question. The stored answer is then given, and a refresh asks again from that time on.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "asking"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "source": { "$ref": "#/components/schemas/Id_v1" },
+          "asking": {
+            "description": "Whether the tracker is being asked right now. Its answer comes with a later call.",
+            "type": "boolean"
+          },
+          "refreshFrom": { "$ref": "#/components/schemas/Instant_v1" },
+          "answer": {
+            "description": "The last answer and when it came. Absent when there was none since the service started.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["at", "list"],
+            "properties": {
+              "at": { "$ref": "#/components/schemas/Instant_v1" },
+              "list": { "$ref": "#/components/schemas/TicketList_v1" }
+            }
+          },
+          "failure": {
+            "description": "Why the last question got no answer, and when. Absent when it got one. reason is a code such as timeout. Show an unknown code as it is.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["at", "reason"],
+            "properties": {
+              "at": { "$ref": "#/components/schemas/Instant_v1" },
+              "reason": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          }
+        }
+      },
+      "TicketQueueInput_v1": {
+        "title": "TicketQueueInput",
+        "description": "Whether to ask the tracker again. when_old is the default and asks only when it was last asked ten minutes ago or more. now asks at once, unless a question is under way or the last one was asked less than a minute ago.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "refresh": { "type": "string", "enum": ["when_old", "now"] } }
+      },
       "DeliveryState_v1": {
         "title": "DeliveryState",
         "description": "The state of one delivery, exactly the states of the delivery machine. acknowledged, redirected, bounced, refused and timed_out are final.",
@@ -8901,6 +9110,7 @@
           "GetProjectCapabilities",
           "GetSettingsChallenge",
           "GetSpend",
+          "GetTicketQueue",
           "GetWorkContext",
           "GetWorkProgress",
           "GetWorkReason",

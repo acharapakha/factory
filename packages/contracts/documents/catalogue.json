@@ -943,6 +943,24 @@
       "major": 1,
       "digest": "sha256:94ab1ef67fbb7588fc2c39c3967c2dd2aa2c70cd5c20a3a8410976859514bd4a"
     },
+    "urn:factory:intake:TicketList:1": {
+      "family": "intake",
+      "name": "TicketList",
+      "major": 1,
+      "digest": "sha256:c15bff503d6be2e78d9816be37ddf8dc71514d96945da73530f313dcb7338e6a"
+    },
+    "urn:factory:intake:TicketQueue:1": {
+      "family": "intake",
+      "name": "TicketQueue",
+      "major": 1,
+      "digest": "sha256:f453469bba4e51d32d22e38926af0c1773c36b79eb4aed65d385cc3a608b04f7"
+    },
+    "urn:factory:intake:TicketQueueInput:1": {
+      "family": "intake",
+      "name": "TicketQueueInput",
+      "major": 1,
+      "digest": "sha256:99df889a50b488986d027d9c042e11cbce2907c43b703e82b9f12debc253f9f2"
+    },
     "urn:factory:inventory:ContractConsumer:1": {
       "family": "inventory",
       "name": "ContractConsumer",
@@ -1331,7 +1349,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:2089d1e2c4c330cc2ac9daedf9fce5555fd2df221b9066aa7cda1bf3cce1b04e"
+      "digest": "sha256:7e74f958bd23e1b5ac09cb25debe7d8a337fd588fb8c272919208bd1d90a3cf4"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -6389,6 +6407,28 @@
       "status": 200,
       "outputSchemaId": "urn:factory:usage:SpendRollup:1",
       "outputDigest": "sha256:f21980eed9d63367fa78fc991b13ae1054a5975a1f9c5ddb714a0a95585e6944"
+    },
+    {
+      "operationId": "GetTicketQueue",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/tickets",
+      "actors": ["reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "inputSchemaId": "urn:factory:intake:TicketQueueInput:1",
+      "outputSchemaId": "urn:factory:intake:TicketQueue:1",
+      "inputDigest": "sha256:99df889a50b488986d027d9c042e11cbce2907c43b703e82b9f12debc253f9f2",
+      "outputDigest": "sha256:f453469bba4e51d32d22e38926af0c1773c36b79eb4aed65d385cc3a608b04f7"
     },
     {
       "operationId": "GetVersions",

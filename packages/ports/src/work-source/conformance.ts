@@ -976,6 +976,66 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
     ),
 
     define(
+      "listQueue gives the open tickets with the state of what they wait for, and the rest as a number",
+      "a finished dependency that looks open blocks a ticket for ever, and one that looks closed, such as a cancelled one, starts work too early; a ticket of another team or a closed one must never appear as work to do",
+      async (harness) => {
+        const states = harness.workflowStateIdsByCategory;
+        const seed = (title: string, stateId: string, more: Partial<ConformanceSeedIssueInput> = {}) =>
+          harness.seedIssue({ teamId: harness.inScopeTeamId, title, description: "Text", stateId, ...more });
+        const createdAtMs = 1_700_000_300_000;
+        const waiting = await seed("Waiting", states.unstarted, { priority: 2, createdAtMs, updatedAtMs: createdAtMs });
+        const started = await seed("Started", states.started);
+        const later = await seed("Later", states.backlog);
+        const done = await seed("Done", states.completed);
+        const dropped = await seed("Dropped", states.canceled);
+        const double = await seed("Double", states.duplicate);
+        await seed("New", states.triage);
+        await seed("Archived", states.unstarted, { archived: true });
+        const foreign = { teamId: harness.outOfScopeTeamId, title: "Foreign", description: "Text" };
+        await harness.seedIssue(foreign);
+        for (const { id } of [later, done, dropped, double])
+          await harness.seedRelation({ issueId: id, relatedIssueId: waiting.id, type: "blocks" });
+        // Neither of these makes the ticket wait: the first is waited for, the second is only related.
+        await harness.seedRelation({ issueId: waiting.id, relatedIssueId: started.id, type: "blocks" });
+        await harness.seedRelation({ issueId: started.id, relatedIssueId: waiting.id, type: "related" });
+
+        const queue = succeeded(await harness.source.listQueue());
+        assert.equal(queue.complete, true);
+        assert.deepEqual(queue.backlog, { count: 2, complete: true });
+        assert.deepEqual(queue.tickets.map(({ key }) => key).sort(), [waiting.identifier, started.identifier].sort());
+        const find = (key: string) => queue.tickets.find((ticket) => ticket.key === key);
+        const { url, dependsOn, ...ticket } = find(waiting.identifier) ?? assert.fail("the ticket is missing");
+        assert.equal(new URL(url).protocol, "https:");
+        assert.deepEqual(ticket, {
+          key: waiting.identifier,
+          title: "Waiting",
+          category: "unstarted",
+          priority: 2,
+          createdAtMs,
+        });
+        const byKey = (a: { readonly key: string }, b: { readonly key: string }) => (a.key < b.key ? -1 : 1);
+        assert.deepEqual(
+          dependsOn.toSorted(byKey),
+          [
+            { key: later.identifier, state: "open" },
+            { key: done.identifier, state: "closed" },
+            { key: dropped.identifier, state: "cancelled" },
+            // Nothing names its original.
+            { key: double.identifier, state: "unknown" },
+          ].toSorted(byKey),
+        );
+        const { category, dependsOn: startedAfter } = find(started.identifier) ?? assert.fail("the ticket is missing");
+        assert.deepEqual([category, startedAfter], ["started", [{ key: waiting.identifier, state: "open" }]]);
+
+        for (const fault of PROBE_FAULTS) {
+          harness.setFault(fault);
+          failed(await harness.source.listQueue());
+        }
+        harness.setFault(null);
+      },
+    ),
+
+    define(
       "cross-team reads and probes return not_found without leaking existence, and out-of-scope writes fail with scope_violation",
       "a project-bound connector instance must never reveal or mutate issues in teams outside allowedTeamIds",
       async (harness) => {
