@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -49,7 +49,7 @@ async function machine(t: TestContext) {
   const ticket = { identifier: "EX-1", teamId: "team-1", title: "Greet the world", description: "Say hello to all." };
   writeFileSync(join(outside, "tickets.json"), JSON.stringify([ticket]));
 
-  const { claude, turns } = installClaude(user);
+  const { claude, turns, tokens } = installClaude(user);
   const docker = (...args: string[]) =>
     execFileSync("docker", args, { cwd: inRepository("deploy/local"), env, encoding: "utf8" });
   const image = docker("image", "inspect", "sandbox-base:local", "--format", "{{index .RepoDigests 0}}").trim();
@@ -73,7 +73,7 @@ async function machine(t: TestContext) {
     logins.push(token);
     return token;
   };
-  return { user, at, env, outside, turns, secret, facts, stack, project, login, logins };
+  return { user, at, env, outside, turns, tokens, secret, facts, stack, project, login, logins };
 }
 
 // Why: every part is tested alone. Only this shows that what one program writes is what the next one reads, that the
@@ -81,13 +81,15 @@ async function machine(t: TestContext) {
 test("a ticket is worked on, approved and merged once, though the runner and the worker are killed", {
   timeout: 1_500_000,
 }, async (t) => {
-  const { user, at, env, outside, turns, secret, facts, stack, project, login, logins } = await machine(t);
+  const { user, at, env, outside, turns, tokens, secret, facts, stack, project, login, logins } = await machine(t);
   const output: string[] = [];
   const report = (line: string) => {
     output.push(line);
     if (process.env.FIRST_TICKET_LOG) console.error(`${new Date().toISOString()} ${line}`);
   };
   const started = new Set<string>();
+  /** The runner's key of each start. */
+  const keys: string[] = [];
   const [local, ...rest] = plan(at, stack, facts, env, { stackRuns: false, token: "" });
   assert.ok(local);
   const shell = async (program: Program, command: readonly string[]) => {
@@ -111,6 +113,7 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   /** What `pnpm factory:up` does with the plan. Gives the process IDs once everything is ready. */
   async function start() {
     prepare(at, stack);
+    keys.push(readFileSync(join(at.runner, "key"), "utf8"));
     const programs = plan(at, stack, facts, env, { stackRuns: true, token: await login("factory-up") }).map(
       (program) => ({
         ...program,
@@ -253,7 +256,16 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   assert.equal(await third.stop(), "stopped");
 
   const said = output.join("\n");
-  const hidden = [ACCOUNT, secret.toString("hex"), ...logins, ...Object.values(stack.passwords)];
-  hidden.push(readFileSync(join(at.runner, "key"), "utf8"));
+  const runTokens = [...new Set(readFileSync(tokens, "utf8").trim().split("\n"))];
+  // One run for the killed runner and one after it, or one that both attempts share with a token each.
+  assert.ok(runTokens.length >= 2 && runTokens.every((each) => each.length >= 43), "the run tokens were not collected");
+  assert.equal(new Set(keys).size, 3);
+  // Storage knows a login and a token by its digest, so a printed digest is a leak, too.
+  const digests = [...logins, ...runTokens].flatMap((each) => {
+    const digest = createHash("sha256").update(each).digest();
+    return [digest.toString("hex"), digest.toString("base64url")];
+  });
+  const hidden = [ACCOUNT, secret.toString("hex"), ...logins, ...Object.values(stack.passwords), ...keys];
+  hidden.push(...runTokens, ...digests);
   for (const value of hidden) assert.ok(!said.includes(value), "a program printed a secret");
 });

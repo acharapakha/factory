@@ -39,7 +39,9 @@ async function run(
   const { env, data, home } = machine(t, { says });
   const program = env.FACTORY_CLAUDE_PROGRAM ?? "";
   const cliDigest = digestBytes(Buffer.from(release || readFileSync(program)));
-  const image = docker("image", "inspect", "sandbox-base:local", "--format", "{{.Id}}");
+  // An image can have another ID than the digest it is named by.
+  const named = docker("image", "inspect", "sandbox-base:local", "--format", "{{index .RepoDigests 0}}");
+  const image = named.slice(named.indexOf("@") + 1);
   const source = join(data, "sources", env.FACTORY_PROJECTS ?? "", "sample");
   mkdirSync(source);
   const git = (...args: string[]) =>
@@ -146,7 +148,7 @@ async function run(
     ...env,
     FACTORY_DOCKER_SOCKET: socket,
     FACTORY_RUNNER_URL: api.url,
-    FACTORY_SANDBOX_IMAGE: `sandbox-base@${image}`,
+    FACTORY_SANDBOX_IMAGE: named,
   });
   const calls = registerActivities(await openSessionHost(settings, projectId, hostId, (line) => reports.push(line)));
   const launches = () => (existsSync(join(home, "launches")) ? readFileSync(join(home, "launches"), "utf8") : "");

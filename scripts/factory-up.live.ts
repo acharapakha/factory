@@ -55,7 +55,7 @@ test("an empty home is told everything it lacks, and once it has it the factory 
   const steps = ownerSteps(at);
   installClaude(user);
   writeFileSync(join(user, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
-  says(await refused(), folder, folder, folder, folder, account, code, project, linear);
+  says(await refused(), folder, folder, folder, folder, folder, account, code, project, linear);
 
   await run(process.execPath, ["deploy/local/factory.ts", "secrets"], { cwd: repository, env });
   const plugin = join(user, ".claude/plugins/synced/one/tracker");

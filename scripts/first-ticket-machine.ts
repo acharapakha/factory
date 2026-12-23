@@ -24,12 +24,12 @@ async function freePort(): Promise<string> {
   return String(address.port);
 }
 
-/** The first of four free ports. */
+/** The first of three free ports. */
 async function freePorts(): Promise<string> {
   for (;;) {
     const first = Number(await freePort());
-    const free = await Promise.all([1, 2, 3].map((next) => isFree(first + next)));
-    if (first <= 65_532 && free.every(Boolean)) return String(first);
+    const free = await Promise.all([1, 2].map((next) => isFree(first + next)));
+    if (first <= 65_533 && free.every(Boolean)) return String(first);
   }
 }
 const isFree = (port: number) =>
@@ -98,16 +98,21 @@ export function installClaude(user: string) {
   const claude = join(user, "claude");
   const control = join(user, "control.json");
   const turns = join(user, "turns");
+  const tokens = join(user, "tokens");
   const work = { path: "greeting.txt", old_text: "Hello", new_text: "Hello, world", message: "Greet the world" };
   writeFileSync(control, JSON.stringify({ version: "2.1.356", scenario: "completed", leaks: [], work }));
   writeFileSync(
     claude,
     `#!${process.execPath}
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 const args = process.argv.slice(2);
 if (args.includes("--mcp-config") && !args.includes("--no-session-persistence") && !process.env.CLAUDE_CONFIG_DIR) {
   const first = !existsSync(${JSON.stringify(turns)});
   appendFileSync(${JSON.stringify(turns)}, "turn\\n");
+  // What no program may print. The test compares it with everything that was printed.
+  const { mcpServers } = JSON.parse(readFileSync(args[args.indexOf("--mcp-config") + 1], "utf8"));
+  for (const { headers } of Object.values(mcpServers))
+    appendFileSync(${JSON.stringify(tokens)}, headers.Authorization.slice("Bearer ".length) + "\\n", { mode: 0o600 });
   if (first) while (process.ppid !== 1) await new Promise((next) => setTimeout(next, 100));
   if (first) process.exit(1);
 }
@@ -116,5 +121,5 @@ await import(process.argv[1]);
 `,
     { mode: 0o700 },
   );
-  return { claude, turns };
+  return { claude, turns, tokens };
 }
