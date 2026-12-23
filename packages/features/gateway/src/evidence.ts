@@ -133,11 +133,7 @@ export function received(context: Labels, content: Labels): Labels {
 }
 
 /** Validates an agent's record against the item it names and derives the labels and inputs it rests on. */
-export function deriveRecord(
-  evidence: RunEvidence,
-  projectId: ProjectId,
-  input: RecordEvidenceInput,
-): Derivation {
+export function deriveRecord(evidence: RunEvidence, projectId: ProjectId, input: RecordEvidenceInput): Derivation {
   const ledger = resolved(evidence, projectId);
   const body = ledger.bodyOf(input);
   const inputs = new Map<string, Input>();

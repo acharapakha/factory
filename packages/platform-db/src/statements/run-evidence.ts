@@ -73,8 +73,7 @@ export const boundRun = declare<[string], { itemId: C.ItemId; assignmentId: C.As
   "callback",
   "select item_id,assignment_id from public.runs where run_id=$1",
   (r) => {
-    if (!C.validateItemId(r.item_id) || !C.validateAssignmentId(r.assignment_id))
-      throw new Error("Invalid stored run");
+    if (!C.validateItemId(r.item_id) || !C.validateAssignmentId(r.assignment_id)) throw new Error("Invalid stored run");
     return { itemId: r.item_id, assignmentId: r.assignment_id };
   },
 );

@@ -1,6 +1,20 @@
-import type { AssemblyReceipt, LaunchContent, TurnContent, TurnExecution } from "@acharapakha/factory-contracts";
+import {
+  type AssemblyReceipt,
+  type LaunchContent,
+  type TurnContent,
+  type TurnExecution,
+  validateSessionAssembly,
+} from "@acharapakha/factory-contracts";
 import { verifyLaunchContent, verifyTurnContent } from "@acharapakha/factory-contracts/digest";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
+
+export interface LaunchBinding {
+  readonly receipt: AssemblyReceipt;
+  readonly content: LaunchContent;
+  readonly profileId: string;
+  /** No session is assembled as a validator yet. */
+  readonly validator: false;
+}
 
 /**
  * Reads what control approved for a session from the project's file store. The receipt or execution names the
@@ -18,16 +32,30 @@ export function contentReaders(files: Pick<ArtifactStore, "get">) {
     }
   }
   return {
-    async readLaunch(receipt: AssemblyReceipt): Promise<LaunchContent> {
-      const content = verifyLaunchContent(receipt, await read(receipt.projectId, receipt.launchContentDigest));
+    async readLaunch(receipt: AssemblyReceipt): Promise<LaunchBinding> {
+      const { projectId, assignmentId, sessionId, runId, provider } = receipt;
+      const content = verifyLaunchContent(receipt, await read(projectId, receipt.launchContentDigest));
       if (!content) throw new Error("Launch content does not match its receipt");
-      return content;
+      // The store checks the digest of the bytes. A resumed session keeps the attempt of its first assembly.
+      const assembly = await read(projectId, receipt.assemblyDigest);
+      if (
+        !validateSessionAssembly(assembly) ||
+        assembly.projectId !== projectId ||
+        assembly.assignmentId !== assignmentId ||
+        assembly.sessionId !== sessionId ||
+        assembly.runId !== runId ||
+        assembly.provider !== provider
+      )
+        throw new Error("The assembly does not match its receipt");
+      return { receipt, content, profileId: assembly.profileId, validator: false };
     },
-    async readTurn(execution: TurnExecution): Promise<TurnContent> {
-      const { projectId } = execution.logicalTurn;
-      const content = verifyTurnContent(execution, await read(projectId, execution.turnContentDigest));
+    async readTurn(execution: TurnExecution): Promise<{ execution: TurnExecution; content: TurnContent }> {
+      const content = verifyTurnContent(
+        execution,
+        await read(execution.logicalTurn.projectId, execution.turnContentDigest),
+      );
       if (!content) throw new Error("Turn content does not match its execution");
-      return content;
+      return { execution, content };
     },
   };
 }

@@ -1,6 +1,11 @@
 import { isDeepStrictEqual as equal } from "node:util";
 import * as C from "@acharapakha/factory-contracts";
-import { digest as digestOf, evidenceKey, type RecordEvidenceInput, sortSet } from "@acharapakha/factory-contracts/digest";
+import {
+  digest as digestOf,
+  evidenceKey,
+  type RecordEvidenceInput,
+  sortSet,
+} from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import { binding, labelSources } from "../statements/channel.ts";
 import { byItem } from "../statements/citations.ts";
