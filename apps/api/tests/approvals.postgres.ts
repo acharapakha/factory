@@ -366,6 +366,7 @@ async function open(t: TestContext) {
         })),
       },
       steps: steps.map(({ facts }) => ({
+        action: facts.action,
         facts,
         live: { triggers_executor: triggers[facts.stepId] },
         ...(facts.stepId === "pr" ? { rendered: { ...rendered, digest: prDigest } } : {}),
