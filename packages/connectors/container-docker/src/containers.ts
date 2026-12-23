@@ -169,8 +169,10 @@ export function containers(options: ContainerOptions, translator: Translator) {
     if (!info.ok) return info;
     const has = record(info.value) ? securityOptions(info.value) : undefined;
     if (!has) return io("invalid Docker security options");
-    const profile = body.HostConfig.SecurityOpt.includes("apparmor=sandbox-agy") ? "sandbox-agy" : "docker-default";
-    return has("apparmor") && raw.AppArmorProfile !== profile ? readbackMismatch(id, "AppArmorProfile") : ok(seen);
+    // The engine's own profile. No container of this connector names another one.
+    return has("apparmor") && raw.AppArmorProfile !== "docker-default"
+      ? readbackMismatch(id, "AppArmorProfile")
+      : ok(seen);
   }
   async function verify(client: Client, id: string, request: Created, running: boolean) {
     const seen = await look(client, id, requestLabels(request));
@@ -312,13 +314,12 @@ export function containers(options: ContainerOptions, translator: Translator) {
       if (!body.ok) return body;
       const scope = labelScope(body.value.Labels);
       if (scope?.kind !== "sandbox") return invalid("scope");
-      const { provider, profileClass, authMode, outputScanner: scanner, oneshotCommand } = request;
+      const { provider, profileClass, outputScanner: scanner, oneshotCommand } = request;
       const context = {
         kind: "sandbox",
         scope,
         provider,
         profileClass,
-        authMode,
         hasOutputScanner: !!scanner,
       } as const;
       // Its own copy, so a later change by the caller cannot move the digests.

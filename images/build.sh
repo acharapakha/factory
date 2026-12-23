@@ -1,12 +1,7 @@
 #!/usr/bin/env bash
-# Builds sandbox-base, then each CLI image on top of it, tagged <name>:local.
-# Usage: images/build.sh [name...]   (default: all four). Nothing is pushed.
+# Builds the sandbox image, tagged sandbox-base:local. Nothing is pushed.
+# Usage: images/build.sh [sandbox-base]
 set -euo pipefail
 cd "$(dirname "$0")"
-names=("$@")
-[ ${#names[@]} -gt 0 ] || names=(sandbox-agy sandbox-claude sandbox-codex)
+[ "${*:-sandbox-base}" = sandbox-base ] || { echo "the only image is sandbox-base" >&2; exit 2; }
 docker buildx build --load -t sandbox-base:local sandbox-base
-for name in "${names[@]}"; do
-  [ "$name" = sandbox-base ] && continue
-  docker buildx build --load --build-arg BASE=sandbox-base:local -t "$name:local" "$name"
-done

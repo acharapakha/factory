@@ -29,13 +29,10 @@ export const PROVIDER_HEALTH_EVENTS = [
   "probe_failed",
   "fix_or_pin_promoted_evals_passed",
   "cred_probe_passed",
-  "owner_exception_enabled",
-  "owner_exception_revoked",
   "cred_probe_started",
   "self_test_passed",
 ] as const;
 export const PROVIDER_HEALTH_GUARDS = [
-  "disabled",
   "degraded_incompatible",
   "degraded_behaviour",
   "down",
@@ -52,17 +49,14 @@ export type ProviderHealthTransitionId =
   | "unregistered.adapter_registered.unverified"
   | "unverified.cred_probe_failed.disabled"
   | "unverified.image_promoted_probe_failed.disabled"
-  | "unverified.owner_exception_revoked.disabled"
   | "unverified.self_test_failed.degraded_incompatible"
   | "unverified.cli_changed_self_test_failed.degraded_incompatible"
-  | "unverified.self_test_and_probe_passed.disabled"
   | "unverified.self_test_and_probe_passed.degraded_incompatible"
   | "unverified.self_test_and_probe_passed.degraded_behaviour"
   | "unverified.self_test_and_probe_passed.down"
   | "unverified.self_test_and_probe_passed.recovering"
   | "unverified.self_test_and_probe_passed.rate_limited"
   | "unverified.self_test_and_probe_passed.healthy"
-  | "unverified.cred_probe_passed.disabled"
   | "unverified.cred_probe_passed.degraded_behaviour"
   | "unverified.cred_probe_passed.down"
   | "unverified.cred_probe_passed.recovering"
@@ -79,7 +73,6 @@ export type ProviderHealthTransitionId =
   | "healthy.cred_probe_started.unverified"
   | "healthy.cred_probe_failed.disabled"
   | "healthy.image_promoted_probe_failed.disabled"
-  | "healthy.owner_exception_revoked.disabled"
   | "healthy.self_test_failed.degraded_incompatible"
   | "healthy.cli_changed_self_test_failed.degraded_incompatible"
   | "healthy.drift_correlated.degraded_behaviour"
@@ -89,19 +82,9 @@ export type ProviderHealthTransitionId =
   | "disabled.adapter_registered.unverified"
   | "disabled.cred_probe_started.degraded_incompatible"
   | "disabled.cred_probe_started.unverified"
-  | "disabled.owner_exception_enabled.degraded_incompatible"
-  | "disabled.owner_exception_enabled.unverified"
-  | "disabled.owner_exception_enabled.degraded_behaviour"
-  | "disabled.owner_exception_enabled.down"
-  | "disabled.owner_exception_enabled.recovering"
-  | "disabled.owner_exception_enabled.rate_limited"
-  | "disabled.owner_exception_enabled.healthy"
   | "degraded_incompatible.adapter_registered.unverified"
   | "degraded_incompatible.cred_probe_failed.disabled"
   | "degraded_incompatible.image_promoted_probe_failed.disabled"
-  | "degraded_incompatible.owner_exception_revoked.disabled"
-  | "degraded_incompatible.cred_probe_passed.disabled"
-  | "degraded_incompatible.self_test_and_probe_passed.disabled"
   | "degraded_incompatible.self_test_passed.unverified"
   | "degraded_incompatible.self_test_passed.degraded_behaviour"
   | "degraded_incompatible.self_test_passed.down"
@@ -112,7 +95,6 @@ export type ProviderHealthTransitionId =
   | "degraded_behaviour.cred_probe_started.unverified"
   | "degraded_behaviour.cred_probe_failed.disabled"
   | "degraded_behaviour.image_promoted_probe_failed.disabled"
-  | "degraded_behaviour.owner_exception_revoked.disabled"
   | "degraded_behaviour.self_test_failed.degraded_incompatible"
   | "degraded_behaviour.cli_changed_self_test_failed.degraded_incompatible"
   | "degraded_behaviour.fix_or_pin_promoted_evals_passed.down"
@@ -123,7 +105,6 @@ export type ProviderHealthTransitionId =
   | "rate_limited.cred_probe_started.unverified"
   | "rate_limited.cred_probe_failed.disabled"
   | "rate_limited.image_promoted_probe_failed.disabled"
-  | "rate_limited.owner_exception_revoked.disabled"
   | "rate_limited.self_test_failed.degraded_incompatible"
   | "rate_limited.cli_changed_self_test_failed.degraded_incompatible"
   | "rate_limited.drift_correlated.degraded_behaviour"
@@ -134,7 +115,6 @@ export type ProviderHealthTransitionId =
   | "down.cred_probe_started.unverified"
   | "down.cred_probe_failed.disabled"
   | "down.image_promoted_probe_failed.disabled"
-  | "down.owner_exception_revoked.disabled"
   | "down.self_test_failed.degraded_incompatible"
   | "down.cli_changed_self_test_failed.degraded_incompatible"
   | "down.drift_correlated.degraded_behaviour"
@@ -143,7 +123,6 @@ export type ProviderHealthTransitionId =
   | "recovering.cred_probe_started.unverified"
   | "recovering.cred_probe_failed.disabled"
   | "recovering.image_promoted_probe_failed.disabled"
-  | "recovering.owner_exception_revoked.disabled"
   | "recovering.self_test_failed.degraded_incompatible"
   | "recovering.cli_changed_self_test_failed.degraded_incompatible"
   | "recovering.drift_correlated.degraded_behaviour"
@@ -188,9 +167,6 @@ export function providerHealthStep(
       if (type === "image_promoted_probe_failed") {
         return { id: "unverified.image_promoted_probe_failed.disabled", to: "disabled" };
       }
-      if (type === "owner_exception_revoked") {
-        return { id: "unverified.owner_exception_revoked.disabled", to: "disabled" };
-      }
       if (type === "self_test_failed") {
         return { id: "unverified.self_test_failed.degraded_incompatible", to: "degraded_incompatible" };
       }
@@ -198,7 +174,6 @@ export function providerHealthStep(
         return { id: "unverified.cli_changed_self_test_failed.degraded_incompatible", to: "degraded_incompatible" };
       }
       if (type === "self_test_and_probe_passed") {
-        if (guard("disabled")) return { id: "unverified.self_test_and_probe_passed.disabled", to: "disabled" };
         if (guard("degraded_incompatible")) return { id: "unverified.self_test_and_probe_passed.degraded_incompatible", to: "degraded_incompatible" };
         if (guard("degraded_behaviour")) return { id: "unverified.self_test_and_probe_passed.degraded_behaviour", to: "degraded_behaviour" };
         if (guard("down")) return { id: "unverified.self_test_and_probe_passed.down", to: "down" };
@@ -208,7 +183,6 @@ export function providerHealthStep(
         return null;
       }
       if (type === "cred_probe_passed") {
-        if (guard("disabled")) return { id: "unverified.cred_probe_passed.disabled", to: "disabled" };
         if (guard("degraded_behaviour")) return { id: "unverified.cred_probe_passed.degraded_behaviour", to: "degraded_behaviour" };
         if (guard("down")) return { id: "unverified.cred_probe_passed.down", to: "down" };
         if (guard("recovering")) return { id: "unverified.cred_probe_passed.recovering", to: "recovering" };
@@ -240,9 +214,6 @@ export function providerHealthStep(
       if (type === "image_promoted_probe_failed") {
         return { id: "healthy.image_promoted_probe_failed.disabled", to: "disabled" };
       }
-      if (type === "owner_exception_revoked") {
-        return { id: "healthy.owner_exception_revoked.disabled", to: "disabled" };
-      }
       if (type === "self_test_failed") {
         return { id: "healthy.self_test_failed.degraded_incompatible", to: "degraded_incompatible" };
       }
@@ -271,16 +242,6 @@ export function providerHealthStep(
         if (guard("unverified")) return { id: "disabled.cred_probe_started.unverified", to: "unverified" };
         return null;
       }
-      if (type === "owner_exception_enabled") {
-        if (guard("degraded_incompatible")) return { id: "disabled.owner_exception_enabled.degraded_incompatible", to: "degraded_incompatible" };
-        if (guard("unverified")) return { id: "disabled.owner_exception_enabled.unverified", to: "unverified" };
-        if (guard("degraded_behaviour")) return { id: "disabled.owner_exception_enabled.degraded_behaviour", to: "degraded_behaviour" };
-        if (guard("down")) return { id: "disabled.owner_exception_enabled.down", to: "down" };
-        if (guard("recovering")) return { id: "disabled.owner_exception_enabled.recovering", to: "recovering" };
-        if (guard("rate_limited")) return { id: "disabled.owner_exception_enabled.rate_limited", to: "rate_limited" };
-        if (guard("healthy")) return { id: "disabled.owner_exception_enabled.healthy", to: "healthy" };
-        return null;
-      }
       return null;
     case "degraded_incompatible":
       if (type === "adapter_registered") {
@@ -291,15 +252,6 @@ export function providerHealthStep(
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "degraded_incompatible.image_promoted_probe_failed.disabled", to: "disabled" };
-      }
-      if (type === "owner_exception_revoked") {
-        return { id: "degraded_incompatible.owner_exception_revoked.disabled", to: "disabled" };
-      }
-      if (type === "cred_probe_passed") {
-        return { id: "degraded_incompatible.cred_probe_passed.disabled", to: "disabled" };
-      }
-      if (type === "self_test_and_probe_passed") {
-        return { id: "degraded_incompatible.self_test_and_probe_passed.disabled", to: "disabled" };
       }
       if (type === "self_test_passed") {
         if (guard("unverified")) return { id: "degraded_incompatible.self_test_passed.unverified", to: "unverified" };
@@ -323,9 +275,6 @@ export function providerHealthStep(
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "degraded_behaviour.image_promoted_probe_failed.disabled", to: "disabled" };
-      }
-      if (type === "owner_exception_revoked") {
-        return { id: "degraded_behaviour.owner_exception_revoked.disabled", to: "disabled" };
       }
       if (type === "self_test_failed") {
         return { id: "degraded_behaviour.self_test_failed.degraded_incompatible", to: "degraded_incompatible" };
@@ -353,9 +302,6 @@ export function providerHealthStep(
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "rate_limited.image_promoted_probe_failed.disabled", to: "disabled" };
-      }
-      if (type === "owner_exception_revoked") {
-        return { id: "rate_limited.owner_exception_revoked.disabled", to: "disabled" };
       }
       if (type === "self_test_failed") {
         return { id: "rate_limited.self_test_failed.degraded_incompatible", to: "degraded_incompatible" };
@@ -389,9 +335,6 @@ export function providerHealthStep(
       if (type === "image_promoted_probe_failed") {
         return { id: "down.image_promoted_probe_failed.disabled", to: "disabled" };
       }
-      if (type === "owner_exception_revoked") {
-        return { id: "down.owner_exception_revoked.disabled", to: "disabled" };
-      }
       if (type === "self_test_failed") {
         return { id: "down.self_test_failed.degraded_incompatible", to: "degraded_incompatible" };
       }
@@ -417,9 +360,6 @@ export function providerHealthStep(
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "recovering.image_promoted_probe_failed.disabled", to: "disabled" };
-      }
-      if (type === "owner_exception_revoked") {
-        return { id: "recovering.owner_exception_revoked.disabled", to: "disabled" };
       }
       if (type === "self_test_failed") {
         return { id: "recovering.self_test_failed.degraded_incompatible", to: "degraded_incompatible" };
