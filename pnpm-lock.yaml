@@ -215,6 +215,12 @@ importers:
       '@acharapakha/factory-features':
         specifier: workspace:*
         version: link:../../packages/features
+      '@acharapakha/factory-platform':
+        specifier: workspace:*
+        version: link:../../packages/platform
+      '@acharapakha/factory-platform-db':
+        specifier: workspace:*
+        version: link:../../packages/platform-db
       '@acharapakha/factory-ports':
         specifier: workspace:*
         version: link:../../packages/ports
@@ -487,6 +493,9 @@ importers:
       '@acharapakha/factory-platform':
         specifier: workspace:*
         version: link:../platform
+      '@acharapakha/factory-platform-db':
+        specifier: workspace:*
+        version: link:../platform-db
       '@acharapakha/factory-ports':
         specifier: workspace:*
         version: link:../ports

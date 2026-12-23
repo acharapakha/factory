@@ -36,13 +36,6 @@ intake:
   caller:
     - pipeline.intakeReceived.v1
 messaging:
-  implementer:
-    - messaging.bindBatch.v1
-    - messaging.present.v1
-    - messaging.publishOwner.v1
-    - messaging.redirect.v1
-    - messaging.resolveWait.v1
-    - messaging.scanMailbox.v1
   caller:
     - pipeline.checkInDue.v1
     - session.mailboxReady.v1

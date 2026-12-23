@@ -43,3 +43,5 @@ node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db
 node --test packages/features/*/tests/*.postgres.ts
 # The session's control activities, on the database the proofs above migrated.
 node --test packages/features/session/tests/control.live.ts
+# The proofs above install the schema. Each feature then adds projects of its own.
+node --test packages/features/*/tests/*.postgres.ts

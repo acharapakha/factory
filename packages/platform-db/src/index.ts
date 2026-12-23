@@ -50,6 +50,17 @@ export {
   type StageRuntimePinOptions,
 } from "./repositories/releases.ts";
 export {
+  countUnreadMail,
+  type Derivation,
+  presentObjective,
+  type RunEvidence,
+  readRunEvidence,
+  readTurnSources,
+  recordItemText,
+  recordRunEvidence,
+  recordTurnObjective,
+} from "./repositories/run-evidence.ts";
+export {
   abandonTurn,
   fenceAttempt,
   readRunState,

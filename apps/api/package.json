@@ -14,6 +14,9 @@
     "@acharapakha/factory-connectors": "workspace:*",
     "@acharapakha/factory-contracts": "workspace:*",
     "@acharapakha/factory-features": "workspace:*",
+    "@acharapakha/factory-features": "workspace:*",
+    "@acharapakha/factory-platform": "workspace:*",
+    "@acharapakha/factory-platform-db": "workspace:*",
     "@acharapakha/factory-ports": "workspace:*"
   }
 }
