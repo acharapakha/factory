@@ -408,7 +408,7 @@ test("directory access follows live grants, connector bindings and lifecycle", a
 async function relay(t: TestContext) {
   const wire: {
     sent: string;
-    commit: "deliver" | "lose" | { readonly tag: string };
+    commit: "deliver" | "lose" | { readonly tag: string } | { readonly error: string };
     reset: "deliver" | "fail";
   } = { sent: "", commit: "deliver", reset: "deliver" };
   const reply = (type: string, body: string) => {
@@ -424,7 +424,8 @@ async function relay(t: TestContext) {
       const { commit } = wire;
       const committing = chunk.includes("commit\0");
       losing = committing && commit === "lose";
-      if (committing && typeof commit === "object") client.write(reply("C", `${commit.tag}\0`));
+      if (committing && typeof commit === "object")
+        client.write("tag" in commit ? reply("C", `${commit.tag}\0`) : reply("E", `SERROR\0C${commit.error}\0\0`));
       else if (wire.reset === "fail" && chunk.includes("discard all\0")) client.write(reply("E", "SERROR\0C55000\0\0"));
       else server.write(chunk);
     });
@@ -670,6 +671,12 @@ test("a lost commit reply is reported as uncertain", async (t) => {
     ["lose", "uncertain", -4],
     [{ tag: "SELECT 1" }, "uncertain", -5],
     [{ tag: "ROLLBACK" }, "rejected", -6],
+    [{ error: "23514" }, "rejected", -7],
+    // A full disk, no memory, an I/O error or a timeout passes, so the caller must try again.
+    [{ error: "53100" }, "unavailable", -8],
+    [{ error: "53200" }, "unavailable", -9],
+    [{ error: "58030" }, "unavailable", -10],
+    [{ error: "57014" }, "unavailable", -11],
   ] as const) {
     wire.commit = commit;
     await assert.rejects(
@@ -678,7 +685,7 @@ test("a lost commit reply is reported as uncertain", async (t) => {
     );
   }
   wire.commit = "deliver";
-  const kept = await relayed.withProjectTx(scope.value, (tx) => tx.query(sql.notes, -6, -4));
+  const kept = await relayed.withProjectTx(scope.value, (tx) => tx.query(sql.notes, -11, -4));
   assert.deepEqual(kept, [{ id: -4 }]);
 });
 
@@ -741,7 +748,8 @@ test("10,000 interleaved transactions leave no scope or foreign row behind", asy
               await body(tx);
               await tx.query(sql.cancelled);
             }),
-            code("rejected"),
+            // PostgreSQL reports a statement timeout with the same code.
+            code("unavailable"),
           );
           break;
         case 3:
@@ -2727,6 +2735,7 @@ import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { approvalPolicy, effectMachines, localProof, postgresStepUpConformance } from "@acharapakha/factory-testkit";
 import {
   effectTransaction,
+  keepShipRecord,
   type Reads,
   readApproval,
   readEffect,
@@ -3510,6 +3519,43 @@ test("reads inside an effect transaction and in one snapshot see one state", asy
   });
   assert.deepEqual(seen, ["pending", "pending"]);
   assert.equal((await readApproval(ctx, "snapshot"))?.state.tag, "voided");
+
+  // A record is built from one commit, although another one lands meanwhile. The first of two writers wins.
+  await write(async ({ area }) => {
+    await area.open({ scope: gateScope("pinned"), waiter: itemWait, bindingDigest });
+    return { result: true };
+  });
+  const closePinned = () => write(async ({ area }) => ({ result: await area.close("pinned", "revoked") }));
+  const pinned = await keepShipRecord(ctx, "plan", "pinned", async (read) => {
+    const before = await read.approval("pinned");
+    await outside(closePinned);
+    return { body: [before?.state.tag, (await read.approval("pinned"))?.state.tag] };
+  });
+  assert.deepEqual(pinned, ["pending", "pending"]);
+  const keep = (body: string) => keepShipRecord(ctx, "plan", "raced", async () => ({ body }));
+  const loser = await keepShipRecord(ctx, "plan", "raced", async () => {
+    await outside(() => keep("first"));
+    return { body: "second" };
+  });
+  assert.deepEqual([loser, await keep("third")], ["first", "first"]);
+
+  // Repeating a call with a bad argument cannot help, so each says that it is final.
+  const invalid = (error: unknown) => error instanceof StorageRefusal && error.code === "invalid_request";
+  for (const bad of [
+    (read: Reads) => read.item(""),
+    (read: Reads) => read.stageOutputs(""),
+    (read: Reads) => read.settingsLayer({ layer: "user", subjectId: p1 }),
+    (read: Reads) => read.settingsSnapshot(""),
+    (read: Reads) => read.ledger(-1, 1),
+    (read: Reads) => read.changeSummary("", "head"),
+    (read: Reads) => read.changeSummary("ticket", ""),
+  ])
+    await assert.rejects(readTogether<unknown>(ctx, bad), invalid, String(bad));
+  for (const body of ["nul\0", undefined])
+    await assert.rejects(
+      keepShipRecord(ctx, "plan", "bad", async () => ({ body })),
+      invalid,
+    );
 
   // Losing the connection is an outage. A caller that took it for a lasting refusal would give up the operation.
   const root = await login("factory");

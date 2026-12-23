@@ -1,5 +1,6 @@
 import { validateId, validateItemId } from "@acharapakha/factory-contracts";
 import type { ProjectContext } from "../bindings.ts";
+import { StorageRefusal } from "../errors.ts";
 import { read as approval } from "../statements/approvals.ts";
 import { summary } from "../statements/assemblies.ts";
 import { read as effect } from "../statements/effects.ts";
@@ -8,6 +9,7 @@ import { lastSnapshot } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
+import { invalid } from "./refusal.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
 
 /**
@@ -16,7 +18,7 @@ import { latest, type Source, snapshotId } from "./settings.ts";
  */
 export function reads(tx: Tx, projectId: string) {
   const known = (id: string) => {
-    if (!validateId(id)) throw new Error("Invalid ID");
+    if (!validateId(id)) invalid("Invalid ID");
     return id;
   };
   return Object.freeze({
@@ -30,14 +32,14 @@ export function reads(tx: Tx, projectId: string) {
     },
     ledger: (after: number, limit: number) => page(tx, after, limit),
     async changeSummary(itemId: string, headRevision: string) {
-      if (!validateItemId(itemId)) throw new Error("Invalid ID");
+      if (!validateItemId(itemId)) invalid("Invalid ID");
       return (await tx.query(summary, itemId, known(headRevision)))[0] ?? null;
     },
     approval: async (approvalId: string) => (await tx.query(approval, approvalId))[0] ?? null,
     async effect(ref: string | { operationKey: string }) {
       const byId = typeof ref === "string";
       const [saved] = await tx.query(effect, byId ? ref : null, byId ? null : ref.operationKey);
-      if (saved && saved.proposal.scope.projectId !== projectId) throw new Error("Invalid operation scope");
+      if (saved && saved.proposal.scope.projectId !== projectId) throw new StorageRefusal("scope_mismatch");
       return saved ?? null;
     },
     /** The bodies stored under a record ID. */

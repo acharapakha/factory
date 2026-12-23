@@ -32,9 +32,9 @@ function classify(error: unknown, otherwise: "unavailable" | "rejected") {
   return new TransactionError(retry ? "conflict" : otherwise);
 }
 
-// Connection loss, exhausted resources, an operator's stop and a system error say nothing about the statement.
+// Connection loss, exhausted resources, a timeout, an operator's stop and a system error say nothing about the statement.
 function outage(error: unknown) {
-  const lost = !(error instanceof DatabaseError) || /^(08|53|57P|58)/.test(error.code ?? "");
+  const lost = !(error instanceof DatabaseError) || /^(08|53|57|58)/.test(error.code ?? "");
   return lost ? new TransactionError("unavailable") : error;
 }
 
@@ -241,7 +241,7 @@ export function connect(options: Options, role: "factory_app" | "factory_migrato
       if (command === "ROLLBACK") refusal = new TransactionError("rejected");
     } catch (error) {
       // An error reply means PostgreSQL rolled back. Anything else leaves the outcome unknown.
-      if (error instanceof DatabaseError && error.severity === "ERROR") refusal = error;
+      if (error instanceof DatabaseError && error.severity === "ERROR") refusal = outage(error);
     }
     move(refusal ? "rollback" : "ack_lost");
     client.release(true);

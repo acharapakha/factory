@@ -55,8 +55,15 @@ export function openStore(options: Options, grant: "grant" | "setup" = "grant") 
       }
     },
 
-    /** With `snapshot` every read sees the same commit, and nothing can be written. */
-    async withProjectTx<T>(context: ProjectContext, fn: (tx: ProjectTx) => Promise<T>, snapshot = false): Promise<T> {
+    /**
+     * With `snapshot` every read sees the same commit. `read` can write nothing. `write` fails with `conflict` when it
+     * meets a row that another transaction committed since.
+     */
+    async withProjectTx<T>(
+      context: ProjectContext,
+      fn: (tx: ProjectTx) => Promise<T>,
+      snapshot?: "read" | "write",
+    ): Promise<T> {
       const authority = issued.get(context);
       if (!authority) throw new TransactionError("not_found");
       return transact(
@@ -65,7 +72,7 @@ export function openStore(options: Options, grant: "grant" | "setup" = "grant") 
           const current = await authorize(run, authority);
           // A grant that was revoked and issued again needs a new context.
           if (current.version !== authority.version) throw new TransactionError("not_found");
-          return snapshot ? { ...current, readOnly: true } : current;
+          return snapshot === "read" ? { ...current, readOnly: true } : current;
         },
         (tx) => fn(tx),
         snapshot ? "repeatable read" : "read committed",

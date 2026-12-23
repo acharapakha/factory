@@ -22,6 +22,7 @@ import {
 } from "@acharapakha/factory-features/broker/activities";
 import { type ShipSource, shipActivities, shipStore } from "@acharapakha/factory-features/ship/activities";
 import {
+  keepShipRecord,
   openRepositories,
   readApproval,
   readTogether,
@@ -244,40 +245,41 @@ async function factory(t: TestContext, itemId: string) {
     resolveTestSettings,
   );
   const { host, sent } = fakeHost();
-  const gate = shipActivities(
-    shipStore(service, {
-      source: async () => shipSource(),
-      async facts(_input, source, read) {
-        const settings = await read.settingsSnapshot(machineId);
-        assert.ok(settings);
-        const diffDigest = `sha256:${createHash("sha256").update("diff").digest("hex")}`;
-        assert.ok(validateDigest(diffDigest));
-        const ref = {
-          projectId: service.projectId,
-          id: "diff",
-          kind: "diff",
-          schemaId: "urn:factory:ship:ChangeSummary:1",
-          provenanceRef: "origin",
-          labels,
-        };
-        return {
-          mirrorPath: "/checked/mirror",
-          changeSet: { headRevision: source.headRevision, labels },
-          policy: { version: String(settings.snapshot.policyVersion), protectedPaths: [], oneWayPaths: [] },
-          settings: { snapshotId: settings.snapshotId, policy: "always_ask", mergePolicy: "ship_gate" },
-          validation: { status: "missing" },
-          declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
-          steers: { status: "present", steers: [] },
-          amendments: [],
-          justifications: [],
-          actor: control,
-          evidence: [{ variant: "diff", digest: diffDigest, ref }],
-        };
-      },
-      shipment: readShipment,
-    }),
-    host,
-  );
+  // Runs after a commit of the broker, where a crash or another writer can come in between.
+  // `body` stands in for an operation record that no longer decodes.
+  const after: { commit?: () => Promise<unknown>; body?: object } = {};
+  const gateStore = shipStore(service, {
+    source: async () => shipSource(),
+    async facts(_input, source, read) {
+      const settings = await read.settingsSnapshot(machineId);
+      assert.ok(settings);
+      const diffDigest = `sha256:${createHash("sha256").update("diff").digest("hex")}`;
+      assert.ok(validateDigest(diffDigest));
+      const ref = {
+        projectId: service.projectId,
+        id: "diff",
+        kind: "diff",
+        schemaId: "urn:factory:ship:ChangeSummary:1",
+        provenanceRef: "origin",
+        labels,
+      };
+      return {
+        mirrorPath: "/checked/mirror",
+        changeSet: { headRevision: source.headRevision, labels },
+        policy: { version: String(settings.snapshot.policyVersion), protectedPaths: [], oneWayPaths: [] },
+        settings: { snapshotId: settings.snapshotId, policy: "always_ask", mergePolicy: "ship_gate" },
+        validation: { status: "missing" },
+        declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
+        steers: { status: "present", steers: [] },
+        amendments: [],
+        justifications: [],
+        actor: control,
+        evidence: [{ variant: "diff", digest: diffDigest, ref }],
+      };
+    },
+    shipment: (body) => readShipment(after.body ?? body),
+  });
+  const gate = shipActivities(gateStore, host);
   const stored = brokerStore(service, {
     async resolve(proposal, read) {
       // Proves that a resolver can read the item on the operation's own transaction.
@@ -301,8 +303,6 @@ async function factory(t: TestContext, itemId: string) {
       return { identity: "valid", access: "allow", policyRevision, revocationClear: true, approverEligible: true };
     },
   });
-  // Runs after a commit of the broker, where a crash or another writer can come in between.
-  const after: { commit?: () => Promise<unknown> } = {};
   const store: BrokerStore = {
     async transaction(id, work) {
       const answer = await stored.transaction(id, work);
@@ -396,7 +396,7 @@ async function factory(t: TestContext, itemId: string) {
       return { state: effect.state, ...readShipment(effect.body) };
     });
   return {
-    ...{ after, approvalId, approve, assess, atDesk, broker, brokerStore: stored, dispatch, gate },
+    ...{ after, approvalId, approve, assess, atDesk, broker, brokerStore: stored, dispatch, gate, gateStore },
     ...{ mergeStepId, operation, operationId, probe, proposal, request, sent, service, verdict },
   };
 }
@@ -414,6 +414,26 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
     gate["gate.planShip.v1"]({ ...f.request, requestId: "stale", traversalId: "gone" }),
     refused("stage"),
   );
+  // Neither a stopped item nor another project's name may leave a plan or an assessment in this project.
+  const stopped = { ...f.request, itemId: "stopped", requestId: "stopped" };
+  assert.ok(validateStageRequest(stopped));
+  await assert.rejects(gate["gate.planShip.v1"](stopped), refused("stage"));
+  const elsewhere = "50000000-0000-4000-8000-000000000005";
+  assert.ok(validateProjectId(elsewhere));
+  const foreign = { ...f.request, projectId: elsewhere, requestId: "foreign" };
+  await assert.rejects(gate["gate.planShip.v1"](foreign), refused("projectId"));
+  const named = { scope: { ...proposal.scope, projectId: elsewhere }, operationKey: proposal.operationKey };
+  await assert.rejects(gate["gate.assess.v1"]({ gateKind: "ship", ...named }), refused("projectId"));
+  await assert.rejects(
+    gate["gate.recordAccepted.v1"]({ ...named, approvalId, mergeStepId: f.mergeStepId }),
+    refused("projectId"),
+  );
+  // A stored record that no longer decodes stays that way, so the workflow must not retry.
+  await keepShipRecord(f.service, "plan", "corrupt", async () => ({ body: {} }));
+  await assert.rejects(gate["gate.planShip.v1"]({ ...f.request, requestId: "corrupt" }), refused("stored_plan"));
+  f.after.body = {};
+  await assert.rejects(f.assess(), refused("stored_operation"));
+  delete f.after.body;
   assert.deepEqual(await f.assess(), f.verdict);
   await f.approve();
 
@@ -433,13 +453,9 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
   assert.equal(settled.receiptState, "verified");
 
   assert.equal((await f.dispatch("merge")).receiptState, "observed");
-  const accept = () =>
-    gate["gate.recordAccepted.v1"]({
-      scope: proposal.scope,
-      operationKey: proposal.operationKey,
-      approvalId,
-      mergeStepId: f.mergeStepId,
-    });
+  const { scope, operationKey } = proposal;
+  const acceptance = { scope, operationKey, approvalId, mergeStepId: f.mergeStepId };
+  const accept = () => gate["gate.recordAccepted.v1"](acceptance);
   await assert.rejects(accept(), refused("operation"));
   await f.probe("merge", "observed");
   assert.deepEqual(f.sent, ["push", "pr", "merge"]);
@@ -449,6 +465,12 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
   assert.equal(revision.integrityDecisionRef, approvalId);
   assert.deepEqual(revision.approver, owner.actor);
   assert.deepEqual(await accept(), revision);
+  const revisionDigest = digest("corrupt");
+  await keepShipRecord(f.service, "accepted", revisionDigest, async () => ({ body: {} }));
+  await assert.rejects(
+    f.gateStore.recordAccepted(acceptance, { ...revision, revisionDigest }),
+    refused("stored_revision"),
+  );
 });
 
 // The owner withdraws after the use was reserved and before the call. Nothing may leave, and the reason stays readable.
