@@ -763,6 +763,14 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   assert.match(await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } }), /git checkout build\b.*\n.*are stored/);
   write(undefined, undefined, "claude-test-3");
   assert.match(await run(), /The model, its effort or the tools are different/);
+  // A program that doesn't answer is no reason to hide the ticket either. What else changed is still told.
+  const silent = await run({ env: { ...env, FACTORY_CLAUDE_PROGRAM: join(root, "missing") } });
+  assert.match(silent, /Claude doesn't tell its version, and they started with 2\.0\.0/);
+  assert.match(silent, /FACTORY_SANDBOX_IMAGE=/);
+  assert.match(
+    await run({ env: { FACTORY_CLAUDE_PROGRAM: join(root, "missing") } }),
+    /Claude doesn't tell its version/,
+  );
   // Neither GitHub nor what a newer factory supports may come between the owner and the open ticket.
   write();
   assert.match(await run({ fail: "copy" }), /is active/);

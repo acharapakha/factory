@@ -116,6 +116,8 @@ export class Memory implements BrokerStore {
   private queue = Promise.resolve();
   private commands = new Map<string, string>();
   failCommit = false;
+  /** What reading the change fails with. */
+  unreadable?: Error;
   afterCommit?: () => Promise<void>;
 
   async transaction<T>(id: string, work: (tx: BrokerTransaction) => Promise<T>) {
@@ -132,7 +134,10 @@ export class Memory implements BrokerStore {
           if (commands.has(commandId) && commands.get(commandId) !== id) throw new Error("idempotency_conflict");
           commands.set(commandId, id);
         },
-        resolve: async () => structuredClone(this.source),
+        resolve: async () => {
+          if (this.unreadable) throw this.unreadable;
+          return structuredClone(this.source);
+        },
         lockApproval: async (approvalId) => (grant?.state.scope.approvalId === approvalId ? grant : null),
         access: async () => this.access,
       };

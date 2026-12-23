@@ -16,8 +16,10 @@ export type GitExec = (command: {
   readonly cwd: string;
   readonly timeoutMs: number;
   readonly signal: AbortSignal;
-  /** Longest output in characters. A longer one is a failure, never a cut answer. */
-  readonly maxOutput?: number;
+  /** Gets the output instead of `stdout`, which then stays empty and has no limit. If it throws, the command fails. */
+  readonly onOutput?: (bytes: Buffer) => void;
+  /** What the command reads. Without it there is nothing to read. */
+  readonly input?: string;
 }) => Promise<GitReply>;
 
 const groups = new Set<number>();
@@ -30,14 +32,19 @@ function killGroup(pid: number) {
 }
 const onExit = () => groups.forEach(killGroup);
 
-const runGit: GitExec = ({ args, env, cwd, timeoutMs, signal, maxOutput = 65536 }) =>
+const runGit: GitExec = ({ args, env, cwd, timeoutMs, signal, onOutput, input }) =>
   new Promise((resolve) => {
     const failed = { code: null, stdout: "" };
     // Node's child-process debug output includes the entire environment.
     if (debuglog("child_process").enabled) return resolve(failed);
     let child: ChildProcess;
     try {
-      child = childProcess.spawn("git", args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+      child = childProcess.spawn("git", args, {
+        cwd,
+        env,
+        detached: true,
+        stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
+      });
     } catch {
       return resolve(failed);
     }
@@ -55,6 +62,7 @@ const runGit: GitExec = ({ args, env, cwd, timeoutMs, signal, maxOutput = 65536 
       killGroup(pid);
     }
     child.on("error", stop);
+    child.stdin?.on("error", stop).end(input);
     pipe?.on("error", stop);
     if (pid === undefined) return stop();
     if (!groups.size) process.on("exit", onExit);
@@ -69,15 +77,30 @@ const runGit: GitExec = ({ args, env, cwd, timeoutMs, signal, maxOutput = 65536 
     });
     child.once("close", (code) => resolve(failure ?? { code, stdout }));
     if (!pipe) return stop();
+    if (onOutput) {
+      pipe.on("data", (bytes: Buffer) => {
+        try {
+          if (!failure) onOutput(bytes);
+        } catch {
+          stop();
+        }
+      });
+      return;
+    }
     pipe.setEncoding("utf8").on("data", (chunk: string) => {
       stdout += chunk;
-      if (stdout.length > maxOutput) stop();
+      if (stdout.length > 65536) stop();
     });
   });
 
-type Command = (args: readonly string[], env: Readonly<Record<string, string>>) => Promise<GitReply>;
+type Command = (
+  args: readonly string[],
+  env: Readonly<Record<string, string>>,
+  onOutput?: (bytes: Buffer) => void,
+  input?: string,
+) => Promise<GitReply>;
 
-export function gitRunner(timeoutMs: number, execute: GitExec = runGit, maxOutput?: number) {
+export function gitRunner(timeoutMs: number, execute: GitExec = runGit) {
   const controller = new AbortController();
   const { signal } = controller;
   const pending = new Set<Promise<unknown>>();
@@ -91,9 +114,17 @@ export function gitRunner(timeoutMs: number, execute: GitExec = runGit, maxOutpu
     signal.throwIfAborted();
     const task = mkdtemp(join(tmpdir(), "github-git-")).then(async (cwd) => {
       try {
-        return await operation((args, env) => {
+        return await operation((args, env, onOutput, input) => {
           signal.throwIfAborted();
-          return execute({ args, env, cwd, timeoutMs, signal, ...(maxOutput !== undefined && { maxOutput }) });
+          return execute({
+            args,
+            env,
+            cwd,
+            timeoutMs,
+            signal,
+            ...(onOutput && { onOutput }),
+            ...(input !== undefined && { input }),
+          });
         });
       } finally {
         // Cleanup cannot change a completed push receipt.

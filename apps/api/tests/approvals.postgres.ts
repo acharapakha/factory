@@ -595,6 +595,25 @@ test("a change that names its ticket says so first, and one without its commit m
   assert.ok(!loud.consequences.approve.includes("and not found"));
   assert.ok(loud.actions.some(({ operationId }) => operationId === "SubmitApprovalDecision"));
 
+  // A long message is shortened, never a reason against an approval. A list of many still fits.
+  const long = "\u{1f642}".repeat(66_000);
+  const many = Array.from({ length: 50 }, () => ({ id: head, message: "\u{1f642}".repeat(3_000) }));
+  const declared = { encoding: "SHIFT_JIS", text: "fix\nEX-2" };
+  for (const [name, list] of [
+    ["long", [{ id: head, message: long, declared }]],
+    ["many", many],
+  ] as const) {
+    const asked = await ask(name, false, ["test"], { commits: [...list], ticketNamed: [] });
+    const view = await as("owner").getApproval(asked.approvalId);
+    assert.ok(
+      view.actions.some(({ operationId }) => operationId === "SubmitApprovalDecision"),
+      name,
+    );
+    const cut = view.consequences.approve.match(/\u{1f642}" \[cut: \d+ of (?:66|3)000 characters shown\]$/gmu);
+    assert.equal(cut?.length, list.length, name);
+    if (name === "long") assert.ok(view.consequences.approve.includes('    declared as "SHIFT_JIS": "fix\\nEX-2"'));
+  }
+
   const unread = await as("owner").getApproval((await ask("unread", false, ["test"], null)).approvalId);
   assert.deepEqual(unread.actions, []);
   assert.match(unread.consequences.approve, /^Approving is not possible/);

@@ -10,6 +10,7 @@ import {
   type CodeHostResult,
   HOST_REFUSED_MERGE,
   HOST_UNREADABLE,
+  host_unreadable,
 } from "@acharapakha/factory-ports/code-host";
 import {
   awaitedChecks,
@@ -105,6 +106,16 @@ function wait(attempt: Attempt, reason: string) {
   return attempt.answer;
 }
 
+/** The change as it is now, or null when it can't be read just now. That says nothing about the change. */
+async function resolveNow(tx: BrokerTransaction, op: BrokerOperation) {
+  try {
+    return await tx.resolve(op.proposal);
+  } catch (error) {
+    if (error instanceof host_unreadable) return null;
+    throw error;
+  }
+}
+
 async function reserve(
   deps: BrokerDependencies,
   tx: BrokerTransaction,
@@ -146,11 +157,11 @@ async function reserve(
     throw new Refusal("dependencies_not_verified");
   const planned = step(op, stepId);
   if (!key) return refuse("approval_not_usable");
-  const resolved = await tx.resolve(op.proposal);
-  const { mirror, ...source } = resolved;
-  const problem = sourceProblem(deps, resolved);
-  if (!problem && isDeepStrictEqual(op.source, source))
-    attempt.snapshot = await inspect(deps, op.proposal, planStep, resolved, op.verifiedPrNumber ?? source.openPr);
+  const resolved = await resolveNow(tx, op);
+  const { mirror = null, ...source } = resolved ?? {};
+  const problem = resolved && sourceProblem(deps, resolved);
+  if (resolved && !problem && isDeepStrictEqual(op.source, source))
+    attempt.snapshot = await inspect(deps, op.proposal, planStep, resolved, op.verifiedPrNumber ?? resolved.openPr);
 
   const grant = await tx.lockApproval(key.approvalId);
   if (grant?.state.tag !== "approved") return refuse("approval_not_usable");
@@ -159,6 +170,7 @@ async function reserve(
     invalidate(grant, "digest_changed");
     return refuse("digest_changed");
   }
+  if (!resolved) return wait(attempt, HOST_UNREADABLE);
   if (!covers(op, grant, attempt)) return refuse("scope_mismatch");
   if (!attempt.snapshot) {
     invalidate(grant, "target_changed");
@@ -222,7 +234,9 @@ async function readAgain(
     op.proposal.steps.find((s) => s.stepId === stepId),
     "unknown_step",
   );
-  const { mirror } = await tx.resolve(op.proposal);
+  const resolved = await resolveNow(tx, op);
+  if (!resolved) return HOST_UNREADABLE;
+  const { mirror } = resolved;
   if (!mirror) return null;
   const prNumber = op.verifiedPrNumber ?? op.source.openPr;
   const current = await inspect(deps, op.proposal, planStep, { ...op.source, mirror }, prNumber);

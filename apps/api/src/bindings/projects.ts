@@ -243,7 +243,8 @@ async function setUp(file: string, env: Env, { namespace, copy, tracker }: Outsi
         if (linear) await askTracker(tracker, linear, project.allowedTeamIds);
       },
       runtimeFacts: async () => ({
-        ...(await claudeFacts(program, model)),
+        // Whether the project can do without it is decided with its open tickets.
+        claude: await claudeFacts(program, model).catch(() => null),
         sandboxImageDigest,
         workflowBuild,
         packs: shippedPacks,
@@ -297,7 +298,10 @@ const listed = (text: string | undefined) => (text === undefined ? [] : [text]);
 /** What the owner can do about each part that open tickets need and this machine no longer has. */
 const goBack: Record<ReleaseChange["part"], (change: ReleaseChange, image: string) => string> = {
   claude: ({ needed, installed }) =>
-    `Claude is version ${installed}, and they started with ${needed}. To let their agents go on, install that version.`,
+    (installed === null
+      ? `Claude doesn't tell its version, and they started with ${needed}. Run claude --version to see why.`
+      : `Claude is version ${installed}, and they started with ${needed}.`) +
+    " To let their agents go on, install that version.",
   sandbox_image: ({ needed }, image) =>
     "The sandbox image is another one. To let their agents go on, set " +
     `FACTORY_SANDBOX_IMAGE=${image.slice(0, image.indexOf("@"))}@${needed}, if Docker still has it.`,

@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 import { type CodeHostResult, GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { environment, objectStore } from "./git.ts";
-import { type GitReply, gitRunner } from "./git-runner.ts";
+import { gitRunner } from "./git-runner.ts";
 import { invalid, ok, unavailable } from "./http.ts";
 
 export interface PublishedRange {
@@ -10,46 +10,138 @@ export interface PublishedRange {
   readonly baseSha: string;
   readonly headSha: string;
 }
+export interface PublishedCommit {
+  readonly id: string;
+  /** The stored bytes read as UTF-8, whatever the commit declares. */
+  readonly message: string;
+  /** Only when the commit declares another encoding and that changes the text. Null: this encoding is not known here. */
+  readonly declared?: { readonly encoding: string; readonly text: string | null };
+}
 /** All texts that a push of a range makes public. Each comes from the commits' author and is untrusted. */
 export interface PublishedTexts {
   /** Every commit of the range, the oldest first. */
-  readonly commits: readonly { readonly id: string; readonly message: string }[];
-  /** Every file that a commit of the range added or changed, also when a later one removed it. */
+  readonly commits: readonly PublishedCommit[];
+  /** Every file that a commit of the range added, changed or removed. A renamed file has both names. */
   readonly names: readonly string[];
   /** The lines that the commits added, by file. Bytes that are no UTF-8 are replaced. */
   readonly added: readonly { readonly path: string; readonly text: string }[];
 }
 
-/** Larger than all that the check of a finished change lets through. */
-const MAX_OUTPUT = 16 * 1024 * 1024;
+/** Larger than all that the check of a finished change lets through. What a commit removes is not kept and not counted. */
+const MAX_KEPT = 16 * 1024 * 1024;
 const TIMEOUT_MS = 30_000;
+type Env = Readonly<Record<string, string>>;
 const settings = ["core.hooksPath=/dev/null", "core.commitGraph=false", "core.multiPackIndex=false"];
 const flags = [...settings, "core.quotePath=false"].flatMap((setting) => ["-c", setting]);
 /** Without attributes, filters or renames, so each line is shown as it is stored. A merge is compared with its first parent. */
 const PLAIN = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--diff-merges=first-parent"];
 
-/** The added lines of each file. The numbers of a hunk say where it ends, so no line of a file can pass for a header. */
-function addedLines(patch: string) {
+// Git's output is read byte by byte as Latin-1, where no byte is lost, and each text is decoded at the end.
+const utf8 = (latin1: string) => Buffer.from(latin1, "latin1").toString("utf8");
+
+const ESCAPES: Readonly<Record<string, string>> = {
+  a: "\x07",
+  b: "\b",
+  t: "\t",
+  n: "\n",
+  v: "\v",
+  f: "\f",
+  r: "\r",
+};
+/** Git writes a name with a quote, a backslash or a control character in quotes and with escapes. */
+function pathOf(header: string) {
+  // Git ends a name that has a space with a tab.
+  const name = header.replace(/\t$/, "");
+  const [, quoted] = /^"(.*)"$/.exec(name) ?? [];
+  if (quoted === undefined) return utf8(name);
+  return utf8(
+    quoted.replace(/\\([0-7]{3}|.)/g, (_, sign: string) =>
+      sign.length === 3 ? String.fromCharCode(Number.parseInt(sign, 8)) : (ESCAPES[sign] ?? sign),
+    ),
+  );
+}
+
+/**
+ * Keeps the added lines of each file of a patch, as it arrives. The numbers of a hunk say where it ends, so no line of
+ * a file can pass for a header. A removed line is dropped before it is whole, because it can be a large file.
+ */
+function addedLines() {
   const files = new Map<string, string[]>();
   let path = "";
   let removed = 0;
   let added = 0;
-  for (const line of patch.split("\n")) {
+  let kept = 0;
+  let line = "";
+  let dropping = false;
+  function keep(size: number) {
+    if (kept + size > MAX_KEPT) throw new Error("Too large");
+    return size;
+  }
+  function take() {
     if (added > 0 && line.startsWith("+")) {
       added -= 1;
+      kept += keep(line.length);
       const lines = files.get(path);
       if (lines) lines.push(line.slice(1));
       else files.set(path, [line.slice(1)]);
-    } else if (removed > 0 && line.startsWith("-")) removed -= 1;
-    else if (removed === 0 && added === 0) {
+    } else if (removed === 0 && added === 0) {
       const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
       if (hunk) [removed, added] = [Number(hunk[1] ?? 1), Number(hunk[2] ?? 1)];
-      // Git ends a name that has a space with a tab.
-      else if (line.startsWith("+++ ")) path = line.slice(4).replace(/\t$/, "");
+      else if (line.startsWith("+++ ")) path = pathOf(line.slice(4));
     } else if (!line.startsWith("\\")) throw new Error("Unknown patch");
   }
-  if (removed > 0 || added > 0) throw new Error("Incomplete patch");
-  return [...files].map(([name, lines]) => ({ path: name, text: lines.join("\n") }));
+  return {
+    read(bytes: Buffer) {
+      const chunk = bytes.toString("latin1");
+      for (let from = 0; ; ) {
+        const end = chunk.indexOf("\n", from);
+        if (!dropping) line += chunk.slice(from, end < 0 ? undefined : end);
+        if (!dropping && removed > 0 && line.startsWith("-")) dropping = true;
+        if (dropping) line = "";
+        if (end < 0) break;
+        if (dropping) removed -= 1;
+        else take();
+        dropping = false;
+        line = "";
+        from = end + 1;
+      }
+      keep(line.length);
+    },
+    end() {
+      if (removed > 0 || added > 0 || line || dropping) throw new Error("Incomplete patch");
+      return [...files].map(([name, lines]) => ({ path: name, text: utf8(lines.join("\n")) }));
+    },
+  };
+}
+
+/** The commits as they are stored, from the answer of `cat-file --batch`. */
+function commitsOf(answer: Buffer, ids: readonly string[]): PublishedCommit[] {
+  let at = 0;
+  const commits = ids.map((id) => {
+    const start = answer.indexOf("\n", at) + 1;
+    const [, size] = /^\w+ commit (\d+)\n$/.exec(answer.toString("latin1", at, start)) ?? [];
+    if (size === undefined || !answer.toString("latin1", at, start).startsWith(`${id} `))
+      throw new Error("Unknown commit");
+    const end = start + Number(size);
+    const headers = answer.indexOf("\n\n", start);
+    if (headers < 0 || headers >= end || answer[end] !== 10) throw new Error("Unknown commit");
+    at = end + 1;
+    return commitOf(id, answer.toString("latin1", start, headers), answer.subarray(headers + 2, end));
+  });
+  if (at !== answer.length) throw new Error("Unknown commit");
+  return commits;
+}
+function commitOf(id: string, headers: string, bytes: Buffer): PublishedCommit {
+  const [, encoding] = /^encoding (.+)$/m.exec(headers) ?? [];
+  const message = bytes.toString("utf8").trimEnd();
+  if (encoding === undefined) return { id, message };
+  let text: string | null = null;
+  try {
+    text = new TextDecoder(encoding).decode(bytes).trimEnd();
+  } catch {
+    // Not an encoding that this program knows.
+  }
+  return { id, message, ...(text !== message && { declared: { encoding: utf8(encoding), text } }) };
 }
 
 /** Reads what a push of these commits would publish. An answer is complete or an error, and nothing leaves this machine. */
@@ -60,32 +152,39 @@ export async function publishedTexts(range: PublishedRange): Promise<CodeHostRes
   if (!isAbsolute(mirrorPath) || mirrorPath.includes("\0")) return invalid("mirrorPath");
   const objects = await objectStore(mirrorPath);
   if (!objects) return invalid("mirrorPath");
-  const runner = gitRunner(TIMEOUT_MS, undefined, MAX_OUTPUT);
-  const read = ({ code, stdout }: GitReply) => {
-    if (code !== 0) throw new Error("Git failed");
-    return stdout;
-  };
+  const runner = gitRunner(TIMEOUT_MS);
   try {
     return await runner.run(async (execute) => {
+      const run = async (args: string[], env: Env, read?: (bytes: Buffer) => void, input?: string) => {
+        if ((await execute(args, env, read, input)).code !== 0) throw new Error("Git failed");
+      };
       const format = headSha.length === 64 ? "sha256" : "sha1";
-      read(await execute(["init", "--bare", "--template=", `--object-format=${format}`], environment));
+      await run(["init", "--bare", "--template=", `--object-format=${format}`], environment);
       const env = { ...environment, GIT_OBJECT_DIRECTORY: objects, GIT_NO_REPLACE_OBJECTS: "1" };
-      const log = async (...args: string[]) =>
-        read(
-          await execute([...flags, "log", "--reverse", "--topo-order", ...args, `${baseSha}..${headSha}`, "--"], env),
-        );
-      const messages = await log("-z", "--format=tformat:%H%n%B");
-      const names = await log("-z", "--format=", "--name-only", "--diff-filter=d", ...PLAIN);
-      const patch = await log("--format=", "--patch", "--text", "--unified=0", "--no-prefix", ...PLAIN);
-      const commits = messages
-        .split("\0")
-        .filter((entry) => entry !== "")
-        .map((entry) => ({ id: entry.slice(0, headSha.length), message: entry.slice(headSha.length + 1).trimEnd() }));
-      if (!commits.every(({ id }) => GIT_OBJECT_ID.test(id))) throw new Error("Unknown log");
+      const range = ["--reverse", "--topo-order", `${baseSha}..${headSha}`, "--"];
+      const whole = async (args: string[], input?: string) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        const read = (bytes: Buffer) => {
+          size += bytes.length;
+          if (size > MAX_KEPT) throw new Error("Too large");
+          chunks.push(bytes);
+        };
+        await run([...flags, ...args], env, read, input);
+        return Buffer.concat(chunks);
+      };
+      const ids = (await whole(["rev-list", ...range])).toString("latin1").split("\n").slice(0, -1);
+      if (!ids.every((id) => GIT_OBJECT_ID.test(id))) throw new Error("Unknown commit");
+      // `log` would convert a message from the encoding that its commit declares. This gives it as it is pushed.
+      const stored = await whole(["cat-file", "--batch"], ids.map((id) => `${id}\n`).join(""));
+      const names = await whole(["log", "-z", "--format=", "--name-only", ...PLAIN, ...range]);
+      const lines = addedLines();
+      const patch = ["log", "--format=", "--patch", "--text", "--unified=0", "--no-prefix", ...PLAIN, ...range];
+      await run([...flags, ...patch], env, lines.read);
       return ok({
-        commits,
-        names: [...new Set(names.split("\0").filter((name) => name !== ""))],
-        added: addedLines(patch),
+        commits: commitsOf(stored, ids),
+        names: [...new Set(names.toString("latin1").split("\0").filter(Boolean).map(utf8))],
+        added: lines.end(),
       });
     });
   } catch {

@@ -40,6 +40,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import type { parseProjectFile } from "./api/index.ts";
 import {
+  claudeOf,
   type Packs,
   type ReleaseChange,
   type RuntimeFacts,
@@ -267,17 +268,25 @@ async function recordSettings(
   return { snapshot, ownerLayer };
 }
 
-/** The release for what is installed now, if this project may run it. */
+/**
+ * The release for what is installed now, if this project may run it. A Claude program that doesn't answer is refused,
+ * but not while tickets are open: the owner must still reach them. It is then compared as if it had not changed.
+ */
 async function planRelease(input: SetupInput, host: SetupHost, ctx: ProjectContext) {
-  const manifest = runtimeManifest(input.project.profileId, await host.runtimeFacts(), input.catalogue);
-  if ((await readRuntimeRelease(ctx, manifest.manifestId))?.revoked) throw new Error("runtime_revoked");
+  const facts = await host.runtimeFacts();
   const active = await readActiveRelease(ctx);
+  const open = active !== undefined && (await hasOpenItems(ctx));
+  const needed = open ? await readRuntimeRelease(ctx) : undefined;
+  if (open && !needed) throw new Error("The active release is missing");
+  const claude = facts.claude ?? (needed && claudeOf(needed.manifest));
+  if (!claude) throw new Error("The Claude program doesn't tell its version");
+  const manifest = runtimeManifest(input.project.profileId, { ...facts, claude }, input.catalogue);
+  if ((await readRuntimeRelease(ctx, manifest.manifestId))?.revoked) throw new Error("runtime_revoked");
   const current = active?.releaseId === manifest.manifestId;
   let kept: readonly ReleaseChange[] | undefined;
-  if (active && !current && (await hasOpenItems(ctx))) {
-    const release = await readRuntimeRelease(ctx);
-    if (!release) throw new Error("The active release is missing");
-    kept = releaseChanges(release.manifest, manifest);
+  if (needed && (!current || !facts.claude)) {
+    const silent = { part: "claude" as const, needed: claude.cliVersion, installed: null };
+    kept = [...(facts.claude ? [] : [silent]), ...releaseChanges(needed.manifest, manifest)];
   }
   return { manifest, current, revision: active?.revision ?? 0, kept };
 }

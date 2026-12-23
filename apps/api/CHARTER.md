@@ -138,7 +138,7 @@ A `work-source` connector has the `connectorInstanceId` `linear:agent:<organizat
 
 `project check <file>` says whether the file is well formed. It needs no login, no database and no network.
 
-While tickets are open, a project keeps the release they started with, also when Claude, the image or the factory changed. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
+While tickets are open, a project keeps the release they started with, also when Claude, the image or the factory changed, or when Claude tells no version. The command then succeeds, writes nothing and says what is different, what still works and how to go back.
 
 A changed file is taken as long as no ticket was ever started. Afterwards it is refused, with the way to a new project.
 
