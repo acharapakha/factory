@@ -7,7 +7,6 @@ export function readiness(role: Service) {
 
 export type { ProjectContext } from "./bindings.ts";
 export { type RefusalCode, StorageError, StorageRefusal, TransactionError } from "./errors.ts";
-export { lastingFailure } from "./failures.ts";
 export { listPositions, openRepositories, readLedger, recordActivity } from "./repositories/activity.ts";
 export { readReleaseReceipt, recordApproval } from "./repositories/approvals.ts";
 export {

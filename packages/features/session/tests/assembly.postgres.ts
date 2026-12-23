@@ -42,7 +42,14 @@ function checked<T>(value: unknown, valid: (value: unknown) => value is T): T {
 const common = checked(parse(read("packs/pack-core/defaults/common.yaml")), validateCommonPackDefaults);
 const lead = checked(parse(read("packs/pack-core/roles/lead.yaml")), validateRoleDefinition);
 const ticket = checked(parse(read("packs/pack-ticket/work-types/ticket-first.yaml")), validateWorkTypePackEntry);
-const packs = { common, roles: [lead], workTypes: [ticket] };
+const loaded = (name: string) =>
+  aRelease().manifest.components.find((c) => c.kind === "work_type_pack" && c.family === name)?.digest ?? assert.fail();
+const packs = {
+  common,
+  roles: [lead],
+  workTypes: [ticket],
+  digests: { core: loaded("core"), ticket: loaded("ticket") },
+};
 const { tools }: { tools: unknown[] } = JSON.parse(read("contracts/documents/mcp-catalogue.v1.json"));
 const catalogue = tools.map((entry) => checked(entry, validateToolCatalogueEntry));
 /** The gateway's handlers. The gateway refuses every other tool. */
@@ -68,7 +75,7 @@ async function setup(t: TestContext, facts: Facts = {}) {
   const scope = await db.resolveScope(actor, projectId);
   assert.ok(scope.ok);
   const context = scope.value;
-  const itemId = "item";
+  const itemId = "ticket-7";
   assert.ok(validateItemId(itemId));
   const denied = skills.filter((name) => name !== "implement").map((name) => `skill:${name}`);
   await recordSettingsLayer(
@@ -109,7 +116,15 @@ async function setup(t: TestContext, facts: Facts = {}) {
   const causation = { variant: "root", correlationId: "root" } as const;
   await recordItemTransition(
     context,
-    { projectId, itemId, workflowId: "wi/item", effectSeq: 1, fromState: "received", toState: "running", causation },
+    {
+      projectId,
+      itemId,
+      workflowId: `wi/${itemId}`,
+      effectSeq: 1,
+      fromState: "received",
+      toState: "running",
+      causation,
+    },
     {
       expectedRevision: 0,
       workType: ticket.definition.typeId,
@@ -139,7 +154,7 @@ async function setup(t: TestContext, facts: Facts = {}) {
       itemId,
       traversalId: "stage",
       itemManifestRef: "manifest",
-      workflowId: "wi/item",
+      workflowId: `wi/${itemId}`,
       effectSeq: 2,
       trigger: { variant: "stage_entered" },
     },
@@ -155,6 +170,7 @@ async function setup(t: TestContext, facts: Facts = {}) {
     servedTools,
     workspace: async () => workspace,
     snapshot(identity, request) {
+      assert.ok(request.scope.sessionId, "a deny stored for the session needs its ID");
       const profile = { provider: "claude", model: current.model, effort: "high", modelClass: "coding" } as const;
       const values = { "user.model_profiles.{id}": { main: profile } };
       return recordSnapshot(
@@ -223,13 +239,20 @@ test("the same facts give the same launch digest, and another skill, model or im
     model: "model",
     effort: "high",
     sandboxImageDigest: aRelease().manifest.sandboxImage.digest,
-    skills: [{ skillId: "implement", digest: digest(["skill", "first"]) }],
+    skills: [
+      {
+        skillId: "implement",
+        digest: aRelease({ skills: { implement: "first" } }).manifest.skills[0]?.digest ?? assert.fail(),
+      },
+    ],
     rules: "",
   };
   const content = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
   assert.ok(content);
   assert.deepEqual({ ...content, rules: "" }, expected);
   assert.match(content.rules, /Commit the finished change/);
+  // The agent has no other source for the ID that get_work_context asks for.
+  assert.deepEqual(content.rules.match(/Work item ID: [^ ]+\. /g), [`Work item ID: ${request.itemId}. `]);
   const assembly = files.get(receipt.assemblyDigest);
   assert.ok(validateSessionAssembly(assembly));
   assert.equal(assembly.profileId, "main");
@@ -296,4 +319,31 @@ test("a resumed session keeps its first assembly until the release is revoked", 
   assert.deepEqual(await variants(await attempt("late")), ["revoked_component"]);
   assert.deepEqual(await variants({ ...(await attempt("session", "third")), resumeFromDigest }), ["runtime_revoked"]);
   assert.equal(files.size, 0);
+});
+
+// A revocation between the check and the write would still start a session on the revoked release.
+test("a release revoked during the assembly gives no session", async (t) => {
+  const { attempt, context, host, files } = await setup(t);
+  const { run } = recordAssembly({
+    ...host,
+    async snapshot(identity, request) {
+      const revocation = { releaseId: "first", reason: "unsafe", revokedAt: now };
+      await revokeRuntimeRelease(context, { workflowId: "revoke", effectSeq: 0 }, revocation);
+      return host.snapshot(identity, request);
+    },
+  });
+  await assert.rejects(run(await attempt("session")), { type: "runtime_revoked" });
+  assert.equal(files.size, 0);
+});
+
+// The rules come from the loaded packs, so other packs would give a pinned item other instructions.
+test("packs other than those of the pinned release are refused by name", async (t) => {
+  const { attempt, host } = await setup(t);
+  const other = digest("other");
+  const { run } = recordAssembly({ ...host, packs: { ...packs, digests: { ...packs.digests, core: other } } });
+  await assert.rejects(run(await attempt("session")), (error) => {
+    assert.ok(error instanceof Error && "type" in error && error.type === "invalid_request");
+    assert.ok(error.message.includes(other) && error.message.includes(packs.digests.core));
+    return true;
+  });
 });

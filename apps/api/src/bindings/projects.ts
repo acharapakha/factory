@@ -3,18 +3,7 @@ import { isAbsolute, join } from "node:path";
 import { githubCodeHost } from "@acharapakha/factory-connectors/github";
 import { claudeRuntime } from "@acharapakha/factory-connectors/runtime-claude";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
-import {
-  type ActorRef,
-  type Digest,
-  validateCommonPackDefaults,
-  validateDigest,
-  validateId,
-  validatePolicyPreset,
-  validateRoleDefinition,
-  validateToolCatalogueEntry,
-  validateWorkTypePackEntry,
-} from "@acharapakha/factory-contracts";
-import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
+import { type ActorRef, type Digest, validateDigest, validateId } from "@acharapakha/factory-contracts";
 import {
   parseProjectFile,
   repositoryPath,
@@ -25,16 +14,15 @@ import {
   setUpProject,
 } from "@acharapakha/factory-features/projects/api";
 import { WORKSPACE_TOOL_NAMES } from "@acharapakha/factory-features/session/activities/host";
+import { DamagedPacks, loadPacks } from "@acharapakha/factory-platform/packs";
 import { ensureProjectNamespace } from "@acharapakha/factory-platform/temporal";
 import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
 import { openDirectory, openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import type { CodeHostRepo } from "@acharapakha/factory-ports/code-host";
 import { Connection } from "@temporalio/client";
-import { parse } from "yaml";
 import { clientAuth } from "./logins.ts";
 
 const MAX_FILE = 64 * 1024;
-const root = new URL("../../../../", import.meta.url);
 
 /** Every message is fixed text, a setting's name or a line number. Nothing quotes a file, a login or a driver. */
 class SetupProblem extends Error {}
@@ -45,49 +33,6 @@ function setting(env: Env, name: string, fallback?: string): string {
   const value = env[name]?.trim() || fallback;
   if (!value) throw new SetupProblem(`Set ${name}.`);
   return value;
-}
-
-async function shipped<T>(path: string, valid: (value: unknown) => value is T): Promise<T> {
-  const value: unknown = parse(await readFile(new URL(path, root), "utf8"));
-  if (!valid(value)) throw new SetupProblem("The factory's own files are damaged.");
-  return value;
-}
-
-type Pack = {
-  packId: string;
-  version: string;
-  contents: Partial<Record<"roles" | "policyPresets" | "workTypes", string[]>>;
-};
-const isPack = (value: unknown): value is Pack =>
-  typeof value === "object" && value !== null && "packId" in value && "version" in value && "contents" in value;
-const isCatalogue = (value: unknown): value is { tools: unknown[] } =>
-  typeof value === "object" && value !== null && "tools" in value && Array.isArray(value.tools);
-
-async function loadPacks() {
-  const load = async (name: string) => {
-    const folder = `packages/packs/${name}/`;
-    const { packId, version, contents } = await shipped(`${folder}pack.yaml`, isPack);
-    const all = <T>(paths: string[] | undefined, valid: (value: unknown) => value is T) =>
-      Promise.all((paths ?? []).map((path) => shipped(`${folder}${path}`, valid)));
-    const files = ["pack.yaml", ...Object.values(contents).flat()].sort();
-    const digests = files.map(async (path) => [path, digestBytes(await readFile(new URL(`${folder}${path}`, root)))]);
-    return {
-      shipped: { packId, version, digest: digest(await Promise.all(digests)) },
-      roles: await all(contents.roles, validateRoleDefinition),
-      presets: await all(contents.policyPresets, validatePolicyPreset),
-      workTypes: await all(contents.workTypes, validateWorkTypePackEntry),
-    };
-  };
-  const packs = [await load("pack-core"), await load("pack-ticket")];
-  const { tools } = await shipped("packages/contracts/documents/mcp-catalogue.v1.json", isCatalogue);
-  return {
-    common: await shipped("packages/packs/pack-core/defaults/common.yaml", validateCommonPackDefaults),
-    presets: packs.flatMap(({ presets }) => presets),
-    shippedPacks: packs.map((pack) => pack.shipped),
-    roles: packs.flatMap(({ roles }) => roles),
-    workTypes: packs.flatMap(({ workTypes }) => workTypes),
-    catalogue: tools.filter(validateToolCatalogueEntry),
-  };
 }
 
 async function readProjectFile(path: string): Promise<string> {
@@ -310,7 +255,7 @@ const steps: Partial<Record<SetupStepFailed["step"], string>> = {
 };
 
 export function setupMessage(error: unknown): string {
-  if (error instanceof SetupProblem) return error.message;
+  if (error instanceof SetupProblem || error instanceof DamagedPacks) return error.message;
   if (error instanceof SetupRefused)
     return `${error.line === undefined ? "" : `Project file, line ${error.line}: `}${refusals[error.code]}`;
   if (error instanceof ProvisionError) return provisions[error.code];

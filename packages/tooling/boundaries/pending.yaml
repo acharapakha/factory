@@ -171,15 +171,7 @@ resources:
     - pipeline.leaseGranted.v1
 session:
   implementer:
-    - session.abandonTurn.v1
     - session.approvalResolved.v1
-    - session.bindRunToken.v1
-    - session.commitTurn.v1
-    - session.fenceAttempt.v1
-    - session.prepareCommit.v1
-    - session.readTurn.v1
-    - session.recordTransition.v1
-    - session.reserveTurn.v1
   caller:
     - pipeline.runWait.v1
     - session.probe.v1

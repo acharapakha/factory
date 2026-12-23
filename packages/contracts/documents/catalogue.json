@@ -1889,7 +1889,7 @@
       "family": "scheduling",
       "name": "ProfileChoiceRequest",
       "major": 1,
-      "digest": "sha256:c0b9d40bb6e6a33c0567f017fbf7f44270b4ea90e15acaafd66b373e5c861ae1"
+      "digest": "sha256:847049dd82af0ff397b06fd0fc10d6dac4fe5aece6cea2a9abbda220010f96a1"
     },
     "urn:factory:scheduling:ReleaseDisposition:1": {
       "family": "scheduling",
@@ -1907,7 +1907,7 @@
       "family": "scheduling",
       "name": "SlotDisposition",
       "major": 1,
-      "digest": "sha256:c05fb4ad4388d8bd952b24840729fb67c28664f643866860bb7c5e5e9d449ef4"
+      "digest": "sha256:01fb3838ec9c533c7c6ad50123fe13472f482412c7add7659d481981bf12e713"
     },
     "urn:factory:scheduling:SlotRelease:1": {
       "family": "scheduling",
@@ -4600,7 +4600,7 @@
       "inputDigest": "sha256:9377d45337b0ef9c44c929b76338baaff811c1679e3420a7caad23c95ca3451c",
       "output": ["urn:factory:scheduling:SlotDisposition:1"],
       "outputDigests": {
-        "urn:factory:scheduling:SlotDisposition:1": "sha256:c05fb4ad4388d8bd952b24840729fb67c28664f643866860bb7c5e5e9d449ef4"
+        "urn:factory:scheduling:SlotDisposition:1": "sha256:01fb3838ec9c533c7c6ad50123fe13472f482412c7add7659d481981bf12e713"
       },
       "identity": "requestIdentity",
       "authority": "activeAttempt",
@@ -4617,7 +4617,7 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:scheduling:ProfileChoiceRequest:1",
-      "inputDigest": "sha256:c0b9d40bb6e6a33c0567f017fbf7f44270b4ea90e15acaafd66b373e5c861ae1",
+      "inputDigest": "sha256:847049dd82af0ff397b06fd0fc10d6dac4fe5aece6cea2a9abbda220010f96a1",
       "output": ["urn:factory:scheduling:ProfileChoice:1"],
       "outputDigests": {
         "urn:factory:scheduling:ProfileChoice:1": "sha256:c91d2318f2fc5dc08207449c8081a407932ec33ed56a9baf42fd3032e44ecfdd"

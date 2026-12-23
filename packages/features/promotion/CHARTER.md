@@ -35,6 +35,8 @@ The database holds the releases, the revocations and the pins, and refuses a rev
 - `releases.resolveItemManifest.v1` pins the active release for an admission. The release must hold one `workflow_build` component and one `work_type_pack` component each for the work type's pack and for `core`. A pack component's family is its pack ID. Without an active release it fails with `EMPTY_ACTIVE_BINDING`.
 - `releases.resolveRuntime.v1` pins the item's release for a stage and answers the same pin again for each session. A revoked release fails with `runtime_revoked`. It never answers `parked` or `unavailable`.
 
+A stage has two settings snapshots: the item workflow takes one, and `releases.resolveRuntime.v1` stores another with the pin. A change between them makes them differ. Neither starts a session: the assembly takes its own.
+
 ## State
 
 Releases, revocations, item manifests and stage pins live in PostgreSQL.

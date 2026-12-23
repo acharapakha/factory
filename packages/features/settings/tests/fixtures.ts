@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { validateCommonPackDefaults, validatePolicyPreset } from "@acharapakha/factory-contracts";
+import {
+  validateCommonPackDefaults,
+  validatePolicyPreset,
+  validateWorkTypePackEntry,
+} from "@acharapakha/factory-contracts";
 import { parse } from "yaml";
 import type { SettingsHost } from "../src/activities/index.ts";
 
-const core = (path: string): unknown =>
-  parse(readFileSync(new URL(`../../../packs/pack-core/${path}`, import.meta.url), "utf8"));
-const common = core("defaults/common.yaml");
-const preset = core("policy/presets/supervised.yaml");
-assert.ok(validateCommonPackDefaults(common) && validatePolicyPreset(preset));
+const pack = (path: string): unknown => parse(readFileSync(new URL(`../../../packs/${path}`, import.meta.url), "utf8"));
+const common = pack("pack-core/defaults/common.yaml");
+const preset = pack("pack-core/policy/presets/supervised.yaml");
+const entry = pack("pack-ticket/work-types/ticket-first.yaml");
+assert.ok(validateCommonPackDefaults(common) && validatePolicyPreset(preset) && validateWorkTypePackEntry(entry));
+/** A shipped work type. */
+export const ticket = entry;
 const disabled = { adapter: "disabled", image: "disabled" };
 
 /** The shipped pack on a machine with no provider installed. */

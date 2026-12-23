@@ -19,6 +19,8 @@ const finalErrors = [
   "AUTH_ISOLATION_UNSUPPORTED",
   "access_denied",
   "runtime_revoked",
+  "MIGRATION_REQUIRED",
+  "EMPTY_ACTIVE_BINDING",
 ];
 const control: ActivityOptions = {
   taskQueue: CONTROL_QUEUE,

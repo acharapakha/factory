@@ -12,12 +12,12 @@ imports:
   - feature-projects
   - feature-session
   - platform-db
+  - platform-packs
   - platform-scan
   - platform-temporal
   - ports
 external:
   - { name: "@temporalio/client", verdict: direct, reason: Connect to register a project's namespace during setup }
-  - { name: yaml, verdict: direct, reason: Read the shipped packs during project setup }
 ---
 
 # api (app)

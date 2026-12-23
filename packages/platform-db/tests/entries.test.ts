@@ -29,7 +29,6 @@ test("no package entry opens a transaction", () => {
     "effectTransaction",
     "fenceAttempt",
     "keepShipRecord",
-    "lastingFailure",
     "listCitations",
     "listPositions",
     "listRelayProblems",
