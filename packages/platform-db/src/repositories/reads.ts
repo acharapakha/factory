@@ -53,7 +53,6 @@ export function reads(tx: Tx, projectId: string) {
     },
     /** The broker's record of the operation that the item last asked its owner about. Only the broker can read it. */
     itemEffect: async (itemId: string) => (await tx.query(bodyOfItem, known(itemId)))[0] ?? null,
-    /** Ask for an open item only: a run without an item yet counts for the one open item of the project. */
     waitsForSlot: async (itemId: string) => (await tx.query(waitsForSlot, known(itemId)))[0] ?? false,
     /** The bodies stored under a record ID. */
     shipRecord: async (kind: ship.ShipRecordKind, id: string) => (await tx.query(ship.read, kind, id))[0] ?? null,

@@ -95,7 +95,8 @@ const progressOf = (context: ProjectContext, itemId: WorkProgress["itemId"]): Pr
     const waitsFor =
       !item || OVER.includes(item.status)
         ? undefined
-        : (await read.waitsForSlot(itemId))
+        : // The runs of a cancelled item are being stopped, so none of them waits to start.
+          item.status !== "stopping" && (await read.waitsForSlot(itemId))
           ? { kind: "run_slot" }
           : wait && waitsNow(wait, item)
             ? { kind: wait.kind, ...(wait.reason !== undefined && { reason: wait.reason }) }
@@ -108,9 +109,14 @@ const progressOf = (context: ProjectContext, itemId: WorkProgress["itemId"]): Pr
     };
   });
 
-/** The answer to a step stays stored when the item has gone on. It counts while the item itself says that it waits. */
+/**
+ * The answer to a step stays stored when the item has gone on. It counts while the item itself says that it waits, and
+ * no longer than it wanted to. A step that was sent is only asked about, which has no such end.
+ */
 const waitsNow = ({ step }: StoredWait, { status, ciWaitUntil }: { status: string; ciWaitUntil: string | null }) =>
-  step === "sent" || (status === "running" && ciWaitUntil !== null);
+  step === "sent"
+    ? ciWaitUntil === null
+    : status === "running" && ciWaitUntil !== null && Date.parse(ciWaitUntil) > Date.now();
 
 function shown({
   connectorInstanceId,
