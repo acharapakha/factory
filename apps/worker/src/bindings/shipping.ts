@@ -1,6 +1,12 @@
 import { join } from "node:path";
 import { publishedTexts } from "@acharapakha/factory-connectors/github";
-import type { ActorRef, ChangeSummary, ProjectId, WorkTypePackEntry } from "@acharapakha/factory-contracts";
+import type {
+  ActorRef,
+  ChangeSummary,
+  ProjectId,
+  RoleDefinition,
+  WorkTypePackEntry,
+} from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import {
   type BrokerResolver,
@@ -46,6 +52,15 @@ const plannedText = (itemId: string) =>
 const REQUIRED_CHECKS: string[] = [];
 /** The same name that the run was told to use. */
 const branchOf = (itemId: string) => `factory/${itemId}`;
+
+/** Answers whether a stage's agents change the repository, by the role that its work type gives the stage. */
+export const writesIn =
+  (workTypes: readonly WorkTypePackEntry[], roles: readonly RoleDefinition[]): ShippingOptions["writes"] =>
+  (workType, stageId) => {
+    const type = workTypes.find(({ definition }) => definition.typeId === workType);
+    const role = type?.stageBindings.find((binding) => binding.stageId === stageId)?.primaryRole;
+    return roles.find(({ roleId }) => roleId === role)?.writeAccess !== "none";
+  };
 
 /**
  * What the ship gate and the broker need to know of a change. Everything comes from storage and from the files of the

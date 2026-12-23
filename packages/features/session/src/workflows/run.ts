@@ -11,6 +11,7 @@ import {
   log,
   patched,
   setHandler,
+  sleep,
   TimeoutFailure,
   uuid4,
   workflowInfo,
@@ -37,6 +38,15 @@ const PROTECTED_VALUE = "protected_value_shown";
 const UNKNOWN_FRAME = "unknown_frame";
 /** The agent's program is not what the factory can work with. The detail says what was seen. */
 const PROGRAM_MISMATCH = "program_mismatch";
+/** The host could not tell whether an output showed a protected value, so nobody may count on it that none did. */
+const PROTECTED_VALUE_UNCHECKED = "protected_value_unchecked";
+/** How long a stop waits for what the host wrote down about the turn. */
+const JOURNAL_READ_MS = 2 * 60_000;
+/** Why a stage gives its run up and goes on without it. */
+const GIVEN_UP: readonly unknown[] = ["stage_time_over", "unfinishable"];
+/** How long a run that was given up may take to end, and then how long the last try to clear its slot and sandbox away. */
+const CLEANUP_MS = 5 * 60_000;
+const LAST_CLEAR_MS = 60_000;
 /** How long a recovery waits for the rest of a journal before the run ends. */
 const INGESTION_WAIT_MS = 5 * 60_000;
 
@@ -127,6 +137,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   let unfinished = false;
   /** Why the run fails, when its outcome has no word for it. */
   let told: ApplicationFailure | undefined;
+  /** The last turn that a host was asked to run, until the host has said how it ended. */
+  let handed: Turn | undefined;
+  /** What a turn that was stopped had shown, or that nobody could say. The latter counts only when the item goes on. */
+  let doubt: ApplicationFailure | undefined;
+  /** The run's stage no longer waits for its result. */
+  let givenUp = false;
+  const noteGivenUp = () => {
+    givenUp ||= pending.commands.some((c) => "causeRef" in c && "kind" in c && GIVEN_UP.includes(c.causeRef));
+  };
   let resultRef: string | undefined;
   let approvalPending = false;
   let successorRunId: wire.RunId | undefined;
@@ -140,7 +159,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     start,
     pending,
     () => state,
-    () => execution?.cancel(),
+    () => {
+      noteGivenUp();
+      execution?.cancel();
+    },
   );
   CancellationScope.current().cancelRequested.catch(() => enqueue({ projectId, kind: "cancel", causeRef: runId }));
   const interrupted = () =>
@@ -255,6 +277,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     });
     requireValid(receipt.runId === runId);
     if (!next.ok) return;
+    if (event.type === "stop_authorized" || event.type === "run_cancelled") {
+      const last = GIVEN_UP.includes(cause.causeRef);
+      // Before the turn is given up: control doesn't answer for its journal after that.
+      if (event.type === "stop_authorized" || last) doubt ??= await exposed();
+      if (doubt && (last || doubt.type === PROTECTED_VALUE)) told ??= doubt;
+    }
     if (
       (state.tag === "suspended" || state.tag === "stopping" || state.tag === "recovering") &&
       settings &&
@@ -588,11 +616,58 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     return exhausted();
   }
 
-  const shown = () =>
-    end(
-      PROTECTED_VALUE,
+  const exposure = () =>
+    ApplicationFailure.nonRetryable(
       "An output of the agent contained a protected value, such as a login or the address of the account. It was withheld, and the run was ended",
+      PROTECTED_VALUE,
     );
+  const shown = () => {
+    told = exposure();
+    return exhausted();
+  };
+  const unchecked = () =>
+    ApplicationFailure.nonRetryable(
+      "The run was ended before its host could say whether an output contained a protected value",
+      PROTECTED_VALUE_UNCHECKED,
+    );
+
+  /**
+   * What the host found in the turn that is being ended. After a stop or a cancel it reports only that, and its journal
+   * has the rest. It answers once the turn has ended there. No answer is a doubt, not a clean turn.
+   */
+  async function exposed(): Promise<ApplicationFailure | undefined> {
+    if (!turn || turn !== handed || !session || !fenceState || turn.state.tag === "attempt_superseded_exit")
+      return undefined;
+    if (!patched("journal-before-stopped")) return undefined;
+    const { turn: logicalTurn, fence } = turn.state;
+    const { hostId } = session;
+    const request = { ...base, logicalTurn, originalAttemptId: fence.attemptId, fence: fenceState.fence };
+    let answer: { journal?: wire.JournalRef } | undefined;
+    const reading = new CancellationScope({ cancellable: true });
+    const read = reading
+      .run(() => io.readJournal(hostId)(request))
+      .then(
+        (journal) => {
+          answer = { journal };
+        },
+        () => {
+          answer = {};
+        },
+      );
+    // Nothing follows an owner's cancel, so that doesn't wait for this.
+    const ends = () =>
+      pending.commands.some((c) => "kind" in c && c.kind === "cancel" && !GIVEN_UP.includes(c.causeRef));
+    await condition(() => answer !== undefined || ends(), JOURNAL_READ_MS);
+    const { journal } = answer ?? {};
+    reading.cancel();
+    await read;
+    handed = undefined;
+    // Without a file the agent never got the turn.
+    if (journal?.variant === "missing") return undefined;
+    // A turn that only began, by its file, was cut off before the host could write down what it saw.
+    if (journal?.variant !== "found" || journal.phase === "started") return unchecked();
+    return journal.loss?.reason === PROTECTED_VALUE ? exposure() : undefined;
+  }
 
   async function settled({ logicalTurn, checkpointId, turnOutcome }: wire.CommittedTurn) {
     if (state.tag === "recovering") await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
@@ -734,6 +809,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     execution = new CancellationScope({ cancellable: true });
     try {
       const run = io.runTurn(session.hostId);
+      handed = turn;
       let done = false;
       const invocationResult = execution
         .run(() => run(invocation))
@@ -752,6 +828,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       const settled = await invocationResult;
       if ("error" in settled) throw settled.error;
       result = settled.value;
+      handed = undefined;
     } catch (error) {
       if (interrupted() && isCancellation(error)) return;
       const loss = turn.lose(error);
@@ -887,7 +964,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           requireValid(resultRef);
           return finish({ variant: "completed", runId, resultRef });
         case "cancelled":
-          return finish({ variant: "cancelled", runId });
+          return failed(await finish({ variant: "cancelled", runId }));
         case "failed":
           return failed(await finish({ variant: "failed", runId, cause: state.reason }));
         case "superseded":
@@ -900,6 +977,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (state.tag === "stopped") {
         await release("interrupted");
         await teardown(true);
+        if (told) throw told;
       }
       const next = pending.commands.shift();
       if (next) {
@@ -978,10 +1056,34 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       }
     }
   }
+  /** The stage of a run that was given up waits for its end. Whatever the run hangs on, it ends in time. */
+  async function overdue(): Promise<never> {
+    noteGivenUp();
+    await condition(() => givenUp);
+    if (!patched("bounded-cleanup")) await condition(() => false);
+    await sleep(CLEANUP_MS);
+    throw (
+      told ??
+      doubt ??
+      (turn && turn === handed
+        ? unchecked()
+        : ApplicationFailure.nonRetryable("The run was given up and could not be ended in time", "cleanup_overdue"))
+    );
+  }
   return CancellationScope.nonCancellable(async () => {
+    const work = new CancellationScope({ cancellable: true });
+    let working = true;
+    const outcome = work.run(loop).finally(() => {
+      working = false;
+    });
     try {
-      return await loop();
+      return await Promise.race([outcome, overdue()]);
     } catch (error) {
+      const late = working;
+      if (late) {
+        work.cancel();
+        await outcome.catch(() => {});
+      }
       // A failed call does not prove the reservation is uncommitted. Leave it for reconciliation.
       if (error instanceof ActivityFailure || error instanceof ApplicationFailure) {
         // The fence takes the run's token with it. The first error stays the reason, whatever happens here.
@@ -989,8 +1091,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           await bump({ type: "fence_stop" }).catch((cause: unknown) =>
             log.warn("The run's token was not ended", { runId, cause: String(cause) }),
           );
-        await release("interrupted");
-        await teardown(true);
+        const clear = async () => {
+          await release("interrupted");
+          await teardown(true);
+        };
+        // The fence is stored, so nothing of this run counts any more. What can't be cleared now is left as it is.
+        await (late ? Promise.race([clear().catch(() => {}), sleep(LAST_CLEAR_MS)]) : clear());
       }
       throw error;
     }

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, type TestContext, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import type { ProfileChoiceRequest, RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
-import { ApplicationFailure } from "@temporalio/workflow";
+import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
 import { at, completion, exhausted, fixture, Lab, projectId, selected, turnContentDigest } from "./harness.ts";
 
 const lab = new Lab();
@@ -1013,6 +1014,107 @@ for (const told of ["by the turn", "by its journal only"])
     assert.equal(f.executions.length, 1);
     assert.equal(states(f).at(-1), "failed");
     assert.equal(f.abandonments.length, 1);
+    assert.ok(f.releases.length);
+  });
+
+/** A turn that works until the run asks for its journal, which then says how the turn ended. */
+function cutOff(
+  f: Fixture,
+  journal: "shown" | "lost" | "started" | "missing" | "unreadable",
+  ends: () => Promise<void>,
+) {
+  const read = Promise.withResolvers<void>();
+  f.fakes["session.runTurn.v1"] = async (i) => {
+    f.executions.push(i);
+    if (f.executions.length > 1) return completion(i);
+    await ends();
+    // A run that never asks ends its turn all the same, so the test fails and doesn't hang.
+    await Promise.race([read.promise, setTimeout(5_000, undefined, { ref: false })]);
+    throw new CancelledFailure("cut off");
+  };
+  f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn, originalAttemptId }) => {
+    const [cut] = f.executions;
+    assert.ok(cut);
+    assert.equal(f.abandonments.length, 0, "control answers for a journal only while the turn is open");
+    assert.equal(originalAttemptId, cut.fence.attemptId);
+    read.resolve();
+    if (journal === "unreadable") throw ApplicationFailure.nonRetryable("unreadable", "journal_unavailable");
+    if (journal === "missing") return { variant: "missing", projectId, runId, logicalTurn };
+    const { journalRef: journalId, journalDigest: digest } = completion(cut);
+    const { fence, batchId } = cut;
+    const found = { variant: "found", projectId, runId, logicalTurn, fence, batchId, journalId, digest } as const;
+    if (journal === "started") return { ...found, phase: "started" };
+    const reason = journal === "shown" ? "protected_value_shown" : "interrupted";
+    const loss = { kind: "runtime_error", errorClass: "fatal", submissionPhase: "unknown", reason } as const;
+    return { ...found, phase: "lost", loss };
+  };
+}
+const giveUp = (f: Fixture) =>
+  lab.handle(f).signal("session.runCommand.v1", { kind: "cancel", projectId, causeRef: "stage_time_over" });
+
+// Why: the work goes on after a review whose time was over. A value that its agent met would then be passed over in
+// silence, so only a journal that can be read and doesn't name one lets the run end as merely cancelled.
+for (const [journal, reason] of [
+  ["shown", "protected_value_shown"],
+  ["unreadable", "protected_value_unchecked"],
+  ["started", "protected_value_unchecked"],
+  ["lost", undefined],
+  ["missing", undefined],
+] as const)
+  test(`a run given up in a turn whose journal is "${journal}" ends as ${reason ?? "cancelled"}`, async () => {
+    const f = fixture();
+    cutOff(f, journal, () => giveUp(f));
+    const ended = lab.run(f);
+    if (reason) await assert.rejects(ended, endedWith(reason, /protected value/));
+    else assert.equal((await ended).result.variant, "cancelled");
+    assert.equal(states(f).at(-1), "cancelled");
+    assert.equal(f.executions.length, 1);
+    assert.equal(f.abandonments.length, 1);
+  });
+
+// Why: a pause stops the turn, and the time can end during it. What the turn had shown must not be lost in between.
+for (const [journal, reason] of [
+  ["shown", "protected_value_shown"],
+  ["unreadable", "protected_value_unchecked"],
+] as const)
+  test(`a run paused in a turn whose journal is "${journal}" and then given up ends as ${reason}`, async () => {
+    const f = fixture();
+    cutOff(f, journal, () => command(f, "stop"));
+    f.hooks.transition = async (i) => {
+      if (i.toState === "stopped" && journal === "unreadable") await giveUp(f);
+    };
+    await assert.rejects(lab.run(f), endedWith(reason, /protected value/));
+    assert.equal(f.executions.length, 1);
+  });
+
+// Why: the item waits for this end. A call that is tried again for ever would hold it for ever, and a run that is
+// merely left alone could still write, so it is fenced first.
+for (const [name, handed, reason] of [
+  ["messaging.bindBatch.v1", false, "cleanup_overdue"],
+  ["session.abandonTurn.v1", true, "cleanup_overdue"],
+] as const)
+  test(`a run given up while ${name} never succeeds is fenced and ends within minutes`, async () => {
+    const f = fixture();
+    const fences: string[] = [];
+    const fence = f.fakes["session.fenceAttempt.v1"];
+    f.fakes["session.fenceAttempt.v1"] = async (i) => {
+      fences.push(i.variant);
+      assert.ok(fence);
+      return fence(i);
+    };
+    if (handed) cutOff(f, "lost", () => giveUp(f));
+    let calls = 0;
+    f.fakes[name] = async () => {
+      if (++calls === 1 && !handed) await giveUp(f);
+      throw new Error("no connection");
+    };
+    await assert.rejects(lab.run(f), endedWith(reason, /could not be ended in time/));
+    const { startTime, closeTime } = await lab.handle(f).describe();
+    assert.ok(closeTime);
+    const minutes = (closeTime.getTime() - startTime.getTime()) / 60_000;
+    assert.ok(minutes >= 5 && minutes < 10, `${minutes} minutes`);
+    assert.ok(calls > 1);
+    assert.notEqual(fences.at(-1), "new_attempt");
     assert.ok(f.releases.length);
   });
 
