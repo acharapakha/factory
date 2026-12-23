@@ -33,6 +33,8 @@ const defaults: ResolutionInputs = {
 const file = `projectId: 0f0e0d0c-0b0a-4908-8706-050403020100
 provider: claude
 profileId: default
+model: claude-test-1
+effort: high
 workType: change
 allowedTeamIds: [team]
 configuration:

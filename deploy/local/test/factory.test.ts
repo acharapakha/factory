@@ -1,6 +1,7 @@
 // The factory's start and stop, with small programs in place of the real ones and private folders in a temporary home.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -13,16 +14,19 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { type Machine, places, plan, prepare, readStack } from "../factory.ts";
+import { accountProblem, type Machine, places, plan, prepare, readProject, readStack, stackState } from "../factory.ts";
 import { type Program, type Supervision, supervise } from "../supervisor.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
 const PROJECT = "11111111-aaaa-4111-8111-111111111111";
 const machine: Machine = {
-  project: PROJECT,
+  project: { file: "/project.yaml", projectId: PROJECT, profileId: "main", model: "a-model", effort: "high" },
+  build: "build-1",
+  linearPlugin: "/plugin",
   dockerSocket: "/d",
   image: `sandbox-base@sha256:${"a".repeat(64)}`,
   scanner: "/scanner",
@@ -132,6 +136,18 @@ test("a program that fails or ends by itself stops the others and is named", asy
   assert.equal(slow.result, "api was not ready in 0.3 s");
 });
 
+// Why: after a crash in the middle of a start, only this record says what was left running.
+test("a program is recorded before it is ready", async (t) => {
+  const recorded: string[][] = [];
+  const { result } = await run(t, (log) => [{ ...lasting("api", log), ready: /^never$/, withinMs: 300 }], {
+    running: (all) => {
+      recorded.push(all.map(({ name }) => name));
+    },
+  });
+  assert.equal(result, "api was not ready in 0.3 s");
+  assert.deepEqual(recorded, [["api"]]);
+});
+
 // Why: a program that ignores the request to stop would otherwise stay for ever with its port and its connections.
 test("a program that does not stop is killed, with what it started", async (t) => {
   const { result, reported } = await run(
@@ -174,10 +190,10 @@ test("the runner gets no secret, every address is loopback and no port is used t
     FACTORY_TEST_STAND_INS: "canary",
   };
   const stack = readStack(config);
-  const programs = plan(places("/home/x/.factory"), stack, machine, caller, false);
+  const programs = plan(places("/home/x/.factory"), stack, machine, caller, { stackRuns: false, token: "the-login" });
   assert.deepEqual(
     programs.map(({ name }) => name),
-    ["local stack", "database migration", "API", "proxy", "worker", "runner"],
+    ["local stack", "database migration", "project setup", "API", "proxy", "worker", "runner"],
   );
   // The stack itself is started as by hand, with the caller's variables. No other program gets one of them.
   for (const { name, env, command } of programs.slice(1)) {
@@ -203,15 +219,89 @@ test("the runner gets no secret, every address is loopback and no port is used t
   assert.equal(runner.FACTORY_RUNNER_URL, `http://127.0.0.1:${api.FACTORY_RUNNER_PORT}`);
 });
 
-// Why: without a project the worker and the runner can't start, but the owner needs the API to make one. A stack that
-// someone else uses must survive the factory's stop.
-test("without a project only the base starts, and a stack that already ran is left alone", () => {
-  const programs = plan(places("/home/x/.factory"), readStack(config), undefined, {}, true);
-  assert.deepEqual(
-    programs.map(({ name }) => name),
-    ["local stack", "database migration", "API"],
+// Why: the login decides what is set up in the owner's name, and a worker, a setup and a runner that name the machine,
+// the build or the image differently leave every run waiting.
+test("only the setup gets the owner's login, and the programs agree on what the setup records", () => {
+  const programs = plan(
+    places("/home/x/.factory"),
+    readStack(config),
+    machine,
+    {},
+    { stackRuns: false, token: "secret-login" },
   );
-  assert.equal(programs[0]?.undo, undefined);
+  const holders = programs.filter(({ env, command }) => JSON.stringify([env, command]).includes("secret-login"));
+  assert.deepEqual(
+    holders.map(({ name }) => name),
+    ["project setup"],
+  );
+  const env = (name: string) => programs.find((program) => program.name === name)?.env ?? {};
+  for (const name of ["FACTORY_HOST_ID", "FACTORY_SANDBOX_IMAGE", "FACTORY_DATA_ROOT"])
+    assert.equal(new Set(["project setup", "worker", "runner"].map((program) => env(program)[name])).size, 1, name);
+  assert.equal(env("worker").FACTORY_WORKFLOW_BUILD, "build-1");
+  assert.equal(env("project setup").FACTORY_WORKFLOW_BUILD, "build-1");
+  assert.equal(env("runner").FACTORY_CLAUDE_MODEL, "a-model");
+});
+
+// Why: someone else may use a stack that already runs. Even an interrupted start of it would take it down.
+test("a healthy stack is left alone, and an unclear one is not taken for a stopped one", () => {
+  const programs = plan(places("/home/x/.factory"), readStack(config), machine, {}, { stackRuns: true, token: "t" });
+  assert.equal(programs[0]?.name, "database migration");
+
+  const services: Record<string, { healthcheck?: unknown }> = JSON.parse(config).services;
+  const lines = Object.keys(services)
+    .filter((name) => services[name]?.healthcheck)
+    .map((Service) => JSON.stringify({ Service, Health: "healthy" }));
+  assert.equal(stackState(config, lines.join("\n")), "up");
+  assert.equal(stackState(config, ""), "down");
+  assert.equal(stackState(config, lines.slice(1).join("\n")), "unclear");
+  assert.equal(stackState(config, undefined), "unclear");
+});
+
+// Why: a changed setting would replace the password that the database really has, and a planted link would lead a
+// secret to another place.
+test("a stored password is never replaced, and no link leads a new one away", (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const at = places(join(user, ".factory"));
+  const stored = join(at.secrets, "postgres/factory_app");
+  prepare(at, { passwords: { factory_app: "first" } });
+  prepare(at, { passwords: { factory_app: "first" } });
+  assert.throws(() => prepare(at, { passwords: { factory_app: "second" } }), /factory_app differs/);
+  assert.equal(readFileSync(stored, "utf8"), "first");
+
+  const away = join(user, "away");
+  symlinkSync(away, join(at.secrets, "runner/key.new"));
+  prepare(at, { passwords: {} });
+  assert.equal(existsSync(away), false);
+});
+
+// Why: no output may contain the address. One that differs by a single byte from the real one would never be found.
+test("the account's file must hold one plain address that only the owner can read", (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const at = places(join(user, ".factory"));
+  const file = join(at.runner, "account");
+  const problem = (content: string, mode = 0o600) => {
+    writeFileSync(file, content);
+    chmodSync(file, mode);
+    return accountProblem(at);
+  };
+  assert.equal(problem("someone@example.com\n"), undefined);
+  for (const content of ["", "someone", "someone@example.com\0", " someone@example.com", "a@b.c\nd@e.f\n", "é@b.c"])
+    assert.match(problem(content) ?? "", /one e-mail address/, JSON.stringify(content));
+  for (const mode of [0o700, 0o644]) assert.match(problem("a@b.c", mode) ?? "", /chmod 600/);
+});
+
+// Why: the owner writes this one file, so the example must have every line that a start reads.
+test("the project file gives the runner's settings, and a missing line is named", (t) => {
+  const user = home(t);
+  const at = { ...places(user), home: user };
+  const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8");
+  const write = (text: string) => writeFileSync(join(user, "project.yaml"), text);
+  write(example.replace("<uuid>", PROJECT).replace(/<a model[^>]*>/, "a-model"));
+  assert.deepEqual(readProject(at), { ...machine.project, file: join(user, "project.yaml") });
+  write("projectId: x\n");
+  assert.match(String(readProject(at)), /needs the lines/);
 });
 
 // Why: whoever has this key can ask about every live run, so an old one must stop working and no other user may read it.
@@ -241,7 +331,6 @@ test("a start that can't work says everything that is missing and starts nothing
   writeFileSync(join(tools, "docker"), `#!/bin/sh\necho "$1" >> '${user}/calls'\nexit 1\n`);
   chmodSync(join(tools, "docker"), 0o755);
   const { status, stdout, stderr } = factory("up", user, `${tools}:/bin:/usr/bin`, {
-    FACTORY_PROJECTS: `${PROJECT},22222222-aaaa-4111-8111-111111111111`,
     FACTORY_CLAUDE_PROGRAM: "/stand-in",
     FACTORY_TEST_STAND_INS: "allowed",
   });
@@ -251,10 +340,25 @@ test("a start that can't work says everything that is missing and starts nothing
   assert.equal(status, 1);
   assert.equal(stdout, "");
   assert.match(stderr, /Docker does not answer/);
-  assert.match(stderr, /names more than one project/);
   assert.match(stderr, /there is no folder .*secrets\. Run: pnpm factory:secrets/);
-  assert.equal(readFileSync(join(user, "calls"), "utf8"), "info\n");
+  // The three things that only the owner can do.
+  for (const own of [/runner\/account/, /stepup enroll/, /project\.yaml/]) assert.match(stderr, own);
+  assert.match(stderr, /Claude program is not installed/);
+  assert.match(stderr, /No Claude plugin brings Linear/);
+  // It asked and changed nothing.
+  assert.deepEqual(new Set(readFileSync(join(user, "calls"), "utf8").trim().split("\n")), new Set(["info", "context"]));
   assert.equal(existsSync(join(user, ".factory")), false);
+});
+
+// Why: two starts at once would both find nothing running, and the second would replace the first one's key.
+test("while one start runs, a second one is refused", async (t) => {
+  const first = createServer().listen(8093, "127.0.0.1");
+  t.after(() => first.close());
+  await once(first, "listening");
+  const { status, stderr } = factory("up", home(t));
+  assert.equal(status, 1);
+  assert.match(stderr, /Another start of the factory runs/);
+  assert.doesNotMatch(stderr, /can't start yet/);
 });
 
 // Why: the approval secret will lie here, so no other user may read it and the owner has to know the place. The command

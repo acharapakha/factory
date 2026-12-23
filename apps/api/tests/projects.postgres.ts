@@ -144,8 +144,6 @@ const environment = () => ({
   FACTORY_INSTANCE_ID: "local",
   FACTORY_WORKFLOW_BUILD: "build-1",
   FACTORY_CLAUDE_PROGRAM: program,
-  FACTORY_CLAUDE_MODEL: "claude-test-1",
-  FACTORY_CLAUDE_EFFORT: "high",
   FACTORY_SANDBOX_IMAGE: `example/sandbox@sha256:${"b".repeat(64)}`,
 });
 /** One project file with its command. */
@@ -153,12 +151,18 @@ function project(name: string) {
   const projectId: string = crypto.randomUUID();
   assert.ok(validateProjectId(projectId));
   const file = join(root, `${name}.yaml`);
-  const write = (settings = "project.parallelism.max_sessions: 1", workType = "ticket_without_validation") =>
+  const write = (
+    settings = "project.parallelism.max_sessions: 1",
+    workType = "ticket_without_validation",
+    model = "claude-test-1",
+  ) =>
     writeFileSync(
       file,
       `projectId: ${projectId}
 provider: claude
 profileId: main
+model: ${model}
+effort: high
 workType: ${workType}
 allowedTeamIds: [team]
 configuration:
@@ -411,16 +415,16 @@ test("a retry keeps every stored protection, and denies what the settings add an
 
 // Half an update would run new work with the old settings, so everything that can refuse comes before the first write.
 test("an active project refuses another slot or a revoked release and keeps every row", async (t) => {
-  const { projectId, run, refused } = project("refusing");
+  const { projectId, write, run, refused } = project("refusing");
   await run();
   const unchanged = async (expected: RegExp, conditions?: Conditions) => {
     const before = await rows(projectId);
     assert.match(await refused(conditions), expected);
     assert.deepEqual(await rows(projectId), before);
   };
-  await unchanged(/capacity.*stays active/, {
-    env: { FACTORY_HOST_ID: "elsewhere", FACTORY_CLAUDE_MODEL: "claude-test-2" },
-  });
+  write(undefined, undefined, "claude-test-2");
+  await unchanged(/capacity.*stays active/, { env: { FACTORY_HOST_ID: "elsewhere" } });
+  write();
   await within(projectId, "update public.capacity_pools set total_slots=2");
   await unchanged(/capacity.*stays active/);
   await within(projectId, "update public.capacity_pools set total_slots=1");
@@ -498,7 +502,7 @@ test("setup refuses other logins, closed identities, changed files and loosened 
 
 // Nothing but this command prepares a project, so what it stores has to be enough for a first run.
 test("a run of the small ticket type is admitted, gets its profile and is assembled from what setup stored", async (t) => {
-  const { projectId, run, refused } = project("runnable");
+  const { projectId, write, run, refused } = project("runnable");
   // The owner forbids something for all projects before this one is set up.
   const directory = openRepositories(service);
   t.after(() => directory.close());
@@ -670,6 +674,7 @@ test("a run of the small ticket type is admitted, gets its profile and is assemb
   assert.ok(values["policy.hard_deny"].includes("skill:owner-denied"));
   // The open item keeps its release, so another model is refused before anything of it is stored.
   const kept = await rows(projectId);
-  assert.match(await refused({ env: { FACTORY_CLAUDE_MODEL: "claude-test-3" } }), /runtime_release.*Open items/);
+  write(undefined, undefined, "claude-test-3");
+  assert.match(await refused(), /runtime_release.*Open items/);
   assert.deepEqual(await rows(projectId), kept);
 });

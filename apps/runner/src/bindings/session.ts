@@ -18,12 +18,12 @@ import type { HostSettings } from "./runner.ts";
 const ACCOUNT = "host-login";
 const SERVED_TOOLS = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
 
-/** Reads one short text that only this user may read. The error names the place and never the content. */
+/** Reads one short line that only this user may read. The error names the place and never the content. */
 async function privateText(path: string, missing: string): Promise<string> {
   const info = await lstat(path).catch(() => undefined);
-  const text = info?.isFile() && info.size <= 4096 ? (await readFile(path, "utf8")).trim() : "";
+  const text = info?.isFile() && info.size <= 4096 ? (await readFile(path, "latin1")).replace(/\n$/, "") : "";
   if (!text) throw new Error(`${missing} (${path})`);
-  if (info?.uid !== process.getuid?.() || ((info?.mode ?? 0) & 0o077) !== 0)
+  if (info?.uid !== process.getuid?.() || ((info?.mode ?? 0) & 0o7777) !== 0o600)
     throw new Error(`Only you may read ${path}. Run: chmod 600 '${path}'`);
   return text;
 }
@@ -44,7 +44,9 @@ export async function openSessionHost(
     settings.accountFile,
     "Write the e-mail address of the Claude account that this machine is logged in with into this file",
   );
-  if (!/^[^\s@]+@[^\s@]+$/.test(accountEmail)) throw new Error(`${settings.accountFile} must hold one e-mail address`);
+  // Plain characters only: an address with anything else in it would never be found in an output.
+  if (!/^[!-?A-~]+@[!-?A-~]+$/.test(accountEmail))
+    throw new Error(`${settings.accountFile} must hold one e-mail address and nothing else`);
   const key = await privateText(live.keyFile, "The runner has no key for the API");
   const answers = liveAnswers({ url: live.url, key });
   const root = join(dataRoot, projectId, "host");

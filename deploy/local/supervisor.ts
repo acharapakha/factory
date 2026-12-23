@@ -26,8 +26,8 @@ export interface Supervision {
   /** Aborted when everything should stop. */
   readonly signal: AbortSignal;
   readonly report: (line: string) => void;
-  /** Called after each start with the lasting programs that run now. */
-  readonly running?: (programs: readonly { readonly name: string; readonly pid: number }[]) => void;
+  /** Called with everything that runs, as soon as a program is started. The next step waits for its answer. */
+  readonly running?: (programs: readonly { readonly name: string; readonly pid: number }[]) => void | Promise<void>;
   readonly onReady?: () => void;
   readonly stopWithinMs?: number;
 }
@@ -111,6 +111,8 @@ export async function supervise(options: Supervision): Promise<void> {
     if (program.undo !== undefined) undo.push(program);
     const { name, withinMs = 60_000 } = program;
     const started = start(program);
+    const all = [...running, started].map(({ program: { name }, child }) => ({ name, pid: child.pid ?? 0 }));
+    await options.running?.(all.filter(({ pid }) => pid > 0));
     const limit = timer(withinMs);
     const first = await Promise.race([started.ended, started.ready, limit.done, over.promise]);
     limit.clear();
@@ -131,7 +133,6 @@ export async function supervise(options: Supervision): Promise<void> {
       report(`Starting ${program.name}`);
       const stopped = await bring(program);
       if (stopped !== undefined) return stopped;
-      options.running?.(running.map(({ program: { name }, child }) => ({ name, pid: child.pid ?? 0 })));
     }
     options.onReady?.();
     return over.promise;

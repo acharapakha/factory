@@ -137,7 +137,6 @@ async function setUp(file: string, env: Env, { namespace, copy }: Outside): Prom
   const image = setting(env, "FACTORY_SANDBOX_IMAGE");
   const sandboxImageDigest = imageDigest(image);
   const program = setting(env, "FACTORY_CLAUDE_PROGRAM");
-  const model = { model: setting(env, "FACTORY_CLAUDE_MODEL"), effort: setting(env, "FACTORY_CLAUDE_EFFORT") };
   const machineId = setting(env, "FACTORY_HOST_ID");
   if (!validateId(machineId)) throw new SetupProblem("FACTORY_HOST_ID must be a valid host identifier.");
   const instanceId = setting(env, "FACTORY_INSTANCE_ID");
@@ -153,6 +152,7 @@ async function setUp(file: string, env: Env, { namespace, copy }: Outside): Prom
     throw new SetupProblem(`Project file, line ${line}: ${code === "project_secrets" ? projectSecrets : code}`);
   }
   const project = parsed.value;
+  const { model } = project;
   for (const repo of project.configuration.repos) github(repo);
 
   const secrets = fileSecretStore({ root: setting(env, "FACTORY_SECRETS_ROOT") });
@@ -209,7 +209,7 @@ const refusals: Record<SetupRefused["code"], string> = {
   unknown_work_type: "No shipped pack has this work type.",
   needs_validator: "This work type needs a validator, and runs of one aren't supported yet.",
   repository_ids: "Two repository IDs differ only in upper and lower case.",
-  model_profile: "The profile ID or FACTORY_CLAUDE_MODEL or FACTORY_CLAUDE_EFFORT isn't valid.",
+  model_profile: "The profile ID, its model or its effort isn't valid.",
 };
 const provisions: Record<ProvisionError["code"], string> = {
   invalid: "The project or its identities aren't valid.",
