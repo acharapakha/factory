@@ -8,22 +8,21 @@ import { isWorkflow, workflowOf } from "./workflows.ts";
 export const MODE_GUARD_REASON =
   "It changes the rules that decide which changes need you. It can be taken back, but until then those rules could let anything through.";
 
-/** What works the mark out, reads it and refuses by it. */
+/**
+ * What works the mark out, passes it on and refuses by it. Each of these files holds that and little else, so that
+ * ordinary work on the features around them doesn't ask the owner. New rules of this kind belong into one of them.
+ */
 const GUARDED = [
   "packages/domain/policy/src/critical.ts",
   "packages/domain/policy/src/mode-guard.ts",
   "packages/domain/policy/src/workflows.ts",
-  "packages/domain/policy/src/approval.ts",
-  "packages/domain/decisions/src/**",
-  "packages/features/ship/src/activities/assess.ts",
-  "packages/features/ship/src/activities/bind.ts",
-  "packages/features/ship/src/activities/store.ts",
-  "packages/features/broker/src/activities/store.ts",
+  "packages/domain/decisions/src/assess-gate.ts",
+  "packages/features/ship/src/activities/mark.ts",
+  "packages/features/broker/src/activities/ticket-named.ts",
   "packages/features/human-desk/src/api/mark.ts",
-  "apps/worker/src/bindings/shipping.ts",
-  "apps/cli/src/terminal-commands.ts",
   "packages/connectors/github/src/changed-files.ts",
-  "packages/packs/pack-core/roles/validator.yaml",
+  "apps/worker/src/bindings/critical.ts",
+  "apps/cli/src/critical.ts",
   "scripts/critical-changes.ts",
 ];
 const GATE = "ci-ok";

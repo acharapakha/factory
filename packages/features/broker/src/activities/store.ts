@@ -4,6 +4,7 @@ import { effectTransaction, type ProjectContext, type Reads, StorageError } from
 import { isOperation } from "../stored-operation.ts";
 import { Refusal } from "./records.ts";
 import type { PullRequestText } from "./request-text.ts";
+import { ticketNamed } from "./ticket-named.ts";
 import type { BrokerAccess, BrokerOperation, BrokerStore, ShipSource } from "./types.ts";
 
 /** What the app knows beyond storage. Both run inside the operation's transaction and read storage only through `read`. */
@@ -59,8 +60,7 @@ export function readShipment(body: unknown) {
   const merge =
     seen?.variant === "present_matching" && seen.evidence.probe === "pr_merged_at_sha" ? seen.evidence : null;
   return {
-    /** Where the change names its ticket. An operation from before the search was made can't say it. */
-    ticketNamed: source.published?.ticketNamed.map(({ place, name }) => `${place}: ${name}`) ?? ["not searched"],
+    ticketNamed: ticketNamed(source),
     /** The merge was refused after everything before it had been proved. */
     mergeDenied: last?.answer?.receiptState === "denied" && before.every((s) => proved(s.stepId)),
     completion:

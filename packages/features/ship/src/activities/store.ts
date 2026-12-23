@@ -5,7 +5,6 @@ import {
   type ShipPlan,
   type StageRequest,
   validateAcceptedRevision,
-  validateCriticalMark,
   validateGateAssessment,
   validateShipPlan,
   validateStageRequest,
@@ -20,6 +19,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { branchTarget } from "./accept.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT } from "./identity.ts";
+import { takenBack } from "./mark.ts";
 import type { MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
 /** What the app knows beyond storage. All run inside the store's transaction and read storage only through `read`. */
@@ -82,25 +82,6 @@ async function shipped(read: Reads, operationKey: string) {
     .filter(isPinned)
     .find(({ plan }) => plan.proposal.commandId === effect.proposal.commandId);
   return pinned ? { effect, source: pinned.source } : null;
-}
-
-/**
- * Whether the owner said no to the approval before this one or took it back, also when that was some approvals ago.
- * Each mark carries that on, so one that isn't there or isn't the approval's own leaves it unknown from then on.
- */
-export async function takenBack(
-  read: Pick<Reads, "approval" | "shipRecords">,
-  approvalId: string | undefined,
-): Promise<boolean | "unknown"> {
-  if (approvalId === undefined) return false;
-  const approval = await read.approval(approvalId);
-  const state = approval?.state;
-  if (state?.tag === "denied" || (state?.tag === "voided" && state.cause === "revoked")) return true;
-  const [assessed] = await read.shipRecords("assessment", approvalId);
-  const mark = record(assessed) ? assessed.mark : undefined;
-  const [named, ...others] = approval?.bundle?.items.filter(({ ref }) => ref.kind === "critical_mark") ?? [];
-  if (!validateCriticalMark(mark) || others.length > 0 || named?.digest !== fingerprint(mark)) return "unknown";
-  return mark.hits.some(({ rule }) => rule === "taken_back");
 }
 
 /** Binds the gate's store to the project's database. */

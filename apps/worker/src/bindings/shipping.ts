@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { changedFiles, publishedTexts } from "@acharapakha/factory-connectors/github";
+import { publishedTexts } from "@acharapakha/factory-connectors/github";
 import type { ActorRef, ChangeSummary, ProjectId, WorkTypePackEntry } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import {
@@ -10,8 +10,9 @@ import {
   pullRequestText,
 } from "@acharapakha/factory-features/broker/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
-import { contentMatters, type ShipResolver } from "@acharapakha/factory-features/ship/activities";
+import type { ShipResolver } from "@acharapakha/factory-features/ship/activities";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
+import { criticalFacts } from "./critical.ts";
 
 export interface ShippingOptions {
   readonly projectId: ProjectId;
@@ -94,11 +95,6 @@ export function shipping({
     const { title, body } = recorded ?? pullRequestText(texts.value.commits);
     return { title, body, published: publishedChange(texts.value, ticket, { title, body, branch: branchOf(itemId) }) };
   }
-  async function filesOf({ headRevision, baseRevision, mirrorPath }: Change) {
-    const files = await changedFiles({ mirrorPath, baseSha: baseRevision, headSha: headRevision }, contentMatters);
-    if (!files.ok) throw new host_unreadable("The files of the finished change can't be read now");
-    return files.value;
-  }
   async function settingsNow(read: Reads) {
     const settings = await read.settingsSnapshot(machineId);
     if (!settings) throw new StorageRefusal("invalid_request", "the project has no settings on this machine");
@@ -171,11 +167,7 @@ export function shipping({
         amendments: [],
         justifications: [],
         actor: service,
-        critical: current && {
-          files: await filesOf(current),
-          paths: criticalPaths,
-          ownSources: current.ownSources,
-        },
+        critical: current && (await criticalFacts(current, criticalPaths)),
         evidence: current ? [evidenceOf(current.summary)] : [],
       };
     },

@@ -201,17 +201,21 @@ test("a change to the rules themselves needs the owner, and says that it can be 
   // What works the mark out, what reads it and what refuses by it.
   for (const file of [
     "packages/domain/policy/src/workflows.ts",
-    "packages/features/ship/src/activities/bind.ts",
-    "packages/features/ship/src/activities/store.ts",
-    "packages/features/broker/src/activities/store.ts",
+    "packages/domain/decisions/src/assess-gate.ts",
+    "packages/features/ship/src/activities/mark.ts",
+    "packages/features/broker/src/activities/ticket-named.ts",
     "packages/features/human-desk/src/api/mark.ts",
-    "apps/worker/src/bindings/shipping.ts",
-    "apps/cli/src/terminal-commands.ts",
+    "packages/connectors/github/src/changed-files.ts",
+    "apps/worker/src/bindings/critical.ts",
+    "apps/cli/src/critical.ts",
   ]) {
     assert.deepEqual(rules([changed(file, "a", "b")]), [["mode_guard", file]]);
     // A file that moved would leave its entry here without effect.
     assert.ok(existsSync(new URL(`../../../../${file}`, import.meta.url)), file);
   }
+  // Ordinary work on the features around them doesn't ask.
+  const around = ["apps/worker/src/bindings/shipping.ts", "apps/cli/src/terminal-commands.ts"];
+  assert.deepEqual(rules(around.map((file) => changed(file, "a", "b"))), []);
   const path = ".github/workflows/ci.yml";
   const gated = (needs: string, name = "ci-ok") =>
     flow(`if: true`).replace(
