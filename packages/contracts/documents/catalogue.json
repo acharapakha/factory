@@ -1331,7 +1331,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:3bd5227103f13637477dc524db04fd88da93cb40a0909dee403b26874f2724a4"
+      "digest": "sha256:2089d1e2c4c330cc2ac9daedf9fce5555fd2df221b9066aa7cda1bf3cce1b04e"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2916,6 +2916,18 @@
       "name": "WorkDefinition",
       "major": 1,
       "digest": "sha256:473750c8496426f760546c981026d037e9f4b1b213afd3ecf81de54c57abfb73"
+    },
+    "urn:factory:work:WorkList:1": {
+      "family": "work",
+      "name": "WorkList",
+      "major": 1,
+      "digest": "sha256:2c20c5baebaa89b8ee12d85d32456019e4b8332327d168b866a73e3138878bd9"
+    },
+    "urn:factory:work:WorkListInput:1": {
+      "family": "work",
+      "name": "WorkListInput",
+      "major": 1,
+      "digest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75"
     },
     "urn:factory:work:WorkProgress:1": {
       "family": "work",
@@ -6626,6 +6638,28 @@
       "outputDigest": "sha256:b1dfe6b171d9c29cc524f327d924d6366a3f02552fc2e8a0f0fc1f260c2be24b"
     },
     {
+      "operationId": "ListWork",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work",
+      "actors": ["reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "inputSchemaId": "urn:factory:work:WorkListInput:1",
+      "outputSchemaId": "urn:factory:work:WorkList:1",
+      "inputDigest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75",
+      "outputDigest": "sha256:2c20c5baebaa89b8ee12d85d32456019e4b8332327d168b866a73e3138878bd9"
+    },
+    {
       "operationId": "PauseWork",
       "method": "POST",
       "path": "/v1/projects/{projectId}/work/{id}/commands/pause",
@@ -7309,6 +7343,7 @@
     "wait-spawn-bound",
     "work-edges",
     "work-graph",
+    "work-list",
     "work-path-guarded",
     "work-predicates-cover",
     "work-refs-resolve",

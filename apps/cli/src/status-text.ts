@@ -27,7 +27,7 @@ type Told = readonly [now: string, next: string];
 const minute = (instant: string) => `${new Date(instant).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
 /** How long ago it was. The clocks of two machines can differ, so a moment that is still to come counts as now. */
-function age(instant: string): string {
+export function age(instant: string): string {
   const minutes = Math.floor((Date.now() - Date.parse(instant)) / 60_000);
   const hours = Math.floor(minutes / 60);
   if (minutes < 1) return "less than a minute";
@@ -288,6 +288,21 @@ function approvalLines({ approvals, readable, project }: Facts): string[] {
     `  See and approve: ${commandLine(project, "approve", approvalId)}`,
     `  Reject: ${commandLine(project, "reject", approvalId)} "<reason>"`,
   ]);
+}
+
+/** The end of an item in one word, or undefined while it is open. */
+export function endWord({ status }: Work): string | undefined {
+  switch (status) {
+    case "delivered":
+    case "closed":
+      return "Delivered";
+    case "failed":
+      return "Failed";
+    case "cancelled":
+      return "Cancelled";
+    default:
+      return undefined;
+  }
 }
 
 /** What the owner reads. The first line says what happens now, and the second what comes next or who has to act. */

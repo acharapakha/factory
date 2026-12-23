@@ -46,75 +46,82 @@ export function traversal(v: unknown): v is Traversal {
     (!("traversalSeq" in v) || Number.isSafeInteger(v.traversalSeq))
   );
 }
-/** When the fact was stored that an item names as its last move. Null when the feed has no such fact. */
-export const factTime = declare<[string], Date | null>(
+/** When the facts were stored that items name as their last moves. Null when the feed has no such fact. */
+export const factTimes = declare<[readonly string[]], { factRef: string; at: Date | null }>(
   "callback",
-  "select public.fact_recorded_at($1) as recorded_at",
-  ({ recorded_at: at }) => {
-    if (at !== null && !(at instanceof Date)) throw new Error("Invalid stored time");
-    return at;
+  "select ref,public.fact_recorded_at(ref) as recorded_at from unnest($1::varchar[]) ref",
+  ({ ref: factRef, recorded_at: at }) => {
+    if (!validateId(factRef) || (at !== null && !(at instanceof Date))) throw new Error("Invalid stored time");
+    return { factRef, at };
   },
 );
-export const item = declare<[string], Item>(
-  "callback",
-  `
-select status,depth,work_type,cohort,manifest_id,route,revision,fact_ref,end_reason,ci_wait_until,
+const anItem = `
+select status,depth,work_type,cohort,manifest_id,route,revision,fact_ref,end_reason,ci_wait_until,item_id,
  array(select jsonb_build_object('edgeId',edge_id,'count',taken,'cap',cap,'revision',e.revision)
  from public.edge_counter_projection e where e.project_id=i.project_id and e.item_id=i.item_id order by edge_id) edges,
  array(select jsonb_build_object('projectId',project_id,'sourceItemId',from_item,'targetItemId',to_item,'kind',kind,'evidenceRef',cause)
  from public.item_links l where l.project_id=i.project_id and l.to_item=i.item_id order by from_item,kind) links
- from public.items_projection i where item_id=$1`,
+ from public.items_projection i where`;
+function decodeItem(row: Readonly<Record<string, unknown>>): Item {
+  const {
+    status,
+    depth,
+    work_type: workType,
+    cohort,
+    manifest_id: manifestId,
+    route,
+    edges,
+    links,
+    fact_ref: factRef,
+    end_reason: endReason,
+    ci_wait_until: ciWaitUntil,
+  } = row;
+  if (
+    !validateItemState(status) ||
+    typeof depth !== "number" ||
+    !validateCohort(cohort) ||
+    !validateId(factRef) ||
+    (workType !== null && !validateId(workType)) ||
+    (manifestId !== null && !validateId(manifestId)) ||
+    (endReason !== null && !validateId(endReason)) ||
+    (ciWaitUntil !== null && !(ciWaitUntil instanceof Date)) ||
+    !Array.isArray(route) ||
+    !route.every(traversal) ||
+    !Array.isArray(edges) ||
+    !edges.every(
+      (e) =>
+        validateId(e.edgeId) &&
+        Number.isSafeInteger(e.count) &&
+        Number.isSafeInteger(e.revision) &&
+        (e.cap === null || Number.isSafeInteger(e.cap)),
+    ) ||
+    !Array.isArray(links) ||
+    !links.every(validateItemLink)
+  )
+    throw new Error("Invalid item");
+  return {
+    status,
+    depth,
+    workType,
+    cohort,
+    manifestId,
+    route,
+    revision: counter(row.revision),
+    factRef,
+    edges,
+    links,
+    endReason,
+    ciWaitUntil: ciWaitUntil?.toISOString() ?? null,
+  };
+}
+export const item = declare<[string], Item>("callback", `${anItem} item_id=$1`, decodeItem);
+export const itemsOf = declare<[readonly string[]], { itemId: string; item: Item }>(
+  "callback",
+  `${anItem} item_id=any($1)`,
   (row) => {
-    const {
-      status,
-      depth,
-      work_type: workType,
-      cohort,
-      manifest_id: manifestId,
-      route,
-      edges,
-      links,
-      fact_ref: factRef,
-      end_reason: endReason,
-      ci_wait_until: ciWaitUntil,
-    } = row;
-    if (
-      !validateItemState(status) ||
-      typeof depth !== "number" ||
-      !validateCohort(cohort) ||
-      !validateId(factRef) ||
-      (workType !== null && !validateId(workType)) ||
-      (manifestId !== null && !validateId(manifestId)) ||
-      (endReason !== null && !validateId(endReason)) ||
-      (ciWaitUntil !== null && !(ciWaitUntil instanceof Date)) ||
-      !Array.isArray(route) ||
-      !route.every(traversal) ||
-      !Array.isArray(edges) ||
-      !edges.every(
-        (e) =>
-          validateId(e.edgeId) &&
-          Number.isSafeInteger(e.count) &&
-          Number.isSafeInteger(e.revision) &&
-          (e.cap === null || Number.isSafeInteger(e.cap)),
-      ) ||
-      !Array.isArray(links) ||
-      !links.every(validateItemLink)
-    )
-      throw new Error("Invalid item");
-    return {
-      status,
-      depth,
-      workType,
-      cohort,
-      manifestId,
-      route,
-      revision: counter(row.revision),
-      factRef,
-      edges,
-      links,
-      endReason,
-      ciWaitUntil: ciWaitUntil?.toISOString() ?? null,
-    };
+    const { item_id: itemId } = row;
+    if (!validateId(itemId)) throw new Error("Invalid item");
+    return { itemId, item: decodeItem(row) };
   },
 );
 export const saveItem = declare<
@@ -210,6 +217,7 @@ export const outputs = declare<[string], Output>(
 );
 
 export interface TraversalRun {
+  readonly itemId: string;
   readonly runId: RunId;
   readonly assignmentId: AssignmentId;
   /** The state of the run machine. */
@@ -217,22 +225,26 @@ export interface TraversalRun {
   /** The commit that the run's stored change summary is of. Null for a run that committed no change. */
   readonly headRevision: string | null;
 }
-/** The last run of each assignment is the one that began last, whether it took a turn or not. */
-export const traversalRuns = declare<[string, string], TraversalRun>(
+/**
+ * The runs of one traversal of each named item: the two lists go together. The last run of each assignment is the one
+ * that began last, whether it took a turn or not.
+ */
+export const traversalRuns = declare<[items: readonly string[], traversals: readonly string[]], TraversalRun>(
   "callback",
-  `select r.run_id,r.assignment_id,f.run_state->>'tag' as phase,s.head_revision
+  `select r.item_id,r.run_id,r.assignment_id,f.run_state->>'tag' as phase,s.head_revision
  from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
  left join public.visible_change_summaries s on (s.project_id,s.item_id,s.head_revision)=(r.project_id,r.item_id,r.head_revision)
- where r.item_id=$1 and r.traversal_id=$2
+ where (r.item_id,r.traversal_id) in (select * from unnest($1::varchar[],$2::varchar[]))
  order by r.assignment_id,public.run_began_at(r.run_id),r.run_id`,
-  ({ run_id: runId, assignment_id: assignmentId, phase, head_revision: headRevision }) => {
+  ({ item_id: itemId, run_id: runId, assignment_id: assignmentId, phase, head_revision: headRevision }) => {
     if (
+      !validateId(itemId) ||
       !validateRunId(runId) ||
       !validateAssignmentId(assignmentId) ||
       typeof phase !== "string" ||
       (headRevision !== null && !validateId(headRevision))
     )
       throw new Error("Invalid stored run");
-    return { runId, assignmentId, phase, headRevision };
+    return { itemId, runId, assignmentId, phase, headRevision };
   },
 );

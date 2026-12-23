@@ -360,6 +360,76 @@ test("a cancelled item waits for no slot", async (t) => {
   assert.deepEqual(await owner.getWorkProgress(item.itemId), item.nothing);
 });
 
+// Why: this list is the only way to find an item without its ID. It must miss none, and show nobody else's.
+test("the list pages through every started item, newest first, and only for its own project", async (t) => {
+  const { start, owner, member, stranger, projectId, asOwner } = await setup(t);
+  assert.deepEqual(await owner.listWork(), { projectId, items: [] });
+  const ids: string[] = [];
+  for (const [index, key] of ["EX-1", "EX-2", "EX-5"].entries()) {
+    const id = (await start(`start-${index}`, key)).resultingRef?.id ?? "";
+    ids.unshift(id);
+    // The next ticket can start only after the end of this one.
+    if (index < 2)
+      await asOwner(
+        `insert into public.items_projection values ($1,$2,'task','failed',0,'{"variant":"stable"}','manifest','[]',1,'origin','ci_failed')`,
+        [projectId, id],
+      );
+  }
+  // A second start of a ticket at work is stored, but it is no item of its own.
+  assert.equal((await start("again", "EX-5")).resultingRef?.kind, "running_item");
+  // Starts of one moment keep their places, too.
+  await asOwner("update public.intakes set received_at=$2 where project_id=$1 and item_id<>$3", [
+    projectId,
+    now,
+    ids[0],
+  ]);
+
+  const { items, next } = await member.listWork();
+  assert.equal(next, undefined);
+  assert.deepEqual([items[0]?.status.itemId, items.length], [ids[0], 3]);
+  assert.deepEqual(new Set(items.map(({ status }) => status.itemId)), new Set(ids));
+  assert.deepEqual(
+    [items[0]?.ticket.key, items[0]?.ticket.title, items[0]?.ticket.labels.untrusted],
+    ["EX-5", "Title", true],
+  );
+  assert.deepEqual(
+    items.map(({ status }) => status.status),
+    ["received", "failed", "failed"],
+  );
+  for (const { status, reason, progress } of items) {
+    assert.deepEqual(status, await owner.getWorkStatus(status.itemId));
+    assert.deepEqual(reason, await owner.getWorkReason(status.itemId));
+    assert.deepEqual(progress, await owner.getWorkProgress(status.itemId));
+  }
+
+  let cursor: string | undefined;
+  for (const [index, item] of items.entries()) {
+    const page = await owner.listWork({ limit: 1, ...(cursor !== undefined && { cursor }) });
+    assert.deepEqual(page.items, [item]);
+    assert.equal(page.next !== undefined, index < items.length - 1);
+    cursor = page.next ?? cursor;
+  }
+
+  // Someone with rights in another project sees only that one, and a cursor of this one means nothing there.
+  const other = await setup(t);
+  await other.start("elsewhere");
+  const elsewhere = await other.owner.listWork();
+  assert.equal(elsewhere.items.length, 1);
+  assert.ok(!ids.includes(elsewhere.items[0]?.status.itemId ?? ""));
+  assert.deepEqual(await owner.listWork(), { projectId, items });
+  assert.ok(cursor);
+  await assert.rejects(other.owner.listWork({ cursor }), problem("invalid_request"));
+
+  // An item from before titles were kept still has its place.
+  await asOwner("update public.intakes set ticket=ticket-'title' where project_id=$1", [projectId]);
+  assert.equal((await owner.listWork({ limit: 1 })).items[0]?.ticket.title, undefined);
+  await assert.rejects(stranger.listWork(), problem("access_denied"));
+  const encoded = (text: string) => Buffer.from(text).toString("base64url");
+  // The last one decodes to a good item ID all the same.
+  for (const wrong of [encoded("item-none"), encoded("\0"), `${cursor}A`])
+    await assert.rejects(owner.listWork({ cursor: wrong }), problem("invalid_request"));
+});
+
 /** One item whose workflow no longer answers, and the owner's cancels of it. */
 async function lostItem(t: TestContext) {
   const project = await setup(t);

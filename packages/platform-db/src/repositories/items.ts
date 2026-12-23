@@ -53,21 +53,46 @@ export async function readStageOutputs(ctx: ProjectContext, itemId: string) {
 /** One read of an item: its state and since when, the intake that made it and the runs of its current traversal. */
 export async function readWork(ctx: ProjectContext, itemId: string) {
   if (!validateId(itemId)) throw new Error("Invalid item");
-  return repository(ctx).run(async (tx) => {
-    const intake = await intakeOf(tx, itemId);
-    const [item] = await tx.query(sql.item, itemId);
-    if (!item && !intake) return undefined;
-    const traversal = item?.route.at(-1);
-    const runs = traversal ? await tx.query(sql.traversalRuns, itemId, traversal.traversalId) : [];
-    const [movedAt] = item ? await tx.query(sql.factTime, item.factRef) : [];
-    return {
-      ...(item && { item }),
-      ...(movedAt && { movedAt }),
-      ...(intake && { intake }),
-      ...(traversal && { traversal }),
-      runs,
-    };
+  return repository(ctx).run((tx) => workOf(tx, itemId));
+}
+type Intake = Awaited<ReturnType<typeof intakeOf>>;
+export async function workOf(tx: Tx, itemId: string) {
+  const work = (await worksOf(tx, new Map([[itemId, await intakeOf(tx, itemId)]]))).get(itemId);
+  return work?.item || work?.intake ? work : undefined;
+}
+/** The same for many items, whose intakes are read already. The number of queries doesn't grow with them. */
+export async function worksOf(tx: Tx, intakes: ReadonlyMap<string, Intake>) {
+  const items = new Map((await tx.query(sql.itemsOf, [...intakes.keys()])).map(({ itemId, item }) => [itemId, item]));
+  const current = [...items].flatMap(([itemId, { route }]) => {
+    const traversal = route.at(-1);
+    return traversal ? [[itemId, traversal] as const] : [];
   });
+  const traversals = new Map(current);
+  const ids = current.map(([, { traversalId }]) => traversalId);
+  const runs = Map.groupBy(
+    current.length ? await tx.query(sql.traversalRuns, [...traversals.keys()], ids) : [],
+    ({ itemId }) => itemId,
+  );
+  const facts = [...items.values()].map(({ factRef }) => factRef);
+  const times = new Map(
+    (facts.length ? await tx.query(sql.factTimes, facts) : []).map(({ factRef, at }) => [factRef, at]),
+  );
+  return new Map(
+    [...intakes].map(([itemId, intake]) => {
+      const [item, traversal] = [items.get(itemId), traversals.get(itemId)];
+      const movedAt = item && times.get(item.factRef);
+      return [
+        itemId,
+        {
+          ...(item && { item }),
+          ...(movedAt && { movedAt }),
+          ...(intake && { intake }),
+          ...(traversal && { traversal }),
+          runs: runs.get(itemId) ?? [],
+        },
+      ];
+    }),
+  );
 }
 
 /** The write of an item's state within a transaction that holds the label lock. */

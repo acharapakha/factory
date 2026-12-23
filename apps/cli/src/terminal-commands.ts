@@ -5,35 +5,13 @@ import type { Client, createCommands } from "./commands.ts";
 import { diffVerb, READ_CHANGE } from "./diff-verb.ts";
 import type { Outcome, Verb } from "./index.ts";
 import { startVerb } from "./intake.ts";
+import { listVerb } from "./list-verb.ts";
+import { openApprovals } from "./open-approvals.ts";
 import { commandLine, PROGRAM } from "./program.ts";
 import { digest, ID } from "./receipt-store.ts";
-import { type OpenApproval, type Progress, type Reason, workText } from "./status-text.ts";
+import { type Progress, type Reason, workText } from "./status-text.ts";
 
 type Commands = ReturnType<typeof createCommands>;
-
-/** The approvals the item waits for now. Null when that can't be said for sure. */
-async function waitingApprovals(
-  client: Client,
-  itemId: string,
-  call: Parameters<Client["getInbox"]>[1],
-): Promise<OpenApproval[] | null> {
-  try {
-    const { entries, next } = await client.getInbox({ state: "open", limit: 100 }, call);
-    const open = entries.flatMap(({ thread, createdAt, body: { value } }) =>
-      thread?.itemId === itemId &&
-      value.variant === "inline" &&
-      value.data.variant === "approval" &&
-      value.data.view.state === "pending"
-        ? [{ approvalId: value.data.view.scope.approvalId, createdAt }]
-        : [],
-    );
-    // More pages may hold more of them.
-    return open.length === 0 && next !== undefined ? null : open;
-  } catch (error) {
-    if (error instanceof ApiError) return null;
-    throw error;
-  }
-}
 
 /** The item of an approval that was just decided. The decision stands, so a failed read only leaves the item unnamed. */
 async function itemOfApproval(client: Client, approvalId: string, call: Parameters<Client["getInbox"]>[1]) {
@@ -317,6 +295,7 @@ function cancelVerb(commands: Commands): Verb {
 export function terminalVerbs(commands: Commands): readonly Verb[] {
   return [
     startVerb(commands),
+    listVerb(commands),
     {
       name: "status",
       summary: "Show progress on <item>.",
@@ -324,7 +303,8 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
         const [id] = args;
         if (args.length !== 1 || id === undefined || !ID.test(id))
           return { status: "usage", message: `use ${PROGRAM} status <item>` };
-        return commands.read(project, ["GetWorkStatus"], async ({ client, operations }, call) => {
+        return commands.read(project, ["GetWorkStatus"], async (scope, call) => {
+          const { client, operations } = scope;
           let work = await client.getWorkStatus(id, call);
           let reason: Partial<Reason> = {};
           let progress: Partial<Progress> = {};
@@ -347,7 +327,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
               if (tries === 3) return { status: "refused", code: "request_failed" };
             }
           }
-          const approvals = operations.includes("GetInbox") ? await waitingApprovals(client, id, call) : null;
+          const approvals = (await openApprovals(scope, call))(id);
           return {
             status: "ok",
             data: {

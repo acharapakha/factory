@@ -145,6 +145,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "issueSettingsChallenge",
     "listHumanSteps",
     "listLeases",
+    "listWork",
     "pauseWork",
     "prepareEnrollment",
     "registerResource",

@@ -1287,6 +1287,7 @@ const schema44 = {
     "IssueSettingsChallenge",
     "ListHumanSteps",
     "ListLeases",
+    "ListWork",
     "PauseWork",
     "PrepareEnrollment",
     "RegisterResource",

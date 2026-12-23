@@ -1,0 +1,41 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "items": [
+      {
+        "ticket": {
+          "key": "EX-2",
+          "title": "Add a health check"
+        },
+        "startedAt": "2026-01-02T03:04:05.000Z",
+        "status": {
+          "projectId": "proj-1",
+          "itemId": "item-2",
+          "revision": "1",
+          "status": "running",
+          "tasks": {
+            "variant": "unknown"
+          },
+          "openSteers": {
+            "variant": "unknown"
+          },
+          "spend": {
+            "variant": "unknown"
+          }
+        },
+        "reason": {
+          "projectId": "proj-1",
+          "itemId": "item-2"
+        },
+        "progress": {
+          "projectId": "proj-1",
+          "itemId": "item-2",
+          "pullRequest": {
+            "variant": "none"
+          }
+        }
+      }
+    ]
+  },
+  "rejectedBy": "schema"
+}
