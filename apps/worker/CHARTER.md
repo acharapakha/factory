@@ -76,6 +76,8 @@ A lost database is tried again. After a minute the worker ends with that reason.
 - No setting names the required checks. The merge needs every check to be green, and at least one.
 - Nobody says who belongs to the project or which runners are closed, so the broker takes neither as safe.
 - An open item stays with the build it started on.
+- Nothing revokes a release or starts a successor. A run that names such a cause is refused.
+- A run that waits for a slot doesn't show in the item's status. A run that ends at a plan limit nobody can read counts as a failed one, so its item ends as `task_failed_after_retries`. Only the run's history in Temporal names `quota_unreadable`.
 
 ## State
 

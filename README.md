@@ -61,16 +61,7 @@ The defaults need no setup. Once it is up: Temporal UI at <http://localhost:8080
 
 ## Start the factory
 
-`pnpm factory:up` starts everything on this machine and stops it on Ctrl-C: the local stack, the database migration, the API on `127.0.0.1:8090`, the proxy's container, the worker and the runner, one after another. It first says everything that is missing. When one program ends by itself, all of them stop and the last line says which one and why.
-
-- `pnpm factory:secrets` makes the private folders in `~/.factory` (mode `0700`), prints where the secrets are and how to set up your approval code. Run that second command yourself, in your own terminal: its output is secret.
-- `FACTORY_PROJECTS` names the project. This version runs one, and refuses a second. Without one, only the stack, the migration and the API start.
-- With a project, `FACTORY_PROFILE_ID`, `FACTORY_CLAUDE_MODEL` and `FACTORY_CLAUDE_EFFORT` must be what the project was set up with. The Claude program is the `claude` of your `PATH`. It updates itself: after an update, start the factory again. The sandbox image is `sandbox-base:local` unless `FACTORY_SANDBOX_IMAGE` names one by digest. Each start checks the program with two short calls to the real model.
-- Write the e-mail address of the Claude account that this machine is logged in with into `~/.factory/runner/account` (mode `0600`). It is never shown, and no output of an agent may contain it.
-- `FACTORY_ALLOWED_HOSTS` lists the hosts that sandboxes may reach through the proxy, separated by commas. Without it they reach none.
-- **The worker doesn't start yet:** some activities that the workflows call are still missing, and it names them.
-- A stack that already ran keeps running afterwards. Otherwise it is taken down, and its data stays.
-- After a crash of `factory:up` itself, the next start names what is still running and how to stop it. It stops nothing by itself.
+`pnpm factory:up` starts everything on this machine and stops it on Ctrl-C. It first says everything that is missing. [The page for the first start](deploy/local/README.md) has the four steps, what each prints and what to do for each message.
 
 Skills and the tools they call live in [acharapakha/skills](https://github.com/acharapakha/skills).
 

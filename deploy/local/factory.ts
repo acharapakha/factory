@@ -489,8 +489,8 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
   if (docker && !image)
     missing.push(
       built === undefined
-        ? "There is no image sandbox-base:local. Run: images/build.sh"
-        : "Docker gives images built here no digest. Turn on its containerd image store and run: images/build.sh",
+        ? "There is no image sandbox-base:local. Run: images/build.sh sandbox-base"
+        : "Docker gives images built here no digest. Turn on its containerd image store and run: images/build.sh sandbox-base",
     );
   const endpoint = ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"];
   const dockerSocket = /^unix:\/\/(\/.*)$/.exec((await ask("docker", endpoint, forDocker(env))) ?? "")?.[1];
@@ -501,7 +501,8 @@ async function lookAtMachine(at: Places, env: NodeJS.ProcessEnv, docker: boolean
       .map((folder) => join(folder, name))
       .find((path) => isAbsolute(path) && existsSync(path));
   const claudeProgram = installed("claude");
-  if (!claudeProgram) missing.push("The Claude program is not installed.");
+  if (!claudeProgram)
+    missing.push("The Claude program is not installed. Install Claude Code, run claude and enter /login");
   if (!installed("gh")) missing.push("GitHub's program gh is not installed. Install it and run: gh auth login");
   const plugin = env.FACTORY_LINEAR_PLUGIN ?? linearPlugin(env.HOME ?? homedir());
   if (!plugin) missing.push("No Claude plugin brings Linear. Install one with Linear's server in Claude Code.");

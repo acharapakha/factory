@@ -32,8 +32,8 @@ Owns host-runner process startup, the check of its environment, and binding host
 
 - **Environment:** the runner starts only when every variable is on its allowlist: the settings above and what a plain login shell sets. Any other name is refused and named, never its value. Start it with a clean environment (`env -i`). A package-manager script adds variables of its own, so there is no `start` script.
 - **Activities:** the session host's. The runner refuses to start when an activity that the contracts place on a host has no answer.
-- **The check of the Claude program** runs at each start, before any work is taken. A pass is kept in memory only, so a restart checks again, also with the same program. Without a pass the runner stops. The program updates itself, so its digest must still be the checked one and the one of the project's release directly before each start. A difference refuses the run and says to start the factory again.
-- **Live questions:** the runner asks the API whether a run is still the live one, what a lost attempt was told to run, what a push must respect and which messages a turn staged. Before a turn it compares the whole execution with the stored one. Without an answer the host doesn't go on. Everything else it reads from the project's file store, where it also puts a change's summary and diff.
+- **The check of the Claude program** runs at each start, before any work is taken. A pass is kept in memory only, so a restart checks again, also with the same program. Without a pass the runner stops. The program updates itself, so its digest must still be the checked one and the one of the project's release directly before each start. A difference refuses the run and says to start the factory again. Without a pass, the last line says what the owner can do.
+- **Live questions:** the runner asks the API whether a run is still the live one, what a lost attempt was told to run, what a push must respect which messages a turn staged, and which runs belong to ended items. Before a turn it compares the whole execution with the stored one. Without an answer the host doesn't go on. Everything else it reads from the project's file store, where it also puts a change's summary and diff.
 - **Values no output may contain:** the run's token and its digest, the runner's key and the account's address. A sandbox gets no secret, so there is none to read or to look for. The general scanner looks for the rest.
 - When every worker is connected, the process prints `Runner ready for <project IDs> on host <host ID>`.
 
@@ -50,8 +50,9 @@ Owns host-runner process startup, the check of its environment, and binding host
 
 `scripts/runner-session.live.ts` runs one turn on real containers.
 
+- **Limits:** nothing records masked paths, contract tests, amended tests or exploratory branches yet, so the check of a push gets empty lists for them. The protected paths are always checked.
 - **Limit:** activities get no Temporal client, which guards against mistakes and is no security boundary. The runner's process holds a connection to Temporal. A Temporal server without authorization, such as the local one, lets any process that reaches it use every namespace. Only authorization at the server can close that.
 
 ## State
 
-The session host's files, and beside them `outputs` (clean transcripts), `quarantine` (withheld output) and `usage` (tokens per turn). Only this user can read them. Nothing removes them yet.
+The session host's files, and beside them `outputs` (clean transcripts), `quarantine` (withheld output) and `usage` (tokens per turn). Only this user can read them. At its start and then every hour the runner removes the Git mirrors of ended items. A stopping item keeps its mirrors. **Limit:** nothing removes the journals, `outputs`, `quarantine` and `usage` yet.
