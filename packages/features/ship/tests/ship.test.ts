@@ -8,6 +8,7 @@ import {
   verifyApprovalScopeDigest,
   verifyStepScopeDigest,
 } from "@acharapakha/factory-contracts/digest";
+import { type ShipSnapshot, takenBack } from "../src/activities/index.ts";
 import { base, completed, fixture, head, merged, Store, stage } from "./fixture.ts";
 
 // Why: replay must not publish twice and rework must not inherit an old approval.
@@ -361,6 +362,8 @@ test("classifies both halves of a rename using policy and scope globs", async ()
     deletions: 1,
     binary: false,
   });
+  assert.ok(snapshot.critical);
+  snapshot.critical.files = snapshot.summary.files.map(({ path }) => ({ path, change: "changed" }));
   const result = await assess();
   assert.partialDeepStrictEqual(result, { variant: "failed", reasonCode: "out_of_scope" });
   const findings = store.records.get(result.assessmentRef)?.assessment.findings;
@@ -398,13 +401,35 @@ test("a gate that can't read the host just now gives no verdict", async () => {
     [false, { headIncludesBase: late }],
     [false, { ref_state: late }],
     [true, { checks_on_head: late }],
+    [true, { checks_on_head: { status: "unknown", reason: "unverified_404" } }],
   ] as const) {
     const { store, snapshot, assess } = await fixture();
     assert.ok(snapshot.operation);
-    if (diagnosis) Object.assign(snapshot.operation, { state: "needs_owner", mergeDenied: true });
+    if (diagnosis) {
+      Object.assign(snapshot.operation, { state: "needs_owner", mergeDenied: true });
+      store.live = { ...store.live, ref_state: { status: "known", state: "present", sha: head } };
+    }
     store.live = { ...store.live, ...facts };
     await assert.rejects(assess(), { code: "host_unreadable", nonRetryable: true });
     assert.equal(store.records.size, 0);
+  }
+});
+
+// Why: on a branch that is gone or moved the checks never come. Waiting for them would hide what happened for hours.
+test("a branch or base that moved is reported, whether or not the checks can be read", async () => {
+  const known = { status: "known", state: "present", sha: head } as const;
+  for (const reason of ["unverified_404", "timeout", "missing_permission"] as const) {
+    for (const facts of [
+      { ref_state: { status: "known", state: "absent" } },
+      { ref_state: { ...known, sha: merged }, headIncludesBase: { status: "unknown", reason } },
+      { ref_state: known, base_ref: { ...known, sha: merged } },
+    ] as const) {
+      const { store, snapshot, assess } = await fixture();
+      assert.ok(snapshot.operation);
+      Object.assign(snapshot.operation, { state: "needs_owner", mergeDenied: true });
+      store.live = { ...store.live, checks_on_head: { status: "unknown", reason }, ...facts };
+      assert.partialDeepStrictEqual(await assess(), { variant: "failed", reasonCode: "head_moved" }, reason);
+    }
   }
 });
 
@@ -744,9 +769,103 @@ test("migration and SQL paths are one-way by default", async () => {
   assert.ok(snapshot.summary);
   const paths = ["src/migrations/change.ts", "src/schema.sql"];
   snapshot.summary.files = paths.map((path) => ({ path, status: "added", additions: 1, deletions: 0, binary: false }));
+  assert.ok(snapshot.critical);
+  snapshot.critical.files = paths.map((path) => ({ path, change: "added" }));
   const result = await assess();
   assert.equal(result.variant, "owner_required");
   const record = store.records.get(result.assessmentRef)?.assessment;
   assert.deepEqual(record?.findings.find((f) => f.code === "one_way_door")?.subjects, paths);
   assert.equal(record?.questions.find((q) => q.question === "reversibility")?.answer, "one_way");
+});
+
+// Why: an agent may approve what isn't critical, so the approval must cover the very mark that said so.
+test("the mark is stored with the assessment and is part of what the approval covers", async () => {
+  const { snapshot, assess, store } = await fixture();
+  const { evidence } = snapshot;
+  snapshot.evidence = evidence.map((item) => ({
+    ...item,
+    ref: { ...item.ref, labels: { ...item.ref.labels, sensitive: false, sSources: [] } },
+  }));
+  const marked = async () => {
+    const verdict = await assess();
+    assert.equal(verdict.variant, "owner_required");
+    const record = store.records.get(verdict.assessmentRef);
+    assert.ok(record?.mark && record.bundle);
+    const item = record.bundle.items.find(({ ref }) => ref.kind === "critical_mark");
+    assert.equal(item?.digest, digest(JSON.parse(JSON.stringify(record.mark))));
+    assert.ok(item && verdict.approvalScope.evidenceRefs.includes(item.ref.id));
+    assert.equal(verdict.approvalScope.evidenceDigest, digest(JSON.parse(JSON.stringify(record.bundle))));
+    return record.mark.hits.map(({ rule }) => rule);
+  };
+  assert.deepEqual(await marked(), []);
+  assert.ok(snapshot.critical && snapshot.policy);
+  const { critical, policy } = snapshot;
+  const changes: [Partial<ShipSnapshot>, string][] = [
+    [{ critical: { ...critical, paths: ["src/**"] } }, "project_path"],
+    [{ policy: { ...policy, oneWayPaths: ["src/**"] } }, "project_path"],
+    [{ critical: { ...critical, files: [...critical.files, { path: "a.sql", change: "added" }] } }, "stored_data"],
+    [{ critical: { ...critical, ownSources: [] } }, "open_finding"],
+    [{ critical: { ...critical, ticketNamed: ["title: x"] } }, "private_text"],
+    [{ critical: { ...critical, takenBack: true } }, "taken_back"],
+    // The change itself is not private, but the evidence is.
+    [{ evidence }, "private_text"],
+  ];
+  for (const [change, rule] of changes) {
+    store.snapshot = { ...snapshot, ...change };
+    assert.deepEqual(await marked(), [rule]);
+  }
+});
+
+// Why: a file that the rules never saw would pass as harmless.
+test("a change whose files were not all judged gets no approval", async () => {
+  const { snapshot, assess, store } = await fixture();
+  assert.ok(snapshot.critical);
+  for (const critical of [null, { ...snapshot.critical, files: [] }]) {
+    store.snapshot = { ...snapshot, critical };
+    const verdict = await assess();
+    assert.equal(verdict.variant, "failed");
+    assert.deepEqual(store.records.get(verdict.assessmentRef)?.assessment.findings[0]?.subjects, ["changedFiles"]);
+  }
+});
+
+// Why: a no of the owner must reach every later approval of the change. When a mark on the way is lost, nobody can tell.
+test("an earlier no is passed on, and a mark that can't be trusted leaves it unknown", async () => {
+  const { store, assess } = await fixture();
+  const verdict = await assess();
+  const record = store.records.get(verdict.assessmentRef);
+  assert.ok(verdict.variant === "owner_required" && record?.bundle && record.mark);
+  const { approvalScope: scope } = verdict;
+  const { bundle } = record;
+  const after = (
+    mark: unknown,
+    covered: unknown = mark,
+    state: object = { tag: "voided", cause: "digest_changed" },
+    more: readonly object[] = [],
+  ) => {
+    const items = bundle.items.map((item) =>
+      item.ref.kind === "critical_mark"
+        ? { ...item, digest: digest(JSON.parse(JSON.stringify(covered ?? null))) }
+        : item,
+    );
+    const approval = Object.assign(Object.create(null), {
+      state: { ...state, scope },
+      bundle: { ...bundle, items: [...items, ...more] },
+    });
+    return takenBack({ approval: async () => approval, shipRecords: async () => [{ mark }] }, scope.approvalId);
+  };
+  const none = { hits: [] };
+  const no = { hits: [{ rule: "taken_back", reason: "No.", subjects: ["An earlier answer"], subjectCount: 1 }] };
+  assert.equal(await after(none), false);
+  assert.equal(await after(no), true);
+  assert.equal(await after(none, none, { tag: "denied" }), true);
+  // Evidence that names two marks is damaged, and either could be the right one.
+  const second = { variant: "other", digest: digest(no), ref: { kind: "critical_mark", id: "second" } };
+  for (const lost of [
+    after(undefined),
+    after({ hits: "none" }),
+    after(none, no),
+    after(none, none, undefined, [second]),
+  ])
+    assert.equal(await lost, "unknown");
+  assert.equal(await takenBack({ approval: async () => null, shipRecords: async () => [] }, "gone"), "unknown");
 });

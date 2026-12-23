@@ -17,7 +17,17 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { accountProblem, type Machine, places, plan, prepare, readProject, readStack, stackState } from "../factory.ts";
+import {
+  accountProblem,
+  type Machine,
+  places,
+  plan,
+  prepare,
+  readBuild,
+  readProject,
+  readStack,
+  stackState,
+} from "../factory.ts";
 import { type Program, type Supervision, supervise } from "../supervisor.ts";
 
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
@@ -30,6 +40,7 @@ const machine: Machine = {
     model: "a-model",
     effort: "high",
     approvalCode: false,
+    criticalPaths: [],
   },
   build: "build-1",
   linearPlugin: "/plugin",
@@ -351,6 +362,8 @@ test("only the setup gets the owner's login, and the programs agree on what the 
   const env = (name: string) => programs.find((program) => program.name === name)?.env ?? {};
   for (const name of ["FACTORY_HOST_ID", "FACTORY_SANDBOX_IMAGE", "FACTORY_DATA_ROOT"])
     assert.equal(new Set(["project setup", "worker", "runner"].map((program) => env(program)[name])).size, 1, name);
+  // The runner stores there what the API shows before an approval.
+  assert.equal(env("API").FACTORY_DATA_ROOT, env("runner").FACTORY_DATA_ROOT);
   assert.equal(env("worker").FACTORY_WORKFLOW_BUILD, "build-1");
   assert.equal(env("project setup").FACTORY_WORKFLOW_BUILD, "build-1");
   assert.equal(env("runner").FACTORY_CLAUDE_MODEL, "a-model");
@@ -420,7 +433,7 @@ test("the project file gives the runner's settings, and a missing line is named"
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8");
   const write = (text: string) => writeFileSync(join(user, "project.yaml"), text);
   write(example);
-  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 21, /);
+  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 25, /);
   write(
     example
       .replace("<uuid>", PROJECT)
@@ -469,6 +482,35 @@ test("only the owner's own line switches the approval code off, and the API gets
     'approvalCode: "true"',
   ])
     assert.match(String(read(line)), /approvalCode: true or approvalCode: false/, line);
+});
+
+// Why: a line that is read wrongly would protect nothing, and nobody would notice.
+test("the project file's critical paths reach the worker only, and a wrong line stops the start", (t) => {
+  const user = home(t);
+  const at = { ...places(user), home: user };
+  const read = (line: string) => {
+    const lines = [`projectId: ${PROJECT}`, "profileId: main", "model: a-model", "effort: high", "approvalCode: false"];
+    writeFileSync(join(user, "project.yaml"), [...lines, line, ""].join("\n"));
+    return readProject(at);
+  };
+  for (const [line, paths] of [
+    ["", []],
+    ['criticalPaths: ["infra/**", "a#b"] # mine', ["infra/**", "a#b"]],
+    ['"criticalPaths": ["infra/**"]', ["infra/**"]],
+    ['criticalPaths:\n  - "infra/**"\n  - src', ["infra/**", "src"]],
+  ] as const) {
+    const project = read(line);
+    assert.ok(!Array.isArray(project), line);
+    const programs = plan(places(user), readStack(config), { ...machine, project }, {}, { stackRuns: true, token: "" });
+    const told = programs.flatMap(({ name, env }) =>
+      env.FACTORY_CRITICAL_PATHS === undefined ? [] : [[name, JSON.parse(env.FACTORY_CRITICAL_PATHS)]],
+    );
+    assert.deepEqual(told, [["worker", paths]]);
+  }
+  for (const line of ["criticalPaths:", "criticalPaths: infra", "criticalPaths: [1]", 'criticalPaths: [""]'])
+    assert.match(String(read(line)), /criticalPaths as a list/, line);
+  for (const line of ['criticalPaths:["infra"]', "criticalPaths: []\ncriticalPaths: [a]"])
+    assert.match(String(read(line)), /can't be read: see line/, line);
 });
 
 // Why: whoever wants no code must get through without an authenticator, and whoever wants one must hear at once that it
@@ -623,4 +665,58 @@ test("the secrets command makes a private folder, prints its place and enrols no
   symlinkSync(join(user, ".factory"), join(other, ".factory"));
   rmSync(secrets);
   assert.match(factory("secrets", other).stderr, /not a link/);
+});
+
+// Why: an open ticket stays with the build it started on. A new file is new code, so it must not pass for the same build.
+test("the build's name changes with every file that Git doesn't ignore, and only then", async (t) => {
+  const folder = home(t);
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", folder, "-c", "user.name=x", "-c", "user.email=x@example.com", ...args]);
+  const write = (name: string, text: string) => writeFileSync(join(folder, name), text);
+  const build = () => readBuild(process.env, folder);
+  git("init", "--quiet");
+  write(".gitignore", "*.log\n");
+  write("code.ts", "1");
+  git("add", ".");
+  git("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "x");
+
+  const clean = await build();
+  assert.match(clean ?? "", /^[0-9a-f]{12}$/);
+  write("run.log", "ignored");
+  assert.equal(await build(), clean);
+
+  const seen = [clean];
+  const isNew = async () => {
+    const now = await build();
+    assert.match(now ?? "", /^[0-9a-f]{12}-[0-9a-f]{12}$/);
+    assert.ok(!seen.includes(now));
+    assert.equal(await build(), now);
+    seen.push(now);
+  };
+  write("new.ts", "1");
+  await isNew();
+  write("new.ts", "2");
+  await isNew();
+  rmSync(join(folder, "new.ts"));
+  write("other name.ts", "2");
+  await isNew();
+  write("code.ts", "2");
+  await isNew();
+  write("code.ts", "1");
+  rmSync(join(folder, "other name.ts"));
+  assert.equal(await build(), clean);
+  // A link names what runs, also when it leads nowhere. A file that holds the same words is something else.
+  symlinkSync("nowhere", join(folder, "link.ts"));
+  await isNew();
+  rmSync(join(folder, "link.ts"));
+  write("link.ts", "nowhere");
+  await isNew();
+  chmodSync(join(folder, "link.ts"), 0o755);
+  await isNew();
+  rmSync(join(folder, "link.ts"));
+  // Git lists this name first, and it begins with a space.
+  write(" first.ts", "1");
+  await isNew();
+  write(" first.ts", "2");
+  await isNew();
 });

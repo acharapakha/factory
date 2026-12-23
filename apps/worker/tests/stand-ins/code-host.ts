@@ -120,7 +120,7 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
       if (now) remote.pending[sha] = now - 1;
       return now;
     });
-    if (left === undefined) return { status: "unknown", reason: "upstream_error" };
+    if (left === undefined) return { status: "unknown", reason: "unverified_404" };
     const runs = left > 0;
     const entries: CheckEntry[] = [
       {

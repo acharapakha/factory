@@ -76,13 +76,17 @@ from the checks when a new run began, so one that is first seen after the 30 min
 was read again before. Once the time is over, the denial names the failed checks in `recoveryRef`. Only what is fully green is merged, and whatever voids the approval still does so at once.
 Once the time stored with the item, `ciWaitUntil`, is over, nothing is sent. That is checked after the reservation, right before the call. The
 use is released and the step is `proposed`. The connector's own last look comes after that and may take two minutes. A merge that is seen to be done is
-adopted all the same, whatever the time or the checks say.
+adopted all the same, whatever the time or the checks say, and whatever became of the settings, the readers or the right to merge: nothing is sent
+for it, and a probe proves it.
 A fact that can't be read says nothing about the target. The step is then `proposed` with `host_unreadable`, whatever
 its action, and the approval stays. A known change of the target voids it at once, whatever else can't be read.
 The approval also falls when a step could start a workflow job that the plan doesn't name. If the plan said that the jobs
 are unknown, only the reach counts.
 The change was made for one commit of the target branch. Once that branch is read to be elsewhere, or gone, the approval
 falls at once, before any step, and the denied step says `base_moved`. Only a target branch that can't be read waits.
+Every other denial of the broker's own has its reason in `recoveryRef`, too: `access_withdrawn` if the item or its caller
+may no longer act, `policy_changed` if the project's settings changed after the approval, and `approval_outdated` if the
+change, its pull request or the approval is no longer as approved. A denial without a reason is the code host's.
 A proposal isn't stored without facts that are only late: the activity ends with `host_unreadable`, and the workflow
 asks again.
 If a write is refused because something couldn't be read before it, because of its checks, or by the host's own rules

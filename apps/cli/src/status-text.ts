@@ -20,6 +20,8 @@ interface Facts {
   readonly approvals: readonly OpenApproval[] | null;
   /** Null when the server can't say it or this login may not see it. */
   readonly usage: Usage | null;
+  /** Whether the server also gives the exact change of an approval. */
+  readonly readable: boolean;
   readonly project: string | undefined;
 }
 /** What happens now, and what comes next or who has to act. */
@@ -281,11 +283,12 @@ function endTold({ work, reason: { endReason }, progress }: Facts): Told | undef
 }
 
 /** The approvals with the commands that decide them. */
-function approvalLines({ approvals, project }: Facts): string[] {
+function approvalLines({ approvals, readable, project }: Facts): string[] {
   if (approvals === null) return ["Approval: Unknown. The inbox can't be read in full, so one may be waiting."];
   return approvals.flatMap(({ approvalId, createdAt }) => [
     `Approval: ${approvalId}`,
     `  Asked for: ${minute(createdAt)}, ${age(createdAt)} ago`,
+    ...(readable ? [`  Read the exact change: ${commandLine(project, "diff", approvalId)}`] : []),
     `  See and approve: ${commandLine(project, "approve", approvalId)}`,
     `  Reject: ${commandLine(project, "reject", approvalId)} "<reason>"`,
   ]);

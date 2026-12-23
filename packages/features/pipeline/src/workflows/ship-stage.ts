@@ -33,7 +33,16 @@ import {
   stepScopeDigest,
   unanswered,
 } from "./decisions.ts";
-import { BASE_MOVED, HOST_UNREADABLE, NOTHING_TO_SHIP, orFailure, orNull } from "./io.ts";
+import {
+  ACCESS_WITHDRAWN,
+  APPROVAL_OUTDATED,
+  BASE_MOVED,
+  HOST_UNREADABLE,
+  NOTHING_TO_SHIP,
+  orFailure,
+  orNull,
+  POLICY_CHANGED,
+} from "./io.ts";
 import type { ItemRun } from "./item-run.ts";
 import { type EndReason, reported } from "./reasons.ts";
 
@@ -312,7 +321,11 @@ async function dispatchAll(
           reason: reported(failed),
         });
       }
-      // The broker gave no reason, so the gate is asked what changed since the approval.
+      if (failed === ACCESS_WITHDRAWN || failed === POLICY_CHANGED) {
+        apply(stepId, { type: "final_check_denied" });
+        return leave(run, "denial_stands", escalated(failed, approvalId));
+      }
+      // The gate may know more exactly what changed since the approval.
       const assessed = await assessGate(run, scope, operationKey, approvalId);
       const verdict = assessed === HOST_UNREADABLE ? null : assessed;
       const reason = verdict?.variant === "failed" ? verdict.reasonCode : null;
@@ -323,10 +336,11 @@ async function dispatchAll(
           return leave(run, reason === "ci_failed" ? "ci_failed" : "target_moved", decision.exit);
         }
       }
-      // The assessment found nothing that explains it, so the host's or the project's rules refused it.
+      // The assessment found nothing that explains it. A denial without a reason was the code host's.
       const unexplained = verdict !== null && (reason === null || reason === "inputs_unbound");
       const why = assessed === HOST_UNREADABLE ? "host_unreadable" : (reason ?? "gate_not_assessed");
-      return leave(run, "denial_stands", escalated(unexplained ? "merge_refused" : why, approvalId));
+      const known = failed === APPROVAL_OUTDATED && (verdict === null || unexplained) ? APPROVAL_OUTDATED : undefined;
+      return leave(run, "denial_stands", escalated(known ?? (unexplained ? "merge_refused" : why), approvalId));
     }
     const events = dispatchEvents(receipt, now());
     if (events.length === 0)

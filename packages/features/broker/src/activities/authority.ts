@@ -218,8 +218,10 @@ function changes(op: BrokerOperation, planned: Snapshot, current: Snapshot) {
   return {
     targetPreconditionsMatch: targetFacts(op, planned, current).every((fact) => fact === true),
     digestMatches: current.facts.finalRepresentationDigest === planned.facts.finalRepresentationDigest,
+    // Who reads the repository now says nothing about a merge that is done.
     audienceMatches:
-      current.facts.audience === planned.facts.audience && widerReach(current.destination.reach, reach) === reach,
+      hasMerged(op, planned, current) ||
+      (current.facts.audience === planned.facts.audience && widerReach(current.destination.reach, reach) === reach),
   };
 }
 

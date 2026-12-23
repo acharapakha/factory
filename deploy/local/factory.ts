@@ -11,6 +11,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -20,6 +21,7 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { criticalPathsOf, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -98,6 +100,8 @@ export interface Project {
   readonly effort: string;
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
   readonly approvalCode: boolean;
+  /** Paths whose change always waits for the owner, besides what the factory's own rules find. */
+  readonly criticalPaths: readonly string[];
 }
 /** What a project needs on this machine. */
 export interface Machine {
@@ -143,7 +147,7 @@ export function plan(
   };
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
-  const { projectId, profileId, model, effort, approvalCode } = machine.project;
+  const { projectId, profileId, model, effort, approvalCode, criticalPaths } = machine.project;
   const own = addresses(env);
   const temporal = { TEMPORAL_ADDRESS: `${LOOPBACK}:${stack.temporalPort}`, FACTORY_PROJECTS: projectId };
   // Setup records these, and every other program must be started with the same ones.
@@ -202,6 +206,7 @@ export function plan(
         FACTORY_API_HOST: LOOPBACK,
         FACTORY_API_PORT: String(own.api),
         FACTORY_APPROVAL_CODE: String(approvalCode),
+        FACTORY_DATA_ROOT: data,
         FACTORY_LOGIN_ROOT: logins,
         ...database,
         FACTORY_INSTANCE_ID: INSTANCE_ID,
@@ -248,7 +253,7 @@ export function plan(
       name: "worker",
       command: [node, "apps/worker/src/main.ts"],
       cwd,
-      env: { ...plain, ...database, ...temporal, ...same },
+      env: { ...plain, ...database, ...temporal, ...same, FACTORY_CRITICAL_PATHS: JSON.stringify(criticalPaths) },
       ready: /^Worker ready /,
       // Open tickets of another build wait for that build. The owner can still see and cancel them.
       maySitOut: true,
@@ -360,8 +365,13 @@ export function readProject(at: Places): Project | string[] {
     : "true";
   if (code !== "true" && code !== "false")
     return [`${file} must say approvalCode: true or approvalCode: false. With false a plain yes approves a merge.`];
+  // A line that is read in another way than setup reads it would protect nothing, and nobody would notice.
+  const yaml = readProjectYaml(text);
+  if (!yaml.ok) return [`${file} can't be read: see line ${yaml.error.line}.`];
+  const criticalPaths = criticalPathsOf(yaml.value.doc.toJS());
+  if (!criticalPaths) return [`${file} must give criticalPaths as a list, like this: criticalPaths: ["infra/**"]`];
   return projectId && profileId && model && effort
-    ? { file, projectId, profileId, model, effort, approvalCode: code === "true" }
+    ? { file, projectId, profileId, model, effort, approvalCode: code === "true", criticalPaths }
     : [`${file} needs the lines projectId, profileId, model and effort, each with its value.`];
 }
 
@@ -439,10 +449,10 @@ export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): vo
   writePrivate(join(proxy, "settings.json"), JSON.stringify({ version: 1, runs: [] }), 0o644);
 }
 
-function ask(file: string, args: readonly string[], env: Env): Promise<string | undefined> {
+function ask(file: string, args: readonly string[], env: Env, raw = false): Promise<string | undefined> {
   return new Promise((done) => {
     const options = { env, cwd: join(REPOSITORY, "deploy/local"), timeout: 30_000, maxBuffer: 1 << 24 };
-    execFile(file, args, options, (error, out) => done(error ? undefined : out.trim()));
+    execFile(file, args, options, (error, out) => done(error ? undefined : raw ? out : out.trim()));
   });
 }
 const compose = (env: NodeJS.ProcessEnv, ...args: string[]) => ask("docker", ["compose", ...args], forStack(env));
@@ -524,13 +534,27 @@ function linearPlugin(home: string): string | undefined {
     .find((folder) => existsSync(join(folder, ".claude-plugin/plugin.json")));
 }
 
-/** The commit that runs, with what was changed in it. */
-async function readBuild(env: NodeJS.ProcessEnv): Promise<string | undefined> {
-  const git = (...args: string[]) => ask("git", ["-C", REPOSITORY, ...args], pick(env, PLAIN));
+/** The commit that runs, with what was changed in it or added to it. Files that Git ignores don't count. */
+export async function readBuild(env: NodeJS.ProcessEnv, repository = REPOSITORY): Promise<string | undefined> {
+  const git = (...args: string[]) => ask("git", ["-C", repository, ...args], pick(env, PLAIN));
   const [head, changes] = [await git("rev-parse", "HEAD"), await git("diff", "HEAD")];
-  if (head === undefined || changes === undefined) return undefined;
-  const changed = changes && `-${createHash("sha256").update(changes).digest("hex").slice(0, 12)}`;
-  return `${head.slice(0, 12)}${changed}`;
+  // A name can begin with a space.
+  const list = ["-C", repository, "ls-files", "--others", "--exclude-standard", "-z"];
+  const added = await ask("git", list, pick(env, PLAIN), true);
+  if (head === undefined || changes === undefined || added === undefined) return undefined;
+  const hash = createHash("sha256").update(changes);
+  for (const name of added.split("\0").filter(Boolean)) {
+    const file = join(repository, name);
+    const stats = lstatSync(file, { throwIfNoEntry: false });
+    const [kind, content] = stats?.isFile()
+      ? [stats.mode & 0o100 ? "program" : "file", readFileSync(file)]
+      : stats?.isSymbolicLink()
+        ? ["link", readlinkSync(file)]
+        : ["other", ""];
+    // With its length, so that no content can pass for the next file's name.
+    hash.update(`\0${name}\0${kind}\0${content.length}\0`).update(content);
+  }
+  return `${head.slice(0, 12)}${changes || added ? `-${hash.digest("hex").slice(0, 12)}` : ""}`;
 }
 
 /** Asks the setup command whether the file is well formed, so its rules are written once. */

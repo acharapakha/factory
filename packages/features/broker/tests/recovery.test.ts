@@ -609,3 +609,50 @@ test("the third proved absence goes to the owner", async () => {
   }
   assert.equal(f.sends.length, 1);
 });
+
+// Why: an earlier merge can land after its absence was proved. The owner must not read that nothing was merged, only
+// because the settings changed or the item was paused meanwhile.
+test("a merge that landed late is found, whatever became of the right to merge", async () => {
+  const changes = [
+    { policyRevision: "next" },
+    { revocationClear: false },
+    { access: "acl_deny" },
+    "readers",
+    "refused",
+  ];
+  for (const change of changes) {
+    const f = fixture();
+    const { show, sent } = await dies(f, "merge");
+    f.time.value += 5 * MINUTE;
+    await f.probe("merge", "reconciling");
+    assert.equal(receiptOf(f, "merge"), "proposed");
+    show();
+    if (change === "refused")
+      f.host.mergePr = async () => {
+        mergeLands(f);
+        const error = {
+          kind: "precondition_failed",
+          reason: "host_refused_merge",
+          expected: "a",
+          actual: "b",
+        } as const;
+        return { ok: false, error };
+      };
+    else mergeLands(f);
+    const reader = { accountId: "new", role: "read", affiliation: "outside" } as const;
+    if (change === "readers")
+      f.remote.facts.audience = { status: "known", members: [reader], teams: [], appInstallations: [] };
+    if (typeof change === "object") Object.assign(f.store.access, change);
+    const { receiptState, recoveryRef } = await f.dispatch(f.request("merge"));
+    assert.deepEqual([receiptState, recoveryRef], ["uncertain", undefined]);
+    // Nothing is sent without the right to it.
+    assert.equal(f.sends.length, sent);
+    const found = await f.probe("merge", "reconciling");
+    assert.ok("variant" in found && found.variant === "present_matching");
+    const { operationId } = f.store.op;
+    const by = { variant: "probe", probeEvidenceRef: found.evidenceRef, reconcileAttempt: 1 } as const;
+    await f.api["effect.reconcile.v1"]({ ...by, operationId, stepId: "merge", scope: f.proposal.scope });
+    assert.equal(receiptOf(f, "merge"), "verified");
+    assert.equal(uses(f), "consumed");
+  }
+});

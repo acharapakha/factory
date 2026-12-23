@@ -2,6 +2,7 @@ import {
   type ApprovalEvidenceBundle,
   type ApprovalScope,
   type ApprovalStepScope,
+  type CriticalMark,
   type GateAssessment,
   type GateAssessmentInput,
   type GateVerdict,
@@ -9,11 +10,12 @@ import {
 } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import { assessGate } from "@acharapakha/factory-domain/decisions";
+import { criticalFindings } from "@acharapakha/factory-domain/policy";
 import { type Bound, bind, type GateHost, unknownLabels } from "./bind.ts";
 import { fingerprint, recordId } from "./identity.ts";
 import type { AssessmentRecord, ShipStore } from "./types.ts";
 
-function review(bound: Bound, assessment: GateAssessment) {
+function review(bound: Bound, assessment: GateAssessment, mark: CriticalMark) {
   const { assessmentId, scope } = assessment;
   const { bundle, steps, actor, settingsId, policyVersion } = bound;
   const evidence: ApprovalEvidenceBundle = {
@@ -29,6 +31,18 @@ function review(bound: Bound, assessment: GateAssessment) {
           id: recordId([assessmentId, "review"]),
           labels: bundle.labels,
           schemaId: "urn:factory:ship:GateAssessment:1",
+          provenanceRef: assessmentId,
+        },
+      },
+      {
+        variant: "other",
+        digest: fingerprint(mark),
+        ref: {
+          projectId: scope.projectId,
+          kind: "critical_mark",
+          id: recordId([assessmentId, "mark"]),
+          labels: bundle.labels,
+          schemaId: "urn:factory:ship:CriticalMark:1",
           provenanceRef: assessmentId,
         },
       },
@@ -120,7 +134,12 @@ export async function assess(store: ShipStore, host: GateHost, input: GateAssess
     await commit(store, { assessment, facts, bindingDigest });
     return { variant: "failed", assessmentRef, reasonCode: finding.reasonCode };
   }
-  const { bundle, approvalScope } = review(bound, assessment);
+  const { changes, ...known } = bound.critical;
+  const { findings } = assessment;
+  // The evidence can be private although the change itself is not.
+  const { labels } = bound.bundle;
+  const mark = { hits: [...changes, ...criticalFindings({ ...known, findings, labels })] };
+  const { bundle, approvalScope } = review(bound, assessment, mark);
   await commit(store, {
     assessment: { ...assessment, approvalId: approvalScope.approvalId, scopeDigest: approvalScope.scopeDigest },
     review: assessment,
@@ -128,6 +147,7 @@ export async function assess(store: ShipStore, host: GateHost, input: GateAssess
     bindingDigest,
     bundle,
     approvalScope,
+    mark,
   });
   return { variant: "owner_required", assessmentRef, reasons: finding.reasons, approvalScope };
 }

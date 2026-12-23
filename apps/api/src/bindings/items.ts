@@ -1,3 +1,5 @@
+import { isAbsolute, join } from "node:path";
+import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { approvalBindings } from "./approvals.ts";
 import type { VisibleProjects } from "./capabilities.ts";
 import { commandBindings } from "./commands.ts";
@@ -21,6 +23,8 @@ export async function openItems(env: NodeJS.ProcessEnv, tracker: OpenTracker, ap
   const owner = await logins.owner().catch(() => {
     throw new StartError("The logins in FACTORY_LOGIN_ROOT can't be read");
   });
+  const data = env.FACTORY_DATA_ROOT;
+  if (data !== undefined && !isAbsolute(data)) throw new StartError("FACTORY_DATA_ROOT must be an absolute folder.");
   const source = await projectSource(tracker);
   const { db, close } = await openDatabase(login, 8);
   const bindings = [
@@ -35,6 +39,7 @@ export async function openItems(env: NodeJS.ProcessEnv, tracker: OpenTracker, ap
           owner,
           approvalCode,
           credentials: () => readApprovalCode(env),
+          files: data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") }),
           servingBuild,
         })
       : []),

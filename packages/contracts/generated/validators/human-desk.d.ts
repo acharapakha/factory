@@ -1,6 +1,7 @@
 import type { ErrorObject } from "ajv";
 import type { AnswerAsk } from "../types/human-desk/AnswerAsk.ts";
 import type { ApprovalChallenge } from "../types/human-desk/ApprovalChallenge.ts";
+import type { ApprovalMark } from "../types/human-desk/ApprovalMark.ts";
 import type { ApprovalQuestion } from "../types/human-desk/ApprovalQuestion.ts";
 import type { ApprovalRef } from "../types/human-desk/ApprovalRef.ts";
 import type { ApprovalView } from "../types/human-desk/ApprovalView.ts";
@@ -71,6 +72,7 @@ interface Validator<T> {
 
 export declare const validateAnswerAsk: Validator<AnswerAsk>;
 export declare const validateApprovalChallenge: Validator<ApprovalChallenge>;
+export declare const validateApprovalMark: Validator<ApprovalMark>;
 export declare const validateApprovalQuestion: Validator<ApprovalQuestion>;
 export declare const validateApprovalRef: Validator<ApprovalRef>;
 export declare const validateApprovalView: Validator<ApprovalView>;
