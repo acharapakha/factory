@@ -24,7 +24,7 @@ const run = promisify(execFile);
 const ok = <T>(value: T): AttachViewResult<T> => ({ ok: true, value });
 const fail = (error: AttachViewError): AttachViewResult<never> => ({ ok: false, error });
 const unsafe = () => fail({ kind: "unsafe", reason: "private viewer storage changed or is insecure" });
-const unavailable = () => fail({ kind: "unavailable", reason: "viewer is unavailable" });
+const unavailable = (reason = "viewer is unavailable") => fail({ kind: "unavailable", reason });
 const invalidTerminal = () => fail({ kind: "invalid_terminal", reason: "expected a supported terminal" });
 const unknownView = () => fail({ kind: "unknown_view" });
 const env = {
@@ -459,9 +459,10 @@ export function tmuxAttachView<T, G>({
       if (!live || !safe(storage, watchers.size > 0)) end("revoked");
       else if (!ending) timer = setTimeout(renew, 500);
     }
+    // The client can start late, so only its end or the time limit of a tmux step ends the wait, not a count of looks.
+    let late = false;
     try {
-      for (let attempt = 0; attempt < 20; attempt++) {
-        if (!safe(storage, true) || ending) break;
+      for (const until = Date.now() + timeout; !ending && clients.has(viewer) && safe(storage, true); ) {
         const { stdout } = await run("tmux", ["-S", storage.path, "list-clients", "-F", "#{client_pid}"], {
           env,
           timeout,
@@ -470,14 +471,18 @@ export function tmuxAttachView<T, G>({
           timer = setTimeout(renew, 500);
           return ok(viewer);
         }
+        late = Date.now() >= until;
+        if (late) break;
         await delay(10);
       }
     } catch {
       // The client must be reaped even if the server vanished during attach.
     }
+    const gone = !clients.has(viewer);
     end("lost");
     await ended;
-    return unavailable();
+    if (late) return unavailable("the viewer's client did not attach in time");
+    return unavailable(gone ? "the viewer's client ended before it attached" : undefined);
   }
 
   return {

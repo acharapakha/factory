@@ -270,6 +270,60 @@ test("a failed open after attach leaves the first viewer alone", async (t) => {
   assert.equal(await first.ended, "closed");
 });
 
+/**
+ * Puts a gate before the next viewer client, so it can't attach by itself, and calls `looked` after each look for it.
+ * The clock stands still: only `looked` decides what comes first, however slow the machine is.
+ */
+function holdClient(t: TestContext, looked: (client: ChildProcess, looks: number, release: () => void) => void) {
+  const dir = makeRoot();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const gate = join(dir, "gate");
+  execFileSync("mkfifo", [gate]);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let client: ChildProcess | undefined;
+  let looks = 0;
+  const spawned = (message: unknown) => {
+    const child = typeof message === "object" && message && "process" in message && message.process;
+    assert.ok(child instanceof ChildProcess);
+    const spawn: unknown = Reflect.get(child, "spawn");
+    assert.ok(typeof spawn === "function");
+    Reflect.set(child, "spawn", (options: { file: string; args: string[] }) => {
+      if (!options.args.includes("attach-session")) return spawn.call(child, options);
+      client = child;
+      const args = ["sh", "-c", 'read _ < "$0"; exec "$@"', gate, ...options.args];
+      return spawn.call(child, { ...options, file: "/bin/sh", args });
+    });
+    child.once("close", () => {
+      if (client && child.spawnargs.includes("list-clients")) looked(client, ++looks, () => writeFileSync(gate, "\n"));
+    });
+  };
+  subscribe("child_process", spawned);
+  t.after(() => unsubscribe("child_process", spawned));
+}
+
+// Why: on a busy machine the client can pause before it attaches. How often it was looked for says nothing about it.
+test("a viewer whose client attaches late still opens", async (t) => {
+  const { view, start, watch } = fixture(t);
+  const handle = await start();
+  const watching = await watch();
+  holdClient(t, (_, looks, release) => looks === 25 && release());
+  await view.close(value(await view.open(handle, "grant", watching.terminal)));
+});
+
+// Why: the wait must end, and the reason must tell a slow machine from a client that can't run.
+for (const [what, reason, act] of [
+  ["is not there in time", /did not attach in time/, (t: TestContext) => t.mock.timers.tick(2000)],
+  ["ends", /ended before it attached/, (_: TestContext, client: ChildProcess) => client.kill("SIGKILL")],
+] as const)
+  test(`a viewer whose client ${what} is refused with that reason`, async (t) => {
+    const { view, start, watch } = fixture(t);
+    const handle = await start();
+    const watching = await watch();
+    holdClient(t, (client) => act(t, client));
+    const result = await view.open(handle, "grant", watching.terminal);
+    assert.match(result.ok ? "opened" : JSON.stringify(result.error), reason);
+  });
+
 function suspendRenderer(t: TestContext, root: string) {
   const [server, renderer] = inspect(socket(root), "list-panes", "-F", "#{pid} #{pane_pid}").split(" ").map(Number);
   assert.ok(server && server > 1 && renderer && renderer > 1);
