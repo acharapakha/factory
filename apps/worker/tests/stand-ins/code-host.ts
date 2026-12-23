@@ -1,6 +1,6 @@
 // A stand-in for the code host: a bare repository on disk, and the pull requests and checks in a file next to it.
 // Everything is on disk, so a worker that is killed and started again finds the same remote side. The texts and the
-// declared effects are the GitHub connector's own; its way to the network is cut.
+// declared effects are the GitHub connector's own, except the settle time; its way to the network is cut.
 
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -56,6 +56,11 @@ export type DiskCodeHost = Pick<
 };
 
 const CHECK = "test";
+/**
+ * A write lands here at once or never, so the connector's own minutes would only be waited out. It is longer than the
+ * minute after which a killed worker's step is looked for, so the first look still finds an absence that proves nothing.
+ */
+const SETTLE_TIME = "75s";
 const environment = {
   PATH: process.env.PATH,
   HOME: "/nonexistent",
@@ -181,7 +186,11 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
   return {
     repository,
     writes: () => read().writes,
-    manifest: github.manifest,
+    manifest: () =>
+      github.manifest().map((effect) => ({
+        ...effect,
+        absenceAuthoritativeAfter: effect.absenceAuthoritativeAfter === "never" ? "never" : SETTLE_TIME,
+      })),
     render: github.render,
 
     async liveFacts({ repo: asked, branch, baseBranch = repo.defaultBranch, headSha, prNumber, ...more }) {

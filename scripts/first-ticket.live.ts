@@ -226,7 +226,7 @@ test("a ticket is worked on, approved and merged once, though the runner and the
   assert.equal(existsSync(dying), false, "the worker did not die where it should");
 
   const third = await start();
-  // A write that never left is sent again only when it can't land any more, five minutes after its dispatch.
+  // A write that never left is sent again only when it can't land any more: once the code host's settle time is over.
   await item("the merge", 900_000, third.ended, (text) => /"status":"closed"/.test(text));
   assert.deepEqual(
     writes().map((line) => line.split(" ")[0]),

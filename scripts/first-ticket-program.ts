@@ -16,7 +16,8 @@ import { places, up } from "../deploy/local/factory.ts";
 /** The other side of the network: the repository, its pull requests and the tickets. */
 const outside = process.env.FIRST_TICKET_OUTSIDE ?? "";
 const repo = { owner: "octo", name: "widget", defaultBranch: "main" };
-const host = diskCodeHost({ folder: outside, repo, pendingReads: 2 });
+// One pending reading, since each further one makes the pipeline wait a minute. Its own tests cover that wait.
+const host = diskCodeHost({ folder: outside, repo, pendingReads: 1 });
 
 const git = (...args: string[]) =>
   execFileSync("git", args, {
