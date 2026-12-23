@@ -4,6 +4,7 @@ import {
   type Digest,
   type JournalRef,
   type JournalRequest,
+  type LogicalTurn,
   type TurnExecution,
   type TurnExecutionResult,
   type TurnLoss,
@@ -12,6 +13,7 @@ import {
   validateTurnExecution,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
+import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash, read, replace, requireHost } from "./private.ts";
 
@@ -24,45 +26,59 @@ function seal(record: Found, execution: TurnExecution, summaryDigest?: Digest) {
   if (copy.result?.variant === "completed") copy.result.journalDigest = blank;
   return hash(canonicalJson(JSON.parse(JSON.stringify({ execution, record: copy, summaryDigest }))));
 }
+/** One file for each turn of one attempt. Its name follows from them alone. */
+function nameOf({ projectId, assignmentId, logicalTurnSeq }: LogicalTurn, runId: string, attemptId: string) {
+  const logicalTurn = { projectId, assignmentId, logicalTurnSeq };
+  return `journal-${hash(canonicalJson({ logicalTurn, runId, attemptId })).slice(7)}`;
+}
+/** Whether the record tells of exactly this execution. */
+function tells(record: unknown, execution: TurnExecution): record is Found {
+  const { logicalTurn, fence, batchId, deliveryIds } = execution;
+  return (
+    validateJournalRef(record) &&
+    record.variant === "found" &&
+    validateContract("urn:factory:session:JournalRef:1", record).ok &&
+    (record.result?.variant !== "completed" ||
+      record.result.consumedDeliveryIds.every((id) => deliveryIds.includes(id))) &&
+    record.journalId === nameOf(logicalTurn, fence.runId, fence.attemptId) &&
+    record.batchId === batchId &&
+    isDeepStrictEqual(fence, record.fence) &&
+    isDeepStrictEqual(logicalTurn, record.logicalTurn) &&
+    record.projectId === logicalTurn.projectId &&
+    record.runId === fence.runId
+  );
+}
+/** The record under this name and the execution it was sealed with. A file that isn't whole is refused. */
+async function open(root: string, journalId: string) {
+  const raw = await read(join(root, `${journalId}.json`));
+  if (raw === undefined) return undefined;
+  const data: unknown = JSON.parse(raw);
+  requireHost(
+    data &&
+      typeof data === "object" &&
+      "execution" in data &&
+      validateTurnExecution(data.execution) &&
+      "record" in data &&
+      tells(data.record, data.execution) &&
+      data.record.journalId === journalId,
+    "journal_conflict",
+  );
+  const { execution, record } = data;
+  const summary = "summaryDigest" in data ? data.summaryDigest : undefined;
+  requireHost(summary === undefined || isDigest(summary), "journal_invalid");
+  requireHost(seal(record, execution, summary) === record.digest, "journal_invalid");
+  return { execution, record };
+}
 export function journal(root: string, execution: TurnExecution) {
   const { logicalTurn, fence, batchId } = execution;
   const { projectId } = logicalTurn;
   const { runId, attemptId } = fence;
-  const journalId = `journal-${hash(canonicalJson({ logicalTurn: { ...logicalTurn }, runId, attemptId })).slice(7)}`;
-  const path = join(root, `${journalId}.json`);
+  const journalId = nameOf(logicalTurn, runId, attemptId);
   const base = { variant: "found", logicalTurn, fence, projectId, runId, batchId, journalId } as const;
-  function valid(record: unknown): record is Found {
-    return (
-      validateJournalRef(record) &&
-      record.variant === "found" &&
-      validateContract("urn:factory:session:JournalRef:1", record).ok &&
-      (record.result?.variant !== "completed" ||
-        record.result.consumedDeliveryIds.every((id) => execution.deliveryIds.includes(id))) &&
-      record.journalId === journalId &&
-      record.batchId === batchId &&
-      isDeepStrictEqual(fence, record.fence) &&
-      isDeepStrictEqual(logicalTurn, record.logicalTurn) &&
-      record.projectId === projectId &&
-      record.runId === runId
-    );
-  }
   async function load() {
-    const raw = await read(path);
-    if (raw === undefined) return undefined;
-    const data: unknown = JSON.parse(raw);
-    requireHost(
-      data &&
-        typeof data === "object" &&
-        "record" in data &&
-        valid(data.record) &&
-        "execution" in data &&
-        isDeepStrictEqual(execution, data.execution),
-      "journal_conflict",
-    );
-    const summary = "summaryDigest" in data ? data.summaryDigest : undefined;
-    requireHost(summary === undefined || isDigest(summary), "journal_invalid");
-    requireHost(seal(data.record, execution, summary) === data.record.digest, "journal_invalid");
-    return data.record;
+    const found = await open(root, journalId);
+    requireHost(!found || isDeepStrictEqual(execution, found.execution), "journal_conflict");
+    return found?.record;
   }
   async function write(
     phase: Found["phase"],
@@ -72,8 +88,8 @@ export function journal(root: string, execution: TurnExecution) {
     const record: Found = { ...base, phase, ...fields, digest: blank };
     record.digest = seal(record, execution, summaryDigest);
     if (record.result?.variant === "completed") record.result.journalDigest = record.digest;
-    requireHost(valid(record), "journal_invalid");
-    await replace(path, JSON.stringify({ execution, record, summaryDigest }));
+    requireHost(tells(record, execution), "journal_invalid");
+    await replace(join(root, `${journalId}.json`), JSON.stringify({ execution, record, summaryDigest }));
     return record;
   }
   return { journalId, load, write };
@@ -82,16 +98,24 @@ function isDigest(value: unknown): value is Digest {
   return typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
 }
 
+/** What the named attempt left of this turn. Control confirms the live fence and what it stored of the presentation. */
 export async function readJournal(host: SessionHostOptions, request: JournalRequest): Promise<JournalRef> {
-  const { logicalTurn, runId, projectId, originalAttemptId } = request;
-  requireHost(projectId === host.projectId, "journal_scope");
-  const original = await host.original(structuredClone(request));
+  const { logicalTurn, runId, projectId, originalAttemptId, fence } = request;
   requireHost(
-    validateTurnExecution(original) &&
-      original.fence.attemptId === originalAttemptId &&
-      original.fence.runId === runId &&
-      isDeepStrictEqual(original.logicalTurn, logicalTurn),
+    projectId === host.projectId && logicalTurn.projectId === projectId && fence.runId === runId,
     "journal_scope",
   );
-  return (await journal(host.root, original).load()) ?? { variant: "missing", projectId, runId, logicalTurn };
+  const stored = await host.original(structuredClone(request));
+  const found = await open(host.root, nameOf(logicalTurn, runId, originalAttemptId));
+  if (!found) return { variant: "missing", projectId, runId, logicalTurn };
+  const { execution, record } = found;
+  requireHost(
+    stored &&
+      execution.batchId === stored.batchId &&
+      execution.turnContentDigest === stored.turnContentDigest &&
+      // Every new fence of a run has a higher generation, so the writer's is the live one or an older one.
+      (isCurrent(fence, execution.fence) || execution.fence.generation < fence.generation),
+    "journal_scope",
+  );
+  return record;
 }
