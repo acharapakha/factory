@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import { ApiError, type StepUpOptions } from "@acharapakha/factory-contracts/sdk";
 import { approvalCard } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
+import { diffVerb, READ_CHANGE } from "./diff-verb.ts";
 import type { Outcome, Verb } from "./index.ts";
 import { startVerb } from "./intake.ts";
 import { commandLine, PROGRAM } from "./program.ts";
 import { reasonText } from "./reason-text.ts";
-import { ID } from "./receipt-store.ts";
+import { digest, ID } from "./receipt-store.ts";
 
 type Commands = ReturnType<typeof createCommands>;
 type Work = Awaited<ReturnType<Client["getWorkStatus"]>>;
@@ -207,6 +208,23 @@ function workText(
   ].join("\n");
 }
 
+type Approval = Awaited<ReturnType<Client["getApproval"]>>;
+type Mark = Awaited<ReturnType<Client["getApprovalMark"]>>;
+
+/** What the evidence of an approval names when no rule found anything. */
+const EMPTY_MARK = digest('{"hits":[]}');
+
+/** Not critical is only what the approval's own evidence says, too. Any answer that doesn't fit together is `unknown`. */
+function criticalOf({ scope, bundle }: Approval, read: Mark | null) {
+  const hits = read?.scopeDigest === scope.scopeDigest ? read.mark?.hits : undefined;
+  if (read?.state === "critical" && hits?.length) return { state: "critical", hits } as const;
+  const [named, ...others] = bundle.items.filter(({ ref }) => ref.kind === "critical_mark");
+  const empty = hits?.length === 0 && named?.digest === EMPTY_MARK && others.length === 0;
+  return read?.state === "not_critical" && empty
+    ? ({ state: "not_critical", hits } as const)
+    : ({ state: "unknown" } as const);
+}
+
 function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
   const reject = name === "reject";
   const operation = "SubmitApprovalDecision";
@@ -214,11 +232,11 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
     name,
     summary: reject
       ? 'Reject <approval> "<reason>".'
-      : "Review and approve <approval>. Without a terminal, --yes <digest> approves what has that digest, if the factory asks for no code.",
+      : "Review and approve <approval>. Without a terminal, --yes <digest> approves what has that digest, if the factory asks for no code. With --unless-critical it approves nothing that may need the owner.",
     options: {
       "command-id": { type: "string" },
       full: { type: "boolean" },
-      ...(!reject && { yes: { type: "string" } }),
+      ...(!reject && { yes: { type: "string" }, "unless-critical": { type: "boolean" } }),
     },
     async run({ args, options, project, show, requireHiddenInput, askHidden, ask }) {
       const [id, note] = args;
@@ -236,7 +254,7 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
           status: "usage",
           message: reject
             ? `use ${PROGRAM} reject <approval> "<reason>" [--full] [--command-id <id>]`
-            : `use ${PROGRAM} approve <approval> [--full] [--yes <digest>] [--command-id <id>]`,
+            : `use ${PROGRAM} approve <approval> [--full] [--yes <digest>] [--unless-critical] [--command-id <id>]`,
         };
 
       return commands.read(project, ["GetApproval", operation, "GetCommand"], async (scope, call) => {
@@ -249,12 +267,26 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
           throw error;
         }
         const expectedDigest = view.scope.scopeDigest;
-        show(approvalCard(view, project, full));
+        // A server from before this read, or an answer about another state of the approval, says nothing.
+        const read = scope.operations.includes("GetApprovalMark")
+          ? await scope.client.getApprovalMark(id, call).catch((error: unknown) => {
+              if (error instanceof ApiError) return null;
+              throw error;
+            })
+          : null;
+        const critical = criticalOf(view, read);
+        const shown = { full, readable: scope.operations.includes(READ_CHANGE) };
+        show(approvalCard(view, project, shown), { critical });
         if (view.state !== "pending") return { status: "refused", code: "approval_closed" };
         if (!view.actions.some(({ operationId }) => operationId === operation))
           return { status: "refused", code: "approval_unavailable" };
         const { yes } = options;
         if (yes !== undefined && yes !== expectedDigest) return { status: "refused", code: "approval_digest_differs" };
+        if (options["unless-critical"] === true && critical.state !== "not_critical")
+          return {
+            status: "refused",
+            code: critical.state === "critical" ? "approval_critical" : "approval_critical_unknown",
+          };
         const confirmed = async () =>
           yes === expectedDigest || (await ask("Type yes to approve this digest:")) === "yes";
 
@@ -266,7 +298,7 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
             return outcome;
           try {
             const updated = await scope.client.getApproval(id, call);
-            show(["Approval changed. Current state:", ...approvalCard(updated, project, full)]);
+            show(["Approval changed. Current state:", ...approvalCard(updated, project, shown)]);
           } catch {
             show(["Approval changed. The current request is unavailable."]);
           }
@@ -478,6 +510,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     },
     stopVerb(commands),
     cancelVerb(commands),
+    diffVerb(commands),
     decisionVerb(commands, "approve"),
     decisionVerb(commands, "reject"),
   ];

@@ -56,6 +56,7 @@ import { validateWorkContext } from "../generated/validators/evidence.js";
 import {
   validateAnswerAsk,
   validateApprovalChallenge,
+  validateApprovalMark,
   validateApprovalQuestion,
   validateApprovalView,
   validateAskDesk,
@@ -623,6 +624,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.approvalId === id,
         undefined,
         { schemaId: "urn:factory:human-desk:ApprovalChallenge:1" },
+      );
+    },
+    async getApprovalMark(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/approvals/${segment(id)}/mark`,
+        "GET",
+        200,
+        validateApprovalMark,
+        call,
+        (result) => result.approvalId === id,
+        undefined,
+        { schemaId: "urn:factory:human-desk:ApprovalMark:1" },
       );
     },
     async getApprovalQuestion(id: string, call?: CallOptions) {

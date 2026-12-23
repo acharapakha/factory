@@ -9,8 +9,13 @@ const LINE_LIMIT = 2_000;
 /**
  * The contract already refuses a ship step without its commit and a merge without its base. What would be done stands
  * last, right above the digest and the question. `full` shows long text whole; the digest always covers all of it.
+ * `readable` says that the server also gives the change itself.
  */
-export function approvalCard(view: Approval, project: string | undefined, full: boolean): string[] {
+export function approvalCard(
+  view: Approval,
+  project: string | undefined,
+  { full, readable }: { readonly full: boolean; readonly readable: boolean },
+): string[] {
   const cut = (text: string, limit: number) => {
     const signs = [...text];
     if (full || signs.length <= limit) return text;
@@ -73,6 +78,8 @@ export function approvalCard(view: Approval, project: string | undefined, full: 
   // The service writes one fact per line and quotes everything that comes from outside.
   const [first = "", ...more] = view.consequences.approve.split("\n");
   lines.push(`Approval would: ${cut(first, LINE_LIMIT)}`, ...more.map((line) => `  ${cut(line, LINE_LIMIT)}`));
+  if (readable && view.bundle.items.some(({ variant }) => variant === "diff"))
+    lines.push(`Read the exact change with: ${commandLine(project, "diff", scope.approvalId)}`);
   lines.push(`Digest: ${scope.scopeDigest}`);
   return lines;
 }

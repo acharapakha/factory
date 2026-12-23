@@ -23,9 +23,7 @@
     "test": "node --test '*/tests/**/*.test.ts'"
   },
   "dependencies": {
-    "@acharapakha/factory-contracts": "workspace:*"
-  },
-  "devDependencies": {
+    "@acharapakha/factory-contracts": "workspace:*",
     "yaml": "2.9.1"
   }
 }

@@ -3,6 +3,7 @@ kind: app
 name: api
 purpose: Start the HTTP service and bind operations to feature handlers.
 imports:
+  - connector-artifacts-fs
   - connector-client-auth-file
   - connector-github
   - connector-linear-agent
@@ -93,7 +94,9 @@ If a command crashes, first confirm that no login command is running. Then remov
 
 ### Approvals
 
-`approvalBindings({ repositories, owner, approvalCode, credentials, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge`, `GetApprovalQuestion` and `SubmitApprovalDecision`. `owner` is the person with the first login. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
+`approvalBindings({ repositories, owner, approvalCode, credentials, files, servingBuild })` binds `GetApproval`, `GetInbox`, `IssueApprovalChallenge`, `GetApprovalChallenge`, `GetApprovalMark`, `GetApprovalQuestion` and `SubmitApprovalDecision`. `owner` is the person with the first login. The terminal's `approve` and `reject` also need `GetCommand` from `commandBindings`. The service binds them once the installation has a login. `packages/platform-db/tests/postgres.sh` proves them on PostgreSQL, also from the terminal program, with a secret made for the test.
+
+`FACTORY_DATA_ROOT` names the folder where the runner keeps the exact changes. With it the service also binds `GetEntryEvidence`, which gives the owner the change an approval is bound to before anything is pushed. Without it that operation is not offered. The service only reads there.
 
 `FACTORY_APPROVAL_CODE` says whether approving a merge needs a code. The local launcher takes it from the project file.
 

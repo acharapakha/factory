@@ -39,7 +39,10 @@ a given item and traversal. It answers false on a miss and throws when storage f
   and a merge. The store pins the first answer per project and request, including the
   source behind the opaque target references. A missing head raises `stale_revision`.
 - `gate.assess.v1` commits the assessment before returning a failure or a single gate
-  scope for owner review. The stored findings name unresolved inputs.
+  scope for owner review. The stored findings name unresolved inputs. With the scope it
+  stores whether the change is critical, by the rules of `domain/policy`, and the evidence
+  that the approval covers names that mark. A changed file that the rules did not see leaves
+  the inputs unresolved. `contentMatters` tells the app which files need their texts.
 - `gate.recordAccepted.v1` binds a verified merge to its decision and carries forward
   labels from the approved change and accepted first parent. An approval that a cancel
   voided still counts for the complete operation it was used for: the merge was sent before

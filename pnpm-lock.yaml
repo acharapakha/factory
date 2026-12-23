@@ -368,7 +368,6 @@ importers:
       '@acharapakha/factory-contracts':
         specifier: workspace:*
         version: link:../contracts
-    devDependencies:
       yaml:
         specifier: 2.9.1
         version: 2.9.1

@@ -60,6 +60,7 @@ export function targetField(path: string, schema: JsonObject): string | undefine
     ["/inbox/{entryId}", "entryId"],
     ["/approvals/{id}/challenge", "approvalId"],
     ["/approvals/{id}/question", "approvalId"],
+    ["/approvals/{id}/mark", "approvalId"],
     ["/human-steps/{id}", "stepId"],
     ["/queue/{requestId}", "requestId"],
   ] as const)

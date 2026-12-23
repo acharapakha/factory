@@ -4,6 +4,7 @@ import type {
   ApprovalEvidenceBundle,
   ApprovalScope,
   ChangeSummary,
+  CriticalMark,
   Destination,
   Digest,
   EffectProposal,
@@ -17,7 +18,7 @@ import type {
   StepScopeFacts,
 } from "@acharapakha/factory-contracts";
 import type { GateFacts } from "@acharapakha/factory-domain/decisions";
-import type { ApprovalState } from "@acharapakha/factory-domain/policy";
+import type { ApprovalState, ChangedFile } from "@acharapakha/factory-domain/policy";
 import type { CodeHostRepo, MergeMethod } from "@acharapakha/factory-ports/code-host";
 
 /** Immutable inputs behind the proposal's target references. Null denotes a confirmed absence. */
@@ -62,6 +63,16 @@ export interface ShipSnapshot {
   amendments: GateFacts["amendments"];
   justifications: GateFacts["justifications"];
   actor: ActorRef;
+  /** What the rules for critical changes look at. The files are those between the base and the head of the source. */
+  critical: {
+    files: readonly ChangedFile[];
+    /** Paths that the project itself calls critical. */
+    paths: readonly string[];
+    /** The ticket of the item and its comments. */
+    ownSources: readonly string[];
+    ticketNamed: readonly string[];
+    takenBack: boolean | "unknown";
+  } | null;
   /** Includes the diff and the labeled references for all other committed evidence. */
   evidence: ApprovalEvidenceBundle["items"];
 }
@@ -74,6 +85,8 @@ export interface AssessmentRecord {
   bindingDigest?: Digest;
   bundle?: ApprovalEvidenceBundle;
   approvalScope?: ApprovalScope;
+  /** Whether the change is critical. The evidence names its digest, so the approval covers it. */
+  mark?: CriticalMark;
 }
 
 export interface MergeSnapshot {

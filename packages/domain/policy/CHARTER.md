@@ -4,7 +4,8 @@ name: policy
 purpose: The rules that decide who may do what, how sensitive content is labelled, and when a human must approve.
 owner: core
 imports: [kernel, contracts]
-external: []
+external:
+  - { name: yaml, verdict: direct, reason: "read the workflows of a change" }
 machines: [authorization, approval, step_up_challenge, remember_rule]
 ---
 
@@ -80,6 +81,11 @@ Reach, matrices, tiers and compiled policy (`EffectDeclaration` and `ToolCatalog
 - `outageSafe(tool: ToolCatalogueEntry): boolean`: admitted on a cached policy only when flagged, on the closed outage list, local, with no stored content, approval, rendering or effect, only read or recorded evidence, and a run audience.
 - `compile(values: PolicyValues, floor: HardDenyFloor): CompiledPolicy`: takes the resolved policy values (resolution and widening gates happen before) and never drops an entry: the hard-deny list is the floor's and the values' together, and the protected paths add the catalogue default too, each once and sorted.
 - `matchProtected(paths: readonly string[], rules: readonly string[]): ProtectedHit[]`: every rule each changed path hits. `**` spans segments (any character but `/`, control characters included), `*` and `?` stay within one. Rule and path are folded to one spelling first (NFKC and case folding), so an equivalent spelling cannot slip past. A path that is not a plain relative path is a hit, and a rule that is not a plain relative glob (anchored, a directory form, `..`, edge whitespace) or uses other glob syntax covers every path.
+- `criticalChange(files: readonly ChangedFile[], criticalPaths?): CriticalHit[]`: why a change must wait for its owner, by fixed rules over its files. `src/critical.ts` lists them: stored data, something removed or changed under a `published` folder, a new package version to publish, any change to a workflow job that can act outside (a secret, a write right, an environment, a runner of your own, a call of another workflow, a push or a publish), any change under `.github/actions`, the project's own `criticalPaths`, and any file that a rule needs and nobody could read. `src/workflows.ts` compares workflows job by job. One with an anchor, an alias, a tag, or a key at the top or in a job that isn't written in lower case counts as unreadable. Paths can only add. An empty list means that no rule found a reason, not that the change is right.
+  - `mode_guard` in `src/mode-guard.ts` is no one-way door: it covers the files that work the mark out, read it and refuse by it, and the list of jobs that `ci-ok` needs. It is one file and one entry, so it can go without touching the rest.
+  - Another digest or an added entry in a published file is no finding. Whether an addition breaks a reader is left to the repository's own contract check.
+- `criticalFindings({ findings, labels, ownSources, ticketNamed, takenBack })` adds what only the gate knows: private text, an earlier no of the owner, and every open finding that not each change has. A finding of a new kind is critical.
+- `contentMatters(path)`: whether `criticalChange` needs the file's texts.
 - `outsideScope(paths: readonly string[], scope: readonly string[]): string[]` returns every path without a matching scope glob, in input order. It supports `*`, `**` as a whole segment and `?`, and matches exact Unicode code points. `src/**` covers what is below `src`, not `src` itself. Unreadable paths are outside, and invalid or unsupported globs cover nothing.
 - Types: `Reach`, `Fact`, `LiveFacts`, `TriggeredPath`, `EffectShape`, `ConfidentialityCell`, `IntegrityCell`, `Tier`, `TierHandling`, `ApprovalLevel`, `Decision`, `ValueSource`, `DeterministicConditionNumber`, `Eligibility`, `PolicyValues`, `HardDenyFloor`, `CompiledPolicy`, `ProtectedHit`; `widerReach`.
 
