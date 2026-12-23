@@ -98,6 +98,7 @@ const REASONS = new Map<string, string>([
   ["ticket_not_stored", "The text of the ticket could not be stored. Check the factory's file folder."],
   ["start_not_delivered", "The start could not be delivered. Start the ticket again."],
   ["open_item", "Another ticket of this project is still at work. Wait for its end or cancel it."],
+  ["project_changed", "The project got another file while the ticket was read. Start the ticket again."],
   ["project_not_set_up", "This project is not set up for tickets."],
   ["closed_ticket", "The ticket is closed or archived."],
   ["outside_project", "The ticket belongs to a team outside this project."],

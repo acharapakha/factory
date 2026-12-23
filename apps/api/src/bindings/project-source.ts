@@ -55,7 +55,7 @@ export function linearTracker(env: NodeJS.ProcessEnv): OpenTracker {
 /** Finds what a start needs to know of its project in what the setup stored. */
 export async function projectSource(tracker: OpenTracker) {
   const { workTypes } = await loadPacks();
-  const readers = new Map<string, IntakeSource["reader"]>();
+  const readers = new Map<string, { digest: string; reader: IntakeSource["reader"] }>();
   return async (context: ProjectContext): Promise<IntakeSource | undefined> => {
     const stored = await readProjectSetup(context);
     if (!stored?.snapshot) return undefined;
@@ -64,13 +64,16 @@ export async function projectSource(tracker: OpenTracker) {
     const connector = configuration.connectors.find(({ port }) => port === "work-source");
     if (!workType || !connector) return undefined;
     const { connectorInstanceId } = connector;
-    // One reader for each project, because it waits for its own processes.
-    const reader = readers.get(context.projectId) ?? tracker({ connectorInstanceId, allowedTeamIds });
+    // One reader for each project, because it waits for its own processes. Another file can allow other teams.
+    const { digest } = stored;
+    const known = readers.get(context.projectId);
+    const reader = known?.digest === digest ? known.reader : tracker({ connectorInstanceId, allowedTeamIds });
     if (!reader) return undefined;
-    readers.set(context.projectId, reader);
+    readers.set(context.projectId, { digest, reader });
     return {
       reader,
       workType,
+      setupDigest: digest,
       project: {
         projectId: context.projectId,
         connectorInstanceId,
