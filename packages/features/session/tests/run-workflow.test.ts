@@ -651,34 +651,35 @@ test("a run stopped during a limit resumes in a new session with a new turn", as
 });
 
 // Why: a stop removes the sandbox with its files. An agent that went on in the old session would count on them.
-test("a resume begins a new session, also on another host", async () => {
-  const f = fixture();
-  const assemblies: { sessionId: string; resumeFromDigest?: string }[] = [];
-  const assembly = f.fakes["session.recordAssembly.v1"];
-  const grant = f.fakes["scheduling.admit.v1"];
-  assert.ok(assembly && grant);
-  f.fakes["session.recordAssembly.v1"] = async (i) => {
-    assemblies.push(i);
-    return assembly(i);
-  };
-  let stopped = false;
-  f.fakes["scheduling.admit.v1"] = async (i) => {
-    const answer = await grant(i);
-    return stopped && answer.variant === "granted" ? { ...answer, hostId: "other" } : answer;
-  };
-  limitTurn(f);
-  f.hooks.transition = async (i) => {
-    if (i.toState === "suspended") await command(f, "stop");
-    if (i.toState === "stopped") {
-      stopped = true;
-      await command(f, "resume");
-    }
-  };
-  assert.equal((await lab.run(f, undefined, "other")).result.variant, "completed");
-  assert.equal(assemblies.length, 2);
-  assert.notEqual(assemblies[1]?.sessionId, assemblies[0]?.sessionId);
-  assert.equal(assemblies[1]?.resumeFromDigest, undefined);
-});
+for (const host of ["host", "other"] as const)
+  test(`a resume begins a new session on ${host}`, async () => {
+    const f = fixture();
+    const assemblies: { sessionId: string; resumeFromDigest?: string }[] = [];
+    const assembly = f.fakes["session.recordAssembly.v1"];
+    const grant = f.fakes["scheduling.admit.v1"];
+    assert.ok(assembly && grant);
+    f.fakes["session.recordAssembly.v1"] = async (i) => {
+      assemblies.push(i);
+      return assembly(i);
+    };
+    let stopped = false;
+    f.fakes["scheduling.admit.v1"] = async (i) => {
+      const answer = await grant(i);
+      return stopped && answer.variant === "granted" ? { ...answer, hostId: host } : answer;
+    };
+    limitTurn(f);
+    f.hooks.transition = async (i) => {
+      if (i.toState === "suspended") await command(f, "stop");
+      if (i.toState === "stopped") {
+        stopped = true;
+        await command(f, "resume");
+      }
+    };
+    assert.equal((await lab.run(f, undefined, host === "host" ? undefined : host)).result.variant, "completed");
+    assert.equal(assemblies.length, 2);
+    assert.notEqual(assemblies[1]?.sessionId, assemblies[0]?.sessionId);
+    assert.equal(assemblies[1]?.resumeFromDigest, undefined);
+  });
 
 // Why: even a structurally valid but inconsistent presentation must release capacity without execution.
 test("a changed objective fails closed and returns the slot", async () => {
