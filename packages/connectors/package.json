@@ -24,7 +24,8 @@
     "test": "node --test '*/tests/**/*.test.ts'",
     "conformance": "node --test container-docker/tests/docker.conformance.ts",
     "sandbox": "node --test container-docker/tests/docker.sandbox.ts",
-    "live-claude": "node --test runtime-claude/tests/claude.live.ts"
+    "live-claude": "node --test runtime-claude/tests/claude.live.ts",
+    "live-claude-usage": "node --test runtime-claude/tests/usage.live.ts"
   },
   "dependencies": {
     "@acharapakha/factory-contracts": "workspace:*",
