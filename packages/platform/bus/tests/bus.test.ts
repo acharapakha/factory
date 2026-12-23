@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { type TestContext, test } from "node:test";
-import { aProjectPair } from "@acharapakha/factory-testkit";
+import type { ProjectId } from "@acharapakha/factory-contracts";
 import { connectBus } from "../src/index.ts";
 import { createAccount, issueCredentials } from "../src/provision.ts";
 
 const topic = "lease.granted";
-const [first, second] = aProjectPair().map(({ turn }) => createAccount(turn.projectId));
-assert.ok(first && second);
+const first = createAccount("10000000-0000-4000-8000-000000000001" as ProjectId);
+const second = createAccount("20000000-0000-4000-8000-000000000002" as ProjectId);
 
 /** Speaks enough of the protocol to confirm an account. It enforces nothing, so refusals come from the bus. */
 async function permissiveBroker(t: TestContext, account: string, onPublish?: () => void) {

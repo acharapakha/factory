@@ -19,6 +19,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import type { CodeHost } from "@acharapakha/factory-ports/code-host";
 import { calledActivities, controlActivities } from "./activities.ts";
+import { closeAll } from "./closing.ts";
 import { openDatabase } from "./database.ts";
 import { runRelay } from "./relay.ts";
 import { controlRegistrations, type WorkerConfig } from "./worker.ts";
@@ -62,6 +63,7 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
   gone.promise.catch(() => {});
   const stop = new AbortController();
   const closing: (() => Promise<unknown>)[] = [];
+  let failed = true;
   try {
     const { context, brokerContext, close } = await openDatabase(config.database, actor, projectId, () =>
       gone.reject(new Error("The database did not come back within a minute")),
@@ -117,8 +119,9 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       closing.push(() => relay.catch(() => {}));
       await Promise.race([relay, gone.promise]);
     });
+    failed = false;
   } finally {
     stop.abort();
-    for (const close of closing.reverse()) await close().catch(() => {});
+    await closeAll(closing, failed);
   }
 }

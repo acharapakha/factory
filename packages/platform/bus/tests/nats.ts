@@ -8,8 +8,8 @@ import { text } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
 import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import type { ProjectId } from "@acharapakha/factory-contracts";
 import { initTelemetry, withSpan } from "@acharapakha/factory-platform/otel";
-import { aProjectPair } from "@acharapakha/factory-testkit";
 import { encodeAccount } from "@nats-io/jwt";
 import { connect, credsAuthenticator, headers, type NatsConnection } from "@nats-io/transport-node";
 import { type Bus, connectBus } from "../src/index.ts";
@@ -31,8 +31,8 @@ const admin = {
 };
 const topic = "lease.granted";
 const subject = `wake.${topic}`;
-const [p1, p2] = aProjectPair().map(({ turn }) => turn.projectId);
-assert.ok(p1 && p2);
+const p1 = "10000000-0000-4000-8000-000000000001" as ProjectId;
+const p2 = "20000000-0000-4000-8000-000000000002" as ProjectId;
 
 type Issued = Awaited<ReturnType<typeof issueCredentials>>;
 type Keys = ReturnType<typeof createAccount>;

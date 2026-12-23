@@ -10,6 +10,8 @@ test("no package entry opens a transaction", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.deepEqual(manifest.exports, {
     ".": "./src/index.ts",
+    // Test support. The boundary check refuses it in production code.
+    "./live-run": "./tests/live-run.ts",
     "./migrate": "./src/migrate.ts",
     "./provision": "./src/provision.ts",
   });

@@ -20,8 +20,8 @@ import {
   recordSnapshot,
   reserveTurn,
 } from "@acharapakha/factory-platform-db";
-import { aFence, aLogicalTurn, resolveTestSettings, testRunRules } from "./index.ts";
-import { liveProject } from "./postgres.ts";
+import { aFence, aLogicalTurn, resolveTestSettings, testRunRules } from "@acharapakha/factory-testkit";
+import { liveProject } from "@acharapakha/factory-testkit/postgres";
 
 export const now = "2026-01-01T00:00:00.000Z";
 export const served = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];

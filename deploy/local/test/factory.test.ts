@@ -184,6 +184,29 @@ test("a program that fails or ends by itself stops the others and is named", asy
   assert.equal(slow.result, "api was not ready in 0.3 s");
 });
 
+// Why: Node prints an error as its message, then the stack and an object. The owner once read only "exit code 1: }".
+test("a program that ends with a printed error is reported with its message", async (t) => {
+  const failure = 'Object.assign(new Error("address in use"), { code: "EADDRINUSE", at: { port: 1 } })';
+  for (const code of [`console.error(${failure}); process.exit(1)`, `throw ${failure}`]) {
+    const { result } = await run(t, () => [step("API", code)]);
+    assert.equal(result, "API ended with exit code 1: Error: address in use");
+  }
+});
+
+// Why: a warning after the error, or an empty or indented first line, took the place of the reason.
+test("a warning, an empty line or an indentation doesn't hide why a program ended", async (t) => {
+  const warned = 'console.error("no database"); process.emitWarning("old"); setImmediate(() => process.exit(1))';
+  const cases = [
+    [warned, "no database"],
+    ['console.error("   \\n  no database\\n"); process.exit(1)', "no database"],
+    ['console.error("  at start\\nno database\\n  at end"); process.exit(1)', "no database"],
+  ] as const;
+  for (const [code, reason] of cases) {
+    const { result } = await run(t, () => [step("API", code)]);
+    assert.equal(result, `API ended with exit code 1: ${reason}`);
+  }
+});
+
 // Why: after a crash in the middle of a start, only this record says what was left running.
 test("a program is recorded before it is ready", async (t) => {
   const recorded: string[][] = [];

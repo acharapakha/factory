@@ -36,8 +36,8 @@ import {
 } from "@acharapakha/factory-features/human-desk/activities";
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import { effectTransaction, keepShipRecord, openRepositories, readApproval } from "@acharapakha/factory-platform-db";
+import { openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aProjectPair } from "@acharapakha/factory-testkit";
-import { openProject, startRun } from "@acharapakha/factory-testkit/live-run";
 import { Client } from "pg";
 
 const INSTANCE = "00000000-0000-4000-8000-000000000000";
