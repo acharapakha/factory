@@ -15,8 +15,9 @@ import type { Resume, SessionHostOptions } from "./bindings.ts";
 import { recover } from "./cleanup.ts";
 import { execute, interrupted } from "./execute.ts";
 import { failed, failure, lossOf } from "./failures.ts";
-import { dropMirror, finish, keepMirror } from "./finish.ts";
+import { finish, keepMirror } from "./finish.ts";
 import { journal, readJournal } from "./journal.ts";
+import { removeMirrors } from "./mirrors.ts";
 import { type Prepared, prepare } from "./prepare.ts";
 import { hash, privateParent, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
@@ -161,7 +162,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         await p.resources.step("journal_write_failed", async () => {
           // A directory sync can fail after the completed record became visible.
           if ((await record.load())?.phase !== "started") return;
-          await dropMirror(root, record.journalId);
+          await removeMirrors(root, [record.journalId]);
           await record.write("lost", { loss, ...resumable(p) });
         });
       const errors = owned && p ? await cleanup(p) : [];
