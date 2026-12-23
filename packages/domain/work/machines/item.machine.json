@@ -82,7 +82,42 @@
       "guard": "outcomes_complete"
     },
     {
+      "from": "received",
+      "event": "pipeline_stopped",
+      "to": "failed"
+    },
+    {
+      "from": "triaging",
+      "event": "pipeline_stopped",
+      "to": "failed"
+    },
+    {
+      "from": "awaiting_type",
+      "event": "pipeline_stopped",
+      "to": "failed"
+    },
+    {
+      "from": "ready",
+      "event": "pipeline_stopped",
+      "to": "failed"
+    },
+    {
       "from": "running",
+      "event": "pipeline_stopped",
+      "to": "failed"
+    },
+    {
+      "from": "paused",
+      "event": "pipeline_stopped",
+      "to": "failed"
+    },
+    {
+      "from": "parked_migration",
+      "event": "pipeline_stopped",
+      "to": "failed"
+    },
+    {
+      "from": "parked_runtime",
       "event": "pipeline_stopped",
       "to": "failed"
     },

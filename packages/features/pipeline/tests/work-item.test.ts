@@ -32,6 +32,8 @@ const revocation: ReleaseRevoked = {
   affectedManifestRefs: ["rt-1"],
 };
 
+const NEVER_RAN = { fromState: "received", toState: "failed", reasonRef: "workflow_failed" };
+
 describe("WorkItemWorkflow", () => {
   let lab: Lab;
   before(async () => {
@@ -88,9 +90,21 @@ describe("WorkItemWorkflow", () => {
     test("a gate this workflow does not carry is refused at the start", async () => {
       await lab.item({ stagePlans: { build: { gates: ["validator"], tasks: [task("t1")] } } }, {}, async (item) => {
         await assert.rejects(item.result());
-        assert.deepEqual(item.calls, []);
+        assert.deepEqual(item.calls, ["pipeline.recordTransition.v1"]);
+        assert.partialDeepStrictEqual(item.inputs("pipeline.recordTransition.v1")[0], NEVER_RAN);
       });
     });
+
+    // Why: one item is open in a project at a time. One that failed before it ran would keep every ticket from starting.
+    for (const call of ["intake.prepareAdmission.v1", "releases.resolveItemManifest.v1"] as const) {
+      test(`an item that fails at ${call} is stored as failed`, async () => {
+        const refused = () => Promise.reject(ApplicationFailure.nonRetryable("refused", "invalid_request"));
+        await lab.item({ stagePlans: { build: stage(task("t1")) } }, { [call]: refused }, async (item) => {
+          await assert.rejects(item.result());
+          assert.partialDeepStrictEqual(item.inputs("pipeline.recordTransition.v1"), [NEVER_RAN]);
+        });
+      });
+    }
   });
 
   describe("tasks", () => {
