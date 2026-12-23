@@ -1,9 +1,9 @@
 import type { Fence, LogicalTurn, RunTransitionRequest } from "@acharapakha/factory-contracts";
 import type { RunEvent, RunState, TurnOutcome } from "@acharapakha/factory-domain/runs";
 
-/** What a command, a cancel or a fence asked of the run. */
+/** What a command, a cancel or a fence asked of the run. A successor is asked for only when the run can't yield yet. */
 export type Interruption =
-  | Extract<RunEvent, { type: "stop_authorized" | "run_cancelled" | "run_fenced" }>
+  | Extract<RunEvent, { type: "stop_authorized" | "run_cancelled" | "run_fenced" | "successor_started" }>
   | { readonly type: "resume_explicit" };
 export interface TransitionFacts {
   /** The run's reserved turn and the fence that holds it. */

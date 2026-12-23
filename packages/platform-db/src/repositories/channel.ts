@@ -6,7 +6,7 @@ import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/channel.ts";
 import * as turns from "../statements/runs.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
-import { recordActivityWith, repository } from "./activity.ts";
+import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
 import type { LedgerEntry } from "./evidence.ts";
 import type { Intent } from "./outbox.ts";
 import { conflict, invalid, superseded } from "./refusal.ts";
@@ -395,6 +395,38 @@ async function checkpoint(
 }
 
 const activity = recordActivityWith((tx) => ({ checkpoint: checkpoint.bind(undefined, tx) }));
+/** One command, whatever the order of its sets. */
+function commitIdentity(command: C.TurnCommit) {
+  const input = json({
+    ...command,
+    stagedRequestIds: identities(command.stagedRequestIds),
+    consumedDeliveryIds: sortSet(command.consumedDeliveryIds),
+    evidenceIds: sortSet(command.evidenceIds),
+  });
+  const workflowId = `checkpoint/${command.checkpointId}`;
+  return { workflowId, effectSeq: 0, operation: "session.commitTurn.v1", input };
+}
+function dispositionOf(stored: unknown, command: C.TurnCommit) {
+  if (
+    !C.validateTurnDisposition(stored) ||
+    !equal(stored.logicalTurn, command.logicalTurn) ||
+    !equal(stored.committedFence, command.fence) ||
+    stored.checkpointId !== command.checkpointId
+  )
+    throw new Error("Invalid stored disposition");
+  return stored;
+}
+/** The disposition of an identical earlier commit. A caller asks for it before it reads the journal, which may be gone. */
+export async function readCommit(ctx: ProjectContext, input: C.TurnCommit) {
+  const command = structuredClone(input);
+  if (!C.validateTurnCommit(command) || command.logicalTurn.projectId !== ctx.projectId) invalid("Invalid checkpoint");
+  return repository(ctx).run(async (tx) => {
+    const stored = await priorAnswer(tx, commitIdentity(command));
+    if (stored === undefined) return undefined;
+    await assertFence(tx, command.fence);
+    return dispositionOf(stored, command);
+  });
+}
 export async function commitTurn(
   ctx: ProjectContext,
   input: C.TurnCommit,
@@ -405,53 +437,32 @@ export async function commitTurn(
   const data = structuredClone(prepared);
   const outcome = validate(command, data);
   if (command.logicalTurn.projectId !== ctx.projectId) superseded();
-  const normalized = json({
-    ...command,
-    stagedRequestIds: identities(command.stagedRequestIds),
-    consumedDeliveryIds: sortSet(command.consumedDeliveryIds),
-    evidenceIds: sortSet(command.evidenceIds),
-  });
-  const hash = digest(normalized);
+  const identity = commitIdentity(command);
+  const hash = digest(identity.input);
   let checked = false;
-  const stored = await activity(
-    ctx,
-    {
-      workflowId: `checkpoint/${command.checkpointId}`,
-      effectSeq: 0,
-      operation: "session.commitTurn.v1",
-      input: normalized,
-    },
-    async ({ area, labelCursor }) => {
-      const { disposition, replay } = await area.checkpoint(command, data, outcome, hash, channel);
-      checked = true;
-      const intents: Intent[] = disposition.postedMessageIds.map((eventId) => ({
-        kind: "wake",
-        topic: "message",
-        eventId,
-      }));
-      const cursor = await labelCursor();
-      const entries = (data.entries ?? []).map((entry) => ({
-        ...entry,
-        labelCursor: cursor,
-        labels: channel.joinLabels(entry.labels, disposition.labels),
-        provenance: {
-          ...entry.provenance,
-          labels: channel.joinLabels(entry.provenance.labels, disposition.labels),
-        },
-      }));
-      return {
-        result: json(disposition),
-        ...(replay ? {} : { entries, intents: [...intents, ...(data.intents ?? [])] }),
-      };
-    },
-  );
+  const stored = await activity(ctx, identity, async ({ area, labelCursor }) => {
+    const { disposition, replay } = await area.checkpoint(command, data, outcome, hash, channel);
+    checked = true;
+    const intents: Intent[] = disposition.postedMessageIds.map((eventId) => ({
+      kind: "wake",
+      topic: "message",
+      eventId,
+    }));
+    const cursor = await labelCursor();
+    const entries = (data.entries ?? []).map((entry) => ({
+      ...entry,
+      labelCursor: cursor,
+      labels: channel.joinLabels(entry.labels, disposition.labels),
+      provenance: {
+        ...entry.provenance,
+        labels: channel.joinLabels(entry.provenance.labels, disposition.labels),
+      },
+    }));
+    return {
+      result: json(disposition),
+      ...(replay ? {} : { entries, intents: [...intents, ...(data.intents ?? [])] }),
+    };
+  });
   if (!checked) await repository(ctx).run((tx) => assertFence(tx, command.fence));
-  if (
-    !C.validateTurnDisposition(stored) ||
-    !equal(stored.logicalTurn, command.logicalTurn) ||
-    !equal(stored.committedFence, command.fence) ||
-    stored.checkpointId !== command.checkpointId
-  )
-    throw new Error("Invalid stored disposition");
-  return stored;
+  return dispositionOf(stored, command);
 }

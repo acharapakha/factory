@@ -8,7 +8,7 @@ import * as db from "@acharapakha/factory-platform-db";
 import { resolveTestSettings } from "@acharapakha/factory-testkit";
 import { ApplicationFailure } from "@temporalio/activity";
 import { Client } from "pg";
-import { completion, fixture } from "./harness.ts";
+import { completion, fixture, turnContentDigest } from "./harness.ts";
 
 const at = "2026-01-01T00:00:00.000Z";
 const clear = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
@@ -208,7 +208,7 @@ export async function project({ owner, store }: Database, options: Partial<Contr
       possiblySeen: false,
       refused: [],
     };
-    return db.bindBatch(context, request, batch, { deliveryTransition }, digest("work"));
+    return db.bindBatch(context, request, batch, { deliveryTransition }, turnContentDigest);
   };
   // By default the agent reads the ticket, which is untrusted, and ends with a commit.
   f.fakes["session.runTurn.v1"] = async (execution) => {
@@ -222,11 +222,17 @@ export async function project({ owner, store }: Database, options: Partial<Contr
       result: await ops.raiseContextLabels({ kind: "run", id: runId }, untrusted, "ticket"),
     }));
   }
-  f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn, originalAttemptId }) => {
-    const id = `journal-${digest(json({ logicalTurn, runId, attemptId: originalAttemptId })).slice(7)}`;
-    const raw = host.journals.get(id);
-    if (!raw) return { variant: "missing", projectId, runId, logicalTurn };
-    const { record }: { record: unknown } = JSON.parse(raw);
+  f.fakes["session.readJournal.v1"] = async (request) => {
+    const { projectId, runId, logicalTurn, originalAttemptId } = request;
+    const missing = { variant: "missing", projectId, runId, logicalTurn } as const;
+    // Like the real host, it asks control what the original attempt was given before it opens a file.
+    const origin = await db.readTurnOrigin(context, request);
+    const raw = host.journals.get(
+      `journal-${digest(json({ logicalTurn, runId, attemptId: originalAttemptId })).slice(7)}`,
+    );
+    if (!origin || !raw) return missing;
+    const { record, execution }: { record: unknown; execution: wire.TurnExecution } = JSON.parse(raw);
+    assert.deepEqual(origin, { batchId: execution.batchId, turnContentDigest: execution.turnContentDigest });
     assert.ok(wire.validateJournalRef(record));
     return record;
   };

@@ -187,15 +187,16 @@ for (const sealed of [true, false]) {
   test(
     sealed
       ? "adopts a sealed journal without repeating execution"
-      : "adopts a native turn with possible disclosure marked",
+      : "gives an unfinished turn up and starts the next one with possible disclosure marked",
     async () => {
       const f = fixture();
       loseTurn(f, sealed);
       await lab.run(f);
-      const lost = f.executions[0];
+      const [lost, again] = f.executions;
       assert.equal(f.executions.length, sealed ? 1 : 2);
-      if (!sealed) assert.ok(f.executions[1]?.possiblySeen);
-      assert.deepEqual(f.commits[0]?.logicalTurn, lost?.logicalTurn);
+      assert.equal(f.abandonments[0]?.event, sealed ? undefined : "fresh_rehydration");
+      assert.equal(again?.possiblySeen, sealed ? undefined : true);
+      assert.equal(f.commits[0]?.logicalTurn.logicalTurnSeq, sealed ? 1 : 2);
       assert.notEqual(f.commits[0]?.fence.attemptId, lost?.fence.attemptId);
     },
   );

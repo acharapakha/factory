@@ -16,7 +16,7 @@ declare
  p uuid := current_setting('app.project_id')::uuid;
 begin
  perform from public.run_fences where project_id=p and run_id=$1 and generation=$2 and attempt_id=$3
-   and not terminal for update;
+   and not terminal and run_state->>'tag' not in ('completed','cancelled','failed','superseded') for update;
  if not found then return 'attempt_superseded'; end if;
  if not exists(select from public.assembly_results where project_id=p and run_id=$1 and generation=$2
      and attempt_id=$3 and assembly_digest=$4) then return 'IDEMPOTENCY_CONFLICT'; end if;
@@ -45,6 +45,13 @@ begin
  return g;
 end;`;
 
+// The run's last state and the end of its tokens belong to one transaction.
+const endTokens = `
+begin
+ update public.run_tokens set revoked_at=clock_timestamp()
+  where bound_project_id=current_setting('app.project_id')::uuid and run_id=$1 and revoked_at is null;
+end;`;
+
 const sql = [
   "CREATE SCHEMA auth",
   "GRANT USAGE ON SCHEMA auth TO factory_app,factory_proxy",
@@ -61,6 +68,7 @@ const facts = [
 ];
 for (const [name, args, result, body] of [
   ["bind_run_token", "text, bigint, text, bytea, bytea, timestamp with time zone", "text", bind],
+  ["end_run_tokens", "text", "void", endTokens],
   ["advance_fence", "text, bigint, text, text, boolean", "bigint", advance],
 ] as const) {
   sql.push(

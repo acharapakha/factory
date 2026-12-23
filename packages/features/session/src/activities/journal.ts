@@ -14,6 +14,7 @@ import {
   validateTurnExecution,
 } from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import { Context } from "@temporalio/activity";
 import { refuse } from "./failures.ts";
 
 export type Completion = Extract<TurnExecutionResult, { variant: "completed" }>;
@@ -30,8 +31,25 @@ export interface Sealed {
 }
 
 /** The JSON form, without absent fields, as the host hashed it. */
-const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
+export const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
 const blank: Digest = `sha256:${"0".repeat(64)}`;
+
+const FILE_WAIT_MS = 5 * 60_000;
+
+/** A slow disk or a restart gets some minutes, over all tries of the call. A file that never comes ends the run. */
+async function awaited<T>(code: "journal_not_found" | "summary_not_found", read: () => Promise<T | undefined>) {
+  let cause: unknown;
+  try {
+    const value = await read();
+    if (value !== undefined) return value;
+  } catch (error) {
+    cause = error;
+  }
+  const { scheduledTimestampMs, currentAttemptScheduledTimestampMs } = Context.current().info;
+  if (currentAttemptScheduledTimestampMs - scheduledTimestampMs >= FILE_WAIT_MS)
+    refuse(code, "The host's file didn't appear in time");
+  throw new Error(code, { cause });
+}
 
 /** The host names a turn's journal after the turn and the attempt that ran it. */
 export function journalIdOf(logicalTurn: LogicalTurn, { runId, attemptId }: Fence) {
@@ -50,9 +68,7 @@ function parse(raw: string): object {
 
 /** The completion the host sealed for this turn. */
 export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, journalId: string): Promise<Sealed> {
-  const raw = await files.readJournal(journalId);
-  // The file store can be away for a while, so the workflow repeats the call.
-  if (raw === undefined) throw new Error("journal_not_found");
+  const raw = await awaited("journal_not_found", () => files.readJournal(journalId));
   const file = parse(raw);
   const record = "record" in file ? file.record : undefined;
   const execution = "execution" in file ? file.execution : undefined;
@@ -93,8 +109,7 @@ export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, 
 export async function readSummary(files: JournalFiles, sealed: Sealed): Promise<ChangeSummary | undefined> {
   const { summaryDigest, completion, record } = sealed;
   if (!summaryDigest) return undefined;
-  const summary = await files.readSummary(record.journalId, summaryDigest);
-  if (summary === undefined) throw new Error("summary_not_found");
+  const summary = await awaited("summary_not_found", () => files.readSummary(record.journalId, summaryDigest));
   if (
     !validateChangeSummary(summary) ||
     checkRules(summary).length ||

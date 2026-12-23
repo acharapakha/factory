@@ -27,7 +27,7 @@ export {
   recordCapacityPool,
   releaseCapacitySlot,
 } from "./repositories/capacity.ts";
-export { bindBatch, commitTurn, readBinding, stageMessage } from "./repositories/channel.ts";
+export { bindBatch, commitTurn, readBinding, readCommit, stageMessage } from "./repositories/channel.ts";
 export { listCitations, recordCitation } from "./repositories/citations.ts";
 export { effectTransaction } from "./repositories/effects.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
@@ -53,8 +53,13 @@ export {
 export {
   abandonTurn,
   fenceAttempt,
+  readCommittedTurn,
+  readReservation,
   readRunState,
+  readRunTransition,
   readTurn,
+  readTurnOrigin,
+  readTurnSeal,
   recordRunTransition,
   reserveTurn,
 } from "./repositories/runs.ts";
