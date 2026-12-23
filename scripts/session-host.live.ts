@@ -53,7 +53,8 @@ if(args.includes("--version")||process.env.CLAUDE_CONFIG_DIR||args.includes("--n
 for (const [name, live, restart] of [
   ["fake Claude calls the workspace server", false, false],
   ["Docker keeps the checked commit", true, false],
-  ["Docker holds nothing after a restarted worker cleaned up", true, true],
+  ["Docker holds nothing after a restarted worker cleaned up", true, "after"],
+  ["Docker prepares the run again after a kill before the token", true, "before"],
 ] as const) {
   // Same program and network protocol on every path. Docker additionally proves that the pushed objects survive.
   test(name, async (t) => {
@@ -118,6 +119,28 @@ for (const [name, live, restart] of [
       assert.ok(inventory.ok && !inventory.value.containers.length && !inventory.value.networks.length);
     }
     const a = await f.open();
+    if (restart === "before") {
+      // The engine made the container, and the worker was killed before it heard of it.
+      const { createSandbox } = f.options.containers;
+      const killed = Promise.withResolvers<void>();
+      f.options.containers.createSandbox = async (spec) => {
+        assert.ok((await createSandbox(spec)).ok);
+        killed.resolve();
+        return new Promise(() => {});
+      };
+      void a.calls["session.provision.v1"](f.receipt);
+      await killed.promise;
+      renew?.();
+      const b = await f.open();
+      await nothingLeft();
+      await b.ready();
+      const held = await f.options.containers.listManaged();
+      assert.ok(held.ok && held.value.containers.length === 1 && held.value.networks.length === 1);
+      assert.equal((await b.end()).disposition, "removed");
+      await nothingLeft();
+      assert.deepEqual(f.errors, []);
+      return;
+    }
     try {
       await a.ready();
       if (restart) {
