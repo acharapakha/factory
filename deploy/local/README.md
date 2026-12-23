@@ -46,6 +46,7 @@ It worked when it prints:
 
 ```text
 The factory runs. API: http://127.0.0.1:8090. Stop it with Ctrl-C.
+Board: http://factory.localhost:8093. A new browser needs a code. Get one with: pnpm factory:board
 ```
 
 After Ctrl-C it ends with `The factory is stopped.` Your data stays. Each start checks the Claude program with two short calls to the real model.
@@ -126,7 +127,7 @@ Other messages before anything starts:
 
 ## When it stops by itself
 
-If one program ends, all of them stop. The last line names the program and its reason. These are the likely ones:
+If one program ends, all of them stop, except for the board: see "See the board". The last line names the program and its reason. These are the likely ones:
 
 While a ticket is open, a problem with Claude stops only the runner: see the next section.
 
@@ -173,11 +174,27 @@ node apps/cli/src/main.ts --project <projectId> start <ticket>
 
 `status <item>` says what happens now and since when, then what comes next and whether somebody has to act. It also shows the agents' time and tokens. Input counts every call of a turn, so the same conversation counts again each time it is sent, mostly as cached input. What Claude uses to shorten a long conversation is missing. At the end it says whether the ticket was delivered, failed (and why) or cancelled. `diff <approval>` prints the exact change before anything is pushed. `approve <approval>` shows what would be done and asks for your yes, or for your code if you want one. Nothing is merged before that. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. For an agent that answers for you, add `--unless-critical`: see "Critical changes". After the approval the change is shipped: it is merged when the checks are green. If a check fails, the item waits up to 30 minutes for a new run of it: `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. The whole wait ends after two hours. A merge that is already being sent then can still land up to two minutes later, and `status` says so. `stop <item>` ends what the agent does now, and the item then waits for you. `resume <item>` lets it go on: the agent starts its step again from the beginning, without the files and commits from before the stop. If it had finished the step, its result counts. Resume only while the runner runs, because a step that finds none fails after a minute. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
 
+## See the board
+
+Open `http://factory.localhost:8093`. It shows what waits for your approval, what needs a look, what is under way and what has ended. It asks again every five seconds while you look at it, and says so when it doesn't know. It only shows: you approve in the terminal, with the command on the card.
+
+The first time, a browser needs a one-time code. Run this in a second terminal and enter what it prints within five minutes:
+
+```sh
+pnpm factory:board
+```
+
+The browser stays signed in for 30 days, also after a restart. If the board ends or can't start, the rest of the factory goes on. The board is started again up to three times, after 5 seconds, 30 seconds and 2 minutes. If it then stays off, a line in the factory's terminal says why and how to get it back. To sign out every browser, remove `~/.factory/board/sessions.json`. The board has a login of its own. This ends it until the next start:
+
+```sh
+FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login revoke web
+```
+
 ## Good to know
 
 - `FACTORY_ALLOWED_HOSTS` lists the hosts that sandboxes may reach, separated by commas. Without it they reach none. Don't list an address of an agent's provider: the agents' programs run on your machine, and a sandbox never needs one.
 - A stack that already ran before the start keeps running after it.
-- `FACTORY_PORT` is the first of the three ports that the factory uses (default `8090`). Choose it before the first start and keep it: open tickets stay with it, and so does the address of the API.
+- `FACTORY_PORT` is the first of the four ports that the factory uses (default `8090`). Choose it before the first start and keep it: open tickets stay with it, and so does the address of the API.
 - One project with one repository runs at a time.
 - Finished turns leave files in `~/.factory/data`. Only the Git copies of ended tickets are removed.
 

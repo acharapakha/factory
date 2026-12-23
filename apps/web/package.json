@@ -1,0 +1,32 @@
+{
+  "name": "@acharapakha/factory-web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The board of a project in the browser, with a small server of its own.",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "bin": {
+    "factory-web": "./src/main.ts"
+  },
+  "exports": {
+    ".": "./src/main.ts"
+  },
+  "dependencies": {
+    "@acharapakha/factory-contracts": "workspace:*",
+    "@astryxdesign/core": "^0.7.32",
+    "@stylexjs/stylex": "^0.19.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "vite": "^8.4.5"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "playwright-core": "^1.66.1"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test 'tests/**/*.test.ts'"
+  }
+}

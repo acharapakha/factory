@@ -14,6 +14,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -194,6 +195,80 @@ test("a program that fails or ends by itself stops the others and is named", asy
   assert.equal(slow.result, "api was not ready in 0.3 s");
 });
 
+// Why: a page that only shows things may never end a ticket. The owner has to hear that it is gone, once and with the
+// way to get it back, and a stop still has to find all that runs.
+test("a program that the others don't need can fail or end, and the others go on", async (t) => {
+  const back = "Start all of it again.";
+  const aside = (log: string, more: string): Program => ({ ...lasting("board", log, more), aside: back });
+  const dies = "setTimeout(() => { console.error('lost'); process.exit(4); }, 50)";
+  /** Stops everything as soon as this was reported. */
+  const until = (last: RegExp) => {
+    const stop = new AbortController();
+    const reported: string[] = [];
+    const offs: (readonly string[])[] = [];
+    const report = (line: string) => {
+      reported.push(line);
+      if (last.test(line)) stop.abort();
+    };
+    const onReady = (_: string | undefined, off: readonly string[]) => void offs.push(off);
+    return { more: { signal: stop.signal, report, onReady, againAfterMs: [10, 10] }, reported, offs };
+  };
+
+  // It ends while the others run, each time that it is started.
+  const gone = until(/stays off/);
+  const lost = await run(t, (log) => [lasting("api", log), aside(log, dies), lasting("worker", log)], gone.more);
+  assert.equal(lost.result, "stopped");
+  assert.equal(lost.noted.filter((line) => line === "start board").length, 3);
+  assert.deepEqual(lost.noted.slice(-2), ["stop worker", "stop api"]);
+  const why = "board ended with exit code 4: lost.";
+  assert.deepEqual(
+    gone.reported.filter((line) => line.startsWith("board ")),
+    [
+      ...Array(2).fill(`${why} Everything else goes on. It is started again in 0.01 s`),
+      `${why} It stays off, and everything else goes on. ${back}`,
+    ],
+  );
+  assert.deepEqual(gone.offs, [[]]);
+
+  // It never gets ready, or there is no such program. The next one starts nevertheless.
+  const broken = [
+    [{ ready: /^never$/, withinMs: 300 }, "was not ready in 0.3 s"],
+    [{ command: [join(tmpdir(), "no-such-program")] as const }, "could not start: "],
+  ] as const;
+  for (const [change, reason] of broken) {
+    const never = until(/^\[worker\] ready$/);
+    const { result, noted } = await run(
+      t,
+      (log) => [{ ...aside(log, ""), ...change }, lasting("worker", log)],
+      never.more,
+    );
+    assert.equal(result, "stopped");
+    assert.ok(noted.includes("start worker") && noted.at(-1) === "stop worker");
+    assert.ok(
+      never.reported.some((line) => line.startsWith(`board ${reason}`)),
+      reason,
+    );
+  }
+
+  // It runs again after a first failure, and is then stopped with the others.
+  const again = until(/^\[board\] ready$/);
+  const mark = join(home(t), "mark");
+  const once = `const fs = require("node:fs");
+    if (!fs.existsSync(${JSON.stringify(mark)})) { fs.writeFileSync(${JSON.stringify(mark)}, ""); process.exit(4); }`;
+  const second = await run(t, (log) => [lasting("api", log), aside(log, once)], again.more);
+  assert.equal(second.result, "stopped");
+  assert.deepEqual(second.noted.toSorted(), ["start api", "start board", "start board", "stop api", "stop board"]);
+  assert.deepEqual(again.offs, [["board"]]);
+
+  // Another program that ends still ends everything, also while this one waits for its next start.
+  const other = until(/^nothing$/);
+  const ended = await run(t, (log) => [aside(log, "process.exit(4)"), lasting("api", log, dies)], {
+    ...other.more,
+    againAfterMs: [60_000],
+  });
+  assert.equal(ended.result, "api ended with exit code 4: lost");
+});
+
 // Why: Node prints an error as its message, then the stack and an object. The owner once read only "exit code 1: }".
 test("a program that ends with a printed error is reported with its message", async (t) => {
   const failure = 'Object.assign(new Error("address in use"), { code: "EADDRINUSE", at: { port: 1 } })';
@@ -286,10 +361,19 @@ test("the runner gets no secret, every address is loopback and no port is used t
     FACTORY_TEST_STAND_INS: "canary",
   };
   const stack = readStack(config);
-  const programs = plan(places("/home/x/.factory"), stack, machine, caller, { stackRuns: false, token: "the-login" });
+  const programs = plan(places("/home/x/.factory"), stack, machine, caller, {
+    stackRuns: false,
+    token: "the-login",
+    boardToken: "board-login",
+  });
   assert.deepEqual(
     programs.map(({ name }) => name),
-    ["local stack", "database migration", "project setup", "API", "proxy", "worker", "runner"],
+    ["local stack", "database migration", "project setup", "API", "board", "proxy", "worker", "runner"],
+  );
+  // Only the board may be gone while the others go on.
+  assert.deepEqual(
+    programs.flatMap(({ name, aside }) => (aside === undefined ? [] : [name])),
+    ["board"],
   );
   // Without these two the API still shows and cancels open tickets. Without anything else nothing works.
   assert.deepEqual(
@@ -314,8 +398,10 @@ test("the runner gets no secret, every address is loopback and no port is used t
   const services: Record<string, { ports?: { published: string }[] }> = JSON.parse(config).services;
   const used = Object.values(services).flatMap(({ ports = [] }) => ports.map(({ published }) => published));
   const api = programs.find(({ name }) => name === "API")?.env ?? {};
-  const ports = [api.FACTORY_API_PORT, api.FACTORY_MCP_PORT, api.FACTORY_RUNNER_PORT];
-  assert.equal(new Set([...used, ...ports]).size, new Set(used).size + 3);
+  const board = programs.find(({ name }) => name === "board")?.env ?? {};
+  const ports = [api.FACTORY_API_PORT, api.FACTORY_MCP_PORT, api.FACTORY_RUNNER_PORT, board.FACTORY_BOARD_PORT];
+  assert.equal(new Set([...used, ...ports]).size, new Set(used).size + 4);
+  assert.equal(board.FACTORY_API_URL, `http://127.0.0.1:${api.FACTORY_API_PORT}`);
   assert.equal(runner.FACTORY_MCP_URL, `http://127.0.0.1:${api.FACTORY_MCP_PORT}/mcp/v1`);
   assert.equal(runner.FACTORY_RUNNER_URL, `http://127.0.0.1:${api.FACTORY_RUNNER_PORT}`);
 });
@@ -323,7 +409,11 @@ test("the runner gets no secret, every address is loopback and no port is used t
 // Why: two factories on one machine with the same names would remove each other's containers.
 test("another first port moves every address and gives the machine and the proxy names of their own", () => {
   const made = (env: Record<string, string>) =>
-    plan(places("/home/x/.factory"), readStack(config), machine, env, { stackRuns: false, token: "" });
+    plan(places("/home/x/.factory"), readStack(config), machine, env, {
+      stackRuns: false,
+      token: "",
+      boardToken: "board-login",
+    });
   const values = (env: Record<string, string>) => {
     const programs = made(env);
     const of = (name: string) => programs.find((program) => program.name === name);
@@ -332,6 +422,7 @@ test("another first port moves every address and gives the machine and the proxy
       api.FACTORY_API_PORT,
       api.FACTORY_MCP_PORT,
       api.FACTORY_RUNNER_PORT,
+      of("board")?.env.FACTORY_BOARD_PORT,
       runner.FACTORY_MCP_URL,
       runner.FACTORY_RUNNER_URL,
       runner.FACTORY_HOST_ID,
@@ -341,7 +432,7 @@ test("another first port moves every address and gives the machine and the proxy
   const [usual, moved] = [values({}), values({ FACTORY_PORT: "18090" })];
   assert.deepEqual(moved.slice(0, 3), ["18090", "18091", "18092"]);
   assert.ok(usual.every((value, index) => value !== undefined && value !== moved[index]));
-  for (const FACTORY_PORT of ["", "80", "65534", "8090x"]) assert.throws(() => made({ FACTORY_PORT }), /FACTORY_PORT/);
+  for (const FACTORY_PORT of ["", "80", "65533", "8090x"]) assert.throws(() => made({ FACTORY_PORT }), /FACTORY_PORT/);
 });
 
 // Why: the login decides what is set up in the owner's name, and a worker, a setup and a runner that name the machine,
@@ -352,12 +443,18 @@ test("only the setup gets the owner's login, and the programs agree on what the 
     readStack(config),
     machine,
     {},
-    { stackRuns: false, token: "secret-login" },
+    { stackRuns: false, token: "secret-login", boardToken: "board-login" },
   );
   const holders = programs.filter(({ env, command }) => JSON.stringify([env, command]).includes("secret-login"));
   assert.deepEqual(
     holders.map(({ name }) => name),
     ["project setup"],
+  );
+  // The board has another one, so that the owner can end it alone.
+  const withBoard = programs.filter(({ env, command }) => JSON.stringify([env, command]).includes("board-login"));
+  assert.deepEqual(
+    withBoard.map(({ name }) => name),
+    ["board"],
   );
   const env = (name: string) => programs.find((program) => program.name === name)?.env ?? {};
   for (const name of ["FACTORY_HOST_ID", "FACTORY_SANDBOX_IMAGE", "FACTORY_DATA_ROOT"])
@@ -371,7 +468,13 @@ test("only the setup gets the owner's login, and the programs agree on what the 
 
 // Why: someone else may use a stack that already runs. Even an interrupted start of it would take it down.
 test("a healthy stack is left alone, and an unclear one is not taken for a stopped one", () => {
-  const programs = plan(places("/home/x/.factory"), readStack(config), machine, {}, { stackRuns: true, token: "t" });
+  const programs = plan(
+    places("/home/x/.factory"),
+    readStack(config),
+    machine,
+    {},
+    { stackRuns: true, token: "t", boardToken: "board-login" },
+  );
   assert.equal(programs[0]?.name, "database migration");
 
   const services: Record<string, { healthcheck?: unknown }> = JSON.parse(config).services;
@@ -466,7 +569,13 @@ test("only the owner's own line switches the approval code off, and the API gets
     const project = read(line);
     assert.ok(!Array.isArray(project), line);
     assert.equal(project.approvalCode, approvalCode, line);
-    const programs = plan(places(user), readStack(config), { ...machine, project }, {}, { stackRuns: true, token: "" });
+    const programs = plan(
+      places(user),
+      readStack(config),
+      { ...machine, project },
+      {},
+      { stackRuns: true, token: "", boardToken: "board-login" },
+    );
     const told = programs.flatMap(({ name, env }) =>
       env.FACTORY_APPROVAL_CODE === undefined ? [] : [[name, env.FACTORY_APPROVAL_CODE]],
     );
@@ -501,7 +610,13 @@ test("the project file's critical paths reach the worker only, and a wrong line 
   ] as const) {
     const project = read(line);
     assert.ok(!Array.isArray(project), line);
-    const programs = plan(places(user), readStack(config), { ...machine, project }, {}, { stackRuns: true, token: "" });
+    const programs = plan(
+      places(user),
+      readStack(config),
+      { ...machine, project },
+      {},
+      { stackRuns: true, token: "", boardToken: "board-login" },
+    );
     const told = programs.flatMap(({ name, env }) =>
       env.FACTORY_CRITICAL_PATHS === undefined ? [] : [[name, JSON.parse(env.FACTORY_CRITICAL_PATHS)]],
     );
@@ -634,6 +749,21 @@ test("a start names every folder and file that others can read, with the command
     ].toSorted(),
   );
   assert.match(factory("secrets", user).stderr, /other users can open .*chmod 700/);
+});
+
+// Why: the board only shows things. A port that it can't have is a reason to go without it, not to start nothing.
+test("a start goes on when another program uses the board's port, and only then", async (t) => {
+  const [board, api] = [createServer(), createServer()];
+  t.after(() => [board, api].map((other) => other.close()));
+  await once(board.listen(18_793, "127.0.0.1"), "listening");
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const problems = () => factory("up", user, "/bin:/usr/bin", { FACTORY_PORT: "18790" }).stderr;
+  const without = problems();
+  assert.match(without, /can't start yet/);
+  assert.doesNotMatch(without, /Another program uses port/);
+  await once(api.listen(18_790, "127.0.0.1"), "listening");
+  assert.match(problems(), /Another program uses port 18790/);
 });
 
 // Why: the approval secret will lie here, so no other user may read it and the owner has to know the place. The command
