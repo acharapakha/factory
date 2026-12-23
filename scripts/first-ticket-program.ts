@@ -77,7 +77,11 @@ const tracker = ({ connectorInstanceId }: { connectorInstanceId: string }) =>
 const [name, ...args] = process.argv.slice(2);
 try {
   if (name === "setup") {
-    const from = { copy: async (_: unknown, branch: string, path: string) => void copy(branch, path), tracker };
+    const from = {
+      copy: async (_: unknown, branch: string, path: string) => void copy(branch, path),
+      mergeRule: async () => undefined,
+      tracker,
+    };
     console.log(await projectCommand(["setup", ...args], process.env, from));
   } else if (name === "api") await serveApi(process.env, { tracker });
   else if (name === "worker")

@@ -95,6 +95,30 @@ async function copyFromGitHub({ hostname, account, repo }: Repository, branch: s
   }
 }
 
+/** Says what the target branch lacks. GitHub alone can still refuse a merge after the factory's last look at the checks. */
+async function mergeRuleOnGitHub({ hostname, account, repo }: Repository, branch: string): Promise<string | undefined> {
+  const host = githubCodeHost({ gh: { hostname, account, allowedRepos: [repo] } });
+  try {
+    const read = await host.mergeRule(repo, branch);
+    if (!read.ok || "reason" in read.value) return mergeRules.unreadable;
+    const { requiresChecks, requiresUpToDate } = read.value;
+    if (!requiresChecks) return mergeRules.noChecks;
+    if (requiresUpToDate === null) return mergeRules.unreadable;
+    return requiresUpToDate ? undefined : mergeRules.notUpToDate;
+  } finally {
+    await host.dispose();
+  }
+}
+const byRule =
+  "To have GitHub refuse such a merge, too, change the rules of that branch on GitHub. Setup changes nothing there.";
+const mergeRules = {
+  noChecks: `GitHub requires no check before a merge into the target branch. The factory waits for the checks it sees. ${byRule}`,
+  notUpToDate: `GitHub doesn't require a branch to be up to date before a merge into the target branch. The factory looks before each merge. ${byRule}`,
+  unreadable:
+    "It couldn't be read whether GitHub requires checks and an up-to-date branch before a merge into the target branch. " +
+    "Look at the rules of that branch on GitHub.",
+};
+
 /**
  * Refuses a model or an effort that Claude can't start with. The reader it gives answers null when the installed
  * program can't be read. Whether the project can do without it is decided with its open tickets.
@@ -181,10 +205,11 @@ function readProject(text: string, defaults: Defaults) {
 export interface Outside {
   namespace: typeof ensureNamespace;
   copy: typeof copyFromGitHub;
+  mergeRule: typeof mergeRuleOnGitHub;
   tracker: OpenTracker;
 }
 
-async function setUp(file: string, env: Env, { namespace, copy, tracker }: Outside) {
+async function setUp(file: string, env: Env, { namespace, copy, mergeRule, tracker }: Outside) {
   const text = await readProjectFile(file);
   const owner = await ownerLogin(env);
   const folder = await dataRoot(env);
@@ -262,7 +287,13 @@ async function setUp(file: string, env: Env, { namespace, copy, tracker }: Outsi
       now: () => new Date().toISOString(),
     };
     const input = { project, owner, instanceId, machineId, model, defaults, packs, catalogue };
-    return { projectId: project.projectId, kept: await setUpProject(input, host), image };
+    const kept = await setUpProject(input, host);
+    const lacking = await Promise.all(
+      project.configuration.repos.map((repo) =>
+        mergeRule(github(repo), repo.baseRef).catch(() => mergeRules.unreadable),
+      ),
+    );
+    return { projectId: project.projectId, kept, image, notes: [...new Set(lacking)].flatMap(listed) };
   } finally {
     for (const close of closing.reverse()) await close().catch(() => {});
   }
@@ -369,13 +400,16 @@ export async function projectCommand(
     readProject(await readProjectFile(file), machineDefaults({ image: "none", dataRoot: "/" }, { common, presets }));
     return "The project file is well formed.";
   }
-  const { projectId, kept, image } = await setUp(file, env, {
+  const { projectId, kept, image, notes } = await setUp(file, env, {
     namespace: ensureNamespace,
     copy: copyFromGitHub,
+    mergeRule: mergeRuleOnGitHub,
     // Built only when it is asked: a plugin without Linear is a reason of that step.
     tracker: (named) => linearTracker(env)(named),
     ...outside,
   });
-  if (kept) return `Project ${projectId} is active. ${keptMessage(kept, image)}`;
-  return `Project ${projectId} is active. A worker and a runner that already run must be started again: they read it only at their start.`;
+  const state = kept
+    ? keptMessage(kept, image)
+    : "A worker and a runner that already run must be started again: they read it only at their start.";
+  return [`Project ${projectId} is active. ${state}`, ...notes].join("\n");
 }

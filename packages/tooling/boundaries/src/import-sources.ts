@@ -155,8 +155,8 @@ function untraceable(node: Node, generated: boolean): string | undefined {
 
 /**
  * `import { type A } from "x"` or `export { type A } from "x"`: every name is an inline
- * type, but the declaration is not `import type`/`export type`. TypeScript keeps it as a bare
- * `import "x"` under verbatimModuleSyntax, and so does Node's type stripping, so the module
+ * type, or there is none (`import {} from "x"`), but the declaration is not
+ * `import type`/`export type`. TypeScript keeps it as a bare `import "x"` under verbatimModuleSyntax, and so does Node's type stripping, so the module
  * still runs; dependency-cruiser calls the edge type-only all the same.
  */
 function inlineTypesOnly(statement: Node): boolean {
@@ -187,7 +187,7 @@ function specifierOf(statement: Node): string {
 }
 
 const allTypes = (elements: readonly { readonly isTypeOnly: boolean }[]): boolean =>
-  elements.length > 0 && elements.every((element) => element.isTypeOnly);
+  elements.every((element) => element.isTypeOnly);
 
 /** An export that could pass a type on: anything but an exported function, class or variable. */
 function passesTypesOn(statement: Node): boolean {
@@ -451,7 +451,7 @@ export function checkSources(context: SourceContext): Finding[] {
             add(
               "inline-type-import",
               file,
-              `${isImportDeclaration(statement) ? "imports" : "re-exports"} only inline types from ${specifierOf(statement)}, which still loads that module at run time while the import rules read the edge as type-only. Write import type { … } or export type { … }`,
+              `${isImportDeclaration(statement) ? "imports" : "re-exports"} no value from ${specifierOf(statement)}, which still loads that module at run time while the import rules read the edge as type-only. Write import type { … } or export type { … }, or a plain import if the module is to run`,
             );
         if (!loads) continue;
         const seen = new Set<string>();

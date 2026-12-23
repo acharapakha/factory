@@ -7,7 +7,7 @@ export interface CheckSuite {
   readonly status: string | null;
   readonly conclusion: string | null;
   readonly runs: number;
-  /** An app of others may be given a suite and never start it. The host's own workflows always start theirs. */
+  /** An app of others may be given a suite and never start it. True once it had time to start, never for the host's own. */
   readonly mayNeverStart: boolean;
 }
 

@@ -5,9 +5,10 @@ import type {
   CodeHostHealth,
   CodeHostRepo,
   CodeHostResult,
+  CodeHostUnknownFact,
 } from "@acharapakha/factory-ports/code-host";
 import { type Access, type PermissionSet, renewOnce } from "./access.ts";
-import { gatherLiveFacts, type ReadSession } from "./facts.ts";
+import { fetchMergeRule, gatherLiveFacts, type MergeRule, type ReadSession } from "./facts.ts";
 import { type GhLogin, ghBase, ghCredentials } from "./gh.ts";
 import { gitOperations } from "./git.ts";
 import { type GitExec, gitRunner } from "./git-runner.ts";
@@ -34,6 +35,7 @@ import type { OpenWriter } from "./write.ts";
 
 /** For a stand-in of this host, which has to judge its checks in the same way. */
 export { judgeChecks } from "@acharapakha/factory-ports/code-host";
+export type { MergeRule } from "./facts.ts";
 export type { GhExec, GhLogin } from "./gh.ts";
 export type { GitExec } from "./git-runner.ts";
 export type { HttpTransport } from "./http.ts";
@@ -99,6 +101,8 @@ interface GitHubCodeHost extends CodeHost {
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   /** Makes or updates a bare copy of one branch on this host and gives the commit GitHub has now. */
   mirrorRepository(mirror: RepositoryMirror): Promise<CodeHostResult<{ readonly revision: string }>>;
+  /** What GitHub itself asks for before a merge into the branch, or that it can't be read just now. */
+  mergeRule(repo: CodeHostRepo, branch: string): Promise<CodeHostResult<MergeRule | CodeHostUnknownFact>>;
   dispose(): Promise<void>;
 }
 
@@ -439,6 +443,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
       },
       hostname,
       invalidated: entry.invalidated,
+      now,
       binding: gh ? "gh" : "installation",
       canQuery: (name) =>
         gh
@@ -487,6 +492,10 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     async mirrorRepository(mirror) {
       if (!base.ok) return base;
       return mirrorRepository(verifiedToken, mirrorRunner, hostname, { ...mirror, repo: { ...mirror.repo } });
+    },
+    async mergeRule(repo, branch) {
+      const session = await openReadSession(repo);
+      return session.ok ? ok(await fetchMergeRule(session.value, branch)) : session;
     },
     dispose,
     async verifyWebhook(input) {
