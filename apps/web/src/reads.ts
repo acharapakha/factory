@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import { changeText } from "./change-text.ts";
 
 type Client = ReturnType<typeof createClient>;
 type Inline = Extract<
@@ -8,9 +9,12 @@ type Inline = Extract<
 >;
 type ApprovalView = Extract<Inline["data"], { variant: "approval" }>["view"];
 
+type Mark = NonNullable<Awaited<ReturnType<Client["getApprovalMark"]>>["mark"]>;
+type Hit = Mark["hits"][number];
+
 /** Whether a rule of the factory found something in the change that always waits for the owner. */
 export type Critical =
-  | { readonly state: "critical"; readonly reasons: readonly string[] }
+  | { readonly state: "critical"; readonly hits: readonly Hit[] }
   | { readonly state: "not_critical" }
   | { readonly state: "unknown" };
 export interface OpenApproval {
@@ -19,6 +23,44 @@ export interface OpenApproval {
   readonly title: string;
   readonly createdAt: string;
   readonly critical: Critical;
+  /** What a decision is about. Another digest is another request, even under the same ID. */
+  readonly scopeDigest: string;
+  /** Whether the factory takes a decision on it now. */
+  readonly decidable: boolean;
+}
+/** The exact change, or why there is none to show. */
+export type Change =
+  | {
+      readonly state: "shown";
+      readonly commit: string;
+      readonly byteCount: number;
+      readonly lines: readonly string[];
+      /** Lines at the end that are not in `lines`. */
+      readonly leftOut: number;
+      /** Lines with signs that are written out, and files whose content is not shown, in the whole change. */
+      readonly writtenOut: number;
+      readonly binaryFiles: number;
+    }
+  | { readonly state: "none" | "unreadable" | "differs" };
+/** All that belongs to one digest. Whether it still waits is what the board says. */
+export interface ApprovalDetail {
+  readonly approvalId: string;
+  readonly scopeDigest: string;
+  readonly pending: boolean;
+  readonly title: string;
+  readonly would: string;
+  readonly untrusted: boolean;
+  readonly critical: Critical;
+  readonly steps: readonly {
+    readonly id: string;
+    readonly action: string;
+    readonly target: string;
+    readonly revision?: string;
+    readonly commit?: string;
+    readonly conditions: string;
+  }[];
+  readonly evidence: readonly { readonly name: string; readonly digest: string }[];
+  readonly change: Change;
 }
 export interface Board {
   readonly projectId: string;
@@ -43,8 +85,25 @@ export class ReadFailed extends Error {
 
 const TITLE_LIMIT = 300;
 const WITHIN_MS = 10_000;
+const digestOf = (bytes: string | Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 /** What the evidence of an approval names when no rule found anything. */
-const EMPTY_MARK = `sha256:${createHash("sha256").update('{"hits":[]}').digest("hex")}`;
+const EMPTY_MARK = digestOf('{"hits":[]}');
+/** More than this makes a browser slow. The terminal shows a longer change whole. */
+const LINES_LIMIT = 5_000;
+const SIGNS_LIMIT = 1_000_000;
+
+function shownChange(commit: string, bytes: Uint8Array): Change {
+  const { lines: all, writtenOut, binaryFiles } = changeText(bytes);
+  let signs = 0;
+  // Only whole lines: a line that is cut could read as something else.
+  const over = all.findIndex((line, index) => {
+    signs += line.length;
+    return index >= LINES_LIMIT || signs > SIGNS_LIMIT;
+  });
+  const lines = over < 0 ? all : all.slice(0, over);
+  const leftOut = all.length - lines.length;
+  return { state: "shown", commit, byteCount: bytes.length, lines, leftOut, writtenOut, binaryFiles };
+}
 
 function shorten(text: string): string {
   const signs = [...text];
@@ -66,8 +125,7 @@ export function boardReads(
     if (known) return known;
     const read = await client.getApprovalMark(scope.approvalId, { signal }).catch(() => undefined);
     const hits = read?.scopeDigest === scope.scopeDigest ? read.mark?.hits : undefined;
-    if (read?.state === "critical" && hits?.length)
-      return { state: "critical", reasons: [...new Set(hits.map(({ reason }) => reason))] };
+    if (read?.state === "critical" && hits?.length) return { state: "critical", hits };
     const named = bundle.items.filter(({ ref }) => ref.kind === "critical_mark");
     return read?.state === "not_critical" && hits?.length === 0 && named.length === 1 && named[0]?.digest === EMPTY_MARK
       ? { state: "not_critical" }
@@ -93,6 +151,8 @@ export function boardReads(
         title: shorten(view.title),
         createdAt,
         critical,
+        scopeDigest: view.scope.scopeDigest,
+        decidable: view.actions.some(({ operationId }) => operationId === "SubmitApprovalDecision"),
       });
     }
     marks = seen;
@@ -121,9 +181,54 @@ export function boardReads(
     told = reason;
   }
 
+  /** The change is shown only when its bytes are the ones that the approval's evidence names. */
+  async function changeOf({ scope, bundle }: ApprovalView, signal: AbortSignal): Promise<Change> {
+    const [diff, ...others] = bundle.items.filter(({ variant }) => variant === "diff");
+    const [commit, ...further] = new Set(scope.steps.map(({ artifactRevision }) => artifactRevision));
+    if (!diff || others.length > 0 || !commit || further.length > 0) return { state: "none" };
+    const sent = await client.getEntryEvidence(scope.approvalId, diff.ref.id, { signal }).catch(() => undefined);
+    if (!sent) return { state: "unreadable" };
+    const bytes = Buffer.from(sent.bytes, "base64");
+    return digestOf(bytes) === diff.digest && bytes.length === sent.byteCount
+      ? shownChange(commit, bytes)
+      : { state: "differs" };
+  }
+
+  async function approval(id: string): Promise<ApprovalDetail> {
+    const signal = AbortSignal.timeout(WITHIN_MS);
+    try {
+      const view = await client.getApproval(id, { signal });
+      const [critical, change] = await Promise.all([criticalOf(view, signal), changeOf(view, signal)]);
+      const { scope, bundle } = view;
+      return {
+        approvalId: scope.approvalId,
+        scopeDigest: scope.scopeDigest,
+        pending: view.state === "pending",
+        title: view.title,
+        would: view.consequences.approve,
+        untrusted: view.labels.untrusted || bundle.labels.untrusted,
+        critical,
+        steps: scope.steps.map(({ stepId, action, targetRef, artifactRevision, conditions }) => ({
+          id: stepId,
+          action,
+          target: `${targetRef.system} ${targetRef.object}`,
+          ...(targetRef.revision !== undefined && { revision: targetRef.revision }),
+          ...(artifactRevision !== undefined && { commit: artifactRevision }),
+          conditions: JSON.stringify(conditions),
+        })),
+        evidence: bundle.items.map(({ variant, ref, digest }) => ({ name: `${variant}: ${ref.id}`, digest })),
+        change,
+      };
+    } catch (error) {
+      tell(error);
+      throw new ReadFailed("no_answer");
+    }
+  }
+
   let last: { readonly at: number; readonly answer: Promise<Board> } | undefined;
-  return (): Promise<Board> => {
+  const board = (): Promise<Board> => {
     if (!last || performance.now() - last.at > keepMs) last = { at: performance.now(), answer: ask() };
     return last.answer;
   };
+  return { board, approval };
 }
