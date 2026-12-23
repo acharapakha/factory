@@ -10,6 +10,7 @@ import {
   SCHEMA_VALIDATORS,
   type SchemaValidator,
 } from "../documents/schema-validators.ts";
+import { type ToolCatalogueEntry, validateToolCatalogueEntry } from "../generated/index.ts";
 import { checkRules, type RuleContext, type RuleViolation } from "./rules.ts";
 
 export type { RegisteredSchemaId } from "../documents/schema-validators.ts";
@@ -21,6 +22,14 @@ export type ContractValidationResult =
 
 /** A served tool name from the generated MCP tool catalogue. */
 export type ServedToolName = (typeof mcpCatalogue.tools)[number]["name"];
+
+function catalogue(): readonly ToolCatalogueEntry[] {
+  const tools: readonly unknown[] = mcpCatalogue.tools;
+  if (!tools.every((entry) => validateToolCatalogueEntry(entry))) throw new Error("Invalid tool catalogue");
+  return tools;
+}
+/** Every entry of the generated MCP tool catalogue. */
+export const toolCatalogue = catalogue();
 
 interface ToolSchemas {
   readonly inputSchemaId: string;

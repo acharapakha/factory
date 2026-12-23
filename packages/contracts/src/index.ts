@@ -54,6 +54,7 @@ export {
   type ContractValidationResult,
   type RegisteredSchemaId,
   type ServedToolName,
+  toolCatalogue,
   validateContract,
   validateToolInput,
   validateToolOutput,

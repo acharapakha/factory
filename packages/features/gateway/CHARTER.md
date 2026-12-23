@@ -13,7 +13,7 @@ external:
       reason: End-to-end discovery and invocation tests,
     }
 api:
-  imports: [contracts, kernel, domain-policy, platform-scan]
+  imports: [contracts, kernel, domain-ledger, domain-policy, platform-db, platform-scan]
   handlers: [mcp]
 ---
 
@@ -23,7 +23,7 @@ The host CLI uses one loopback endpoint to discover and call factory tools.
 
 ## Boundary
 
-The gateway owns HTTP admission, dispatch, wire validation and output scanning. Policy selects tools. The binding supplies the same trusted catalogue used to assemble sessions, a scanner and handlers. Storage, label commits, replay and token lifecycle belong to the binding and its handlers.
+The gateway owns HTTP admission, dispatch, wire validation and output scanning. Policy selects tools and the ledger domain decides what an entry means. The binding supplies the same trusted catalogue used to assemble sessions, a scanner, and admission and handlers. `gatewayStore` answers those from PostgreSQL. Token creation and revocation belong to the session.
 
 ## Interface
 
@@ -31,6 +31,12 @@ The gateway owns HTTP admission, dispatch, wire validation and output scanning. 
 - `options.admit(tokenHash)` receives a contracts digest of the bearer value. Return an `Admission` with the bound assembly, current fence and live hard denies, or refuse with `invalid_token`, `attempt_superseded`, `access_denied` or `POLICY_STORE_UNAVAILABLE`. The binding checks the token generation against the current fence on every lookup.
 - `options.handlers` has optional `get_work_context`, `record_evidence`, `evidence_read` and `pipeline_read` functions. Each takes the admission and validated arguments and returns a promise of a kernel result. A read must finish its presentation checks before returning. The gateway checks the serialized answer against the tool contract and scans it before delivery.
 - `options.discovered(fence)` optionally records when an authenticated list response finishes.
+- `gatewayStore({ db, principal, servingBuild })` returns `admit` and the four handlers over the project's database. `principal` is a service identity with a grant on each project it serves.
+  - `admit` looks up the token, its live fence, the assembly and the project's denied tools on every call. A database failure answers `POLICY_STORE_UNAVAILABLE`.
+  - A run reads and writes its own item only. Another item, or a reference that does not resolve in its item, gets `access_denied`.
+  - A read commits the raised labels of the run before it returns content. If that write fails, nothing is returned.
+  - `record_evidence` needs an open turn. The record is attributed to the run and carries the labels of the run and of every input. A repeat gets the first answer and changed content under the same call ID gets a `conflict`. An acknowledged record is committed. While the database is down the call is refused. An item that is nearly full gets `invalid_request` and can still be read.
+  - The description of `get_work_context` names every field it does not fill yet, such as summaries, approvals, sessions and spend. Any other field has what the requested depth includes, so empty means none. `linkedItems` has only links into the item. `evidence_read` pages in ledger order. `pipeline_read` is empty. If a message is waiting it refuses with `invalid_request`, because messages cannot be shown yet.
 
 ## State
 
