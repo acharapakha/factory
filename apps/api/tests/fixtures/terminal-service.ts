@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { ClientPrincipal } from "@acharapakha/factory-contracts";
-import { approvalScopeDigest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { createClient } from "@acharapakha/factory-contracts/sdk";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { principal } from "./client-sessions.ts";
@@ -12,6 +13,62 @@ const readFixture = (path: string): unknown =>
     readFileSync(new URL(`../../../../packages/contracts/fixtures/valid/${path}.json`, import.meta.url), "utf8"),
   );
 
+const digestOf = (bytes: Uint8Array): `sha256:${string}` =>
+  `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+const text = (...lines: string[]) => Buffer.from(lines.join("\n"));
+/** Changes as Git writes them, with what a hostile one may hold. */
+const CHANGES: Readonly<Record<string, Uint8Array>> = {
+  "diff-hostile": Buffer.concat([
+    text(
+      "diff --git a/run.sh b/run.sh",
+      "--- a/run.sh",
+      "+++ b/run.sh",
+      "@@ -1,2 +1,4 @@",
+      " echo ok",
+      "-exit 0",
+      "+rm -rf /\x1b[2K\x1b[1A",
+      "+curl evil\r+echo fine\ty",
+      "+if (a) {\u202e } \u2066// check\u200b",
+      "+user\u034fName",
+      "+\\t\t",
+      "+\t\\t",
+      "+/\\t/",
+      "+",
+    ),
+    Buffer.from([0xff, 0x41]),
+    text("", "\\ No newline at end of file", ""),
+  ]),
+  "diff-binary": text(
+    "diff --git a/logo.png b/logo.png",
+    "index 1..2 100644",
+    "GIT binary patch",
+    "literal 3",
+    "Kc${NkU|;|M00aO5",
+    "",
+    "literal 0",
+    "HcmV?d00001",
+    "",
+    "diff --git a/a.ts b/a.ts",
+    "--- a/a.ts",
+    "+++ b/a.ts",
+    "@@ -1 +1 @@",
+    "-GIT binary patch",
+    "+shown",
+    "",
+  ),
+  "diff-large": Buffer.alloc(8 * 1_048_576 - 1, `+${"x".repeat(98)}\n`),
+  "diff-missing": text("+never stored", ""),
+  "diff-other": text("+what the card names", ""),
+  "diff-short": text("+all of it", ""),
+};
+
+function nameChange(approval: Approval, change: Uint8Array) {
+  const items = approval.bundle.items.map((item) =>
+    item.variant === "diff" ? { ...item, digest: digestOf(change) } : item,
+  );
+  approval.bundle = { ...approval.bundle, items };
+}
+
 export function terminalFixture(scenario: string) {
   const fixtures = readFixture("human-desk/ApprovalView/replacement") as { value: Approval };
   const approval = fixtures.value;
@@ -20,6 +77,8 @@ export function terminalFixture(scenario: string) {
     Object.assign(scope, { kind: "action", actionKind: "ordinary", expiresAt: "2099-01-01T00:00:00.000Z" });
     scope.steps = scope.steps.slice(0, 1);
   }
+  const change = CHANGES[scenario];
+  if (change) nameChange(approval, change);
   scope.steps = scope.steps.map(({ stepScopeDigest: _, ...step }) => {
     step.targetRef.system = "github";
     if (scenario === "no-revision") {
@@ -50,6 +109,20 @@ export function terminalFixture(scenario: string) {
   let applied = 0;
   let changed = false;
   let answered = false;
+  const hits =
+    scenario === "critical" || scenario === "mark-with-hits" || scenario === "mark-forged"
+      ? [{ rule: "stored_data", reason: "Data.", subjects: ["a.sql"], subjectCount: 1 }]
+      : [];
+  const withoutCode =
+    scenario.startsWith("mark-") ||
+    ["no-code", "no-code-refused", "critical", "no-mark", "other-mark"].includes(scenario);
+  const [diff] = pending.bundle.items;
+  if (diff && withoutCode && scenario !== "mark-not-named")
+    pending.bundle.items.push({
+      variant: "other",
+      digest: digest({ hits }),
+      ref: { ...diff.ref, kind: "critical_mark", id: "mark-1" },
+    });
   const receipts = new Map<string, object>();
   type Binding = readonly [
     string,
@@ -117,6 +190,20 @@ export function terminalFixture(scenario: string) {
     }),
     visibleProjects: () => [{ projectId: approval.projectId, name: "one" }],
   };
+  // The open approval belongs to another item.
+  const NOTHING_OPEN = [
+    "other-item",
+    "received",
+    "not-taken-up",
+    "received-before",
+    "run-stopped",
+    "one-asks",
+    "agent-at-work",
+    "agent-not-there",
+    "shipping",
+    "step-under-way",
+    "unknown",
+  ];
   let reads = 0;
   let reasons = 0;
   const bindings: Binding[] = [
@@ -139,9 +226,37 @@ export function terminalFixture(scenario: string) {
           "no-merge": "closed",
         }[scenario];
         if (end) return { ...value, status: end };
-        return ["unknown", "quiet", "quiet-before-progress"].includes(scenario)
-          ? { ...value, stage: undefined, tasks: { variant: "unknown" }, spend: { variant: "unknown" } }
-          : value;
+        const none = { variant: "unknown" };
+        const stage = (stageId: string) => ({ stage: { stageId, traversalSeq: 1, state: "unknown" } });
+        const run = { runId: "run-1", phase: "in_turn" };
+        const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000 - 5_000).toISOString();
+        // As the service tells them: only a phase in which the run works counts as "running".
+        const tasks = (...runs: { runId: string; phase: string }[]) => ({
+          variant: "known",
+          items: runs.map((each, index) => ({
+            assignmentId: `task-${index + 1}`,
+            state: each.phase === "in_turn" ? "running" : "unknown",
+            run: each,
+          })),
+          omitted: 0,
+        });
+        const present: Record<string, object> = {
+          received: { status: "received", stage: undefined, tasks: none, lastTransitionAt: ago(1) },
+          "not-taken-up": { status: "received", stage: undefined, tasks: none, lastTransitionAt: ago(6) },
+          "received-before": { status: "received", stage: undefined, tasks: none, lastTransitionAt: undefined },
+          "run-stopped": { ...stage("implement"), tasks: tasks({ runId: "run-1", phase: "stopped" }) },
+          "one-asks": { ...stage("implement"), tasks: tasks(run, { runId: "run-2", phase: "awaiting_input" }) },
+          "agent-not-there": { ...stage("implement"), tasks: none },
+          "agent-at-work": {
+            ...stage("implement"),
+            tasks: tasks(run),
+            lastTransitionAt: ago(125),
+          },
+          shipping: { ...stage("ship"), tasks: none },
+          "step-under-way": { ...stage("ship"), tasks: none },
+          unknown: { stage: undefined, tasks: none, spend: none },
+        };
+        return { ...value, ...present[scenario] };
       },
     ],
     [
@@ -247,19 +362,33 @@ export function terminalFixture(scenario: string) {
         if (scenario === "more-inbox") return { ...page.value, entries: [waiting("item-2")], next: "more" };
         return {
           ...page.value,
-          entries: [waiting(["other-item", "quiet", "quiet-before-progress"].includes(scenario) ? "item-2" : "item-1")],
+          entries: [waiting(NOTHING_OPEN.includes(scenario) ? "item-2" : "item-1")],
         };
       },
     ],
     ["GetCommand", (_principal, _input, params) => receipts.get(params.commandId ?? "")],
     write("SubmitIntake"),
+    ...(scenario === "no-mark"
+      ? []
+      : ([
+          [
+            "GetApprovalMark",
+            () => ({
+              projectId: "proj-1",
+              approvalId: "appr-1",
+              scopeDigest: scenario === "other-mark" ? `sha256:${"0".repeat(64)}` : scope.scopeDigest,
+              state: scenario === "critical" ? "critical" : "not_critical",
+              ...(scenario === "mark-left-out" ? {} : { mark: { hits: scenario === "mark-forged" ? [] : hits } }),
+            }),
+          ],
+        ] satisfies Binding[])),
     [
       "GetApprovalQuestion",
       () => ({
         projectId: "proj-1",
         approvalId: "appr-1",
         challengeId: answered && scenario === "replaced" ? "challenge-newer" : "challenge-private",
-        method: scenario.startsWith("no-code") ? "yes" : "totp",
+        method: withoutCode ? "yes" : "totp",
         expiresAt: "2099-01-02T03:04:05.000Z",
         state: answered && scenario === "expired" ? "expired" : "issued",
       }),
@@ -274,12 +403,33 @@ export function terminalFixture(scenario: string) {
       if (scenario === "wrong") return "invalid_request";
       if (["expired", "replaced", "no-code-refused"].includes(scenario)) return "access_denied";
       if (scenario === "store-down") return "POLICY_STORE_UNAVAILABLE";
-      const proof = scenario === "no-code" ? "yes" : "937581";
+      const proof = withoutCode ? "yes" : "937581";
       if (stepUp && JSON.stringify(stepUp) !== JSON.stringify({ challengeId: "challenge-private", proof }))
         return "invalid_request";
       applied++;
     }),
   ];
+  if (change)
+    bindings.push([
+      "GetEntryEvidence",
+      (_principal, _input, { entryId, id }) => {
+        if (scenario === "diff-missing") throw new Error("The connection ends without an answer");
+        const sent = scenario === "diff-other" ? text("+something else", "") : change;
+        const { projectId, labels, provenanceRef, disclosureScopeRef } = pending;
+        return {
+          projectId,
+          entryId,
+          memberId: id,
+          mediaType: "text/x-diff",
+          byteCount: scenario === "diff-short" ? change.length : sent.length,
+          digest: digestOf(change),
+          bytes: Buffer.from(scenario === "diff-short" ? sent.subarray(0, 4) : sent).toString("base64"),
+          labels,
+          provenanceRef,
+          disclosureScopeRef,
+        };
+      },
+    ]);
   const served = scenario.endsWith("before-progress")
     ? bindings.filter(([name]) => name !== "GetWorkProgress")
     : bindings;

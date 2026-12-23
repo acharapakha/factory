@@ -376,6 +376,16 @@ export function toEsm(source: string): string {
 }
 
 /**
+ * Writes a set that repeats in fours, as in Base64, as four sets. Both forms accept the same text, but V8 runs out of
+ * stack on the short one from about 3 MiB.
+ */
+const forLongText = (source: string): string =>
+  source.replace(
+    /(new RegExp\("\^\(\?:)(\[[^\]]+\])\{4\}\)\*/g,
+    (_, start: string, set: string) => `${start}${set.repeat(4)})*`,
+  );
+
+/**
  * The Ajv every validator is built with, holding the published schemas. The generator
  * passes code options and format stubs; the fixtures check passes the real format predicates.
  */
@@ -416,7 +426,7 @@ function emitValidators(schemas: readonly Authored[], exported: readonly Authore
         `family ${family}: Ajv refused the schemas: ${e instanceof Error ? e.message : String(e)}`,
       );
     }
-    files.set(`validators/${family}.js`, toEsm(source));
+    files.set(`validators/${family}.js`, toEsm(forLongText(source)));
     const types = members.map((s) => `import type { ${s.name} } from "../types/${s.family}/${s.name}.ts";\n`).join("");
     const decls = members.map((s) => `export declare const validate${s.name}: Validator<${s.name}>;\n`).join("");
     files.set(

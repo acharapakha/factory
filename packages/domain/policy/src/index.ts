@@ -47,6 +47,15 @@ export {
   type VectorOutcome,
 } from "./credentials.ts";
 export {
+  type ChangedFile,
+  type CriticalGateFacts,
+  type CriticalHit,
+  contentMatters,
+  criticalChange,
+  criticalFindings,
+  STORED_DATA,
+} from "./critical.ts";
+export {
   type DeterministicConditionNumber,
   deterministicEligible,
   type Eligibility,

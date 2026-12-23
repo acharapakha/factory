@@ -70,130 +70,159 @@ test("an action without a revision can still be approved", async (t) => {
   assert.doesNotMatch(result.stderr, /Approval is unavailable/);
 });
 
-// A read shows the known stage, task and run waits, and the measured amount.
-test("status renders work progress", async (t) => {
-  const { run } = await setup(t);
-  const result = await run("status", "item-1");
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /build.*running/);
-  assert.match(result.stdout, /task-1.*waiting_answer.*awaiting_input/);
-  assert.match(result.stdout, /1\.25 USD/);
-});
-
-// Why: the ID is what the owner needs to approve. Another item's approval or a cut list must never pass for "none".
-for (const [scenario, line] of [
-  ["empty", "appr-1"],
-  ["other-item", "None"],
-  ["more-inbox", "Unknown"],
+// Why: "what is going on, and does somebody have to do something?" is the whole question. The first two lines answer it.
+for (const [scenario, told] of [
+  [
+    "received",
+    "The ticket is accepted. The work on it has not begun yet.\nNext: the factory's worker takes it up. Nobody has to do anything now.\nLast change: ",
+  ],
+  // A worker that is off records nothing, so only the time can tell.
+  [
+    "not-taken-up",
+    "The ticket is accepted. The work on it has not begun yet.\nNext: somebody has to check that the factory's worker runs. The work begins when the worker takes it up.\nLast change: ",
+  ],
+  [
+    "received-before",
+    "The ticket is accepted. The work on it has not begun yet.\nNext: the factory's worker takes it up.\nPull request: ",
+  ],
+  [
+    "run-stopped",
+    "The agent's run on the change was stopped. It doesn't go on by itself.\nNext: somebody has to cancel the item. The factory can't let a stopped run go on yet.\n  End the item now: node apps/cli/src/main.ts cancel item-1\n",
+  ],
+  ["one-asks", "The agent has a question.\nNext: somebody has to answer it."],
+  [
+    "agent-at-work",
+    "An agent is working on the change.\nNext: the factory checks the change and asks for an approval. Nobody has to do anything now.",
+  ],
+  ["agent-not-there", "No agent is recorded at work on the change yet.\nNext: an agent starts on it."],
+  [
+    "shipping",
+    "The factory is preparing or shipping the change.\nNext: an approval is asked for if there is none yet. Once approved, the change is merged when the checks are green. Nobody has to do anything now.",
+  ],
+  // The server names no wait, so the end of an earlier one is no reason to speak of checks.
+  [
+    "step-under-way",
+    "The factory is preparing or shipping the change.\nNext: an approval is asked for if there is none yet.",
+  ],
+  ["other-item", "The agent has a question.\nNext: somebody has to answer it. Then the agent goes on.\n"],
+  ["slot-wait", "Waiting for a free run slot.\nNext: an agent starts as soon as another run ends."],
+  [
+    "ci-wait",
+    "Waiting for the checks on the pull request. No check has appeared for the commit yet.\nNext: the change is merged when they are green. If one fails, there is a short time to run it again. If they are not green by 2099-01-02 05:04 UTC, nothing is merged and the item ends.\n",
+  ],
+  [
+    "red-wait",
+    "A check on the pull request failed: unit_test, ci-ok.\nNext: somebody has to run the failed check again at the code host. The factory waits until 2099-01-02 05:04 UTC for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.\n  End the item now: node apps/cli/src/main.ts cancel item-1\n",
+  ],
+  // The end after a failure and the end of the whole wait come from different moments, an hour or more apart.
+  [
+    "red-between",
+    "A check on the pull request failed: unit_test.\nNext: somebody has to run the failed check again at the code host. The factory waits until 2099-01-02 05:04 UTC",
+  ],
+  [
+    "host-wait",
+    "Waiting for the code host, which can't be read at the moment.\nNext: the factory asks again until 2099-01-02 05:04 UTC.",
+  ],
+  // The merge is known a moment before the item stops waiting. Two lines must not say opposite things.
+  ["just-merged", "The change is merged.\nNext: the factory finishes the item."],
+  // A worker that is off records nothing more, so a time that has passed would be shown as a wait for ever.
+  [
+    "wait-over",
+    "The time to wait for the checks or for the code host was over at 2026-01-02 05:04 UTC. Nothing newer is recorded.\nNext: the item ends by itself. If it doesn't, somebody has to check that the factory's worker runs.\n",
+  ],
+  [
+    "wait-over-before-progress",
+    "The time to wait for the checks or for the code host was over at 2026-01-02 05:04 UTC.",
+  ],
+  [
+    "before-progress",
+    "Shipping: waiting for the checks or for the code host.\nNext: the change is merged when the checks are green. If they are not green by 2099-01-02 05:04 UTC,",
+  ],
+  [
+    "ended",
+    "Failed. CI failed. Nothing was merged. (ci_failed)\nNext: nothing more happens with this item. A new start of the ticket makes a new one.\nEnded: 2026-01-02 03:04 UTC, ",
+  ],
+  ["new-reason", "Failed. from_a_newer_server\n"],
+  ["cancelled", "Cancelled. You cancelled it. (owner_cancelled)\n"],
+  ["closed", "Delivered. The change is merged.\nNext: nothing. The work on this ticket is done.\nEnded: "],
+  // An item can end well without a merge, or on a server that can't tell. Only a recorded merge proves one.
+  ["no-merge", "Delivered.\nNext: nothing. The work on this ticket is done.\n"],
 ] as const) {
-  test(`status names the waiting approval: ${line}`, async (t) => {
-    const { run } = await setup(t, scenario);
-    const result = await run("status", "item-1");
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, new RegExp(`^Waiting for your approval: ${line}$`, "m"));
+  test(`status says first what happens and what comes next: ${scenario}`, async (t) => {
+    const { stdout } = await (await setup(t, scenario)).run("status", "item-1");
+    assert.ok(stdout.startsWith(told), stdout);
+    // Internal words stay in --json, and what the factory never records is no line.
+    assert.doesNotMatch(stdout, /traversal|in_turn|awaiting_|task-1|run-1|steers|Spend|Stage:/i);
+    assert.match(stdout, /^Item: item-1$/m);
   });
 }
 
-test("status writes unknown when facts are unavailable", async (t) => {
-  const { run } = await setup(t, "unknown");
-  const result = await run("status", "item-1");
-  assert.equal(result.status, 0, result.stderr);
-  for (const field of ["Stage", "Tasks", "Spend"]) assert.match(result.stdout, new RegExp(`${field}: Unknown`));
+// Why: a wait of a minute and one of a day look the same without its beginning.
+test("status says when the item last changed", async (t) => {
+  const { run } = await setup(t, "agent-at-work");
+  assert.match((await run("status", "item-1")).stdout, /^Last change: \d{4}-\d\d-\d\d \d\d:\d\d UTC, 2 h 5 min ago$/m);
+  // The records can lack it. Then nothing is said of it.
+  const { stdout } = await (await setup(t, "received-before")).run("status", "item-1");
+  assert.doesNotMatch(stdout, /Last change/);
 });
 
-// Why: the owner must learn why work ended, or that it waits and for how long, without reading logs.
-test("status says why an item ended and until when it waits for CI", async (t) => {
-  for (const [scenario, line] of [
-    [
-      "ended",
-      "Item item-1: failed\nWhy it ended: CI failed. Nothing was merged. (ci_failed)\nPull request: https://github.com/example-org/example-repo/pull/12\nSpend: 1.25 USD (measured)\n",
-    ],
-    ["new-reason", "Item item-1: failed\nWhy it ended: from_a_newer_server\n"],
-    ["cancelled", "Item item-1: cancelled\nWhy it ended: You cancelled it. (owner_cancelled)\n"],
-    [
-      "closed",
-      "Item item-1: delivered\nThe change is merged. The work on this ticket is done.\nPull request: https://github.com/example-org/example-repo/pull/12\nMerge commit: 4444444444444444444444444444444444444444\n",
-    ],
-    [
-      "ci-wait",
-      "Item item-1: running\nPull request: https://github.com/example-org/example-repo/pull/12\nWaiting for the checks on the pull request until 2099-01-02 05:04 UTC. The change is merged only when they are green. If one fails, there is a short time to run it again. If they are not green in time, nothing is merged and the item ends. No check has appeared for the commit yet.\n",
-    ],
-    [
-      "red-wait",
-      "Item item-1: running\nPull request: https://github.com/example-org/example-repo/pull/12\nA check on the pull request failed: unit_test, ci-ok. The factory waits until 2099-01-02 05:04 UTC for a new run. You can run the failed check again at the code host, or end the item with: ",
-    ],
-    [
-      "host-wait",
-      "Item item-1: running\nPull request: Unknown. The factory's records can't tell whether one was opened. Look in the repository.\nWaiting for the code host, which can't be read at the moment. The factory asks again until 2099-01-02 05:04 UTC.\n",
-    ],
-    ["slot-wait", "Item item-1: running\nPull request: None yet\nWaiting for a free run slot.\n"],
-    [
-      "quiet",
-      "Item item-1: running\nPull request: None yet\nWaiting for: Unknown. The records name nothing that it waits for now. It may be at work.\nWaiting for your approval: None\n",
-    ],
-    // Its task says what it waits for.
-    ["other-item", "Item item-1: running\nPull request: None yet\nWaiting for your approval: None\n"],
-    ["no-address", "Item item-1: running\nPull request: #12 in example-org/example-repo. Its address is unknown.\n"],
-  ] as const) {
-    const { run } = await setup(t, scenario);
-    const { stdout } = await run("status", "item-1");
-    assert.ok(stdout.startsWith(line), stdout);
-  }
-  const failed = (await (await setup(t, "red-wait")).run("status", "item-1")).stdout;
-  assert.match(
-    failed,
-    / cancel item-1\n.*only when all checks are green\. If they are not green in time, nothing is merged and the item ends\.$/m,
-  );
-  const { run } = await setup(t, "ended");
-  assert.equal(JSON.parse((await run("status", "item-1", "--json")).stdout).endReason, "ci_failed");
-});
-
-// Why: the end after a failure and the end of the whole wait come from different moments, an hour or more apart.
-test("status names the end that belongs to the failed check", async (t) => {
-  const { stdout } = await (await setup(t, "red-between")).run("status", "item-1");
-  assert.match(
-    stdout,
-    /^A check on the pull request failed: unit_test\. The factory waits until 2099-01-02 05:04 UTC /m,
-  );
-});
-
-// Why: the merge is known a moment before the item stops waiting. Two lines must not say opposite things.
-test("status names no wait for a merge that is recorded or under way", async (t) => {
-  const { stdout } = await (await setup(t, "just-merged")).run("status", "item-1");
-  assert.match(stdout, /^Merge commit: 4{40}$/m);
-  assert.doesNotMatch(stdout, /the checks|only when they are green|Waiting for: /);
-  // A new server says itself what the item waits for. Its silence means that a step is under way.
-  const underWay = await (await setup(t, "step-under-way")).run("status", "item-1");
-  assert.doesNotMatch(underWay.stdout, /the checks/);
-});
-
-// Why: an item can end well without a merge, or on a server that can't tell. Only a recorded merge proves one.
-test("status says that a change is merged only when its merge is recorded", async (t) => {
-  const { stdout } = await (await setup(t, "no-merge")).run("status", "item-1");
+// Why: the ID and the command are what the owner needs. Both must stand alone to be copied.
+test("status names the waiting approval, since when it waits and how to decide it", async (t) => {
+  const { stdout } = await (await setup(t, "approval-wait")).run("status", "item-1", "--project", "proj-1");
   assert.ok(
-    stdout.startsWith("Item item-1: delivered\nThe work on this ticket is done.\nPull request: None\n"),
+    stdout.startsWith(
+      "The change is ready and waits for an approval.\nNext: it has to be approved or rejected. Once approved, it is merged when the checks are green.\nApproval: appr-1\n  Asked for: 2026-12-22 10:00 UTC, ",
+    ),
     stdout,
   );
+  assert.match(stdout, /^ {2}See and approve: node apps\/cli\/src\/main\.ts --project proj-1 approve appr-1$/m);
+  assert.match(stdout, /^ {2}Reject: node apps\/cli\/src\/main\.ts --project proj-1 reject appr-1 "<reason>"$/m);
+  // The time of the approval is the one that counts here.
+  assert.doesNotMatch(stdout, /Last change/);
 });
 
-// Why: a worker that is off records nothing more, so a time that has passed would be shown as a wait for ever.
-test("status says when the time to wait is over", async (t) => {
-  for (const scenario of ["wait-over", "wait-over-before-progress"]) {
+// Why: another item's approval or a cut list must never pass for "nobody has to do anything".
+test("status calls the approval unknown when the inbox holds more than it could read", async (t) => {
+  const { stdout } = await (await setup(t, "more-inbox")).run("status", "item-1");
+  assert.match(stdout, /^Approval: Unknown\. The inbox can't be read in full, so one may be waiting\.$/m);
+  assert.doesNotMatch(stdout, /Nobody has to/);
+});
+
+// Why: unknown stands only for a value that should be there, so the owner can trust that a missing line means nothing.
+test("status writes unknown when the step itself is unavailable", async (t) => {
+  const { stdout } = await (await setup(t, "unknown")).run("status", "item-1");
+  assert.match(stdout, /^The work is running\. Its present step is unknown\.\n/);
+});
+
+// Why: the owner follows the change by its pull request, and must read when the records can't tell of one.
+test("status links the pull request, or says what is unknown about it", async (t) => {
+  for (const [scenario, line] of [
+    ["ci-wait", "https://github.com/example-org/example-repo/pull/12"],
+    ["slot-wait", "None yet"],
+    ["no-merge", "None"],
+    ["no-address", "#12 in example-org/example-repo. Its address is unknown."],
+    ["host-wait", "Unknown. The factory's records can't tell whether one was opened. Look in the repository."],
+    ["closed", `https://github.com/example-org/example-repo/pull/12\nMerge commit: ${"4".repeat(40)}`],
+  ] as const) {
     const { stdout } = await (await setup(t, scenario)).run("status", "item-1");
-    assert.match(stdout, /^The time to wait .* was over at 2026-01-02 05:04 UTC\. Nothing newer is recorded\.$/m);
-    assert.doesNotMatch(stdout, /^Shipping|^Waiting for the/m);
+    assert.ok(stdout.includes(`\nPull request: ${line}\n`), stdout);
   }
+  // An older server can't say it, and "none" or "unknown" would then be the terminal's own invention.
+  const { stdout } = await (await setup(t, "before-progress")).run("status", "item-1");
+  assert.doesNotMatch(stdout, /Pull request:/);
 });
 
-// Why: an older server can't say it, and "none" or "unknown" would then be the terminal's own invention.
-test("status says nothing of the pull request when the server can't be asked", async (t) => {
-  const { run } = await setup(t, "before-progress");
-  const { stdout, status } = await run("status", "item-1");
-  assert.equal(status, 0);
-  assert.doesNotMatch(stdout, /Pull request|Waiting for: Unknown/);
-  assert.match(stdout, /^Shipping: waiting for the checks or for the code host until 2099-01-02 05:04 UTC\./m);
-  const quiet = await (await setup(t, "quiet-before-progress")).run("status", "item-1");
-  assert.ok(quiet.stdout.startsWith("Item item-1: running\nWaiting for your approval: None\n"), quiet.stdout);
+// Why: programs read the published fields, and the internal words the text leaves out are still there for them.
+test("status --json keeps the published fields", async (t) => {
+  const { run } = await setup(t, "approval-wait");
+  const data = JSON.parse((await run("status", "item-1", "--json")).stdout);
+  assert.deepEqual(data.waitingApprovals, ["appr-1"]);
+  assert.equal(data.stage.traversalSeq, 2);
+  assert.deepEqual([data.tasks.variant, data.openSteers.variant, data.spend.variant], ["known", "known", "known"]);
+  const cut = JSON.parse((await (await setup(t, "more-inbox")).run("status", "item-1", "--json")).stdout);
+  assert.equal(cut.waitingApprovals, null);
+  const ended = JSON.parse((await (await setup(t, "ended")).run("status", "item-1", "--json")).stdout);
+  assert.equal(ended.endReason, "ci_failed");
 });
 
 // Why: two reads can meet the item before and after its end. A failed item without a reason would tell the owner nothing.
@@ -309,7 +338,7 @@ test("reject says what happens now, and its command works as printed", async (t)
     encoding: "utf8",
     timeout: 5000,
   });
-  assert.match(status.stdout, /^Item item-1: running\n/, status.stderr);
+  assert.match(status.stdout, /^Item: item-1$/m, status.stderr);
 });
 
 test("approve cannot prompt or issue a challenge through a pipe", async (t) => {
@@ -349,6 +378,42 @@ test("without a terminal an approval names the digest, and only where the code i
   assert.equal((await strict.observed()).applied, 0);
 });
 
+// Why: an agent may approve what isn't critical. With anything else it must get no further, and it has to learn why from
+// the program's output. Then not even a challenge is asked for.
+test("--unless-critical approves only what is known not to be critical", async (t) => {
+  for (const [scenario, state, code] of [
+    ["critical", "critical", "approval_critical"],
+    ["no-mark", "unknown", "approval_critical_unknown"],
+    ["other-mark", "unknown", "approval_critical_unknown"],
+    // It says not critical, but with no mark, with one that has hits, with one that the evidence doesn't name, or
+    // with an empty one while the evidence names one that has hits.
+    ["mark-left-out", "unknown", "approval_critical_unknown"],
+    ["mark-with-hits", "unknown", "approval_critical_unknown"],
+    ["mark-not-named", "unknown", "approval_critical_unknown"],
+    ["mark-forged", "unknown", "approval_critical_unknown"],
+    ["no-code", "not_critical", undefined],
+  ] as const) {
+    const { run, observed } = await setup(t, scenario);
+    const card = (await run("approve", "appr-1", "--json")).stderr.split("\n")[0] ?? "";
+    const { lines, critical } = JSON.parse(card);
+    assert.equal(critical.state, state, scenario);
+    if (state === "critical") assert.deepEqual(critical.hits[0].subjects, ["a.sql"]);
+    const digest = /sha256:[a-f0-9]{64}$/.exec(lines.at(-1))?.[0] ?? "";
+    const { status, stderr } = await run("approve", "appr-1", "--yes", digest, "--unless-critical", "--json");
+    const { applied, writes } = await observed();
+    if (code === undefined) {
+      assert.deepEqual([status, applied], [0, 1], stderr);
+      continue;
+    }
+    assert.equal(status, 1);
+    assert.equal(JSON.parse(stderr.trim().split("\n").at(-1) ?? "").code, code);
+    assert.deepEqual(writes, []);
+    // The owner still can.
+    const owner = await run("approve", "appr-1", "--yes", digest);
+    assert.equal(owner.status, 0, owner.stderr);
+  }
+});
+
 // Snapshot what the executable actually displays, including control characters in an approval title.
 snapshot.setDefaultSnapshotSerializers([(value) => String(value)]);
 for (const state of ["empty", "pending", "voided", "approved", "revoked", "started", "unreadable"]) {
@@ -361,3 +426,105 @@ for (const state of ["empty", "pending", "voided", "approved", "revoked", "start
     t.assert.snapshot(result.stderr);
   });
 }
+
+// Why: the owner decides on what this prints. No sign of a change may move the cursor, turn text around or hide a line.
+test("diff writes out every sign that could change what the owner sees", async (t) => {
+  const { run } = await setup(t, "diff-hostile");
+  const { status, stdout, stderr } = await run("diff", "appr-1");
+  assert.equal(status, 0, stderr);
+  assert.doesNotMatch(stdout, /[^\P{Cc}\n]|\p{Cf}/u);
+  for (const line of [
+    "!+rm -rf /\\u{1b}[2K\\u{1b}[1A",
+    "!+curl evil\\r+echo fine\\ty",
+    "!+if (a) {\\u{202e} } \\u{2066}// check\\u{200b}",
+    "!+user\\u{34f}Name",
+    // The text \t and a tab, in both orders, and the text alone.
+    "!+\\\\t\\t",
+    "!+\\t\\\\t",
+    "+/\\t/",
+    "!+\\x{ff}A",
+  ])
+    assert.ok(stdout.split("\n").includes(line), line);
+  assert.match(stdout, /^Written out: .* in 7 line\(s\)/m);
+  assert.match(stdout, /^Commit: 0123456789abcdef0123456789abcdef01234567$/m);
+  assert.match(
+    stdout,
+    /\nEnd of the change: \d+ bytes of commit 0123456789abcdef0123456789abcdef01234567\.\nDigest of/,
+  );
+  // The bytes themselves stay available, unchanged.
+  const { bytes, scopeDigest, diffDigest } = JSON.parse((await run("diff", "appr-1", "--json")).stdout);
+  assert.match(Buffer.from(bytes, "base64").toString(), /evil\r\+echo fine\ty/);
+  assert.ok(stdout.includes(`Digest of the card: ${scopeDigest}`) && stdout.includes(diffDigest));
+});
+
+// Why: an attribute in the change itself can make Git treat code as binary, so a content that isn't shown must be loud.
+test("diff says which content it doesn't show, and no content can pass for that", async (t) => {
+  const { run } = await setup(t, "diff-binary");
+  const { stdout } = await run("diff", "appr-1");
+  assert.match(stdout, /^NOT SHOWN: the content of 1 binary file\(s\)/m);
+  assert.match(
+    stdout,
+    /^diff --git a\/logo\.png b\/logo\.png\nindex .*\nBINARY FILE: .* NOT SHOWN\.\ndiff --git a\/a\.ts/m,
+  );
+  assert.match(stdout, /^-GIT binary patch\n\+shown$/m);
+});
+
+// Why: half a change, or another one, read as the whole is worse than none.
+test("diff shows nothing of a change that can't be read, was cut or is another one", async (t) => {
+  for (const [scenario, code] of [
+    ["diff-missing", "change_unreadable"],
+    ["diff-short", "change_unreadable"],
+    ["diff-other", "change_differs"],
+  ] as const) {
+    const { status, stdout, stderr } = await (await setup(t, scenario)).run("diff", "appr-1");
+    assert.deepEqual([status, stdout], [1, ""], scenario);
+    assert.match(stderr, new RegExp(`${code}\\. .*Nothing of it is shown\\. Don't approve`));
+  }
+});
+
+// Why: this is the largest change that the check before the push lets through.
+test("diff prints the largest change whole, and a pager may stop reading", async (t) => {
+  const { baseUrl, stateDir } = await setup(t, "diff-large");
+  const program = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+  const read = (command: string) =>
+    spawnSync("/bin/sh", ["-c", command, process.execPath, program], {
+      env: { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir, FACTORY_TOKEN: "synthetic-alice" },
+      encoding: "utf8",
+      timeout: 20_000,
+      maxBuffer: 40 * 1_048_576,
+    });
+  const whole = read('"$0" "$1" diff appr-1');
+  assert.equal(whole.status, 0, whole.stderr);
+  const change = `+${"x".repeat(98)}\n`.repeat(83_887).slice(0, 8 * 1_048_576 - 1);
+  const [, body = "", after] = whole.stdout.split("\n\n");
+  // Not assert.equal: its message would print both.
+  assert.ok(body === change, `${body.length} of ${change.length} characters`);
+  assert.match(after ?? "", /^End of the change: 8388607 bytes/);
+
+  const cut = (args: string) => read(`{ "$0" "$1" ${args}; echo "exit $?" >&2; } | head -c 9`);
+  const paged = cut("diff appr-1");
+  assert.deepEqual([paged.stdout, paged.stderr], ["Change of", "exit 0\n"]);
+  // Whoever reads JSON is a program. It must not take a part for the whole.
+  assert.match(cut("diff appr-1 --json").stderr, /exit 1\n$/);
+});
+
+// Why: the owner finds the change through the card. On a server without this read the command would only fail.
+test("the card and the status name the command that shows the change, and it works as printed", async (t) => {
+  const { run, baseUrl, stateDir } = await setup(t, "diff-binary");
+  const card = (await run("approve", "appr-1", "--project", "proj-1")).stderr;
+  const command = /^Read the exact change with: (node .*)\nDigest: /m.exec(card)?.[1] ?? "";
+  const [, ...args] = command.split(" ");
+  const shown = spawnSync(process.execPath, args, {
+    cwd: new URL("../../../", import.meta.url),
+    env: { FACTORY_API_URL: baseUrl, FACTORY_STATE_DIR: stateDir, FACTORY_TOKEN: "synthetic-alice" },
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  assert.match(shown.stdout, /^\+shown$/m, shown.stderr);
+  const status = (await run("status", "item-1", "--project", "proj-1")).stdout;
+  assert.ok(status.includes(`\n  Read the exact change: ${command}\n  See and approve: `), status);
+  const older = await setup(t);
+  assert.doesNotMatch((await older.run("approve", "appr-1")).stderr, /exact change/);
+  assert.doesNotMatch((await older.run("status", "item-1")).stdout, /exact change/);
+  assert.match((await older.run("diff", "appr-1")).stderr, /operation_unavailable/);
+});

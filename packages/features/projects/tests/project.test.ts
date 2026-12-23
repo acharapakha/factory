@@ -59,9 +59,9 @@ test("resolve a project and report gated changes", () => {
 });
 
 // Why: every start reads this line for itself. A project that stored it would refuse the change after its first ticket.
-test("the line about the approval code is checked and isn't part of what the project stores", () => {
+test("the lines about approvals are checked and aren't part of what the project stores", () => {
   const without = parseProjectFile(file, defaults);
-  for (const line of ["approvalCode: true", "approvalCode: false # a plain yes"])
+  for (const line of ["approvalCode: true", "approvalCode: false # a plain yes", 'criticalPaths: ["infra/**"]'])
     assert.deepEqual(parseProjectFile(`${file}\n${line}`, defaults), without);
 });
 
@@ -74,6 +74,8 @@ for (const [name, text, line] of [
   ["unknown", `${file}\nsecret: hidden`, 19],
   ["approval code in words", `${file}\napprovalCode: "false"`, 19],
   ["approval code without a value", `${file}\napprovalCode:`, 19],
+  ["critical paths without a list", `${file}\ncriticalPaths: infra/**`, 19],
+  ["critical paths with a number", `${file}\ncriticalPaths: [1]`, 19],
   ["duplicate", `${file}\nprovider: claude`, 19],
   ["nested", file.replace("baseRef: main", "baseRef: main\n      extra: hidden"), 15],
   ["empty repos", file.replace(/repos:[\s\S]*?main/, "repos: []"), 10],

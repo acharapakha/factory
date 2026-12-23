@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ChangeSummary, StepScopeFacts } from "@acharapakha/factory-contracts";
 import { type ProjectContext, type Reads, readTogether } from "@acharapakha/factory-platform-db";
 import { jobLines } from "./jobs.ts";
+import { hitLines, type Mark, markOf } from "./mark.ts";
 
 export type StoredApproval = NonNullable<Awaited<ReturnType<Reads["approval"]>>>;
 export type Card = { readonly shown: true; readonly title: string; readonly text: string } | Unshown;
@@ -132,6 +133,12 @@ const CHECKS = {
   missing: "not started for this commit",
 } as const;
 
+const OTHER_MARKS = {
+  not_critical:
+    "No fixed rule calls this change critical. The rules look above all for what can't be taken back, not for mistakes.",
+  unknown: "Critical or not: unknown, because the factory has no judgment that belongs to this approval.",
+} as const;
+
 /** As the wire counts them. */
 const lengthOf = (text: string) => {
   let count = 0;
@@ -150,6 +157,7 @@ function describe(
   op: Operation,
   summary: ChangeSummary,
   checks: StepScopeFacts["checks"],
+  mark: Mark,
   messageLimit: number,
 ): string {
   const { requiredChecks: names, openPr } = op;
@@ -168,6 +176,9 @@ function describe(
   ]);
   // Text from outside comes first. However long it is, it can't push what would really happen out of sight.
   return [
+    ...(mark.state === "critical"
+      ? ["MAKE A CRITICAL CHANGE. Nobody but you should approve it:", ...hitLines(mark, quoted), "It would also:"]
+      : []),
     ...(named.length > 0
       ? [
           "PUBLISH THE TICKET'S CODE OR ADDRESS. Everyone who can read the repository could then read it, also after a later correction. It is in:",
@@ -198,6 +209,7 @@ function describe(
     "Not searched for: other words of the ticket. Compare the texts above and the files yourself.",
     // The check before the push gets no list for any of these yet, so it can't find them.
     "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
+    ...(mark.state === "critical" ? [] : [OTHER_MARKS[mark.state]]),
     // No work type with a validating agent can reach this gate yet.
     "No second agent checked this change. Only you and the repository's checks stand before the merge.",
   ].join("\n");
@@ -244,7 +256,8 @@ async function build(read: Reads, { state, waiter, bindingDigest, bundle }: Stor
   )
     return unshown("the list of changed files cannot be read.");
   // A long message must not keep the owner from deciding. It is shortened, and the card says how long it is.
-  const text = MESSAGE_LIMITS.map((limit) => describe(operation, summary, effect.steps[2]?.checks, limit)).find(
+  const mark = await markOf(read, { state, bundle });
+  const text = MESSAGE_LIMITS.map((limit) => describe(operation, summary, effect.steps[2]?.checks, mark, limit)).find(
     (each) => lengthOf(each) <= MAX_TEXT,
   );
   if (text === undefined) return unshown("the change is too large to show in full.");

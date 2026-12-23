@@ -46,6 +46,15 @@ export function traversal(v: unknown): v is Traversal {
     (!("traversalSeq" in v) || Number.isSafeInteger(v.traversalSeq))
   );
 }
+/** When the fact was stored that an item names as its last move. Null when the feed has no such fact. */
+export const factTime = declare<[string], Date | null>(
+  "callback",
+  "select public.fact_recorded_at($1) as recorded_at",
+  ({ recorded_at: at }) => {
+    if (at !== null && !(at instanceof Date)) throw new Error("Invalid stored time");
+    return at;
+  },
+);
 export const item = declare<[string], Item>(
   "callback",
   `
