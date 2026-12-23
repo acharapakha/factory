@@ -1,8 +1,18 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { validateAssemblyReceipt } from "@acharapakha/factory-contracts";
+import { validateAssemblyReceipt, validateJournalRequest } from "@acharapakha/factory-contracts";
+import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
@@ -153,6 +163,62 @@ test("journal reads check the seal, ignore partial files and refuse a different 
   await assert.rejects(a.read(), { type: "journal_unavailable" });
   writeFileSync(file, "{");
   await assert.rejects(a.read(), { type: "journal_unavailable" });
+});
+
+// Control stores neither mark of the presentation, so after a crash only the sealed file knows them.
+test("a journal is found by what control stores about its turn", async (t) => {
+  const f = fixtureHost(t);
+  const a = await f.open();
+  await a.ready();
+  const result = await a.run({
+    ...execution,
+    possiblySeen: true,
+    abandonedStagedRequests: [{ logicalTurn: turn(1), publicationSlot: 0 }],
+  });
+  await a.end();
+  const b = await f.open(false);
+  const found = await b.read();
+  assert.ok(found.variant === "found");
+  assert.deepEqual(found.result, result);
+});
+
+// A valid seal only shows that the file is whole. It must also be the record of the turn, attempt and content asked for.
+test("a whole journal of another turn, attempt, batch or content is refused", async (t) => {
+  const f = fixtureHost(t);
+  const { original } = f.options;
+  let answer = original;
+  f.options.original = (request) => answer(request);
+  const a = await f.open();
+  await a.ready();
+  await a.run(execution);
+  const found = await a.read();
+  assert.ok(found.variant === "found");
+  const refused = (request: typeof lookup, why: string) =>
+    assert.rejects(a.calls["session.readJournal.v1"](request), { type: "journal_unavailable" }, why);
+  for (const [why, facts] of [
+    ["batch", { batchId: "other", turnContentDigest: execution.turnContentDigest }],
+    ["content", { batchId: execution.batchId, turnContentDigest: hash("other") }],
+    ["never presented", undefined],
+  ] as const) {
+    answer = async () => facts;
+    await refused(lookup, why);
+  }
+  answer = original;
+  // A live fence that is not newer can't have replaced the attempt that wrote the journal.
+  await refused({ ...lookup, fence: { ...lookup.fence, generation: execution.fence.generation } }, "generation");
+  // The file of this turn under the name that another turn, or the same turn of another run, would have.
+  const run = { runId: "run-2", attemptId: execution.fence.attemptId };
+  for (const [logicalTurn, { runId, attemptId }] of [
+    [turn(2), execution.fence],
+    [execution.logicalTurn, run],
+  ] as const) {
+    const name = hash(canonicalJson({ logicalTurn: { ...logicalTurn }, runId, attemptId })).slice(7);
+    copyFileSync(join(f.root, `${found.journalId}.json`), join(f.root, `journal-${name}.json`));
+    const request = { ...lookup, logicalTurn, runId, fence: { ...lookup.fence, runId } };
+    assert.ok(validateJournalRequest(request));
+    await refused(request, "another turn's file");
+  }
+  assert.deepEqual(await a.read(), found);
 });
 
 // The scanner still knows private settings and earlier bearers with no provider credentials.
