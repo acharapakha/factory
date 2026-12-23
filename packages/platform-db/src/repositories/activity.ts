@@ -25,7 +25,7 @@ import { openStore, type ProjectContext } from "../store.ts";
 import type { Options, ProjectTx, Tx } from "../transaction.ts";
 import { type Artifact, appendEntries, type LedgerEntry, labelCursor, raise } from "./evidence.ts";
 import { enqueueIntent, type Intent } from "./outbox.ts";
-import { conflict } from "./refusal.ts";
+import { conflict, invalid } from "./refusal.ts";
 
 interface Repository {
   ownerChannel: string | undefined;
@@ -34,6 +34,8 @@ interface Repository {
   run<T>(write: (tx: ProjectTx) => Promise<T>): Promise<T>;
   /** Read-only, with every read on the same commit. */
   snapshot<T>(read: (tx: Tx) => Promise<T>): Promise<T>;
+  /** As `run`, with every read on the same commit. A row committed by another since then gives `conflict`. */
+  runOnSnapshot<T>(write: (tx: Tx) => Promise<T>): Promise<T>;
 }
 const issued = new WeakMap<ProjectContext, Repository>();
 export function repository(ctx: ProjectContext) {
@@ -65,7 +67,8 @@ export function openRepositories(options: Options) {
           actor,
           principalScopeId: client?.principalScopeId,
           run: (fn) => store.withProjectTx(context, fn),
-          snapshot: (fn) => store.withProjectTx(context, fn, true),
+          snapshot: (fn) => store.withProjectTx(context, fn, "read"),
+          runOnSnapshot: (fn) => store.withProjectTx(context, fn, "write"),
         });
       }
       return scope;
@@ -78,7 +81,7 @@ export async function listPositions(ctx: ProjectContext) {
 
 export async function page(tx: Tx, after: number, limit: number) {
   if (!Number.isSafeInteger(after) || after < 0 || !Number.isInteger(limit) || limit < 1 || limit > 100)
-    throw new Error("Invalid ledger page");
+    invalid("Invalid ledger page");
   return tx.query(ledgerPage, after, limit);
 }
 
@@ -88,7 +91,7 @@ export function readLedger(ctx: ProjectContext, after: number, limit: number) {
 
 // PostgreSQL text and jsonb cannot represent NUL, including in an object key.
 export function rejectNul(value: unknown) {
-  if (typeof value === "string" && value.includes("\0")) throw new Error("INVALID_NUL");
+  if (typeof value === "string" && value.includes("\0")) invalid("INVALID_NUL");
   if (value && typeof value === "object") {
     for (const [key, item] of Object.entries(value)) {
       rejectNul(key);

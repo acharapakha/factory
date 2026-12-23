@@ -1,4 +1,4 @@
--- One project with its owner, its control service and two items whose checked change waits in the ship stage.
+-- One project with its owner, its control service and two items whose checked change waits in the ship stage. A third was cancelled there.
 \set project '''5a000000-0000-4000-8000-000000000001'''
 insert into public.projects values (:project, 1, 2, 1);
 insert into public.principals select sha256(convert_to(who, 'UTF8')), 1, 1 from (values
@@ -8,9 +8,9 @@ insert into public.project_grants values
   (sha256('{"actorId":"ship-owner","instanceId":"local","kind":"human"}'), :project, 1, 1, 1),
   (sha256('{"actorId":"control","instanceId":"local","kind":"service"}'), :project, 2, 1, 1);
 insert into public.items_projection
-  select :project, item, 'task', 'running', 0, '{"variant":"stable"}', 'manifest',
+  select :project, item, 'task', case item when 'stopped' then 'cancelled' else 'running' end, 0, '{"variant":"stable"}', 'manifest',
     '[{"stageId":"ship","traversalId":"pass"}]', 1, 'origin'
-  from unnest(array['shipped', 'withdrawn']) as item;
+  from unnest(array['shipped', 'withdrawn', 'stopped']) as item;
 insert into public.change_summaries
   select :project, item, repeat('1', 40), sha256('summary'), jsonb_build_object(
     'repository', 'repo', 'baseRevision', repeat('2', 40), 'headRevision', repeat('1', 40), 'truncated', false,

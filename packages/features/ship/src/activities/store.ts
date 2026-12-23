@@ -45,12 +45,16 @@ const record = (value: unknown): value is Record<string, unknown> => typeof valu
 const isPinned = (body: unknown): body is Pinned =>
   record(body) && validateStageRequest(body.request) && record(body.source) && validateShipPlan(body.plan);
 
+type GateActivity = "gate.planShip.v1" | "gate.assess.v1" | "gate.recordAccepted.v1";
+// The same call meets the same input and the same stored record, so none of these is worth a retry.
+function refuse(activity: GateActivity, field: string): never {
+  throw new ActivityContractError("invalid_request", activity, [field]);
+}
 function accepted(body: unknown): AcceptedRevision {
-  if (!validateAcceptedRevision(body)) throw new Error("Invalid stored revision");
+  if (!validateAcceptedRevision(body)) refuse("gate.recordAccepted.v1", "stored_revision");
   return body;
 }
 
-type GateActivity = "gate.planShip.v1" | "gate.assess.v1" | "gate.recordAccepted.v1";
 async function final<T>(activity: GateActivity, call: Promise<T>): Promise<T> {
   try {
     return await call;
@@ -73,26 +77,39 @@ async function shipped(read: Reads, operationKey: string) {
 
 /** Binds the gate's store to the project's database. */
 export function shipStore(context: ProjectContext, resolver: ShipResolver): ShipStore {
+  const own = (activity: GateActivity, projectId: string | undefined) => {
+    if (projectId !== context.projectId) refuse(activity, "projectId");
+  };
+  const shipment = (activity: GateActivity, body: unknown) => {
+    try {
+      return resolver.shipment(body);
+    } catch {
+      return refuse(activity, "stored_operation");
+    }
+  };
   return {
     async plan(input, build) {
+      own("gate.planShip.v1", input.projectId);
       const stored = await final(
         "gate.planShip.v1",
         keepShipRecord(context, "plan", input.requestId, async (read) => {
-          const current = (await read.item(input.itemId))?.route.at(-1);
+          const item = await read.item(input.itemId);
+          const current = item?.status === "running" ? item.route.at(-1) : undefined;
           if (current?.traversalId !== input.traversalId || current.stageId !== input.stageId)
-            throw new ActivityContractError("invalid_request", "gate.planShip.v1", ["stage"]);
+            refuse("gate.planShip.v1", "stage");
           const source = await resolver.source(input, read);
           const plan = build(source);
           return { body: { request: input, source, plan }, subjectId: plan.proposal.operationKey };
         }),
       );
-      if (!isPinned(stored)) throw new Error("Invalid stored plan");
+      if (!isPinned(stored)) refuse("gate.planShip.v1", "stored_plan");
       if (fingerprint(stored.request) !== fingerprint(input))
         throw new IDEMPOTENCY_CONFLICT("IDEMPOTENCY_CONFLICT: request already planned for another stage");
       return stored.plan;
     },
-    readGate: (input) =>
-      final(
+    async readGate(input) {
+      own("gate.assess.v1", input.scope.projectId);
+      return final(
         "gate.assess.v1",
         readTogether(context, async (read) => {
           const { itemId } = input.scope;
@@ -100,7 +117,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           if (!found || !itemId) return null;
           const { effect, source } = found;
           const { proposal, state, bindingDigest, steps } = effect;
-          const { mergeDenied } = resolver.shipment(effect.body);
+          const { mergeDenied } = shipment("gate.assess.v1", effect.body);
           return {
             ...(await resolver.facts(input, source, read)),
             source,
@@ -109,9 +126,11 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
             summary: await read.changeSummary(itemId, source.headRevision),
           };
         }),
-      ),
+      );
+    },
     async recordAssessment(record) {
-      const { assessmentId, approvalId } = record.assessment;
+      const { assessmentId, approvalId, scope } = record.assessment;
+      own("gate.assess.v1", scope.projectId);
       const stored = await final(
         "gate.assess.v1",
         keepShipRecord(context, "assessment", assessmentId, async () => ({
@@ -122,8 +141,9 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       if (fingerprint(stored) !== fingerprint(record))
         throw new IDEMPOTENCY_CONFLICT("IDEMPOTENCY_CONFLICT: assessment already recorded with different evidence");
     },
-    readMerge: (input) =>
-      final(
+    async readMerge(input) {
+      own("gate.recordAccepted.v1", input.scope.projectId);
+      return final(
         "gate.recordAccepted.v1",
         readTogether(context, async (read) => {
           const found = await shipped(read, input.operationKey);
@@ -131,7 +151,7 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           const [assessed] = await read.shipRecords("assessment", input.approvalId);
           if (!found || !approval?.approver || !approval.bundle || !record(assessed)) return null;
           const { effect, source } = found;
-          const { completion } = resolver.shipment(effect.body);
+          const { completion } = shipment("gate.recordAccepted.v1", effect.body);
           const { assessment } = assessed;
           if (!completion || !validateGateAssessment(assessment)) return null;
           const target = branchTarget(source, completion.firstParent);
@@ -149,8 +169,10 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
             ...(parent ? { parent } : {}),
           };
         }),
-      ),
-    async recordAccepted(_input, revision) {
+      );
+    },
+    async recordAccepted(input, revision) {
+      own("gate.recordAccepted.v1", input.scope.projectId);
       const stored = await final(
         "gate.recordAccepted.v1",
         keepShipRecord(context, "accepted", revision.revisionDigest, async () => ({ body: revision })),
