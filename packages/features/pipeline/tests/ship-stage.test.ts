@@ -18,10 +18,10 @@ import {
   OTHER_DIGEST,
   PROJECT,
   SHIP,
-  STEP_DIGESTS,
   shipPlan,
   shippedType,
   stage,
+  stepDigest,
   targetOf,
   task,
 } from "./harness.ts";
@@ -77,7 +77,7 @@ describe("the ship stage", () => {
         "gate.recordAccepted.v1",
       ]);
       const approvals = (item.inputs("effect.dispatch.v1") as { approval: unknown }[]).map((d) => d.approval);
-      const digests = Object.values(STEP_DIGESTS);
+      const digests = ["push", "pr", "merge"].map((stepId) => stepDigest(stepId));
       assert.deepEqual(
         approvals,
         digests.map((stepScopeDigest) => ({ approvalId: "appr-1", stepScopeDigest })),
@@ -251,10 +251,10 @@ describe("the ship stage", () => {
       await item.until("building again", running(1));
       host.head = 2;
       await item.finishRun("t1");
-      await item.until("asked again", (s) => approvalPending(s) && s.approval?.approvalId === "appr-2");
+      await item.until("asked again", (s) => approvalPending(s) && s.approval?.approvalId === "appr-1-next");
       await item.resolveApproval("approved");
       assert.deepEqual(host.sent, PREPARED);
-      await item.resolveApproval("approved", { approvalId: "appr-2" });
+      await approve(item, "appr-1-next");
       assert.equal((await item.result()).item.tag, "closed");
       assert.deepEqual(host.sent, [...PREPARED, "op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
     });
@@ -267,10 +267,10 @@ describe("the ship stage", () => {
       await item.until("approval pending", approvalPending);
       host.base = 2;
       await item.resolveApproval("voided", { voidCause: "target_changed" });
-      await item.until("asked again", (s) => approvalPending(s) && s.approval?.approvalId === "appr-1.2");
+      await item.until("asked again", (s) => approvalPending(s) && s.approval?.approvalId === "appr-1-next");
       await item.resolveApproval("approved");
       assert.deepEqual(host.sent, []);
-      await item.resolveApproval("approved", { approvalId: "appr-1.2" });
+      await approve(item, "appr-1-next");
       assert.equal((await item.result()).item.tag, "closed");
       assert.deepEqual(host.sent, ["op-key-1.2 push", "op-key-1.2 pr", "op-key-1.2 merge"]);
     });

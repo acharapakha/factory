@@ -44,9 +44,10 @@ a given item and traversal. It answers false on a miss and throws when storage f
   and a merge. The store pins the first answer per project and request, including the
   source behind the opaque target references. A missing head raises `stale_revision`.
 - `gate.joinBase.v1` joins the finished change with a target branch that moved before the push. The app
-  makes the commit after the reads; the store keeps the first result per request, with the summary of the
-  joined commit. `lastJoin(read, { itemId, traversalId })` gives the commit that ships instead of the finished one.
-  Joins are numbered over the whole item, and a pass uses only its own.
+  makes the commit after the reads; the store keeps the first result per number, with the summary of the
+  joined commit. A second request with a used number is refused as `IDEMPOTENCY_CONFLICT`. An item that the owner
+  stopped meanwhile keeps its join for the resume. `lastJoin(read, { itemId, traversalId })` gives the commit that ships instead of the finished one.
+  The pipeline numbers the joins over the whole item, and a pass uses only its own.
   A joined commit is a new change. Whatever was said of the earlier commit, by its own tests, a
   reviewing agent or an approval, does not count for it: bind any such answer to the head revision.
   A clash names its files in the reason as far as they fit; the record has all of them.

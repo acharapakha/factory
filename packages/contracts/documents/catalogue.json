@@ -2473,6 +2473,12 @@
       "major": 1,
       "digest": "sha256:f5761ec72f98d0dd5053771c5c7291c3c58c5034f3665cc85493c1e5a1039554"
     },
+    "urn:factory:ship:BaseJoinRequest:1": {
+      "family": "ship",
+      "name": "BaseJoinRequest",
+      "major": 1,
+      "digest": "sha256:cf7e9a65ae7093d4180b5653509c01a7f0ebdf635585d3bbb9c4437c3e8f7dd5"
+    },
     "urn:factory:ship:ChangeSummary:1": {
       "family": "ship",
       "name": "ChangeSummary",
@@ -3166,8 +3172,8 @@
       "owner": "ship",
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
-      "input": "urn:factory:pipeline:StageRequest:1",
-      "inputDigest": "sha256:77f9b79a44f30a867574e1558c3021fe4aa661faf222ecd232f180397e101d3e",
+      "input": "urn:factory:ship:BaseJoinRequest:1",
+      "inputDigest": "sha256:cf7e9a65ae7093d4180b5653509c01a7f0ebdf635585d3bbb9c4437c3e8f7dd5",
       "output": ["urn:factory:ship:BaseJoin:1"],
       "outputDigests": {
         "urn:factory:ship:BaseJoin:1": "sha256:f5761ec72f98d0dd5053771c5c7291c3c58c5034f3665cc85493c1e5a1039554"

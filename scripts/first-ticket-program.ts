@@ -88,7 +88,11 @@ try {
     await serveWork(parseWorkerConfig(process.env), console.error, {
       codeHost: () => ({
         ...mortal,
-        mirrorRepository: async ({ branch, path }) => ({ ok: true, value: { revision: copy(branch, path) } }),
+        mirrorRepository: async ({ branch, path }) => {
+          const revision = copy(branch, path);
+          dies("during the join");
+          return { ok: true, value: { revision } };
+        },
       }),
     });
   else if (name === "up")

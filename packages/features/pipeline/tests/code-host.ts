@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { WorkItemSnapshot } from "../src/workflows/index.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { approvalScope, type Item, STEP_DIGESTS, shipPlan, targetOf } from "./harness.ts";
+import { approvalScope, type Item, shipPlan, stepDigest, targetOf } from "./harness.ts";
 
 export const approvalPending = (state: WorkItemSnapshot) => state.approval?.state === "pending";
 
@@ -36,7 +36,7 @@ export const codeHost = (ci: readonly ("pending" | "green" | "red")[], lose: Rec
     "effect.dispatch.v1": async ({ operationId, operationKey, stepId, dispatchAttemptId, approval }) => {
       let receiptState = answers.get(dispatchAttemptId);
       if (receiptState === undefined) {
-        const covered = approval?.stepScopeDigest === STEP_DIGESTS[stepId];
+        const covered = approval?.stepScopeDigest === stepDigest(stepId, operationKey);
         if (!approval || !covered || approvals.get(approval.approvalId) !== operationKey) receiptState = "denied";
         else receiptState = stepId === "merge" ? merge(operationKey) : "observed";
         if (receiptState === "observed") host.sent.push(`${operationKey} ${stepId}`);
@@ -70,5 +70,7 @@ export const codeHost = (ci: readonly ("pending" | "green" | "red")[], lose: Rec
 
 export const approve = async (item: Item, approvalId: string) => {
   await item.until(`${approvalId} pending`, (s) => approvalPending(s) && s.approval?.approvalId === approvalId);
-  await item.resolveApproval("approved", { approvalId });
+  const { approval } = await item.state();
+  assert.ok(approval);
+  await item.resolveApproval("approved", { approvalId, scopeDigest: approval.scopeDigest });
 };

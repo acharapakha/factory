@@ -67,7 +67,7 @@ function fixture(t: TestContext, first: Files, changed: Files, moved: Files, for
       repository: "repo",
       branch: "factory/item",
       change: { path: change, baseRevision, headRevision },
-      main: { path: main, branch: "main", revision },
+      main: { path: main, revision },
       labels: { untrusted: true, uSources: ["run"], sensitive: false, sSources: [] },
       protectedPaths: [".github/**"],
       ...overrides,
@@ -119,11 +119,43 @@ for (const format of ["sha1", "sha256"]) {
     assert.equal(first.baseRevision, f.revision);
     assert.deepEqual(first.files, [{ path: "f", status: "modified", additions: 1, deletions: 1, binary: false }]);
     const parents = f.git(first.mirrorPath, "log", "-1", "--format=%P", first.headRevision);
-    assert.equal(parents, `${f.revision} ${f.headRevision}`);
+    assert.equal(parents, f.revision);
+    assert.equal(f.git(first.mirrorPath, "log", "-1", "--format=%B", first.headRevision), "change");
     assert.equal(f.git(first.mirrorPath, "show", `${first.headRevision}:f`), "one\n2\n3\n4\n5\n6\n7\n8\nnine");
     assert.equal(f.git(first.mirrorPath, "show", `${first.headRevision}:new`), "n");
   });
 }
+
+// Why: a commit is published with its whole content. What the agent added and took out again is in no diff that the owner
+// saw, so it must not go out with the joined commit.
+test("what a commit of the change took out again stays behind, and the messages go on", async (t) => {
+  const f = fixture(t, { f: NINE }, { f: NINE.replace("1", "one"), draft: "not for others\n" }, { g: "g\n" });
+  const draft = f.git(f.source, "rev-parse", "work:draft");
+  f.git(f.source, "checkout", "-q", "work");
+  const headRevision = f.commit({ draft: null }, "Take the draft out\n\nIt was a mistake.");
+  f.git(f.change, "fetch", "-q", f.source, "+work:work");
+  const {
+    files,
+    commitCount,
+    mirrorPath,
+    headRevision: joined,
+  } = await f.joined({
+    change: { path: f.change, baseRevision: f.baseRevision, headRevision },
+  });
+  assert.deepEqual([files.map(({ path }) => path), commitCount], [["f"], 1]);
+  assert.equal(
+    f.git(mirrorPath, "log", "-1", "--format=%B", joined),
+    "change\n\nTake the draft out\n\nIt was a mistake.",
+  );
+  for (const gone of [draft, headRevision, f.headRevision])
+    assert.throws(() => f.git(mirrorPath, "cat-file", "-e", gone));
+});
+
+test("a change that main already holds, or a repository that is too large, is not joined", async (t) => {
+  const f = fixture(t, { f: NINE }, { f: NINE.replace("1", "one") }, { f: NINE.replace("1", "one"), g: "g\n" });
+  assert.deepEqual((await f.run()).made, { variant: "contained" });
+  assert.deepEqual((await f.run({ maxBytes: 100 })).made, { variant: "refused", kind: "too_large" });
+});
 
 // Why: both sides are written by others. A merge driver, a filter or a hook that ran would run on the owner's machine
 // with the worker's rights.
@@ -211,7 +243,7 @@ test("a main that dropped the commit the change is built on is not joined", asyn
   f.git(f.source, "checkout", "-q", "--orphan", "clean");
   const revision = f.commit({ f: NINE }, "clean");
   f.git(f.main, "fetch", "-q", f.source, "+clean:main");
-  const { made } = await f.run({ main: { path: f.main, branch: "main", revision } });
+  const { made } = await f.run({ main: { path: f.main, revision } });
   assert.deepEqual(made, { variant: "rewritten" });
 });
 

@@ -182,6 +182,7 @@ import type { SettingsSnapshotActivatedEvent } from "../generated/types/settings
 import type { SettingsSnapshotRequest } from "../generated/types/settings/SettingsSnapshotRequest.ts";
 import type { SettingsSnapshotResult } from "../generated/types/settings/SettingsSnapshotResult.ts";
 import type { BaseJoin } from "../generated/types/ship/BaseJoin.ts";
+import type { BaseJoinRequest } from "../generated/types/ship/BaseJoinRequest.ts";
 import type { GateAssessmentInput } from "../generated/types/ship/GateAssessmentInput.ts";
 import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
 import type { RecordAcceptedInput } from "../generated/types/ship/RecordAcceptedInput.ts";
@@ -468,7 +469,7 @@ export interface AllActivities {
   readonly "effect.propose.v1": (input: EffectProposal) => Promise<ProposalReceipt>;
   readonly "effect.reconcile.v1": (input: StepReconciliation) => Promise<StepDisposition>;
   readonly "gate.assess.v1": (input: GateAssessmentInput) => Promise<GateVerdict>;
-  readonly "gate.joinBase.v1": (input: StageRequest) => Promise<BaseJoin>;
+  readonly "gate.joinBase.v1": (input: BaseJoinRequest) => Promise<BaseJoin>;
   readonly "gate.planShip.v1": (input: StageRequest) => Promise<ShipPlan>;
   readonly "gate.recordAccepted.v1": (input: RecordAcceptedInput) => Promise<AcceptedRevision>;
   readonly "humanDesk.checkInQuestion.v1": (input: CheckInQuestionRequest) => Promise<CheckInQuestionReceipt>;

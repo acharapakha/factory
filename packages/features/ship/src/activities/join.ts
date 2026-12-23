@@ -1,7 +1,8 @@
 // A finished change whose target branch moved before the push is joined with it. The result is another commit, so the
 // next plan, assessment and approval are new. Nothing that was said of the earlier commit counts for this one.
-import { type BaseJoin, type ChangeSummary, type StageRequest, validateId } from "@acharapakha/factory-contracts";
+import { type BaseJoin, type BaseJoinRequest, type ChangeSummary, validateId } from "@acharapakha/factory-contracts";
 import type { Reads } from "@acharapakha/factory-platform-db";
+import { recordId } from "./identity.ts";
 
 /** What the join made. `reason` and `files` say why there is none. */
 export type JoinOutcome =
@@ -13,6 +14,8 @@ export type JoinOutcome =
       /** The name of the checked copy that holds the joined commit. */
       readonly mirror: string;
       readonly summary: ChangeSummary;
+      /** Removes the copy when another attempt's join was stored instead. */
+      discard(): Promise<void>;
     }
   | { readonly variant: "unmoved" }
   | { readonly variant: "refused"; readonly reason: string; readonly files?: readonly string[] };
@@ -28,8 +31,7 @@ export interface JoinedChange {
 }
 
 export interface JoinRecord {
-  readonly request: StageRequest;
-  readonly number: number;
+  readonly request: BaseJoinRequest;
   readonly result: BaseJoin;
   readonly joined?: Omit<JoinedChange, "number">;
   /** Every file that both sides changed. The reason has room for a few only. */
@@ -37,12 +39,16 @@ export interface JoinRecord {
 }
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+/** One record for each number, so the storage itself refuses a second join with it. */
+export const joinId = ({ itemId, number }: Pick<BaseJoinRequest, "itemId" | "number">) =>
+  recordId([itemId, "join", number]);
+
 /** Only this feature writes these, so a body that differs is damaged. */
 function joinedIn(body: unknown, traversalId: string): JoinedChange | null {
-  if (!record(body) || !Number.isSafeInteger(body.number) || !record(body.result) || !record(body.request))
-    throw new Error("Invalid join");
+  if (!record(body) || !record(body.result) || !record(body.request)) throw new Error("Invalid join");
   if (body.result.variant !== "joined" || body.request.traversalId !== traversalId) return null;
-  const { number, joined } = body;
+  const { joined, request } = body;
+  const { number } = request;
   if (typeof number !== "number" || !record(joined)) throw new Error("Invalid join");
   const { from, previousBase, baseRevision, headRevision, mirror } = joined;
   if (
@@ -68,18 +74,23 @@ export async function lastJoin(
   return joins.reduce<JoinedChange | null>((last, next) => (last && last.number > next.number ? last : next), null);
 }
 
+/** The copies that a stored join of the item names. Every other one was left by an attempt that didn't get that far. */
+export async function joinedMirrors(read: Pick<Reads, "shipRecords">, itemId: string): Promise<ReadonlySet<unknown>> {
+  const bodies = await read.shipRecords("joined", itemId);
+  return new Set(bodies.map((body) => record(body) && record(body.joined) && body.joined.mirror));
+}
+
 /** The record of what `outcome` says. A joined commit's summary is stored beside it. */
-export function joinRecord(request: StageRequest, number: number, outcome: JoinOutcome): JoinRecord {
-  if (outcome.variant === "unmoved") return { request, number, result: { variant: "unmoved" } };
+export function joinRecord(request: BaseJoinRequest, outcome: JoinOutcome): JoinRecord {
+  if (outcome.variant === "unmoved") return { request, result: { variant: "unmoved" } };
   if (outcome.variant === "refused") {
     const { reason, files } = outcome;
-    return { request, number, result: { variant: "refused", reason }, ...(files && { files }) };
+    return { request, result: { variant: "refused", reason }, ...(files && { files }) };
   }
   const { from, previousBase, mirror, summary } = outcome;
   const { baseRevision, headRevision } = summary;
   return {
     request,
-    number,
     result: { variant: "joined", headRevision, baseRevision },
     joined: { from, previousBase, baseRevision, headRevision, mirror },
   };

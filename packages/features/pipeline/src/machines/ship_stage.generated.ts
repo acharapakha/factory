@@ -35,6 +35,7 @@ export const SHIP_STAGE_EVENTS = [
   "base_joined",
   "join_refused",
   "join_failed",
+  "runtime_revoked",
   "operation_stopped",
   "all_steps_verified",
   "wait_ended",
@@ -75,6 +76,11 @@ export type ShipStageTransitionId =
   | "dispatching.approval_lost.escalated"
   | "dispatching.target_moved.joining"
   | "dispatching.target_moved.finding"
+  | "planning.runtime_revoked.planning"
+  | "assessing.runtime_revoked.planning"
+  | "joining.runtime_revoked.planning"
+  | "awaiting_approval.runtime_revoked.planning"
+  | "dispatching.runtime_revoked.planning"
   | "dispatching.operation_stopped.escalated"
   | "dispatching.all_steps_verified.recording"
   | "awaiting_ci.wait_ended.dispatching"
@@ -118,6 +124,9 @@ export function shipStageStep(
       if (type === "plan_refused") {
         return { id: "planning.plan_refused.escalated", to: "escalated" };
       }
+      if (type === "runtime_revoked") {
+        return { id: "planning.runtime_revoked.planning", to: "planning" };
+      }
       return null;
     case "assessing":
       if (type === "owner_required") {
@@ -133,6 +142,9 @@ export function shipStageStep(
         if (guard("may_join")) return { id: "assessing.target_moved.joining", to: "joining" };
         return { id: "assessing.target_moved.finding", to: "finding" };
       }
+      if (type === "runtime_revoked") {
+        return { id: "assessing.runtime_revoked.planning", to: "planning" };
+      }
       return null;
     case "joining":
       if (type === "base_joined") {
@@ -143,6 +155,9 @@ export function shipStageStep(
       }
       if (type === "join_failed") {
         return { id: "joining.join_failed.escalated", to: "escalated" };
+      }
+      if (type === "runtime_revoked") {
+        return { id: "joining.runtime_revoked.planning", to: "planning" };
       }
       return null;
     case "awaiting_approval":
@@ -159,6 +174,9 @@ export function shipStageStep(
         if (guard("may_ask_again")) return { id: "awaiting_approval.approval_lost.planning", to: "planning" };
         return { id: "awaiting_approval.approval_lost.escalated", to: "escalated" };
       }
+      if (type === "runtime_revoked") {
+        return { id: "awaiting_approval.runtime_revoked.planning", to: "planning" };
+      }
       return null;
     case "dispatching":
       if (type === "ci_pending") {
@@ -174,6 +192,9 @@ export function shipStageStep(
       if (type === "target_moved") {
         if (guard("may_join")) return { id: "dispatching.target_moved.joining", to: "joining" };
         return { id: "dispatching.target_moved.finding", to: "finding" };
+      }
+      if (type === "runtime_revoked") {
+        return { id: "dispatching.runtime_revoked.planning", to: "planning" };
       }
       if (type === "operation_stopped") {
         return { id: "dispatching.operation_stopped.escalated", to: "escalated" };

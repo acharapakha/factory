@@ -43,7 +43,7 @@ const REASONS = new Map<string, string>([
   ],
   [
     "base_clash",
-    "The target branch has moved, and it changed the same places as this work. The names after the colon are the files, with a sign like / as _. The factory's output names each file in full. Nothing was pushed. Start the ticket again.",
+    "The target branch has moved, and it changed the same places as this work. The names after the colon are the files, with a sign like / as _. The factory's output names all of them in full. Nothing was pushed. Start the ticket again.",
   ],
   [
     "base_rewritten",

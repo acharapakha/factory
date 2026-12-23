@@ -1,7 +1,7 @@
 // The real broker and gate activities on PostgreSQL with a fake code host. Run by packages/platform-db/tests/postgres.sh.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { type TestContext, test } from "node:test";
+import { before, type TestContext, test } from "node:test";
 import {
   type ActorRef,
   type ClientPrincipal,
@@ -23,7 +23,7 @@ import {
   brokerStore,
   readShipment,
 } from "@acharapakha/factory-features/broker/activities";
-import { closeItemApprovals } from "@acharapakha/factory-features/human-desk/activities";
+import { approvalActivities, closeItemApprovals } from "@acharapakha/factory-features/human-desk/activities";
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import {
   acceptedLookup,
@@ -43,6 +43,7 @@ import {
   recordSnapshot,
 } from "@acharapakha/factory-platform-db";
 import { approvalPolicy, resolveTestSettings } from "@acharapakha/factory-testkit";
+import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 
 const projectId = "5a000000-0000-4000-8000-000000000001";
 const head = "1".repeat(40);
@@ -275,6 +276,26 @@ function shipSource(branch: string, tip: Tip): ShipSource {
     destinations: { push: destination("topic"), pr: destination("review"), merge: destination("base") },
   };
 }
+
+/** Runs one statement as the owner of the schema in this project. */
+async function asOperator(text: string, values: readonly unknown[]) {
+  const client = await operatorClient();
+  try {
+    await client.query("select set_config('app.project_id', $1, false)", [projectId]);
+    return (await client.query(text, [...values])).rows;
+  } finally {
+    await client.end();
+  }
+}
+/** More items like the seeded ones, copied before a test changes these. */
+before(async () => {
+  for (const table of ["items_projection", "change_summaries"])
+    for (const itemId of ["joined", "joined-late", "joined-back"])
+      await asOperator(
+        `insert into public.${table} select (jsonb_populate_record(t, jsonb_build_object('item_id', $1::text))).* from public.${table} t where item_id='shipped'`,
+        [itemId],
+      );
+});
 
 function instant(value: number): value is Instant {
   return Number.isSafeInteger(value) && value >= 0;
@@ -893,32 +914,56 @@ test("a joined change is stored once with its summary, needs a new approval and 
   const [joinedHead, newBase] = ["5".repeat(40), "6".repeat(40)];
   const old = await readTogether(f.service, (read) => read.changeSummary(itemId, head));
   assert.ok(old);
-  const joined = (headRevision: string, commitCount = 2): JoinOutcome => ({
+  const discarded: string[] = [];
+  const joined = (headRevision: string, commitCount = 1): JoinOutcome => ({
     ...{ variant: "joined", from: head, previousBase: base, mirror: `joined.${headRevision.slice(0, 4)}` },
     summary: { ...old, headRevision, baseRevision: newBase, commitCount },
+    discard: async () => void discarded.push(headRevision),
   });
   f.joins.outcome = () => joined(joinedHead);
-  const request = { ...f.request, requestId: "join.1.first" };
+  const status = (now: string) =>
+    asOperator("update public.items_projection set status=$2 where item_id=$1", [itemId, now]);
+  // The owner stops the item while Git is at work. The join is kept for the resume.
+  await status("paused");
+  const request = { ...f.request, requestId: "join-first", number: 1 };
   const answer = { variant: "joined", headRevision: joinedHead, baseRevision: newBase };
   assert.deepEqual(await f.gate["gate.joinBase.v1"](request), answer);
+  await status("running");
   // The worker died before Temporal heard of it. The branch moved on, and still the first commit counts.
   f.joins.outcome = () => joined("7".repeat(40));
   assert.deepEqual(await f.gate["gate.joinBase.v1"](request), answer);
   assert.equal(f.joins.made, 1);
   await assert.rejects(f.gate["gate.joinBase.v1"]({ ...request, stageId: "build" }), { code: "IDEMPOTENCY_CONFLICT" });
+  // Two attempts of one join end at the same time. One commit counts, and only its copy stays.
+  const twice = { ...request, requestId: "join-twice", number: 2 };
+  const heads = ["8".repeat(40), "9".repeat(40)];
+  const waiting = heads.map((each) => joined(each));
+  f.joins.outcome = () => waiting.shift() ?? assert.fail("a third join");
+  const [one, other] = await Promise.all([twice, twice].map((each) => f.gate["gate.joinBase.v1"](each)));
+  assert.deepEqual(one, other);
+  assert.ok(one?.variant === "joined");
+  assert.deepEqual(
+    discarded,
+    heads.filter((each) => each !== one.headRevision),
+  );
+  // Nothing but the storage keeps two joins from one number.
+  f.joins.outcome = () => joined("a".repeat(40));
+  await assert.rejects(f.gate["gate.joinBase.v1"]({ ...twice, requestId: "join-else" }), {
+    code: "IDEMPOTENCY_CONFLICT",
+  });
   const summaryOf = (revision: string) => readTogether(f.service, (read) => read.changeSummary(itemId, revision));
   assert.equal((await summaryOf(joinedHead))?.baseRevision, newBase);
 
   // Another summary of the same commit is refused, and then there is no record of that join either.
   f.joins.outcome = () => joined(joinedHead, 3);
-  const second = { ...request, requestId: "join.2.second" };
+  const second = { ...request, requestId: "join-second", number: 3 };
   await assert.rejects(f.gate["gate.joinBase.v1"](second));
   const stored = await readTogether(f.service, async (read) => ({
-    second: await read.shipRecord("joined", second.requestId),
+    joins: (await read.shipRecords("joined", itemId)).length,
     last: await lastJoin(read, request),
   }));
-  assert.equal(stored.second, null);
-  assert.equal(stored.last?.headRevision, joinedHead);
+  assert.equal(stored.joins, 2);
+  assert.equal(stored.last?.headRevision, one.headRevision);
   assert.equal(stored.last?.previousBase, base);
 
   Object.assign(f.tip, { head: joinedHead, base: newBase });
@@ -943,4 +988,87 @@ test("an approval of the commit before the join sends nothing", async (t) => {
   Object.assign(f.tip, { head: "5".repeat(40), base: "6".repeat(40) });
   assert.equal((await f.dispatch("push")).receiptState, "denied");
   assert.deepEqual(f.sent, []);
+});
+
+// Why: a revoked runtime makes the workflow forget an open approval, and main can go to another commit and back. The owner
+// must never find two questions about one ticket, and an answer to the old one must not count.
+test("an item never has two open approvals, whatever the order in which they are asked for", async (t) => {
+  const f = await factory(t, "joined-back");
+  const [activity] = approvalActivities({
+    context: async () => f.service,
+    actor: control,
+    servingBuild: "test",
+    clock: {
+      now: () => {
+        const time = Date.now();
+        assert.ok(instant(time));
+        return time;
+      },
+    },
+  });
+  let plans = 0;
+  /** Plans the change on `tip` and has the gate ask for an approval that follows `previous`. */
+  const assess = async (tip: { head: string; base: string }, previous?: string) => {
+    Object.assign(f.tip, tip);
+    plans += 1;
+    const requestId = `plan-back-${plans}`;
+    assert.ok(previous === undefined || validateId(previous));
+    const { proposal } = await f.gate["gate.planShip.v1"]({ ...f.request, requestId });
+    const { operationId } = await f.broker["effect.propose.v1"](proposal);
+    assert.ok(operationId);
+    const verdict = await f.gate["gate.assess.v1"]({
+      ...{ gateKind: "ship", scope: proposal.scope, operationKey: proposal.operationKey },
+      ...(previous !== undefined && { previousApprovalId: previous }),
+    });
+    assert.ok(verdict.variant === "owner_required", JSON.stringify(verdict));
+    const { approvalScope, assessmentRef: authorizationRef } = verdict;
+    const input = { variant: "open", scope: proposal.scope, authorizationRef, proposalRef: operationId, approvalScope };
+    return { id: approvalScope.approvalId, ask: () => activity.run(input as Parameters<typeof activity.run>[0]) };
+  };
+  const stateOf = async (id: string) => {
+    const approval = await readApproval(f.service, id);
+    return approval && [approval.state.tag, "cause" in approval.state ? approval.state.cause : null];
+  };
+  const open = async () =>
+    (
+      await asOperator(
+        "select approval_id from public.approvals where item_id=$1 and state in ('pending','approved') order by 1",
+        [f.request.itemId],
+      )
+    ).map((row) => row.approval_id);
+  const [here, there] = [
+    { head, base },
+    { head: "5".repeat(40), base: "6".repeat(40) },
+  ];
+
+  const first = await assess(here);
+  await first.ask();
+  const lost = await assess(there);
+  const second = await assess(there, first.id);
+  await second.ask();
+  assert.deepEqual(await stateOf(first.id), ["voided", "digest_changed"]);
+  assert.deepEqual(await open(), [second.id]);
+  // The request of a pass that was given up arrives late, and one that was answered is repeated. Neither opens again.
+  await assert.rejects(Promise.resolve(lost.ask()), refused("approval_conflict"));
+  assert.equal((await first.ask()).state, "voided");
+  assert.deepEqual(await open(), [second.id]);
+
+  // Main is back where it was. This is the first commit again, and still a new question.
+  const third = await assess(here, second.id);
+  assert.notEqual(third.id, first.id);
+  await third.ask();
+  assert.deepEqual(await open(), [third.id]);
+  assert.equal((await readApproval(f.service, third.id))?.previousApprovalId, second.id);
+
+  // A request that never arrived is still named by the next one. The one before it is closed all the same.
+  const unasked = await assess(there, third.id);
+  const fourth = await assess(here, unasked.id);
+  await fourth.ask();
+  assert.deepEqual(await open(), [fourth.id]);
+
+  // The owner says no between the assessment and the request. The next approval would not know of it.
+  const fifth = await assess(there, fourth.id);
+  await f.atDesk(async ({ area }) => ({ result: await area.close(fourth.id, "revoked") }));
+  await assert.rejects(Promise.resolve(fifth.ask()), refused("late_answer"));
+  assert.deepEqual(await open(), []);
 });

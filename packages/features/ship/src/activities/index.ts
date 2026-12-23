@@ -9,7 +9,7 @@ import type { ShipStore } from "./types.ts";
 /** Tells the app which changed files need their texts in the gate's facts. */
 export { contentMatters } from "@acharapakha/factory-domain/policy";
 export type { GateHost } from "./bind.ts";
-export { clashReason, type JoinedChange, type JoinOutcome, lastJoin } from "./join.ts";
+export { clashReason, type JoinedChange, type JoinOutcome, joinedMirrors, lastJoin } from "./join.ts";
 export { takenBack } from "./mark.ts";
 export { acceptedLookup, type ShipResolver, shipStore } from "./store.ts";
 export type { AssessmentRecord, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
@@ -21,11 +21,7 @@ export function shipActivities(store: ShipStore, host: GateHost) {
         throw new ActivityContractError("invalid_request", "gate.planShip.v1", ["acceptedRevisionRef"]);
       return store.plan(input, (source) => planShip(input, source));
     }),
-    implementActivity("gate.joinBase.v1", async (input) => {
-      if (input.acceptedRevisionRef !== undefined)
-        throw new ActivityContractError("invalid_request", "gate.joinBase.v1", ["acceptedRevisionRef"]);
-      return alive(() => store.join(input));
-    }),
+    implementActivity("gate.joinBase.v1", async (input) => alive(() => store.join(input))),
     implementActivity("gate.assess.v1", (input) => assess(store, host, input)),
     implementActivity("gate.recordAccepted.v1", (input) => accept(store, input)),
   ]);

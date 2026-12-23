@@ -4,7 +4,7 @@ execution: control
 owner: ship
 callers:
   - pipeline.WorkItemWorkflow
-input: urn:factory:pipeline:StageRequest:1
+input: urn:factory:ship:BaseJoinRequest:1
 output: urn:factory:ship:BaseJoin:1
 identity: requestIdentity
 authority: workflowControl

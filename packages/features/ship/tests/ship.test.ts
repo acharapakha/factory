@@ -875,12 +875,11 @@ test("a pass ships its own last join, and an earlier pass counts only for the nu
   const [from, before, now] = ["a", "b", "c"].map((digit) => digit.repeat(40));
   assert.ok(from && before && now);
   const body = (number: number, traversalId: string, headRevision: string) => ({
-    request: { traversalId },
-    number,
+    request: { traversalId, number },
     result: { variant: "joined" },
     joined: { from, previousBase: before, baseRevision: now, headRevision, mirror: `item.${number}` },
   });
-  const unmoved = { request: { traversalId: "second" }, number: 4, result: { variant: "unmoved" } };
+  const unmoved = { request: { traversalId: "second", number: 4 }, result: { variant: "unmoved" } };
   const records = [body(3, "second", "3"), body(2, "second", "2"), unmoved, body(1, "first", "1")];
   const last = (traversalId: string) =>
     lastJoin(

@@ -3,7 +3,7 @@ import * as C from "@acharapakha/factory-contracts";
 import { digest, verifyApprovalScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { Instant, Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
-import { type RefusalCode, StorageRefusal } from "../errors.ts";
+import { type RefusalCode, StorageRefusal, TransactionError } from "../errors.ts";
 import * as sql from "../statements/approvals.ts";
 import { clock } from "../statements/step-up.ts";
 import { principalKey, type Tx } from "../transaction.ts";
@@ -115,6 +115,26 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         refuse("challenge_closed");
     }
     return {
+      /**
+       * Makes room for the item's next approval, so that it never has two that could be answered or used. The newest
+       * one is closed. `previousApprovalId` is the one that the caller knows of. If it is stored it has to be the
+       * newest: otherwise a later request came first. Gives the newest one as it is now.
+       */
+      async replace(itemId: string, previousApprovalId: string | undefined) {
+        const newest = async () => (await tx.query(sql.newestOfItem, itemId))[0];
+        const found = await newest();
+        const before = found === undefined ? null : await lockApproval(found);
+        await tx.query(sql.holdItem, itemId);
+        // Another request was faster. The next try sees its approval.
+        if ((await newest()) !== found) throw new TransactionError("conflict");
+        if (before === null) return null;
+        const notStored = previousApprovalId !== undefined && !(await tx.query(sql.read, previousApprovalId))[0];
+        if (found !== previousApprovalId && !notStored) refuse("approval_conflict", "the item has a newer approval");
+        const closed = policy.approval(before, { type: "digest_changed" });
+        if (!closed.ok) return before;
+        await saveApproval(tx, project, closed.value.state);
+        return closed.value.state;
+      },
       async open(input: Opening) {
         const { scope, bindingDigest, waiter: w, previousApprovalId, bundle } = structuredClone(input);
         const run = w.kind === "run" ? w : null;

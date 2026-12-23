@@ -46,6 +46,7 @@ import {
 } from "./io.ts";
 import type { ItemRun } from "./item-run.ts";
 import { type EndReason, reported } from "./reasons.ts";
+import type { ShipPhase } from "./types.ts";
 
 /** A void sends the operation back to the gate with fresh facts; at this many the owner has to look. */
 const MAX_VOIDS = 3;
@@ -59,15 +60,17 @@ const MAX_JOINS = 5;
 /** How long a signal that was stored may take. Without it the withdrawal counts as one more void. */
 const SIGNAL_WITHIN_MS = 60_000;
 
+const SHIP_ENDS: ReadonlySet<ShipPhase> = new Set(["shipped", "finding", "escalated"]);
+
 const now = () => Date.now() as Instant;
 
 type StageScope = Scope & { readonly itemId: NonNullable<Scope["itemId"]>; readonly traversalId: Id };
 
 export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope): Promise<GateExit> {
   const { state } = run;
-  state.shipPhase = "planning";
-  /** The last approval asked for before a join. Through it an earlier no of the owner still counts for the new commit. */
-  let beforeJoin: Id | undefined;
+  // Inside the stage only a revoked runtime leads back here.
+  if (state.shipPhase === null || SHIP_ENDS.has(state.shipPhase)) state.shipPhase = "planning";
+  else move(run, "runtime_revoked");
   for (let voids = 0; ; ) {
     state.approval = null;
     state.operation = null;
@@ -101,15 +104,14 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
       return leave(run, "gate_unusable", escalated("proposal_not_allowed", proposed?.proposalId ?? operationKey));
     }
 
-    const previousApprovalId =
-      state.usedApprovals.findLast((used) => used.operationKey === operationKey)?.approvalId ?? beforeJoin;
+    // The newest one, whatever commit it was of: through it an earlier no of the owner still counts.
+    const previousApprovalId = state.usedApprovals.at(-1)?.approvalId;
     const verdict = await assessGate(run, scope, operationKey, previousApprovalId);
     if (verdict === HOST_UNREADABLE) return leave(run, "gate_unusable", escalated("host_unreadable", operationKey));
     if (verdict === null) return leave(run, "gate_unusable", escalated("gate_not_assessed", operationKey));
     const decision = gateDecision(verdict, proposal);
     if (decision.next === "leave") {
       if (verdict.variant === "failed" && verdict.reasonCode === "head_moved" && state.joins < MAX_JOINS) {
-        beforeJoin = previousApprovalId;
         const end = await join(run, scope, decision.exit);
         if (end === "joined") continue;
         return end;
@@ -158,7 +160,6 @@ export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope):
         if (end === "base_moved") {
           const moved = baseMoved(approvalId);
           if (state.joins >= MAX_JOINS) return leave(run, "target_moved", moved);
-          beforeJoin = approvalId;
           const joined = await join(run, scope, moved);
           if (joined === "joined") continue;
           return joined;
@@ -202,12 +203,12 @@ const isCiFailure = (reason: Id) => reason.split(":")[0] === "ci_failed";
 
 const escalated = (reason: EndReason, findingId: Id): GateExit => ({ result: "escalated", findingId, reason });
 
-const stageRequest = (run: ItemRun, { projectId, itemId, traversalId }: StageScope, requestId: string = uuid4()) => ({
+const stageRequest = (run: ItemRun, { projectId, itemId, traversalId }: StageScope) => ({
   projectId,
   itemId,
   traversalId,
   stageId: run.state.nextStageId,
-  requestId,
+  requestId: uuid4(),
 });
 
 /** The target branch moved, and this change doesn't hold its new commits. */
@@ -225,9 +226,11 @@ const baseMoved = (findingId: Id): GateExit => ({
 async function join(run: ItemRun, scope: StageScope, moved: GateExit): Promise<"joined" | GateExit> {
   move(run, "target_moved", true);
   run.state.joins += 1;
-  // The record of a join has this ID. It says which join of the item it is, in whatever pass.
-  const request = stageRequest(run, scope, `join.${run.state.joins}.${uuid4()}`);
+  // The number is the record's identity, so no two joins of the item can share one, in whatever pass.
+  const request = { ...stageRequest(run, scope), number: run.state.joins };
   const asked = await run.during(orFailure(run.call.joinBase(request)));
+  // The owner can have stopped the item meanwhile. Whatever the join gave waits until they let it go on.
+  await run.running();
   if ("failure" in asked) return leave(run, "join_failed", escalated("join_failed", request.requestId));
   const { answer } = asked;
   switch (answer.variant) {

@@ -254,18 +254,30 @@ type ShipStep = ShipPhase | { readonly allowed: ShipPhase; readonly otherwise: S
  * test compares the two for every state and event.
  */
 const SHIP_STEPS = {
-  planning: { ship_planned: "assessing", nothing_to_ship: "finding", plan_refused: "escalated" },
+  planning: {
+    ship_planned: "assessing",
+    nothing_to_ship: "finding",
+    plan_refused: "escalated",
+    runtime_revoked: "planning",
+  },
   assessing: {
     owner_required: "awaiting_approval",
     gate_failed: "finding",
     gate_unusable: "escalated",
+    runtime_revoked: "planning",
     target_moved: { allowed: "joining", otherwise: "finding" },
   },
-  joining: { base_joined: "planning", join_refused: "finding", join_failed: "escalated" },
+  joining: {
+    base_joined: "planning",
+    join_refused: "finding",
+    join_failed: "escalated",
+    runtime_revoked: "planning",
+  },
   awaiting_approval: {
     approved: "dispatching",
     rejected: "finding",
     approval_unusable: "escalated",
+    runtime_revoked: "planning",
     approval_lost: { allowed: "planning", otherwise: "escalated" },
   },
   dispatching: {
@@ -274,6 +286,7 @@ const SHIP_STEPS = {
     approval_lost: { allowed: "planning", otherwise: "escalated" },
     target_moved: { allowed: "joining", otherwise: "finding" },
     operation_stopped: "escalated",
+    runtime_revoked: "planning",
     all_steps_verified: "recording",
     wait_exhausted: "escalated",
   },

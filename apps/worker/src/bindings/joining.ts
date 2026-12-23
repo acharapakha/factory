@@ -1,7 +1,7 @@
 // Joins a finished change with a target branch that moved before the push, in copies of the repository that belong to the
 // factory. The worker fetches the branch with the host's login, as at the start of a ticket. Nothing else has a login.
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Labels, ProjectId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
@@ -39,15 +39,26 @@ export interface FinishedChange {
 const COPY = /^(.+)\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\.work)?$/;
 export const copiesOf = (dataRoot: string, projectId: string) => join(dataRoot, projectId, "joined");
 
-/** The items that have copies here, by the names of these. */
-export async function copiedItems(dataRoot: string, projectId: string): Promise<Map<string, string[]>> {
-  const names = await readdir(copiesOf(dataRoot, projectId)).catch(() => []);
-  const items = new Map<string, string[]>();
-  for (const name of names) {
-    const itemId = COPY.exec(name)?.[1];
-    if (itemId) items.set(itemId, [...(items.get(itemId) ?? []), name]);
-  }
-  return items;
+/** An attempt ends within half an hour. A copy that is older and that no stored join names was left by a dead one. */
+const ABANDONED_MS = 2 * 60 * 60_000;
+
+/** A copy here, the item it is of, and whether an attempt could still be at work on it. */
+export interface Copy {
+  readonly name: string;
+  readonly itemId: string;
+  readonly old: boolean;
+}
+export async function copies(dataRoot: string, projectId: string): Promise<Copy[]> {
+  const folder = copiesOf(dataRoot, projectId);
+  const names = await readdir(folder).catch(() => []);
+  const found = await Promise.all(
+    names.map(async (name) => {
+      const itemId = COPY.exec(name)?.[1];
+      const changed = itemId && (await stat(join(folder, name)).catch(() => undefined))?.mtimeMs;
+      return itemId && changed ? [{ name, itemId, old: changed < Date.now() - ABANDONED_MS }] : [];
+    }),
+  );
+  return found.flat();
 }
 
 export async function joinChange(
@@ -56,7 +67,7 @@ export async function joinChange(
   leftOver: readonly string[],
 ): Promise<JoinOutcome> {
   const folder = copiesOf(dataRoot, projectId);
-  // Copies of items that ended. One that can't be removed now is tried again with the next join.
+  // Copies that nobody needs any more. One that can't be removed now is tried again with the next join.
   for (const name of leftOver) await rm(join(folder, name), { recursive: true, force: true }).catch(() => {});
   const { repoId, baseRef } = repository;
   const updated = await updateSource();
@@ -67,7 +78,7 @@ export async function joinChange(
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const mirror = `${change.itemId}.${randomUUID()}`;
   const { itemId, branch, baseRevision, headRevision, labels, protectedPaths } = change;
-  // Always from the commit that the agent made, so its branch never gets more than one merge.
+  // Always from the commit that the agent made, so a second join doesn't build on the first.
   const made = await joinBase(
     {
       scanner,
@@ -82,14 +93,23 @@ export async function joinChange(
       repository: repoId,
       branch,
       change: { path: change.mirrorPath, baseRevision, headRevision },
-      main: { path: repositoryPath(dataRoot, projectId, repoId), branch: baseRef, revision },
+      main: { path: repositoryPath(dataRoot, projectId, repoId), revision },
       labels,
       protectedPaths,
     },
   );
   switch (made.variant) {
     case "joined":
-      return { variant: "joined", from: headRevision, previousBase: change.latestBase, mirror, summary: made.summary };
+      return {
+        variant: "joined",
+        from: headRevision,
+        previousBase: change.latestBase,
+        mirror,
+        summary: made.summary,
+        discard: () => rm(join(folder, mirror), { recursive: true, force: true }),
+      };
+    case "contained":
+      return { variant: "refused", reason: "nothing_to_ship" };
     case "clash":
       report(
         `${itemId}: ${baseRef} and the change clash in ${made.files.length} files: ${made.files.map((file) => JSON.stringify(file)).join(", ")}`,

@@ -62,12 +62,18 @@ class Clash extends Error {
   }
 }
 
-/** The folder with a repository's objects, which borrows none from elsewhere. */
-async function ownObjects(repository: string) {
+/** A repository is too large for one more copy of it. */
+export class TooLarge extends Error {}
+
+/** The folder with a repository's objects, which borrows none from elsewhere and holds `maxBytes` at most. */
+async function ownObjects(repository: string, maxBytes = Number.POSITIVE_INFINITY) {
   const objects = join(repository, "objects");
   for (const path of [repository, objects]) requireValid((await lstat(path)).isDirectory());
+  let size = 0;
   for await (const entry of await opendir(objects, { recursive: true })) {
     requireValid((entry.isFile() || entry.isDirectory()) && !/^(http-)?alternates$/i.test(entry.name));
+    if (Number.isFinite(maxBytes) && entry.isFile()) size += (await lstat(join(entry.parentPath, entry.name))).size;
+    if (size > maxBytes) throw new TooLarge("The repository is too large");
   }
   return objects;
 }
@@ -109,11 +115,11 @@ export function mirror(cwd: string, length: number) {
 
   const init = () => git(["init", "--bare", "--template=", `--object-format=${length === 64 ? "sha256" : "sha1"}`]);
   /** Takes a commit and all it needs from another repository. */
-  async function take(repository: string, head: string) {
+  async function take(repository: string, head: string, maxBytes?: number) {
     await git(
       ["pack-objects", "--revs", "--no-reuse-object", "--no-reuse-delta", "objects/pack/pack"],
       Buffer.from(`${head}\n`),
-      { ...environment, GIT_OBJECT_DIRECTORY: await ownObjects(repository) },
+      { ...environment, GIT_OBJECT_DIRECTORY: await ownObjects(repository, maxBytes) },
     );
   }
 
@@ -225,8 +231,17 @@ export function mirror(cwd: string, length: number) {
     }
   }
 
-  /** The same parents always give the same commit, also in another attempt: its time is that of `main`. */
-  async function commitMerge(tree: string, main: string, change: string, message: string) {
+  /** The messages of a change's commits, first one first. */
+  async function messages(base: string, head: string) {
+    const log = ["log", "-z", "--reverse", "--topo-order", "--no-show-signature", "--format=%B"];
+    const all = text(await git([...log, `${base}..${head}`, "--"])).split("\0");
+    return all.map((message) => message.trim()).filter(Boolean);
+  }
+
+  const treeOf = async (commit: string) => text(await git(["rev-parse", "--verify", `${commit}^{tree}`])).trim();
+
+  /** One commit on top of `main`. The same content always gives the same one: its time is that of `main`. */
+  async function commitOn(main: string, tree: string, message: string) {
     const time = text(await git(["log", "-1", "--no-show-signature", "--format=%ct", main, "--"])).trim();
     requireValid(/^\d+$/.test(time));
     const by = { NAME: "Factory", EMAIL: "factory@example.invalid", DATE: `@${time} +0000` };
@@ -234,7 +249,7 @@ export function mirror(cwd: string, length: number) {
       [`GIT_AUTHOR_${key}`, value],
       [`GIT_COMMITTER_${key}`, value],
     ]);
-    const args = ["commit-tree", tree, "-p", main, "-p", change, "-F", "-"];
+    const args = ["commit-tree", tree, "-p", main, "-F", "-"];
     const id = text(await git(args, Buffer.from(message), { ...environment, ...Object.fromEntries(who) })).trim();
     requireValid(objectId(id, length));
     return id;
@@ -245,7 +260,9 @@ export function mirror(cwd: string, length: number) {
     take,
     descends,
     merge,
-    commitMerge,
+    messages,
+    treeOf,
+    commitOn,
     fetch,
     treeNames,
     changes,

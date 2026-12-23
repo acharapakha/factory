@@ -2,10 +2,19 @@
 // reason that ship-stage.test.ts gives.
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import type { ApprovalScope, ReleaseRevoked } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approvalPending, approve, codeHost } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { type Item, Lab, shippedType } from "./harness.ts";
+import { AT, DIGEST, type Item, Lab, PROJECT, revisionOf, shippedType } from "./harness.ts";
+
+const revocation: ReleaseRevoked = {
+  revocationId: "revo-1",
+  componentDigest: DIGEST,
+  scope: { projectId: PROJECT },
+  effectiveAt: AT,
+  affectedManifestRefs: ["rt-1"],
+};
 
 describe("a target branch that moved before the push", () => {
   let lab: Lab;
@@ -46,7 +55,11 @@ describe("a target branch that moved before the push", () => {
         answer ??
         (async () => {
           host.base += 1;
-          return { variant: "joined", headRevision: "3".repeat(40), baseRevision: "2".repeat(40) };
+          return {
+            variant: "joined",
+            headRevision: revisionOf(`op-key-${host.head}.${host.base}`),
+            baseRevision: `${host.base}`.repeat(40),
+          };
         }),
     };
     return { host, fakes: all };
@@ -64,6 +77,9 @@ describe("a target branch that moved before the push", () => {
       assert.equal((await item.state()).approval?.state, "pending");
       assert.deepEqual(host.sent, []);
       await item.resolveApproval("approved", { approvalId: "appr-1-next" });
+      // Nor is one to the digest that the owner saw before.
+      assert.equal((await item.state()).approval?.state, "pending");
+      await approve(item, "appr-1-next");
       assert.equal((await item.result()).item.tag, "closed");
       assert.deepEqual(host.sent, ["op-key-1.2 push", "op-key-1.2 pr", "op-key-1.2 merge"]);
       const asked = item.inputs("gate.assess.v1") as { previousApprovalId?: string }[];
@@ -71,6 +87,17 @@ describe("a target branch that moved before the push", () => {
         asked.map(({ previousApprovalId }) => previousApprovalId),
         [undefined, "appr-1"],
       );
+      const [first, second] = (item.inputs("approval.request.v1") as { approvalScope: ApprovalScope }[]).map(
+        ({ approvalScope }) => approvalScope,
+      );
+      assert.ok(first && second);
+      assert.equal(second.steps[0]?.artifactRevision, revisionOf("op-key-1.2"));
+      for (const of of [
+        (scope: ApprovalScope) => scope.scopeDigest,
+        (scope: ApprovalScope) => scope.evidenceDigest,
+        ...[0, 1, 2].map((step) => (scope: ApprovalScope) => scope.steps[step]?.stepScopeDigest),
+      ])
+        assert.notEqual(of(first), of(second));
     });
   });
 
@@ -89,14 +116,83 @@ describe("a target branch that moved before the push", () => {
     const { host, fakes } = restless(Number.POSITIVE_INFINITY, "gate");
     await lab.item(given, fakes, async (item) => {
       await endsWith(item, "head_moved");
-      const joins = item.inputs("gate.joinBase.v1") as { requestId: string }[];
+      const joins = item.inputs("gate.joinBase.v1") as { number: number }[];
       assert.deepEqual(
-        joins.map(({ requestId }) => requestId.split(".").slice(0, 2).join(".")),
-        ["join.1", "join.2", "join.3", "join.4", "join.5"],
+        joins.map(({ number }) => number),
+        [1, 2, 3, 4, 5],
       );
       assert.deepEqual(host.sent, []);
     });
   });
+
+  const previous = (item: Item) =>
+    (item.inputs("gate.assess.v1") as { previousApprovalId?: string }[]).map((input) => input.previousApprovalId);
+
+  // Why: a revoked runtime starts the stage again. What the owner said before a join must not be forgotten there, and
+  // the numbers must go on, or two joins would share one.
+  test("a runtime that is revoked after a join leaves neither the last approval nor the number behind", async () => {
+    const { host, fakes } = restless(2, "broker");
+    await lab.item(given, fakes, async (item) => {
+      await approve(item, "appr-1");
+      const joinedOnce = "appr-1-next";
+      await item.until("asked again", (s) => approvalPending(s) && s.approval?.approvalId === joinedOnce);
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      await approve(item, `${joinedOnce}-next`);
+      await approve(item, `${joinedOnce}-next-next`);
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.deepEqual(previous(item), [undefined, "appr-1", joinedOnce, `${joinedOnce}-next`]);
+      const joins = item.inputs("gate.joinBase.v1") as { number: number }[];
+      assert.deepEqual(
+        joins.map(({ number }) => number),
+        [1, 2],
+      );
+      assert.equal(host.sent.length, 3);
+    });
+  });
+
+  // Why: main can go back to where it was. The first approval of that commit already has one that followed it.
+  test("a target branch that goes back names the newest approval, not the one of the same commit", async () => {
+    const { host, fakes } = restless(2, "broker", async () => {
+      host.base = host.base === 1 ? 2 : 1;
+      return { variant: "joined", headRevision: "3".repeat(40), baseRevision: "2".repeat(40) };
+    });
+    await lab.item(given, fakes, async (item) => {
+      for (const approvalId of ["appr-1", "appr-1-next", "appr-1-next-next"]) await approve(item, approvalId);
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.deepEqual(previous(item), [undefined, "appr-1", "appr-1-next"]);
+      assert.deepEqual(host.sent, ["op-key-1 push", "op-key-1 pr", "op-key-1 merge"]);
+    });
+  });
+
+  // Why: Git can be at work for minutes. A stop in that time holds the ticket, also when the join gives a reason to end.
+  for (const [name, clash] of [
+    ["goes on", false],
+    ["ends", true],
+  ] as const) {
+    test(`a ticket that is stopped during the join ${name} after the resume`, async () => {
+      const working = Promise.withResolvers<void>();
+      const { host, fakes } = restless(1, "gate", async () => {
+        await working.promise;
+        host.base = 2;
+        return clash
+          ? { variant: "refused", reason: "base_clash:src_a.ts" }
+          : { variant: "joined", headRevision: "3".repeat(40), baseRevision: "2".repeat(40) };
+      });
+      await lab.item(given, fakes, async (item) => {
+        await item.until("joining", (s) => s.shipPhase === "joining");
+        await item.command({ variant: "pause" });
+        working.resolve();
+        await item.sleep("10 minutes");
+        const { item: held, shipPhase } = await item.state();
+        assert.deepEqual([held.tag, shipPhase], ["paused", "joining"]);
+        assert.equal(item.inputs("gate.planShip.v1").length, 1);
+        await item.command({ variant: "resume" });
+        if (clash) return endsWith(item, "base_clash:src_a.ts");
+        await approve(item, "appr-1.2");
+        assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+  }
 
   for (const [name, answer, reason] of [
     ["clashes", async () => ({ variant: "refused", reason: "base_clash:src_a.ts" }), "base_clash:src_a.ts"],

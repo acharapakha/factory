@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -12,7 +12,7 @@ const projectId = "11111111-aaaa-4111-8111-111111111111";
 
 /** Calls the binding, which only the worker's own programs may import, and prints what it answered. */
 const JOIN = `
-  import { copiedItems, joinChange } from "./src/bindings/joining.ts";
+  import { copies, joinChange } from "./src/bindings/joining.ts";
   const { projectId, root, revision, ended, change } = JSON.parse(process.env.GIVEN);
   const lines = [];
   const run = (latestBase, updated) => joinChange({
@@ -23,7 +23,7 @@ const JOIN = `
     report: (line) => lines.push(line),
   }, { ...change, latestBase, protectedPaths: [] }, [ended]);
   const moved = { ok: true, value: { repository: "repo", baseRevision: revision } };
-  const items = [...await copiedItems(root, projectId)].sort();
+  const items = (await copies(root, projectId)).map(({ itemId, name, old }) => [itemId, name, old]).sort();
   const clash = await run(change.baseRevision, moved);
   const again = await run(revision, moved);
   const gone = await run(change.baseRevision, { ok: false, error: "not_found" });
@@ -69,6 +69,8 @@ test("the worker joins in its own folder, reports every file of a clash and remo
   const folder = join(root, projectId, "joined");
   const [ended, open] = [`ended.1.${randomUUID()}`, `open.${randomUUID()}.work`];
   for (const name of [ended, open, "notes", "..x"]) mkdirSync(join(folder, name), { recursive: true });
+  const before = new Date(Date.now() - 3 * 60 * 60_000);
+  utimesSync(join(folder, ended), before, before);
   const labels = { untrusted: true, sensitive: false, uSources: ["text"], sSources: [] };
   const change = { itemId: "item", branch: "factory/item", mirrorPath, baseRevision, headRevision, labels };
   const { stdout, stderr } = spawnSync(process.execPath, ["--input-type=module", "--eval", JOIN], {
@@ -80,8 +82,8 @@ test("the worker joins in its own folder, reports every file of a clash and remo
     JSON.parse(stdout || "null"),
     {
       items: [
-        ["ended.1", [ended]],
-        ["open", [open]],
+        ["ended.1", ended, true],
+        ["open", open, false],
       ],
       clash: { variant: "refused", reason: "base_clash:a.ts:b.ts", files: ["a.ts", "b.ts"] },
       lines: ['item: main and the change clash in 2 files: "a.ts", "b.ts"'],

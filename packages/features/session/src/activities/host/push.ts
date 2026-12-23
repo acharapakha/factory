@@ -333,8 +333,9 @@ export const checkPush = (host: PushHost, request: PushInput) =>
 
 /**
  * The same check for a change that was joined with its target branch. Its commits passed `checkPush` when their turn
- * ended, and there they were compared with the login. Here no login is known, so only the patterns of secrets are
- * looked for again. Nothing is kept of a refused join.
+ * ended, and there all they hold was compared with the login. Here no login is known, so only the patterns of secrets
+ * are looked for again. A join takes whole lines and whole files from either side, and a login is one line, so it can't
+ * put one together. Nothing is kept of a refused join.
  */
 export const checkJoin = (host: Pick<PushHost, "scanner" | "stage">, request: PushInput) =>
   check(

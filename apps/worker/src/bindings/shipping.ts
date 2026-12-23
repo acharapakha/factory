@@ -10,10 +10,10 @@ import {
   pullRequestText,
 } from "@acharapakha/factory-features/broker/activities";
 import type { githubRepository } from "@acharapakha/factory-features/projects/api";
-import { lastJoin, type ShipResolver } from "@acharapakha/factory-features/ship/activities";
+import { joinedMirrors, lastJoin, type ShipResolver } from "@acharapakha/factory-features/ship/activities";
 import { type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
 import { approverStillCounts, criticalFacts } from "./critical.ts";
-import { copiedItems, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
+import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
 
 export interface ShippingOptions extends Pick<JoiningOptions, "files" | "scanner" | "updateSource" | "report"> {
   readonly projectId: ProjectId;
@@ -156,9 +156,10 @@ export function shipping({
         protectedPaths: await protectedNow(read, snapshot.values["policy.protected_paths"]),
       };
       const leftOver: string[] = [];
-      for (const [owner, names] of await copiedItems(dataRoot, projectId)) {
+      for (const { name, itemId: owner, old } of await copies(dataRoot, projectId)) {
         const status = (await read.item(owner))?.status;
-        if (status === "closed" || status === "failed" || status === "cancelled") leftOver.push(...names);
+        const over = status === "closed" || status === "failed" || status === "cancelled";
+        if (over || (old && !(await joinedMirrors(read, owner)).has(name))) leftOver.push(name);
       }
       return () => joinChange({ ...joining, projectId, dataRoot, repository }, change, leftOver);
     },

@@ -2,12 +2,14 @@ import {
   type AcceptedRevision,
   ActivityContractError,
   type BaseJoin,
+  type BaseJoinRequest,
   type EffectProposal,
   type GateAssessmentInput,
   type ShipPlan,
   type StageRequest,
   validateAcceptedRevision,
   validateBaseJoin,
+  validateBaseJoinRequest,
   validateGateAssessment,
   validateShipPlan,
   validateStageRequest,
@@ -22,7 +24,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import { branchTarget } from "./accept.ts";
 import { fingerprint, IDEMPOTENCY_CONFLICT } from "./identity.ts";
-import { type JoinOutcome, joinRecord } from "./join.ts";
+import { type JoinOutcome, joinId, joinRecord } from "./join.ts";
 import { takenBack } from "./mark.ts";
 import type { MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
 
@@ -34,7 +36,7 @@ export interface ShipResolver {
    * Reads what a join of the finished change with its target branch needs, and gives the work itself, which runs after
    * the transaction. Null when there is no finished change.
    */
-  join(input: StageRequest, read: Reads): Promise<(() => Promise<JoinOutcome>) | null>;
+  join(input: BaseJoinRequest, read: Reads): Promise<(() => Promise<JoinOutcome>) | null>;
   /** The gate's inputs besides the plan, the operation and the change summary. */
   facts(
     input: GateAssessmentInput,
@@ -118,16 +120,22 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
     }
   };
   /** The item is at work on the stage that the request names. */
-  async function atStage(activity: GateActivity, input: StageRequest, read: Reads) {
+  async function atStage(
+    activity: GateActivity,
+    input: Pick<StageRequest, "itemId" | "traversalId" | "stageId">,
+    read: Reads,
+    stoppedToo = false,
+  ) {
     const item = await read.item(input.itemId);
-    const current = item?.status === "running" ? item.route.at(-1) : undefined;
+    const current =
+      item?.status === "running" || (stoppedToo && item?.status === "paused") ? item.route.at(-1) : undefined;
     if (current?.traversalId !== input.traversalId || current.stageId !== input.stageId) refuse(activity, "stage");
   }
-  const joinedBefore = (body: unknown, input: StageRequest): BaseJoin => {
-    if (!record(body) || !validateStageRequest(body.request) || !validateBaseJoin(body.result))
+  const joinedBefore = (body: unknown, input: BaseJoinRequest): BaseJoin => {
+    if (!record(body) || !validateBaseJoinRequest(body.request) || !validateBaseJoin(body.result))
       refuse("gate.joinBase.v1", "stored_join");
     if (fingerprint(body.request) !== fingerprint(input))
-      throw new IDEMPOTENCY_CONFLICT("IDEMPOTENCY_CONFLICT: request already joined for another stage");
+      throw new IDEMPOTENCY_CONFLICT("IDEMPOTENCY_CONFLICT: another request made this join");
     return body.result;
   };
   return {
@@ -137,9 +145,10 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       const before = await final(
         activity,
         readTogether(context, async (read) => {
-          const stored = await read.shipRecord("joined", input.requestId);
+          const stored = await read.shipRecord("joined", joinId(input));
           if (stored) return stored;
-          await atStage(activity, input, read);
+          // The owner can stop the item while Git works. The workflow goes on with the answer only after a resume.
+          await atStage(activity, input, read, true);
           return { work: await resolver.join(input, read) };
         }),
       );
@@ -149,16 +158,18 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
       // Another try can have been faster. Its commit is the one that counts, and this one's copy is not used.
       const stored = await final(
         activity,
-        keepShipRecord(context, "joined", input.requestId, async (read) => {
-          await atStage(activity, input, read);
-          const number = (await read.shipRecords("joined", input.itemId)).length + 1;
+        keepShipRecord(context, "joined", joinId(input), async (read) => {
+          await atStage(activity, input, read, true);
           return {
-            body: joinRecord(input, number, outcome),
+            body: joinRecord(input, outcome),
             subjectId: input.itemId,
             ...(outcome.variant === "joined" && { change: { itemId: input.itemId, summary: outcome.summary } }),
           };
         }),
       );
+      // Only a record that was read says so. After a failed write nobody knows, and the copy stays for a later look.
+      const kept = record(stored) && record(stored.joined) ? stored.joined.mirror : undefined;
+      if (outcome.variant === "joined" && outcome.mirror !== kept) await outcome.discard();
       return joinedBefore(stored, input);
     },
     async plan(input, build) {
