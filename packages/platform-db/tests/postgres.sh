@@ -41,6 +41,8 @@ export NATS_PORT="${address##*:}"
 node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db/tests/postgres.ts packages/platform/bus/tests/nats.ts
 # The proofs above install the schema. Each feature and the API then add projects of their own.
 node --test packages/features/*/tests/*.postgres.ts apps/api/tests/*.postgres.ts
+# A Temporal server from deploy/local, when one is named, takes the starts that the relay delivers.
+if [[ -n ${TEMPORAL_ADDRESS:-} ]]; then node --test apps/worker/tests/item-start.live.ts; fi
 # The migrated database then serves the broker and the gate. Their proof needs features, which this package may not import.
 "${compose[@]}" exec -T postgres psql -qv ON_ERROR_STOP=1 -U factory -d factory < apps/worker/tests/ship-storage/seed.sql
 node --test --test-reporter=tap apps/worker/tests/ship-storage/postgres.ts

@@ -10,12 +10,14 @@ imports:
     contracts,
     feature-gateway,
     feature-human-desk,
+    feature-intake,
     platform-db,
     platform-scan,
     ports,
   ]
 external:
   - { name: pg, verdict: direct, dev: true, reason: the live approval proof arranges and reads the database }
+  - { name: yaml, verdict: direct, dev: true, reason: Reads the shipped work type in the item test }
 ---
 
 # api (app)

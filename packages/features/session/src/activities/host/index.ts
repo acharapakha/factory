@@ -3,6 +3,7 @@ import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { RuntimeEvent, RuntimeValues } from "@acharapakha/factory-ports/worker-runtime";
 import { type ScanHost, type ScanReason, scan, withhold } from "./scan.ts";
 
+export { removeMirrors } from "./mirrors.ts";
 export { checkPush, type PocRecord, type PushHost, type PushInput } from "./push.ts";
 
 export {

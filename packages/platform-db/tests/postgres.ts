@@ -1086,6 +1086,7 @@ test("a ticket has one item at work, and a new try after its end", async (t) => 
     itemId: "item-ticket-1-3",
     ...stage,
     assessmentRef: "passed",
+    acceptedRevisionRef: "accepted",
     outputs: [],
     checkpoints: [],
   };

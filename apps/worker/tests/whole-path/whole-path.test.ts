@@ -154,11 +154,8 @@ describe("the whole path", () => {
     });
   });
 
-  // Why: a ticket that was merged must not be worked on again when its start comes twice. Not so today: the client
-  // sets no rule for reusing the ID of an ended workflow, so the item runs again. Remove `todo` when it does.
-  test("a second start of an ended ticket does not run it again", {
-    todo: "needs a workflow ID reuse rule",
-  }, async () => {
+  // Why: a ticket that was merged must not be worked on again when its start comes twice.
+  test("a second start of an ended ticket does not run it again", async () => {
     await lab.ticket(TABLE, async (ticket) => {
       await ticket.start();
       await ticket.resolve(await ticket.asked(), "denied");
