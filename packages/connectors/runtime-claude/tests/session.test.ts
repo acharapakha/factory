@@ -118,6 +118,8 @@ describe("recordings of the real program", () => {
     // One call of 35 seconds. The line about it names the call as its parent, which is no subagent.
     ["long-call", 1],
     ["compaction", 2],
+    // The shortening failed, but there was room left.
+    ["compaction-failed", 2],
   ] as const)
     test(`${scenario}: lines that only report progress change nothing`, async () => {
       const events = await play({ scenario });
@@ -192,6 +194,7 @@ describe("a result decides only what it says", () => {
     [{ is_error: true, api_error_status: 401 }, "login_refused"],
     [{ is_error: true, api_error_status: 529 }, "provider_unavailable"],
     [{ is_error: true }, "turn_failed"],
+    [{ is_error: true, stop_reason: "stop_sequence", terminal_reason: "blocking_limit" }, "conversation_too_long"],
     [{ subtype: "error_max_turns" }, "turn_failed"],
     [{ stop_reason: "max_tokens" }, "stop_reason_unsupported"],
     [{ terminal_reason: "aborted_streaming" }, "stop_reason_unsupported"],
@@ -205,12 +208,36 @@ describe("a result decides only what it says", () => {
   // Why: each comes with a result that says success, so only the frame itself shows that something is wrong.
   for (const [scenario, detail] of [
     ["other_session", "session_mismatch"],
-    ["strange_error", "unknown_frame"],
+    ["strange_error", "unknown_frame_assistant"],
     ["long_frame", "frame_too_large"],
   ] as const)
     test(`${scenario} before a success: ${detail}`, async () => {
       const last = (await play({ scenario })).at(-1);
       assert.equal(last?.type === "error" ? last.detail : last?.type, detail);
+    });
+
+  const compacting = { type: "system", subtype: "status", status: "compacting", session_id: "{{session}}" };
+  // Why: without its name nobody could tell which line ended the ticket. The name reaches stored text, so nothing else
+  // of the line may.
+  for (const [frame, detail] of [
+    [{ type: "mystery", text: "private" }, "unknown_frame_mystery"],
+    [{ type: "system", subtype: "task_Started", description: "private" }, "unknown_frame_system_task_started"],
+    [{ type: "mystery", subtype: "x".repeat(60) }, `unknown_frame_mystery_${"x".repeat(42)}`],
+    [{ type: "mystery", subtype: "a private text" }, "unknown_frame_mystery"],
+    [{ type: "a private text", subtype: "mystery" }, "unknown_frame"],
+    [{ type: "mystery".repeat(10) }, "unknown_frame"],
+    [{ text: "private" }, "unknown_frame"],
+    // Of the lines that are skipped, only what was seen. A changed permission mode must never pass.
+    [{ ...compacting, permissionMode: "acceptEdits" }, "unknown_frame_system_status"],
+    [{ ...compacting, status: "mystery" }, "unknown_frame_system_status"],
+    [{ ...compacting, status: null }, "unknown_frame_system_status"],
+    [{ ...compacting, session_id: undefined }, "unknown_frame_system_status"],
+    [{ type: "system", subtype: "compact_boundary" }, "unknown_frame_system_compact_boundary"],
+    [{ type: "tool_progress" }, "unknown_frame_tool_progress"],
+  ] as const)
+    test(`an unknown line is named by its type alone: ${detail}`, async () => {
+      const last = (await play({ scenario: "unknown_frame", frame })).at(-1);
+      assert.deepEqual(last, { type: "error", errorClass: "adapter_incompatible", detail });
     });
 
   test("a completion with a call still open fails", async () => {

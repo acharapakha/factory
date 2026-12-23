@@ -2299,6 +2299,7 @@ async function rebuild(ctx: ProjectContext) {
 // Rework must invalidate old evidence, and a rejected write must leave the ledger and every projection unchanged.
 test("item facts rebuild the route, lineage and edge counts within each project", async (t) => {
   const { db } = await repositories(t);
+  const movedAt = new Map<string, Date | undefined>();
   for (const projectId of [p1, p2]) {
     const scope = await db.resolveScope(worker, projectId);
     assert.ok(scope.ok);
@@ -2486,17 +2487,18 @@ test("item facts rebuild the route, lineage and edge counts within each project"
     ]);
     // One writer in order needs no expected revision. The wait for CI ends with the next record, the reason stays.
     const again = { stageId: "build", traversalId: "build3" };
-    const move = (effectSeq: number, change: Partial<TransitionRecordRequest>) =>
-      recordItemTransition(ctx, { ...rework, effectSeq, ...change }, {}, fact(`move-${effectSeq}`));
+    const move = (effectSeq: number, change: Partial<TransitionRecordRequest>, eventId = `move-${effectSeq}`) =>
+      recordItemTransition(ctx, { ...rework, effectSeq, ...change }, {}, fact(eventId));
     assert.equal((await move(8, { enteredStage: again })).revision, 8);
     const ciWaitUntil = "2030-01-01T00:00:00.000Z";
     await move(9, { ciWaitUntil });
     const waiting = await readWork(ctx, itemId);
     assert.deepEqual(waiting?.traversal, { ...again, traversalSeq: 4 });
     assert.deepEqual([waiting.item?.ciWaitUntil, waiting.item?.endReason], [ciWaitUntil, null]);
+    movedAt.set(projectId, waiting.movedAt);
     const end = () => move(10, { toState: "failed", reasonRef: "ci_failed" });
     assert.deepEqual(await end(), await end());
-    await move(11, { fromState: "failed", toState: "failed" });
+    await move(11, { fromState: "failed", toState: "failed" }, `last-${projectId}`);
     const over = (await readWork(ctx, itemId))?.item;
     assert.deepEqual(
       [over?.status, over?.ciWaitUntil, over?.endReason, over?.revision],
@@ -2512,7 +2514,30 @@ test("item facts rebuild the route, lineage and edge counts within each project"
   }
   const app = await login("factory_app");
   t.after(() => app.end());
+  // Both projects have a "move-9". Each gets the time of its own, and none for a fact that only the other one has.
+  const admin = await login("factory_migrator");
+  t.after(() => admin.end());
+  const own = async (projectId: string) => {
+    await admin.query(`set app.project_id='${projectId}'`);
+    const { rows } = await admin.query(
+      "select committed_at from public.fact_feed where project_id=$1 and event_id='move-9'",
+      [projectId],
+    );
+    return rows[0]?.committed_at;
+  };
+  assert.deepEqual(
+    [...movedAt],
+    [
+      [p1, await own(p1)],
+      [p2, await own(p2)],
+    ],
+  );
+  assert.notDeepEqual(movedAt.get(p1), movedAt.get(p2));
+  const known = async (eventId: string) =>
+    (await app.query("select public.fact_recorded_at($1) as at", [eventId])).rows[0]?.at;
   await app.query(`set app.project_id='${p1}'`);
+  assert.ok((await known(`last-${p1}`)) instanceof Date);
+  assert.equal(await known(`last-${p2}`), null);
   await assert.rejects(app.query("update public.stage_outputs set output_ref='proof'"), { code: "42501" });
   await assert.rejects(app.query("delete from public.stage_outputs"), { code: "42501" });
   assert.deepEqual((await app.query("select output_ref from public.stage_outputs where traversal_id='build1'")).rows, [

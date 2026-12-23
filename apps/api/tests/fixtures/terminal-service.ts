@@ -204,6 +204,20 @@ export function terminalFixture(scenario: string) {
     }),
     visibleProjects: () => [{ projectId: approval.projectId, name: "one" }],
   };
+  // The open approval belongs to another item.
+  const NOTHING_OPEN = [
+    "other-item",
+    "received",
+    "not-taken-up",
+    "received-before",
+    "run-stopped",
+    "one-asks",
+    "agent-at-work",
+    "agent-not-there",
+    "shipping",
+    "step-under-way",
+    "unknown",
+  ];
   let reads = 0;
   let reasons = 0;
   const bindings: Binding[] = [
@@ -226,9 +240,37 @@ export function terminalFixture(scenario: string) {
           "no-merge": "closed",
         }[scenario];
         if (end) return { ...value, status: end };
-        return ["unknown", "quiet", "quiet-before-progress"].includes(scenario)
-          ? { ...value, stage: undefined, tasks: { variant: "unknown" }, spend: { variant: "unknown" } }
-          : value;
+        const none = { variant: "unknown" };
+        const stage = (stageId: string) => ({ stage: { stageId, traversalSeq: 1, state: "unknown" } });
+        const run = { runId: "run-1", phase: "in_turn" };
+        const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000 - 5_000).toISOString();
+        // As the service tells them: only a phase in which the run works counts as "running".
+        const tasks = (...runs: { runId: string; phase: string }[]) => ({
+          variant: "known",
+          items: runs.map((each, index) => ({
+            assignmentId: `task-${index + 1}`,
+            state: each.phase === "in_turn" ? "running" : "unknown",
+            run: each,
+          })),
+          omitted: 0,
+        });
+        const present: Record<string, object> = {
+          received: { status: "received", stage: undefined, tasks: none, lastTransitionAt: ago(1) },
+          "not-taken-up": { status: "received", stage: undefined, tasks: none, lastTransitionAt: ago(6) },
+          "received-before": { status: "received", stage: undefined, tasks: none, lastTransitionAt: undefined },
+          "run-stopped": { ...stage("implement"), tasks: tasks({ runId: "run-1", phase: "stopped" }) },
+          "one-asks": { ...stage("implement"), tasks: tasks(run, { runId: "run-2", phase: "awaiting_input" }) },
+          "agent-not-there": { ...stage("implement"), tasks: none },
+          "agent-at-work": {
+            ...stage("implement"),
+            tasks: tasks(run),
+            lastTransitionAt: ago(125),
+          },
+          shipping: { ...stage("ship"), tasks: none },
+          "step-under-way": { ...stage("ship"), tasks: none },
+          unknown: { stage: undefined, tasks: none, spend: none },
+        };
+        return { ...value, ...present[scenario] };
       },
     ],
     [
@@ -335,7 +377,7 @@ export function terminalFixture(scenario: string) {
         if (scenario === "more-inbox") return { ...page.value, entries: [waiting("item-2")], next: "more" };
         return {
           ...page.value,
-          entries: [waiting(["other-item", "quiet", "quiet-before-progress"].includes(scenario) ? "item-2" : "item-1")],
+          entries: [waiting(NOTHING_OPEN.includes(scenario) ? "item-2" : "item-1")],
         };
       },
     ],

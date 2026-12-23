@@ -14,7 +14,19 @@ const REASONS = new Map<string, string>([
   ],
   [
     "merge_refused",
-    "The merge was refused, and no failed check or moved branch was found that explains it. Check the repository's merge rules.",
+    "The code host refused the merge, and no failed check or moved branch was found that explains it. Check the repository's merge rules and the rights of the login that the factory uses there.",
+  ],
+  [
+    "access_withdrawn",
+    "The item no longer had the right to merge, for example because it was paused just before. Nothing was merged. Start the ticket again.",
+  ],
+  [
+    "policy_changed",
+    "The project's settings changed after you approved, so your approval no longer counted. Nothing was merged. Start the ticket again and approve the new request.",
+  ],
+  [
+    "approval_outdated",
+    "The change, its pull request or the approval was no longer as you approved it, so the factory stopped. Look at the pull request before you start the ticket again.",
   ],
   ["ci_failed", "CI failed. Nothing was merged."],
   [
@@ -72,6 +84,10 @@ const REASONS = new Map<string, string>([
   ["still_active", "The problem still exists."],
   ["cleared_false_positive", "The problem turned out to be none."],
   ["run_needs_another_provider", "The run had to change its provider, which is not supported yet."],
+  [
+    "unknown_frame",
+    "The agent's program printed something this factory doesn't know. Update the factory, then start the ticket again.",
+  ],
   ["workflow_failed", "The factory failed while it worked on this item."],
   ["owner_cancelled", "You cancelled it."],
   ["cancelled_with_ship_operation_in_progress", "You cancelled it while it was shipping. Check the repository."],
