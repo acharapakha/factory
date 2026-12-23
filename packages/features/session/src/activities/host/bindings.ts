@@ -133,5 +133,6 @@ export interface SessionHostOptions {
     mirrorPath: string,
     summaryDigest: Digest,
   ): Promise<void>;
-  report(code: string): void;
+  /** `next` tells the owner in plain words what happened and what to do. A failed check of the program always has it. */
+  report(code: string, next?: string): void;
 }

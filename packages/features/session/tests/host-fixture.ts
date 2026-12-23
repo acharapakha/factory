@@ -88,11 +88,18 @@ export function fixtureHost(t: TestContext) {
   const inputs: TurnInput<Values>[] = [];
   const sandboxes: SandboxCreateSpec[] = [];
   const errors: string[] = [];
+  const advice: (string | undefined)[] = [];
   const released: string[] = [];
   const state: {
     bound?: BindRunTokenRequest;
     token?: string;
     check?: SessionProbeResult["outcome"];
+    /** Changes the evidence of a check. */
+    evidence?: Partial<NonNullable<SessionProbeResult["evidence"]>>;
+    /** What the check throws. */
+    checkFault?: Error;
+    /** What reading the installed program throws. */
+    pinsFault?: Error;
     head?: string;
     turn?: SessionHandle<Values>["turn"];
     reply?: string;
@@ -154,17 +161,21 @@ export function fixtureHost(t: TestContext) {
           promptDigest: hash("prompt"),
           ...pins,
         }),
-        pins: async () => structuredClone(pins),
+        pins: async () => {
+          if (state.pinsFault) throw state.pinsFault;
+          return structuredClone(pins);
+        },
         provider: "claude",
         capabilities: () => ({ runsOn: "host", resume: true }),
         health: async () => ({ status: "ready", checkId: "check" }),
         probe: async ({ requestId, projectId, profileId, probeGeneration }) => {
           const base = { requestId, projectId, profileId, probeGeneration };
-          return state.check
+          if (state.checkFault) throw state.checkFault;
+          return state.check && !state.evidence
             ? { ...base, outcome: state.check }
             : {
                 ...base,
-                outcome: "isolated",
+                outcome: state.check ?? "isolated",
                 evidence: {
                   ...pins,
                   projectId,
@@ -186,6 +197,7 @@ export function fixtureHost(t: TestContext) {
                     environment: "blocked",
                     memory: "blocked",
                   },
+                  ...state.evidence,
                 },
               };
         },
@@ -304,15 +316,20 @@ export function fixtureHost(t: TestContext) {
     stage: async () => {
       steps.push("stage");
     },
-    report: (code) => errors.push(code),
+    report: (code, next) => {
+      errors.push(code);
+      advice.push(next);
+    },
   };
   async function open(probe = true) {
     receipt.launchContentDigest = digest({ ...launch });
     const host = await createSessionHost(options);
     const calls = registerActivities(host.activities);
-    async function check(probeGeneration = 1) {
+    async function check(probeGeneration = 1, before = () => {}) {
+      const read = await host.pins();
+      before();
       return calls["session.probe.v1"]({
-        ...(await host.pins()),
+        ...read,
         projectId: scope.projectId,
         profileId: "profile",
         requestId: "probe",
@@ -348,6 +365,7 @@ export function fixtureHost(t: TestContext) {
     options,
     state,
     errors,
+    advice,
     specs,
     inputs,
     sandboxes,

@@ -12,6 +12,7 @@ import { verifyTurnContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
 import type { Resume, SessionHostOptions } from "./bindings.ts";
+import { reportCause } from "./check-cause.ts";
 import { recover } from "./cleanup.ts";
 import { execute, interrupted } from "./execute.ts";
 import { failed, failure, lossOf } from "./failures.ts";
@@ -225,7 +226,8 @@ export async function createSessionHost(options: SessionHostOptions) {
     pins: async () => {
       try {
         return await runtime.pins();
-      } catch {
+      } catch (error) {
+        reportCause(host.report, "check_failed", error);
         throw failure("program_unavailable");
       }
     },
