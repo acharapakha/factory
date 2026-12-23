@@ -148,7 +148,7 @@ test("an empty home is told everything it lacks, and once it has it the factory 
   const entered = await askBoard(board, "/login", {}, { code });
   assert.equal(entered.status, 200);
   const Cookie = entered.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
-  const shown = await askBoard(board, "/data/board", { Cookie });
+  const shown = await askBoard(board, "/data/board", { Cookie, "X-Board-Key": JSON.parse(entered.body).key });
   assert.equal(shown.status, 200, shown.body);
   assert.deepEqual(JSON.parse(shown.body).items, []);
   const second = await run(process.execPath, ["deploy/local/factory.ts", "up"], { cwd: repository, env }).then(
