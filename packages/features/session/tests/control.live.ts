@@ -160,14 +160,21 @@ test("a cancel during a turn is recorded as what the stored command says", async
   const cancelled = Promise.withResolvers<void>();
   const p = await project(database, {
     interruption: async (request) => {
+      if (request.commandKey !== commandKey) return undefined;
       cancelled.resolve();
-      return request.commandKey === commandKey ? { type: "run_cancelled" } : undefined;
+      return { type: "run_cancelled" };
     },
   });
   const { projectId } = p.f.start;
   p.f.fakes["session.runTurn.v1"] = async (execution) => {
     p.f.executions.push(execution);
     await p.readTicket();
+    const { causation: _, ...started } = answer(p, "session.recordTransition.v1").at(-1) ?? assert.fail();
+    const unknown = { ...started, fromState: "in_turn", toState: "stopping", effectSeq: 1000 } as const;
+    await assert.rejects(
+      p.control["session.recordTransition.v1"]({ ...unknown, commandKey: crypto.randomUUID() }),
+      refused("invalid_request"),
+    );
     await lab.handle(p.f).signal("session.runCommand.v1", { projectId, kind: "cancel", commandKey });
     // Like a real host, it ends only once the workflow has asked it to.
     await cancelled.promise;

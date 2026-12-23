@@ -25,6 +25,11 @@ export {
 } from "./credential-probe.ts";
 export { type LogicalTurnEvent, type LogicalTurnState, logicalTurnTransition } from "./logical-turn.ts";
 export {
+  type SessionPreparationEventType,
+  type SessionPreparationTag,
+  sessionPreparationStep,
+} from "./machines/session_preparation.generated.ts";
+export {
   type ModelProfile,
   nextProfile,
   type ProfileCandidateFacts,
