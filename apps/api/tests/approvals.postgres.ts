@@ -982,6 +982,13 @@ test("the owner takes an approval back until its first step is sent", async (t) 
   const started = await as("owner").getApproval(sent.approvalId);
   assert.deepEqual(started.withdrawal, { eligible: false, reason: "already_started", startedSteps: ["push"] });
   assert.deepEqual(started.actions, []);
+
+  // A use that was given back proves only that a look found nothing. The push can still land.
+  await admin.query("update public.step_invocations set state='released' where approval_id=$1", [sent.approvalId]);
+  await assert.rejects(withdraw(sent), refused("stale_revision"));
+  assert.equal(await state(sent), "approved");
+  const released = await as("owner").getApproval(sent.approvalId);
+  assert.deepEqual(released.withdrawal, { eligible: false, reason: "already_started", startedSteps: ["push"] });
 });
 
 // Why: the owner must be able to read what they approve before it is pushed, and nobody else gets the code that way.
