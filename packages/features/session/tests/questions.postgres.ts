@@ -114,6 +114,7 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
     ["closed", [fence.runId]],
   ] as const) {
     await setStatus(status);
+    assert.equal(await host.open({ projectId }), runs.length === 0, status);
     assert.deepEqual(await host.ended(asked), runs, status);
   }
 
@@ -121,4 +122,5 @@ test("the live attempt gets the stored facts of its own run, and a replaced one 
   const wrong = hostStore({ db, principal: actor, projectId: (await openProject(t)).projectId });
   await assert.rejects(wrong.binding(binding), { code: "scope_mismatch" });
   await assert.rejects(wrong.ended(asked), { code: "scope_mismatch" });
+  await assert.rejects(wrong.open({ projectId }), { code: "scope_mismatch" });
 });

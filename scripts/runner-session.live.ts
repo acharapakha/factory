@@ -142,6 +142,7 @@ async function run(
       turn: async () => execution,
       staged: async () => [],
       ended: async () => [],
+      open: async () => false,
       ...change,
     },
     KEY,

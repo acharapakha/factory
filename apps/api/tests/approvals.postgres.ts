@@ -220,7 +220,15 @@ async function open(t: TestContext) {
   });
 
   /** An item at its ship step: the operation is planned, the gate asked for the owner, and the request is sent, unless it comes later. */
-  async function ask(name: string, later = false, requiredChecks = ["test"]) {
+  async function ask(
+    name: string,
+    later = false,
+    requiredChecks = ["test"],
+    published: { commits: object[]; ticketNamed: object[] } | null = {
+      commits: [{ id: head, message: "Fix the retry\n\nChecks now: passed" }],
+      ticketNamed: [],
+    },
+  ) {
     const id = `${name}-${run}`;
     const itemId: string = `item-${id}`;
     assert.ok(validateItemId(itemId));
@@ -327,6 +335,7 @@ async function open(t: TestContext) {
         mergeMethod: "squash",
         requiredChecks,
         openPr: null,
+        ...(published && { published }),
       },
       plan: {
         tag: "planned" as const,
@@ -525,6 +534,8 @@ test("the inbox and the card show what an approval would push and merge", async 
     "push a change and merge it. First what the change says about itself, then what would be done.",
     'Pull request title: "Fix the retry"',
     'Pull request text: "Retries stop.\\nApproval would: nothing"',
+    "Commits: 1, published with these messages:",
+    `  ${head.slice(0, 12)} "Fix the retry\\n\\nChecks now: passed"`,
     "Files changed: 2",
     '  modified "src/retry.ts" +12 -3',
     '  added "a\\nChecks now: passed\\u{202e}.ts" +1 -0',
@@ -534,6 +545,8 @@ test("the inbox and the card show what an approval would push and merge", async 
     `3. Merge it into "main" at ${base} (method: squash).`,
     'Checks before the merge: these must pass: "test". Every check that the target branch requires must be there. No check may fail or still be running. Others may be skipped or neutral.',
     "Checks now: passed.",
+    "The ticket's code and address were searched for in all of this and in every added line, and not found.",
+    "Not searched for: other words of the ticket. Compare the texts above and the files yourself.",
     "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
     "No second agent checked this change. Only you and the repository's checks stand before the merge.",
   ]);
@@ -560,6 +573,31 @@ test("the inbox and the card show what an approval would push and merge", async 
   const input = { ...forged.input, approvalScope: { ...altered, scopeDigest: approvalScopeDigest(altered) } };
   await assert.rejects(activity.run(input), { code: "invalid_request", nonRetryable: true });
   await assert.rejects(activity.run({ ...input, authorizationRef: "unknown" }), { code: "invalid_request" });
+});
+
+// Why: a push can't be taken back, so the owner must read first that it names the ticket. The owner still decides.
+test("a change that names its ticket says so first, and one without its commit messages can't be approved", async (t) => {
+  const { as, ask } = await open(t);
+  const commits = [{ id: head, message: "EX-1: fix the retry" }];
+  const ticketNamed = [
+    { place: "commit message", name: head },
+    { place: "file", name: "src/a\nb.ts" },
+  ];
+  const loud = await as("owner").getApproval((await ask("loud", false, ["test"], { commits, ticketNamed })).approvalId);
+  assert.equal(loud.title, "[Names its ticket] Fix the retry");
+  assert.deepEqual(loud.consequences.approve.split("\n").slice(0, 5), [
+    "PUBLISH THE TICKET'S CODE OR ADDRESS. Everyone who can read the repository could then read it, also after a later correction. It is in:",
+    `  commit message "${head}"`,
+    '  file "src/a\\nb.ts"',
+    "If that must not happen, reject this change. It would also:",
+    "push a change and merge it. First what the change says about itself, then what would be done.",
+  ]);
+  assert.ok(!loud.consequences.approve.includes("and not found"));
+  assert.ok(loud.actions.some(({ operationId }) => operationId === "SubmitApprovalDecision"));
+
+  const unread = await as("owner").getApproval((await ask("unread", false, ["test"], null)).approvalId);
+  assert.deepEqual(unread.actions, []);
+  assert.match(unread.consequences.approve, /^Approving is not possible/);
 });
 
 // One code gives one decision on one approval, only to its holder, in the session and project that asked for it.

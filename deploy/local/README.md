@@ -102,6 +102,8 @@ Other messages before anything starts:
 
 If one program ends, all of them stop. The last line names the program and its reason. These are the likely ones:
 
+While a ticket is open, a problem with Claude stops only the runner: see the next section.
+
 - **`runner … Claude is not logged in …`** Run `claude`, enter `/login`, and start again.
 - **`runner … Claude's service didn't answer …`** Check the network, then start again.
 - **`runner … The Claude program was not found, or it doesn't tell its version …`** Run `claude --version`. Install or update Claude if it fails.
@@ -120,6 +122,7 @@ If one program ends, all of them stop. The last line names the program and its r
 A ticket keeps the versions it started with. Claude updates itself, so a start can find another one. The factory then starts anyway, and the line `Open tickets keep what they started with …` says what is different and how to go back.
 
 - **Claude, the sandbox image or the model changed:** `status`, `approve`, `reject` and `cancel` work. An agent's next turn is refused, and that ends its ticket.
+- **Claude can't be used at a start:** its new version fails the check, it is logged out, or its plan has reached a limit. The factory says `The factory runs without its runner`, and the line above says why and what to do. `status` and `cancel` work, but no agent does: a step that needs one fails after a minute, and that can end the ticket. Stop the factory, put Claude right and start again.
 - **The factory itself changed:** it says `The factory runs without its worker`. `status` works. Your decisions are stored, and take effect when the earlier version runs again.
 
 Once no ticket is open, the next start takes what is installed.

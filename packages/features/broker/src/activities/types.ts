@@ -37,6 +37,8 @@ import type {
   TriggeredWorkflowJob,
 } from "@acharapakha/factory-ports/code-host";
 
+import type { PublishedChange } from "./published.ts";
+
 export type BrokerHost = Pick<
   CodeHost,
   | "manifest"
@@ -77,6 +79,8 @@ export interface ShipSource {
   requiredChecks: readonly string[];
   labels: Labels;
   provenanceDigest: Digest;
+  /** Missing only when the mirror isn't on this host, which nothing is proposed without. */
+  published?: PublishedChange;
   /** Null means there is no previous open PR on this branch. Fail resolution if unknown. */
   openPr: number | null;
   /** Local to the dispatch host. Only a frozen, checked mirror qualifies. */
