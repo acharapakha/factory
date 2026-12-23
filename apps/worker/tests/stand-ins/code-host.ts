@@ -190,7 +190,7 @@ export function diskCodeHost({ folder, repo, pendingReads }: DiskCodeHostOptions
     manifest: () =>
       github.manifest().map((effect) => ({
         ...effect,
-        absenceAuthoritativeAfter: effect.absenceAuthoritativeAfter === "never" ? "never" : "1ms",
+        absenceAuthoritativeAfter: effect.absenceAuthoritativeAfter === "never" ? "never" : `${SETTLE_TIME_MS}ms`,
       })),
     render: github.render,
 
