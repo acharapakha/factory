@@ -29,6 +29,18 @@ import { ambiguous, type OpenWriter, precondition, violation, type Writer, write
 
 const rebaseRefusal = "The GitHub connector cannot verify the base of a rebase. Use merge or squash.";
 
+/**
+ * When an absence is proof. For `open_pr` and `merge`:
+ * - The probe reads the pull request itself or every page of the list, never a search index.
+ * - The request leaves within WRITE_WITHIN_MS, and GitHub ends a REST request after ten seconds.
+ *   https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api#timeouts
+ * - GitHub refuses a second open pull request for the same two branches, and a merge whose head isn't `sha`.
+ *
+ * `git_push` stays `never`: Git goes on alone when its host is killed, and GitHub states no time limit for a push.
+ * `update_pr` stays `never`: the request carries no condition, and an update that is missing looks like a conflict.
+ */
+const SETTLE_TIME = { git_push: "never", open_pr: "5m", update_pr: "never", merge: "5m" } as const;
+
 function manifest(): CodeHostEffectDeclaration[] {
   const probes = {
     git_push: "ref_equals_sha",
@@ -44,7 +56,7 @@ function manifest(): CodeHostEffectDeclaration[] {
     live_facts: [...CODE_HOST_REACH_FACTS],
     triggers_executor: { probe: "workflow_triggers_for_ref", on_unknown: "project_active" },
     probe: probes[effectClass],
-    absenceAuthoritativeAfter: "never",
+    absenceAuthoritativeAfter: SETTLE_TIME[effectClass],
     tier: effectClass === "merge" ? "T3" : "T1",
   }));
 }
@@ -179,7 +191,7 @@ export function pullOperations(
   | "listPrComments"
   | "verifyPocBranchProtection"
 > {
-  const write = writeWith(writer);
+  const write = writeWith(writer, now);
   const read = readWith(open);
   async function probe(repo: CodeHostRepo, run: (s: ReadSession, repo: CodeHostRepo) => Promise<CodeHostProbeOutcome>) {
     const result = await read(repo, async (s, target) => ok(await run(s, target)));

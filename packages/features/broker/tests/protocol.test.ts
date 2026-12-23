@@ -27,7 +27,7 @@ test("a rate limit keeps the invocation reserved until a matching observation", 
   const answer = await f.dispatch(request);
   await f.dispatch(f.request("pr"));
   assert.equal(f.sends.length, 2);
-  assert.equal(answer.receiptState, "observed");
+  assert.equal(answer.receiptState, "uncertain");
   assert.equal(f.store.grant?.rows.at(-1)?.state, "reserved");
   const proof = await f.probe("pr");
   assert.ok("variant" in proof && proof.variant === "present_matching");
@@ -256,7 +256,7 @@ test("unlisted errors retain the use even after the response is lost", async () 
   };
   const request = f.request();
   await f.dispatch(request);
-  assert.equal((await f.dispatch(request)).receiptState, "observed");
+  assert.equal((await f.dispatch(request)).receiptState, "uncertain");
   assert.equal(f.store.grant?.rows[0]?.state, "reserved");
   const proof = await f.probe();
   assert.ok("variant" in proof && proof.variant === "present_matching");
@@ -283,8 +283,8 @@ test("a merge needs evidence of at least one successful job", async () => {
   assert.equal(f.sends.length, 2);
 });
 
-// Only a reserved row can settle, even if a store also returns an older release.
-test("settlement preserves an earlier release for the same scope", async () => {
+// The database keeps one row for each step of an approval, so a second attempt must take the released one again.
+test("a step takes its released use again", async () => {
   const f = fixture();
   await f.ready();
   const req = f.request();
@@ -293,7 +293,7 @@ test("settlement preserves an earlier release for the same scope", async () => {
   assert.equal((await f.dispatch(req)).receiptState, "observed");
   assert.deepEqual(
     f.store.grant?.rows.map((r) => r.state),
-    ["released", "consumed"],
+    ["consumed"],
   );
 });
 

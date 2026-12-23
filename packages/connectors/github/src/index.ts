@@ -143,6 +143,8 @@ function configuration(options: GitHubCodeHostOptions | GitHubCliOptions) {
     if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0 || value > 2147483647))
       return invalid(field);
   }
+  // A write in flight for longer could still land when its absence already counts as proof.
+  if ((options.timeoutMs ?? 0) > 60_000) return invalid("timeoutMs");
   if ("gh" in options) {
     if (!options.gh || "apiBaseUrl" in options || "appId" in options || "installationId" in options)
       return invalid("gh");

@@ -65,16 +65,26 @@ const probes = {
   merge: "pr_merged_at_sha",
 } as const;
 
+/** The times the GitHub connector declares. */
+const settleTimes = { git_push: "never", open_pr: "5m", update_pr: "never", merge: "5m" } as const;
+
 /** A code host with one branch and one pull request. Opening the pull request works, but its answer gets lost. */
 function fakeHost() {
   const sent: string[] = [];
   let ref: string | null = null;
   let pr: Parameters<BrokerDependencies["host"]["openPr"]>[0] | null = null;
+  let landed: ReturnType<typeof digest> | null = null;
+  let isMerged = false;
+  const absent = (probe: "ref_equals_sha" | "pr_exists_matching" | "pr_merged_at_sha") =>
+    ({
+      ok: true,
+      result: { variant: "absent", authoritative: true, observedAt: at, evidence: { probe, observedAtMs: at } },
+    }) as const;
   const evidence = () => ({
     prNumber: 7,
     baseRef: "main",
     headSha: head,
-    ...(pr ? { representationDigest: pr.expectedRepresentationDigest } : {}),
+    representationDigest: pr?.expectedRepresentationDigest ?? landed ?? digest("nothing"),
     observedAtMs: at,
   });
   const host: BrokerDependencies["host"] = {
@@ -87,7 +97,7 @@ function fakeHost() {
         caller_controlled: [],
         live_facts: ["repo_visibility", "audience", "integrations", "triggers_executor"],
         triggers_executor: { probe: "workflow_triggers_for_ref", on_unknown: "project_active" },
-        absenceAuthoritativeAfter: "never",
+        absenceAuthoritativeAfter: settleTimes[effectClass],
         probe: probes[effectClass],
       })),
     liveFacts: async ({ prNumber }) => ({
@@ -147,6 +157,7 @@ function fakeHost() {
     updatePr: async () => assert.fail("no pull request was open"),
     mergePr: async ({ expectedPrRepresentationDigest: representationDigest }) => {
       sent.push("merge");
+      isMerged = true;
       return {
         ok: true,
         value: {
@@ -160,38 +171,51 @@ function fakeHost() {
         },
       };
     },
-    probeRef: async () => ({
-      ok: true,
-      result: {
-        variant: "present_matching",
-        targetId: `refs/heads/${branch}`,
-        evidence: { probe: "ref_equals_sha", branch, headSha: ref, observedAtMs: at },
-      },
-    }),
-    probePr: async () => ({
-      ok: true,
-      result: {
-        variant: "present_matching",
-        targetId: "org/repo#7",
-        evidence: { probe: "pr_exists_matching", ...evidence() },
-      },
-    }),
-    probeMerge: async () => ({
-      ok: true,
-      result: {
-        variant: "present_matching",
-        targetId: "org/repo#7",
-        evidence: {
-          probe: "pr_merged_at_sha",
-          merged: true,
-          mergeCommitSha: merged,
-          firstParentSha: base,
-          ...evidence(),
-        },
-      },
-    }),
+    probeRef: async () =>
+      ref === null
+        ? absent("ref_equals_sha")
+        : {
+            ok: true,
+            result: {
+              variant: "present_matching",
+              targetId: `refs/heads/${branch}`,
+              evidence: { probe: "ref_equals_sha", branch, headSha: ref, observedAtMs: at },
+            },
+          },
+    probePr: async () =>
+      pr === null && landed === null
+        ? absent("pr_exists_matching")
+        : {
+            ok: true,
+            result: {
+              variant: "present_matching",
+              targetId: "org/repo#7",
+              evidence: { probe: "pr_exists_matching", ...evidence() },
+            },
+          },
+    probeMerge: async () =>
+      !isMerged
+        ? absent("pr_merged_at_sha")
+        : {
+            ok: true,
+            result: {
+              variant: "present_matching",
+              targetId: "org/repo#7",
+              evidence: {
+                probe: "pr_merged_at_sha",
+                merged: true,
+                mergeCommitSha: merged,
+                firstParentSha: base,
+                ...evidence(),
+              },
+            },
+          },
   };
-  return { host, sent };
+  /** The request of a dead worker lands: the pull request is there, and nobody here sent it. */
+  const land = (representationDigest: ReturnType<typeof digest>) => {
+    landed = representationDigest;
+  };
+  return { host, sent, land };
 }
 
 function shipSource(): ShipSource {
@@ -251,10 +275,11 @@ async function factory(t: TestContext, itemId: string) {
     { scope: { projectId: service.projectId }, applyPoint: "next_session" },
     resolveTestSettings,
   );
-  const { host, sent } = fakeHost();
+  const { host, sent, land } = fakeHost();
   // Runs after a commit of the broker, where a crash or another writer can come in between.
   // `body` stands in for an operation record that no longer decodes.
-  const after: { commit?: () => Promise<unknown>; body?: object } = {};
+  // `waited` moves the clock of the broker on.
+  const after: { commit?: () => Promise<unknown>; body?: object; waited: number } = { waited: 0 };
   const gateStore = shipStore(service, {
     source: async () => shipSource(),
     async facts(_input, source, read) {
@@ -326,7 +351,7 @@ async function factory(t: TestContext, itemId: string) {
     repositories: [repo],
     clock: {
       now: () => {
-        const time = Date.now();
+        const time = Date.now() + after.waited;
         assert.ok(instant(time));
         return time;
       },
@@ -402,8 +427,15 @@ async function factory(t: TestContext, itemId: string) {
       assert.ok(effect);
       return { state: effect.state, ...readShipment(effect.body) };
     });
+  /** The approved pull request appears. */
+  const appear = () =>
+    stored.transaction(operationId, async ({ operation }) => {
+      const approved = operation?.steps.find(({ facts }) => facts.stepId === "pr")?.rendered;
+      assert.ok(approved);
+      land(approved.digest);
+    });
   return {
-    ...{ after, approvalId, approve, assess, atDesk, broker, brokerStore: stored, dispatch, gate, gateStore },
+    ...{ appear, after, approvalId, approve, assess, atDesk, broker, brokerStore: stored, dispatch, gate, gateStore },
     ...{ mergeStepId, operation, operationId, probe, proposal, ready, request, sent, service, verdict },
   };
 }
@@ -449,7 +481,7 @@ test("an approved change ships through the broker and the gate on PostgreSQL", a
   await assert.rejects(broker["effect.propose.v1"](proposal), refused("operation_already_started"));
 
   // The pull request was opened, but the answer got lost. Only the probe's stored evidence settles the use.
-  assert.equal((await f.dispatch("pr")).receiptState, "observed");
+  assert.equal((await f.dispatch("pr")).receiptState, "uncertain");
   const probeEvidenceRef = await f.probe("pr", "reconciling");
   const settle = { variant: "probe", operationId, stepId: "pr", scope: proposal.scope, reconcileAttempt: 1 } as const;
   await assert.rejects(
@@ -528,4 +560,98 @@ test("a void between the reservation and the call stops the send", async (t) => 
   const scope = { ...f.proposal.scope, projectId: elsewhere };
   const foreign = f.broker["effect.propose.v1"]({ ...f.proposal, operationKey: "another", scope });
   await assert.rejects(foreign, refused("invalid_request"));
+});
+
+const MINUTE = 60_000;
+
+/** Ships up to the step. Its worker then dies after the use was reserved and before the call, and another one asks. */
+async function unsent(t: TestContext, itemId: string, stepId: "push" | "pr" | "merge") {
+  const f = await factory(t, itemId);
+  const { scope } = f.proposal;
+  const { operationId } = f;
+  const settle = async (step: string) => {
+    const probeEvidenceRef = await f.probe(step, "reconciling");
+    const by = { variant: "probe", operationId, stepId: step, scope, reconcileAttempt: 1, probeEvidenceRef } as const;
+    assert.equal((await f.broker["effect.reconcile.v1"](by)).receiptState, "verified");
+  };
+  await f.approve();
+  for (const before of (["push", "pr"] as const).slice(0, ["push", "pr", "merge"].indexOf(stepId))) {
+    await f.dispatch(before);
+    if (before === "push") await f.probe(before, "observed");
+    else await settle(before);
+  }
+  const sent = [...f.sent];
+  f.after.commit = () => Promise.reject(new Error("killed"));
+  await assert.rejects(f.dispatch(stepId), /killed/);
+  const look = () => f.broker["effect.probe.v1"]({ operationId, stepId, scope, from: "reconciling" });
+  const uses = () =>
+    f.brokerStore.transaction(operationId, async (tx) =>
+      (await tx.lockApproval(f.approvalId))?.rows.map(({ state }) => state).sort(),
+    );
+  return { ...f, look, before: sent, settle, uses };
+}
+const spent = (count: number) => Array.from({ length: count }, () => "consumed");
+
+// Nothing left the worker, so the host has nothing to find. Only stored rows can tell that from a lost answer: the use
+// stays reserved until the connector's time is over, and then the step is sent once under the same approval.
+for (const [stepId, before] of [
+  ["pr", 1],
+  ["merge", 2],
+] as const) {
+  test(`a worker that dies before the ${stepId} call leaves a step that is sent once`, async (t) => {
+    const f = await unsent(t, `unsent-${stepId}`, stepId);
+    const early = await f.look();
+    assert.ok("variant" in early && early.variant === "absent" && !early.authoritative);
+    assert.deepEqual(await f.uses(), [...spent(before), "reserved"]);
+    f.after.waited = 5 * MINUTE;
+    const proof = await f.look();
+    assert.ok("variant" in proof && proof.variant === "absent" && proof.authoritative);
+    assert.deepEqual(await f.look(), proof);
+    assert.deepEqual(await f.uses(), [...spent(before), "released"]);
+    assert.deepEqual(f.sent, f.before);
+    await f.dispatch(stepId);
+    if (stepId === "pr") await f.settle(stepId);
+    else await f.probe(stepId, "observed");
+    assert.deepEqual(f.sent, [...f.before, stepId]);
+    assert.deepEqual(await f.uses(), spent(before + 1));
+  });
+}
+
+// Git can go on without its worker and the host states no limit, so an absent push is never taken for one that is over.
+test("a worker that dies before the push leaves it to the owner", async (t) => {
+  const f = await unsent(t, "unsent-push", "push");
+  f.after.waited = 119 * MINUTE;
+  const found = await f.look();
+  assert.ok("variant" in found && found.variant === "absent" && !found.authoritative);
+  assert.deepEqual(await f.uses(), ["reserved"]);
+  f.after.waited = 121 * MINUTE;
+  await f.look();
+  assert.equal((await f.operation()).state, "needs_owner");
+  assert.equal((await f.dispatch("push")).receiptState, "denied");
+  assert.deepEqual(f.sent, []);
+});
+
+// A request that lands late is the approved write. It is taken over, and a second one never goes out.
+test("a pull request that appears before the settle time is adopted", async (t) => {
+  const f = await unsent(t, "landed", "pr");
+  await f.look();
+  f.after.waited = 4 * MINUTE;
+  await f.appear();
+  await f.settle("pr");
+  f.after.waited = 10 * MINUTE;
+  assert.equal((await f.dispatch("pr")).receiptState, "denied");
+  assert.deepEqual(f.sent, f.before);
+  assert.deepEqual(await f.uses(), spent(2));
+});
+
+// The owner takes the approval back while the absence is being proved. The use is released, but nothing goes out.
+test("an approval voided during the wait stops the second attempt", async (t) => {
+  const f = await unsent(t, "revoked", "pr");
+  await f.look();
+  await f.atDesk(async ({ area }) => ({ result: await area.close(f.approvalId, "revoked") }));
+  f.after.waited = 5 * MINUTE;
+  await f.look();
+  assert.deepEqual(await f.uses(), [...spent(1), "released"]);
+  assert.equal((await f.dispatch("pr")).receiptState, "denied");
+  assert.deepEqual(f.sent, f.before);
 });

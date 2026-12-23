@@ -15,12 +15,16 @@ export const violation = (rule: string) =>
 export const ambiguous = (operation: string) =>
   fail({ kind: "ambiguous", operation, reason: "GitHub write outcome unknown" });
 
-export function writeWith(writer: OpenWriter) {
+/** How long after its start an operation may still send its write. The settle times in the manifest rely on it. */
+const WRITE_WITHIN_MS = 120_000;
+
+export function writeWith(writer: OpenWriter, now: () => number) {
   return async function run<T>(
     repo: CodeHostRepo,
     operation: "open_pr" | "update_pr" | "merge",
     act: (s: ReadSession, send: Writer) => Promise<CodeHostResult<T>>,
   ): Promise<CodeHostResult<T>> {
+    const until = now() + WRITE_WITHIN_MS;
     return renewOnce(async () => {
       const access = await writer(repo, operation === "merge" ? "merge" : "pr_write");
       if (!access.ok) return access;
@@ -30,6 +34,8 @@ export function writeWith(writer: OpenWriter) {
         if (session.invalidated()) return rejected[session.binding];
         const grant = await recheck?.();
         if (grant && !grant.ok) return grant;
+        // Too late to send: by then an absence may already count as proof. Nobody has to know that nothing left.
+        if (now() > until) return ambiguous(operation);
         dispatched = true;
         const result = await write(method, path, body);
         if (

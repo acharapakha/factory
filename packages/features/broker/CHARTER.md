@@ -4,7 +4,8 @@ name: broker
 purpose: Authorize, dispatch and verify approved changes on a code host.
 owner: core
 imports: []
-external: []
+external:
+  - { name: "@temporalio/activity", verdict: direct, reason: a retry at the end of a settle time }
 entries: ["./activities"]
 activities:
   imports: [contracts, kernel, domain-effects, domain-policy, platform-db, ports/code-host]
@@ -50,4 +51,10 @@ After committing the reservation, the broker locks the approval again immediatel
 A withdrawal before that check stops the write. Once the check passes, the call is in flight.
 A withdrawal between the check and the host receiving the call cannot recall it.
 The write runs outside the transaction. A lost result leaves the invocation reserved until proved.
-Code-host probes cannot prove absence, so an unclear result never releases a use.
+An attempt whose result is unknown is answered as `uncertain`, one that was seen to succeed as `observed`.
+An absence releases a reserved use only when the connector's probe read everything, its settle time for
+that kind of write has passed since the recorded dispatch, and the write was never answered as done.
+The broker alone judges that and passes the judgment on as `authoritative`. The step is then `proposed`
+again, and a new attempt goes through the whole check. A call may leave within one minute of its record,
+so a sender that was held up cannot act after the settle time. If the settle time ends before the next
+probe is due, the probe activity asks for a retry at that moment.

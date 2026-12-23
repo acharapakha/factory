@@ -35,6 +35,7 @@ export function move(op: BrokerOperation, stepId: string, event: StepEvent) {
   const result = applyStepEvent(op.plan, stepId, event);
   if (!result.ok) throw new Refusal(result.error.rejected);
   op.plan = result.value.plan;
+  return result.value.effects;
 }
 
 export function disposition(op: BrokerOperation, stepId: string): StepDisposition {

@@ -66,8 +66,10 @@ export function probeError(error: CodeHostError): CodeHostProbeOutcome {
       return failure("invalid_response");
   }
 }
-function absent(evidence: ProbeEvidence): CodeHostProbeOutcome {
-  return { ok: true, result: { variant: "absent", authoritative: false, observedAt: evidence.observedAtMs, evidence } };
+/** `complete`: the object itself or its whole history was read. A 404 can also mean missing access. */
+function absent(evidence: ProbeEvidence, complete: boolean): CodeHostProbeOutcome {
+  const observedAt = evidence.observedAtMs;
+  return { ok: true, result: { variant: "absent", authoritative: complete, observedAt, evidence } };
 }
 function conflict(targetId: string, evidence: ProbeEvidence, mismatches: ProbeFieldMismatch[]): CodeHostProbeOutcome {
   return {
@@ -159,12 +161,12 @@ export async function probePr(s: ReadSession, req: ProbePrRequest, now: () => nu
     if (!found.ok) return probeError(found.error);
     if (found.value.length > 1) return failure("invalid_response");
     n = found.value[0];
-    if (n === undefined) return absent({ probe, observedAtMs: now() });
+    if (n === undefined) return absent({ probe, observedAtMs: now() }, marker !== "");
   }
   const result = await readPr(s, repo, n);
   if (!result.ok)
     return result.error.kind === "not_found"
-      ? absent({ probe, prNumber: n, observedAtMs: now() })
+      ? absent({ probe, prNumber: n, observedAtMs: now() }, false)
       : probeError(result.error);
   const { pr, marker: actual } = result.value;
   const evidence = { probe, observedAtMs: now(), ...snapshot(pr), baseSha: pr.baseSha } as const;
@@ -190,7 +192,7 @@ export async function probeMerge(
   const result = await readPr(s, repo, prNumber);
   if (!result.ok)
     return result.error.kind === "not_found"
-      ? absent({ probe, prNumber, observedAtMs: now() })
+      ? absent({ probe, prNumber, observedAtMs: now() }, false)
       : probeError(result.error);
   const { pr, raw } = result.value;
   if (expectedMarker !== undefined && expectedMarker !== result.value.marker) return failure("invalid_response");
@@ -204,7 +206,7 @@ export async function probeMerge(
       mismatches.push({ field: "baseSha", expected: expectedBaseSha, actual: live.sha });
     const evidence = { probe, observedAtMs: now(), ...snapshot(pr), baseSha: live.sha } as const;
     if (pr.state === "closed") mismatches.push({ field: "merged", expected: "true", actual: "false" });
-    return mismatches.length ? conflict(targetId, evidence, mismatches) : absent(evidence);
+    return mismatches.length ? conflict(targetId, evidence, mismatches) : absent(evidence, true);
   }
   const mergeCommitSha = raw.merge_commit_sha;
   if (!sha(mergeCommitSha) || mergeCommitSha.length !== expectedHeadSha.length) return failure("invalid_response");

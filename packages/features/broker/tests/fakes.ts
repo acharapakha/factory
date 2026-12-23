@@ -141,6 +141,9 @@ export class Memory implements BrokerStore {
         this.failCommit = false;
         throw new Error("commit_failed");
       }
+      // As in the database, where a step of an approval has one row.
+      const used = grant?.rows.map((row) => row.stepScopeDigest) ?? [];
+      assert.equal(new Set(used).size, used.length);
       this.commands = commands;
       this.operation = structuredClone(tx.operation);
       this.grant = structuredClone(grant);
@@ -197,6 +200,12 @@ export function fixture(existing = false) {
   const reads: CodeHostLiveFactsTarget[] = [];
   const sends: (PushBranchRequest | OpenPrRequest | UpdatePrRequest | MergePrRequest)[] = [];
   const reservations: string[] = [];
+  const settleTimes: Record<CodeHostEffectClass, string> = {
+    git_push: "never",
+    open_pr: "5m",
+    update_pr: "never",
+    merge: "5m",
+  };
   const remote: {
     ref: string | null;
     bodyDigest: ReturnType<typeof digest>;
@@ -242,7 +251,7 @@ export function fixture(existing = false) {
         caller_controlled: [],
         live_facts: [...CODE_HOST_REACH_FACTS],
         triggers_executor: { probe: "workflow_triggers_for_ref", on_unknown: "project_active" },
-        absenceAuthoritativeAfter: "never",
+        absenceAuthoritativeAfter: settleTimes[effectClass],
         probe: probes[effectClass],
       })),
     liveFacts: async (input) => {
@@ -360,6 +369,22 @@ export function fixture(existing = false) {
     }),
   };
   const time = { value: Date.parse(now) };
+  /** The host reads everything and finds nothing, until the returned function is called. */
+  function hide() {
+    const { probeRef, probePr, probeMerge } = host;
+    const nothing = async () =>
+      ({
+        ok: true,
+        result: {
+          variant: "absent",
+          authoritative: true,
+          observedAt: time.value,
+          evidence: { probe: "pr_exists_matching", observedAtMs: time.value },
+        },
+      }) as const;
+    Object.assign(host, { probeRef: nothing, probePr: nothing, probeMerge: nothing });
+    return () => Object.assign(host, { probeRef, probePr, probeMerge });
+  }
   const deps: BrokerDependencies = {
     store,
     host,
@@ -408,6 +433,8 @@ export function fixture(existing = false) {
     reads,
     sends,
     reservations,
+    settleTimes,
+    hide,
     host,
     remote,
     time,

@@ -13,7 +13,7 @@ import type {
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
   applyStepEvent,
-  classifyProbe,
+  judgedProbe,
   nextStep,
   type OperationPlan,
   planOperation,
@@ -286,7 +286,8 @@ async function dispatchAll(
 }
 
 /**
- * Probes a dispatched step until it is verified or only the owner can say. Only an answer about it counts. A cancel
+ * Probes a dispatched step until it is verified, proved never to have happened, or only the owner can say. After such
+ * a proof the step is dispatched like the first time. Only an answer about it counts. A cancel
  * does not leave: what was sent has to be known before the item closes.
  */
 async function prove(
@@ -302,13 +303,9 @@ async function prove(
     if (receipt?.tag !== "observed" && receipt?.tag !== "reconciling") return;
     const probed = await run.finish(orNull(run.call.probeStep({ operationId, stepId, scope, from: receipt.tag })));
     const at = now();
-    // The workflow is not told the effect's settle time, so no absence counts as proof and nothing is sent twice.
+    // The broker alone judges an absence: it knows the connector's settle time and when the call was allowed to leave.
     const ours = probed !== null && (!("targetRef" in probed) || probed.targetRef === targetRef);
-    let outcome = classifyProbe(
-      ours ? probed : { code: "no_probe_of_this_target", retryable: true },
-      { absenceAuthoritativeAfter: "never" },
-      { lastDispatchAt: receipt.lastDispatchAt, observedAt: at },
-    );
+    let outcome = judgedProbe(ours ? probed : { code: "no_probe_of_this_target", retryable: true });
     if (
       receipt.tag === "reconciling" &&
       probed !== null &&

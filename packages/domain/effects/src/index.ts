@@ -20,10 +20,12 @@ export {
   type StepRef,
 } from "./operation.ts";
 export {
+  absenceSettlesAt,
   classifyProbe,
   type FinalCheckEvent,
   type FinalCheckFields,
   finalCheckEvent,
+  judgedProbe,
   mayRedispatch,
   type ProbeOutcome,
   type ProbeTiming,

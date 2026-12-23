@@ -84,6 +84,10 @@ export interface CodeHostEffectDeclaration {
     readonly on_unknown: "project_active" | "outside";
   };
   readonly probe: CodeHostProbeName;
+  /**
+   * How long after the recorded dispatch an absence proves that the write never happened and never will, or `never`.
+   * The broker lets a call leave within one minute of that record. The rest is the connector's own time limit.
+   */
   readonly absenceAuthoritativeAfter: string;
   readonly tier: CodeHostRiskTier;
 }
@@ -713,7 +717,8 @@ type MatchingProbeEvidence = ProbeEvidence &
 export type CodeHostProbeObservation =
   | {
       readonly variant: "absent";
-      readonly authoritative: false;
+      /** Whether the object itself or its complete history was read. The caller still waits for the settle time. */
+      readonly authoritative: boolean;
       readonly observedAt: number;
       readonly evidence: ProbeEvidence;
     }

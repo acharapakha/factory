@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { StepDispatchRequest, StepDisposition } from "@acharapakha/factory-contracts";
+import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import { operationTransition } from "@acharapakha/factory-domain/effects";
 import type { CodeHostError, CodeHostResult } from "@acharapakha/factory-ports/code-host";
 import { check, covers, invalidate, reservation, settleInvocation } from "./authority.ts";
@@ -16,6 +17,12 @@ import type {
 } from "./types.ts";
 
 type Send = () => Promise<CodeHostResult<WriteReceipt>>;
+
+/**
+ * How long after its recorded dispatch a call may still leave. Connectors count their settle time from that record, so
+ * a sender that was held up longer must not send any more.
+ */
+const HAND_OVER_MS = 60_000;
 
 function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapshot, mirrorPath: string): Send {
   const {
@@ -70,7 +77,10 @@ function prepare(deps: BrokerDependencies, op: BrokerOperation, snapshot: Snapsh
 }
 
 // Dispatch reports what the workflow can do next. Later probes must never change this reply.
-function answer(request: StepDispatchRequest, receiptState: "proposed" | "denied" | "observed"): StepDisposition {
+function answer(
+  request: StepDispatchRequest,
+  receiptState: "proposed" | "denied" | "observed" | "uncertain",
+): StepDisposition {
   const { operationId, stepId, dispatchAttemptId } = request;
   return { operationId, stepId, receiptState, authStateRef: dispatchAttemptId, observationRefs: [] };
 }
@@ -79,13 +89,14 @@ async function reserve(
   deps: BrokerDependencies,
   tx: BrokerTransaction,
   request: StepDispatchRequest,
-): Promise<StepDisposition | Send> {
+): Promise<StepDisposition | { send: Send; startedAt: Instant }> {
   const op = operation(tx, request);
   const { stepId, dispatchAttemptId, approval: key } = request;
   const prior = op.attempts.find((a) => a.request.dispatchAttemptId === dispatchAttemptId);
   if (prior) {
     if (!isDeepStrictEqual(prior.request, request)) throw new Refusal("idempotency_conflict");
-    return prior.answer ?? answer(request, "observed");
+    // The sender died or is still at work, so nobody knows whether the call left.
+    return prior.answer ?? answer(request, "uncertain");
   }
   if (request.operationKey !== op.plan.operationKey) throw new Refusal("scope_mismatch");
   const attempt: Attempt = { request };
@@ -103,7 +114,7 @@ async function reserve(
     state.tag === "reconciling" ||
     state.tag === "observed"
   ) {
-    attempt.answer = answer(request, "observed");
+    attempt.answer = answer(request, state.tag === "observed" ? "observed" : "uncertain");
     return attempt.answer;
   }
   if (state.tag !== "proposed") return refuse("at_limit");
@@ -137,10 +148,13 @@ async function reserve(
   const reason = check(op, attempt, grant, access, attempt.snapshot);
   if (reason) return refuse(reason, reason === "ci_pending" ? "proposed" : "denied");
   const send = prepare(deps, op, planned, required(mirror, "mirror_not_on_host").path);
-  grant.rows.push({ ...key, state: "reserved" });
+  // A step has one use. The released one of an earlier attempt is taken again.
+  const others = grant.rows.filter((r) => r.stepScopeDigest !== key.stepScopeDigest || r.state !== "released");
+  grant.rows = [...others, { ...key, state: "reserved" }];
   op.approvalId = key.approvalId;
-  move(op, stepId, { type: "dispatch_started", at: deps.clock.now() });
-  return send;
+  const startedAt = deps.clock.now();
+  move(op, stepId, { type: "dispatch_started", at: startedAt });
+  return { send, startedAt };
 }
 
 // Every other response may follow a mutation, including a rate limit.
@@ -170,6 +184,11 @@ function rejectWrite(op: BrokerOperation, attempt: Attempt, grant: BrokerApprova
   return attempt.answer;
 }
 
+/** Whether the step still waits for this attempt. Once its use was settled, a newer attempt may hold the step. */
+function inFlight(op: BrokerOperation, attempt: Attempt) {
+  return receipt(op, attempt.request.stepId).tag === "dispatching" && attempt.authorization?.tag === "authorized";
+}
+
 function recordedAttempt(op: BrokerOperation, request: StepDispatchRequest) {
   return required(
     op.attempts.find((a) => a.request.dispatchAttemptId === request.dispatchAttemptId),
@@ -179,14 +198,15 @@ function recordedAttempt(op: BrokerOperation, request: StepDispatchRequest) {
 
 export async function dispatch(deps: BrokerDependencies, request: StepDispatchRequest): Promise<StepDisposition> {
   const { operationId, stepId } = request;
-  const send = await deps.store.transaction(operationId, (tx) => reserve(deps, tx, request));
-  if (typeof send !== "function") return send;
+  const reserved = await deps.store.transaction(operationId, (tx) => reserve(deps, tx, request));
+  if (!("send" in reserved)) return reserved;
+  const { send, startedAt } = reserved;
 
   const key = required(request.approval, "missing_approval");
   const stopped = await deps.store.transaction(operationId, async (tx) => {
     const op = operation(tx, request);
     const attempt = recordedAttempt(op, request);
-    if (receipt(op, stepId).tag !== "dispatching") return attempt.answer ?? answer(request, "observed");
+    if (!inFlight(op, attempt)) return attempt.answer ?? answer(request, "uncertain");
     const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
     required(reservation(grant, attempt), "missing_reservation");
     if (grant.state.tag !== "approved" || grant.bindingDigest !== op.bindingDigest || !covers(op, grant, attempt))
@@ -196,25 +216,28 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
   if (stopped) return stopped;
 
   let result: CodeHostResult<WriteReceipt> | undefined;
+  const late = deps.clock.now() - startedAt > HAND_OVER_MS;
   try {
-    result = await send();
+    if (!late) result = await send();
   } catch {
     // Even a synchronous connector exception can hide a successful write.
   }
   return deps.store.transaction(operationId, async (tx) => {
     const op = operation(tx, request);
     const attempt = recordedAttempt(op, request);
-    if (receipt(op, stepId).tag !== "dispatching") return attempt.answer ?? answer(request, "observed");
+    // A success is kept even when a probe came first: a write that was answered is never repeated.
+    if (result?.ok) attempt.receipt = result.value;
+    if (!inFlight(op, attempt)) return attempt.answer ?? answer(request, "uncertain");
     if (!result || (!result.ok && !REJECTIONS.has(result.error.kind))) {
-      attempt.reason = result?.error.kind ?? "connector_exception";
+      attempt.reason = result?.error.kind ?? (late ? "sender_held_up" : "connector_exception");
       move(op, stepId, { type: "call_ambiguous" });
-    } else {
-      const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
-      if (!result.ok) return rejectWrite(op, attempt, grant, result.error.kind);
-      attempt.receipt = result.value;
-      settleInvocation(grant, attempt, true);
-      move(op, stepId, { type: "call_succeeded" });
+      attempt.answer = answer(request, "uncertain");
+      return attempt.answer;
     }
+    const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
+    if (!result.ok) return rejectWrite(op, attempt, grant, result.error.kind);
+    settleInvocation(grant, attempt, true);
+    move(op, stepId, { type: "call_succeeded" });
     attempt.answer = answer(request, "observed");
     return attempt.answer;
   });

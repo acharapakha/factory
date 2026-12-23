@@ -3,6 +3,22 @@ import { test } from "node:test";
 import { brokerActivities } from "../src/activities/index.ts";
 import { fixture, head, old } from "./fakes.ts";
 
+type Fixture = ReturnType<typeof fixture>;
+const MINUTE = 60_000;
+
+/** Ships up to the step, whose sender then dies after its reservation was stored and before the call. */
+async function dies(f: Fixture, stepId: string) {
+  await f.ready();
+  for (const before of ["push", "pr"].slice(0, ["push", "pr", "merge"].indexOf(stepId))) await f.send(before);
+  const request = f.request(stepId);
+  f.store.afterCommit = () => Promise.reject(new Error("killed"));
+  await assert.rejects(f.dispatch(request), /killed/);
+  assert.equal((await f.dispatch(request)).receiptState, "uncertain");
+  return { request, show: f.hide(), sent: f.sends.length };
+}
+const uses = (f: Fixture) => f.store.grant?.rows.map(({ state }) => state).at(-1);
+const receiptOf = (f: Fixture, stepId: string) => f.store.op.plan.steps.find((s) => s.stepKey === stepId)?.receipt.tag;
+
 // An aborted reservation must never reach the host, even if a retry reuses the attempt ID.
 test("a failed reservation rolls back before the connector call", async () => {
   const f = fixture();
@@ -34,8 +50,8 @@ test("concurrent dispatch, duplicate attempts and changed attempts cannot write 
   await writing.promise;
   assert.equal(f.store.op.plan.steps[0]?.receipt.tag, "dispatching");
   assert.equal(f.store.grant?.rows[0]?.state, "reserved");
-  assert.equal((await f.dispatch(f.request())).receiptState, "observed");
-  assert.equal((await f.dispatch(request)).receiptState, "observed");
+  assert.equal((await f.dispatch(f.request())).receiptState, "uncertain");
+  assert.equal((await f.dispatch(request)).receiptState, "uncertain");
   finish.resolve();
   const answer = await sent;
   assert.equal(answer.receiptState, "observed");
@@ -58,7 +74,7 @@ test("a crash after sending recovers by probe and consumes once", async () => {
   await assert.rejects(f.dispatch(request), /commit_failed/);
   const api = brokerActivities(f.deps);
   assert.equal(f.store.grant?.rows[0]?.state, "reserved");
-  assert.equal((await api["effect.dispatch.v1"](request)).receiptState, "observed");
+  assert.equal((await api["effect.dispatch.v1"](request)).receiptState, "uncertain");
   const { operationId, stepId, scope } = request;
   const proof = await api["effect.probe.v1"]({ operationId, stepId, scope, from: "reconciling" });
   assert.ok("variant" in proof && proof.variant === "present_matching");
@@ -77,7 +93,7 @@ test("a crash after sending recovers by probe and consumes once", async () => {
   const answer = await reconcile(settle);
   assert.equal(answer.receiptState, "verified");
   assert.equal(answer.completionEvidenceRef, proof.evidenceRef);
-  assert.equal((await api["effect.dispatch.v1"](request)).receiptState, "observed");
+  assert.equal((await api["effect.dispatch.v1"](request)).receiptState, "uncertain");
   assert.deepEqual(await reconcile(settle), answer);
   assert.equal(f.store.grant?.rows[0]?.state, "consumed");
   assert.equal(f.sends.length, 1);
@@ -95,8 +111,8 @@ test("ambiguous PR creation can recover the exact merge target", async () => {
     throw new Error("disconnected");
   };
   const { operationId } = f.store.op;
-  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "observed");
-  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "observed");
+  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "uncertain");
+  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "uncertain");
   const probe = f.host.probePr;
   const markers: string[] = [];
   f.host.probePr = async (input) => {
@@ -244,4 +260,168 @@ test("the verified pull request must agree with the recorded receipt", async () 
   const result = await f.probe("pr");
   assert.ok("code" in result && result.code === "probe_target_mismatch");
   assert.equal(f.store.op.verifiedPrNumber, undefined);
+});
+
+// A call that never left must not wait for the owner. Before the settle time nothing is released; after it, once.
+for (const stepId of ["pr", "merge"]) {
+  test(`a ${stepId} whose sender died before the call is sent once, after the settle time`, async () => {
+    const f = fixture();
+    const { show, sent } = await dies(f, stepId);
+    f.time.value += 5 * MINUTE - 1;
+    await assert.rejects(f.probe(stepId, "reconciling"), { type: "absence_not_settled", nextRetryDelay: 1 });
+    assert.deepEqual([receiptOf(f, stepId), uses(f)], ["reconciling", "reserved"]);
+    f.time.value += 1;
+    const proof = await f.probe(stepId, "reconciling");
+    assert.ok("variant" in proof && proof.variant === "absent" && proof.authoritative);
+    assert.deepEqual([receiptOf(f, stepId), uses(f)], ["proposed", "released"]);
+    // The reply can get lost, so the activity runs again.
+    assert.deepEqual(await f.probe(stepId, "reconciling"), proof);
+    assert.equal(f.sends.length, sent);
+    show();
+    await f.send(stepId);
+    assert.equal(f.sends.length, sent + 1);
+    assert.equal(uses(f), "consumed");
+  });
+}
+
+// The connector's declaration decides, and only together with a complete read.
+test("an absence is no proof for a class that declares never, or after a partial read", async () => {
+  const f = fixture();
+  await dies(f, "push");
+  f.time.value += 60 * MINUTE;
+  const found = await f.probe("push", "reconciling");
+  assert.ok("variant" in found && found.variant === "absent" && !found.authoritative);
+  f.settleTimes.git_push = "5m";
+  const complete = f.host.probeRef;
+  f.host.probeRef = async (input) => {
+    const seen = await complete(input);
+    assert.ok(seen.ok && seen.result.variant === "absent");
+    return { ok: true, result: { ...seen.result, authoritative: false } };
+  };
+  await f.probe("push", "reconciling");
+  assert.deepEqual([receiptOf(f, "push"), uses(f)], ["reconciling", "reserved"]);
+  f.host.probeRef = complete;
+  await f.probe("push", "reconciling");
+  assert.deepEqual([receiptOf(f, "push"), uses(f)], ["proposed", "released"]);
+});
+
+// A request that was slow to land is the approved effect. It is adopted, and nothing is sent a second time.
+test("a write that lands before the settle time is adopted", async () => {
+  const f = fixture();
+  const { show, sent } = await dies(f, "pr");
+  await f.probe("pr", "reconciling");
+  f.time.value += 4 * MINUTE;
+  show();
+  const approved = f.store.op.steps.find(({ facts }) => facts.stepId === "pr")?.rendered;
+  assert.ok(approved);
+  f.remote.bodyDigest = approved.digest;
+  const found = await f.probe("pr", "reconciling");
+  assert.ok("variant" in found && found.variant === "present_matching");
+  const { operationId } = f.store.op;
+  const by = { variant: "probe", probeEvidenceRef: found.evidenceRef, reconcileAttempt: 2 } as const;
+  await f.api["effect.reconcile.v1"]({ ...by, operationId, stepId: "pr", scope: f.proposal.scope });
+  assert.equal(f.sends.length, sent);
+  assert.equal(uses(f), "consumed");
+});
+
+// What was seen to succeed and is gone later was removed by someone. That is for the owner, never for a second write.
+test("a write that was answered is never released, also when a probe came before the answer", async () => {
+  for (const probedFirst of [false, true]) {
+    const f = fixture();
+    await f.ready();
+    await f.send("push");
+    const open = f.host.openPr;
+    f.host.openPr = async (input) => {
+      if (probedFirst) {
+        f.hide();
+        await f.probe("pr", "reconciling");
+      }
+      return open(input);
+    };
+    await f.dispatch(f.request("pr"));
+    f.hide();
+    f.time.value += 60 * MINUTE;
+    const found = await f.probe("pr", probedFirst ? "reconciling" : "observed");
+    assert.ok("variant" in found && found.variant === "absent" && !found.authoritative);
+    assert.equal(uses(f), probedFirst ? "reserved" : "consumed");
+    assert.equal((await f.dispatch(f.request("pr"))).receiptState, "uncertain");
+    assert.equal(f.sends.length, 2);
+  }
+});
+
+// The approval may be gone or the target changed by the time the absence is proved. Then nothing is sent.
+test("after the proof the new attempt passes the whole check again", async () => {
+  for (const change of ["void", "head"] as const) {
+    const f = fixture();
+    const { show, sent } = await dies(f, "pr");
+    f.time.value += 5 * MINUTE;
+    await f.probe("pr", "reconciling");
+    show();
+    assert.ok(f.store.grant);
+    const { scope } = f.store.grant.state;
+    if (change === "void") f.store.grant.state = { tag: "voided", scope, cause: "revoked" };
+    else f.remote.ref = old;
+    assert.equal((await f.dispatch(f.request("pr"))).receiptState, "denied");
+    assert.equal(f.sends.length, sent);
+  }
+});
+
+// A process can sleep before the call. When it wakes, its absence may already count as proof.
+test("a sender that was held up for over a minute sends nothing", async () => {
+  const f = fixture();
+  await f.ready();
+  await f.send("push");
+  f.store.afterCommit = async () => {
+    f.store.afterCommit = async () => {
+      f.time.value += MINUTE + 1;
+    };
+  };
+  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "uncertain");
+  assert.equal(f.sends.length, 1);
+  assert.equal(uses(f), "reserved");
+});
+
+// An old sender must take neither the turn nor the use of the attempt that replaced it.
+test("a sender that wakes during the next attempt leaves that attempt alone", async () => {
+  const f = fixture();
+  await f.ready();
+  await f.send("push");
+  const [calling, answered] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let next: ReturnType<typeof f.dispatch> | undefined;
+  f.store.afterCommit = async () => {
+    const show = f.hide();
+    f.time.value += 5 * MINUTE;
+    await f.probe("pr", "reconciling");
+    show();
+    const open = f.host.openPr;
+    f.host.openPr = async (input) => {
+      calling.resolve();
+      await answered.promise;
+      return open(input);
+    };
+    next = f.dispatch(f.request("pr"));
+    await calling.promise;
+  };
+  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "uncertain");
+  assert.equal(uses(f), "reserved");
+  answered.resolve();
+  assert.equal((await next)?.receiptState, "observed");
+  assert.equal(f.sends.length, 2);
+  assert.equal(uses(f), "consumed");
+});
+
+// Three crashes in a row are no accident. The owner decides, knowing that nothing was sent.
+test("the third proved absence goes to the owner", async () => {
+  const f = fixture();
+  await dies(f, "pr");
+  for (const left of [2, 1, 0]) {
+    f.time.value += 5 * MINUTE;
+    await f.probe("pr", "reconciling");
+    assert.equal(uses(f), "released");
+    assert.equal(receiptOf(f, "pr"), left ? "proposed" : "needs_owner");
+    if (!left) break;
+    f.store.afterCommit = () => Promise.reject(new Error("killed"));
+    await assert.rejects(f.dispatch(f.request("pr")), /killed/);
+  }
+  assert.equal(f.sends.length, 1);
 });

@@ -978,6 +978,54 @@ test("deduplicates operation matches across pages", async () => {
   assert.ok(probe.ok && probe.result.variant === "present_matching");
 });
 
+// Why: an absence that counts as proof lets the broker write again. Only a read of the pull request or of the whole list
+// may claim it: a 404 can also be a lost permission.
+test("an absence is authoritative after a complete read only, and only where the manifest gives a time", async () => {
+  const h = open();
+  const absence = async (probed: ReturnType<Host["probePr"]>) => {
+    const outcome = await probed;
+    assert.ok(outcome.ok && outcome.result.variant === "absent", JSON.stringify(outcome));
+    return outcome.result.authoritative;
+  };
+  assert.equal(await absence(h.host.probePr(create)), true);
+  const { operationId: _, ...update } = create;
+  assert.equal(await absence(h.host.probePr({ ...update, prNumber: 1 })), false);
+  assert.equal(await absence(h.host.probeMerge(merge)), false);
+  assert.equal(await absence(seeded().host.probeMerge(merge)), true);
+  assert.deepEqual(
+    h.host.manifest().map((entry) => [entry.effectClass, entry.absenceAuthoritativeAfter]),
+    [
+      ["git_push", "never"],
+      ["open_pr", "5m"],
+      ["update_pr", "never"],
+      ["merge", "5m"],
+    ],
+  );
+});
+
+// Why: the settle time holds only if a slow operation gives up. One that reads for minutes must not write at the end.
+test("a write that would leave more than two minutes after its start is not sent", async () => {
+  for (const [late, sent] of [
+    [120_000, true],
+    [120_001, false],
+  ] as const) {
+    const h = seeded();
+    let waited = false;
+    h.overrides.set(`GET /commits/${nextSha}/check-runs`, () => {
+      if (!waited) h.advance(late);
+      waited = true;
+      return undefined;
+    });
+    const result = await h.host.mergePr(merge);
+    assert.equal(h.calls.includes(put), sent);
+    assert.ok(sent ? result.ok : !result.ok && result.error.kind === "ambiguous", JSON.stringify(result));
+  }
+  // One request must not outlast the rest of the settle time either.
+  const host = githubCodeHost({ gh: login, timeoutMs: 60_001 });
+  const refused = await host.getPr(repo, 1);
+  assert.ok(!refused.ok && refused.error.kind === "invalid_spec" && refused.error.field === "timeoutMs");
+});
+
 // Why: Actions gates and reruns have more waiting states than the port exposes.
 for (const status of ["waiting", "requested", "pending"]) {
   test(`reports a ${status} check as pending`, async () => {
