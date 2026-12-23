@@ -132,6 +132,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   let handed: Turn | undefined;
   let resultRef: string | undefined;
   let approvalPending = false;
+  /** A cancel holds for good. A fence can replace it while the run is stopping, so it is kept until the run is stopped. */
+  let cancel: Cause | undefined;
   let successorRunId: wire.RunId | undefined;
   let polling: Extract<wire.ProfileChoice, { variant: "binding_exhausted" }> | undefined;
   let misses = 0;
@@ -902,6 +904,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       } else await move({ type: "resume_explicit", providerEligible: false }, source);
       return;
     }
+    if (c.kind === "cancel") cancel = source;
     await move({ type: c.kind === "stop" ? "stop_authorized" : "run_cancelled" }, source);
   }
 
@@ -941,12 +944,23 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         await release("interrupted");
         await teardown(true);
         if (told) throw told;
+        if (cancel) {
+          await move({ type: "run_cancelled" }, cancel);
+          continue;
+        }
       }
       const [first] = pending.commands;
-      // It answers the stop that is being carried out, so it waits until the run is stopped.
-      if (state.tag === "stopping" && first && "kind" in first && first.kind === "resume") {
-        await move({ type: "interrupt_confirmed" });
-        continue;
+      if (first && "kind" in first && first.kind === "resume") {
+        // What came after a resume overrules it, and must not wait for what the resume would set up.
+        if (interrupted()) {
+          pending.commands.shift();
+          continue;
+        }
+        // It answers the stop that is being carried out, so it waits until the run is stopped.
+        if (state.tag === "stopping") {
+          await move({ type: "interrupt_confirmed" });
+          continue;
+        }
       }
       const next = pending.commands.shift();
       if (next) {

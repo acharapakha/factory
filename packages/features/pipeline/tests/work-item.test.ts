@@ -393,6 +393,30 @@ describe("WorkItemWorkflow", () => {
       });
     });
 
+    // Why: whoever sees the run stopping may answer with a resume at once. With the revision from before, it is refused.
+    test("a stop stores its new revision before the run hears of it", async () => {
+      const sent: string[][] = [];
+      let seen: Item | undefined;
+      let revision = 0;
+      const record: Fakes["pipeline.recordTransition.v1"] = async ({ itemId, commandKey }) => {
+        if (commandKey !== undefined && seen) sent.push((await seen.sent()).map(({ name }) => name));
+        revision += 1;
+        return { itemId, revision, recordedAt: AT };
+      };
+      const plans = { stagePlans: { build: stage(task("t1", "held")) } };
+      await lab.item(plans, { "pipeline.recordTransition.v1": record }, async (item) => {
+        seen = item;
+        const [runId] = Object.keys((await item.until("running", running(1))).runs) as RunStart["runId"][];
+        assert.ok(runId);
+        await item.command({ variant: "stop", runId });
+        assert.equal(sent.length, 1);
+        assert.ok(!sent[0]?.includes("session.runCommand.v1"));
+        assert.ok((await item.sent()).some(({ name }) => name === "session.runCommand.v1"));
+        await item.finishRun("t1");
+        assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
     // Why: an outage behind a call must not hold up the owner's cancel.
     test("cancel works while a call keeps failing", async () => {
       const down = async () => Promise.reject(new Error("the store is down"));

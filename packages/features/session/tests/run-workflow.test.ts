@@ -650,7 +650,7 @@ test("a run stopped during a limit resumes in a new session with a new turn", as
   assert.equal(new Set(sessions).size, 2);
 });
 
-/** The first turn works until the host has ended it, which its journal then tells. `begun` runs while it works. */
+/** The first turn works until a journal read or a teardown ends it on the host. `begun` runs while it works. */
 function endTurnByStop(f: Fixture, begun: () => Promise<void>, loss = "stopped") {
   const ended = Promise.withResolvers<void>();
   f.fakes["session.runTurn.v1"] = async (i) => {
@@ -659,6 +659,12 @@ function endTurnByStop(f: Fixture, begun: () => Promise<void>, loss = "stopped")
     await begun();
     await ended.promise;
     throw ApplicationFailure.nonRetryable("the turn was stopped", "CANCELLED");
+  };
+  const teardown = f.fakes["session.teardown.v1"];
+  assert.ok(teardown);
+  f.fakes["session.teardown.v1"] = async (i) => {
+    ended.resolve();
+    return teardown(i);
   };
   f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
     const [first] = f.executions;
@@ -726,6 +732,50 @@ test("a protected value that only the stopped turn's journal tells ends the run 
   assert.equal(f.executions.length, 1);
   assert.equal(f.abandonments.length, 1);
   assert.ok(!states(f).slice(states(f).indexOf("stopping")).includes("idle"));
+});
+
+// Why: commands can come in any order, and while an earlier one is still carried out. A cancel ends the run whatever
+// else is waiting, a fence is never lost, and a resume must neither undo them nor make them wait for its setup.
+test("a cancel and a fence win over a resume in every order", async () => {
+  const kinds = ["stop", "resume", "cancel", "fence"] as const;
+  const orders = kinds.flatMap((a) =>
+    kinds.flatMap((b) =>
+      kinds.flatMap((c) =>
+        kinds.flatMap((d) => (new Set([a, b, c, d]).size === kinds.length ? [[a, b, c, d] as const] : [])),
+      ),
+    ),
+  );
+  assert.equal(orders.length, 24);
+  for (const order of orders) {
+    const f = fixture();
+    const send = (kind: (typeof kinds)[number]) =>
+      kind === "fence"
+        ? lab.handle(f).signal("session.runFenced.v1", { projectId, reason: "revoked", causeRef: "revocation" })
+        : command(f, kind);
+    // The first interrupt ends the turn. The rest is queued while the run still records that it is stopping.
+    const cut = order[0] === "resume" ? 2 : 1;
+    const later = [...order.slice(cut)];
+    endTurnByStop(f, async () => {
+      for (const kind of order.slice(0, cut)) await send(kind);
+    });
+    f.hooks.transition = async ({ toState }) => {
+      if (toState === "stopping") for (const kind of later.splice(0)) await send(kind);
+    };
+    const settings = f.fakes["settings.snapshot.v1"];
+    const fences = f.fakes["session.fenceAttempt.v1"];
+    assert.ok(settings && fences);
+    f.fakes["settings.snapshot.v1"] = async (i) => {
+      if (states(f).includes("stopping")) throw ApplicationFailure.nonRetryable("a resume was set up");
+      return settings(i);
+    };
+    let fenced = 0;
+    f.fakes["session.fenceAttempt.v1"] = async (i) => {
+      if (i.variant === "fence") fenced++;
+      return fences(i);
+    };
+    const { result } = await lab.run(f);
+    assert.deepEqual([result.variant, fenced, f.executions.length], ["cancelled", 1, 1], order.join(", "));
+  }
 });
 
 // Why: a host on which the turn never ends must not keep the owner from a run that is stopped, or cancelled at once.

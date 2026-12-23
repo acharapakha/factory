@@ -636,11 +636,11 @@ export class ItemRun {
     if ("runId" in command && command.runId !== undefined) {
       this.#notStopped(command.runId);
       if (command.variant === "stop") state.stoppedRuns = [...state.stoppedRuns, command.runId];
-      await this.commandRun(command.runId, command.variant, cause);
-      // A resume names the revision it was decided on, so one from before this stop must not undo it.
+      // A resume names the revision it was decided on, so one from before this stop must not undo it. Stored first:
+      // whoever sees the run stopping also sees the new revision.
       if (command.variant === "stop" && patched("stop-raises-revision"))
         await this.#record(state.item, { commandKey: command.commandKey });
-      return;
+      return this.commandRun(command.runId, command.variant, cause);
     }
     switch (command.variant) {
       case "pause":
