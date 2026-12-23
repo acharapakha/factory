@@ -448,7 +448,7 @@ test("the project file gives the runner's settings, and a missing line is named"
 
 // Why: an owner who never wrote the line has a code, and an update must not take it away. A misspelt value must not
 // decide anything.
-test("only the owner's own line switches the approval code off, and the API gets what it says", (t) => {
+test("only the owner's own line switches the approval code off, and the API and the worker get what it says", (t) => {
   const user = home(t);
   const at = { ...places(user), home: user };
   const read = (line: string) => {
@@ -471,7 +471,11 @@ test("only the owner's own line switches the approval code off, and the API gets
     const told = programs.flatMap(({ name, env }) =>
       env.FACTORY_APPROVAL_CODE === undefined ? [] : [[name, env.FACTORY_APPROVAL_CODE]],
     );
-    assert.deepEqual(told, [["API", String(approvalCode)]]);
+    // The worker refuses to let programs approve where a code is needed.
+    assert.deepEqual(told.sort(), [
+      ["API", String(approvalCode)],
+      ["worker", String(approvalCode)],
+    ]);
   }
   for (const line of [
     "approvalCode:",
@@ -513,9 +517,11 @@ test("the project file says whether programs may approve, for the API and the wo
     const told = programs.flatMap(({ name, env }) =>
       env.FACTORY_PASSTHROUGH === undefined ? [] : [[name, env.FACTORY_PASSTHROUGH]],
     );
+    // The file speaks for its own project, so the programs learn which one that is.
+    const expected = passthrough ? PROJECT : "false";
     assert.deepEqual(told.sort(), [
-      ["API", String(passthrough)],
-      ["worker", String(passthrough)],
+      ["API", expected],
+      ["worker", expected],
     ]);
   }
   for (const line of ["passthrough:", "passthrough: yes", 'passthrough: "true"'])

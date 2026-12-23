@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { type ChangedFile, type CriticalGateFacts, criticalChange, criticalFindings } from "../src/index.ts";
 
@@ -201,6 +201,9 @@ test("a change to the rules themselves needs the owner, and says that it can be 
   // What works the mark out, what reads it and what refuses by it.
   for (const file of [
     "packages/domain/policy/src/workflows.ts",
+    "packages/domain/policy/src/approval.ts",
+    "packages/domain/policy/src/compile.ts",
+    "apps/api/src/bindings/program-reach.ts",
     "packages/domain/decisions/src/assess-gate.ts",
     "packages/features/ship/src/activities/mark.ts",
     "packages/features/broker/src/activities/ticket-named.ts",
@@ -217,6 +220,30 @@ test("a change to the rules themselves needs the owner, and says that it can be 
   // Ordinary work on the features around them doesn't ask.
   const around = ["apps/worker/src/bindings/shipping.ts", "apps/cli/src/terminal-commands.ts"];
   assert.deepEqual(rules(around.map((file) => changed(file, "a", "b"))), []);
+  // The larger files that hold a program to its limits, and how many of them. Taking one out asks, and other work there
+  // doesn't. The count is wrong once a limit is written differently from what the rule looks for.
+  for (const [file, count] of [
+    ["packages/features/human-desk/src/api/approvals.ts", 4],
+    ["packages/platform-db/src/repositories/approvals.ts", 2],
+    ["packages/platform-db/src/repositories/activity.ts", 1],
+    ["packages/features/broker/src/activities/authority.ts", 1],
+    ["apps/api/src/bindings/items.ts", 1],
+    ["apps/api/src/bindings/step-up.ts", 1],
+    ["apps/worker/src/bindings/shipping.ts", 1],
+    ["apps/worker/src/bindings/worker.ts", 1],
+  ] as const) {
+    const text = readFileSync(new URL(`../../../../${file}`, import.meta.url), "utf8");
+    const [[rule, ...limits] = [], ...others] = rules([changed(file, text, "// Nothing left.\n")]);
+    assert.deepEqual([rule, limits.length, others], ["mode_guard", count, []], file);
+    const flat = text.replace(/\s+/g, " ");
+    for (const lost of limits) {
+      const limit = lost.slice(`${file}: no longer has `.length);
+      assert.deepEqual(rules([changed(file, text, flat.replace(limit, ""))]), [["mode_guard", lost]]);
+    }
+    assert.deepEqual(rules([removed(file, text)]), [["mode_guard", ...limits]]);
+    assert.deepEqual(rules([changed(file, text, `${text}\n// More.\n`)]), []);
+    assert.deepEqual(rules([{ path: file, change: "changed" }]), [["unreadable", file]]);
+  }
   const path = ".github/workflows/ci.yml";
   const gated = (needs: string, name = "ci-ok") =>
     flow(`if: true`).replace(
@@ -230,6 +257,11 @@ test("a change to the rules themselves needs the owner, and says that it can be 
   assert.deepEqual(rules([changed(path, long, all)]), [["mode_guard", `${path}: ci-ok no longer needs more`]]);
   const lost = [["mode_guard", `${path}: the list of ci-ok can't be read`]];
   assert.deepEqual(rules([changed(path, all, gated(" [1]"))]), lost);
+  // A job can name such a folder in any case of letters.
+  const loud = ".github/Workflows/ci.yml";
+  assert.deepEqual(rules([changed(loud, long, all)]), [["mode_guard", `${loud}: ci-ok no longer needs more`]]);
+  const action = ".github/Actions/own/action.yml";
+  assert.deepEqual(rules([changed(action, "a", "b")]), [["outside_effect", action]]);
   assert.deepEqual(rules([changed(path, gated(" [lint]", '"ci-ok"'), flow("if: true"))]), lost);
   assert.deepEqual(rules([removed(path, gated(" [lint]", '"ci-ok"'))]), lost);
 });

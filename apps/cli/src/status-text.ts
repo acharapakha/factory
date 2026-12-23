@@ -1,0 +1,314 @@
+import type { Client } from "./commands.ts";
+import { commandLine } from "./program.ts";
+import { reasonText } from "./reason-text.ts";
+import { type Review, reviewLines } from "./review-text.ts";
+
+export type Work = Awaited<ReturnType<Client["getWorkStatus"]>>;
+export type Reason = Awaited<ReturnType<Client["getWorkReason"]>>;
+export type Progress = Awaited<ReturnType<Client["getWorkProgress"]>>;
+/** An approval that an item waits for, and since when. */
+export interface OpenApproval {
+  readonly approvalId: string;
+  readonly createdAt: string;
+}
+interface Facts {
+  readonly work: Work;
+  readonly reason: Partial<Reason>;
+  /** Empty for a server from before this read. */
+  readonly progress: Partial<Progress>;
+  /** Empty for a server from before this read. */
+  readonly review: Partial<Review>;
+  /** Null when it can't be said for sure whether one is open. */
+  readonly approvals: readonly OpenApproval[] | null;
+  /** Whether the server also gives the exact change of an approval. */
+  readonly readable: boolean;
+  readonly project: string | undefined;
+}
+/** What happens now, and what comes next or who has to act. */
+type Told = readonly [now: string, next: string];
+
+const minute = (instant: string) => `${new Date(instant).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+
+/** How long ago it was. The clocks of two machines can differ, so a moment that is still to come counts as now. */
+function age(instant: string): string {
+  const minutes = Math.floor((Date.now() - Date.parse(instant)) / 60_000);
+  const hours = Math.floor(minutes / 60);
+  if (minutes < 1) return "less than a minute";
+  if (hours < 1) return `${minutes} min`;
+  return hours < 48 ? `${hours} h ${minutes % 60} min` : `${Math.floor(hours / 24)} days`;
+}
+
+/** Nothing for a server from before this read. */
+function pullRequestLines({ pullRequest }: Partial<Progress>, over: boolean): string[] {
+  switch (pullRequest?.variant) {
+    case undefined:
+      return [];
+    case "none":
+      return [`Pull request: ${over ? "None" : "None yet"}`];
+    case "unknown":
+      return [
+        "Pull request: Unknown. The factory's records can't tell whether one was opened. Look in the repository.",
+      ];
+    case "known": {
+      const { repository, number, url, mergeRevision } = pullRequest;
+      return [
+        `Pull request: ${url ?? `#${number} in ${repository}. Its address is unknown.`}`,
+        ...(mergeRevision === undefined ? [] : [`Merge commit: ${mergeRevision}`]),
+      ];
+    }
+  }
+}
+
+/** The names of the failed checks, if that is what a merge waits for. The server has made plain identifiers of them. */
+function failedChecks(reason: string | undefined): string[] | undefined {
+  const [code, ...names] = reason?.split(":") ?? [];
+  return code === "ci_failed" ? names : undefined;
+}
+
+/** What a merge waits for, when it is more than a check that still runs. What is missing can follow after a colon. */
+function missingCheck(reason: string): string {
+  const [code, ...name] = reason.split(":");
+  switch (code) {
+    case "ci_never_started":
+      return "No check has appeared for the commit yet.";
+    case "ci_check_missing":
+      return `A check that the merge needs has not passed yet${name.length ? `: ${name.join(":")}` : ""}.`;
+    case "ci_only_skipped":
+      return "So far every check was skipped or neutral.";
+    default:
+      return `Reason: ${reason}.`;
+  }
+}
+
+const isMerged = ({ pullRequest }: Partial<Progress>) =>
+  pullRequest?.variant === "known" && pullRequest.mergeRevision !== undefined;
+
+/** What the item waits for outside the factory's own work. Undefined when nothing of that is recorded. */
+function waitTold({ reason: { ciWaitUntil }, progress, project, work }: Facts, nobody: string): Told | undefined {
+  const { waitsFor, pullRequest } = progress;
+  const until = ciWaitUntil === undefined ? "" : ` until ${minute(ciWaitUntil)}`;
+  const inTime = ciWaitUntil === undefined ? "in time" : `by ${minute(ciWaitUntil)}`;
+  const otherwise = `If they are not green ${inTime}, nothing is merged and the item ends.`;
+  switch (waitsFor?.kind) {
+    case "run_slot":
+      return ["Waiting for a free run slot.", `an agent starts as soon as another run ends.${nobody}`];
+    case "checks": {
+      const failed = failedChecks(waitsFor.reason);
+      if (failed)
+        return [
+          `A check on the pull request failed${failed.length ? `: ${failed.join(", ")}` : ""}.`,
+          `somebody has to run the failed check again at the code host. The factory waits${until} for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.\n  End the item now: ${commandLine(project, "cancel", work.itemId)}`,
+        ];
+      return [
+        `Waiting for the checks on the pull request.${waitsFor.reason === undefined ? "" : ` ${missingCheck(waitsFor.reason)}`}`,
+        `the change is merged when they are green.${nobody} If one fails, there is a short time to run it again. ${otherwise}`,
+      ];
+    }
+    case "code_host":
+      return [
+        "Waiting for the code host, which can't be read at the moment.",
+        `the factory asks again${until}.${nobody} If this lasts, check the connection and the login's rights.`,
+      ];
+    case undefined:
+      break;
+    default:
+      return [
+        `Waiting for something that this program doesn't know: ${waitsFor?.kind}.`,
+        "Unknown. The factory's server is newer than this program.",
+      ];
+  }
+  if (isMerged(progress) || ciWaitUntil === undefined) return undefined;
+  if (Date.parse(ciWaitUntil) <= Date.now())
+    return [
+      `The time to wait for the checks or for the code host was over at ${minute(ciWaitUntil)}. Nothing newer is recorded.`,
+      "the item ends by itself. If it doesn't, somebody has to check that the factory's worker runs.",
+    ];
+  // Only a server from before this read can't say which of the two it is.
+  return pullRequest
+    ? undefined
+    : [
+        "Shipping: waiting for the checks or for the code host.",
+        `the change is merged when the checks are green.${nobody} ${otherwise}`,
+      ];
+}
+
+/** What the present stage means, for an agent at work in it and for what follows it. */
+function stageWords(stageId: string): { readonly work: string; readonly next: string } {
+  switch (stageId) {
+    case "implement":
+      return { work: "the change", next: "the factory checks the change and asks for an approval." };
+    case "validate":
+      return { work: "the validation of the change", next: "an approval is asked for, or the change is fixed first." };
+    case "review":
+      return { work: "the review of the change", next: "an approval is asked for, whatever the review says." };
+    default:
+      return { work: `the step "${stageId}"`, next: "what follows depends on the result." };
+  }
+}
+
+/** The phases of a run in which nothing goes on until a person acts. */
+const NEEDS_SOMEBODY = ["awaiting_input", "awaiting_approval", "stopped"];
+
+/** What the agent of the present stage does. One that needs a person comes first, then one that is at work. */
+function agentTold({ work: { tasks, itemId }, project }: Facts, stageId: string, nobody: string): Told {
+  const { work, next } = stageWords(stageId);
+  const then = `${next}${nobody}`;
+  const rows = tasks.variant === "known" ? tasks.items : [];
+  const task =
+    rows.find(({ run }) => run !== undefined && NEEDS_SOMEBODY.includes(run.phase)) ??
+    rows.find(({ state }) => state === "running") ??
+    rows.find(({ state }) => state.startsWith("waiting_")) ??
+    rows.at(-1);
+  if (!task) return [`No agent is recorded at work on ${work} yet.`, `an agent starts on it.${nobody}`];
+  switch (task.run?.phase) {
+    case "requested":
+    case "admitting":
+    case "provisioning":
+    case "attached":
+      return [`An agent is being made ready to work on ${work}.`, `it starts.${nobody}`];
+    case "idle":
+    case "in_turn":
+      return [`An agent is working on ${work}.`, then];
+    case "recovering":
+      return [`The agent working on ${work} was interrupted.`, `the factory tries to continue its work.${nobody}`];
+    case "awaiting_input":
+      return ["The agent has a question.", "somebody has to answer it. Then the agent goes on."];
+    case "awaiting_approval":
+      return ["The agent asks for permission.", "somebody has to give or refuse it. Then the agent goes on."];
+    case "completed":
+      return [`The agent has finished its work on ${work}.`, then];
+    case "stopping":
+      return [`The agent's run on ${work} is being stopped.`, "what follows depends on why it was stopped."];
+    case "stopped":
+      // A stopped run waits for a command, and the factory offers none yet that lets it go on.
+      return [
+        `The agent's run on ${work} was stopped. It doesn't go on by itself.`,
+        `somebody has to cancel the item. The factory can't let a stopped run go on yet.\n  End the item now: ${commandLine(project, "cancel", itemId)}`,
+      ];
+    case "cancelled":
+    case "failed":
+    case "superseded":
+      return [
+        `The agent's last run on ${work} has ended without a result.`,
+        `the factory starts another one or ends the item.${nobody}`,
+      ];
+    default:
+      return [`The step for ${work} is under way. What its agent does is unknown.`, then];
+  }
+}
+
+function runningTold(facts: Facts, nobody: string): Told {
+  const { work, progress, approvals } = facts;
+  const wait = waitTold(facts, nobody);
+  if (wait) return wait;
+  if (isMerged(progress)) return ["The change is merged.", `the factory finishes the item.${nobody}`];
+  if (approvals?.length)
+    return [
+      "The change is ready and waits for an approval.",
+      "it has to be approved or rejected. Once approved, it is merged when the checks are green.",
+    ];
+  switch (work.stage?.stageId) {
+    case undefined:
+      return ["The work is running. Its present step is unknown.", "Unknown. The records name nothing it waits for."];
+    case "ship":
+      return [
+        "The factory is preparing or shipping the change.",
+        `an approval is asked for if there is none yet. Once approved, the change is merged when the checks are green.${nobody}`,
+      ];
+    default:
+      return agentTold(facts, work.stage?.stageId ?? "", nobody);
+  }
+}
+
+/** A worker that is off records nothing. After this long it is more likely off than busy. */
+const BEGINS_WITHIN_MS = 5 * 60_000;
+function beginning({ lastTransitionAt: at }: Work, nobody: string): string {
+  if (at === undefined) return "the factory's worker takes it up.";
+  return Date.now() - Date.parse(at) < BEGINS_WITHIN_MS
+    ? `the factory's worker takes it up.${nobody}`
+    : "somebody has to check that the factory's worker runs. The work begins when the worker takes it up.";
+}
+
+function openTold(facts: Facts): Told {
+  // Said only when the inbox was read in full and holds nothing for this item.
+  const nobody = facts.approvals?.length === 0 ? " Nobody has to do anything now." : "";
+  const { status } = facts.work;
+  switch (status) {
+    case "received":
+    case "triaging":
+    case "ready":
+      return ["The ticket is accepted. The work on it has not begun yet.", beginning(facts.work, nobody)];
+    case "awaiting_type":
+      return ["The kind of work is not chosen yet.", "somebody has to choose it."];
+    case "running":
+      return runningTold(facts, nobody);
+    case "paused":
+      return ["The work is paused.", "somebody has to let it go on."];
+    case "parked_migration":
+    case "parked_runtime":
+      return [
+        "The work is parked: a part of the factory that it uses was withdrawn.",
+        "it goes on when there is a replacement. Somebody has to provide it.",
+      ];
+    case "stopping":
+      return [
+        "The item is being cancelled.",
+        `its runs and what it already sent come to their end. No other ticket starts before that.${nobody}`,
+      ];
+    case "unknown":
+      return ["The state of the item is unknown.", "Unknown."];
+    default:
+      return [`The item is in a state that this program doesn't know: ${status}.`, "Unknown."];
+  }
+}
+
+function endTold({ work, reason: { endReason }, progress }: Facts): Told | undefined {
+  switch (work.status) {
+    // An item closes only after it was delivered.
+    case "delivered":
+    case "closed":
+      return [
+        // Only a recorded merge proves one.
+        `Delivered.${isMerged(progress) ? " The change is merged." : ""}`,
+        "nothing. The work on this ticket is done.",
+      ];
+    case "failed":
+    case "cancelled":
+      return [
+        `${work.status === "failed" ? "Failed" : "Cancelled"}. ${endReason === undefined ? "The reason is unknown." : reasonText(endReason)}`,
+        "nothing more happens with this item. A new start of the ticket makes a new one.",
+      ];
+    default:
+      return undefined;
+  }
+}
+
+/** The approvals with the commands that decide them. */
+function approvalLines({ approvals, readable, project }: Facts): string[] {
+  if (approvals === null) return ["Approval: Unknown. The inbox can't be read in full, so one may be waiting."];
+  return approvals.flatMap(({ approvalId, createdAt }) => [
+    `Approval: ${approvalId}`,
+    `  Asked for: ${minute(createdAt)}, ${age(createdAt)} ago`,
+    ...(readable ? [`  Read the exact change: ${commandLine(project, "diff", approvalId)}`] : []),
+    `  See and approve: ${commandLine(project, "approve", approvalId)}`,
+    `  Reject: ${commandLine(project, "reject", approvalId)} "<reason>"`,
+  ]);
+}
+
+/** What the owner reads. The first line says what happens now, and the second what comes next or who has to act. */
+export function workText(facts: Facts): string {
+  const { work, progress, review } = facts;
+  const end = endTold(facts);
+  const [now, next] = end ?? openTold(facts);
+  // Since when an approval waits is said with it. A pause and a new end of a wait are changes, too, so no step is named.
+  const at = !end && facts.approvals?.length ? undefined : work.lastTransitionAt;
+  return [
+    now,
+    `Next: ${next}`,
+    ...(end ? [] : approvalLines(facts)),
+    ...reviewLines(review),
+    ...(at === undefined ? [] : [`${end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at)} ago`]),
+    ...pullRequestLines(progress, end !== undefined),
+    `Item: ${work.itemId}`,
+  ].join("\n");
+}

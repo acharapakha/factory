@@ -133,20 +133,20 @@ const SERVICE = `
   import { approvalBindings } from "./src/bindings/approvals.ts";
   import { commandBindings } from "./src/bindings/commands.ts";
   import { OperationProblem, startHttp } from "./src/bindings/http.ts";
+  import { programReach } from "./src/bindings/program-reach.ts";
   import { workBindings } from "./src/bindings/work.ts";
   import { clientAuth as fileLogins } from "./src/bindings/logins.ts";
   process.once("message", async ({ address, password, people, owner, approvalCode, passthrough, seed, recoveryHashes, projectId, fileRoot }) => {
     const repositories = openRepositories({
       ...address, password: { revealText: () => password }, max: 8, ready: { open: true },
     });
-    // As src/bindings/items.ts does it: only approvals and receipts open the owner's projects for a program.
-    const sponsor = passthrough ? owner : undefined;
-    const approving = { resolveScope: (principal, ref) => repositories.resolveScope(principal, ref, sponsor) };
+    // As src/bindings/items.ts does it: only approvals and receipts open the project with the mode on for a program.
+    const approving = programReach(repositories, owner, passthrough);
     const bindings = [...approvalBindings({
       repositories: approving,
       owner,
       approvalCode,
-      passthrough,
+      passthrough: passthrough !== undefined,
       credentials: async () => approvalCode && ({ seed: Buffer.from(seed, "hex"), recoveryHashes }),
       files: fsArtifactStore({ root: fileRoot }),
       servingBuild: "build",
@@ -165,7 +165,10 @@ const SERVICE = `
   });
 `;
 
-async function open(t: TestContext, { approvalCode = true, passthrough = false } = {}) {
+async function open(
+  t: TestContext,
+  { approvalCode = true, passthrough }: { approvalCode?: boolean; passthrough?: string | undefined } = {},
+) {
   const address = { host: "127.0.0.1", port: Number(env("POSTGRES_PORT")), database: "factory" };
   const admin = new Client({ ...address, user: "factory", password: env("POSTGRES_PASSWORD") });
   await admin.connect();
@@ -745,7 +748,7 @@ const lost = { hits: [{ rule: "stored_data", reason: "Data is lost.", subjects: 
 test("a program with its own login approves what is not critical, and nothing else", async (t) => {
   const { admin, as, ask, challenge, decide, withdraw, state, signals, terminal, files } = await open(t, {
     approvalCode: false,
-    passthrough: true,
+    passthrough: p1,
   });
   const change = Buffer.from("-old\n+new\n");
   assert.ok((await files.put(p1, change)).ok);
@@ -829,20 +832,64 @@ test("a program with its own login approves what is not critical, and nothing el
 });
 
 // Why: the owner turns the mode off to be asked again. A login that was issued before must then open nothing.
-test("with the mode off a program's login opens nothing", async (t) => {
-  const { as, ask, decide, withdraw, state } = await open(t, { approvalCode: false });
-  const asked = await ask("mode-off", false, ["test"], undefined, harmless);
-  const client = as("program");
-  for (const call of [
-    () => client.getApproval(asked.approvalId),
-    () => client.getApprovalMark(asked.approvalId),
-    () => client.getEntryEvidence(asked.approvalId, `diff-${asked.id}`),
-    () => client.getInbox({ state: "all", limit: 10 }),
-    () => decide(asked, { token: "program" }),
-    () => withdraw(asked, "program"),
-  ])
-    await assert.rejects(call(), refused("access_denied"));
-  assert.equal(await state(asked), "pending");
+for (const [when, passthrough, grant] of [
+  ["with the mode off", undefined, 1],
+  ["with the mode on for another project", p2, 1],
+  ["in a project where the owner is only a member", p1, 2],
+] as const)
+  test(`${when} a program's login opens nothing`, async (t) => {
+    const { admin, as, ask, decide, withdraw, state } = await open(t, { approvalCode: false, passthrough });
+    const asked = await ask(`shut-${passthrough ?? "off"}-${grant}`, false, ["test"], undefined, harmless);
+    const { instanceId, kind, actorId } = people.owner?.actor ?? assert.fail();
+    const right = (value: number) =>
+      admin.query(
+        "update public.project_grants set grant_kind=$1 where principal_id=decode($2,'hex') and target_project_id=$3",
+        [value, digest({ instanceId, kind, actorId }).slice(7), p1],
+      );
+    await right(grant);
+    try {
+      const client = as("program");
+      for (const call of [
+        () => client.getApproval(asked.approvalId),
+        () => client.getApprovalMark(asked.approvalId),
+        () => client.getEntryEvidence(asked.approvalId, `diff-${asked.id}`),
+        () => client.getInbox({ state: "all", limit: 10 }),
+        () => decide(asked, { token: "program" }),
+        () => withdraw(asked, "program"),
+      ])
+        await assert.rejects(call(), refused("access_denied"));
+    } finally {
+      await right(1);
+    }
+    assert.equal(await state(asked), "pending");
+  });
+
+// Why: the program's request is judged before it is stored. What changes in between must count, or a stale yes ships.
+test("a program's yes is judged again in the moment it is stored", async (t) => {
+  const { admin, ask, decide, state } = await open(t, { approvalCode: false, passthrough: p1 });
+  for (const [name, change, code] of [
+    ["stopping", "update public.items_projection set status='stopping' where item_id=$1", "stale_revision"],
+    [
+      "marked",
+      "update public.ship_records set body=jsonb_set(body,'{mark}','null') where kind='assessment' and subject_id=$1",
+      "access_denied",
+    ],
+  ] as const) {
+    const asked = await ask(`late-${name}`, false, ["test"], undefined, harmless);
+    await admin.query("begin");
+    await admin.query("select 1 from public.approvals where approval_id=$1 for update", [asked.approvalId]);
+    const late = decide(asked, { token: "program" }).then(
+      () => "approved",
+      (error: unknown) => error,
+    );
+    for (let waits = false; !waits; )
+      waits = (await admin.query("select 1 from pg_locks where not granted")).rows.length > 0;
+    const { rowCount } = await admin.query(change, [name === "stopping" ? asked.itemId : asked.approvalId]);
+    assert.equal(rowCount, 1);
+    await admin.query("commit");
+    assert.ok(refused(code)(await late), name);
+    assert.equal(await state(asked), "pending");
+  }
 });
 
 // Why: whoever owns the installation can be a plain member of somebody's project. There they decide nothing.
@@ -935,6 +982,13 @@ test("the owner takes an approval back until its first step is sent", async (t) 
   const started = await as("owner").getApproval(sent.approvalId);
   assert.deepEqual(started.withdrawal, { eligible: false, reason: "already_started", startedSteps: ["push"] });
   assert.deepEqual(started.actions, []);
+
+  // A use that was given back proves only that a look found nothing. The push can still land.
+  await admin.query("update public.step_invocations set state='released' where approval_id=$1", [sent.approvalId]);
+  await assert.rejects(withdraw(sent), refused("stale_revision"));
+  assert.equal(await state(sent), "approved");
+  const released = await as("owner").getApproval(sent.approvalId);
+  assert.deepEqual(released.withdrawal, { eligible: false, reason: "already_started", startedSteps: ["push"] });
 });
 
 // Why: the owner must be able to read what they approve before it is pushed, and nobody else gets the code that way.
@@ -1315,7 +1369,11 @@ test("the terminal program finds, approves and rejects through the API", async (
   const { ask, state, terminal } = await open(t);
   const wanted = await ask("typed");
   const status = await terminal(["status", wanted.itemId]);
-  assert.match(status.text, new RegExp(`^Waiting for your approval: ${wanted.approvalId}$`, "m"));
+  assert.match(
+    status.text,
+    /^The change is ready and waits for an approval\.\nNext: it has to be approved or rejected\./,
+  );
+  assert.match(status.text, new RegExp(`^  See and approve: .* approve ${wanted.approvalId}$`, "m"));
 
   const approve = ["approve", wanted.approvalId, "--command-id", `typed-${wanted.id}`];
   const wrong = await terminal(["approve", wanted.approvalId], { typed: "not-a-code" });
@@ -1351,7 +1409,7 @@ test("status links the pull request and names what the item waits for and the me
     ]);
   const waiting = await status();
   assert.match(waiting, /^Pull request: None yet$/m);
-  assert.match(waiting, new RegExp(`^Waiting for your approval: ${asked.approvalId}$`, "m"));
+  assert.match(waiting, new RegExp(`^Approval: ${asked.approvalId}$`, "m"));
 
   const attempt = (fields: object) => ({ request: { stepId: "merge" }, ...fields });
   const unreadable = attempt({ reason: "host_unreadable", answer: { receiptState: "proposed" } });
@@ -1367,7 +1425,7 @@ test("status links the pull request and names what the item waits for and the me
   );
   assert.match(await status(), /^Waiting for the code host, which can't be read at the moment\./m);
   await record({ attempts: [attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_never_started" } })] });
-  assert.match(await status(), /^Waiting for the checks on the pull request until .* No check has appeared/m);
+  assert.match(await status(), /^Waiting for the checks on the pull request\. No check has appeared/);
 
   // The failure has an earlier end than the item's own wait, and never a later one.
   const red = attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_failed:unit_test" } });
@@ -1376,7 +1434,10 @@ test("status links the pull request and names what the item waits for and the me
   const since = new Date(Date.now() - 10 * 60_000);
   await record({ attempts: [red], redSince: since.toISOString() });
   assert.equal(await end(), new Date(since.getTime() + 30 * 60_000).toISOString());
-  assert.match(await status(), /^A check on the pull request failed: unit_test\..* The factory waits until /m);
+  assert.match(
+    await status(),
+    /^A check on the pull request failed: unit_test\.\nNext: .* The factory waits until .* for a new run to begin\./,
+  );
   await record({ redSince: new Date(Date.now() + 45 * 60_000).toISOString() });
   assert.equal(await end(), ownEnd);
   // The worker is off, so nobody records the end.

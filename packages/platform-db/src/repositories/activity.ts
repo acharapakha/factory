@@ -73,13 +73,11 @@ export function openRepositoriesFor(
         ? (await store.withMachineTx((tx) => tx.query(lookupToken, Buffer.from(tokenHash.slice(7), "hex"))))[0]
         : undefined,
     /** The projects this client can open. */
-    listProjects: (client: ClientPrincipal, sponsor?: ActorRef) =>
-      validateClientPrincipal(client)
-        ? store.listProjects(sponsor && actsFor(client, sponsor) ? sponsor : client.actor)
-        : Promise.resolve([]),
+    listProjects: (client: ClientPrincipal) =>
+      validateClientPrincipal(client) ? store.listProjects(client.actor) : Promise.resolve([]),
     /**
-     * With `sponsor` a login that was issued to a program on this person's behalf opens the projects of that person, as
-     * a member and never as the owner. What it does is recorded under its own name.
+     * With `sponsor` a login that was issued to a program on this person's behalf opens a project that this person
+     * owns, as a member and never as the owner. What it does is recorded under its own name.
      */
     async resolveScope(principal: ActorRef | ClientPrincipal, ref: string, sponsor?: ActorRef) {
       if (!principal || typeof principal !== "object") return err("not_found" as const);
@@ -90,6 +88,8 @@ export function openRepositoriesFor(
       const own = isProject(ref) && ref !== instanceProject;
       const grantee = own && sponsor && client && actsFor(client, sponsor) ? sponsor : actor;
       const scope = await store.resolveScope(grantee, ref);
+      // Being a member is not enough to let a program in.
+      if (scope.ok && grantee !== actor && !store.isOwner(scope.value)) return err("not_found" as const);
       if (scope.ok) {
         const context = scope.value;
         issued.set(context, {

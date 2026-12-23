@@ -171,6 +171,22 @@ test("default rules allow a relative link but protect nested policy", async (t) 
   assert.ok((await session.checkPush(host, input(head))).ok);
 });
 
+// Why: whoever approves reads the names of the files. They would not see that a link stands for a protected one.
+test("a link that is protected or leads to something protected stays here", async (t) => {
+  const { commit, input, host, denied, runPath } = fixture(t);
+  mkdirSync(join(runPath, "docs"));
+  const linked = async (name: string, target: string) => {
+    const baseRevision = git(runPath, "rev-parse", "HEAD");
+    symlinkSync(target, join(runPath, name));
+    return { ...input(commit({})), baseRevision, protectedPaths: ["**/CHARTER.md", "rules/**"] };
+  };
+  await denied(await linked("CHARTER.md", "old"), "protected_path");
+  await denied(await linked("notes", "docs/CHARTER.md"), "protected_path");
+  await denied(await linked("docs/more", "../rules/one"), "protected_path");
+  await denied(await linked("folder", "rules"), "protected_path");
+  assert.ok((await session.checkPush(host, await linked("docs/fine", "../old"))).ok);
+});
+
 // Why: the pushed target can differ from the link in the checkout, and `up/..` leaves the repo when `up` is a link.
 for (const target of ["/outside", "../../outside", "up/../outside"]) {
   test(`refuse a pushed link to ${target}`, async (t) => {
