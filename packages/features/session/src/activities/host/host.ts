@@ -15,7 +15,7 @@ import type { Resume, SessionHostOptions } from "./bindings.ts";
 import { recover } from "./cleanup.ts";
 import { execute, interrupted } from "./execute.ts";
 import { failed, failure, lossOf } from "./failures.ts";
-import { finish, keepMirror } from "./finish.ts";
+import { dropMirror, finish, keepMirror } from "./finish.ts";
 import { journal, readJournal } from "./journal.ts";
 import { type Prepared, prepare } from "./prepare.ts";
 import { hash, privateParent, requireHost } from "./private.ts";
@@ -160,7 +160,9 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (started && p)
         await p.resources.step("journal_write_failed", async () => {
           // A directory sync can fail after the completed record became visible.
-          if ((await record.load())?.phase === "started") await record.write("lost", { loss, ...resumable(p) });
+          if ((await record.load())?.phase !== "started") return;
+          await dropMirror(root, record.journalId);
+          await record.write("lost", { loss, ...resumable(p) });
         });
       const errors = owned && p ? await cleanup(p) : [];
       if (loss.reason === "stopped") {
@@ -168,7 +170,6 @@ export async function createSessionHost(options: SessionHostOptions) {
         cancelled.stack = "stopped";
         throw cancelled;
       }
-      if (loss.reason === "attempt_superseded") throw failure("attempt_superseded");
       throw failure("turn_lost", loss, errors);
     } finally {
       clearInterval(heartbeat);

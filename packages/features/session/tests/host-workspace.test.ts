@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
@@ -163,3 +164,29 @@ for (const end of ["stopped", "killed"])
     );
     if (end === "killed") await stop();
   });
+
+// A record that could not be written names no mirror, so nobody would ever remove it.
+test("a failed seal takes the mirror with it", async (t) => {
+  const f = changed(t);
+  const { rename } = fs;
+  let staged = false;
+  f.options.stage = async () => {
+    staged = true;
+  };
+  t.mock.method(fs, "rename", async (...args: Parameters<typeof rename>) => {
+    if (staged && String(args[1]).endsWith(".json")) {
+      staged = false;
+      throw new Error("disk");
+    }
+    return rename(...args);
+  });
+  const a = await f.open();
+  await a.ready();
+  await assert.rejects(a.run(execution), { type: "turn_lost" });
+  const found = await a.read();
+  assert.ok(found.variant === "found" && found.phase === "lost");
+  assert.deepEqual(
+    readdirSync(f.root).filter((name) => name.endsWith(".git")),
+    [],
+  );
+});

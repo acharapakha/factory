@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { validateAssemblyReceipt } from "@acharapakha/factory-contracts";
@@ -92,10 +92,7 @@ test("binding, generation and presentation are checked before start", async (t) 
         : reason === "turn_content_mismatch"
           ? { ...execution, turnContentDigest: hash("foreign") }
           : execution;
-    await assert.rejects(
-      a.run(request),
-      reason === "attempt_superseded" ? { type: "attempt_superseded" } : lost(reason),
-    );
+    await assert.rejects(a.run(request), lost(reason));
     assert.equal(f.specs.length, 0);
     await a.end();
   }
@@ -238,7 +235,6 @@ test("all failures are reported without exception details", async (t) => {
   assert.deepEqual(f.errors, [
     "container_remove_failed",
     "empty_folders_failed",
-    "network_remove_failed",
     "workspace_remove_failed",
     "view_stop_failed",
   ]);
@@ -296,7 +292,7 @@ for (const reason of ["check_missing", "attempt_superseded"]) {
     const a = await f.open();
     await a.ready();
     if (reason === "check_missing") f.pins.cliDigest = hash("update");
-    await assert.rejects(a.run(execution), reason === "check_missing" ? lost(reason) : { type: reason });
+    await assert.rejects(a.run(execution), lost(reason));
     assert.equal(f.specs.length, 0);
     assert.ok(f.steps.includes("remove-sandbox"));
   });
@@ -543,6 +539,32 @@ test("a private value in a failure observation withholds the result", async (t) 
   const a = await f.open();
   await a.ready();
   await assert.rejects(a.run(execution), lost("result_withheld"));
+  assert.deepEqual(f.errors, ["exact_match"]);
+});
+
+// JSON writes a quote or a line end as two characters, so the exact scan needs the text itself too.
+test("a private value that JSON escapes withholds the result", async (t) => {
+  const f = fixtureHost(t);
+  const secret = 'first "part"\nsecond part';
+  const { logicalTurn } = execution;
+  const { output } = f.options;
+  const quarantined: string[] = [];
+  f.options.output = (receipt) => ({
+    ...output(receipt),
+    rotated: () => [Buffer.from(secret)],
+    quarantine: async (bytes) => void quarantined.push(Buffer.from(bytes).toString()),
+  });
+  f.options.facts = async () => ({
+    stagedRequests: [],
+    failureObservations: [
+      { logicalTurn, checkId: "tests", targetId: "target", failureClass: secret, resultRef: "result" },
+    ],
+  });
+  const a = await f.open();
+  await a.ready();
+  await assert.rejects(a.run(execution), lost("result_withheld"));
+  assert.deepEqual(f.errors, ["exact_match"]);
+  assert.ok(quarantined[0]?.includes(secret));
 });
 
 // A run folder holds the token. It goes at the start of the worker, even when no other trace of the run is left.
@@ -553,3 +575,138 @@ test("a left-over run folder is removed before anything else", async (t) => {
   await f.open(false);
   assert.ok(!existsSync(join(f.root, "turns")));
 });
+
+/** Keeps what the engine holds, so that a second create of the same name is refused as the real one refuses it. */
+function engine(f: ReturnType<typeof fixtureHost>) {
+  const { containers } = f.options;
+  const live = { network: "", container: "" };
+  const { createNetwork, removeNetwork, createSandbox, remove } = containers;
+  const item = { name: "old", projectId: scope.projectId, labels: {}, createdAtMs: 0 };
+  Object.assign(containers, {
+    createNetwork: async (spec) => {
+      if (live.network) return err({ kind: "conflict", resource: "network", name: "network" });
+      live.network = spec.operationId;
+      return createNetwork(spec);
+    },
+    removeNetwork: async (id, owner, opts) => {
+      live.network = "";
+      return removeNetwork(id, owner, opts);
+    },
+    createSandbox: async (spec) => {
+      if (live.container) return err({ kind: "conflict", resource: "container", name: "container" });
+      live.container = spec.operationId;
+      return createSandbox(spec);
+    },
+    remove: async (id, owner, opts) => {
+      live.container = "";
+      return remove(id, owner, opts);
+    },
+    listManaged: async () =>
+      ok({
+        containers: live.container ? [{ ...item, id: "sandbox", kind: "sandbox", operationId: live.container }] : [],
+        networks: live.network ? [{ ...item, id: "network", kind: "sandbox-network", operationId: live.network }] : [],
+      }),
+  } satisfies Partial<typeof containers>);
+  return live;
+}
+
+// Emptying needs the run's network. Removing it after a failed emptying would leave folders nobody can open.
+for (const system of ["Linux", "macOS"])
+  test(`a failed emptying can be repeated, folders as on ${system}`, async (t) => {
+    const f = fixtureHost(t);
+    const live = engine(f);
+    const { wait } = f.options.containers;
+    const { remove } = f.options.workspace;
+    let broken = true;
+    let emptied = false;
+    let removed = false;
+    f.options.containers.wait = async (...args) => {
+      // The engine can't mount a folder that is gone.
+      if (broken || removed) return err({ kind: "io", statusCode: null, message: "broken" });
+      emptied = true;
+      return wait(...args);
+    };
+    f.options.workspace.remove = async (owner) => {
+      // The agent's private folders stop the host only on Linux.
+      if (system === "Linux" && !emptied) return err({ kind: "not_emptied" });
+      removed = true;
+      return remove(owner);
+    };
+    const a = await f.open();
+    await a.ready();
+    await assert.rejects(a.end(), { type: "cleanup_failed" });
+    assert.ok(live.network);
+    broken = false;
+    assert.equal((await a.end()).disposition, "absent");
+    assert.deepEqual(live, { network: "", container: "" });
+    assert.ok(removed && !existsSync(join(f.root, "active.json")));
+  });
+
+// Without a proxy nothing could take the entry back either, and the host would refuse every later run.
+test("a repository with allowed hosts needs a proxy before anything is made", async (t) => {
+  const f = fixtureHost(t);
+  f.options.repository = async () => ({ path: f.workspace, hosts: ["registry.npmjs.org"] });
+  f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+  const a = await f.open();
+  const result = await a.calls["session.provision.v1"](f.receipt);
+  assert.equal(result.variant === "provision_failed" && result.failingCheck, "proxy_missing");
+  assert.deepEqual([f.steps, f.errors], [[], []]);
+  assert.ok(!existsSync(join(f.root, "active.json")));
+});
+
+// The workflow repeats a provision that a killed worker didn't answer. Before a token exists, that is a fresh start.
+for (const point of ["clone", "container", "token"])
+  test(`provision again after a kill at the ${point}`, async (t) => {
+    const f = fixtureHost(t);
+    const live = engine(f);
+    const { createSandbox } = f.options.containers;
+    const { prepare, remove } = f.options.workspace;
+    const { start } = f.options.view;
+    const killed = Promise.withResolvers<void>();
+    const never = () => {
+      killed.resolve();
+      return new Promise<never>(() => {});
+    };
+    const folder = join(f.root, "clone");
+    f.options.workspace.prepare = async (spec) => {
+      if (existsSync(folder)) return err({ kind: "already_prepared" });
+      mkdirSync(folder);
+      return point === "clone" ? never() : prepare(spec);
+    };
+    f.options.workspace.remove = async (owner) => {
+      rmSync(folder, { recursive: true, force: true });
+      return remove(owner);
+    };
+    if (point === "container")
+      f.options.containers.createSandbox = async (spec) => {
+        await createSandbox(spec);
+        return never();
+      };
+    const late = Promise.withResolvers<Awaited<ReturnType<typeof start>>>();
+    if (point === "token")
+      f.options.view.start = () => {
+        killed.resolve();
+        return late.promise;
+      };
+    const a = await f.open();
+    const first = a.calls["session.provision.v1"](f.receipt);
+    await killed.promise;
+    f.options.containers.createSandbox = createSandbox;
+    f.options.view.start = start;
+    if (point === "clone")
+      f.options.workspace.prepare = async (spec) => {
+        assert.ok(!existsSync(folder));
+        return prepare(spec);
+      };
+    const b = await f.open();
+    assert.ok(!existsSync(folder));
+    assert.deepEqual(live, { network: "", container: "" });
+    const again = await b.calls["session.provision.v1"](f.receipt);
+    assert.equal(again.variant, point === "token" ? "provision_failed" : "ready");
+    await b.end();
+    // Closes the first worker's tool server.
+    late.resolve(err({ kind: "unavailable", reason: "closed" }));
+    if (point === "token") await first;
+    assert.deepEqual(live, { network: "", container: "" });
+    assert.ok(!existsSync(folder));
+  });

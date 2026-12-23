@@ -60,14 +60,16 @@ export class Resources {
       authMode: "native_isolated",
     } as const;
   }
-  async mark() {
-    const { root } = this.host;
-    await replace(attemptPath(root, this.plan.receipt), "issued");
-    await replace(join(root, "active.json"), JSON.stringify(this.plan));
+  /** Only an attempt without a token can be prepared again. */
+  issued() {
+    return replace(attemptPath(this.host.root, this.plan.receipt), "issued");
+  }
+  save() {
+    return replace(join(this.host.root, "active.json"), JSON.stringify(this.plan));
   }
   async folders(state: NonNullable<Plan["folders"]>) {
     this.plan.folders = state;
-    await replace(join(this.host.root, "active.json"), JSON.stringify(this.plan));
+    await this.save();
   }
   async step(code: string, action: () => Promise<void>) {
     try {
@@ -116,7 +118,7 @@ export class Resources {
       await this.step("container_remove_failed", async () => {
         take(await containers.remove(containerId, scope, { force: true }), "remove_failed");
       });
-    if (network && (containerId || (restarting && plan.folders === "made")))
+    if (network && plan.folders === "made" && (containerId || restarting))
       await this.step("empty_folders_failed", async () => {
         take(await emptyRunFolders(containers, { ...this.base, networkId: network.id }), "empty_failed");
       });
@@ -136,13 +138,18 @@ export class Resources {
             "disconnect_failed",
           );
         });
-      await this.step("network_remove_failed", async () => {
-        take(await containers.removeNetwork(network.id, network.scope, { force: true }), "network_failed");
-      });
+      // The next try to empty the folders needs the network.
+      if (!["container_remove_failed", "empty_folders_failed"].some((code) => this.errors.includes(code)))
+        await this.step("network_remove_failed", async () => {
+          take(await containers.removeNetwork(network.id, network.scope, { force: true }), "network_failed");
+        });
     }
     if (plan.folders)
       await this.step("workspace_remove_failed", async () => {
         take(await host.workspace.remove(scope), "workspace_failed");
+        // Folders that are gone can't be mounted, so a next try must not empty them.
+        delete plan.folders;
+        if (this.errors.length) await this.save();
       });
     if (view) await this.step("view_stop_failed", () => host.view.stop(view));
     await this.step("run_folder_failed", () => rm(join(root, "turns"), { force: true, recursive: true }));

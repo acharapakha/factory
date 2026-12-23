@@ -52,6 +52,7 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
   requireHost((await read(attemptPath(root, receipt))) === undefined, "turn_lost");
   const source = await localSource(host, workspace);
   const proxyToken = source.hosts.length ? randomBytes(32).toString("hex") : undefined;
+  requireHost(!proxyToken || host.proxy, "proxy_missing");
   const resources = new Resources(host, {
     receipt,
     image,
@@ -60,7 +61,7 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
   });
   const { scope, operationId } = resources;
   try {
-    await resources.mark();
+    await resources.save();
     await privateParent(join(root, "turns"));
     const network = take(
       await containers.createNetwork({ operationId, scope: { kind: "sandbox-network", projectId, runId } }),
@@ -97,6 +98,7 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
     const box = { runtime: containers, containerId: container.id, scope };
     if (resources.plan.workspace === "isolated_clone") await author(box);
     resources.move("materialize");
+    await resources.issued();
     const token = randomBytes(32).toString("base64url");
     const tokenHash = hash(token);
     resources.move("issue");
