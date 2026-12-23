@@ -108,7 +108,7 @@ If a command crashes, first confirm that no login command is running. Then remov
 
 Any other value stops the start. The state of the secrets file never decides. The service can't see a tunnel or a proxy that forwards to its address: with `false`, don't set one up.
 
-`FACTORY_PASSTHROUGH=true` lets a program with a login of its own (`login create <device> --via <program>`) approve a merge that no rule calls critical. The default is `false`. The service doesn't start with `true` while a code is needed. `src/bindings/items.ts` opens the owner's projects for such a login only to the approval operations, `GetCommand` and the list of projects. Everything else stays `access_denied`. A login that is revoked is refused with its next request.
+`FACTORY_PASSTHROUGH` names the one project in which a program with a login of its own (`login create <device> --via <program>`) may approve a merge that no rule calls critical. The default is `false`. The service doesn't start with a project while a code is needed. `src/bindings/program-reach.ts` opens that project for such a login if its principal owns it, and only to the approval operations, `GetCommand` and the list of projects. Everything else stays `access_denied`. A login that is revoked is refused with its next request. An approval that it gave before stands.
 
 ## State
 

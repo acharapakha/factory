@@ -139,6 +139,7 @@ async function collect(input: PushInput, add: (bytes: Buffer) => void) {
   // Deleted paths may only exist in the base.
   const changed = [...paths];
   add(Buffer.from(changed.filter((path) => !names.has(path)).join("\n")));
+  const targets = new Set<string>();
   const byBlob = Map.groupBy(links, (link) => link.blob);
   let unsafeLink = false;
   for (const blob of blobs) {
@@ -146,9 +147,10 @@ async function collect(input: PushInput, add: (bytes: Buffer) => void) {
     add(bytes);
     const uses = byBlob.get(blob);
     if (uses && unsafeTarget(bytes, uses)) unsafeLink = true;
+    for (const { path } of uses ?? []) targets.add(posix.join(posix.dirname(path), bytes.toString("utf8")));
   }
   const symlinks = [...new Set(links.map((link) => link.path))];
-  return { git, commits, combined, patches, changed, symlinks, unsafeLink };
+  return { git, commits, combined, patches, changed, symlinks, targets: [...targets], unsafeLink };
 }
 
 type Collected = Awaited<ReturnType<typeof collect>>;
@@ -168,7 +170,7 @@ async function scanPush(host: PushHost, parts: Buffer[], bytes: Buffer): Promise
 
 function checkPaths(
   input: PushInput,
-  { changed, combined, symlinks, unsafeLink }: Collected,
+  { changed, combined, symlinks, targets, unsafeLink }: Collected,
 ): Result<Digest, PushError> {
   const { protectedPaths, maskedPaths, contractTests, amendedTests } = input;
   function redirects(rules: readonly string[]) {
@@ -189,7 +191,8 @@ function checkPaths(
   // touched, or that a link leads to, would not be named, so that change stops here.
   const named = new Set(combined.files.map(({ path }) => path));
   const unnamed = matchProtected(changed, protectedPaths).some(({ path }) => !named.has(path));
-  if (unsafeLink || unnamed || redirects(protectedPaths)) return err({ kind: "protected_path" });
+  const leadsToOne = matchProtected([...symlinks, ...targets], protectedPaths).length > 0;
+  if (unsafeLink || unnamed || leadsToOne || redirects(protectedPaths)) return err({ kind: "protected_path" });
   const tests = matchProtected(changed, contractTests);
   if (
     matchProtected(symlinks, contractTests).length ||

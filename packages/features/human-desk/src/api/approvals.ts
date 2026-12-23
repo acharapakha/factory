@@ -45,7 +45,7 @@ import { approvalFact, approvalPolicy, requestFactId } from "../approval-record.
 import { type Card, card, type StoredApproval } from "./card.ts";
 import { changeOf } from "./change.ts";
 import { markOf } from "./mark.ts";
-import { programMayApprove, programMayWithdraw, type Role, roleOf } from "./who-approves.ts";
+import { programMay, programMayWithdraw, type Role, roleOf } from "./who-approves.ts";
 
 export type ApprovalProblem =
   | "invalid_request"
@@ -103,6 +103,7 @@ const PROBLEMS = new Map<string, ApprovalProblem>([
   ["ineligible_approver", "access_denied"],
   ["step_up_required", "access_denied"],
   ["operation_already_started", "stale_revision"],
+  ["stale_revision", "stale_revision"],
   ["not_found", "access_denied"],
   ["invalid_request", "invalid_request"],
   ["conflict", "POLICY_STORE_UNAVAILABLE"],
@@ -234,14 +235,16 @@ export function approvalApi(deps: ApprovalApiDeps) {
     return scope.ok ? scope.value : null;
   }
 
-  async function programMay(ctx: ProjectContext, stored: StoredApproval) {
-    return programMayApprove(stored.state.scope, await readTogether(ctx, (read) => markOf(read, stored)));
-  }
-
   async function mayOf(principal: ClientPrincipal, role: May, ctx: ProjectContext, stored: StoredApproval) {
     if (role !== "program") return role;
     const pending = stored.state.tag === "pending";
-    return (pending ? await programMay(ctx, stored) : programMayWithdraw(principal, stored.approver)) ? role : null;
+    return (
+      pending
+        ? await readTogether(ctx, (read) => programMay(read, stored))
+        : programMayWithdraw(principal, stored.approver)
+    )
+      ? role
+      : null;
   }
 
   const methodOf = ({ state }: StoredApproval): ApprovalQuestion["method"] =>
@@ -522,7 +525,6 @@ export function approvalApi(deps: ApprovalApiDeps) {
 
         let evidence: Awaited<ReturnType<StepUp["verify"]>> | undefined;
         if (!owner) {
-          if (!(await programMay(ctx, stored))) return err("access_denied");
           if (!(await card(ctx, stored)).shown) return err("stale_revision");
         } else if (decision === "approve") {
           if (!code) return err("invalid_request");
@@ -558,10 +560,9 @@ export function approvalApi(deps: ApprovalApiDeps) {
               ...(citationRef === undefined ? {} : { citationRef }),
               ...(proof ? { stepUpEvidenceRef: proof.challengeId } : {}),
             };
-            // The mark was read above. It belongs to the digest that storage compares now, so it can't have changed.
             const state = owner
               ? await area.decide(response, true, proof)
-              : await area.approveWithoutOwner(response, true);
+              : await area.approveWithoutOwner(response, programMay);
             receipt = await area.apply(request, resultingRef);
             const fact = approvalFact({
               approvalId,

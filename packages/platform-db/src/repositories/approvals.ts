@@ -9,6 +9,7 @@ import { clock } from "../statements/step-up.ts";
 import { principalKey, type Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import { enqueueIntent } from "./outbox.ts";
+import { type Reads, reads } from "./reads.ts";
 import { type CommandRequest, disposeWithin } from "./receipts.ts";
 
 type Binding = { challengeId: string; approvalId: string; aggregateDigest: string };
@@ -193,8 +194,14 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         await saveApproval(tx, project, result.value.state, repo.actor, response);
         return result.value.state.tag;
       },
-      /** The answer of a program under its own login. The record then names that program, and no challenge is involved. */
-      async approveWithoutOwner(input: C.ApprovalResponse, nothingCritical: boolean) {
+      /**
+       * The answer of a program under its own login. The record then names that program, and no challenge is involved.
+       * `mayApprove` judges the approval as it stands under its lock, in this transaction.
+       */
+      async approveWithoutOwner(
+        input: C.ApprovalResponse,
+        mayApprove: (read: Reads, approval: sql.StoredApproval) => Promise<boolean>,
+      ) {
         const response = structuredClone(input);
         const { approvalId, expectedDigest, decision } = response;
         if (
@@ -206,11 +213,14 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
           response.stepUpEvidenceRef !== undefined
         )
           refuse("invalid_request", "decision");
-        const result = policy.approval(await lockApproval(approvalId), {
-          type: "approve_without_owner",
-          expectedDigest,
-          nothingCritical,
-        });
+        const state = await lockApproval(approvalId);
+        const read = reads(tx, project);
+        const now = await read.approval(approvalId);
+        if (!now) refuse("unknown_approval");
+        if ((await tx.query(sql.itemEnded, now.waiter.itemId))[0])
+          refuse("stale_revision", "the item is over or stopping");
+        const nothingCritical = await mayApprove(read, now);
+        const result = policy.approval(state, { type: "approve_without_owner", expectedDigest, nothingCritical });
         if (!result.ok) refuse(result.error.rejected);
         await saveApproval(tx, project, result.value.state, repo.actor, response);
         return result.value.state.tag;

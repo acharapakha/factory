@@ -85,10 +85,11 @@ test("the service stops unless the approval code is set up, or switched off on t
     refused({ FACTORY_APPROVAL_CODE: value }, /FACTORY_APPROVAL_CODE must be true or false/);
   for (const host of ["0.0.0.0", "::", "192.0.2.1", "::ffff:192.0.2.1", "localhost"])
     refused({ FACTORY_APPROVAL_CODE: "false", FACTORY_API_HOST: host }, /Without an approval code .* 127\.0\.0\.1/);
-  for (const value of ["", "yes"])
+  // The mode counts for the project whose file names it, so a bare yes says too little.
+  for (const value of ["", "yes", "true"])
     refused(
       { FACTORY_APPROVAL_CODE: "false", FACTORY_PASSTHROUGH: value },
-      /FACTORY_PASSTHROUGH must be true or false/,
+      /FACTORY_PASSTHROUGH must be false or the ID of the project/,
     );
   // Switched off it asks for no such file and goes on to the next thing.
   refused({ FACTORY_APPROVAL_CODE: "false", PGHOST: "x" }, /The database credential is not available/);
