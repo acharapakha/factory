@@ -68,7 +68,7 @@ async function setup(t: TestContext, facts: Facts = {}) {
   const scope = await db.resolveScope(actor, projectId);
   assert.ok(scope.ok);
   const context = scope.value;
-  const itemId = "item";
+  const itemId = "ticket-7";
   assert.ok(validateItemId(itemId));
   const denied = skills.filter((name) => name !== "implement").map((name) => `skill:${name}`);
   await recordSettingsLayer(
@@ -109,7 +109,15 @@ async function setup(t: TestContext, facts: Facts = {}) {
   const causation = { variant: "root", correlationId: "root" } as const;
   await recordItemTransition(
     context,
-    { projectId, itemId, workflowId: "wi/item", effectSeq: 1, fromState: "received", toState: "running", causation },
+    {
+      projectId,
+      itemId,
+      workflowId: `wi/${itemId}`,
+      effectSeq: 1,
+      fromState: "received",
+      toState: "running",
+      causation,
+    },
     {
       expectedRevision: 0,
       workType: ticket.definition.typeId,
@@ -139,7 +147,7 @@ async function setup(t: TestContext, facts: Facts = {}) {
       itemId,
       traversalId: "stage",
       itemManifestRef: "manifest",
-      workflowId: "wi/item",
+      workflowId: `wi/${itemId}`,
       effectSeq: 2,
       trigger: { variant: "stage_entered" },
     },
@@ -230,6 +238,8 @@ test("the same facts give the same launch digest, and another skill, model or im
   assert.ok(content);
   assert.deepEqual({ ...content, rules: "" }, expected);
   assert.match(content.rules, /Commit the finished change/);
+  // The agent has no other source for the ID that get_work_context asks for.
+  assert.deepEqual(content.rules.match(/Work item ID: [^ ]+\. /g), [`Work item ID: ${request.itemId}. `]);
   const assembly = files.get(receipt.assemblyDigest);
   assert.ok(validateSessionAssembly(assembly));
   assert.equal(assembly.profileId, "main");

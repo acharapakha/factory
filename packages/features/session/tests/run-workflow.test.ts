@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { after, before, type TestContext, test } from "node:test";
 import type { ProfileChoiceRequest, RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { at, completion, exhausted, fixture, Lab, projectId, selected, turnContentDigest } from "./harness.ts";
@@ -7,6 +7,13 @@ import { at, completion, exhausted, fixture, Lab, projectId, selected, turnConte
 const lab = new Lab();
 before(() => lab.open());
 after(() => lab.env.teardown());
+/** For a run that continues as new: the test server can stop skipping time after that. */
+async function ownLab(t: TestContext) {
+  const own = new Lab();
+  await own.open();
+  t.after(() => own.env.teardown());
+  return own;
+}
 type Fixture = ReturnType<typeof fixture>;
 function command(f: Fixture, kind: RunCommandSignal["kind"]) {
   return lab.handle(f).signal("session.runCommand.v1", { kind, projectId, commandKey: crypto.randomUUID() });
@@ -202,7 +209,8 @@ for (const sealed of [true, false]) {
 }
 
 // Why: continuation must keep the same session and monotonically ordered facts.
-test("continues only between turns with bounded history growth", async () => {
+test("continues only between turns with bounded history growth", async (t) => {
+  const lab = await ownLab(t);
   const f = fixture();
   f.snapshot.values["check_in.triggers"].every_turns = 100;
   f.fakes["session.runTurn.v1"] = async (i) =>
@@ -468,11 +476,12 @@ test("ignores malformed and cross-project commands", async () => {
 });
 
 // Why: a later check on a turn can repeat even if the first failure changes.
-test("counts all committed failure signatures across histories", async () => {
+test("counts all committed failure signatures across histories", async (t) => {
+  const lab = await ownLab(t);
   const f = fixture();
   f.snapshot.values["run.turns_per_history"] = 1;
   f.snapshot.values["check_in.triggers"].same_failure_repeats = 2;
-  const inbox = await parent(1);
+  const inbox = await parent(1, lab);
   f.fakes["session.runTurn.v1"] = async (i) =>
     completion(i, i.logicalTurn.logicalTurnSeq === 1 ? "continue" : "result");
   f.fakes["session.readTurn.v1"] = async (i) => ({
@@ -501,9 +510,10 @@ test("counts all committed failure signatures across histories", async () => {
 });
 
 // Why: a spawn result is scoped to the requested ladder step and cannot reset the original deadline.
-test("binds only the requested spawn and assesses the expired ask", async () => {
+test("binds only the requested spawn and assesses the expired ask", async (t) => {
+  const lab = await ownLab(t);
   const f = fixture();
-  const inbox = await parent(2);
+  const inbox = await parent(2, lab);
   askFirst(f);
   f.snapshot.values["run.turns_per_history"] = 1;
   const decisions: string[] = [];
@@ -979,8 +989,8 @@ function gate(f: Fixture, triggerId: string, action: "offer" | "release" | "advi
         : { ...base, variant: "release", ...(action === "advice" ? { advice: { switchApproach: true } } : {}) },
     );
 }
-function parent(count: number) {
-  return lab.env.client.workflow.start("Inbox", { workflowId: "wi/item", taskQueue: "control", args: [count] });
+function parent(count: number, on = lab) {
+  return on.env.client.workflow.start("Inbox", { workflowId: "wi/item", taskQueue: "control", args: [count] });
 }
 
 // Why: an anonymous occurrence can close behind a named head, or both may be offered at once.
