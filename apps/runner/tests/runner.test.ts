@@ -48,4 +48,34 @@ describe("apps/runner process isolation and startup", () => {
     assert.equal(badHost.status, 1);
     assert.match(badHost.stderr, /FACTORY_HOST_ID/);
   });
+
+  /** A start with this list and no further setting of the host, so an accepted list stops at the next one. */
+  const startWithHosts = (list?: string) =>
+    runRunner({
+      FACTORY_HOST_ID: "mac-1",
+      FACTORY_PROJECTS: P1,
+      FACTORY_SANDBOX_IMAGE: `sandbox@sha256:${"a".repeat(64)}`,
+      ...(list !== undefined && { FACTORY_ALLOWED_HOSTS: list }),
+    });
+
+  // Why: one wrong name makes the proxy refuse all its settings, so no sandbox would reach any host.
+  test("refuses an entry of FACTORY_ALLOWED_HOSTS that is not a host name, by its number only", () => {
+    const wrong = ["https://b.example", "b.example:443", "b.example/x", "B.example", "*.b.example", "192.0.2.1", "b"];
+    for (const entry of wrong) {
+      const out = startWithHosts(` ,a.example,, ${entry},`);
+      assert.equal(out.status, 1, entry);
+      // The whole output, so the entry is nowhere in it.
+      assert.equal(
+        out.stderr,
+        "Runner stopped: FACTORY_ALLOWED_HOSTS: entry 2 is not a host name. Write plain names in lower case, such as registry.npmjs.org, without https://, port, path or *.\n",
+        entry,
+      );
+    }
+  });
+
+  test("accepts plain names, spaces around them, empty entries and no list", () => {
+    for (const list of ["a.example", " a.example , b.example,c.example ", "a.example,", "", undefined]) {
+      assert.equal(startWithHosts(list).stderr, "Runner stopped: Set FACTORY_DATA_ROOT\n", list);
+    }
+  });
 });

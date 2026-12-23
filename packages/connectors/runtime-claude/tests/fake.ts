@@ -122,7 +122,8 @@ export function install(): Installed {
     Object.assign(control, change);
     writeFileSync(file, JSON.stringify(control));
   };
-  const lines = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").trimEnd().split("\n") : []);
+  /** The program may be writing right now. What follows the last line end is no line yet. */
+  const lines = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").split("\n").slice(0, -1) : []);
   const allLaunches = () => lines(`${file}.launches`).map((line): Launch => JSON.parse(line));
   writeProgram("first");
   set({});
