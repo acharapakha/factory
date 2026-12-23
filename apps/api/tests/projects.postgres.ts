@@ -270,7 +270,7 @@ test("a failed step is named, keeps the project closed and can be repeated", asy
 });
 
 // A crash leaves the rows without the rest, and an impatient operator starts the command twice.
-test("a crash after the rows and two setups at once end in one project", async () => {
+test("a crash after the rows and two setups at once end in one project", async (t) => {
   const { projectId, run } = project("twice");
   await run();
   await operator.query("update public.projects set lifecycle=1 where id=$1", [projectId]);
@@ -284,6 +284,7 @@ test("a crash after the rows and two setups at once end in one project", async (
   await db.close();
   const other = project("parallel");
   const slow = start(["setup", other.file], { wait: true });
+  t.after(() => slow.child.kill());
   await once(slow.child.stdout, "data");
   assert.match(await other.refused(), /Another project setup is running/);
   slow.child.stdin.end();
