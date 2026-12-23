@@ -45,8 +45,14 @@ function ItemCard({ card, ended, now }: { readonly card: Card; readonly ended?: 
   );
 }
 
-function Approval({ approval, projectId, now }: { approval: ApprovalCard; projectId: string; now: number }) {
-  const { card, title, critical, createdAt, approvalId, itemId } = approval;
+interface ApprovalProps {
+  readonly approval: ApprovalCard;
+  readonly projectId: string;
+  readonly fresh: boolean;
+  readonly now: number;
+}
+function Approval({ approval, projectId, fresh, now }: ApprovalProps) {
+  const { card, title, critical, createdAt, approvalId, itemId, decidable } = approval;
   return (
     <li className="card" data-state="needs_you">
       <StateWord state="needs_you" />
@@ -55,10 +61,12 @@ function Approval({ approval, projectId, now }: { approval: ApprovalCard; projec
       <CriticalWord critical={critical} />
       <Since word="Asked" at={createdAt} now={now} />
       <PullRequest {...card} />
-      {itemId === undefined ? (
+      {itemId !== undefined ? (
+        <p>Open it to see the exact change and the command that decides it.</p>
+      ) : fresh && decidable ? (
         <Line command={commandFor(projectId, "approve", approvalId)} />
       ) : (
-        <p>Open it to see the exact change and the command that decides it.</p>
+        <p>No command stands here: whether it can be decided now is unknown, or it can't.</p>
       )}
     </li>
   );
@@ -165,7 +173,7 @@ function Approvals({
       {open.length > 0 && (
         <ul className="cards wide">
           {open.map((approval) => (
-            <Approval key={approval.approvalId} approval={approval} projectId={projectId} now={now} />
+            <Approval key={approval.approvalId} approval={approval} projectId={projectId} fresh={fresh} now={now} />
           ))}
         </ul>
       )}

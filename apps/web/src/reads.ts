@@ -35,6 +35,8 @@ export type Change =
       readonly commit: string;
       readonly digest: string;
       readonly byteCount: number;
+      /** Files in the whole change. Git names one twice when its kind changes. */
+      readonly fileCount: number;
       readonly lines: readonly string[];
       /** Lines at the end that are not in `lines`. */
       readonly leftOut: number;
@@ -98,6 +100,7 @@ const SIGNS_LIMIT = 1_000_000;
 
 function shownChange(commit: string, digest: string, bytes: Uint8Array): Change {
   const { lines: all, writtenOut, binaryFiles } = changeText(bytes);
+  const fileCount = new Set(all.filter((line) => /^!?diff --git /.test(line))).size;
   let signs = 0;
   // Only whole lines: a line that is cut could read as something else.
   const over = all.findIndex((line, index) => {
@@ -106,7 +109,17 @@ function shownChange(commit: string, digest: string, bytes: Uint8Array): Change 
   });
   const lines = over < 0 ? all : all.slice(0, over);
   const leftOut = all.length - lines.length;
-  return { state: "shown", commit, digest, byteCount: bytes.length, lines, leftOut, writtenOut, binaryFiles };
+  return {
+    state: "shown",
+    commit,
+    digest,
+    byteCount: bytes.length,
+    fileCount,
+    lines,
+    leftOut,
+    writtenOut,
+    binaryFiles,
+  };
 }
 
 const decidable = ({ actions }: ApprovalView) =>

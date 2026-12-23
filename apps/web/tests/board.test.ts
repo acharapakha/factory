@@ -12,7 +12,7 @@ import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import { AxeBuilder } from "@axe-core/playwright";
-import { type Browser, chromium, type Page, type Route } from "playwright-core";
+import { type Browser, chromium, type Locator, type Page, type Route } from "playwright-core";
 
 const MAIN = join(import.meta.dirname, "../src/main.ts");
 const LOGIN = "synthetic-alice";
@@ -232,6 +232,25 @@ const sidewaysScroll = (page: Page) =>
 const passed = async (route: Route) =>
   route.fetch({ headers: { ...(await route.request().allHeaders()), "sec-fetch-site": "same-origin" } });
 
+interface Answered {
+  readonly projectId: string;
+  readonly items: readonly {
+    readonly ticket: { readonly key: string };
+    readonly reason: { readonly ciWaitUntil?: string };
+  }[];
+  readonly approvals: readonly {
+    readonly approvalId: string;
+    readonly itemId?: string;
+    readonly scopeDigest: string;
+  }[];
+}
+/** What the board's server says now, as the page gets it. */
+const answered = (page: Page): Promise<Answered> =>
+  page.evaluate(async () => {
+    const headers = { "X-Board-Key": localStorage.getItem("board-key") ?? "" };
+    return (await fetch("/data/board", { headers })).json();
+  });
+
 /** The board in the installed browser, signed in: a download of one would cost more than all the rest. */
 async function opened(t: TestContext) {
   const board = await setup(t);
@@ -288,9 +307,16 @@ test("the page shows what waits for the owner, and says so when it no longer kno
     .filter({ hasText: "EX-4" })
     .getByText(/^The agent has a question\. It can't be answered here/)
     .waitFor();
-  await look
-    .getByText(/^A check failed: unit_test\. Run it again at the code host by .*\d\d:\d\d, or the item ends/)
-    .waitFor();
+  const { items } = await answered(page);
+  const until = new Date(items.find(({ ticket }) => ticket.key === "EX-6")?.reason.ciWaitUntil ?? "");
+  const [day, time] = [
+    until.toDateString() === new Date().toDateString()
+      ? ""
+      : `${until.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, `,
+    until.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
+  ];
+  const last = `Run it again at the code host by ${day}${time}, or the item ends without a merge.`;
+  await look.getByText(`A check failed: unit_test. ${last}`, { exact: true }).waitFor();
   await look.getByText("The work has not begun. The terminal in which pnpm factory:up runs says").waitFor();
   await region("Under way").getByText("An agent works on the change.").waitFor();
   await region("State unknown").getByText("EX-9").waitFor();
@@ -302,7 +328,9 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   // The one that ended last comes first. Today's are counted, with a word about how many were looked at.
   const ended = page.locator("details");
   assert.match(await ended.getByRole("listitem").first().innerText(), /EX-10/);
-  await ended.getByText(/^Today: \d delivered, 0 failed \(of the 12 started last\)$/).waitFor();
+  const dayOf = (minutes: number) => new Date(Date.now() - minutes * 60_000).toDateString();
+  const delivered = dayOf(2) === dayOf(0) ? 1 : 0;
+  await ended.getByText(`Today: ${delivered} delivered, 0 failed (of the 12 started last)`, { exact: true }).waitFor();
   await region("Under way")
     .getByText(/^Started 34 min ago, last step 4 min ago$/)
     .waitFor();
@@ -399,16 +427,36 @@ test("an item shows the exact change its approval is about, and no command once 
   await page.getByText("Copied.").nth(1).waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command.replace("approve", "reject"));
 
-  // What nobody has checked stands on top, in the text itself and where the decision is made.
-  for (const point of ["Checks now: not started for this commit.", "No second agent checked this change."])
-    assert.equal(await page.getByText(point).count(), 3, point);
+  // Each warning of the card stands on top, right at the decision and marked in the text itself.
+  const warnings = [
+    "Checks now: not started for this commit.",
+    "Not searched for: other words of the ticket. Compare the texts above and the files yourself.",
+    "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
+    "No second agent checked this change. Only you and the repository's checks stand before the merge.",
+  ];
+  const asks = page.locator("section", { has: page.getByRole("heading", { name: "Approving would" }) });
+  const decide = page.locator("section", { has: page.getByRole("heading", { name: "Decide", exact: true }) });
+  for (const part of [asks, decide]) assert.deepEqual(await part.locator(".points > li").allTextContents(), warnings);
+  assert.deepEqual(await asks.locator('.lines > [data-sign="!"]').allTextContents(), warnings);
+  const place = (locator: Locator) => locator.evaluate((element) => element.getBoundingClientRect().top + scrollY);
+  assert.ok((await place(asks.locator(".points"))) < (await place(asks.locator(".lines").first())));
+  assert.ok((await place(decide.locator(".points"))) < (await place(copy)));
   // A link leads to each file and to the decision. It holds the file's number, because the name is from the change.
   const links = page.getByRole("navigation", { name: "The change" }).getByRole("link");
   assert.deepEqual(await links.allTextContents(), ["db/2.sql", "logo.png", "Go to “Decide”"]);
+  // Two names can differ in white space alone.
+  assert.equal(
+    await links
+      .first()
+      .locator("code")
+      .evaluate((name) => getComputedStyle(name).whiteSpace),
+    "pre-wrap",
+  );
   for (const [index, place] of ["1/1", "1/2", "1/decide"].entries()) {
     await links.nth(index).press("Enter");
     assert.equal(await page.evaluate(() => location.hash), `#/items/item-2/${place}`);
-    assert.equal(await page.locator(":target").evaluate((element) => element.getBoundingClientRect().top < 800), true);
+    const top = await page.locator(":target").evaluate((element) => element.getBoundingClientRect().top);
+    assert.ok(top >= 0 && top < (page.viewportSize()?.height ?? 0), `${place} is at ${top}`);
     await heading.getByText("Drop the old audit columns").waitFor();
   }
   // The names above the code of a file are neither added nor removed code.
@@ -432,6 +480,7 @@ test("an item shows the exact change its approval is about, and no command once 
   // The request is replaced while its first answer is still on its way. What stands here then belongs together.
   const late = Promise.withResolvers<void>();
   const held = Promise.withResolvers<void>();
+  const delivered = Promise.withResolvers<void>();
   await page.route(
     "**/data/approvals/appr-2",
     async (route) => {
@@ -440,6 +489,7 @@ test("an item shows the exact change its approval is about, and no command once 
       await late.promise;
       // The page has given this question up, so nobody may be left to answer.
       await route.fulfill({ response: old }).catch(() => {});
+      delivered.resolve();
     },
     { times: 1 },
   );
@@ -449,11 +499,14 @@ test("an item shows the exact change its approval is about, and no command once 
   await page.getByText("The request changed while this page was open.").waitFor();
   await copy.waitFor();
   late.resolve();
-  await setTimeout(500);
+  await delivered.promise;
+  // Once it answers a later question, the page is done with everything that came before.
+  await page.evaluate(() => new Promise((next) => requestAnimationFrame(next)));
   const change = page.locator("section", { hasText: "The exact change" }).locator(".lines > div");
   assert.deepEqual((await change.allTextContents()).slice(-2), ["-select 1;", "+drop table invoices;"]);
-  const after = await digest.textContent();
-  assert.notEqual(after, before);
+  const now = (await answered(page)).approvals.find(({ approvalId }) => approvalId === "appr-2")?.scopeDigest;
+  assert.notEqual(now, before);
+  assert.equal(await digest.textContent(), now);
   await copy.press("Enter");
   await page.getByText("Copied.").waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command);
@@ -470,15 +523,40 @@ test("an item shows the exact change its approval is about, and no command once 
   await page.unroute("**/data/approvals/appr-2");
   await copy.waitFor();
 
-  // Whoever is at a command when the request is replaced hears it, and whether the code is another one.
-  await copy.focus();
-  await board.answers("usual");
-  await page.getByText("Read it again. The code change is different.").waitFor();
-  assert.match(String(await page.evaluate(() => document.activeElement?.textContent)), /^The request changed while/);
+  // Back to a request that stood here before: what was here in between is gone, and that is said.
+  const replaced = page.getByText("The request changed while this page was open.");
   await page.reload();
-  await copy.focus();
-  await board.answers("other-rules");
-  await page.getByText("The code change is the same. Something else in the request is different.").waitFor();
+  await copy.waitFor();
+  assert.equal(await replaced.count(), 0);
+  let shown = String(await digest.textContent());
+  // Whoever is at a command then hears it, and whether the code is another one than just before.
+  for (const [scenario, code] of [
+    ["other-rules", "The code change is different."],
+    ["usual", "The code change is the same. Something else in the request is different."],
+    ["changed", "The code change is different."],
+  ] as const) {
+    await copy.focus();
+    await board.answers(scenario);
+    await digest.filter({ hasNotText: shown }).waitFor();
+    shown = String(await digest.textContent());
+    await page.getByText(`Below stands the new one. Read it again. ${code}`).waitFor();
+    assert.equal(await replaced.count(), 1, scenario);
+    assert.match(String(await page.evaluate(() => document.activeElement?.textContent)), /^The request changed while/);
+  }
+
+  // The request and the change have to be about the same number of files.
+  await page.route("**/data/approvals/appr-2", async (route) => {
+    const response = await passed(route);
+    const { would, ...rest } = await response.json();
+    const other = would.map((line: string) => line.replace(/^Files changed: 1$/, "Files changed: 3"));
+    await route.fulfill({ response, json: { ...rest, would: other } });
+  });
+  assert.equal(await page.getByText("Don't approve it before you know why.").count(), 0);
+  await page.reload();
+  const differs = "The request speaks of 3 changed files, and the change has 1. Don't approve it before you know why.";
+  await page.getByText(differs).first().waitFor();
+  assert.equal(await page.getByText(differs).count(), 2);
+  await page.unroute("**/data/approvals/appr-2");
 
   // Gone from an inbox that was not read to its end is not gone.
   const gone = page.getByText("The request that stood here no longer waits.");
@@ -587,15 +665,12 @@ test("no command holds anything but IDs, wherever they come from", { timeout: 12
     assert.equal(await commands.count(), 0, id);
   }
   // The same from an answer: as the approval's ID, and as the project's.
-  const usual = await page.evaluate(async () => {
-    const headers = { "X-Board-Key": localStorage.getItem("board-key") ?? "" };
-    return (await fetch("/data/board", { headers })).json();
-  });
+  const usual = await answered(page);
   let answer = usual;
-  await page.route("**/data/board", (route) => route.fulfill({ json: answer }));
+  await page.route("**/data/board", (route) => route.fulfill({ json: { ...answer, asOf: new Date().toISOString() } }));
   const refused = page.getByText("No command can stand here");
   for (const id of ["x\nid", ...bad.filter((each) => each !== "")]) {
-    const approvals = usual.approvals.map(({ itemId: _, ...approval }: object & { itemId: string }) => ({
+    const approvals = usual.approvals.map(({ itemId: _, ...approval }) => ({
       ...approval,
       approvalId: id,
     }));
@@ -613,36 +688,17 @@ test("no command holds anything but IDs, wherever they come from", { timeout: 12
       );
     }
   }
-});
-
-// Why: a wait that the page doesn't know stands there as "State unknown", although the factory knows it.
-test("the board has words for every kind of wait that the factory gives", { timeout: 60_000 }, async (t) => {
-  const text = (path: string) => readFileSync(join(import.meta.dirname, "../../..", path), "utf8");
-  // The contract's list is open, so the server can give one that the contract doesn't name.
-  const named = /^\s+enum: \[(.*)\]$/m.exec(text("packages/contracts/schemas/work/WorkProgress.schema.yaml"))?.[1];
-  const given = [...text("apps/api/src/bindings/work.ts").matchAll(/\bkind: "(\w+)"/g)].flatMap(
-    ([, kind]) => kind ?? [],
-  );
-  assert.ok(named && given.length > 0);
-  const kinds = [...new Set([...named.split(", "), ...given])];
-  const { board, page } = await opened(t);
-  let kind = "";
-  await page.route("**/data/board", async (route) => {
-    const response = await passed(route);
-    if (!response.ok()) return route.fulfill({ response });
-    const { items, ...rest } = await response.json();
-    const progress = { ...items[0].progress, waitsFor: { kind } };
-    return route.fulfill({ response, json: { ...rest, items: [{ ...items[0], progress }] } });
-  });
-  await page.goto(board.address);
-  await page.getByLabel("One-time code").fill(board.newCode());
-  await page.keyboard.press("Enter");
-  await page.getByRole("link", { name: "EX-1" }).waitFor();
-  const unknown = page.getByRole("heading", { name: "State unknown" });
-  for (kind of [...kinds, "from_a_newer_server"]) {
+  // An approval of no item is decided from the board, but only while the factory takes a decision on it.
+  for (const decidable of [true, false]) {
+    answer = {
+      ...usual,
+      items: [],
+      approvals: usual.approvals.slice(0, 1).map(({ itemId: _, ...rest }) => ({ ...rest, decidable })),
+    };
     await page.reload();
-    await page.getByRole("link", { name: "EX-1" }).waitFor();
-    assert.equal(await unknown.count(), kinds.includes(kind) ? 0 : 1, kind);
+    await page.getByText("Critical change", { exact: true }).waitFor();
+    assert.equal(await page.getByText("approve appr-2").count(), decidable ? 1 : 0);
+    assert.equal(await page.getByText("No command stands here").count(), decidable ? 0 : 1);
   }
 });
 

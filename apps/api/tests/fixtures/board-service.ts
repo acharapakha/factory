@@ -87,7 +87,7 @@ const ITEMS: readonly Told[] = [
   { title: "<img src=x onerror=alert(1)>", minutes: 1, waitsFor: { kind: "run_slot" }, stage: "implement" },
   { title: "Start the nightly report earlier", minutes: 900, status: "received" },
   { status: "unknown" },
-  { title: "Fix the typo in the welcome mail", minutes: 1500, status: "closed", pull: 38 },
+  { title: "Fix the typo in the welcome mail", minutes: 2, status: "closed", pull: 38 },
   { title: "Move the settings page", minutes: 2900, status: "failed", endReason: "ci_failed", pull: 37 },
   { title: "Try another font", minutes: 9000, status: "cancelled" },
 ];
@@ -134,8 +134,13 @@ const REPLACED = Buffer.from("diff --git a/db/2.sql b/db/2.sql\n@@ -1 +1 @@\n-se
 const changeOf = (number: number, scenario: string) =>
   number !== 2 ? LONG : scenario === "changed" ? REPLACED : TRICKY;
 /** The words of a real card, at a real card's length. The two changes differ only in what they are about. */
-function wouldOf(number: number, title: string, critical: boolean): string {
-  const files = number === 2 ? ["db/2.sql", "logo.png"] : ["names.txt"];
+function wouldOf(number: number, change: Uint8Array, critical: boolean): string {
+  const title = ITEMS[number - 1]?.title ?? "";
+  const files = [
+    ...Buffer.from(change)
+      .toString("latin1")
+      .matchAll(/^diff --git a\/(.*) b\/\1$/gm),
+  ].map(([, name]) => name);
   const body = [
     "What it is for: whoever looks after the data sees at once what is left of the old way and what replaces it.",
     "## What changed\n- The reader gives back the place instead of throwing.\n- The page shows it, with a link.\n- The report keeps it, so that a later look finds it too.",
@@ -156,7 +161,7 @@ function wouldOf(number: number, title: string, critical: boolean): string {
     "Commits: 1, published with these messages:",
     `  0123456789ab ${JSON.stringify(`${title}\n\nThe reader gives back the place instead of throwing.\n`)}`,
     `Files changed: ${files.length}`,
-    ...files.map((file) => `  modified "${file}"${file.endsWith(".png") ? " (binary)" : " +6 -2"}`),
+    ...files.map((file) => `  modified "${file}"${file?.endsWith(".png") ? " (binary)" : " +6 -2"}`),
     "Workflow jobs that each step can start, as the workflow files say. Jobs that another workflow starts are not looked for:",
     "  The push: none.",
     "  The pull request:",
@@ -186,7 +191,7 @@ function viewOf({ number, hits }: Asked, scenario: string): Approval {
   if (!diff) throw new Error("The approval fixture names no evidence");
   const { scopeDigest: _digest, ...scope } = {
     ...view.scope,
-    policyRevision: `pol-${number}${["changed", "other-rules"].includes(scenario) ? "-new" : ""}`,
+    policyRevision: `pol-${number}${["changed", "other-rules"].includes(scenario) ? `-${scenario}` : ""}`,
   };
   const scopeDigest = approvalScopeDigest(scope);
   const change = { ...diff, digest: digestOf(changeOf(number, scenario)) };
@@ -200,7 +205,7 @@ function viewOf({ number, hits }: Asked, scenario: string): Approval {
     entryId: `entry-${number}`,
     state: "pending",
     title: `Merge the change for EX-${number} into main`,
-    consequences: { ...view.consequences, approve: wouldOf(number, ITEMS[number - 1]?.title ?? "", hits.length > 0) },
+    consequences: { ...view.consequences, approve: wouldOf(number, changeOf(number, scenario), hits.length > 0) },
     actions:
       scenario === "undecidable"
         ? []

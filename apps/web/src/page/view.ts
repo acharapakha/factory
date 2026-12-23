@@ -82,11 +82,14 @@ function waitTold(
     : undefined;
 }
 
-/** What an agent does in a stage: what it does now, and what it is there for. */
-const WORK: Readonly<Record<string, readonly [string, string]>> = {
-  implement: ["works on the change", "work on the change"],
-  validate: ["checks the change", "check the change"],
-};
+/**
+ * What an agent does in a stage: what it does now, and what it is there for. A map and no object: a stage can have any
+ * name, also that of something every object has.
+ */
+const WORK = new Map<string, readonly [string, string]>([
+  ["implement", ["works on the change", "work on the change"]],
+  ["validate", ["checks the change", "check the change"]],
+]);
 
 const WORKER = "The terminal in which pnpm factory:up runs says whether the factory's worker is on.";
 const NO_ANSWER = "It can't be answered here or in the terminal yet.";
@@ -94,7 +97,10 @@ const NO_ANSWER = "It can't be answered here or in the terminal yet.";
 function agentTold({ status: { tasks, stage } }: Row): Told {
   if (!stage) return ["unknown", "The work runs. Its present step is unknown."];
   if (stage.stageId === "ship") return ["working", "The factory prepares or ships the change."];
-  const [works, work] = WORK[stage.stageId] ?? [`does the step "${stage.stageId}"`, `do the step "${stage.stageId}"`];
+  const [works, work] = WORK.get(stage.stageId) ?? [
+    `does the step "${stage.stageId}"`,
+    `do the step "${stage.stageId}"`,
+  ];
   if (tasks.variant === "unknown") return ["waiting", `An agent is to ${work}. None is recorded yet.`];
   const phases = tasks.items.flatMap(({ run }) => (run ? [run.phase] : []));
   const has = (...wanted: string[]) => phases.some((phase) => wanted.includes(phase));

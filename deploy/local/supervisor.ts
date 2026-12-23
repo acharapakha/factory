@@ -20,6 +20,11 @@ export interface Program {
    * already goes on then, and the programs after it don't start.
    */
   readonly maySitOut?: boolean;
+  /**
+   * For a lasting program that the others don't need: how to get it back. When it fails or ends, the others go on. It is
+   * started again a few times, and then this is said.
+   */
+  readonly aside?: string;
   /** What takes a step back when everything stops. It also runs when the step failed half-way. */
   readonly undo?: readonly [file: string, ...args: string[]];
   /** How long it may take to be ready, or done. Default: a minute. */
@@ -33,9 +38,11 @@ export interface Supervision {
   readonly report: (line: string) => void;
   /** Called with everything that runs, as soon as a program is started. The next step waits for its answer. */
   readonly running?: (programs: readonly { readonly name: string; readonly pid: number }[]) => void | Promise<void>;
-  /** With the name of the program that sits out, if one does. */
-  readonly onReady?: (without?: string) => void;
+  /** With the name of the program that sits out, if one does, and of those that are off although the others go on. */
+  readonly onReady?: (without: string | undefined, off: readonly string[]) => void;
   readonly stopWithinMs?: number;
+  /** The pauses before a program that the others don't need is started again. Default: 5 s, 30 s and 2 min. */
+  readonly againAfterMs?: readonly number[];
 }
 
 interface Running {
@@ -70,12 +77,15 @@ function timer(ms: number): { readonly done: Promise<"late">; clear(): void } {
 
 /**
  * Runs until `signal` is aborted, and then resolves. When a program fails or ends by itself, everything stops too and
- * the promise rejects with that program's name. Either way nothing it started is left when it settles.
+ * the promise rejects with that program's name, unless it is one that the others don't need. Either way nothing it started is left when it settles.
  */
 export async function supervise(options: Supervision): Promise<void> {
-  const { programs, signal, report, stopWithinMs = 20_000 } = options;
+  const { programs, signal, report, stopWithinMs = 20_000, againAfterMs = [5_000, 30_000, 120_000] } = options;
   const running: Running[] = [];
   const undo: Program[] = [];
+  /** Those that the others don't need. Each settles when everything stops, or when it isn't tried again. */
+  const asides: Promise<void>[] = [];
+  const off = new Set<string>();
   /** Settles when a lasting program ends by itself, or when everything was asked to stop. */
   const over = Promise.withResolvers<Error | "stop">();
   const stop = () => over.resolve("stop");
@@ -130,14 +140,25 @@ export async function supervise(options: Supervision): Promise<void> {
     send(child, "SIGKILL");
   };
 
+  let saved = Promise.resolve();
+  /** Tells what runs, with the one that was just started. One after the other, so that the last list is the newest. */
+  const record = (started: Running): Promise<void> => {
+    const told = saved.then(() => {
+      const all = [...new Set([...running, started])];
+      const known = all.map(({ program: { name }, child }) => ({ name, pid: child.pid ?? 0 }));
+      return options.running?.(known.filter(({ pid }) => pid > 0));
+    });
+    saved = told.catch(() => {});
+    return told;
+  };
+
   /** Starts one program and waits until it is ready, or done. Gives the reason when everything has to stop instead. */
   const bring = async (program: Program): Promise<Stopped | undefined> => {
     if (program.undo !== undefined) undo.push(program);
     const { name, withinMs = 60_000 } = program;
     const started = start(program);
-    const all = [...running, started].map(({ program: { name }, child }) => ({ name, pid: child.pid ?? 0 }));
     try {
-      await options.running?.(all.filter(({ pid }) => pid > 0));
+      await record(started);
     } catch (error) {
       // Nobody else knows of it yet.
       await end(started);
@@ -159,17 +180,77 @@ export async function supervise(options: Supervision): Promise<void> {
     return new Error(`${name} ${first === "late" ? `was not ready in ${withinMs / 1000} s` : first}`);
   };
 
+  /** One life of a program that the others don't need. Gives why it is gone, or `stop` when everything stops. */
+  const live = async (program: Program, up: () => void): Promise<string> => {
+    const { name, withinMs = 60_000 } = program;
+    const started = start(program);
+    // It counts as running from its first moment, so a stop always finds it.
+    running.push(started);
+    const limit = timer(withinMs);
+    const stopped = over.promise.then(() => "stop" as const);
+    const told = record(started).then(
+      () => started.ready,
+      (error: unknown) => `could not be recorded: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    const first = await Promise.race([started.ended, told, limit.done, stopped]);
+    limit.clear();
+    if (first === "ready") {
+      up();
+      off.delete(name);
+    }
+    const why = first === "ready" ? await Promise.race([started.ended, stopped]) : first;
+    if (why === "stop") return why;
+    await end(started);
+    running.splice(running.indexOf(started), 1);
+    return why === "late" ? `was not ready in ${withinMs / 1000} s` : why;
+  };
+
+  /** Keeps such a program running as well as it can. Resolves once it was ready or failed for the first time. */
+  const keep = (program: Program, back: string): Promise<void> => {
+    const { name } = program;
+    const tried = Promise.withResolvers<void>();
+    const all = async () => {
+      for (const pause of [...againAfterMs, undefined]) {
+        const why = await live(program, tried.resolve);
+        if (why === "stop") break;
+        off.add(name);
+        report(
+          pause === undefined
+            ? `${name} ${why}. It stays off, and everything else goes on. ${back}`
+            : `${name} ${why}. Everything else goes on. It is started again in ${pause / 1000} s`,
+        );
+        tried.resolve();
+        if (pause === undefined) break;
+        const wait = timer(pause);
+        const next = await Promise.race([wait.done, over.promise]);
+        wait.clear();
+        if (next !== "late") break;
+        report(`Starting ${name} again`);
+      }
+      tried.resolve();
+    };
+    asides.push(all());
+    return tried.promise;
+  };
+
   const run = async (): Promise<Error | "stop"> => {
     for (const program of programs) {
       report(`Starting ${program.name}`);
+      if (program.aside !== undefined) {
+        await keep(program, program.aside);
+        // Nothing more is started when everything was to stop in the meantime.
+        const stopped = await Promise.race([over.promise, undefined]);
+        if (stopped !== undefined) return stopped;
+        continue;
+      }
       const stopped = await bring(program);
       if (stopped === "sits out") {
-        options.onReady?.(program.name);
+        options.onReady?.(program.name, [...off]);
         return over.promise;
       }
       if (stopped !== undefined) return stopped;
     }
-    options.onReady?.();
+    options.onReady?.(undefined, [...off]);
     return over.promise;
   };
 
@@ -178,6 +259,9 @@ export async function supervise(options: Supervision): Promise<void> {
     if (why !== "stop") throw why;
   } finally {
     signal.removeEventListener("abort", stop);
+    // Nothing is started again from here on.
+    stop();
+    await Promise.all(asides);
     for (const each of running.toReversed()) {
       report(`Stopping ${each.program.name}`);
       await end(each);
