@@ -19,6 +19,7 @@ export interface BoardServer {
     readonly board: () => Promise<object>;
     readonly approval: (id: string) => Promise<object>;
     readonly usage: (itemId: string) => Promise<object>;
+    readonly queue: (askNow: boolean) => Promise<object>;
   };
 }
 
@@ -65,8 +66,13 @@ async function codeIn(request: IncomingMessage): Promise<string | undefined> {
   }
 }
 
-/** Serves the page and three reads. It knows no path that changes the factory, and never sends the factory's login. */
+/** Serves the page and its reads. It knows no path that changes the factory, and never sends the factory's login. */
 function answer({ port, files, sessions, reads }: BoardServer) {
+  const paths = new Map([
+    ["/data/board", reads.board],
+    ["/data/queue", () => reads.queue(false)],
+    ["/data/queue/now", () => reads.queue(true)],
+  ]);
   // Cookies don't keep ports apart, and two factories can run side by side.
   const cookie = `board-${port}`;
   const sessionOf = ({ headers }: IncomingMessage) =>
@@ -103,9 +109,7 @@ function answer({ port, files, sessions, reads }: BoardServer) {
     if (method !== "GET") return say(405, { problem: "method" }, { Allow: "GET" });
     const [, kind, id] = ONE.exec(path ?? "") ?? [];
     const read =
-      id === undefined
-        ? path === "/data/board" && reads.board
-        : () => (kind === "usage" ? reads.usage(id) : reads.approval(id));
+      id === undefined ? paths.get(path ?? "") : () => (kind === "usage" ? reads.usage(id) : reads.approval(id));
     if (read) {
       if (!ownPage) return say(403, { problem: "other_page" });
       const key = headers[KEY_HEADER];

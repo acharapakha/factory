@@ -138,8 +138,45 @@ test("a ticket starts once, and only its project sees it", async (t) => {
 test("a member sees the tracker's tickets, and a stranger does not", async (t) => {
   const { member, stranger } = await setup(t);
   const { source, answer } = await member.getTicketQueue();
-  assert.deepEqual([source, answer?.list.tickets.map(({ key }) => key)], ["tracker", ["EX-1"]]);
+  assert.deepEqual([source, answer?.list.tickets.map(({ key }) => key)], ["tracker", ["EX-1", "EX-2"]]);
   await assert.rejects(stranger.getTicketQueue({ refresh: "now" }), problem("access_denied"));
+});
+
+// Why: the tracker can still call a ticket "to do" that the factory works on, and a person would start it again.
+test("a ticket is started as long as its item can do something, whatever the tracker last said", async (t) => {
+  const { open, member, asOwner, projectId } = await slotProject(t);
+  // Another project has the same tracker and the same tickets.
+  const other = await setup(t);
+  const statesFor = async (who: typeof member) =>
+    (await who.getTicketQueue()).answer?.list.tickets.map(({ key, state }) => `${key} ${state}`);
+  /** EX-2 is never started, so whatever happens to EX-1 leaves it as it is. */
+  const expect = async (state: string, about?: string) =>
+    assert.deepEqual(await statesFor(member), [`EX-1 ${state}`, "EX-2 unstarted"], about);
+  await expect("unstarted");
+  const { itemId, become } = await open("one", "EX-1");
+  // The tracker's answer is still the one from before the start.
+  await expect("started");
+  assert.deepEqual(await statesFor(other.member), ["EX-1 unstarted", "EX-2 unstarted"]);
+  for (const [status, shown] of [
+    ["running", "started"],
+    ["stopping", "started"],
+    ["delivered", "unstarted"],
+    ["failed", "unstarted"],
+    ["cancelled", "unstarted"],
+    ["closed", "unstarted"],
+  ] as const) {
+    await become(status);
+    await expect(shown, status);
+  }
+  // Another tracker can have a ticket with the same key.
+  await become("running");
+  await asOwner(
+    `update public.intakes set connector_id='tracker:other',
+     record=replace(record::text,'"tracker:workspace-1"','"tracker:other"')::jsonb
+     where project_id=$1 and item_id=$2`,
+    [projectId, itemId],
+  );
+  await expect("unstarted");
 });
 
 // Why: the exact end and the wait for CI are what the owner acts on, and a cancel must reach the workflow as asked.

@@ -1,33 +1,12 @@
-import { Button } from "@astryxdesign/core/Button";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { ApprovalDetail, Board, Change, OpenApproval } from "../reads.ts";
 import { filesNamed, warningsIn } from "./card-lines.ts";
 import { commandFor } from "./commands.ts";
 import { useApproval, useUsage } from "./connection.ts";
 import { type DiffLine, readDiff } from "./diff.ts";
-import { CriticalWord, Line, PullRequest, placeOn, Since, StateWord, Warning } from "./parts.tsx";
+import { Command, CriticalWord, Line, PullRequest, placeOn, Since, StateWord, Warning } from "./parts.tsx";
 import { usageLines } from "./usage-text.ts";
 import { clock, itemOf } from "./view.ts";
-
-function Command({ command, label }: { readonly command: string | undefined; readonly label: string }) {
-  const [said, say] = useState("");
-  if (command === undefined) return <Line command={command} />;
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(command);
-      say("Copied.");
-    } catch {
-      say("The browser doesn't allow it. Select the command and copy it.");
-    }
-  };
-  return (
-    <div className="command">
-      <Line command={command} />
-      <Button label={label} onClick={copy} />
-      <span role="status">{said}</span>
-    </div>
-  );
-}
 
 /**
  * A line of the factory that quotes a text of several lines. Each of these begins a new one here, after the written-out

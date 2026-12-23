@@ -93,11 +93,14 @@ const ITEMS: readonly Told[] = [
   { title: "Try another font", minutes: 9000, status: "cancelled" },
 ];
 
+const STOPPED: Partial<Told> = { stage: "implement", phase: "stopped", waitsFor: { kind: "resume" } };
 /** What some scenarios change about the second item. */
 const OF_THE_SECOND: Readonly<Record<string, Partial<Told>>> = {
   "next-step": { revision: "2", minutes: 0 },
   stopping: { status: "stopping" },
-  stopped: { stage: "implement", phase: "stopped", waitsFor: { kind: "resume" } },
+  stopped: STOPPED,
+  "one-stopping": { status: "stopping" },
+  "one-stopped": STOPPED,
 };
 
 const TOKENS = { new_input_tokens: 12_300, cached_input_tokens: 812_000, output_tokens: 5_400 };
@@ -261,8 +264,17 @@ function viewOf({ number, hits }: Asked, scenario: string): Approval {
   } as Approval;
 }
 
+type Answer = (scenario: string, input: { readonly refresh?: string }) => unknown;
+/** A project without a tracker. */
+const noQueue: Answer = () => ({ projectId: "proj-1", asking: false });
+
+/** The scenarios with one open item, and which it is. */
+const ONE_OPEN: Readonly<Record<string, number>> = { "one-open": 0, "one-stopped": 1, "one-stopping": 1 };
+/** The scenarios in which every item has ended. */
+const NONE_OPEN = ["all-ended", "all-read", "one-waits", "old", "just-failed", "queue-away"];
+
 /** The factory as the board sees it. A message with a scenario's name changes what it answers from then on. */
-export function boardFixture() {
+export function boardFixture(queue = noQueue) {
   let scenario = "usual";
   process.on("message", (message) => {
     scenario = String(message);
@@ -282,25 +294,39 @@ export function boardFixture() {
   };
   // After "decided" the first one no longer waits. Its item goes on.
   const waiting = () =>
-    ["empty", "all-ended", "stopped"].includes(scenario) ? [] : scenario.startsWith("decided") ? ASKED.slice(1) : ASKED;
+    ["empty", "all-ended", "stopped", "one-stopped"].includes(scenario)
+      ? []
+      : scenario.startsWith("decided")
+        ? ASKED.slice(1)
+        : ASKED;
   const asked = (id: string | undefined) => ASKED.find(({ number }) => `appr-${number}` === id);
   type Binding = readonly [
     string,
     (caller: ClientPrincipal, input: unknown, params: Readonly<Record<string, string>>) => unknown,
   ];
   const bindings: Binding[] = [
+    ["GetTicketQueue", (_caller, input) => queue(scenario, input as { refresh?: string })],
     [
       "ListWork",
-      () => ({
-        projectId: "proj-1",
-        items:
-          scenario === "empty"
-            ? []
-            : ITEMS.map((told, index) =>
-                row(index + 1, { ...told, ...(index === 1 ? OF_THE_SECOND[scenario] : undefined) }),
-              ).slice(scenario === "all-ended" ? 9 : 0),
-        ...(["usual", "all-ended"].includes(scenario) && { next: "aXRlbS0x" }),
-      }),
+      () => {
+        if (scenario === "no-work-list") throw new Error("The list of work is away");
+        const rows = ITEMS.map((told, index) =>
+          row(index + 1, { ...told, ...(index === 1 ? OF_THE_SECOND[scenario] : undefined) }),
+        );
+        return {
+          projectId: "proj-1",
+          items:
+            scenario === "empty"
+              ? []
+              : rows.filter(
+                  (_, index) =>
+                    index >= 9 ||
+                    index === ONE_OPEN[scenario] ||
+                    !(scenario in ONE_OPEN || NONE_OPEN.includes(scenario)),
+                ),
+          ...(["usual", "all-ended"].includes(scenario) && { next: "aXRlbS0x" }),
+        };
+      },
     ],
     [
       "GetInbox",

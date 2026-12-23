@@ -3,7 +3,16 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -165,6 +174,43 @@ test("the smoke test only ever wipes projects it made itself", (t) => {
     for (const target of targets) assert.match(target, /^nats-test-[0-9a-f]{16}$/, args.join());
     assert.ok(existsSync(script), "the inherited runtime path was removed");
   }
+});
+
+// A parser's crash report would hide Docker's message, which names the fault.
+test("unreadable settings end in one line before anything starts or is removed", (t) => {
+  // With an env file, the first read of the settings is a different call.
+  for (const [command, fault] of [
+    ["up", "fail-config"],
+    ["reset", "fail-config"],
+    ["up", "fail--f"],
+    ["reset", "fail--f"],
+  ] as const) {
+    const { run, has, put } = stack(t);
+    if (command === "up") assert.equal(run("down").status, 0);
+    if (fault === "fail--f") put(".env");
+    put(fault);
+    const result = run(command);
+    assert.equal(result.status, 1, `${command} ${fault}`);
+    assert.equal(result.stderr, "FAIL  stack: Docker Compose can't read the stack's settings. Its message is above.\n");
+    assert.equal(has("running"), command === "reset", `${command} ${fault}`);
+    assert.ok(has("blue_db") && has(".runtime/blue"), `${command} ${fault}`);
+  }
+});
+
+test("a missing docker program is named", (t) => {
+  const { env, run, has } = stack(t);
+  // Only what the script needs to get this far, so an installed docker stays out of reach.
+  const bin = join(env.FIXTURE as string, "bin");
+  mkdirSync(bin);
+  for (const tool of ["bash", "dirname"]) {
+    const found = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
+    symlinkSync(found, join(bin, tool));
+  }
+  env.PATH = bin;
+  const result = run("up");
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr, "FAIL  stack: the docker program is not installed\n");
+  assert.ok(has("running"));
 });
 
 // A typo must never wipe the default checkout.

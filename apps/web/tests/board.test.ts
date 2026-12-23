@@ -342,7 +342,7 @@ test("the page shows what waits for the owner, and says so when it no longer kno
   assert.equal(await sidewaysScroll(page), 0);
   await clean();
   assert.deepEqual(problems, []);
-  const files = [...loaded].filter((url) => !url.endsWith("/login") && !url.endsWith("/data/board"));
+  const files = [...loaded].filter((url) => !url.endsWith("/login") && !url.includes("/data/"));
   assert.ok(files.length > 2 && files.some((url) => url.endsWith(".js")));
   for (const url of files) {
     const { pathname, host } = new URL(url);

@@ -17,7 +17,7 @@ const KEY = "board-key";
 export const keepKey = (key: string) => localStorage.setItem(KEY, key);
 
 const WITHIN_MS = 15_000;
-const get = (path: string, signal: AbortSignal) =>
+export const get = (path: string, signal: AbortSignal) =>
   fetch(path, { headers: { "X-Board-Key": localStorage.getItem(KEY) ?? "" }, signal });
 
 type Answer = { readonly board: Board } | { readonly problem: Problem | "signed_out" };
