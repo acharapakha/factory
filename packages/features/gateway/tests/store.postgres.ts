@@ -88,17 +88,22 @@ const claim = (statement: string, more: Record<string, unknown> = {}) => ({
 });
 
 /** Untrusted ticket text on an item, as intake stores it. */
-const ticket = (project: LiveProject, itemId: Parameters<typeof recordItemText>[2]["itemId"], labels: Labels) =>
+const ticket = (
+  project: LiveProject,
+  itemId: Parameters<typeof recordItemText>[2]["itemId"],
+  labels: Labels,
+  name = `ticket-${itemId}`,
+) =>
   recordItemText(
     project.context,
-    { workflowId: `ticket/${itemId}`, effectSeq: 0 },
+    { workflowId: name, effectSeq: 0 },
     {
       kind: "ticket_objective",
       itemId,
-      artifactId: `ticket-${itemId}`,
+      artifactId: name,
       digest: digestBytes(Buffer.from(itemId)),
       size: itemId.length,
-      provenance: project.provenance(`ticket-${itemId}`, labels),
+      provenance: project.provenance(name, labels),
     },
   );
 
@@ -136,7 +141,7 @@ test("a run lists its tools, records evidence and reads it back with its standin
     ["The build passes", "The build fails on Linux"],
   );
   // An empty list that is not named here means there is nothing.
-  for (const field of ["approvals", "latestSummary", "spend", "summaryRefs"])
+  for (const field of ["approvals", "latestSummary", "sessionRefs", "spend", "summaryRefs", "transcriptAvailability"])
     assert.ok(work.unavailable?.includes(field), field);
   for (const field of ["entries", "artifactRefs", "linkedItems"]) assert.ok(!work.unavailable?.includes(field), field);
   assert.equal(await code("pipeline_read", {}), "answered");
@@ -155,6 +160,51 @@ test("a repeated record gets the first answer and changed content conflicts", as
     (await read({ kinds: ["claim"] })).entries.map((e) => e.body.statement),
     ["Once"],
   );
+});
+
+// Why: one record too many would make every later read of the item fail, and with it the next turn.
+test("a full item refuses another record for good and can still be read", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "full");
+  const { record, code, read } = await (await serve(t, project)).connect(run.token);
+  await record(claim("Last"));
+  const fill = (from: number, to: number) =>
+    project.asOwner(
+      `insert into public.content_nodes select project_id,'artifact','filler-'||n,1,digest,labels,provenance_id,label_cursor,
+         aggregate_kind,aggregate_id,contexts
+       from public.content_nodes, generate_series($3::int,$4::int) n where project_id=$1 and kind='ledger' and aggregate_id=$2`,
+      [project.projectId, run.itemId, from, to],
+    );
+  await fill(2, 4500);
+  assert.equal(await code("record_evidence", claim("Too many")), "invalid_request");
+  // The factory's own text may use the rest, up to what a read can return.
+  await ticket(project, run.itemId, untrusted("tracker"));
+  await fill(4502, 5000);
+  await assert.rejects(ticket(project, run.itemId, untrusted("tracker"), "second"), { code: "invalid_request" });
+  assert.deepEqual(
+    (await read({ kinds: ["claim"] })).entries.map((e) => e.body.statement),
+    ["Last"],
+  );
+});
+
+// Why: as an outage it would be tried again forever, and an empty page would hide the message.
+test("a waiting message is refused as not supported, not as an outage", async (t) => {
+  const project = await openProject(t);
+  const run = await startRun(project, "mail");
+  const { code } = await (await serve(t, project)).connect(run.token);
+  const slot = `'${project.projectId}','${run.assignmentId}',${run.logicalTurn.logicalTurnSeq},0`;
+  await project.asOwner(
+    `insert into public.staged_messages values (${slot},'pipeline_send',decode(repeat('00',32),'hex'),'{}')`,
+  );
+  await project.asOwner(
+    `insert into public.messages (message_id,pipeline_id,sequence,body,project_id,assignment_id,logical_turn_seq,publication_slot)
+     values ('message','pipeline',1,'{}',${slot})`,
+  );
+  await project.asOwner(
+    `insert into public.deliveries (project_id,delivery_id,message_id,assignment_id,delivery) values ($1,'mail','message',$2,'{}')`,
+    [project.projectId, run.assignmentId],
+  );
+  assert.equal(await code("pipeline_read", {}), "invalid_request");
 });
 
 // Why: a token must never reach the work of another item or project, not even to learn that it exists.

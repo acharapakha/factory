@@ -20,6 +20,7 @@ import {
   validateRecordEvidenceInput,
   type WorkContext,
 } from "@acharapakha/factory-contracts";
+import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { filterAuthorizedTools } from "@acharapakha/factory-domain/policy";
 import { type Scanner, scanExact } from "@acharapakha/factory-platform/scan";
@@ -102,8 +103,9 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function clean(bytes: Buffer, token: string) {
-  const result = scanExact(bytes, [token]);
+/** Neither the token nor its digest, by which storage knows it, is in the bytes. */
+export function clean(bytes: Buffer, token: string) {
+  const result = scanExact(bytes, [token, digestBytes(Buffer.from(token)).slice("sha256:".length)]);
   return result.ok && result.value.length === 0;
 }
 

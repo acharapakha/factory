@@ -6,6 +6,9 @@ import { openRepositories, readiness } from "@acharapakha/factory-platform-db";
 
 const build = "api";
 
+/** The message names a setting and never its value. */
+export class ToolServerError extends Error {}
+
 /**
  * Serves the factory tools of running agents on their own loopback port. Without `FACTORY_MCP_PORT` there is no
  * tool server. With it, every other setting must work, or the process does not start.
@@ -13,13 +16,14 @@ const build = "api";
 export async function startMcp(env: NodeJS.ProcessEnv) {
   const port = env.FACTORY_MCP_PORT;
   if (port === undefined) return undefined;
-  if (!/^\d+$/.test(port) || Number(port) > 65535) throw new Error("Invalid tool server port");
+  if (!/^\d+$/.test(port) || Number(port) > 65535) throw new ToolServerError("Invalid tool server port");
   const principal = { instanceId: env.FACTORY_INSTANCE_ID, actorId: "gateway", kind: "service" };
-  if (!validateActorRef(principal)) throw new Error("Set FACTORY_INSTANCE_ID to the instance of this service");
+  if (!validateActorRef(principal))
+    throw new ToolServerError("Set FACTORY_INSTANCE_ID to the instance of this service");
   const password = await fileSecretStore({ root: env.FACTORY_SECRETS_ROOT ?? "" }).get("postgres/factory_app");
-  if (!password.ok) throw new Error("The database credential is not available");
+  if (!password.ok) throw new ToolServerError("The database credential is not available");
   const scanner = await openScanner({ binaryPath: env.FACTORY_SCANNER ?? "" });
-  if (!scanner.ok) throw new Error(`The scanner is not available: ${scanner.error.kind}`);
+  if (!scanner.ok) throw new ToolServerError(`The scanner is not available: ${scanner.error.kind}`);
   const login = {
     host: env.PGHOST ?? "",
     database: env.PGDATABASE ?? "",
@@ -27,7 +31,7 @@ export async function startMcp(env: NodeJS.ProcessEnv) {
     password: password.value,
   };
   const ready = readiness("factory_app");
-  if (!(await ready.selfCheck(login))) throw new Error("The database is not ready");
+  if (!(await ready.selfCheck(login))) throw new ToolServerError("The database is not ready");
   const db = openRepositories({ ...login, max: 8, ready });
   // The gate closes when its connection drops, and calls are refused. Open it again once the database is back.
   const recheck = setInterval(() => {

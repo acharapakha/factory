@@ -90,8 +90,8 @@ export function gatewayStore({
         ),
       pipeline_read: (run) =>
         answer(async () => {
-          // Messages can't be shown yet. An empty page is only true while there are none.
-          if (await countUnreadMail(await scopeOf(run), run.fence)) throw new Error("Messages cannot be read yet");
+          // Messages can't be shown yet, and trying again won't help. An empty page is only true while there are none.
+          if (await countUnreadMail(await scopeOf(run), run.fence)) throw new Refused("invalid_request");
           return { items: [] };
         }),
     },

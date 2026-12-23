@@ -18,6 +18,8 @@ import { conflict, invalid, StorageRefusal, superseded } from "./refusal.ts";
 import { assertFence, execution, json, key, reserved } from "./runs.ts";
 
 const maxItemEvidence = 5000;
+/** An agent stops earlier, so its records can't take the room of the item's own facts and the next turns. */
+const maxForRecord = 4500;
 
 /** Everything stored for the item of one run, with the labels its context already carries. */
 export interface RunEvidence {
@@ -37,8 +39,15 @@ export interface Derivation {
   readonly parentRefs: readonly string[];
 }
 
+/** The item's content, or a final refusal when it has more than `limit`. To append one, pass one less than the most. */
+async function contentWithin(tx: Tx, itemId: C.ItemId, limit: number) {
+  const [found] = await tx.query(sql.itemEvidence, itemId, limit);
+  if (!found) throw new Error("Missing evidence");
+  return found.content ?? invalid("the item has too many records");
+}
+
 // The stored run names the item and assignment. A caller supplies just its fence.
-async function evidence(ctx: ProjectContext, tx: Tx, runId: C.RunId): Promise<RunEvidence> {
+async function evidence(ctx: ProjectContext, tx: Tx, runId: C.RunId, limit = maxItemEvidence): Promise<RunEvidence> {
   const { instanceId } = repository(ctx).actor;
   const [run] = await tx.query(sql.boundRun, runId);
   if (!run) superseded();
@@ -48,8 +57,8 @@ async function evidence(ctx: ProjectContext, tx: Tx, runId: C.RunId): Promise<Ru
   const sSources = sortSet([...new Set(held.flatMap((l) => l.sSources))]);
   const labels = { untrusted: uSources.length > 0, sensitive: sSources.length > 0, uSources, sSources };
   const [item] = await tx.query(items.item, run.itemId);
-  const [content] = await tx.query(sql.itemEvidence, run.itemId, maxItemEvidence);
-  if (!item || !content) throw new Error("Missing item");
+  if (!item) throw new Error("Missing item");
+  const content = await contentWithin(tx, run.itemId, limit);
   return {
     producer: { instanceId, actorId: runId, kind: "run" },
     run: { runId, ...run },
@@ -86,9 +95,10 @@ export function readRunEvidence<T>(
 }
 
 const activity = recordActivityWith((tx, project) => ({
-  async open(ctx: ProjectContext, turn: C.LogicalTurn, fence: C.Fence) {
+  hasRoom: (itemId: C.ItemId) => contentWithin(tx, itemId, maxItemEvidence - 1),
+  async open(ctx: ProjectContext, turn: C.LogicalTurn, fence: C.Fence, most = maxItemEvidence) {
     await reserved(tx, project, turn, fence, { shared: true });
-    const stored = await evidence(ctx, tx, fence.runId);
+    const stored = await evidence(ctx, tx, fence.runId, most - 1);
     if (stored.run.assignmentId !== turn.assignmentId) superseded();
     return stored;
   },
@@ -156,7 +166,7 @@ export async function recordRunEvidence(
         input: json({ turn, input }),
       },
       async ({ area, labelCursor }) => {
-        const stored = await area.open(ctx, turn, fence);
+        const stored = await area.open(ctx, turn, fence, maxForRecord);
         const committedAt = new Date().toISOString();
         const content = contentOf(stored, `tool-${evidenceId}`, committedAt, stored.producer, derive(stored));
         written = true;
@@ -284,22 +294,26 @@ export async function recordItemText(
   await activity(
     ctx,
     { ...identity, operation: `messaging.${kind}.v1`, input: json({ kind, itemId, provenance, ...text }) },
-    async ({ labelCursor }) => ({
-      result: text.artifactId,
-      artifacts: [
-        {
-          ...text,
-          contexts: [aggregate],
-          aggregate,
-          labels,
-          provenance,
-          inputs: [],
-          mediaKind: kind,
-          storageRef: text.digest,
-          labelCursor: await labelCursor(),
-        },
-      ],
-    }),
+    async ({ area, labelCursor }) => {
+      const cursor = await labelCursor();
+      await area.hasRoom(itemId);
+      return {
+        result: text.artifactId,
+        artifacts: [
+          {
+            ...text,
+            contexts: [aggregate],
+            aggregate,
+            labels,
+            provenance,
+            inputs: [],
+            mediaKind: kind,
+            storageRef: text.digest,
+            labelCursor: cursor,
+          },
+        ],
+      };
+    },
   );
   return text.artifactId;
 }

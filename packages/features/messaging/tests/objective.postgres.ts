@@ -9,10 +9,10 @@ import {
   validateResolveWaitRequest,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, digestBytes } from "@acharapakha/factory-contracts/digest";
-import { recordItemText } from "@acharapakha/factory-platform-db";
+import { recordActivity, recordItemText } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { aFence } from "@acharapakha/factory-testkit";
-import { openProject, startRun, untrusted } from "@acharapakha/factory-testkit/live-run";
+import { clean, openProject, startRun, untrusted } from "@acharapakha/factory-testkit/live-run";
 import { contentReaders } from "../src/activities/host/index.ts";
 import { messagingActivities } from "../src/activities/index.ts";
 
@@ -131,6 +131,53 @@ test("a second run of the same assignment is told what was wrong, and another as
   await assert.rejects(present(s, third), refusal("invalid_request"));
   const other = await startRun(s, "other", { assignment: "review", item: "shared" });
   assert.equal((await present(s, other)).content.objective, "Fix the login page");
+});
+
+// Why: whoever stored it, a ticket is outside text. Without the mark the run would count as clean.
+test("a ticket stored without a mark still makes the run untrusted", async (t) => {
+  const s = await setup(t);
+  const run = await startRun(s, "unmarked");
+  const bytes = Buffer.from("Fix it");
+  await s.store.put(s.projectId, bytes);
+  await recordActivity(
+    s.context,
+    { workflowId: "other-writer", effectSeq: 0, operation: "test.v1", input: {} },
+    async ({ labelCursor }) => ({
+      result: null,
+      artifacts: [
+        {
+          artifactId: "unmarked",
+          digest: digestBytes(bytes),
+          size: bytes.length,
+          mediaKind: "ticket_objective",
+          storageRef: digestBytes(bytes),
+          contexts: [{ kind: "item", id: run.itemId }],
+          aggregate: { kind: "item", id: run.itemId },
+          labels: clean,
+          inputs: [],
+          provenance: s.provenance("unmarked", clean),
+          labelCursor: await labelCursor(),
+        },
+      ],
+    }),
+  );
+  await present(s, run);
+  assert.deepEqual(await s.received(run.runId), ["unmarked"]);
+});
+
+// Why: once bound, a turn without text can never run and never be given another.
+test("an empty ticket or finding is refused before anything is bound", async (t) => {
+  const s = await setup(t);
+  const blank = await startRun(s, "blank");
+  await s.save("ticket_objective", blank, " \n", untrusted("tracker"));
+  await assert.rejects(present(s, blank), refusal("invalid_request"));
+  const run = await startRun(s, "empty", { assignment: "build", item: "empty" });
+  await s.save("ticket_objective", run, "Fix it", untrusted("tracker"));
+  assert.equal((await present(s, run)).content.objective, "Fix it");
+  await s.asOwner("update public.turns set reserved=false where run_id=$1", [run.runId]);
+  const again = await startRun(s, "again", { assignment: "build", item: "empty" });
+  await s.save("stage_finding", again, "", untrusted("review"));
+  await assert.rejects(present(s, again), refusal("invalid_request"));
 });
 
 // Why: a replaced process must not learn the content digest or change the labels of the run that replaced it.

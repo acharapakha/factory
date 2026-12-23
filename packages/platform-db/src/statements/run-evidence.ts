@@ -59,14 +59,19 @@ function artifact(r: unknown): StoredArtifact {
   return { ...stored(r), mediaKind, size: Number(size), sourceObjectId };
 }
 
-export const itemEvidence = declare<[string, number], { entries: StoredEntry[]; artifacts: StoredArtifact[] }>(
+interface ItemContent {
+  entries: StoredEntry[];
+  artifacts: StoredArtifact[];
+}
+/** `content` is null when the item has more than the limit. */
+export const itemEvidence = declare<[string, number], { content: ItemContent | null }>(
   "callback",
   "select public.item_evidence($1,$2) as evidence",
   ({ evidence }) => {
-    if (evidence === null) throw new Error("ITEM_EVIDENCE_TOO_LARGE");
+    if (evidence === null) return { content: null };
     if (!record(evidence) || !Array.isArray(evidence.entries) || !Array.isArray(evidence.artifacts))
       throw new Error("Invalid stored evidence");
-    return { entries: evidence.entries.map(entry), artifacts: evidence.artifacts.map(artifact) };
+    return { content: { entries: evidence.entries.map(entry), artifacts: evidence.artifacts.map(artifact) } };
   },
 );
 export const boundRun = declare<[string], { itemId: C.ItemId; assignmentId: C.AssignmentId }>(

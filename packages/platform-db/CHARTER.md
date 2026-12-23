@@ -119,7 +119,7 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
 
 ### Run evidence
 
-`item_evidence(text, integer)` returns the entries and artifacts of one item in the open project, with bodies and labels. An item over the limit fails.
+`item_evidence(text, integer)` returns the entries and artifacts of one item in the open project, with bodies and labels. An item holds 5,000 of them, including citations. Past that a read gets a final `invalid_request`. Ticket text, findings and turn content are refused before they pass the limit. An agent's records stop at 4,500, so that the item's own facts and its next turns still fit.
 
 - `readRunEvidence(ctx, fence, select)` gives the feature everything stored for the run's own item. It raises the run's labels to those `select` returns and answers after the commit.
 - `recordRunEvidence(ctx, fence, input, servingBuild, derive)` appends an agent's record to its open turn. The key comes from the turn and the call. A repeat gets the stored answer and other content gets `conflict`.
