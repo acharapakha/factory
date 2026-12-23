@@ -13,24 +13,30 @@ import { promisify } from "node:util";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { digest } from "@acharapakha/factory-contracts/digest";
+import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { submitIntake } from "@acharapakha/factory-platform-db";
 import { clean, openProject } from "@acharapakha/factory-platform-db/live-run";
 
 const file = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const run = promisify(execFile);
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, settings: (projectId: string) => Readonly<Record<string, string>> = () => ({})) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "factory-started-")));
   t.after(() => rmSync(home, { recursive: true }));
   const [logins, state] = [join(home, "logins"), join(home, "state")];
   for (const folder of [logins, state]) mkdirSync(folder, { mode: 0o700 });
-  const env = { ...process.env, FACTORY_API_PORT: "0", FACTORY_LOGIN_ROOT: logins };
+  const project = await openProject(t);
+  const env = {
+    ...process.env,
+    FACTORY_API_PORT: "0",
+    FACTORY_LOGIN_ROOT: logins,
+    ...settings(project.projectId),
+  };
   const created = await run(process.execPath, [file("../src/main.ts"), "login", "create", "phone"], { env });
   const token = created.stdout.trim();
   const login = await deviceLogins(logins, fileSecretStore).clientAuth(token, AbortSignal.timeout(5000)).authenticate();
   assert.ok(login.ok);
 
-  const project = await openProject(t);
   const { instanceId, kind, actorId } = login.value.actor;
   const key = digest({ instanceId, kind, actorId }).slice(7);
   await project.asOwner("insert into public.principals values (decode($1,'hex'),1,1)", [key]);
@@ -66,8 +72,39 @@ async function setup(t: TestContext) {
     service.kill("SIGTERM");
     return closed;
   };
-  return { ...project, grant, factory, stop };
+  /** A login of its own for a program, as the operator makes one. */
+  const asProgram = async () => {
+    const made = await run(process.execPath, [file("../src/main.ts"), "login", "create", "bot", "--via", "helper"], {
+      env,
+    });
+    return createClient({ baseUrl: address, token: made.stdout.trim(), projectId: project.projectId });
+  };
+  return { ...project, grant, factory, asProgram, stop };
 }
+
+/** Stores an item, as a start with a setup would. */
+const seedItem = (context: Parameters<typeof submitIntake>[0], itemId: string) =>
+  submitIntake(
+    context,
+    {
+      commandId: "seed",
+      operationName: "SubmitIntake",
+      target: "EX-1",
+      preconditions: {},
+      payload: { ticketRef: "EX-1" },
+      originalSchemaId: "urn:factory:intake:SubmitIntake:1",
+      causation: { variant: "root", correlationId: "seed" },
+      servingBuild: "test",
+    },
+    {
+      connectorInstanceId: "tracker",
+      sourceObjectId: "id-1",
+      ticket: { identifier: "EX-1", objective: { text: "Title", labels: clean } },
+      workType: "ticket-first",
+    },
+    () => ({ ok: true, value: { itemId } }),
+    () => ({ code: "invalid_request", recovery: { variant: "none" } }),
+  );
 
 // Why: everything else tests parts. Here one missing connection, such as the list of projects, leaves the owner with a
 // service that starts and refuses each command.
@@ -91,27 +128,7 @@ test("the owner starts, sees and cancels work through the terminal program", asy
 
   // So the item to work with is stored here, as a start with a setup would.
   const itemId = "item-started";
-  await submitIntake(
-    await openAsClient(),
-    {
-      commandId: "seed",
-      operationName: "SubmitIntake",
-      target: "EX-1",
-      preconditions: {},
-      payload: { ticketRef: "EX-1" },
-      originalSchemaId: "urn:factory:intake:SubmitIntake:1",
-      causation: { variant: "root", correlationId: "seed" },
-      servingBuild: "test",
-    },
-    {
-      connectorInstanceId: "tracker",
-      sourceObjectId: "id-1",
-      ticket: { identifier: "EX-1", objective: { text: "Title", labels: clean } },
-      workType: "ticket-first",
-    },
-    () => ({ ok: true, value: { itemId } }),
-    () => ({ code: "invalid_request", recovery: { variant: "none" } }),
-  );
+  await seedItem(await openAsClient(), itemId);
   assert.match((await factory("status", itemId)).output, /^The ticket is accepted\. [\s\S]*^Item: item-started\n/m);
   const pending = { code: 3, output: "Pending: cancel-1\n" };
   assert.deepEqual(await factory("cancel", itemId, "not needed", "--command-id", "cancel-1"), pending);
@@ -122,4 +139,31 @@ test("the owner starts, sees and cancels work through the terminal program", asy
   );
   assert.deepEqual(waiting, [{ variant: "cancel" }, { variant: null }]);
   assert.deepEqual(await stop(), [0, null]);
+});
+
+// Why: this login acts while nobody looks. The started service must open the approvals to it, and only while the owner wants that.
+test("a program's login opens approvals and no work, and nothing with the mode off", async (t) => {
+  const denied = (error: unknown) => error instanceof ApiError && error.problem.code === "access_denied";
+  for (const on of [true, false]) {
+    const { factory, grant, openAsClient, asProgram, stop, projectId } = await setup(t, (own) => ({
+      FACTORY_APPROVAL_CODE: "false",
+      FACTORY_PASSTHROUGH: on ? own : "false",
+    }));
+    await grant(1);
+    const itemId = "item-of-owner";
+    await seedItem(await openAsClient(), itemId);
+    // The item is there and the owner reads it, so a refusal below is about the login.
+    assert.match((await factory("status", itemId)).output, /^Item: item-of-owner$/m);
+    const program = await asProgram();
+    const { authorizedChoices } = await program.getCapabilities();
+    if (on) {
+      assert.deepEqual(authorizedChoices, [projectId]);
+      assert.deepEqual((await program.getInbox({ state: "all", limit: 10 })).entries, []);
+    } else {
+      assert.deepEqual(authorizedChoices, []);
+      await assert.rejects(program.getInbox({ state: "all", limit: 10 }), denied);
+    }
+    await assert.rejects(program.getWorkStatus(itemId), denied);
+    assert.deepEqual(await stop(), [0, null]);
+  }
 });

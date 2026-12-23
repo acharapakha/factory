@@ -85,6 +85,22 @@ test("the service stops unless the approval code is set up, or switched off on t
     refused({ FACTORY_APPROVAL_CODE: value }, /FACTORY_APPROVAL_CODE must be true or false/);
   for (const host of ["0.0.0.0", "::", "192.0.2.1", "::ffff:192.0.2.1", "localhost"])
     refused({ FACTORY_APPROVAL_CODE: "false", FACTORY_API_HOST: host }, /Without an approval code .* 127\.0\.0\.1/);
+  // The mode counts for the project whose file names it, so a bare yes says too little.
+  for (const value of ["", "yes", "true"])
+    refused(
+      { FACTORY_APPROVAL_CODE: "false", FACTORY_PASSTHROUGH: value },
+      /FACTORY_PASSTHROUGH must be false or the ID of the project/,
+    );
+  // One project may be named, but never while a code is needed, whether the setting says so or is missing.
+  const project = "11111111-aaaa-4111-8111-111111111111";
+  const set = { version: 1, seedHex: "ab".repeat(32), recoveryHashes: ["cd".repeat(32)] };
+  writeFileSync(join(root, "stepup/owner"), JSON.stringify(set), { mode: 0o600 });
+  for (const code of [{ FACTORY_APPROVAL_CODE: "true" }, {}])
+    refused({ ...code, FACTORY_PASSTHROUGH: project }, /Programs can't approve while each approval needs a code/);
+  refused(
+    { FACTORY_APPROVAL_CODE: "false", FACTORY_PASSTHROUGH: project, PGHOST: "x" },
+    /The database credential is not available/,
+  );
   // Switched off it asks for no such file and goes on to the next thing.
   refused({ FACTORY_APPROVAL_CODE: "false", PGHOST: "x" }, /The database credential is not available/);
 });

@@ -1,6 +1,5 @@
 // The owner's side of an approval: the inbox, the card, the challenge and the one decision.
 import { randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import {
   type ActorRef,
   type ApprovalChallenge,
@@ -23,11 +22,13 @@ import {
   type Ref,
   type SubmitApprovalDecision,
   validateItemId,
+  type WithdrawApproval,
 } from "@acharapakha/factory-contracts";
 import { commandKey, digest, digestBytes, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { cite } from "@acharapakha/factory-domain/ledger";
 import {
+  isOwner,
   listApprovals,
   type ProjectContext,
   readApproval,
@@ -44,6 +45,7 @@ import { approvalFact, approvalPolicy, requestFactId } from "../approval-record.
 import { type Card, card, type StoredApproval } from "./card.ts";
 import { changeOf } from "./change.ts";
 import { markOf } from "./mark.ts";
+import { programMay, programMayWithdraw, type Role, roleOf } from "./who-approves.ts";
 
 export type ApprovalProblem =
   | "invalid_request"
@@ -57,8 +59,10 @@ type Answer<T> = Promise<Result<T, ApprovalProblem>>;
 export interface ApprovalApiDeps {
   /** Opens a project, or `_instance`, exactly as far as this caller may. */
   resolve(principal: ClientPrincipal, ref: string): Promise<Result<ProjectContext, "not_found">>;
-  /** The one person who may approve. Nobody else can, whatever they may open. */
+  /** The one person who may approve everything. Nobody else can, whatever they may open. */
   readonly owner: ActorRef;
+  /** Whether a program with a login of its own may approve what no rule calls critical. */
+  readonly passthrough: boolean;
   /** False when the owner confirms the merge of a change with a plain yes. Everything else still needs a code. */
   readonly approvalCode: boolean;
   /** The check of that person's answers, on their own scope. Null while a code is needed and none is set up. */
@@ -85,6 +89,7 @@ interface Proof {
 
 const DECIDE = "SubmitApprovalDecision";
 const CHALLENGE = "IssueApprovalChallenge";
+const WITHDRAW = "WithdrawApproval";
 const PLAIN: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
 
 /** What storage says when it refuses. Anything else is a fault and is thrown on. */
@@ -97,6 +102,8 @@ const PROBLEMS = new Map<string, ApprovalProblem>([
   ["challenge_expired", "access_denied"],
   ["ineligible_approver", "access_denied"],
   ["step_up_required", "access_denied"],
+  ["operation_already_started", "stale_revision"],
+  ["stale_revision", "stale_revision"],
   ["not_found", "access_denied"],
   ["invalid_request", "invalid_request"],
   ["conflict", "POLICY_STORE_UNAVAILABLE"],
@@ -138,16 +145,29 @@ function itemOf({ waiter }: StoredApproval): ItemId {
   return waiter.itemId;
 }
 
-function viewOf(projectId: ProjectId, stored: StoredApproval, shown: Card, eligible: boolean): ApprovalView {
-  const { state, bundle, previousApprovalId, successorApprovalId } = stored;
+/** As whom the caller may answer or take back the approval as it stands, if at all. */
+type May = Role | null;
+
+function actionsOf({ state, startedSteps }: StoredApproval, shown: boolean, may: May): DeskAction["operationId"][] {
+  if (!may) return [];
+  // Without the full card there is nothing to agree to.
+  if (state.tag === "pending" && shown) return may === "owner" ? [CHALLENGE, DECIDE] : [DECIDE];
+  return state.tag === "approved" && startedSteps.length === 0 ? [WITHDRAW] : [];
+}
+
+function viewOf(projectId: ProjectId, stored: StoredApproval, shown: Card, may: May): ApprovalView {
+  const { state, bundle, previousApprovalId, successorApprovalId, approver } = stored;
+  const startedSteps = [...stored.startedSteps];
   const { scope } = state;
   if (!bundle) throw new Error("The approval has no evidence to show");
   const action = (operationId: DeskAction["operationId"]): DeskAction => ({
     operationId,
     targetId: scope.approvalId,
     expectedDigest: scope.scopeDigest,
-    stepUpRequired: true,
+    stepUpRequired: operationId !== WITHDRAW,
   });
+  const title = shown.shown ? shown.title : "This change cannot be shown";
+  const alone = approver?.via !== undefined && state.tag !== "pending";
   const assessment = bundle.items.find(({ ref }) => ref.kind === "gate_assessment")?.ref.provenanceRef;
   return {
     projectId,
@@ -156,15 +176,21 @@ function viewOf(projectId: ProjectId, stored: StoredApproval, shown: Card, eligi
     scope,
     state: state.tag,
     bundle,
-    title: shown.shown ? shown.title : "This change cannot be shown",
+    title: alone ? `[Approved without you by ${approver.via}] ${title}` : title,
     consequences: {
       approve: shown.text,
       deny: "Nothing is pushed or merged for this request.",
     },
     ...(assessment === undefined ? {} : { assessmentRef: assessment }),
     stepUpRequired: true,
-    // Without the full card there is nothing to agree to.
-    actions: state.tag === "pending" && shown.shown && eligible ? [action(CHALLENGE), action(DECIDE)] : [],
+    actions: actionsOf(stored, shown.shown, may).map(action),
+    ...(state.tag === "approved"
+      ? {
+          withdrawal: startedSteps.length
+            ? { eligible: false, reason: "already_started", startedSteps }
+            : { eligible: true, startedSteps },
+        }
+      : {}),
     ...(state.tag === "voided" ? { voidCause: state.cause } : {}),
     ...(previousApprovalId === null ? {} : { previousApprovalId }),
     ...(successorApprovalId === null ? {} : { successorApprovalId }),
@@ -200,11 +226,25 @@ function entryOf(stored: StoredApproval, view: ApprovalView): DeskEntry {
 }
 
 export function approvalApi(deps: ApprovalApiDeps) {
-  /** The owner's own scope, or null for everyone who may not approve. */
+  const roleOfCaller = (principal: ClientPrincipal) => roleOf(principal, deps.owner, deps.passthrough);
+
+  /** The owner's own scope, or null for everyone else. */
   async function ownerScope(principal: ClientPrincipal) {
-    if (!principal.verifiedOwnerChannel || !isDeepStrictEqual(principal.actor, deps.owner)) return null;
+    if (roleOfCaller(principal) !== "owner") return null;
     const scope = await deps.resolve(principal, "_instance");
     return scope.ok ? scope.value : null;
+  }
+
+  async function mayOf(principal: ClientPrincipal, role: May, ctx: ProjectContext, stored: StoredApproval) {
+    if (role !== "program") return role;
+    const pending = stored.state.tag === "pending";
+    return (
+      pending
+        ? await readTogether(ctx, (read) => programMay(read, stored))
+        : programMayWithdraw(principal, stored.approver)
+    )
+      ? role
+      : null;
   }
 
   const methodOf = ({ state }: StoredApproval): ApprovalQuestion["method"] =>
@@ -212,7 +252,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
 
   /** The session's own challenge and how it is answered. */
   async function question(caller: Caller, approvalId: string): Promise<ApprovalQuestion | null> {
-    const found = await open(caller, approvalId);
+    const found = await openAsOwner(caller, approvalId);
     const issued = found && (await readApprovalChallenge(found.ctx, approvalId, caller.principal));
     if (!issued) return null;
     const { challengeId, expiresAt, state } = issued;
@@ -227,22 +267,33 @@ export function approvalApi(deps: ApprovalApiDeps) {
     };
   }
 
-  /** The approval for a caller who may decide it. Unknown and forbidden look the same. */
+  /** The approval for the owner or for a program that may read it. Unknown and forbidden look the same. */
   async function open({ principal, projectId }: Caller, approvalId: string) {
     const owner = await ownerScope(principal);
-    if (!owner) return null;
+    if (!owner && roleOfCaller(principal) !== "program") return null;
     const project = await deps.resolve(principal, projectId);
-    if (!project.ok) return null;
+    // Owning the installation is not enough. A plain member of a project decides nothing in it.
+    if (!project.ok || (owner && !isOwner(project.value))) return null;
     const stored = await readApproval(project.value, approvalId);
     // Without evidence there is no card. An approval inside a run has no receiver for its answer yet.
     return stored?.waiter.kind === "item" && stored.bundle ? { ctx: project.value, owner, stored } : null;
+  }
+
+  async function openAsOwner(caller: Caller, approvalId: string) {
+    const found = await open(caller, approvalId);
+    return found?.owner ? { ...found, owner: found.owner } : null;
   }
 
   function commandOf(
     { principal, projectId }: Caller,
     operationName: string,
     approvalId: string,
-    { commandId, schemaId, expectedRevision, payload }: Command<IssueApprovalChallenge | SubmitApprovalDecision>,
+    {
+      commandId,
+      schemaId,
+      expectedRevision,
+      payload,
+    }: Command<IssueApprovalChallenge | SubmitApprovalDecision | WithdrawApproval>,
   ) {
     const causation: Causation = { variant: "request", requestId: commandId, correlationId: commandId };
     const { principalScopeId, actor } = principal;
@@ -325,7 +376,9 @@ export function approvalApi(deps: ApprovalApiDeps) {
       answered(async () => {
         const found = await open(caller, approvalId);
         if (!found) return err("access_denied");
-        return ok(viewOf(caller.projectId, found.stored, await card(found.ctx, found.stored), true));
+        const { ctx, owner, stored } = found;
+        const may = await mayOf(caller.principal, owner ? "owner" : "program", ctx, stored);
+        return ok(viewOf(caller.projectId, stored, await card(ctx, stored), may));
       }),
 
     readChange: (caller: Caller, approvalId: string, memberId: string): Answer<DeskEvidence> =>
@@ -345,7 +398,9 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const after = cursor === undefined ? undefined : decodeCursor(cursor);
         // Pages are read live. No snapshot is kept that a later page could come from.
         if (after === null || snapshotId !== undefined) return err("cursor_expired");
-        const eligible = (await ownerScope(principal)) !== null;
+        const role = roleOfCaller(principal);
+        // The owner answers only with the owner's right on the project and on the installation.
+        const asked = role === "owner" && !(isOwner(ctx) && (await ownerScope(principal))) ? null : role;
         const takenAt = Date.now();
         const found = await listApprovals(ctx, {
           open: state === "open",
@@ -354,8 +409,10 @@ export function approvalApi(deps: ApprovalApiDeps) {
         });
         const page = found.slice(0, limit);
         const entries: DeskEntry[] = [];
-        for (const stored of page)
-          entries.push(entryOf(stored, viewOf(projectId, stored, await card(ctx, stored), eligible)));
+        for (const stored of page) {
+          const may = await mayOf(principal, asked, ctx, stored);
+          entries.push(entryOf(stored, viewOf(projectId, stored, await card(ctx, stored), may)));
+        }
         const last = page.at(-1);
         return ok({
           snapshot: {
@@ -384,7 +441,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
       command: Command<IssueApprovalChallenge>,
     ): Answer<CommandReceipt> =>
       answered(async () => {
-        const found = await open(caller, approvalId);
+        const found = await openAsOwner(caller, approvalId);
         if (!found) return err("access_denied");
         const { ctx, owner, stored } = found;
         const { request, identity, resultingRef } = commandOf(caller, CHALLENGE, approvalId, command);
@@ -448,6 +505,8 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const { principal } = caller;
         const { commandId, payload } = command;
         const { expectedDigest, decision, note } = payload;
+        // A program can only say yes. Its no, its words and an answer to the owner's question count for nothing.
+        if (!owner && (decision !== "approve" || note !== undefined || code)) return err("access_denied");
         const { request, identity, resultingRef } = commandOf(caller, DECIDE, approvalId, command);
         // A repeated command gets its first answer and spends no second code.
         const itemId = itemOf(stored);
@@ -465,7 +524,9 @@ export function approvalApi(deps: ApprovalApiDeps) {
         };
 
         let evidence: Awaited<ReturnType<StepUp["verify"]>> | undefined;
-        if (decision === "approve") {
+        if (!owner) {
+          if (!(await card(ctx, stored)).shown) return err("stale_revision");
+        } else if (decision === "approve") {
           if (!code) return err("invalid_request");
           if (!(await card(ctx, stored)).shown) return err("stale_revision");
           // Checked before the code, so a code typed for another session's challenge isn't spent.
@@ -491,18 +552,17 @@ export function approvalApi(deps: ApprovalApiDeps) {
           identity,
           approvalPolicy,
           async ({ area, labelCursor }) => {
-            const state = await area.decide(
-              {
-                commandId,
-                approvalId,
-                expectedDigest,
-                decision,
-                ...(citationRef === undefined ? {} : { citationRef }),
-                ...(proof ? { stepUpEvidenceRef: proof.challengeId } : {}),
-              },
-              true,
-              proof,
-            );
+            const response = {
+              commandId,
+              approvalId,
+              expectedDigest,
+              decision,
+              ...(citationRef === undefined ? {} : { citationRef }),
+              ...(proof ? { stepUpEvidenceRef: proof.challengeId } : {}),
+            };
+            const state = owner
+              ? await area.decide(response, true, proof)
+              : await area.approveWithoutOwner(response, programMay);
             receipt = await area.apply(request, resultingRef);
             const fact = approvalFact({
               approvalId,
@@ -510,6 +570,47 @@ export function approvalApi(deps: ApprovalApiDeps) {
               scopeDigest: expectedDigest,
               state: state === "approved" ? "approved" : "denied",
               method: proof?.method,
+              labels: PLAIN,
+              actor: principal.actor,
+              servingBuild: deps.servingBuild,
+              at: iso(Date.now()),
+              causation: request.causation,
+              labelCursor: await labelCursor(),
+            });
+            return { result: approvalId, entries: [fact] };
+          },
+          principal,
+        );
+        receipt ??= await replayCommand(ctx, request);
+        return receipt ? ok(receipt) : err("POLICY_STORE_UNAVAILABLE");
+      }),
+
+    /** As long as no step was sent, the owner takes back any approval, and a program its own. */
+    withdraw: (caller: Caller, approvalId: string, command: Command<WithdrawApproval>): Answer<CommandReceipt> =>
+      answered(async () => {
+        const found = await open(caller, approvalId);
+        if (!found) return err("access_denied");
+        const { ctx, owner, stored } = found;
+        const { principal } = caller;
+        if (!owner && !programMayWithdraw(principal, stored.approver)) return err("access_denied");
+        const { expectedRevision, payload } = command;
+        const { request, identity, resultingRef } = commandOf(caller, WITHDRAW, approvalId, command);
+        const earlier = await replayCommand(ctx, request);
+        if (earlier) return ok(earlier);
+        if (expectedRevision !== undefined && expectedRevision !== revisionOf(stored)) return err("stale_revision");
+        let receipt: CommandReceipt | undefined;
+        await recordApproval(
+          ctx,
+          identity,
+          approvalPolicy,
+          async ({ area, labelCursor }) => {
+            await area.withdraw(approvalId, payload.expectedDigest);
+            receipt = await area.apply(request, resultingRef);
+            const fact = approvalFact({
+              approvalId,
+              itemId: itemOf(stored),
+              scopeDigest: payload.expectedDigest,
+              state: "withdrawn",
               labels: PLAIN,
               actor: principal.actor,
               servingBuild: deps.servingBuild,

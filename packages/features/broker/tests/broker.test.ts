@@ -220,7 +220,10 @@ test("live authority is required under the lock", async () => {
     if (problem === "acl") store.access.access = "acl_deny";
     if (problem === "revoked") store.access.revocationClear = false;
     if (problem === "ineligible") store.access.approverEligible = false;
-    assert.equal((await f.dispatch(f.request())).receiptState, "denied", problem);
+    const { receiptState, recoveryRef } = await f.dispatch(f.request());
+    assert.equal(receiptState, "denied", problem);
+    // Only this one is asked again: nothing was sent, and the operation is still whole.
+    assert.equal(recoveryRef === "approval_withdrawn", problem === "withdrawn", problem);
     assert.equal(f.sends.length, 0, problem);
     assert.deepEqual(store.grant?.rows, []);
     if (problem === "revoked") assert.equal(store.op.attempts.at(-1)?.check?.revocationClear, false);

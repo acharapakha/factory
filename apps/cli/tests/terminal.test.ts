@@ -414,6 +414,52 @@ test("--unless-critical approves only what is known not to be critical", async (
   }
 });
 
+// Why: a program with its own login can't answer a question to the owner. It must get through without one, and only where
+// the service offers it the decision.
+test("a program approves without a question, and hears why it can't approve a critical change", async (t) => {
+  const { run, observed } = await setup(t, "program");
+  const digest = /Digest: (sha256:[a-f0-9]{64})/.exec((await run("approve", "appr-1")).stderr)?.[1] ?? "";
+  const { status, stderr } = await run("approve", "appr-1", "--yes", digest, "--unless-critical");
+  assert.equal(status, 0, stderr);
+  const { writes } = await observed();
+  assert.deepEqual(
+    writes.map(({ operationName, stepUp }) => [operationName, stepUp]),
+    [["SubmitApprovalDecision", undefined]],
+  );
+
+  const critical = await setup(t, "program-critical");
+  const refused = await critical.run("approve", "appr-1", "--yes", digest, "--unless-critical");
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /approval_critical\. /);
+  assert.deepEqual((await critical.observed()).writes, []);
+});
+
+// Why: taking back can only stop work, so it asks nothing. Once a step was sent it would promise too much.
+test("withdraw takes an approval back while nothing was sent, and says so otherwise", async (t) => {
+  const given = await setup(t, "given");
+  const seen = await given.run("status", "item-1");
+  assert.match(seen.stdout, /^Approved: appr-1 ".*"\. Take it back with: .*withdraw appr-1$/m);
+  const taken = await given.run("withdraw", "appr-1");
+  assert.equal(taken.status, 0, taken.stderr);
+  assert.match(taken.stdout, /Taken back\./);
+  const { writes } = await given.observed();
+  assert.deepEqual(
+    writes.map(({ operationName }) => operationName),
+    ["WithdrawApproval"],
+  );
+  for (const [scenario, code] of [
+    ["started", "approval_already_started"],
+    ["no-code", "approval_not_given"],
+    ["approved", "access_denied"],
+  ] as const) {
+    const { run, observed } = await setup(t, scenario);
+    const { status, stderr } = await run("withdraw", "appr-1");
+    assert.equal(status, 1);
+    assert.match(stderr, new RegExp(code), scenario);
+    assert.deepEqual((await observed()).writes, []);
+  }
+});
+
 // Snapshot what the executable actually displays, including control characters in an approval title.
 snapshot.setDefaultSnapshotSerializers([(value) => String(value)]);
 for (const state of ["empty", "pending", "voided", "approved", "revoked", "started", "unreadable"]) {

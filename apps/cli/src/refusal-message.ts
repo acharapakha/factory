@@ -46,6 +46,11 @@ const MESSAGES = new Map<string, string>([
     "What the service sent is not the change that this approval is bound to. Nothing of it is shown. Don't approve it.",
   ],
   ["approval_cancelled", "Approval cancelled."],
+  ["approval_not_given", "This request is not approved, so there is nothing to take back."],
+  [
+    "approval_already_started",
+    "A step of this approval was already sent, or may have been, so it can't be taken back. To end the work, cancel its item.",
+  ],
   [
     "approval_digest_differs",
     "The digest after --yes is not the digest of this request. Nothing was approved. Read the card above first.",

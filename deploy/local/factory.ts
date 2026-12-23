@@ -21,7 +21,8 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { criticalPathsOf, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
+import { readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
+import { criticalPathsOf, passthroughOf } from "../../packages/features/projects/src/switches.ts";
 import { type Program, supervise } from "./supervisor.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
@@ -102,6 +103,8 @@ export interface Project {
   readonly approvalCode: boolean;
   /** Paths whose change always waits for the owner, besides what the factory's own rules find. */
   readonly criticalPaths: readonly string[];
+  /** Whether a program with its own login may approve what no rule calls critical. */
+  readonly passthrough: boolean;
 }
 /** What a project needs on this machine. */
 export interface Machine {
@@ -147,7 +150,11 @@ export function plan(
   };
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
-  const { projectId, profileId, model, effort, approvalCode, criticalPaths } = machine.project;
+  const { projectId, profileId, model, effort, approvalCode, criticalPaths, passthrough } = machine.project;
+  const mode = {
+    FACTORY_APPROVAL_CODE: String(approvalCode),
+    FACTORY_PASSTHROUGH: passthrough ? projectId : "false",
+  };
   const own = addresses(env);
   const temporal = { TEMPORAL_ADDRESS: `${LOOPBACK}:${stack.temporalPort}`, FACTORY_PROJECTS: projectId };
   // Setup records these, and every other program must be started with the same ones.
@@ -205,7 +212,7 @@ export function plan(
         ...plain,
         FACTORY_API_HOST: LOOPBACK,
         FACTORY_API_PORT: String(own.api),
-        FACTORY_APPROVAL_CODE: String(approvalCode),
+        ...mode,
         FACTORY_DATA_ROOT: data,
         FACTORY_LOGIN_ROOT: logins,
         ...database,
@@ -253,7 +260,14 @@ export function plan(
       name: "worker",
       command: [node, "apps/worker/src/main.ts"],
       cwd,
-      env: { ...plain, ...database, ...temporal, ...same, FACTORY_CRITICAL_PATHS: JSON.stringify(criticalPaths) },
+      env: {
+        ...plain,
+        ...database,
+        ...temporal,
+        ...same,
+        ...mode,
+        FACTORY_CRITICAL_PATHS: JSON.stringify(criticalPaths),
+      },
       ready: /^Worker ready /,
       // Open tickets of another build wait for that build. The owner can still see and cancel them.
       maySitOut: true,
@@ -368,10 +382,17 @@ export function readProject(at: Places): Project | string[] {
   // A line that is read in another way than setup reads it would protect nothing, and nobody would notice.
   const yaml = readProjectYaml(text);
   if (!yaml.ok) return [`${file} can't be read: see line ${yaml.error.line}.`];
-  const criticalPaths = criticalPathsOf(yaml.value.doc.toJS());
+  const input: unknown = yaml.value.doc.toJS();
+  const criticalPaths = criticalPathsOf(input);
   if (!criticalPaths) return [`${file} must give criticalPaths as a list, like this: criticalPaths: ["infra/**"]`];
+  const passthrough = passthroughOf(input);
+  if (passthrough === undefined) return [`${file} must say passthrough: true or passthrough: false.`];
+  if (passthrough && code === "true")
+    return [
+      `${file} says passthrough: true, but with approvalCode: true only you can approve. Change one of the two lines.`,
+    ];
   return projectId && profileId && model && effort
-    ? { file, projectId, profileId, model, effort, approvalCode: code === "true", criticalPaths }
+    ? { file, projectId, profileId, model, effort, approvalCode: code === "true", criticalPaths, passthrough }
     : [`${file} needs the lines projectId, profileId, model and effort, each with its value.`];
 }
 

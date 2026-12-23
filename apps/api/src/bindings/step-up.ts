@@ -288,28 +288,6 @@ export async function readApprovalCode(env: NodeJS.ProcessEnv): Promise<StepUpCr
   return (await readStepUpCredentials(openSecretsStore(env.FACTORY_SECRETS_ROOT))) ?? null;
 }
 
-/**
- * Whether the owner confirms a merge with a code. Only `FACTORY_APPROVAL_CODE` decides that, so a lost file never turns
- * the code off. Without it a code is needed. When it says so itself, the code must be ready before anything starts.
- */
-export async function approvalNeedsCode(env: NodeJS.ProcessEnv, host: string): Promise<boolean> {
-  const setting = env.FACTORY_APPROVAL_CODE;
-  if (setting === undefined) return true;
-  if (setting === "false") {
-    // A name, also localhost, can lead to any address.
-    if (host !== "127.0.0.1" && host !== "::1")
-      throw new StartError("Without an approval code FACTORY_API_HOST must be 127.0.0.1 or ::1");
-    return false;
-  }
-  if (setting !== "true") throw new StartError("FACTORY_APPROVAL_CODE must be true or false");
-  if (!(await readApprovalCode(env).catch(() => null)))
-    throw new StartError(
-      "The approval code is required, but it is not set up or its file can't be used. Set it up with stepup enroll, " +
-        "or write approvalCode: false into the project file and start again",
-    );
-  return true;
-}
-
 export function createProcessTerminal(
   input: HiddenInputStream = process.stdin,
   output: OutputStream = process.stdout,
