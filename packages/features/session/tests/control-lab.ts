@@ -28,7 +28,7 @@ export const head = "b".repeat(40);
 export async function openDatabase() {
   const owner = new Client({ ...connection, user: "factory_migrator", password: password("factory_migrator") });
   await owner.connect();
-  await owner.query("insert into public.principals values (decode($1,'hex'),1,1)", [principal]);
+  await owner.query("insert into public.principals values (decode($1,'hex'),1,1) on conflict do nothing", [principal]);
   const reveal = { revealText: () => password("factory_app") };
   const store = db.openRepositories({ ...connection, password: reveal, max: 8, ready: { open: true } });
   return {

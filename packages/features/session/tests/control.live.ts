@@ -261,6 +261,10 @@ test("a journal that isn't the sealed one, or that asks something, is refused be
   await assert.rejects(prepare({ ...request, journalDigest: `sha256:${"0".repeat(64)}` }), other);
   p.host.journals.set(journalRef, changed);
   await assert.rejects(prepare(request), other);
+  // A journal of this turn, properly sealed, but for a batch that was never bound.
+  const { execution } = JSON.parse(raw);
+  const unbound = p.host.seal({ ...execution, batchId: "other" }, { wipCommit: head }).record;
+  await assert.rejects(prepare({ ...request, batchId: "other", journalDigest: unbound.digest }), other);
   p.host.journals.set(journalRef, raw);
   p.host.summaries.set(journalRef, { ...summary, commitCount: 2 });
   await assert.rejects(prepare(request), other);
@@ -303,6 +307,11 @@ test("of two commits one is stored, and a new attempt lets a whole one through o
       const { projectId, assignmentId } = logicalTurn;
       const adoption = { variant: "adopt_completed_journal", turn: logicalTurn, priorFence, journalDigest } as const;
       const take = { requestId: crypto.randomUUID(), projectId, assignmentId, fence: next.value, adoption };
+      const wrong = {
+        ...take,
+        adoption: { ...adoption, journalDigest: command.checkpointId.replace("checkpoint-", "sha256:") },
+      };
+      await assert.rejects(control["session.reserveTurn.v1"](wrong), refused("invalid_request"));
       assert.deepEqual(await control["session.reserveTurn.v1"](take), logicalTurn);
       const again = await control["session.prepareCommit.v1"]({ ...request, fence: next.value });
       assert.equal(again.checkpointId, command.checkpointId);

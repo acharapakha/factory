@@ -39,9 +39,9 @@ export const none = { untrusted: false, sensitive: false, uSources: [], sSources
 export async function reserveTurn({ context, files }: ControlOptions, request: TurnReservationRequest) {
   const { adoption } = request;
   if (adoption?.variant !== "adopt_completed_journal") return db.reserveTurn(context, request, runRules);
-  const { turn, priorFence, journalDigest } = adoption;
+  // Storage compares the digest and the batch with the request and the binding.
+  const { turn, priorFence } = adoption;
   const { record } = await readSealed(files, turn, journalIdOf(turn, priorFence));
-  if (record.digest !== journalDigest) refuse("IDEMPOTENCY_CONFLICT", "The sealed journal has another digest");
   return db.reserveTurn(context, request, runRules, record);
 }
 
@@ -75,8 +75,8 @@ export async function recordTransition(options: ControlOptions, request: RunTran
     request,
     (from, reserved) => {
       const event = eventFor(from, toState, { reserved, committed, interruption });
-      if (event) return { event };
-      return from.tag === toState ? {} : refuse("invalid_request", `No stored fact explains ${from.tag} to ${toState}`);
+      // Storage accepts a call without an event only when the state stays as it is.
+      return event ? { event } : {};
     },
     runRules,
     {
