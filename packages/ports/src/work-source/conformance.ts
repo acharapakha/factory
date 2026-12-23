@@ -977,7 +977,7 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
 
     define(
       "listQueue gives the open tickets with the state of what they wait for, and the rest as a number",
-      "a finished dependency that looks open blocks a ticket for ever, and one that looks closed starts work too early; a ticket of another team or a closed one must never appear as work to do",
+      "a finished dependency that looks open blocks a ticket for ever, and one that looks closed, such as a cancelled one, starts work too early; a ticket of another team or a closed one must never appear as work to do",
       async (harness) => {
         const states = harness.workflowStateIdsByCategory;
         const seed = (title: string, stateId: string, more: Partial<ConformanceSeedIssueInput> = {}) =>
@@ -988,11 +988,12 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
         const later = await seed("Later", states.backlog);
         const done = await seed("Done", states.completed);
         const dropped = await seed("Dropped", states.canceled);
+        const double = await seed("Double", states.duplicate);
         await seed("New", states.triage);
         await seed("Archived", states.unstarted, { archived: true });
         const foreign = { teamId: harness.outOfScopeTeamId, title: "Foreign", description: "Text" };
         await harness.seedIssue(foreign);
-        for (const { id } of [later, done, dropped])
+        for (const { id } of [later, done, dropped, double])
           await harness.seedRelation({ issueId: id, relatedIssueId: waiting.id, type: "blocks" });
         // Neither of these makes the ticket wait: the first is waited for, the second is only related.
         await harness.seedRelation({ issueId: waiting.id, relatedIssueId: started.id, type: "blocks" });
@@ -1018,7 +1019,9 @@ export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[]
           [
             { key: later.identifier, state: "open" },
             { key: done.identifier, state: "closed" },
-            { key: dropped.identifier, state: "closed" },
+            { key: dropped.identifier, state: "cancelled" },
+            // Nothing names its original.
+            { key: double.identifier, state: "unknown" },
           ].toSorted(byKey),
         );
         const { category, dependsOn: startedAfter } = find(started.identifier) ?? assert.fail("the ticket is missing");

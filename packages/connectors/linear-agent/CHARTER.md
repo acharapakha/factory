@@ -30,7 +30,7 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
   - `agent` names the Claude Code executable and the plugin that carries the Linear integration: its folder, its name and the name of the server in it. A Linear integration that is not in a plugin is not supported yet.
   - `run` is the test seam for the process. The default starts a process group without a shell, and ends the whole group on a deadline, too much output or `dispose()`.
 
-  - `listQueue()` starts one process for each 20 tickets that are to do or in progress, 100 at most, and at the same time one that counts up to 50 in triage and backlog. Linear gives the state of a related ticket in the same answer. Completed, canceled and duplicate ones count as closed.
+  - `listQueue()` starts one process for each 20 tickets that are to do or in progress, 100 at most, and at the same time one that counts up to 50 in triage and backlog. Linear gives the state of a related ticket in the same answer. Only a completed one is closed. The original of a duplicate is not in that answer, so its state is unknown. A ticket of the list is open whatever a relation says, a relation counts when only one of the two tickets names it, and one with an unknown name makes its ticket wait for something unknown. Linear gives no total, so each page starts with the last ticket of the one before; when the list has moved, it says that it is not complete.
 
 ## What the agent can do
 

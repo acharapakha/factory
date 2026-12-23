@@ -22,30 +22,54 @@ const MAX_PAGES = 5;
 /** One call counts this many. Reading a long backlog to its end would cost more than the queue itself. */
 const COUNT_SIZE = 50;
 
-const OPEN = ["triage", "backlog", "unstarted", "started"];
-const CLOSED = ["completed", "canceled", "duplicate"];
+/** Linear marks a duplicate, but this answer does not name its original, so that stays unknown like a new state. */
+const STATES: ReadonlyMap<string, QueueDependency["state"]> = new Map([
+  ["triage", "open"],
+  ["backlog", "open"],
+  ["unstarted", "open"],
+  ["started", "open"],
+  ["completed", "closed"],
+  ["canceled", "cancelled"],
+]);
 
 function keyOf(identifier: string): string {
   if (!IDENTIFIER.test(identifier)) throw malformed("a ticket without a proper key");
   return identifier;
 }
 
-function dependencies(relations: RawQueueTicket["relations"]): readonly QueueDependency[] {
-  return relations.flatMap(({ relationType, direction, issue: { identifier, statusType } }) => {
-    // Both fields say who waits for whom. When they disagree, neither can be trusted.
-    if (
-      ["blocks", "blockedBy"].includes(relationType) &&
-      direction !== (relationType === "blocks" ? "outbound" : "inbound")
-    )
-      throw malformed("unclear relation direction");
-    if (relationType !== "blockedBy") return [];
-    const state = CLOSED.includes(statusType ?? "") ? "closed" : OPEN.includes(statusType ?? "") ? "open" : "unknown";
-    return [{ key: keyOf(identifier), state }];
-  });
+/** Relations that never make a ticket wait. Any other name may, so it is not ignored. */
+const HARMLESS: ReadonlySet<string> = new Set(["related", "duplicate"]);
+/** When Linear says two things about one dependency, the first of these counts. So closed needs that nothing speaks against it. */
+const DOUBTFUL_FIRST: readonly QueueDependency["state"][] = ["open", "cancelled", "unknown", "closed"];
+
+/** What each ticket waits for. All tickets are looked at together, because they can contradict each other. */
+function dependencies(tickets: readonly RawQueueTicket[]): ReadonlyMap<string, readonly QueueDependency[]> {
+  const waits = new Map(tickets.map(({ identifier }) => [identifier, new Map<string, QueueDependency["state"]>()]));
+  const add = (ticket: string, key: string, state: QueueDependency["state"]) => {
+    const known = waits.get(ticket);
+    const before = known?.get(key) ?? "closed";
+    known?.set(key, DOUBTFUL_FIRST.indexOf(state) < DOUBTFUL_FIRST.indexOf(before) ? state : before);
+  };
+  for (const { identifier, relations } of tickets)
+    for (const { relationType, direction, issue } of relations) {
+      // Both fields say who waits for whom. When they disagree, neither can be trusted.
+      if (
+        ["blocks", "blockedBy"].includes(relationType) &&
+        direction !== (relationType === "blocks" ? "outbound" : "inbound")
+      )
+        throw malformed("unclear relation direction");
+      if (HARMLESS.has(relationType)) continue;
+      const other = keyOf(issue.identifier);
+      // A ticket of this list is open, whatever a relation says, and the other one may not name the relation itself.
+      if (relationType === "blocks") add(other, identifier, "open");
+      else if (relationType !== "blockedBy") add(identifier, other, "unknown");
+      else add(identifier, other, waits.has(other) ? "open" : (STATES.get(issue.statusType ?? "") ?? "unknown"));
+    }
+  return new Map([...waits].map(([ticket, known]) => [ticket, [...known].map(([key, state]) => ({ key, state }))]));
 }
 
-function toTicket(raw: RawQueueTicket): QueueTicket {
-  const { identifier, title, url, statusType: category, priority, createdAt, relations } = raw;
+function toTicket(raw: RawQueueTicket, dependsOn: readonly QueueDependency[]): QueueTicket {
+  const { identifier, title, url, statusType: category, priority, createdAt } = raw;
   if (category !== "unstarted" && category !== "started") throw malformed("a ticket in another state than asked for");
   return {
     key: keyOf(identifier),
@@ -54,7 +78,7 @@ function toTicket(raw: RawQueueTicket): QueueTicket {
     category,
     priority: priorityNumber(priority),
     createdAtMs: createdAt,
-    dependsOn: dependencies(relations),
+    dependsOn,
   };
 }
 
@@ -67,20 +91,27 @@ export async function listQueue(
     agent.read("ListIssues", reader.listArguments(teams, { statusType: { $is: states } }, skip, limit, false, select));
 
   async function tickets() {
-    const found = new Map<string, QueueTicket>();
+    const found: RawQueueTicket[] = [];
+    const seen = new Set<string>();
+    let moved = false;
     let next: string | null = "0";
     for (let pages = 0; next !== null && pages < MAX_PAGES; pages += 1) {
-      const skip = Number(next);
-      const { issues, page } = decodeQueuePage(await list(["unstarted", "started"], skip, PAGE_SIZE, QUEUE_FIELDS));
+      // Linear gives no total. So a later page starts with the last ticket of the one before, and when anything else
+      // comes there, the list has moved and a ticket may have been left out.
+      const again = pages === 0 ? 0 : 1;
+      const skip = Number(next) - again;
+      const { issues, page } = decodeQueuePage(
+        await list(["unstarted", "started"], skip, PAGE_SIZE + again, QUEUE_FIELDS),
+      );
       next = reader.nextSkip(page, issues.length, skip);
-      for (const raw of issues.filter(reader.inScope)) {
-        const ticket = toTicket(raw);
-        // The list moved between two pages, so another ticket may have been left out.
-        if (found.has(ticket.key)) throw malformed("a ticket came twice");
-        found.set(ticket.key, ticket);
-      }
+      const fresh = issues.filter(({ identifier }) => !seen.has(identifier));
+      if (issues.length - fresh.length !== again || (again && fresh[0] === issues[0])) moved = true;
+      for (const { identifier } of fresh) seen.add(keyOf(identifier));
+      found.push(...fresh.filter(reader.inScope));
     }
-    return { tickets: [...found.values()], complete: next === null };
+    const waits = dependencies(found);
+    const tickets = found.map((raw) => toTicket(raw, waits.get(raw.identifier) ?? []));
+    return { tickets, complete: next === null && !moved };
   }
 
   async function backlog() {
@@ -89,6 +120,8 @@ export async function listQueue(
     return { count: issues.filter(reader.inScope).length, complete: next === null };
   }
 
-  const [queue, count] = await Promise.all([tickets(), backlog()]);
-  return { ...queue, backlog: count };
+  const reads = [tickets(), backlog()] as const;
+  // A caller may ask again once this ends, so no read may go on after another one has failed.
+  await Promise.allSettled(reads);
+  return { ...(await reads[0]), backlog: await reads[1] };
 }

@@ -29,7 +29,7 @@ export async function readQueue(reader: Pick<WorkSource, "listQueue">) {
       state: ticket.category,
       priority: PRIORITIES[ticket.priority],
       createdAt: Number.isFinite(ticket.createdAtMs) ? new Date(ticket.createdAtMs).toISOString() : undefined,
-      // An unknown dependency may still be open.
+      // An unknown one may still be open, and the work of a cancelled one was never done.
       ready: ticket.dependsOn.every(({ state }) => state === "closed"),
       dependsOn: ticket.dependsOn,
     })),

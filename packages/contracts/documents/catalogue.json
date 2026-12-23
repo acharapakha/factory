@@ -947,19 +947,19 @@
       "family": "intake",
       "name": "TicketList",
       "major": 1,
-      "digest": "sha256:00430d0dc80f691ebe8b87de7b3ffed080685413a1dc00d3ed8f8d4ee7a76c01"
+      "digest": "sha256:c15bff503d6be2e78d9816be37ddf8dc71514d96945da73530f313dcb7338e6a"
     },
     "urn:factory:intake:TicketQueue:1": {
       "family": "intake",
       "name": "TicketQueue",
       "major": 1,
-      "digest": "sha256:c3f9527a1d5ed6700b7d8aa1a623a0cf4d3481e15cecb319b611d904bdb5f216"
+      "digest": "sha256:f453469bba4e51d32d22e38926af0c1773c36b79eb4aed65d385cc3a608b04f7"
     },
     "urn:factory:intake:TicketQueueInput:1": {
       "family": "intake",
       "name": "TicketQueueInput",
       "major": 1,
-      "digest": "sha256:e1564152908680136f172dbf8483dbfc1b890285a2c130f40d02d2ee32c5b5a8"
+      "digest": "sha256:99df889a50b488986d027d9c042e11cbce2907c43b703e82b9f12debc253f9f2"
     },
     "urn:factory:inventory:ContractConsumer:1": {
       "family": "inventory",
@@ -6415,8 +6415,8 @@
       "status": 200,
       "inputSchemaId": "urn:factory:intake:TicketQueueInput:1",
       "outputSchemaId": "urn:factory:intake:TicketQueue:1",
-      "inputDigest": "sha256:e1564152908680136f172dbf8483dbfc1b890285a2c130f40d02d2ee32c5b5a8",
-      "outputDigest": "sha256:c3f9527a1d5ed6700b7d8aa1a623a0cf4d3481e15cecb319b611d904bdb5f216"
+      "inputDigest": "sha256:99df889a50b488986d027d9c042e11cbce2907c43b703e82b9f12debc253f9f2",
+      "outputDigest": "sha256:f453469bba4e51d32d22e38926af0c1773c36b79eb4aed65d385cc3a608b04f7"
     },
     {
       "operationId": "GetVersions",

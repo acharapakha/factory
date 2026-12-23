@@ -4,7 +4,8 @@ title: TicketQueue
 description: >-
   What a project's tracker last said about its open tickets. All callers share one answer. An old one stays, with its
   time, while the tracker can't be read. source is the name of the tracker, such as linear. It is absent when the
-  project has none that can be read.
+  project has none that can be read. refreshFrom is there when a refresh came too early after the last question. The
+  stored answer is then given, and a refresh asks again from that time on.
 type: object
 additionalProperties: false
 required: [projectId, asking]
@@ -14,6 +15,7 @@ properties:
   asking:
     description: Whether the tracker is being asked right now. Its answer comes with a later call.
     type: boolean
+  refreshFrom: { $ref: "urn:factory:common:Instant:1" }
   answer:
     description: The last answer and when it came. Absent when there was none since the service started.
     type: object

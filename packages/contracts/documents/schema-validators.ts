@@ -1900,6 +1900,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "ref",
   "reference",
   "refresh",
+  "refreshFrom",
   "refs",
   "refusal",
   "refused",

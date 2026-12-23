@@ -17,6 +17,10 @@
           {
             "key": "EX-9",
             "state": "unknown"
+          },
+          {
+            "key": "EX-8",
+            "state": "cancelled"
           }
         ]
       }

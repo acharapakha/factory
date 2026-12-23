@@ -82,6 +82,7 @@ export type StubFault =
   | "create_issue_leaks_access_token_on_post_commit_error"
   | "probe_issue_state_ignores_update_issue_target_id"
   | "queue_calls_every_dependency_open"
+  | "queue_calls_cancelled_closed"
   | "queue_shows_foreign_tickets";
 
 export interface StubOptions {
@@ -933,9 +934,12 @@ export async function openInMemoryWorkSource(
           const other = issues.get(issueId);
           if (type !== "blocks" || relatedIssueId !== issue.id || other === undefined) return [];
           const found = resolveStateInfo(other.teamId, other.stateId);
-          const closed = found.ok && ["completed", "canceled", "duplicate"].includes(found.value.category);
-          const isClosed = closed && !hasFault("queue_calls_every_dependency_open");
-          return [{ key: other.identifier, state: !found.ok ? "unknown" : isClosed ? "closed" : "open" }];
+          const states: Partial<Record<WorkflowStateCategory, QueueDependency["state"]>> = {
+            completed: hasFault("queue_calls_every_dependency_open") ? "open" : "closed",
+            canceled: hasFault("queue_calls_cancelled_closed") ? "closed" : "cancelled",
+            duplicate: "unknown",
+          };
+          return [{ key: other.identifier, state: found.ok ? (states[found.value.category] ?? "open") : "unknown" }];
         });
         const { identifier: key, title, priority, createdAtMs } = issue;
         tickets.push({

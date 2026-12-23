@@ -346,8 +346,12 @@ export interface IssuePage {
   readonly hasNextPage: boolean;
 }
 
-/** Whether a ticket that another one waits for is done. `"unknown"` when the tracker does not say, never a guess. */
-export type QueueDependencyState = "open" | "closed" | "unknown";
+/**
+ * Whether a ticket that another one waits for is done. `"cancelled"` is not done: its work never happened. A duplicate
+ * has the state of its original. `"unknown"` when the tracker does not say, or when it is unclear whether the other
+ * one waits at all, never a guess.
+ */
+export type QueueDependencyState = "open" | "closed" | "cancelled" | "unknown";
 
 /** A ticket that must be closed first. It can be in a team that is not allowed, so only its key and state are given. */
 export interface QueueDependency {
@@ -369,7 +373,7 @@ export interface QueueTicket {
   readonly dependsOn: readonly QueueDependency[];
 }
 
-/** What `listQueue` saw. A list or a count that is not complete says so, and is then a lower bound. */
+/** What `listQueue` saw. A list or a count that is cut, or that changed while it was read, says that it is not complete. */
 export interface WorkSourceQueue {
   readonly tickets: readonly QueueTicket[];
   readonly complete: boolean;

@@ -4,7 +4,7 @@ import type { ProjectId } from "../common/ProjectId.ts";
 import type { TicketList } from "../intake/TicketList.ts";
 
 /**
- * What a project's tracker last said about its open tickets. All callers share one answer. An old one stays, with its time, while the tracker can't be read. source is the name of the tracker, such as linear. It is absent when the project has none that can be read.
+ * What a project's tracker last said about its open tickets. All callers share one answer. An old one stays, with its time, while the tracker can't be read. source is the name of the tracker, such as linear. It is absent when the project has none that can be read. refreshFrom is there when a refresh came too early after the last question. The stored answer is then given, and a refresh asks again from that time on.
  */
 export interface TicketQueue {
   projectId: ProjectId;
@@ -13,6 +13,7 @@ export interface TicketQueue {
    * Whether the tracker is being asked right now. Its answer comes with a later call.
    */
   asking: boolean;
+  refreshFrom?: Instant;
   /**
    * The last answer and when it came. Absent when there was none since the service started.
    */

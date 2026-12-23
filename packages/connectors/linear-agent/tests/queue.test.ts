@@ -39,8 +39,8 @@ test("every page is read up to a limit, and a cut list or count says so", async 
 });
 
 // Why: a state that Linear leaves out or adds later must not make a ticket look ready.
-test("a dependency whose state is missing or new is unknown", async () => {
-  for (const given of ["null", '"paused"']) {
+test("a dependency whose state is missing or new, or that is a duplicate, is unknown", async () => {
+  for (const given of ["null", '"paused"', '"duplicate"']) {
     const { fake, source, issues } = open();
     const [issue] = issues;
     const blocker = fake.addIssue({ teamId: TEAM, title: "First", stateId: state("completed") });
@@ -69,16 +69,58 @@ test("an answer that contradicts itself or the question is refused", async () =>
   }
 });
 
-// Why: a ticket that moves between two pages can push another one out of the list unseen.
-test("a ticket that comes twice refuses the list", async () => {
-  const { fake, source, issues } = open(21);
-  const [first] = issues;
-  const last = issues.at(-1);
-  fake.tamper = ({ answer }) => ({
-    answer: rewrite(answer, `"identifier":"${last?.identifier}"`, `"identifier":"${first?.identifier}"`),
-  });
-  assert.deepEqual(await source.listQueue(), {
-    ok: false,
-    error: { kind: "malformed_payload", reason: "a ticket came twice" },
-  });
+// Why: a ticket that is closed or comes back between two pages can push another one out of the list unseen.
+test("a list that moves between two pages is not complete", async () => {
+  for (const change of ["closed", "came back"]) {
+    const { fake, source, issues } = open(22);
+    const [first] = issues;
+    assert.ok(first);
+    if (change === "came back") first.stateId = state("completed");
+    fake.tamper = ({ calledArgs, answer }) => {
+      if (JSON.stringify(calledArgs).includes('"skip":0') && JSON.stringify(calledArgs).includes("unstarted"))
+        first.stateId = state(change === "closed" ? "completed" : "unstarted");
+      return { answer };
+    };
+    const { tickets, complete } = await read(source);
+    assert.equal(complete, false, change);
+    assert.equal(new Set(tickets.map(({ key }) => key)).size, tickets.length);
+  }
+});
+
+// Why: each of these once made a ticket look ready although something open or unclear stands before it.
+test("a ticket waits for all that any ticket of the list says", async () => {
+  const cases: readonly (readonly [string, (answer: Json) => Json, string])[] = [
+    [
+      "closed only in the relation",
+      (answer) =>
+        rewrite(rewrite(answer, '"statusType":"unstarted"}}', '"statusType":"completed"}}'), '"blocks"', '"related"'),
+      "open",
+    ],
+    ["named only by the ticket before it", (answer) => rewrite(answer, '"blockedBy"', '"related"'), "open"],
+    [
+      "a relation with a new name",
+      (answer) => rewrite(rewrite(answer, '"blockedBy"', '"blocked_by"'), '"blocks"', '"related"'),
+      "unknown",
+    ],
+  ];
+  for (const [name, change, expected] of cases) {
+    const { fake, source, issues } = open(2);
+    const [first, second] = issues;
+    fake.relations.push({ source: first?.id ?? "", target: second?.id ?? "", type: "blocks" });
+    fake.tamper = ({ answer }) => ({ answer: change(answer) });
+    const { tickets } = await read(source);
+    assert.deepEqual(
+      tickets.map(({ dependsOn }) => dependsOn),
+      [[], [{ key: first?.identifier, state: expected }]],
+      name,
+    );
+  }
+});
+
+// Why: the next question would start while the rest of the last one still runs, and both would use the owner's plan.
+test("a failed look ends only when all its calls have ended", async () => {
+  const { fake, source } = open(45);
+  fake.tamper = ({ answer }) => ({ answer: JSON.stringify(answer).includes('"title"') ? answer : null });
+  assert.equal((await source.listQueue()).ok, false);
+  assert.equal(fake.commands.length, 4);
 });

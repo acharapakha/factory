@@ -24,15 +24,17 @@ export interface TicketList {
     priority: "urgent" | "high" | "medium" | "low" | "none";
     createdAt: Instant;
     /**
-     * Whether every ticket in dependsOn is closed. An unknown one is not.
+     * Whether every ticket in dependsOn is closed. A cancelled or unknown one is not.
      */
     ready: boolean;
     /**
+     * The tickets that must be closed first. cancelled means that the work never happened, so a person has to decide whether it is still needed.
+     *
      * @maxItems 100
      */
     dependsOn: {
       key: Id;
-      state: "open" | "closed" | "unknown";
+      state: "open" | "closed" | "cancelled" | "unknown";
     }[];
   }[];
   complete: boolean;

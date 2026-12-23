@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:8b8f3e7326b80c80015bf85c45660ee80934dcae4fccc5e8528b126bf860e6aa",
+    "http/v1/openapi.public.v1.json": "sha256:f744108db4ba0811868e4c10fa895c2eb7bcf27e885386899eeca17396abae32",
     "http/v1/openapi.instance.v1.json": "sha256:0482ed9d99c5b54130c75256dc0e0c117639330bf1a7e0124fcf4958d892e531",
-    "compat/v1/openapi.compat.v1.json": "sha256:1b67d9d90e84716d72e990498577cce3e61f6f7739eb6e8722bc8efaa6105c2b"
+    "compat/v1/openapi.compat.v1.json": "sha256:7111f2db012719182e8d91eded8d1be1ad924a944c0c2460738625a95aec1057"
   },
   "families": {
     "attach/v1": {
@@ -6474,7 +6474,7 @@
         },
         "urn:factory:intake:TicketList:1": {
           "name": "TicketList",
-          "digest": "sha256:9c38569f338ad79a7d0c3c6221bde607f0a65eee612ef2e65906ada98a398315",
+          "digest": "sha256:36c33c7e6b2b86bd9e948bf5f49a660fb55496d5931a798e9283c4074d9b889b",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:intake:TicketList:1",
@@ -6508,10 +6508,11 @@
                     "priority": { "type": "string", "enum": ["urgent", "high", "medium", "low", "none"] },
                     "createdAt": { "$ref": "urn:factory:common:Instant:1" },
                     "ready": {
-                      "description": "Whether every ticket in dependsOn is closed. An unknown one is not.",
+                      "description": "Whether every ticket in dependsOn is closed. A cancelled or unknown one is not.",
                       "type": "boolean"
                     },
                     "dependsOn": {
+                      "description": "The tickets that must be closed first. cancelled means that the work never happened, so a person has to decide whether it is still needed.",
                       "type": "array",
                       "maxItems": 100,
                       "items": {
@@ -6520,7 +6521,7 @@
                         "required": ["key", "state"],
                         "properties": {
                           "key": { "$ref": "urn:factory:common:Id:1" },
-                          "state": { "type": "string", "enum": ["open", "closed", "unknown"] }
+                          "state": { "type": "string", "enum": ["open", "closed", "cancelled", "unknown"] }
                         }
                       }
                     }
@@ -6543,12 +6544,12 @@
         },
         "urn:factory:intake:TicketQueue:1": {
           "name": "TicketQueue",
-          "digest": "sha256:ab9d94288bb58430c68c442aeeecdb0cc03cbc7cc4154728c9d485da8dc8c044",
+          "digest": "sha256:fe91b56edd0d756211b4d4ffca0997d3186eaf099ecbd3cba788ddbd620226f0",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:intake:TicketQueue:1",
             "title": "TicketQueue",
-            "description": "What a project's tracker last said about its open tickets. All callers share one answer. An old one stays, with its time, while the tracker can't be read. source is the name of the tracker, such as linear. It is absent when the project has none that can be read.",
+            "description": "What a project's tracker last said about its open tickets. All callers share one answer. An old one stays, with its time, while the tracker can't be read. source is the name of the tracker, such as linear. It is absent when the project has none that can be read. refreshFrom is there when a refresh came too early after the last question. The stored answer is then given, and a refresh asks again from that time on.",
             "type": "object",
             "additionalProperties": false,
             "required": ["projectId", "asking"],
@@ -6559,6 +6560,7 @@
                 "description": "Whether the tracker is being asked right now. Its answer comes with a later call.",
                 "type": "boolean"
               },
+              "refreshFrom": { "$ref": "urn:factory:common:Instant:1" },
               "answer": {
                 "description": "The last answer and when it came. Absent when there was none since the service started.",
                 "type": "object",
@@ -6584,12 +6586,12 @@
         },
         "urn:factory:intake:TicketQueueInput:1": {
           "name": "TicketQueueInput",
-          "digest": "sha256:e9075d13729ecd8be1043e74c1e987d8b8101bd6fdb07a154428e6ba37c56537",
+          "digest": "sha256:480776fdc9e1ee07fa895edd04b31564e0dc0acfe873b9675469b05d084281fd",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:intake:TicketQueueInput:1",
             "title": "TicketQueueInput",
-            "description": "Whether to ask the tracker again. when_old is the default and asks only when it was last asked ten minutes ago or more. now asks in any case, unless a question is already under way.",
+            "description": "Whether to ask the tracker again. when_old is the default and asks only when it was last asked ten minutes ago or more. now asks at once, unless a question is under way or the last one was asked less than a minute ago.",
             "type": "object",
             "additionalProperties": false,
             "properties": { "refresh": { "type": "string", "enum": ["when_old", "now"] } }
@@ -6746,7 +6748,11 @@
                   "priority": "high",
                   "createdAt": "2026-01-02T03:04:05.000Z",
                   "ready": false,
-                  "dependsOn": [{ "key": "EX-1", "state": "closed" }, { "key": "EX-9", "state": "unknown" }]
+                  "dependsOn": [
+                    { "key": "EX-1", "state": "closed" },
+                    { "key": "EX-9", "state": "unknown" },
+                    { "key": "EX-8", "state": "cancelled" }
+                  ]
                 }
               ],
               "complete": true,
@@ -6781,7 +6787,8 @@
                   "backlog": { "count": 50, "complete": false }
                 }
               },
-              "failure": { "at": "2026-01-02T05:04:05.000Z", "reason": "timeout" }
+              "failure": { "at": "2026-01-02T05:04:05.000Z", "reason": "timeout" },
+              "refreshFrom": "2026-01-02T05:05:05.000Z"
             }
           }
         ],

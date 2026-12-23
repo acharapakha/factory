@@ -47,11 +47,12 @@ test("a ticket is ready only when everything it waits for is known to be closed"
     ticket("EX-2", { dependsOn: after("closed", "closed") }),
     ticket("EX-3", { dependsOn: after("closed", "open") }),
     ticket("EX-4", { dependsOn: after("unknown") }),
+    ticket("EX-5", { dependsOn: after("closed", "cancelled") }),
   );
   assert(queue.ok);
   assert.deepEqual(
     queue.value.tickets.map(({ ready }) => ready),
-    [true, true, false, false],
+    [true, true, false, false, false],
   );
 });
 

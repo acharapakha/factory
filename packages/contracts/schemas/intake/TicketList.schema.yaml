@@ -30,9 +30,12 @@ properties:
         priority: { type: string, enum: [urgent, high, medium, low, none] }
         createdAt: { $ref: "urn:factory:common:Instant:1" }
         ready:
-          description: Whether every ticket in dependsOn is closed. An unknown one is not.
+          description: Whether every ticket in dependsOn is closed. A cancelled or unknown one is not.
           type: boolean
         dependsOn:
+          description: >-
+            The tickets that must be closed first. cancelled means that the work never happened, so a person has to
+            decide whether it is still needed.
           type: array
           maxItems: 100
           items:
@@ -41,7 +44,7 @@ properties:
             required: [key, state]
             properties:
               key: { $ref: "urn:factory:common:Id:1" }
-              state: { type: string, enum: [open, closed, unknown] }
+              state: { type: string, enum: [open, closed, cancelled, unknown] }
   complete: { type: boolean }
   backlog:
     description: Open tickets that nobody has marked as to do. There can be more than count unless complete is true.
