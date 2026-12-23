@@ -26,6 +26,12 @@ export const required = [
   "a reconnected bus serves only its verified account",
   "work in flight fails when the bus closes",
   "rotation ends the old credentials and cannot be undone by a stale retry",
+  "machine revisions and pointers commit together and policy stays project scoped",
+  "machine pointer guards reject invalid raw revisions",
+  "citation guards bind authority, evidence and replay independently",
+  "item facts rebuild the route, lineage and edge counts within each project",
+  "item writers serialize revisions and reject wait cycles",
+  "owner citations require the authenticated channel and list only local rows",
 ];
 
 export const unverified = [

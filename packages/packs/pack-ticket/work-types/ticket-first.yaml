@@ -1,0 +1,129 @@
+schemaVersion: 1
+description: >-
+  Implement a ticket and ship it. No second agent validates the work: the owner's approval and the repository's CI are
+  the only checks before the merge.
+definition:
+  schemaVersion: 1
+  # Shown wherever the item names its type, so nobody takes the work for validated.
+  typeId: ticket_without_validation
+  version: 0.1.0
+  initialStage: implement
+  stages:
+    - stageId: implement
+    - stageId: ship
+  edges:
+    - edgeId: impl_passed
+      from: implement
+      onOutcome: passed
+      to:
+        variant: stage
+        stageId: ship
+    - edgeId: impl_redesign
+      from: implement
+      onOutcome: systemic_redesign
+      to:
+        variant: terminate
+        outcomeId: escalated
+    - edgeId: impl_escalate
+      from: implement
+      onOutcome: escalated
+      to:
+        variant: terminate
+        outcomeId: escalated
+    - edgeId: ship_passed
+      from: ship
+      onOutcome: passed
+      to:
+        variant: terminate
+        outcomeId: delivered
+    # A run that starts again is not told what was wrong. So red CI, a base branch that moved or a missing commit end the
+    # item with that reason instead of sending it back to implement.
+    - edgeId: ship_ci_failed
+      from: ship
+      onOutcome: ship_condition_unmet
+      to:
+        variant: terminate
+        outcomeId: not_mergeable
+    - edgeId: ship_fix
+      from: ship
+      onOutcome: local_fix
+      to:
+        variant: terminate
+        outcomeId: not_mergeable
+    - edgeId: ship_rejected
+      from: ship
+      onOutcome: rejected
+      to:
+        variant: terminate
+        outcomeId: rejected
+    - edgeId: ship_escalate
+      from: ship
+      onOutcome: escalated
+      to:
+        variant: terminate
+        outcomeId: escalated
+  # Nothing is required here that the item workflow does not record. The gate reports the missing validation to the owner.
+  requiredOutputs: []
+  humanCheckpoints: []
+  permittedEffectClasses:
+    - git_push
+    - open_pr
+    - update_pr
+    - merge
+  completionPredicates: []
+  terminationOutcomes:
+    - outcomeId: delivered
+      successful: true
+    - outcomeId: rejected
+      successful: false
+    - outcomeId: not_mergeable
+      successful: false
+    - outcomeId: escalated
+      successful: false
+  linkedAdmissionRules: []
+  lineageRules:
+    maximumDepth: 3
+  limits:
+    maxTransitions: 2
+verificationLevel: minimal
+humanInteraction: gated
+# Without a validator no policy may ever merge this on its own.
+mergePolicy: human_only
+defaultBudget:
+  softTokenBudget: 500000
+  warnPercent:
+    - 50
+    - 100
+    - 200
+  maxDurationMs: 604800000
+workTypeSkills: []
+workTypeTools: []
+stageBindings:
+  - stageId: implement
+    primaryRole: lead
+    allowedDetourRoles: []
+    parallelism: single
+    gates: []
+    hostedCiPolicy: none
+    skills:
+      - implement
+      - tdd
+      - least-change
+      - state-modeling
+      - domain-boundaries
+    tools: []
+    permittedEffectClasses: []
+  - stageId: ship
+    primaryRole: lead
+    allowedDetourRoles: []
+    parallelism: single
+    gates:
+      - ship_gate
+    hostedCiPolicy: after_ship_approval
+    skills: []
+    tools: []
+    permittedEffectClasses:
+      - git_push
+      - open_pr
+      - update_pr
+      - merge

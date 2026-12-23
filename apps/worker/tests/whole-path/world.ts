@@ -1,13 +1,23 @@
 // What the factory would have stored, in memory. Every stand-in reads and writes this one state, so an ID or
 // digest that one activity gives and another does not know is refused here, and the test that caused it fails.
 
-import type { ApprovalScope, Digest, EffectProposal, Fence, LogicalTurn } from "@acharapakha/factory-contracts";
+import type {
+  ApprovalScope,
+  Digest,
+  EffectProposal,
+  Fence,
+  LogicalTurn,
+  StepDisposition,
+} from "@acharapakha/factory-contracts";
 import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
 import { ApplicationFailure } from "@temporalio/workflow";
 
 /** A whole Git commit ID made of one repeated character. */
 export const commit = (character: string): string => character.repeat(40);
+
+export const sameFence = (a: Fence, b: Fence): boolean =>
+  a.runId === b.runId && a.attemptId === b.attemptId && a.generation === b.generation;
 
 interface Recorded {
   readonly request: string;
@@ -57,6 +67,7 @@ export interface TurnRow {
   /** Sealed by the host when the turn ended. */
   journal?: { readonly ref: string; readonly digest: Digest; readonly head: string };
   checkpointId?: string;
+  outcome?: "continue" | "result";
 }
 
 export interface OperationRow {
@@ -99,18 +110,30 @@ export class World {
   readonly calls: ActivityName[] = [];
   /** Turns the host loses before one ends well. */
   losses = 0;
+  /** The profile's provider can't be used any more once a run was lost. */
+  providerGone = false;
+  /** Turns that end with a check-in due and no result, before one ends with a result. */
+  checkIns = 0;
+  /** Asks for the merge that find CI still running. */
+  ciPending = 1;
 
   readonly intakes = new Map<string, "received" | "admitted">();
   readonly items = new Map<string, ItemRow>();
-  readonly traversals = new Map<string, { readonly itemId: string; readonly runtimeManifestRef: string }>();
+  /** The item of each traversal. */
+  readonly traversals = new Map<string, string>();
   readonly sessions = new Map<string, Session>();
   readonly runs = new Map<string, RunRow>();
   readonly turns: TurnRow[] = [];
   /** The request that holds the one slot. */
   slot: string | null = null;
+  /** What the gate planned, by operation key. */
+  readonly plans = new Map<string, EffectProposal>();
   readonly operations = new Map<string, OperationRow>();
+  /** Every dispatch attempt with its one answer. */
+  readonly attempts = new Map<string, { readonly request: string; readonly answer: StepDisposition }>();
   readonly approvals = new Map<string, ApprovalRow>();
   readonly approvalAsked = new Events<ApprovalRow>();
+  readonly turnCommitted = new Events<TurnRow>();
   /** The fake code host: one repository with one branch besides main. */
   readonly codeHost: { main: string; branch: string | null; pullRequest: "none" | "open" | "merged" } = {
     main: commit("0"),
@@ -153,15 +176,15 @@ export class World {
   /** The item and traversal a scope names, which must belong together. */
   traversal(scope: { readonly itemId?: string; readonly traversalId?: string }): ItemRow {
     const { itemId, traversalId } = scope;
-    const traversal = this.known(this.traversals.get(traversalId ?? ""), `traversal ${traversalId}`);
-    this.must(traversal.itemId === itemId, `traversal ${traversalId} belongs to ${traversal.itemId}, not ${itemId}`);
+    const owner = this.known(this.traversals.get(traversalId ?? ""), `traversal ${traversalId}`);
+    this.must(owner === itemId, `traversal ${traversalId} belongs to ${owner}, not ${itemId}`);
     return this.item(itemId);
   }
 
   /** The run under its current fence. An older attempt is refused, as storage would. */
   live(fence: Fence): RunRow {
     const run = this.known(this.runs.get(fence.runId), `run ${fence.runId}`);
-    if (run.fence.attemptId !== fence.attemptId || run.fence.generation !== fence.generation) {
+    if (!sameFence(run.fence, fence)) {
       this.refuse(`run ${fence.runId}: ${fence.attemptId} is not its current attempt`, "attempt_superseded");
     }
     return run;
@@ -182,7 +205,7 @@ export class World {
     this.live(fence);
     const row = this.turn(turn);
     this.must(
-      row.state === "reserved" && row.fence.attemptId === fence.attemptId,
+      row.state === "reserved" && sameFence(row.fence, fence),
       `turn ${turn.logicalTurnSeq} is not reserved by ${fence.attemptId}`,
     );
     return row;

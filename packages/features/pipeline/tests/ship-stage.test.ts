@@ -1,0 +1,665 @@
+// The ship stage of WorkItemWorkflow, from its plan to the recorded merge. In a file and so a process of its own: the
+// SDK keeps memory for every worker, and one process has not enough for all tests of the workflow.
+
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+import type { ReleaseRevoked } from "@acharapakha/factory-contracts";
+import { ApplicationFailure } from "@temporalio/workflow";
+import type { WorkItemSnapshot } from "../src/workflows/index.ts";
+import type { Fakes } from "./contract-checks.ts";
+import {
+  ACCEPTED,
+  AT,
+  approvalScope,
+  DIGEST,
+  type Item,
+  Lab,
+  OTHER_DIGEST,
+  PROJECT,
+  SHIP,
+  STEP_DIGESTS,
+  shipPlan,
+  shippedType,
+  stage,
+  targetOf,
+  task,
+} from "./harness.ts";
+
+const running = (count: number) => (state: WorkItemSnapshot) => state.heldTurnSlots === count;
+const approvalPending = (state: WorkItemSnapshot) => state.approval?.state === "pending";
+
+const revocation: ReleaseRevoked = {
+  revocationId: "revo-1",
+  componentDigest: DIGEST,
+  scope: { projectId: PROJECT },
+  effectiveAt: AT,
+  affectedManifestRefs: ["rt-1"],
+};
+
+describe("the ship stage", () => {
+  let lab: Lab;
+  before(async () => {
+    lab = await Lab.open();
+  });
+  after(() => lab.env.teardown());
+
+  const stagePlans = { build: stage(task("t1")), ship: SHIP };
+
+  // Why: the whole path to delivery: only the matching approval opens dispatch, each step is probed, and the
+  // acceptance is stored. The waits before it prove what does not count as an approval.
+  test("delivers after the matching approval, one probe a step and a stored acceptance", async () => {
+    await lab.item({ stagePlans }, {}, async (item) => {
+      await item.until("approval pending", approvalPending);
+      await item.resolveApproval("approved", { approvalId: "appr-other" });
+      await item.resolveApproval("approved", { scopeDigest: OTHER_DIGEST });
+      await assert.rejects(item.command({ variant: "approve", approvalId: "appr-1" }));
+      await item.sleep("2 days");
+      const waiting = await item.state();
+      assert.equal(waiting.approval?.state, "pending");
+      assert.equal(waiting.heldTurnSlots, 0);
+      assert.equal(item.inputs("effect.dispatch.v1").length, 0);
+      await item.resolveApproval("approved");
+      assert.equal((await item.result()).item.tag, "closed");
+      const effects = item.calls.map(({ name }) => name).filter((name) => /^(effect|gate|approval)\./.test(name));
+      assert.deepEqual(effects, [
+        "gate.planShip.v1",
+        "effect.propose.v1",
+        "gate.assess.v1",
+        "approval.request.v1",
+        "effect.dispatch.v1",
+        "effect.probe.v1",
+        "effect.dispatch.v1",
+        "effect.probe.v1",
+        "effect.dispatch.v1",
+        "effect.probe.v1",
+        "gate.recordAccepted.v1",
+      ]);
+      const approvals = (item.inputs("effect.dispatch.v1") as { approval: unknown }[]).map((d) => d.approval);
+      const digests = Object.values(STEP_DIGESTS);
+      assert.deepEqual(
+        approvals,
+        digests.map((stepScopeDigest) => ({ approvalId: "appr-1", stepScopeDigest })),
+      );
+    });
+  });
+
+  // Why: when the base moves the approval is void; the gate must be asked again and only the new one counts.
+  test("a void before dispatch goes back to the gate with the old approval named", async () => {
+    await lab.item({ stagePlans }, {}, async (item) => {
+      await item.until("approval pending", approvalPending);
+      await item.resolveApproval("voided", { voidCause: "target_changed" });
+      await item.until("next approval", ({ approval }) => approval?.approvalId === "appr-1-next");
+      await item.resolveApproval("approved");
+      assert.equal(item.inputs("effect.dispatch.v1").length, 0);
+      await item.resolveApproval("approved", { approvalId: "appr-1-next" });
+      assert.equal((await item.result()).item.tag, "closed");
+    });
+  });
+
+  // Why: a gate assessed on a revoked runtime proves nothing. Its approval must not ship the item.
+  test("a revocation while the owner decides drops the approval and asks again", async () => {
+    const stages = { ship: SHIP };
+    await lab.item({ stagePlans: stages }, {}, async (item) => {
+      await item.until("approval pending", approvalPending);
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      await item.until("asked again", ({ approval }) => approval?.approvalId === "appr-1-next");
+      assert.equal(item.inputs("releases.resolveRuntime.v1").length, 2);
+      await item.resolveApproval("approved");
+      assert.equal((await item.state()).approval?.state, "pending");
+      await item.resolveApproval("approved", { approvalId: "appr-1-next" });
+      assert.equal((await item.result()).item.tag, "closed");
+    });
+  });
+
+  // Why: the contract only bars the last approval. An older void one must not come back to life either.
+  test("an approval that was void once is never asked for again", async () => {
+    const ids = ["appr-1", "appr-2", "appr-1"];
+    const assess = async () =>
+      ({
+        variant: "owner_required",
+        assessmentRef: "assess-1",
+        reasons: ["one_way_door"],
+        approvalScope: approvalScope(ids.shift() ?? "appr-9"),
+      }) as const;
+    await lab.item({ stagePlans: { ship: SHIP } }, { "gate.assess.v1": assess as never }, async (item) => {
+      for (const approvalId of ["appr-1", "appr-2"]) {
+        await item.until("pending", ({ approval }) => approval?.approvalId === approvalId);
+        await item.resolveApproval("voided", { approvalId, voidCause: "target_changed" });
+      }
+      assert.equal((await item.result()).lastEscalation, "approval_reused");
+    });
+  });
+
+  /**
+   * A repository with its broker and gate. A test commits to it and moves its base; `ci` is what each ask for the
+   * merge finds, the last one for good. An attempt has one answer, `lose` drops that many answers of a step.
+   */
+  const codeHost = (ci: readonly ("pending" | "green" | "red")[], lose: Record<string, number> = {}) => {
+    const host = { head: 1, base: 1, sent: [] as string[], checks: [...ci], lose };
+    const answers = new Map<string, "observed" | "proposed" | "denied">();
+    const approvals = new Map<string, string>();
+    const denied = new Map<string, "ci_failed" | "head_moved">();
+    let probes = 0;
+    const plannedOn = () => (host.base === 1 ? `${host.head}` : `${host.head}.${host.base}`);
+    const merge = (operationKey: string) => {
+      if (operationKey !== `op-key-${plannedOn()}`) {
+        denied.set(operationKey, "head_moved");
+        return "denied";
+      }
+      const check = host.checks.length > 1 ? host.checks.shift() : host.checks[0];
+      if (check === "red") denied.set(operationKey, "ci_failed");
+      return check === "pending" ? "proposed" : check === "red" ? "denied" : "observed";
+    };
+    const fakes: Fakes = {
+      "gate.planShip.v1": async (request) => shipPlan(request, plannedOn()),
+      "approval.request.v1": async (request) => {
+        assert.ok(request.variant === "open");
+        const { approvalId, scopeDigest, steps } = request.approvalScope;
+        approvals.set(approvalId, steps[0]?.operationKey ?? "");
+        return { approvalId, scopeDigest, state: "pending" };
+      },
+      "effect.dispatch.v1": async ({ operationId, operationKey, stepId, dispatchAttemptId, approval }) => {
+        let receiptState = answers.get(dispatchAttemptId);
+        if (receiptState === undefined) {
+          const covered = approval?.stepScopeDigest === STEP_DIGESTS[stepId];
+          if (!approval || !covered || approvals.get(approval.approvalId) !== operationKey) receiptState = "denied";
+          else receiptState = stepId === "merge" ? merge(operationKey) : "observed";
+          if (receiptState === "observed") host.sent.push(`${operationKey} ${stepId}`);
+          answers.set(dispatchAttemptId, receiptState);
+        }
+        if ((host.lose[stepId] ?? 0) > 0) {
+          host.lose[stepId] = (host.lose[stepId] ?? 0) - 1;
+          throw new Error("connection lost");
+        }
+        return { operationId, stepId, receiptState, observationRefs: [] };
+      },
+      "effect.probe.v1": async ({ stepId }) => {
+        probes += 1;
+        assert.ok(
+          host.sent.some((sent) => sent.endsWith(` ${stepId}`)),
+          "only a sent step is probed",
+        );
+        return { variant: "present_matching", targetRef: targetOf(stepId), evidenceRef: `ev-${probes}` };
+      },
+      "gate.assess.v1": async ({ operationKey, previousApprovalId }) => {
+        const assessmentRef = `assess-${operationKey}`;
+        const reasonCode = denied.get(operationKey);
+        if (reasonCode !== undefined) return { variant: "failed", assessmentRef, reasonCode } as const;
+        const approvalId = previousApprovalId ? `${previousApprovalId}-next` : operationKey.replace("op-key", "appr");
+        const scope = approvalScope(approvalId, undefined, operationKey);
+        return { variant: "owner_required", assessmentRef, reasons: ["evidence_missing"], approvalScope: scope };
+      },
+    };
+    return { host, fakes };
+  };
+  const awaitingCi = ({ shipPhase }: WorkItemSnapshot) => shipPhase === "awaiting_ci";
+  const approve = async (item: Item, approvalId: string) => {
+    await item.until(`${approvalId} pending`, (s) => approvalPending(s) && s.approval?.approvalId === approvalId);
+    await item.resolveApproval("approved", { approvalId });
+  };
+  const PREPARED = ["op-key-1 push", "op-key-1 pr"];
+  const MERGED = [...PREPARED, "op-key-1 merge"];
+
+  // Why: a lost answer says nothing about the step. Asking with the same attempt ID gets the recorded answer; a new
+  // ID could send twice, and a probe of a merge that waits for CI would never find anything.
+  test("a dispatch whose answer is lost is asked again as the same attempt", async () => {
+    const { host, fakes } = codeHost(["pending", "green"], { push: 1, merge: 2 });
+    await lab.item({ stagePlans }, fakes, async (item) => {
+      await approve(item, "appr-1");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.deepEqual(host.sent, MERGED);
+      const asks = item.inputs("effect.dispatch.v1") as { stepId: string; dispatchAttemptId: string }[];
+      const attempts = (stepId: string) =>
+        asks.filter((ask) => ask.stepId === stepId).map(({ dispatchAttemptId }) => dispatchAttemptId);
+      assert.deepEqual([attempts("push").length, new Set(attempts("push")).size], [2, 1]);
+      assert.deepEqual([attempts("merge").length, new Set(attempts("merge")).size], [4, 2]);
+    });
+  });
+
+  // Why: an unclear step is settled only by evidence. A probe answer that got lost must not make the next one useless,
+  // so the reconciliation names the evidence that did arrive.
+  test("an unclear step is reconciled with the evidence that arrived, after lost and empty probes", async () => {
+    const { host, fakes } = codeHost(["green"]);
+    const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
+    assert.ok(dispatch && probe);
+    let probed = 0;
+    const unclear: Fakes = {
+      ...fakes,
+      "effect.dispatch.v1": async (request) => {
+        const answer = await dispatch(request);
+        return request.stepId === "push" ? { ...answer, receiptState: "uncertain" } : answer;
+      },
+      "effect.probe.v1": async (request) => {
+        const answer = await probe(request);
+        probed += 1;
+        if (probed === 1) return { code: "unavailable", retryable: true };
+        if (probed < 8) throw new Error("connection lost");
+        return answer;
+      },
+    };
+    await lab.item({ stagePlans }, unclear, async (item) => {
+      await approve(item, "appr-1");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.deepEqual(host.sent, MERGED);
+      const evidence = (item.inputs("effect.reconcile.v1") as { probeEvidenceRef: string }[]).map(
+        ({ probeEvidenceRef }) => probeEvidenceRef,
+      );
+      assert.deepEqual(evidence, ["ev-8"]);
+    });
+  });
+
+  // Why: CI starts only once the pull request is open. Its wait must neither end the item nor send anything twice,
+  // also when the approval is reported again meanwhile, and the owner must see what is waited for and how long.
+  test("the merge waits for CI under the same approval and is sent once", async () => {
+    const { host, fakes } = codeHost(["pending", "pending", "pending", "green"]);
+    await lab.item({ stagePlans }, fakes, async (item) => {
+      await approve(item, "appr-1");
+      const { ciWaitUntil } = await item.until("waiting for CI", awaitingCi);
+      const now = await item.now();
+      assert.ok(ciWaitUntil !== null && ciWaitUntil > now && ciWaitUntil <= now + 2 * 60 * 60_000);
+      await item.resolveApproval("approved");
+      await item.resolveApproval("approved");
+      await item.resolveApproval("denied");
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.deepEqual(host.sent, MERGED);
+      const asks = item.inputs("effect.dispatch.v1") as { dispatchAttemptId: string }[];
+      assert.equal(new Set(asks.map(({ dispatchAttemptId }) => dispatchAttemptId)).size, 6);
+      assert.equal(item.inputs("approval.request.v1").length, 1);
+      assert.equal((await item.state()).ciWaitUntil, null);
+    });
+  });
+
+  // Why: a work type may send the item back to work. The old approval must then ship nothing: the new commit is
+  // planned under a new key and approved again.
+  test("after red CI a new commit needs a new approval", async () => {
+    const { host, fakes } = codeHost(["pending", "red", "green"]);
+    const held = { build: stage(task("t1", "held")), ship: SHIP };
+    await lab.item({ stagePlans: held }, fakes, async (item) => {
+      await item.until("building", running(1));
+      await item.finishRun("t1");
+      await approve(item, "appr-1");
+      await item.until("waiting for CI", awaitingCi);
+      await item.sleep("1 minute");
+      await item.until("building again", running(1));
+      host.head = 2;
+      await item.finishRun("t1");
+      await item.until("asked again", (s) => approvalPending(s) && s.approval?.approvalId === "appr-2");
+      await item.resolveApproval("approved");
+      assert.deepEqual(host.sent, PREPARED);
+      await item.resolveApproval("approved", { approvalId: "appr-2" });
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.deepEqual(host.sent, [...PREPARED, "op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
+    });
+  });
+
+  // Why: the same commit on another base is another merge, so the approval of the first must not carry it.
+  test("a base that moved before anything was sent needs a new operation and approval", async () => {
+    const { host, fakes } = codeHost(["green"]);
+    await lab.item({ stagePlans }, fakes, async (item) => {
+      await item.until("approval pending", approvalPending);
+      host.base = 2;
+      await item.resolveApproval("voided", { voidCause: "target_changed" });
+      await item.until("asked again", (s) => approvalPending(s) && s.approval?.approvalId === "appr-1.2");
+      await item.resolveApproval("approved");
+      assert.deepEqual(host.sent, []);
+      await item.resolveApproval("approved", { approvalId: "appr-1.2" });
+      assert.equal((await item.result()).item.tag, "closed");
+      assert.deepEqual(host.sent, ["op-key-1.2 push", "op-key-1.2 pr", "op-key-1.2 merge"]);
+    });
+  });
+
+  // Why: this is the type real tickets run with. Whatever makes the approved change unfit must end the item with
+  // that exact reason, never merge, and never start a run that isn't told what was wrong.
+  describe("the shipped type without a validator", () => {
+    const { entry, stagePlans } = shippedType("ticket-first");
+    const given = { stagePlans, workDefinition: entry.definition };
+    const endsWith = async (item: Item, reason: string) => {
+      const { item: end, lastEscalation } = await item.result();
+      assert.partialDeepStrictEqual(end, { tag: "failed", reasonRef: reason });
+      assert.equal(lastEscalation, reason);
+      assert.equal((await item.runStarts()).length, 1);
+    };
+
+    test("ships after approval and green CI", async () => {
+      const { host, fakes } = codeHost(["pending", "green"]);
+      await lab.item(given, fakes, async (item) => {
+        await approve(item, "appr-1");
+        assert.equal((await item.result()).item.tag, "closed");
+        assert.deepEqual(host.sent, MERGED);
+      });
+    });
+
+    for (const [name, ci, reason] of [
+      ["red CI", ["pending", "red"], "ci_failed"],
+      ["CI that never ends", ["pending"], "ci_wait_exhausted"],
+    ] as const) {
+      test(`${name} ends it unmerged`, async () => {
+        const { host, fakes } = codeHost(ci);
+        await lab.item(given, fakes, async (item) => {
+          await approve(item, "appr-1");
+          await endsWith(item, reason);
+          assert.deepEqual(host.sent, PREPARED);
+          // Two steps, then the merge asked for at once and every minute, but not at the limit itself.
+          if (reason === "ci_wait_exhausted") assert.equal(item.inputs("effect.dispatch.v1").length, 122);
+        });
+      });
+    }
+
+    for (const reported of [false, true]) {
+      test(`a base branch that moved ends it unmerged, ${reported ? "at once when reported" : "at the next ask"}`, async () => {
+        const { host, fakes } = codeHost(["pending", "green"]);
+        await lab.item(given, fakes, async (item) => {
+          await approve(item, "appr-1");
+          await item.until("waiting for CI", awaitingCi);
+          host.base = 2;
+          if (reported) {
+            await item.resolveApproval("voided", { voidCause: "target_changed" });
+            // `until` lets no timer fire, so the void alone ended the wait.
+            await item.until("over", (s) => s.item.tag === "failed");
+          }
+          await endsWith(item, "head_moved");
+          assert.deepEqual(host.sent, PREPARED);
+        });
+      });
+    }
+
+    test("without a commit no approval is asked for", async () => {
+      const none = () => Promise.reject(ApplicationFailure.create({ message: "no head", type: "stale_revision" }));
+      await lab.item(given, { "gate.planShip.v1": none }, async (item) => {
+        await endsWith(item, "nothing_to_ship");
+        assert.equal(item.inputs("gate.planShip.v1").length, 1);
+        assert.equal(item.inputs("approval.request.v1").length, 0);
+      });
+    });
+  });
+
+  // Why: whoever takes the approval back during the wait must be obeyed at once, before the next ask.
+  for (const end of ["void", "cancel"] as const) {
+    test(`a ${end} during the wait for CI ends it at once`, async () => {
+      const { host, fakes } = codeHost(["pending", "green"]);
+      await lab.item({ stagePlans }, fakes, async (item) => {
+        await approve(item, "appr-1");
+        await item.until("waiting for CI", awaitingCi);
+        if (end === "cancel") await item.command({ variant: "cancel" });
+        else await item.resolveApproval("voided", { voidCause: "revoked" });
+        const over = end === "cancel" ? "cancelled" : "failed";
+        await item.until("over", (s) => s.item.tag === over);
+        const reason = end === "cancel" ? "cancelled_with_ship_operation_in_progress" : "approval_lost_midway";
+        assert.equal((await item.result()).lastEscalation, reason);
+        assert.deepEqual(host.sent, PREPARED);
+      });
+    });
+  }
+
+  // Why: a step that was sent may have changed the repository. A cancel must not close the item before that is known
+  // and a merge is recorded, and nothing further may be sent.
+  for (const [stepId, reason, sent] of [
+    ["push", "cancelled_with_ship_operation_in_progress", ["op-key-1 push"]],
+    ["merge", "cancelled_after_merge", MERGED],
+  ] as const) {
+    test(`a cancel while the ${stepId} is being sent waits for its proof`, async () => {
+      const { host, fakes } = codeHost(["green"]);
+      const { "effect.dispatch.v1": dispatch, "effect.probe.v1": probe } = fakes;
+      assert.ok(dispatch && probe);
+      const sending = Promise.withResolvers<void>();
+      const answered = Promise.withResolvers<void>();
+      let probes = 0;
+      const slow: Fakes = {
+        ...fakes,
+        "effect.dispatch.v1": async (request) => {
+          const answer = await dispatch(request);
+          if (request.stepId !== stepId) return answer;
+          sending.resolve();
+          await answered.promise;
+          return answer;
+        },
+        "effect.probe.v1": async (request) => {
+          if (request.stepId === stepId) probes += 1;
+          return request.stepId === stepId && probes === 1 ? { code: "unavailable", retryable: true } : probe(request);
+        },
+      };
+      await lab.item({ stagePlans }, slow, async (item) => {
+        await approve(item, "appr-1");
+        await sending.promise;
+        const key = crypto.randomUUID();
+        const cancelled = item.command({ variant: "cancel" }, key);
+        await item.until("cancel accepted", ({ commands }) => Object.hasOwn(commands, key));
+        answered.resolve();
+        await cancelled;
+        const { item: end, lastEscalation } = await item.result();
+        assert.deepEqual([end.tag, lastEscalation], ["cancelled", reason]);
+        assert.deepEqual(host.sent, sent);
+        assert.equal(probes, 2);
+        assert.equal(item.inputs("gate.recordAccepted.v1").length, stepId === "merge" ? 1 : 0);
+      });
+    });
+  }
+
+  // Why: a pause must hold the merge back even when CI turns green meanwhile. A resume lets it go on, but not past
+  // the limit of the wait: by then nobody may expect a merge any more.
+  for (const [length, end, sent] of [
+    ["10 minutes", null, MERGED],
+    ["3 hours", "ci_wait_exhausted", PREPARED],
+  ] as const) {
+    test(`a pause of ${length} during the wait for CI ${end === null ? "holds the merge" : "ends in no merge"}`, async () => {
+      const { host, fakes } = codeHost(["pending", "green"]);
+      await lab.item({ stagePlans }, fakes, async (item) => {
+        await approve(item, "appr-1");
+        await item.until("waiting for CI", awaitingCi);
+        await item.command({ variant: "pause" });
+        await item.sleep(length);
+        assert.deepEqual(host.sent, PREPARED);
+        await item.command({ variant: "resume" });
+        assert.equal((await item.result()).lastEscalation, end);
+        assert.deepEqual(host.sent, sent);
+      });
+    });
+  }
+
+  // Why: the owner who paused must see at once that the change can no longer be merged, not only after the resume.
+  test("a void while paused is noticed at once", async () => {
+    const { host, fakes } = codeHost(["pending", "green"]);
+    await lab.item({ stagePlans }, fakes, async (item) => {
+      await approve(item, "appr-1");
+      await item.until("waiting for CI", awaitingCi);
+      await item.command({ variant: "pause" });
+      await item.resolveApproval("voided", { voidCause: "revoked" });
+      const { item: paused } = await item.until("noticed", ({ shipPhase }) => shipPhase === "escalated");
+      assert.equal(paused.tag, "paused");
+      await item.command({ variant: "resume" });
+      assert.equal((await item.result()).lastEscalation, "approval_lost_midway");
+      assert.deepEqual(host.sent, PREPARED);
+    });
+  });
+
+  // Why: each revoked approval is asked for anew, which must not go on for ever and grow the history without end.
+  test("an approval revoked again and again stops the item", async () => {
+    await lab.item({ stagePlans: { ship: SHIP } }, {}, async (item) => {
+      for (let asked = 1; asked <= 20; asked += 1) {
+        const { approval } = await item.until(
+          `approval ${asked}`,
+          (s) => approvalPending(s) && s.usedApprovals.length === asked,
+        );
+        await item.resolveApproval("voided", { approvalId: approval?.approvalId ?? "", voidCause: "revoked" });
+      }
+      assert.equal((await item.result()).lastEscalation, "approvals_exhausted");
+      assert.equal(item.inputs("approval.request.v1").length, 20);
+    });
+  });
+
+  // Why: an item that continued before a field existed must go on, not wait on the missing field.
+  test("a state carried on without the newer fields still ships", async (t) => {
+    const { host, fakes } = codeHost(["green"]);
+    const given = { stagePlans: { build: stage(task("t1")), check: stage(task("t2")), ship: SHIP } };
+    // Its own server: the shared one can stop skipping time after a run continued as new.
+    const own = await Lab.open();
+    t.after(() => own.env.teardown());
+    await own.item({ ...given, historySoftLimit: 1 }, fakes, async (item) => {
+      await item.until("approval pending", approvalPending);
+      await item.command({ variant: "cancel" });
+      await item.result();
+      const shipped = item.continueAgain((state) => {
+        for (const field of ["shipPhase", "ciWaitUntil", "unfinishable", "releasedCheckIns"]) delete state[field];
+      });
+      await item.until("asked by the second one", (s) => approvalPending(s) && s.item.tag === "running");
+      await item.resolveApproval("approved");
+      assert.equal((await shipped).item.tag, "closed");
+      assert.deepEqual(host.sent, MERGED);
+    });
+  });
+
+  // Why: a no, or no answer in time, must end the item without anything having left the factory.
+  for (const [state, reason] of [
+    ["denied", "rejected"],
+    ["expired", "approval_expired"],
+  ] as const) {
+    test(`an approval that is ${state} ships nothing`, async () => {
+      await lab.item({ stagePlans }, {}, async (item) => {
+        await item.until("approval pending", approvalPending);
+        await item.resolveApproval(state);
+        await item.resolveApproval("approved");
+        const { item: end, lastEscalation } = await item.result();
+        assert.deepEqual([end.tag, lastEscalation], ["failed", reason]);
+        assert.equal(item.inputs("effect.dispatch.v1").length, 0);
+      });
+    });
+  }
+
+  // Why: a plan that is refused or cannot be carried out must stop the item before anything is proposed.
+  const badPlans: readonly { name: string; plan: NonNullable<Fakes["gate.planShip.v1"]>; reason: string }[] = [
+    {
+      name: "is refused",
+      plan: () => Promise.reject(ApplicationFailure.nonRetryable("no", "access_denied")),
+      reason: "ship_not_planned",
+    },
+    {
+      name: "has an effect the type does not permit",
+      plan: async (request) => {
+        const { proposal, mergeStepId } = shipPlan(request);
+        return { proposal: { ...proposal, effectClass: "deploy" }, mergeStepId };
+      },
+      reason: "ship_plan_effect_not_permitted",
+    },
+  ];
+  for (const { name, plan, reason } of badPlans) {
+    test(`a plan that ${name} stops the item`, async () => {
+      await lab.item({ stagePlans }, { "gate.planShip.v1": plan }, async (item) => {
+        const { item: end, lastEscalation } = await item.result();
+        assert.deepEqual([end.tag, lastEscalation], ["failed", reason]);
+        assert.equal(item.inputs("effect.propose.v1").length, 0);
+      });
+    });
+  }
+
+  // Why: each piece of proof is needed. Without any one of them the item must fail with its reason, not deliver.
+  const missing: readonly { name: string; fakes: Fakes; reason: string }[] = [
+    {
+      name: "the gate passes without an owner",
+      fakes: { "gate.assess.v1": async () => ({ variant: "passed", assessmentRef: "assess-1" }) as const },
+      reason: "no_approval",
+    },
+    {
+      name: "the broker denies the dispatch",
+      fakes: {
+        "effect.dispatch.v1": async ({ operationId, stepId }) => ({
+          operationId,
+          stepId,
+          receiptState: "denied",
+          observationRefs: [],
+        }),
+      },
+      reason: "operation_refused",
+    },
+    {
+      name: "a step before the merge is said to wait for CI",
+      fakes: {
+        "effect.dispatch.v1": async ({ operationId, stepId }) => ({
+          operationId,
+          stepId,
+          receiptState: "proposed",
+          observationRefs: [],
+        }),
+      },
+      reason: "dispatch_answer_proposed",
+    },
+    {
+      name: "the broker never answers",
+      fakes: { "effect.dispatch.v1": async () => Promise.reject(new Error("connection lost")) },
+      reason: "dispatch_unanswered",
+    },
+    {
+      name: "the broker refuses the call",
+      fakes: {
+        "effect.dispatch.v1": async () => Promise.reject(ApplicationFailure.create({ type: "access_denied" })),
+      },
+      reason: "dispatch_access_denied",
+    },
+    {
+      name: "the probe finds something else",
+      fakes: {
+        "effect.probe.v1": async () =>
+          ({ variant: "present_conflicting", targetRef: targetOf("push"), differenceRef: "diff-1" }) as const,
+      },
+      reason: "operation_needs_owner",
+    },
+    {
+      name: "the probe proves another target",
+      fakes: {
+        "effect.probe.v1": async () => ({ variant: "present_matching", targetRef: "tgt-2", evidenceRef: "ev-1" }),
+      },
+      reason: "operation_needs_owner",
+    },
+    {
+      name: "the reconciliation is of another step",
+      fakes: {
+        "effect.dispatch.v1": async ({ operationId, stepId }) => ({
+          operationId,
+          stepId,
+          receiptState: "uncertain",
+          observationRefs: [],
+        }),
+        "effect.reconcile.v1": async ({ operationId }) => ({
+          operationId,
+          stepId: "other",
+          receiptState: "verified",
+          observationRefs: [],
+          completionEvidenceRef: "ev-probe",
+        }),
+      },
+      reason: "operation_needs_owner",
+    },
+    {
+      name: "the acceptance is not stored",
+      fakes: {
+        // An answer that breaks its contract is a failed call.
+        "gate.recordAccepted.v1": async () => ({}) as never,
+      },
+      reason: "acceptance_not_recorded",
+    },
+    {
+      name: "the stored acceptance is of another approval",
+      fakes: {
+        "gate.recordAccepted.v1": async () => ({ ...ACCEPTED, integrityDecisionRef: "appr-0" }),
+      },
+      reason: "acceptance_not_recorded",
+    },
+  ];
+  for (const { name, fakes, reason } of missing) {
+    test(`does not deliver when ${name}`, async () => {
+      await lab.item({ stagePlans }, fakes, async (item) => {
+        if (reason !== "no_approval") {
+          await item.until("approval pending", approvalPending);
+          await item.resolveApproval("approved");
+        }
+        const { item: end, lastEscalation } = await item.result();
+        assert.equal(end.tag, "failed");
+        assert.equal(lastEscalation, reason);
+        // A step nobody knows to be sent is not probed, and its request keeps its attempt ID.
+        if (reason.startsWith("dispatch_")) assert.equal(item.inputs("effect.probe.v1").length, 0);
+        const asks = item.inputs("effect.dispatch.v1");
+        if (reason === "dispatch_unanswered") assert.deepEqual(asks, Array(5).fill(asks[0]));
+        if (reason === "dispatch_access_denied") assert.equal(asks.length, 1);
+      });
+    });
+  }
+});

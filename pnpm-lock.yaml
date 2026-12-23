@@ -231,6 +231,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/platform-db
 
+  apps/proxy: {}
+
   apps/runner:
     dependencies:
       '@acharapakha/factory-contracts':
@@ -258,6 +260,9 @@ importers:
       '@temporalio/testing':
         specifier: ^1.28.0
         version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
 
   packages/connectors:
     dependencies:
@@ -336,6 +341,9 @@ importers:
       '@acharapakha/factory-platform':
         specifier: workspace:*
         version: link:../platform
+      '@acharapakha/factory-platform-db':
+        specifier: workspace:*
+        version: link:../platform-db
       '@acharapakha/factory-ports':
         specifier: workspace:*
         version: link:../ports
@@ -358,6 +366,9 @@ importers:
       '@temporalio/worker':
         specifier: ^1.28.0
         version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
 
   packages/packs: {}
 
