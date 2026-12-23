@@ -41,12 +41,19 @@ test("the service stops and names the setting its tool server or its runner addr
 });
 
 // Why: without its database the service would refuse the owner's every command, and nobody would know why.
-test("the service stops when the database it was given can't be used", () => {
+test("the service stops when the database it was given can't be used", (t) => {
   assert.deepEqual(start({ PGHOST: "127.0.0.1", FACTORY_SECRETS_ROOT: "/missing" }), [
     1,
     "",
     "API stopped. The database credential is not available\n",
   ]);
+  // With the credential there, the next thing that is missing is named.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-mcp-")));
+  t.after(() => rmSync(root, { recursive: true }));
+  mkdirSync(join(root, "postgres"), { mode: 0o700 });
+  writeFileSync(join(root, "postgres/factory_app"), "password", { mode: 0o600 });
+  const [status, , said] = start({ PGHOST: "127.0.0.1", FACTORY_SECRETS_ROOT: root });
+  assert.deepEqual([status, said], [1, "API stopped. The logins in FACTORY_LOGIN_ROOT can't be read\n"]);
 });
 
 // Why: a tool server left running behind a failed start would keep its database connections and answer agents.

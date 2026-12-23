@@ -16,11 +16,12 @@ const servingBuild = "api";
  */
 export async function openItems(env: NodeJS.ProcessEnv, tracker: OpenTracker) {
   if (env.PGHOST === undefined) return undefined;
+  const login = await databaseLogin(env);
   const owner = await logins.owner().catch(() => {
-    throw new StartError("The file with the logins is damaged");
+    throw new StartError("The logins in FACTORY_LOGIN_ROOT can't be read");
   });
   const source = await projectSource(tracker);
-  const { db, close } = await openDatabase(await databaseLogin(env), 8);
+  const { db, close } = await openDatabase(login, 8);
   const bindings = [
     ...intakeBindings({ db, servingBuild, source }),
     ...workBindings(db, servingBuild),
