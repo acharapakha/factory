@@ -92,7 +92,7 @@ function waitTold({ reason: { ciWaitUntil }, progress, project, work }: Facts, n
       if (failed)
         return [
           `A check on the pull request failed${failed.length ? `: ${failed.join(", ")}` : ""}.`,
-          `somebody has to run the failed check again at the code host. The factory waits${until} for that, and merges the change only when all checks are green. ${otherwise}\n  End the item now: ${commandLine(project, "cancel", work.itemId)}`,
+          `somebody has to run the failed check again at the code host. The factory waits${until} for a new run to begin. Without one, nothing is merged and the item ends. The change is merged when all checks are green.\n  End the item now: ${commandLine(project, "cancel", work.itemId)}`,
         ];
       return [
         `Waiting for the checks on the pull request.${waitsFor.reason === undefined ? "" : ` ${missingCheck(waitsFor.reason)}`}`,
@@ -139,12 +139,16 @@ function stageWords(stageId: string): { readonly work: string; readonly next: st
   }
 }
 
-/** What the agent of the present stage does. The one that is at work counts more than one that is over. */
-function agentTold({ tasks }: Work, stageId: string, nobody: string): Told {
+/** The phases of a run in which nothing goes on until a person acts. */
+const NEEDS_SOMEBODY = ["awaiting_input", "awaiting_approval", "stopped"];
+
+/** What the agent of the present stage does. One that needs a person comes first, then one that is at work. */
+function agentTold({ work: { tasks, itemId }, project }: Facts, stageId: string, nobody: string): Told {
   const { work, next } = stageWords(stageId);
   const then = `${next}${nobody}`;
   const rows = tasks.variant === "known" ? tasks.items : [];
   const task =
+    rows.find(({ run }) => run !== undefined && NEEDS_SOMEBODY.includes(run.phase)) ??
     rows.find(({ state }) => state === "running") ??
     rows.find(({ state }) => state.startsWith("waiting_")) ??
     rows.at(-1);
@@ -167,12 +171,18 @@ function agentTold({ tasks }: Work, stageId: string, nobody: string): Told {
     case "completed":
       return [`The agent has finished its work on ${work}.`, then];
     case "stopping":
+      return [`The agent's run on ${work} is being stopped.`, "what follows depends on why it was stopped."];
     case "stopped":
+      // A stopped run waits for a command, and the factory offers none yet that lets it go on.
+      return [
+        `The agent's run on ${work} was stopped. It doesn't go on by itself.`,
+        `somebody has to cancel the item. The factory can't let a stopped run go on yet.\n  End the item now: ${commandLine(project, "cancel", itemId)}`,
+      ];
     case "cancelled":
     case "failed":
     case "superseded":
       return [
-        `The agent's last run on ${work} was stopped or has failed.`,
+        `The agent's last run on ${work} has ended without a result.`,
         `the factory starts another one or ends the item.${nobody}`,
       ];
     default:
@@ -199,8 +209,17 @@ function runningTold(facts: Facts, nobody: string): Told {
         `an approval is asked for if there is none yet. Once approved, the change is merged when the checks are green.${nobody}`,
       ];
     default:
-      return agentTold(work, work.stage?.stageId ?? "", nobody);
+      return agentTold(facts, work.stage?.stageId ?? "", nobody);
   }
+}
+
+/** A worker that is off records nothing. After this long it is more likely off than busy. */
+const BEGINS_WITHIN_MS = 5 * 60_000;
+function beginning({ lastTransitionAt: at }: Work, nobody: string): string {
+  if (at === undefined) return "the factory's worker takes it up.";
+  return Date.now() - Date.parse(at) < BEGINS_WITHIN_MS
+    ? `the factory's worker takes it up.${nobody}`
+    : "somebody has to check that the factory's worker runs. The work begins when the worker takes it up.";
 }
 
 function openTold(facts: Facts): Told {
@@ -211,10 +230,7 @@ function openTold(facts: Facts): Told {
     case "received":
     case "triaging":
     case "ready":
-      return [
-        "The ticket is accepted. The work on it has not begun yet.",
-        `the factory's worker takes it up.${nobody}`,
-      ];
+      return ["The ticket is accepted. The work on it has not begun yet.", beginning(facts.work, nobody)];
     case "awaiting_type":
       return ["The kind of work is not chosen yet.", "somebody has to choose it."];
     case "running":
@@ -276,13 +292,13 @@ export function workText(facts: Facts): string {
   const { work, progress } = facts;
   const end = endTold(facts);
   const [now, next] = end ?? openTold(facts);
-  // The step began before its approval was asked for, and since when an approval waits is said with it.
+  // Since when an approval waits is said with it. A pause and a new end of a wait are changes, too, so no step is named.
   const at = !end && facts.approvals?.length ? undefined : work.lastTransitionAt;
   return [
     now,
     `Next: ${next}`,
     ...(end ? [] : approvalLines(facts)),
-    ...(at === undefined ? [] : [`${end ? "Ended" : "This step began"}: ${minute(at)}, ${age(at)} ago`]),
+    ...(at === undefined ? [] : [`${end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at)} ago`]),
     ...pullRequestLines(progress, end !== undefined),
     `Item: ${work.itemId}`,
   ].join("\n");
