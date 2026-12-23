@@ -15,11 +15,13 @@ import {
 } from "@acharapakha/factory-domain/policy";
 import {
   baseMoved,
+  CI_FAILED,
   type CodeHostLiveFacts,
   HOST_REFUSED_MERGE,
   HOST_UNREADABLE,
   unreadForNow,
 } from "@acharapakha/factory-ports/code-host";
+import { redUntil } from "../stored-operation.ts";
 import { unread } from "./facts.ts";
 import { move, Refusal, receipt, required, step } from "./records.ts";
 import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, Snapshot } from "./types.ts";
@@ -144,15 +146,25 @@ export function targetChanged(op: BrokerOperation, planned: Snapshot, current: S
   return targetFacts(op, planned, current).includes(false);
 }
 
+/** Keeps when a check of the merge was first seen as failed, whatever else that look found. */
+export function noteFailure(op: BrokerOperation, { facts }: Snapshot) {
+  if (facts.action === "merge" && facts.checks?.status === "red") op.redSince ??= facts.observedAt;
+}
+
 /**
- * What the checks of a merge still wait for, or null if they are green or failed. A wait that needs more words than
- * "a check runs" goes to the workflow as `recoveryRef`, so its end can be explained.
+ * What the checks of a merge still wait for, or null if they are green or failed for good. A failure waits for a while,
+ * because a person may run the check again. A wait that needs more words than "a check runs" goes to the workflow as
+ * `recoveryRef`, so its end can be explained.
  */
-export function awaitedChecks({ facts, live }: Snapshot): string | null {
+export function awaitedChecks(op: BrokerOperation, { facts, live }: Snapshot): string | null {
   const fact = live?.checks_on_head;
   if (facts.action !== "merge" || !facts.checks || fact?.status !== "known") return null;
-  const { overall, awaited = CI_PENDING } = fact.checks;
-  return overall === "pending" || overall === "none" ? awaited : null;
+  const { overall, awaited } = fact.checks;
+  if (overall === "failed") {
+    const until = redUntil(op);
+    return until !== undefined && Date.parse(facts.observedAt) < until ? (awaited ?? CI_FAILED) : null;
+  }
+  return overall === "pending" || overall === "none" ? (awaited ?? CI_PENDING) : null;
 }
 
 /** Whether what the owner approved is no longer what the step would do. */
@@ -174,7 +186,7 @@ export function waitAfterRefusal(op: BrokerOperation, planned: Snapshot, current
   if (targetChanged(op, planned, current)) return null;
   if (unread(current, planned)) return HOST_UNREADABLE;
   if (Object.values(changes(op, planned, current)).includes(false)) return null;
-  const awaited = awaitedChecks(current);
+  const awaited = awaitedChecks(op, current);
   if (awaited || reason === HOST_REFUSED_MERGE) return awaited;
   if (reason === HOST_UNREADABLE) return reason;
   return current.facts.checks?.status === "green" ? CI_PENDING : null;
@@ -245,9 +257,9 @@ export function check(
   };
   attempt.check = final;
   const event = finalCheckEvent(auth, final);
-  // The workflow waits for running checks before making another attempt.
+  // The workflow waits for running or failed checks before making another attempt.
   if (event.type === "final_check_condition_unmet") {
-    const awaited = awaitedChecks(current);
+    const awaited = awaitedChecks(op, current);
     if (awaited) return awaited;
   }
   attempt.authorization = advance(auth, event);

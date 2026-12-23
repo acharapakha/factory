@@ -1,6 +1,6 @@
-import { HOST_UNREADABLE } from "@acharapakha/factory-ports/code-host";
+import { CI_FAILED, HOST_UNREADABLE } from "@acharapakha/factory-ports/code-host";
 import type { BrokerOperation } from "../activities/types.ts";
-import { isOperation } from "../stored-operation.ts";
+import { isOperation, redUntil } from "../stored-operation.ts";
 
 /** The pull request of an operation, as the broker's own calls and probes recorded it. */
 export type StoredPullRequest =
@@ -21,6 +21,8 @@ export interface StoredWait {
   readonly kind: "checks" | "code_host";
   /** What is missing, when it is more than a check that still runs. */
   readonly reason?: string;
+  /** Until when a new run of the failed checks counts. The item's own wait may end before. */
+  readonly until?: string;
 }
 
 function pullRequestOf(op: BrokerOperation): StoredPullRequest {
@@ -58,12 +60,19 @@ function pullRequestOf(op: BrokerOperation): StoredPullRequest {
   };
 }
 
-function waitOf({ attempts, observations, plan }: BrokerOperation): StoredWait | undefined {
+function waitOf(op: BrokerOperation): StoredWait | undefined {
+  const { attempts, observations, plan } = op;
   const last = attempts.at(-1);
   if (last?.answer?.receiptState === "proposed") {
     if (last.reason === HOST_UNREADABLE) return { step: "proposed", kind: "code_host" };
     const { recoveryRef: reason } = last.answer;
-    return { step: "proposed", kind: "checks", ...(reason !== undefined && { reason }) };
+    const until = reason?.split(":")[0] === CI_FAILED ? redUntil(op) : undefined;
+    return {
+      step: "proposed",
+      kind: "checks",
+      ...(reason !== undefined && { reason }),
+      ...(until !== undefined && { until: new Date(until).toISOString() }),
+    };
   }
   const sent = plan.steps.find(({ receipt: { tag } }) => tag === "observed" || tag === "reconciling");
   const probe = observations.findLast(({ stepId }) => stepId === sent?.stepKey)?.result;

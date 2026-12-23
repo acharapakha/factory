@@ -205,6 +205,7 @@ export function fixture(existing = false) {
   const reads: CodeHostLiveFactsTarget[] = [];
   const sends: (PushBranchRequest | OpenPrRequest | UpdatePrRequest | MergePrRequest)[] = [];
   const reservations: string[] = [];
+  const time = { value: Date.parse(now) };
   const settleTimes: Record<CodeHostEffectClass, string> = {
     git_push: "5m",
     open_pr: "5m",
@@ -264,7 +265,7 @@ export function fixture(existing = false) {
       return {
         ok: true,
         value: {
-          checkedAtMs: Date.parse(now),
+          checkedAtMs: time.value,
           repo_visibility: { status: "known", visibility: "private", ownerType: "Organization", defaultBranch: "main" },
           audience: { status: "known", members: [], teams: [], appInstallations: [] },
           integrations: { status: "known", webhooks: [], appInstallations: [] },
@@ -281,6 +282,7 @@ export function fixture(existing = false) {
               headSha: remote.checksHead,
               overall: remote.ci,
               ...(remote.ci === "none" ? { awaited: "ci_never_started" } : {}),
+              ...(remote.ci === "failed" ? { awaited: "ci_failed:test" } : {}),
               entries:
                 remote.ci === "none"
                   ? []
@@ -378,7 +380,6 @@ export function fixture(existing = false) {
       },
     }),
   };
-  const time = { value: Date.parse(now) };
   /** The host reads everything and finds nothing, until the returned function is called. */
   function hide() {
     const { probeRef, probePr, probeMerge } = host;

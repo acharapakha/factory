@@ -362,7 +362,7 @@ export interface ChecksSummary {
   /** As `judgeChecks` says. */
   readonly overall: ChecksOverallStatus;
   readonly entries: readonly CheckEntry[];
-  /** What a merge waits for, if that isn't simply a check that still runs. See `judgeChecks`. */
+  /** What a merge waits for, if that isn't simply a check that still runs, or which checks failed. See `judgeChecks`. */
   readonly awaited?: string;
 }
 

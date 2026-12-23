@@ -37,7 +37,7 @@ It returns the four validated activity handlers.
 `brokerStore(context, { resolve, access })` is the store on the project's database. Both functions read
 storage only through the `read` they receive. `publishedChange(texts, ticket, { title, body, branch })` lists where a change names its ticket, for the resolver's `published`, which the approval covers. `readShipment(body)` gives the ship gate the merge proof.
 `readChange(body)` from `./api` gives a reader the operation's pull request, its merge commit and what its last answer
-waits for. It reads the broker's own calls and probes, never the title or text of the change.
+waits for, after a failed check also until when. It reads the broker's own calls and probes, never the title or text of the change.
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
 - `effect.dispatch.v1` checks one approved step and commits its reservation before calling the host.
@@ -68,6 +68,9 @@ again, and a new attempt goes through the whole check.
 What the checks of a commit mean is judged in one place, `judgeChecks` of the code-host port. While they are
 awaited, a merge is answered with `proposed` and nothing is reserved. `recoveryRef` says what it waits for, unless a
 check simply still runs, so the end of the wait can be explained.
+A failed check is awaited, too, for 30 minutes from the first time that one was read as failed. A person can run it again
+meanwhile, and `recoveryRef` names it. That time is stored with the operation, so neither a restart nor another run that
+fails starts it again. Only what is fully green is merged, and whatever voids the approval still does so at once.
 A fact that can't be read says nothing about the target. The step is then `proposed` with `host_unreadable`, whatever
 its action, and the approval stays. A known change of the target voids it at once, whatever else can't be read.
 The approval also falls when a step could start a workflow job that the plan doesn't name. If the plan said that the jobs

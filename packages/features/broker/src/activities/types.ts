@@ -161,6 +161,8 @@ export interface BrokerOperation {
   observations: Observation[];
   /** The approval that started this operation. */
   approvalId?: string;
+  /** When a check of the merge was first read as failed. It stays, so no later run starts the time again. */
+  redSince?: string;
   /** Set only by a matching PR probe. */
   verifiedPrNumber?: number;
 }

@@ -150,7 +150,7 @@ export function terminalFixture(scenario: string) {
         itemId: "item-1",
         ...((scenario === "ended" || (scenario.endsWith("-meanwhile") && reads > 1)) && { endReason: "ci_failed" }),
         ...(scenario === "cancelled" && { endReason: "owner_cancelled" }),
-        ...(["ci-wait", "host-wait", "before-progress", "step-under-way"].includes(scenario) && {
+        ...(["ci-wait", "red-wait", "host-wait", "before-progress", "step-under-way"].includes(scenario) && {
           ciWaitUntil: "2099-01-02T05:04:05.000Z",
         }),
         ...((scenario === "just-merged" || scenario.startsWith("wait-over")) && {
@@ -167,6 +167,10 @@ export function terminalFixture(scenario: string) {
         const mergeRevision = "4".repeat(40);
         const known: Record<string, object> = {
           "ci-wait": { pullRequest: { ...pull, url }, waitsFor: { kind: "checks", reason: "ci_never_started" } },
+          "red-wait": {
+            pullRequest: { ...pull, url },
+            waitsFor: { kind: "checks", reason: "ci_failed:unit_test:ci-ok" },
+          },
           "host-wait": { pullRequest: { variant: "unknown" }, waitsFor: { kind: "code_host" } },
           "slot-wait": { pullRequest: { variant: "none" }, waitsFor: { kind: "run_slot" } },
           "no-address": { pullRequest: pull },

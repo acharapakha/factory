@@ -29,9 +29,15 @@ export interface ChecksRead {
 
 export interface ChecksJudgement {
   readonly overall: ChecksOverallStatus;
-  /** What a merge waits for, as a plain identifier. Absent while something simply still runs. */
+  /**
+   * What a merge waits for, as a plain identifier. Absent while something simply still runs. After a failure it is
+   * `ci_failed`, with the names of the failed checks if there are any: `ci_failed:build:unit_test`.
+   */
   readonly awaited?: string;
 }
+
+/** How the reason begins that says which checks failed. */
+export const CI_FAILED = "ci_failed";
 
 const PASSING: ReadonlySet<string | null> = new Set(["success", "neutral", "skipped"]);
 const FAILING: ReadonlySet<string | null> = new Set([
@@ -58,6 +64,17 @@ function satisfies(entry: CheckEntry, { name, appId }: RequiredCheck) {
 /** The name comes from outside, and a reason has to be a plain identifier. */
 const missingCheck = (name: string) => `ci_check_missing:${name.replace(/[^A-Za-z0-9._:~-]+/g, "_")}`.slice(0, 128);
 
+/** Names every failed check that still fits. One that is too long for that is cut only if it would stand alone. */
+function failedChecks(entries: readonly CheckEntry[]) {
+  const names = new Set(
+    entries.map(({ name }) => name.replace(/[^A-Za-z0-9._~-]+/g, "_").replace(/^_+|_+$/g, "")).filter(Boolean),
+  );
+  let code = CI_FAILED;
+  for (const name of names) if (code.length + 1 + name.length <= 128) code += `:${name}`;
+  const [first] = names;
+  return code === CI_FAILED && first !== undefined ? `${CI_FAILED}:${first}`.slice(0, 128) : code;
+}
+
 /**
  * The order matters. An open suite can still replace a failed check in a re-run, and can still bring checks that wait
  * for others. Only when all suites are over do a failure, an empty list or a missing check mean something.
@@ -68,7 +85,8 @@ export function judgeChecks({ entries, suites, required, settled }: ChecksRead):
     finished(entry) &&
     (FAILING.has(entry.conclusion) ||
       (entry.conclusion !== "success" && required.some((check) => check.mustSucceed && satisfies(entry, check))));
-  if (entries.some(refused) || suites.some(({ conclusion }) => FAILING.has(conclusion))) return { overall: "failed" };
+  if (entries.some(refused) || suites.some(({ conclusion }) => FAILING.has(conclusion)))
+    return { overall: "failed", awaited: failedChecks(entries.filter(refused)) };
   if (!entries.every(finished)) return { overall: "pending" };
   if (entries.length === 0) return { overall: "none", awaited: "ci_never_started" };
   const missing = required.find((check) => !entries.some((entry) => satisfies(entry, check)));

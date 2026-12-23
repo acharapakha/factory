@@ -73,6 +73,7 @@ test("a record that can't be read is unknown", async () => {
     { ...op, plan: { ...plan, steps: [{ stepKey: "pr" }] } },
     { ...op, source: { ...op.source, repo: undefined } },
     { ...op, verifiedPrNumber: "7" },
+    { ...op, redSince: "soon" },
   ])
     assert.deepEqual(readChange(body), { pullRequest: { variant: "unknown" } });
 });
@@ -94,6 +95,33 @@ test("the merge commit is read from the probe when the answer to the merge was l
   assert.ok("variant" in proof && proof.variant === "present_matching");
   const { pullRequest } = seen(f);
   assert.ok(pullRequest.variant === "known" && pullRequest.mergeRevision);
+});
+
+// Why: only the owner can run a failed check again, so they must know which one it is and how long that helps.
+test("a wait after a failed check names the check and its own end", async () => {
+  const f = fixture();
+  await f.ready();
+  await f.send("push");
+  await f.send("pr");
+  const ask = async (ci: typeof f.remote.ci) => {
+    f.remote.ci = ci;
+    await f.dispatch(f.request("merge"));
+    return seen(f).wait;
+  };
+  const failed = {
+    step: "proposed",
+    kind: "checks",
+    reason: "ci_failed:test",
+    until: "2026-01-01T00:30:00.000Z",
+  };
+  assert.deepEqual(await ask("failed"), failed);
+  f.time.value += 10 * 60_000;
+  assert.deepEqual(await ask("pending"), { step: "proposed", kind: "checks" });
+  assert.deepEqual(await ask("failed"), failed);
+  // A record from before this wait has no time of a failure.
+  const { redSince: _, ...before } = f.store.op;
+  assert.deepEqual(readChange(before).pullRequest, opened);
+  assert.equal(readChange(before).wait?.until, undefined);
 });
 
 // Why: an owner who waits must know whether to look at the checks or at the code host.
