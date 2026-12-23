@@ -544,3 +544,46 @@ test("a member reads items and can't start, stop or cancel one", async (t) => {
   ])
     await assert.rejects(command, problem("access_denied"));
 });
+
+// TEMPORARY: how long a full page takes. Removed before review.
+test("time a page of 25", async (t) => {
+  const { start, owner, projectId, asOwner } = await setup(t);
+  await start("first");
+  await asOwner(
+    `insert into public.intakes select (jsonb_populate_record(i,jsonb_build_object('intake_id','intake-t'||n,'item_id','item-t'||n,
+      'source_object_id','t'||n,'received_at',i.received_at-n*interval '1 minute'))).* from public.intakes i,generate_series(1,24) n where project_id=$1`,
+    [projectId],
+  );
+  await asOwner(
+    `insert into public.items_projection select project_id,item_id,'task','closed',0,'{"variant":"stable"}','manifest',
+      '[{"stageId":"ship","traversalId":"trv-1"}]',1,'origin',null,null from public.intakes where project_id=$1 and item_id like 'item-t%'`,
+    [projectId],
+  );
+  const stats = async () =>
+    (
+      await asOwner(
+        "select xact_commit::int as x,(blks_hit+blks_read)::int as b from pg_stat_database where datname=current_database()",
+        [],
+      )
+    )[0];
+  const measure = async (name: string, ask: () => Promise<unknown>) => {
+    await ask();
+    const before = await stats();
+    const times: number[] = [];
+    for (let i = 0; i < 200; i += 1) {
+      const from = performance.now();
+      await ask();
+      times.push(performance.now() - from);
+    }
+    times.sort((a, b) => a - b);
+    await new Promise((done) => setTimeout(done, 1500));
+    const after = await stats();
+    console.log(
+      `TIMING ${name}: median ${times[100]?.toFixed(1)} ms, p95 ${times[190]?.toFixed(1)} ms, blocks/page ${(Number(after?.b) - Number(before?.b)) / 200}`,
+    );
+  };
+  assert.equal((await owner.listWork()).items.length, 25);
+  await measure("25 rows", () => owner.listWork());
+  await measure("1 row", () => owner.listWork({ limit: 1 }));
+  await measure("one status", () => owner.getWorkStatus("item-t1"));
+});
