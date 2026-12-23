@@ -32,7 +32,7 @@ describe("the shipped type with a review", () => {
     assert.equal((await item.runStarts()).length, 2);
   };
 
-  for (const profile of ["default", "gives_up", "breaks", "moves", "puzzles", "misfits"])
+  for (const profile of ["default", "gives_up", "moves", "puzzles", "misfits"])
     test(`a review that ends as "${profile}" leads to the owner`, async () => {
       await lab.item(reviewed(profile), {}, delivers);
     });
@@ -130,16 +130,50 @@ describe("the shipped type with a review", () => {
     });
   });
 
+  // Why: nobody can list every way in which a run can fail. Only its own word lets the item go on without it.
+  for (const profile of ["breaks", "unproven_gives_up", "unproven_moves", "unproven_puzzles", "unproven_misfits"])
+    test(`a review that ends as "${profile}" ends the item`, async () => {
+      await lab.item(reviewed(profile), {}, async (item) => {
+        assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef: "run_end_unproven" });
+      });
+    });
+
   for (const [profile, reasonRef] of [
     ["shows_late", "protected_value_shown"],
-    ["unchecked", "protected_value_unchecked"],
+    ["unproven_held", "run_end_unproven"],
   ] as const)
     test(`a review that is over and then ends with ${reasonRef} ends the item`, async () => {
       await lab.item(limited(profile), {}, async (item) => {
         await item.until("the review runs", reviewRuns);
         await item.sleep("29 minutes");
+        assert.equal((await item.state()).item.tag, "running");
         await item.sleep("2 minutes");
         assert.partialDeepStrictEqual((await item.result()).item, { tag: "failed", reasonRef });
+      });
+    });
+
+  // Why: a run that has to leave its provider can wait for a person at that moment. Once the step is done, its task
+  // would start again, with the provider that is gone.
+  for (const ending of ["the provider is gone", "the time is over"] as const)
+    test(`a step that the review asked for is withdrawn when ${ending}, and the review doesn't start again`, async () => {
+      await lab.item(limited("held"), {}, async (item) => {
+        const { runs } = await item.until("the review runs", reviewRuns);
+        const [runId = ""] = Object.keys(runs);
+        const stepId = `hs_${ending.replaceAll(" ", "_")}`;
+        await item.signal("pipeline.humanStepRequested.v1", { projectId: PROJECT, stepId, assignmentId: "review-1" });
+        await item.until("the review waits", ({ tasks }) =>
+          Object.values(tasks).some(({ tag }) => tag === "waiting_human_step"),
+        );
+        if (ending === "the time is over") {
+          await item.sleep("29 minutes");
+          await item.sleep("2 minutes");
+        } else {
+          const ask = { projectId: PROJECT, assignmentId: "review-1", runId, commandKey: crypto.randomUUID() };
+          await item.signal("pipeline.successorRequested.v1", ask);
+        }
+        await item.withdrawn(stepId);
+        await item.closeStep(stepId, "review-1");
+        await delivers(item);
       });
     });
 });

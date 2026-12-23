@@ -126,10 +126,12 @@ test("at the recovery limit a sealed turn is still committed, and an unfinished 
       if (finished) p.host.seal(execution, { wipCommit: head });
       return lost();
     };
-    const { result } = await lab.run(p.f);
-    const { runId } = p.f.start;
-    if (finished) assert.equal(result.variant, "completed");
-    else assert.deepEqual(result, { variant: "failed", runId, cause: "recovery_exhausted" });
+    if (finished) assert.equal((await lab.run(p.f)).result.variant, "completed");
+    else {
+      // The lost turn left no journal, so the run can't show what the agent saw in it.
+      await assert.rejects(lab.run(p.f), endedBy("run_end_unproven"));
+      assert.equal((await events(p)).at(-1), "recovery_exhausted");
+    }
     assert.equal(p.f.executions.length, 1);
     const [row] = await turnsOf(p);
     assert.deepEqual([row?.reserved, row?.checkpoint_id !== null], [false, finished]);

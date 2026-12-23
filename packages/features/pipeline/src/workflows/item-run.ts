@@ -87,6 +87,8 @@ export class ItemRun {
   #revoked: ResolutionScope["trigger"] | null = null;
   /** Settles when the child of each run started here has closed. */
   readonly #closed: Promise<unknown>[] = [];
+  /** Why the open stage is given up: its runs are ended, its steps withdrawn, and the stage that follows a failure begins. */
+  givenUp: "stage_time_over" | "unfinishable" | null = null;
   /** The setup requests the desk has not answered yet. */
   #setupRequests = 0;
 
@@ -402,44 +404,49 @@ export class ItemRun {
     await Promise.all(this.#closed);
   }
 
-  async #closeRun(runId: RunId, outcome: RunOutcome | null, error?: unknown): Promise<void> {
+  async #closeRun(runId: RunId, returned: RunOutcome | null, error?: unknown): Promise<void> {
+    const outcome = returned ?? unprovenOutcome(error);
     const { runs, tasks } = this.state;
     const assignmentId = runs[runId];
     delete runs[runId];
     const task = assignmentId && tasks[assignmentId];
-    // The item has one profile for a task, so a successor would meet the provider the run just had to leave.
-    if (task && "runId" in task && task.runId === runId && outcome?.variant === "superseded" && !this.#mayFail()) {
-      this.state.unfinishable = "run_needs_another_provider";
+    const own = task && "runId" in task && task.runId === runId ? task : undefined;
+    // The owner has to find out how the value got there, so the item says it.
+    if (endedBy(error, "protected_value_shown")) {
+      this.state.unfinishable = "protected_value_shown";
       return;
     }
-    // The owner has to find out how the value got there, so the item says it.
-    for (const type of ["protected_value_shown", "protected_value_unchecked"] as const) {
-      if (task && "runId" in task && task.runId === runId && endedBy(error, type)) {
-        this.state.unfinishable = type;
+    if (own && !this.#mayFail()) {
+      // The item has one profile for a task, so a successor would meet the provider the run just had to leave.
+      if (outcome?.variant === "superseded") {
+        this.state.unfinishable = "run_needs_another_provider";
         return;
       }
-    }
-    // Every new run would meet the same thing. The detail tells the owner, or the factory's makers, what was seen.
-    for (const type of ["unknown_frame", "program_mismatch"] as const) {
-      const detail = endedBy(error, type)?.details?.[0];
-      if (task && "runId" in task && task.runId === runId && typeof detail === "string" && !this.#mayFail()) {
-        this.state.unfinishable = `${type}:${detail}`;
-        return;
+      // Every new run would meet the same thing. The detail tells the owner, or the factory's makers, what was seen.
+      for (const type of MISFITS) {
+        const detail = endedBy(error, type)?.details?.[0];
+        if (typeof detail === "string") {
+          this.state.unfinishable = `${type}:${detail}`;
+          return;
+        }
       }
     }
+    // A task that fails here for good ends the item anyway.
+    const last = own?.tag === "running" && outcome?.variant !== "completed" && !this.#mayFail();
+    if (!last && !saysSafe(returned, error)) {
+      this.state.unfinishable ??= "run_end_unproven";
+      return;
+    }
+    // Its task waits for something, and a new run would meet the provider that this one just had to leave.
+    if (own && own.tag !== "running" && outcome?.variant === "superseded") this.givenUp ??= "unfinishable";
     // A run that ended while its task waits is succeeded when the wait ends.
-    if (task?.tag === "running" && task.runId === runId) await this.task(task.assignmentId, runEnded(outcome));
+    if (own?.tag === "running") await this.task(own.assignmentId, runEnded(outcome));
   }
 
   /** The work type goes on to another stage when this one fails, so no run's failure ends the item. */
   #mayFail(): boolean {
     const stageId = this.state.stage?.traversal.stageId;
     return stageId !== undefined && failureLeadsOn(this.state.workDefinition, stageId) !== undefined;
-  }
-
-  /** Ends the runs of a stage whose time is over. Each run sees to it that it ends within minutes. */
-  async endRuns(causeRef: Id): Promise<void> {
-    for (const [runId] of this.openRuns()) await this.commandRun(runId, "cancel", { causeRef });
   }
 
   async commandRun(runId: RunId, kind: RunCommandSignal["kind"], cause: Cause): Promise<void> {
@@ -477,7 +484,7 @@ export class ItemRun {
   async refuseSuccessor(runId: RunId, assignmentId: AssignmentId): Promise<void> {
     const { runs } = this.state;
     if (runs[runId] !== assignmentId) return;
-    if (this.#mayFail()) await this.commandRun(runId, "cancel", { causeRef: "unfinishable" });
+    if (this.#mayFail()) this.givenUp ??= "unfinishable";
     else this.state.unfinishable = "run_needs_another_provider";
   }
 
@@ -670,6 +677,32 @@ export function reasonOf(error: unknown): string {
 function endedBy(error: unknown, type: string): ApplicationFailure | undefined {
   if (!(error instanceof Error)) return undefined;
   return error instanceof ApplicationFailure && error.type === type ? error : endedBy(error.cause, type);
+}
+
+/** The agent's program isn't what the factory can work with. */
+const MISFITS = ["unknown_frame", "program_mismatch"] as const;
+
+/**
+ * Whether the run itself says that work may go on without it: nothing of it can write any more, and no turn of it may
+ * have shown a protected value. Every end that doesn't say so, whatever it is, counts as one that nobody may pass over.
+ */
+function saysSafe(returned: RunOutcome | null, error: unknown): boolean {
+  // A run returns its outcome only then, or when it completed and nobody had cut it short. Otherwise it fails.
+  if (returned !== null) return true;
+  return MISFITS.some((type) => {
+    const said: unknown = endedBy(error, type)?.details?.[1];
+    return typeof said === "object" && said !== null && "safe" in said && said.safe === true;
+  });
+}
+
+/** How a run ended that couldn't show that work may go on without it. */
+function unprovenOutcome(error: unknown): RunOutcome | null {
+  const outcome: unknown = endedBy(error, "run_end_unproven")?.details?.[0];
+  return isOutcome(outcome) ? outcome : null;
+}
+
+function isOutcome(value: unknown): value is RunOutcome {
+  return typeof value === "object" && value !== null && "variant" in value && "runId" in value;
 }
 
 function isNotFound(error: unknown): boolean {
