@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { localStepUp, memoryStepUpStore } from "@acharapakha/factory-connectors/stepup-local";
+import { formats, type ProjectId, validateProjectId } from "@acharapakha/factory-contracts";
 import type { SecretStore } from "@acharapakha/factory-ports/secret-store";
 import { encodeQR } from "qr";
 import { StartError } from "./database.ts";
@@ -311,17 +312,19 @@ export async function approvalNeedsCode(env: NodeJS.ProcessEnv, host: string): P
 }
 
 /**
- * Whether a program with its own login may approve what no rule calls critical. Off unless `FACTORY_PASSTHROUGH` says
- * so. Together with a code it is refused, because a line in a file would then replace the code.
+ * The project in which a program with its own login may approve what no rule calls critical. None unless
+ * `FACTORY_PASSTHROUGH` names one, because the switch stands in the file of one project. Together with a code it is refused, because a line in a file would then replace the code.
  */
-export function programsMayApprove(env: NodeJS.ProcessEnv, needsCode: boolean): boolean {
+export function programsMayApprove(env: NodeJS.ProcessEnv, needsCode: boolean): ProjectId | undefined {
   const setting = env.FACTORY_PASSTHROUGH ?? "false";
-  if (setting !== "true" && setting !== "false") throw new StartError("FACTORY_PASSTHROUGH must be true or false");
-  if (setting === "true" && needsCode)
+  if (setting === "false") return undefined;
+  if (!validateProjectId(setting) || !formats.uuid(setting))
+    throw new StartError("FACTORY_PASSTHROUGH must be false or the ID of the project");
+  if (needsCode)
     throw new StartError(
       "Programs can't approve while each approval needs a code: passthrough needs approvalCode: false",
     );
-  return setting === "true";
+  return setting;
 }
 
 export function createProcessTerminal(

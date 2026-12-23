@@ -1,6 +1,7 @@
 import {
   type AcceptedRevision,
   ActivityContractError,
+  type EffectProposal,
   type GateAssessmentInput,
   type ShipPlan,
   type StageRequest,
@@ -84,6 +85,18 @@ async function shipped(read: Reads, operationKey: string) {
   return pinned ? { effect, source: pinned.source } : null;
 }
 
+/**
+ * An operation that is asked about again must be the one that the broker knows. So its destinations keep the time of
+ * their first look. Whether they are still as they were, the broker finds out itself.
+ */
+function asProposed(source: ShipSource, before: EffectProposal | undefined): ShipSource {
+  const keep = (id: keyof ShipSource["destinations"]) => {
+    const { checkedAt } = before?.steps.find(({ stepId }) => stepId === id)?.destination ?? source.destinations[id];
+    return { ...source.destinations[id], checkedAt };
+  };
+  return { ...source, destinations: { push: keep("push"), pr: keep("pr"), merge: keep("merge") } };
+}
+
 /** Binds the gate's store to the project's database. */
 export function shipStore(context: ProjectContext, resolver: ShipResolver): ShipStore {
   const own = (activity: GateActivity, projectId: string | undefined) => {
@@ -106,7 +119,9 @@ export function shipStore(context: ProjectContext, resolver: ShipResolver): Ship
           const current = item?.status === "running" ? item.route.at(-1) : undefined;
           if (current?.traversalId !== input.traversalId || current.stageId !== input.stageId)
             refuse("gate.planShip.v1", "stage");
-          const source = await resolver.source(input, read);
+          const found = await resolver.source(input, read);
+          const { operationKey } = build(found).proposal;
+          const source = found && asProposed(found, (await read.effect({ operationKey }))?.proposal);
           const plan = build(source);
           return { body: { request: input, source, plan }, subjectId: plan.proposal.operationKey };
         }),

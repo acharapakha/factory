@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import { existsSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -62,6 +63,26 @@ test("the ports stay taken and the home stays there while a live test cleans up"
   });
   assert.equal(free, false);
   assert.equal(homeIsThere, true);
+});
+
+// Why: a home holds a database's files and secrets. Left behind, each run would add another one, and no test would notice.
+test("the home is gone once the process has ended", () => {
+  const child = `
+    import { existsSync } from "node:fs";
+    import { emptyHome } from "./first-ticket-machine.ts";
+    const { user } = await emptyHome();
+    console.log(JSON.stringify([user, existsSync(user)]));
+    process.exit();
+  `;
+  const [user, wasThere] = JSON.parse(
+    execFileSync(process.execPath, ["--input-type=module", "--eval", child], {
+      cwd: import.meta.dirname,
+      encoding: "utf8",
+      timeout: 30_000,
+    }),
+  );
+  assert.equal(wasThere, true);
+  assert.equal(existsSync(user), false);
 });
 
 // Why: a place that can't be used would be missing for the other live tests until this one ends.

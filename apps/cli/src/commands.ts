@@ -30,7 +30,10 @@ class Refusal extends Error {
 
 export function environmentBinding(): Binding {
   const { FACTORY_API_URL, FACTORY_STATE_DIR, FACTORY_TOKEN } = process.env;
-  if (!FACTORY_API_URL) throw new Refusal("client_unconfigured");
+  // "localhost:8090" parses, with "localhost:" as its protocol.
+  if (!FACTORY_API_URL || !["http:", "https:"].includes(URL.parse(FACTORY_API_URL)?.protocol ?? "")) {
+    throw new Refusal("client_unconfigured");
+  }
   if (!FACTORY_TOKEN?.trim()) throw new Refusal("unauthenticated");
   return { baseUrl: FACTORY_API_URL, token: FACTORY_TOKEN, stateDir: FACTORY_STATE_DIR || join(homedir(), ".factory") };
 }

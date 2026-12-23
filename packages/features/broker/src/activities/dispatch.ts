@@ -19,6 +19,7 @@ import {
   PR_NOT_OPEN,
 } from "@acharapakha/factory-ports/code-host";
 import {
+  APPROVAL_WITHDRAWN,
   awaitedChecks,
   CI_PENDING,
   check,
@@ -214,6 +215,8 @@ async function reserve(
   }
 
   const grant = await tx.lockApproval(key.approvalId);
+  if (grant?.state.tag === "voided" && grant.state.cause === "revoked" && op.approvalId === undefined)
+    return refuse("approval_not_usable", APPROVAL_WITHDRAWN);
   if (grant?.state.tag !== "approved") return refuse("approval_not_usable");
   if (op.approvalId !== undefined && op.approvalId !== key.approvalId) return refuse("scope_mismatch");
   if (grant.bindingDigest !== op.bindingDigest) {

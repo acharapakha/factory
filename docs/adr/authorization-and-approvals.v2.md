@@ -25,7 +25,7 @@ A program that uses the owner's own login could do this today. Then the record w
 
 Version 1 stays as it is, except for the approver and the approval machine.
 
-- **A second approver, off by default.** While the owner has switched it on, a program may approve a `gate`, on three conditions. It has a login of its own, issued on behalf of the owner. The stored mark that the approval's evidence names says that no rule calls the change critical. The program names the digest it saw. A missing, unreadable or foreign mark counts as critical.
+- **A second approver, off by default.** While the owner has switched it on in the file of a project, a program may, in that project alone and only if the owner owns it, approve a `gate`, on three conditions. It has a login of its own, issued on behalf of the owner. The stored mark that the approval's evidence names says that no rule calls the change critical. The program names the digest it saw. A missing, unreadable or foreign mark counts as critical.
 - **It covers every work type and every protected path.** A protected file alone is no reason to ask the owner, because a revert undoes it. The gate still names it on the card.
 - **One new row in the approval machine.** A program's answer is its own event, so no path leads from it into the owner's:
 
@@ -37,7 +37,7 @@ Version 1 stays as it is, except for the approver and the approval machine.
 - **The record names the program.** `approvals.approver` holds the program's own actor. The ledger entry says that the owner did not approve, and the card's title says it too.
 - **The smallest right.** Such a login reads the inbox, a card, its mark and the exact change. It approves, and takes back what it approved itself. It can't reject, answer a challenge, add words of its own, or start, stop or read work.
 - **Switched off, it counts no more.** The final check before each step refuses an approval that a program gave while the switch is off.
-- **Taking back.** `approved` goes to `voided` by `revoked` as long as no step has an invocation row that isn't `released`. The owner takes back any approval, a program only its own. No step-up is needed, because this only stops work.
+- **Taking back.** `approved` goes to `voided` by `revoked` as long as no step has an invocation row, in any state. A released one shows only that a look found nothing, and the call can still land. The owner takes back any approval, a program only its own. No step-up is needed, because this only stops work.
 
 ## Alternatives considered
 
@@ -50,6 +50,7 @@ Version 1 stays as it is, except for the approver and the approval machine.
 
 - A model that read the content can approve a change that isn't critical. Version 1 excluded that. The fixed rules, the repository's checks and the revert stand against a wrong approval, and no judgment of the model does.
 - The rules that work out the mark become a security boundary. A change to them is critical itself.
+- Revoking a login ends its next request, not the approvals that it gave while it was valid. The worker reads no logins. The owner takes such an approval back or cancels the work.
 - After an approval was taken back, only the owner can give the next one for that change.
 
 ## Seam or foundational

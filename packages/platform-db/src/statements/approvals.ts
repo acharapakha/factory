@@ -119,9 +119,10 @@ function decode(r: Readonly<Record<string, unknown>>): StoredApproval {
   };
 }
 const ms = "floor(extract(epoch from clock_timestamp())*1000)::bigint";
+// A released use counts, too: an attempt that seemed not to have left can still land.
 const columns = `a.*, (select approval_id from public.approvals where previous_approval_id=a.approval_id) as successor,
  (select coalesce(jsonb_agg(i.step_id order by i.step_id),'[]') from public.step_invocations i
-  where i.approval_id=a.approval_id and i.state<>'released') as started`;
+  where i.approval_id=a.approval_id) as started`;
 const lookup = `select ${columns}
  from public.approvals a where a.approval_id=$1`;
 export const read = declare<[string], StoredApproval>("callback", lookup, decode);

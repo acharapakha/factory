@@ -11,7 +11,8 @@ interface Workflow {
   readonly shared: Fields;
   readonly jobs: Readonly<Record<string, Fields>>;
 }
-export const isWorkflow = (path: string): boolean => path.startsWith(".github/workflows/") && /\.ya?ml$/i.test(path);
+/** In any case of letters, because a job can name a folder that is written differently. */
+export const isWorkflow = (path: string): boolean => /^\.github\/workflows\/.*\.ya?ml$/is.test(path);
 
 /** An anchor, an alias or a tag: what such a text means stands somewhere else, or never ends. */
 function indirect(document: Document): boolean {
@@ -90,7 +91,7 @@ function workflowReachesOut(before: Workflow | null, after: Workflow | null): bo
 }
 
 /** A local action runs with the rights of the jobs that use it, and the change doesn't show which ones these are. */
-const isAction = (path: string) => path.startsWith(".github/actions/");
+const isAction = (path: string) => /^\.github\/actions\//i.test(path);
 const withoutNotes = (text: string) => text.replace(/^\s*#.*$/gm, "");
 
 export function reachesOut({ path, before, after }: ChangedFile): boolean {

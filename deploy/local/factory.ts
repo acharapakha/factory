@@ -150,7 +150,10 @@ export function plan(
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
   const { projectId, profileId, model, effort, approvalCode, criticalPaths, passthrough } = machine.project;
-  const mode = { FACTORY_PASSTHROUGH: String(passthrough) };
+  const mode = {
+    FACTORY_APPROVAL_CODE: String(approvalCode),
+    FACTORY_PASSTHROUGH: passthrough ? projectId : "false",
+  };
   const own = addresses(env);
   const temporal = { TEMPORAL_ADDRESS: `${LOOPBACK}:${stack.temporalPort}`, FACTORY_PROJECTS: projectId };
   // Setup records these, and every other program must be started with the same ones.
@@ -208,7 +211,6 @@ export function plan(
         ...plain,
         FACTORY_API_HOST: LOOPBACK,
         FACTORY_API_PORT: String(own.api),
-        FACTORY_APPROVAL_CODE: String(approvalCode),
         ...mode,
         FACTORY_DATA_ROOT: data,
         FACTORY_LOGIN_ROOT: logins,

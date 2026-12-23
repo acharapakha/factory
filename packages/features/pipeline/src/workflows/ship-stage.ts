@@ -36,6 +36,7 @@ import {
 import {
   ACCESS_WITHDRAWN,
   APPROVAL_OUTDATED,
+  APPROVAL_WITHDRAWN,
   BASE_MOVED,
   HOST_UNREADABLE,
   NOTHING_TO_SHIP,
@@ -50,6 +51,8 @@ import { type EndReason, reported } from "./reasons.ts";
 const MAX_VOIDS = 3;
 /** Every approval an item ever asks for, whatever ended it: its history must not grow without end. */
 const MAX_APPROVALS = 20;
+/** How long a signal that was stored may take. Without it the withdrawal counts as one more void. */
+const SIGNAL_WITHIN_MS = 60_000;
 
 const now = () => Date.now() as Instant;
 
@@ -298,6 +301,11 @@ async function dispatchAll(
       await run.waitUntil(() => state.approval?.state !== "approved", wait);
       move(run, "wait_ended");
       continue;
+    }
+    if (receipt === "denied" && answer.recoveryRef === APPROVAL_WITHDRAWN) {
+      // The broker saw it first. The signal that says the same is on its way.
+      await run.waitUntil(() => state.approval?.state !== "approved", SIGNAL_WITHIN_MS);
+      return lost();
     }
     if (receipt === "denied" && answer.recoveryRef === BASE_MOVED) {
       // Asking the owner again would not help: only new work can include the new commits.

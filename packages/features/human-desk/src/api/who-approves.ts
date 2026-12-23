@@ -2,7 +2,9 @@
 // lets programs approve, and only while no rule calls the change critical.
 import { isDeepStrictEqual } from "node:util";
 import type { ActorRef, ApprovalScope, ClientPrincipal } from "@acharapakha/factory-contracts";
-import type { Mark } from "./mark.ts";
+import type { Reads } from "@acharapakha/factory-platform-db";
+import type { StoredApproval } from "./card.ts";
+import { type Mark, markOf } from "./mark.ts";
 
 export type Role = "owner" | "program";
 
@@ -14,8 +16,12 @@ export function roleOf(principal: ClientPrincipal, owner: ActorRef, passthrough:
 }
 
 /** A program answers for a merge only. A mark that is missing or belongs to something else is a reason to ask the owner. */
-export const programMayApprove = ({ kind }: Pick<ApprovalScope, "kind">, { state }: Mark): boolean =>
+const programMayApprove = ({ kind }: Pick<ApprovalScope, "kind">, { state }: Mark): boolean =>
   kind === "gate" && state === "not_critical";
+
+/** The same for the approval as `read` finds it. The decision asks this again inside its own transaction. */
+export const programMay = async (read: Reads, stored: StoredApproval): Promise<boolean> =>
+  programMayApprove(stored.state.scope, await markOf(read, stored));
 
 /** A program takes back only what it approved itself. */
 export const programMayWithdraw = ({ actor }: ClientPrincipal, approver: ActorRef | null): boolean =>

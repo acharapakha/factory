@@ -48,9 +48,15 @@ function pathList(text = "[]"): string[] {
   throw new Error("FACTORY_CRITICAL_PATHS must be a JSON list of paths");
 }
 
-function flag(name: string, value = "false"): boolean {
-  if (value !== "true" && value !== "false") throw new Error(`${name} must be true or false`);
-  return value === "true";
+/** Whether programs may approve in this project. As in the API, never while an approval needs a code. */
+function programsMayApprove({ FACTORY_PASSTHROUGH: named = "false", FACTORY_APPROVAL_CODE: code }: Env, own: string) {
+  if (named !== "false" && named !== own)
+    throw new Error("FACTORY_PASSTHROUGH must be false or the project of FACTORY_PROJECTS");
+  if (named === own && code !== "false")
+    throw new Error(
+      "FACTORY_PASSTHROUGH needs FACTORY_APPROVAL_CODE=false: programs can't approve where a code is needed",
+    );
+  return named === own;
 }
 
 /** Parses and validates the worker's environment. Refuses `shared` mode and anything but one project. */
@@ -87,7 +93,7 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     dataRoot: folder("FACTORY_DATA_ROOT"),
     image: setting("FACTORY_SANDBOX_IMAGE"),
     criticalPaths: pathList(env.FACTORY_CRITICAL_PATHS),
-    passthrough: flag("FACTORY_PASSTHROUGH", env.FACTORY_PASSTHROUGH),
+    passthrough: programsMayApprove(env, projectId),
     database: {
       host: setting("PGHOST"),
       port,
