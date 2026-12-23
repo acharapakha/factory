@@ -142,7 +142,7 @@ export FACTORY_TOKEN="$(FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api
 node apps/cli/src/main.ts --project <projectId> start <ticket>
 ```
 
-`status <item>` tells how far it is, and at the end whether it was delivered, failed (and why) or cancelled. `approve <approval>` shows the change and asks for your code. Nothing is merged before that. After it the change is shipped: it is merged when the checks are green. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
+`status <item>` tells how far it is, and at the end whether it was delivered, failed (and why) or cancelled. `approve <approval>` shows the change and asks for your code. Nothing is merged before that. After it the change is shipped: it is merged when the checks are green. If a check fails, the item waits up to 30 minutes for a new run of it: `status` names the check and says until when. Run it again at the code host, or `cancel <item>`. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
 
 ## Good to know
 

@@ -24,6 +24,7 @@ import type {
 } from "@acharapakha/factory-domain/policy";
 import type {
   AudienceFact,
+  CheckEntry,
   CodeHost,
   CodeHostEffectClass,
   CodeHostLiveFacts,
@@ -152,6 +153,11 @@ export interface Observation {
   reconcileAttempt?: number;
 }
 
+/** Which check failed, and how many of that name the commit had. Two workflows may name a job alike. */
+export interface FailedCheck extends Pick<CheckEntry, "name" | "kind" | "appId"> {
+  readonly times: number;
+}
+
 export interface BrokerOperation {
   operationId: string;
   proposal: EffectProposal;
@@ -163,6 +169,10 @@ export interface BrokerOperation {
   observations: Observation[];
   /** The approval that started this operation. */
   approvalId?: string;
+  /** When a check of the merge was first read as failed. It stays, so no later run starts the time again. */
+  redSince?: string;
+  /** Every check of the merge that was ever read as failed. Each has to be seen as passed before the merge. */
+  failedChecks?: FailedCheck[];
   /** Set only by a matching PR probe. */
   verifiedPrNumber?: number;
 }

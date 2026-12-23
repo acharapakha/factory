@@ -79,6 +79,12 @@ function pullRequestLines({ pullRequest }: Partial<Progress>, over: boolean): st
   }
 }
 
+/** The names of the failed checks, if that is what a merge waits for. The server has made plain identifiers of them. */
+function failedChecks(reason: string | undefined): string[] | undefined {
+  const [code, ...names] = reason?.split(":") ?? [];
+  return code === "ci_failed" ? names : undefined;
+}
+
 /** What a merge waits for, when it is more than a check that still runs. What is missing can follow after a colon. */
 function missingCheck(reason: string): string {
   const [code, ...name] = reason.split(":");
@@ -86,7 +92,7 @@ function missingCheck(reason: string): string {
     case "ci_never_started":
       return "No check has appeared for the commit yet.";
     case "ci_check_missing":
-      return `A required check has not reported yet${name.length ? `: ${name.join(":")}` : ""}.`;
+      return `A check that the merge needs has not passed yet${name.length ? `: ${name.join(":")}` : ""}.`;
     case "ci_only_skipped":
       return "So far every check was skipped or neutral.";
     default:
@@ -99,18 +105,25 @@ function waitLines(
   { ciWaitUntil }: Partial<Reason>,
   progress: Partial<Progress>,
   approvals: readonly string[] | null,
+  cancel: string,
 ): string[] {
   const { waitsFor, pullRequest } = progress;
   const until = ciWaitUntil === undefined ? "" : ` until ${minute(ciWaitUntil)}`;
-  const outcome =
-    "The change is merged only when they are green. If they fail or take longer, nothing is merged and the item ends.";
+  const otherwise = "If they are not green in time, nothing is merged and the item ends.";
   switch (waitsFor?.kind) {
     case "run_slot":
       return ["Waiting for a free run slot."];
-    case "checks":
+    case "checks": {
+      const failed = failedChecks(waitsFor.reason);
+      if (failed)
+        return [
+          `A check on the pull request failed${failed.length ? `: ${failed.join(", ")}` : ""}. The factory waits${until} for a new run. You can run the failed check again at the code host, or end the item with: ${cancel}`,
+          `The change is merged only when all checks are green. ${otherwise}`,
+        ];
       return [
-        `Waiting for the checks on the pull request${until}. ${outcome}${waitsFor.reason === undefined ? "" : ` ${missingCheck(waitsFor.reason)}`}`,
+        `Waiting for the checks on the pull request${until}. The change is merged only when they are green. If one fails, there is a short time to run it again. ${otherwise}${waitsFor.reason === undefined ? "" : ` ${missingCheck(waitsFor.reason)}`}`,
       ];
+    }
     case "code_host":
       return [`Waiting for the code host, which can't be read at the moment. The factory asks again${until}.`];
     case undefined:
@@ -124,7 +137,10 @@ function waitLines(
       `The time to wait for the checks or for the code host was over at ${minute(ciWaitUntil)}. Nothing newer is recorded.`,
     ];
   // Only a server from before this read can't say which of the two it is, or that the wait is over.
-  if (until && !pullRequest) return [`Shipping: waiting for the checks or for the code host${until}. ${outcome}`];
+  if (until && !pullRequest)
+    return [
+      `Shipping: waiting for the checks or for the code host${until}. The change is merged only when they are green. If they fail or take longer, nothing is merged and the item ends.`,
+    ];
   // A task that runs or waits for an answer says so itself, below.
   const working =
     tasks.variant === "known" && tasks.items.some(({ state }) => state === "running" || state.startsWith("waiting_"));
@@ -140,6 +156,7 @@ function workText(
   reason: Partial<Reason>,
   progress: Partial<Progress>,
   approvals: readonly string[] | null,
+  cancel: string,
 ): string {
   const { itemId, status, stage, tasks, openSteers, spend } = work;
   const spent = `Spend: ${
@@ -181,7 +198,7 @@ function workText(
   return [
     `Item ${itemId}: ${stateLabel(status)}`,
     ...pullRequestLines(progress, false),
-    ...waitLines(work, reason, progress, approvals),
+    ...waitLines(work, reason, progress, approvals, cancel),
     `Waiting for your approval: ${approvals === null ? "Unknown" : approvals.join(", ") || "None"}`,
     `Stage: ${stage ? `${stage.stageId} (${stateLabel(stage.state)}, traversal ${stage.traversalSeq})` : "Unknown"}`,
     ...taskLines,
@@ -416,10 +433,16 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
             for (let tries = 1; ; tries += 1) {
               const before = work;
               reason = await client.getWorkReason(id, call);
-              if (operations.includes("GetWorkProgress")) progress = await client.getWorkProgress(id, call);
+              let until = reason.ciWaitUntil;
+              if (operations.includes("GetWorkProgress")) {
+                progress = await client.getWorkProgress(id, call);
+                // A check that fails moves the end of the wait, but not the item.
+                ({ ciWaitUntil: until } = await client.getWorkReason(id, call));
+              }
               work = await client.getWorkStatus(id, call);
               // A start that is refused has no transition, so its revision stays and only the status changes.
-              if (work.revision === before.revision && work.status === before.status) break;
+              if (work.revision === before.revision && work.status === before.status && until === reason.ciWaitUntil)
+                break;
               if (tries === 3) return { status: "refused", code: "request_failed" };
             }
           }
@@ -427,7 +450,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
           return {
             status: "ok",
             data: { ...work, ...reason, ...progress, waitingApprovals: approvals },
-            text: workText(work, reason, progress, approvals),
+            text: workText(work, reason, progress, approvals, commandLine(project, "cancel", id)),
           };
         });
       },
