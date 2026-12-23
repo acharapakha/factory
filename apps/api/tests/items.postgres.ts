@@ -12,7 +12,14 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
-import { type RelayTargets, readRunState, recordItemTransition, relayOnce } from "@acharapakha/factory-platform-db";
+import {
+  fenceAttempt,
+  type RelayTargets,
+  readRunState,
+  recordItemTransition,
+  relayOnce,
+} from "@acharapakha/factory-platform-db";
+import { aFence, testRunRules } from "@acharapakha/factory-testkit";
 import { clean, now, openProject, startRun } from "@acharapakha/factory-testkit/live-run";
 import { principal } from "./fixtures/client-sessions.ts";
 
@@ -279,7 +286,8 @@ test("a cancel of an item whose workflow is gone frees the project once its run 
     JSON.stringify({ tag: "uncertain", applied: "unknown" }),
   ]);
   await cancel("cancel");
-  const closed = { state: "closed", runs: [fence.runId] } as const;
+  // The second one was started and stored nothing.
+  const closed = { state: "closed", runs: [fence.runId, "run-unstored"] } as const;
   const still = async (inspect: RelayTargets["inspect"], name: string) => {
     assert.equal((await relay(inspect))?.state, "pending");
     const { decline } = await start(name, "EX-2");
@@ -295,15 +303,21 @@ test("a cancel of an item whose workflow is gone frees the project once its run 
   assert.equal((await owner.getCommand("cancel")).disposition, "applied");
   assert.equal((await owner.getWorkStatus(id)).status, "failed");
   assert.equal((await owner.getWorkReason(id)).endReason, `workflow_gone_while_shipping:${operation}`);
-  assert.equal((await readRunState(context, fence.runId))?.state.tag, "cancelled");
+  const run = await readRunState(context, fence.runId);
+  // A late turn of the attempt finds the run stopped.
+  assert.deepEqual([run?.state.tag, run?.reason, run?.active], ["cancelled", "stop", false]);
   const tokens = await asOwner("select from public.run_tokens where run_id=$1 and revoked_at is null", [fence.runId]);
   assert.equal(tokens.length, 0);
-  assert.equal((await start("four", "EX-2")).resultingRef?.kind, "item");
+  assert.equal((await start("four", "EX-5")).resultingRef?.kind, "item");
 });
 
 // Why: a server that was emptied knows no workflow either. Only time tells that apart from one that was deleted.
 test("a missing workflow ends its item only after the server's retention", async (t) => {
-  const { id, relay, cancel, owner, projectId, asOwner } = await lostItem(t);
+  const { id, relay, cancel, owner, context, projectId, asOwner } = await lostItem(t);
+  // It ended between its first attempt and its first record, so it has no time of its own.
+  const { runId, attemptId } = aFence({ runId: "run-silent", attemptId: "silent-first" });
+  const attempt = { projectId, runId, variant: "new_attempt", attemptId, requestId: "silent-first" } as const;
+  await fenceAttempt(context, attempt, testRunRules);
   const missing: RelayTargets["inspect"] = async () => ({ state: "missing" });
   await cancel("early");
   assert.equal((await relay(missing))?.state, "dead");
@@ -318,6 +332,7 @@ test("a missing workflow ends its item only after the server's retention", async
   await cancel("late");
   assert.equal((await relay(missing))?.state, "delivered");
   assert.equal((await owner.getWorkReason(id)).endReason, "workflow_gone");
+  assert.equal((await readRunState(context, runId))?.state.tag, "cancelled");
 });
 
 // Why: a member may look. What spends the owner's money or ends the owner's work is the owner's to decide.

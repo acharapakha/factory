@@ -4077,13 +4077,68 @@ test("the end of a lost item withdraws its open approvals and signals nobody", a
     }),
   );
   assert.equal(accepted.disposition, "accepted");
-  const ended = await session.relayOnce(ctx, {
-    check: async () => "absent",
-    dispatch: async () => "target_not_found",
-    inspect: async () => ({ state: "closed", runs: [] }),
-    publishWake: async () => {},
-  });
-  assert.equal(ended?.state, "delivered");
+  const sent: string[] = [];
+  const relay = () =>
+    session.relayOnce(ctx, {
+      check: async () => "absent",
+      async dispatch({ contract, target }) {
+        sent.push(target);
+        return contract.includes("OwnerCommand") ? "target_not_found" : "delivered";
+      },
+      inspect: async () => ({ state: "closed", runs: [] }),
+      publishWake: async () => {},
+    });
+  const startOfRun = (runId: string) => {
+    const stage = { projectId, itemId: "ticket", traversalId: "stage" };
+    const payload = {
+      ...stage,
+      assignmentId: "assignment",
+      runId,
+      provider: "local",
+      profileId: "profile",
+      roleMode: "default",
+      purpose: "standard",
+      stageRuntime: {
+        ...stage,
+        itemManifestRef: "manifest",
+        runtimeManifestRef: "runtime",
+        selectionRevision: 1,
+        settingsSnapshotRef: "settings",
+        compatibilityEvidenceRef: "evidence",
+      },
+    };
+    const intent = {
+      kind: "dispatch",
+      target: runId,
+      dedupeKey: runId,
+      contract: "urn:factory:session:RunStart:1",
+      payload,
+    } as const;
+    return session.recordActivity(ctx, { ...identity(runId), operation: "start", input: 1 }, async () => ({
+      result: true,
+      intents: [intent],
+    }));
+  };
+  const due = (wait: string) =>
+    owner.query("update public.outbox set next_try=now()+$1::interval where state=1", [wait]);
+  // The cancel waits for a start that is still on its way.
+  await startOfRun("before");
+  await owner.query("update public.outbox set next_try=now()+interval '1 hour' where target_ref='before'");
+  assert.equal(await relay(), null);
+  await due("0");
+  assert.equal((await relay())?.state, "delivered");
+  // A writer that holds the item, as a late transition does, is not waited for.
+  await owner.query("begin");
+  await owner.query("select from public.items_projection where item_id='ticket' for update");
+  const contended = await relay();
+  await owner.query("commit");
+  assert.deepEqual([contended?.state, contended?.code], ["pending", "uncertain"]);
+  await due("0");
+  assert.equal((await relay())?.state, "delivered");
+  assert.deepEqual(sent, ["before", "ticket", "ticket"]);
+  await startOfRun("after");
+  assert.equal((await relay())?.outcome, "target_rejected");
+  assert.equal(sent.length, 3);
   const item = await session.readItem(ctx, "ticket");
   assert.deepEqual([item?.status, item?.endReason, item?.revision], ["failed", "workflow_gone", 2]);
   assert.deepEqual((await owner.query("select state,void_cause from public.approvals")).rows, [

@@ -10,37 +10,34 @@ export const itemQuiet = declare<[string], boolean>(
   `select public.last_recorded_at('item',$1) ${longAgo} as quiet`,
   (row) => row.quiet === true,
 );
-/** A run is linked to its item only once its first session is assembled, so one without an item counts for this one. */
-export const unfinishedRuns = declare<[string], { runId: RunId; quiet: boolean }>(
+/**
+ * The runs of the item, and those that its workflow names. A run is linked to its item only once its first session is
+ * assembled, so an unfinished one without an item counts for this one. A run that recorded nothing has no time of its
+ * own. Its item was there before it, so the item's last sign counts for it.
+ */
+export const itemRuns = declare<[string, readonly string[]], { runId: RunId; unfinished: boolean; quiet: boolean }>(
   "callback",
-  `select f.run_id,public.last_recorded_at('run',f.run_id) ${longAgo} as quiet
- from public.run_fences f left join public.runs r using(project_id,run_id)
- where f.run_state->>'tag' not in ('completed','failed','superseded','cancelled') and (r.item_id is null or r.item_id=$1)
- order by f.run_id`,
-  ({ run_id: runId, quiet }) => {
+  `with stored as (
+  select f.run_id,r.item_id,f.run_state->>'tag' not in ('completed','failed','superseded','cancelled') as unfinished
+  from public.run_fences f left join public.runs r using(project_id,run_id)
+ ), wanted as (
+  select run_id,unfinished from stored
+   where item_id=$1::varchar or (item_id is null and unfinished) or run_id=any($2::varchar[])
+  union all
+  select n.run_id,false from unnest($2::varchar[]) n(run_id) where not exists(select from stored s where s.run_id=n.run_id)
+ )
+ select run_id,unfinished,
+  coalesce(public.last_recorded_at('run',run_id),public.last_recorded_at('item',$1::varchar)) ${longAgo} as quiet
+ from wanted order by run_id collate "C"`,
+  ({ run_id: runId, unfinished, quiet }) => {
     if (!validateRunId(runId)) throw new Error("Invalid stored run");
-    return { runId, quiet: quiet === true };
+    return { runId, unfinished: unfinished === true, quiet: quiet === true };
   },
 );
-/** The ones of these that have stored their end. */
-export const finishedRuns = declare<[readonly string[]], RunId>(
-  "callback",
-  `select run_id from public.run_fences
- where run_id=any($1::varchar[]) and run_state->>'tag' in ('completed','failed','superseded','cancelled')`,
-  ({ run_id: runId }) => {
-    if (!validateRunId(runId)) throw new Error("Invalid stored run");
-    return runId;
-  },
-);
-/** An approval that opens for the item holds its row for share, so none can open after this. */
+/** An approval that opens for the item holds its row for share, so none can open after this. Never waits for a lock. */
 export const lockItem = declare<[string], void>(
   "callback",
-  "select from public.items_projection where item_id=$1 for no key update",
-  () => {},
-);
-export const lockRuns = declare<[readonly string[]], void>(
-  "callback",
-  "select from public.run_fences where run_id=any($1::varchar[]) order by run_id for update",
+  "select from public.items_projection where item_id=$1 for no key update nowait",
   () => {},
 );
 /** An operation of the item with a step that was sent, or may have been, unless it is known that nothing came of it. */

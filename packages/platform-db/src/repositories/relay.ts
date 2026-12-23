@@ -11,7 +11,7 @@ import type { ProjectContext } from "../bindings.ts";
 import { type OutboxDispatchEventType, outboxDispatchStep } from "../machines/outbox_dispatch.generated.ts";
 import { outboxWakeStep } from "../machines/outbox_wake.generated.ts";
 import * as sql from "../statements/relay.ts";
-import type { Tx } from "../transaction.ts";
+import { TransactionError, type Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import {
   confirmLost,
@@ -93,7 +93,13 @@ async function deliver(
   const cancelled = validateOwnerCommand(payload) && payload.variant === "cancel" && !payload.runId;
   if (result === "target_not_found" && receiptKey && update && cancelled) {
     const item = await confirmLost(ctx, payload.itemId, (workflow) => targets.inspect(workflow, limit));
-    if (typeof item === "object") return { variant: "lost", item };
+    if (typeof item === "object") {
+      const { expectedRevision } = payload;
+      // Its workflow would have refused it for the same reason.
+      return expectedRevision === undefined || expectedRevision === String(item.revision)
+        ? { variant: "lost", item }
+        : { variant: "declined", decline: { code: "stale_revision", recovery: { variant: "none" } } };
+    }
     return item === "not_lost" ? result : item;
   }
   if ((update || receiptKey) && (result === "delivered" || result === "duplicate")) return "uncertain";
@@ -219,54 +225,61 @@ export async function relayOnce(
       typeof result === "object" ? result.variant : state === "pending" || state === "published" ? null : result;
     return { result, state, failure, code, outcome };
   };
-  const { won, state, code, outcome } = await run(async (tx) => {
-    const lost = typeof answer === "object" && answer.variant === "lost" ? answer.item : undefined;
-    // The receipt, the delivery and the end of the item are one commit.
-    const held = lost && (await holdLost(tx, lost));
-    const end = settled(
-      typeof answer !== "object" || answer.variant !== "lost"
-        ? answer
-        : held
-          ? { variant: "applied", operationRef: receiptKey ?? id }
-          : "uncertain",
-    );
-    const { result, state, failure, code, outcome } = end;
-    const delay = state === "pending" ? Math.min(60, 2 ** (attempt - 1)) : 0;
-    const [saved] = await tx.query(
-      sql.finish,
-      ctx.projectId,
-      id,
-      nonce,
-      states[state],
-      delay,
-      outcome,
-      code,
-      state === "published",
-      state === "delivered",
-    );
-    if (!saved) return { ...end, won: false };
-    if (receiptKey && state !== "pending") {
-      if (typeof result === "object") {
-        const receipt = await settle(tx, receiptKey, result, ctx.projectId, id);
-        if (lost && held) await endLost(tx, ctx, lost, held, receipt, receiptKey);
-      } else if (failure)
-        await settle(
-          tx,
-          receiptKey,
-          {
-            variant: "declined",
-            decline: {
-              code: failure,
-              // Of all refusals only this one asks the owner to look at something.
-              recovery: result === WORKFLOW_MISSING ? { variant: "ref", recoveryRef: result } : { variant: "none" },
+  const complete = (answer: Result | Lost) =>
+    run(async (tx) => {
+      const lost = typeof answer === "object" && answer.variant === "lost" ? answer.item : undefined;
+      // The receipt, the delivery and the end of the item are one commit.
+      const held = lost && (await holdLost(tx, lost));
+      const end = settled(
+        typeof answer !== "object" || answer.variant !== "lost"
+          ? answer
+          : held
+            ? { variant: "applied", operationRef: receiptKey ?? id }
+            : "uncertain",
+      );
+      const { result, state, failure, code, outcome } = end;
+      const delay = state === "pending" ? Math.min(60, 2 ** (attempt - 1)) : 0;
+      const [saved] = await tx.query(
+        sql.finish,
+        ctx.projectId,
+        id,
+        nonce,
+        states[state],
+        delay,
+        outcome,
+        code,
+        state === "published",
+        state === "delivered",
+      );
+      if (!saved) return { ...end, won: false };
+      if (receiptKey && state !== "pending") {
+        if (typeof result === "object") {
+          const receipt = await settle(tx, receiptKey, result, ctx.projectId, id);
+          if (lost && held) await endLost(tx, ctx, lost, held, receipt, receiptKey);
+        } else if (failure)
+          await settle(
+            tx,
+            receiptKey,
+            {
+              variant: "declined",
+              decline: {
+                code: failure,
+                // Of all refusals only this one asks the owner to look at something.
+                recovery: result === WORKFLOW_MISSING ? { variant: "ref", recoveryRef: result } : { variant: "none" },
+              },
             },
-          },
-          ctx.projectId,
-          id,
-        );
-      else throw new Error("Missing command disposition");
-    }
-    return { ...end, won: true };
+            ctx.projectId,
+            id,
+          );
+        else throw new Error("Missing command disposition");
+      }
+      return { ...end, won: true };
+    });
+  const { won, state, code, outcome } = await complete(answer).catch((error: unknown) => {
+    // A writer holds the item or a run of it. Left as it is, the claim would block the next try until it expires.
+    const contended = error instanceof TransactionError && error.code === "conflict";
+    if (contended && typeof answer === "object" && answer.variant === "lost") return complete("uncertain");
+    throw error;
   });
   return {
     id,

@@ -3,7 +3,7 @@ import { type TestContext, test } from "node:test";
 import { validateItemId, validateSettingsSnapshot } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { resolveTestSettings } from "@acharapakha/factory-testkit";
-import { Pool } from "pg";
+import { DatabaseError, Pool } from "pg";
 import {
   openRepositories,
   pollRelay,
@@ -683,7 +683,7 @@ test("an inbox call during result storage is refused and aborts the activity", a
 });
 
 const cancelKey = "0b0f6c1e-0c7c-5d1c-9d53-3d1f5a4a7c11";
-type Stored = { run_id: string; quiet: boolean };
+type Stored = { run_id: string; unfinished?: boolean; quiet: boolean };
 /** A project in which item-1 is at work and the owner's cancel of it is due. */
 function lostItem(t: TestContext) {
   const state = {
@@ -694,6 +694,10 @@ function lostItem(t: TestContext) {
     later: undefined as Stored[] | undefined,
     moved: false,
     operation: undefined as string | undefined,
+    endReason: null as string | null,
+    /** The row that another transaction holds. */
+    locked: undefined as "run" | "item" | undefined,
+    attempt: true,
     approvals: [] as string[],
     payload: {
       variant: "cancel",
@@ -705,9 +709,15 @@ function lostItem(t: TestContext) {
   };
   /** Every write by transaction. A transaction that writes nothing leaves an empty list. */
   const transactions: string[][] = [];
-  const saved: { item?: readonly unknown[]; receipt?: string; detail?: unknown; ended: unknown[]; fact?: string } = {
-    ended: [],
-  };
+  const saved: {
+    item?: readonly unknown[];
+    receipt?: string;
+    detail?: unknown;
+    ended: unknown[];
+    fence?: readonly unknown[];
+    fact?: string;
+  } = { ended: [] };
+  const busy = () => Object.assign(new DatabaseError("busy"), { code: "55P03" });
   const reads = { runs: 0, item: 0 };
   const wrote = (name: string) => transactions.at(-1)?.push(name);
   const ctx = session(
@@ -724,9 +734,35 @@ function lostItem(t: TestContext) {
             payload: state.payload,
           },
         ];
-      if (sql.includes("for no key update")) return [{}];
+      if (sql.includes("for no key update")) {
+        if (state.locked === "item") throw busy();
+        return [{}];
+      }
+      if (sql.includes("for update nowait")) {
+        if (state.locked === "run") throw busy();
+        return [
+          {
+            run_id: params[0],
+            generation: "2",
+            attempt_id: state.attempt ? "attempt-1" : null,
+            prior_attempt_id: "attempt-1",
+            reason: state.attempt ? "new_attempt" : "stop",
+            terminal: false,
+            run_state: { tag: "idle", runId: params[0] },
+          },
+        ];
+      }
+      if (sql.includes("advance_fence")) {
+        saved.fence = params;
+        return [{ generation: "3" }];
+      }
+      if (sql.includes("last_recorded_at('run'")) {
+        const runs = (++reads.runs > 1 && state.later) || state.runs;
+        const named = Array.isArray(params[1]) ? params[1].filter((id) => !runs.some((r) => r.run_id === id)) : [];
+        const unknown = named.map((run_id) => ({ run_id, unfinished: false, quiet: false }));
+        return [...runs, ...unknown].map((r) => ({ unfinished: true, ...r }));
+      }
       if (sql.includes("last_recorded_at('item'")) return [{ quiet: state.quiet }];
-      if (sql.includes("last_recorded_at('run'")) return (++reads.runs > 1 && state.later) || state.runs;
       if (sql.includes("as unsettled")) return state.operation ? [{ unsettled: state.operation }] : [];
       if (sql.includes("state in ('pending','approved')"))
         return state.approvals.map((approval_id) => ({ approval_id }));
@@ -743,7 +779,7 @@ function lostItem(t: TestContext) {
             fact_ref: "fact",
             edges: [],
             links: [],
-            end_reason: null,
+            end_reason: state.endReason,
             ci_wait_until: null,
           },
         ];
@@ -826,6 +862,8 @@ test("a cancel ends an item whose workflow is closed, together with its receipt"
   assert.deepEqual([saved.item?.[3], saved.item?.[10], saved.receipt], ["failed", "workflow_gone", "applied"]);
   // The stored end of the run gives its slot to the next item.
   assert.deepEqual(saved.ended, ["run-1", "cancelled"]);
+  // A turn that comes late finds no live attempt.
+  assert.deepEqual(saved.fence, ["run-1", 2, null, "stop", false]);
   assert.deepEqual(
     transactions.filter((writes) => writes.includes("item")).map((writes) => writes.toSorted()),
     [["delivery", "fact", "item", "receipt", "run"]],
@@ -845,8 +883,45 @@ test("the end of a lost item names the operation that was sent and never settled
 test("a delivered item whose workflow is gone closes and keeps its reason", async (t) => {
   const { state, saved, relay } = lostItem(t);
   state.status = "delivered";
+  state.endReason = "merged_by_owner";
   await relay({ "item-1": closed() }, "target_not_found");
-  assert.deepEqual([saved.item?.[3], saved.item?.[10]], ["closed", null]);
+  assert.deepEqual([saved.item?.[3], saved.item?.[10]], ["closed", "merged_by_owner"]);
+});
+
+// Why: a run without a live attempt has nothing to fence off, and its end must still be stored.
+test("a run that was already stopped ends without another bump", async (t) => {
+  const { state, saved, relay } = lostItem(t);
+  state.runs = [{ run_id: "run-1", quiet: false }];
+  state.attempt = false;
+  assert.equal((await relay({ "item-1": closed(), "run-1": closed() }, "target_not_found"))?.state, "delivered");
+  assert.deepEqual([saved.fence, saved.ended], [undefined, ["run-1", "cancelled"]]);
+});
+
+// Why: the owner decided on what they saw. That check must not vanish together with the workflow.
+test("a cancel for another revision of a lost item is declined", async (t) => {
+  for (const [expectedRevision, receipt] of [
+    ["2", "declined"],
+    ["3", "applied"],
+  ] as const) {
+    const { state, saved, relay } = lostItem(t);
+    state.payload.expectedRevision = expectedRevision;
+    await relay({ "item-1": closed() }, "target_not_found");
+    assert.equal(saved.receipt, receipt);
+    if (receipt === "applied") continue;
+    assert.equal(saved.item, undefined);
+    assert.deepEqual(saved.detail, { code: "stale_revision", recovery: { variant: "none" } });
+  }
+});
+
+// Why: waiting for a writer that waits for this one is a deadlock, and a relay that fails keeps its claim for a minute.
+test("a cancel is tried again soon when a writer holds the lost item or its run", async (t) => {
+  for (const locked of ["run", "item"] as const) {
+    const { state, saved, relay } = lostItem(t);
+    state.runs = [{ run_id: "run-1", quiet: false }];
+    state.locked = locked;
+    const result = await relay({ "item-1": closed(), "run-1": closed() }, "target_not_found");
+    assert.deepEqual([result?.state, result?.code, saved], ["pending", "uncertain", { ended: [] }], locked);
+  }
 });
 
 // Why: ending an item that still works would let two items change the project at once.
@@ -858,6 +933,11 @@ test("an item stays open while its end or the end of one of its runs is not conf
     ["the item works", { "item-1": open }, {}],
     ["a stored run works", { "item-1": closed(), "run-1": open }, { runs: [{ run_id: "run-1", quiet: false }] }],
     ["a run that is in no table works", { "item-1": closed("run-1"), "run-1": open }, {}],
+    [
+      "a run that stored its end still tears down",
+      { "item-1": closed("run-1"), "run-1": open },
+      { runs: [{ run_id: "run-1", unfinished: false, quiet: true }] },
+    ],
     ["a run can't be asked about", { "item-1": closed("run-1") }, {}],
     ["a run is missing too early", { "item-1": closed("run-1"), "run-1": missing }, {}],
     ["its workflow stored something meanwhile", { "item-1": closed() }, { moved: true }],

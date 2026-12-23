@@ -123,6 +123,19 @@ function grpcCode(error: unknown) {
   return cause instanceof Error && "code" in cause ? cause.code : undefined;
 }
 
+/** The code of a missing namespace is that of a missing workflow. Only the type in its details tells them apart. */
+function namesNamespace(error: unknown) {
+  const cause = error instanceof ServiceError ? error.cause : error;
+  if (!(cause instanceof Error && "metadata" in cause)) return false;
+  const { metadata } = cause;
+  if (!(metadata && typeof metadata === "object" && "get" in metadata && typeof metadata.get === "function"))
+    return false;
+  const details: unknown = metadata.get("grpc-status-details-bin");
+  return (
+    Array.isArray(details) && details.some((d) => Buffer.isBuffer(d) && d.includes("errordetails.v1.NamespaceNotFound"))
+  );
+}
+
 function refused(error: unknown) {
   if (error instanceof DispatchContractError || error instanceof RouteMismatchError) return error.code;
   if (
@@ -141,7 +154,7 @@ function refused(error: unknown) {
     return "target_rejected" as const;
   switch (grpcCode(error)) {
     case 5: // NOT_FOUND
-      return "target_not_found" as const;
+      return namesNamespace(error) ? ("target_rejected" as const) : ("target_not_found" as const);
     case 3: // INVALID_ARGUMENT
     case 7: // PERMISSION_DENIED
     case 9: // FAILED_PRECONDITION

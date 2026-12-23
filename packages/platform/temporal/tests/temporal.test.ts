@@ -887,6 +887,24 @@ test("a command to a missing workflow has its own answer, apart from every other
   assert.deepEqual(answers, ["target_not_found", ...Array(4).fill("target_rejected")]);
 });
 
+// Why: a missing namespace has the same code as a missing workflow, and only its details tell them apart.
+test("a signal to a missing namespace does not say that its workflow is missing", async () => {
+  const row = {
+    ...intake(P1),
+    target: "s1",
+    contract: "urn:factory:human-desk:HumanStepCancelledSignal:1",
+    payload: cancelled(P1, "s1"),
+  };
+  const answers = [];
+  for (const error of [notFound(), missingNamespace()]) {
+    const { connection } = recordingConnection(() => {
+      throw error;
+    });
+    answers.push(await outboxSink(clientFor(connection, P1)).dispatch(row));
+  }
+  assert.deepEqual(answers, ["target_not_found", "target_rejected"]);
+});
+
 const described = (status: number) => ({
   workflowExecutionInfo: {
     execution: { workflowId: "wi/i1", runId: "last" },

@@ -39,7 +39,7 @@ interface LostItem {
   readonly itemId: string;
   readonly status: ItemState;
   readonly revision: number;
-  /** Confirmed as gone, though their stored state says that they work. */
+  /** Confirmed as gone, though their stored state says that they work. In the order of their IDs. */
   readonly runs: readonly RunId[];
 }
 
@@ -51,6 +51,9 @@ async function openItem(tx: Tx, itemId: string) {
   const { status, revision } = stored ?? { status: "received" as const, revision: 0 };
   return ENDED.includes(status) ? undefined : { status, revision };
 }
+
+const unfinishedOf = (runs: readonly ReturnType<typeof sql.itemRuns.decode>[]) =>
+  runs.filter((r) => r.unfinished).map((r) => r.runId);
 
 /**
  * The item, once its workflow and those of its runs are confirmed as gone. `uncertain` means: ask again soon.
@@ -76,23 +79,19 @@ export async function confirmLost(
   if (found.state === "missing" && !quiet) return WORKFLOW_MISSING;
   // Read after the item's workflow has closed: from then on it starts no run.
   const started = found.state === "closed" ? found.runs : [];
-  const { unfinished, finished } = await run(async (tx) => ({
-    unfinished: await tx.query(sql.unfinishedRuns, itemId),
-    finished: await tx.query(sql.finishedRuns, started),
-  }));
-  const done = new Set<string>(finished);
-  const quietRuns = new Map<string, boolean>(unfinished.map((r) => [r.runId, r.quiet]));
-  // A run that has recorded nothing yet is known only to the workflow that started it.
-  for (const runId of new Set([...quietRuns.keys(), ...started.filter((id) => !done.has(id))])) {
+  const known = await run((tx) => tx.query(sql.itemRuns, itemId, started));
+  // Also those that stored their end, because a run stores it before it has cleaned up its host.
+  for (const { runId, quiet } of known) {
     const { state } = await inspect({ kind: "run", runId });
-    if (state === "open" || (state === "missing" && !quietRuns.get(runId))) return "uncertain";
+    if (state === "open" || (state === "missing" && !quiet)) return "uncertain";
   }
-  return { itemId, status, revision, runs: unfinished.map((r) => r.runId) };
+  return { itemId, status, revision, runs: unfinishedOf(known) };
 }
 
 /**
- * Locks everything that the end will change, in the order of the other writers: approvals, item, runs, labels.
- * Undefined when anything has changed since it was confirmed.
+ * Locks everything that the end will change: approvals, runs, labels, item. Some writers take the item before the
+ * labels and others after them, so a run or an item that is held is not waited for: the transaction fails as a
+ * conflict. Undefined when anything has changed since it was confirmed.
  */
 export async function holdLost(tx: Tx, { itemId, status, revision, runs: confirmed }: LostItem) {
   const open = [];
@@ -100,16 +99,17 @@ export async function holdLost(tx: Tx, { itemId, status, revision, runs: confirm
     const [approval] = await tx.query(approvals.lock, approvalId);
     if (approval?.state.tag === "pending" || approval?.state.tag === "approved") open.push(approval.state);
   }
-  await tx.query(sql.lockItem, itemId);
-  await tx.query(sql.lockRuns, confirmed);
+  const fences = new Map<RunId, ReturnType<typeof runs.holdFence.decode>>();
+  for (const runId of confirmed) for (const fence of await tx.query(runs.holdFence, runId)) fences.set(runId, fence);
   const cursor = await labelCursor(tx);
+  await tx.query(sql.lockItem, itemId);
   const item = await openItem(tx, itemId);
   if (item?.status !== status || item.revision !== revision) return undefined;
   const held = new Set(open.map((state) => state.scope.approvalId));
   if ((await tx.query(approvals.openOfItem, itemId)).some((id) => !held.has(id))) return undefined;
-  const unfinished = (await tx.query(sql.unfinishedRuns, itemId)).map((r) => r.runId);
+  const unfinished = unfinishedOf(await tx.query(sql.itemRuns, itemId, []));
   if (unfinished.some((id) => !confirmed.includes(id))) return undefined;
-  return { approvals: open, cursor, unfinished };
+  return { approvals: open, cursor, unfinished, fences };
 }
 
 const clear: Labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
@@ -119,7 +119,7 @@ export async function endLost(
   tx: Tx,
   ctx: ProjectContext,
   { itemId, status, revision }: LostItem,
-  { approvals: open, cursor, unfinished }: NonNullable<Awaited<ReturnType<typeof holdLost>>>,
+  { approvals: open, cursor, unfinished, fences }: NonNullable<Awaited<ReturnType<typeof holdLost>>>,
   receipt: CommandReceipt,
   commandKey: string,
 ) {
@@ -127,6 +127,9 @@ export async function endLost(
   // As when its workflow ends it: nothing approved can be used any more, and no run holds a slot or a token.
   for (const { scope } of open) await saveApproval(tx, projectId, { tag: "voided", scope, cause: "item_cancelled" });
   for (const runId of unfinished) {
+    // As a stop does, so a turn that comes late is refused.
+    const held = fences.get(runId);
+    if (held?.active) await tx.query(runs.advanceFence, runId, held.fence.generation, null, "stop", held.terminal);
     await tx.query(runs.transition, runId, JSON.stringify({ tag: "cancelled", runId }));
     await tx.query(runs.endTokens, runId);
   }
