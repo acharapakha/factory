@@ -1,4 +1,4 @@
-import { rename } from "node:fs/promises";
+import { rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Digest, TurnExecution, TurnExecutionResult } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
@@ -9,12 +9,19 @@ import { handleOutput } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
 import { hash, Refusal, requireHost, take } from "./private.ts";
 import { checkPush } from "./push.ts";
-import { scan } from "./scan.ts";
+import { scan, withhold } from "./scan.ts";
 
 /** Until the turn is about to be sealed, the mirror is with the turn's other folders, which every end removes. */
 const unsealed = (root: string, id: string) => join(root, "turns", `${id}.git`);
 const kept = (root: string, id: string) => join(root, `${id}.git`);
 export const keepMirror = (root: string, id: string) => rename(unsealed(root, id), kept(root, id));
+export const dropMirror = (root: string, id: string) => rm(kept(root, id), { recursive: true, force: true });
+
+/** Every text as it is, since JSON writes a quote or a line end differently. */
+function texts(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  return value && typeof value === "object" ? Object.values(value).flatMap(texts) : [];
+}
 
 async function freeze(host: SessionHostOptions, p: Prepared, request: TurnExecution, id: string, revision: string) {
   const { resources, content, folders } = p;
@@ -112,6 +119,11 @@ export async function finish(
       usageRef: journalId,
     };
   }
-  requireHost(!(await scan(output, Buffer.from(JSON.stringify(result)))), "result_withheld");
+  const bytes = Buffer.from([JSON.stringify(result), ...texts(result)].join("\n"));
+  const reason = await scan(output, bytes);
+  if (reason) {
+    await withhold(output, bytes, reason);
+    throw new Refusal("result_withheld");
+  }
   return { result, summaryDigest, final };
 }

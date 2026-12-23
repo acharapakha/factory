@@ -488,10 +488,13 @@ describe("the ship stage", () => {
   });
 
   // Why: an item that continued before a field existed must go on, not wait on the missing field.
-  test("a state carried on without the newer fields still ships", async () => {
+  test("a state carried on without the newer fields still ships", async (t) => {
     const { host, fakes } = codeHost(["green"]);
     const given = { stagePlans: { build: stage(task("t1")), check: stage(task("t2")), ship: SHIP } };
-    await lab.item({ ...given, historySoftLimit: 1 }, fakes, async (item) => {
+    // Its own server: the shared one can stop skipping time after a run continued as new.
+    const own = await Lab.open();
+    t.after(() => own.env.teardown());
+    await own.item({ ...given, historySoftLimit: 1 }, fakes, async (item) => {
       await item.until("approval pending", approvalPending);
       await item.command({ variant: "cancel" });
       await item.result();
