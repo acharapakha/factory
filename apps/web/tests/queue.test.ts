@@ -146,6 +146,8 @@ test("the queue shows what is ready, and what every other ticket waits for", { t
   await cards.filter({ hasText: "EX-33" }).getByText("Waits for 2 tickets. 1 more is done.").waitFor();
   await queue.getByText(/^As of \d\d:\d\d, 3 min ago\./).waitFor();
 
+  await cards.first().getByText("Priority: urgent. Created 31 h ago.").waitFor();
+
   // A title is text, and a link leads to the tracker or is not there.
   await queue.getByText("<img src=x onerror=alert(1)>").waitFor();
   const links = await queue.locator('a[target="_blank"]').evaluateAll((all) => all.map((a) => a.getAttribute("href")));

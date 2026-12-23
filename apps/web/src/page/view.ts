@@ -254,7 +254,8 @@ export function age(instant: string, now: number): string {
   const hours = Math.floor(minutes / 60);
   if (minutes < 1) return "just now";
   if (hours < 1) return `${minutes} min ago`;
-  return hours < 48 ? `${hours} h ${minutes % 60} min ago` : `${Math.floor(hours / 24)} days ago`;
+  if (hours < 24) return `${hours} h ${minutes % 60} min ago`;
+  return hours < 48 ? `${hours} h ago` : `${Math.floor(hours / 24)} days ago`;
 }
 
 /** Whether both are on the same day, where the browser is. */

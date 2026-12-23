@@ -222,8 +222,8 @@ function BoardPage({ board, fresh, now }: { board: Board; fresh: boolean; now: n
       {board.older && (
         <section>
           <p className="quiet">
-            Here are only the {board.items.length} tickets that were started last. An older one can still be open. In
-            the terminal, page by page:
+            Here are only the {board.items.length} tickets that were started last. All older ones have ended, because
+            only one can be open at a time. In the terminal, page by page:
           </p>
           <Line command={commandFor(board.projectId, "list")} />
         </section>
