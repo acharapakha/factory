@@ -85,6 +85,12 @@ test("a project file is checked by itself, before anything starts", (t) => {
     ["0b1c:example", "0b1c", /linear:agent:<organization ID>:<organization name>/],
     ["github:gh:github.com:octo", "github:octo", /codeHostInstanceId github:gh:<hostname>:<account>/],
     [/projectId: .*/g, "projectId: widget", /line \d+: invalid_project/],
+    [
+      "workType: ticket_without_validation",
+      "workType: nonsense",
+      /has this workType\. .*: ticket_without_validation\./,
+    ],
+    ["workType: ticket_without_validation", "workType: ticket", /needs a validator.*: ticket_without_validation\./],
   ] as const) {
     const { status, stderr } = check(text.replaceAll(from, to));
     assert.equal(status, 1);

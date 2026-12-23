@@ -262,9 +262,22 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
   return { start, snapshot, fakes, hooks, transitions, executions, commits, abandonments, releases };
 }
 
+/**
+ * The bundle with an empty source map, for a replay. A replay runs in the test's own thread, where each one that meets
+ * an error keeps the parsed map for good. With the whole map, some 75 of them fill the 4 GiB that the parser can have.
+ */
+function forReplay({ code }: WorkflowBundleWithSourceMap) {
+  const map = { version: 3, file: "replay.js", sources: [], names: [], mappings: "" };
+  const at = code.lastIndexOf("\n//# sourceMappingURL=");
+  assert.ok(at > 0, "the bundle has no inline source map");
+  const inline = Buffer.from(JSON.stringify(map)).toString("base64");
+  return { code: `${code.slice(0, at)}\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,${inline}` };
+}
+
 export class Lab {
   env!: TestWorkflowEnvironment;
   bundle!: WorkflowBundleWithSourceMap;
+  #replayed!: ReturnType<typeof forReplay>;
   async open() {
     this.env = await TestWorkflowEnvironment.createTimeSkipping();
     const workflowsPath = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
@@ -274,6 +287,7 @@ export class Lab {
       // Every worker parses the source map. Without the sources' text it is much smaller, and still names file and line.
       webpackConfigHook: (config) => ({ ...config, devtool: "inline-nosources-source-map" }),
     });
+    this.#replayed = forReplay(this.bundle);
   }
   handle(f: ReturnType<typeof fixture>) {
     return this.env.client.workflow.getHandle(`run/${f.start.runId}`);
@@ -321,7 +335,7 @@ export class Lab {
           while (runId) {
             const history = await this.env.client.workflow.getHandle(workflowId, runId).fetchHistory();
             histories.push(history);
-            await Worker.runReplayHistory({ workflowBundle: this.bundle }, history, workflowId);
+            await Worker.runReplayHistory({ workflowBundle: this.#replayed }, history, workflowId);
             runId =
               history.events?.at(-1)?.workflowExecutionContinuedAsNewEventAttributes?.newExecutionRunId ?? undefined;
           }
