@@ -51,7 +51,7 @@ export function terminalFixture(scenario: string) {
   let changed = false;
   let answered = false;
   const hits =
-    scenario === "critical" || scenario === "mark-with-hits"
+    scenario === "critical" || scenario === "mark-with-hits" || scenario === "mark-forged"
       ? [{ rule: "stored_data", reason: "Data.", subjects: ["a.sql"], subjectCount: 1 }]
       : [];
   const withoutCode =
@@ -277,7 +277,7 @@ export function terminalFixture(scenario: string) {
               approvalId: "appr-1",
               scopeDigest: scenario === "other-mark" ? `sha256:${"0".repeat(64)}` : scope.scopeDigest,
               state: scenario === "critical" ? "critical" : "not_critical",
-              ...(scenario === "mark-left-out" ? {} : { mark: { hits } }),
+              ...(scenario === "mark-left-out" ? {} : { mark: { hits: scenario === "mark-forged" ? [] : hits } }),
             }),
           ],
         ] satisfies Binding[])),

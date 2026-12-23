@@ -407,7 +407,7 @@ test("a gate that can't read the host just now gives no verdict", async () => {
     assert.ok(snapshot.operation);
     if (diagnosis) {
       Object.assign(snapshot.operation, { state: "needs_owner", mergeDenied: true });
-      store.live.ref_state = { status: "known", state: "present", sha: head };
+      store.live = { ...store.live, ref_state: { status: "known", state: "present", sha: head } };
     }
     store.live = { ...store.live, ...facts };
     await assert.rejects(assess(), { code: "host_unreadable", nonRetryable: true });

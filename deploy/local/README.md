@@ -75,7 +75,7 @@ With `approvalCode: false`, don't open the API's port to other machines, for exa
 
 ## Critical changes
 
-Some changes can't be taken back. The card then begins with `MAKE A CRITICAL CHANGE` and says why. Fixed rules decide that: they look for changes to stored data, removed or changed parts of a published contract, a package version to publish, workflow jobs that can act outside the repository, private text, and questions that are still open. A change to these rules counts too. No rule judges whether a change is right. An install script in a `package.json` counts as ordinary code, because the tests of a change can run any code as well: look at it in the review.
+Some changes can't be taken back. The card then begins with `MAKE A CRITICAL CHANGE` and says why. Fixed rules decide that: they look for changes to stored data, removed or changed parts of a published contract, a package version to publish, workflow jobs that can act outside the repository, local actions, private text, and questions that are still open. A change to these rules counts too. No rule judges whether a change is right. An install script in a `package.json` counts as ordinary code, because the tests of a change can run any code as well: look at it in the review.
 
 `approve <approval> --yes <digest> --unless-critical` approves only a change that no rule calls critical. This is a promise of the program that asks: whoever has your login can leave the option out.
 

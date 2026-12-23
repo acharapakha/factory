@@ -356,10 +356,12 @@ test("--unless-critical approves only what is known not to be critical", async (
     ["critical", "critical", "approval_critical"],
     ["no-mark", "unknown", "approval_critical_unknown"],
     ["other-mark", "unknown", "approval_critical_unknown"],
-    // It says not critical, but with no mark, with one that has hits, or with one that the evidence doesn't name.
+    // It says not critical, but with no mark, with one that has hits, with one that the evidence doesn't name, or
+    // with an empty one while the evidence names one that has hits.
     ["mark-left-out", "unknown", "approval_critical_unknown"],
     ["mark-with-hits", "unknown", "approval_critical_unknown"],
     ["mark-not-named", "unknown", "approval_critical_unknown"],
+    ["mark-forged", "unknown", "approval_critical_unknown"],
     ["no-code", "not_critical", undefined],
   ] as const) {
     const { run, observed } = await setup(t, scenario);

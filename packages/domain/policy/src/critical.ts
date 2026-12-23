@@ -148,7 +148,7 @@ const RULES: readonly Rule[] = [
   {
     rule: "outside_effect",
     reason:
-      "It changes a workflow job that can act outside the repository, for example with a secret or by publishing.",
+      "It changes a workflow job or an action that can act outside the repository, for example with a secret or by publishing.",
     find: (files) => pathsOf(among(files, WORKFLOWS).filter(reachesOut)),
   },
   {
