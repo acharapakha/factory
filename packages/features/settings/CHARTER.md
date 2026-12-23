@@ -39,6 +39,8 @@ The activity supplies the selected defaults and scoped layers to the settings do
 
 `takeSnapshot(host, identity, request)` does the same under an identity the caller gives, for activities that need a snapshot of their own.
 
+Every layer below the project that applies is read as well: the item's work type, its stage, the stage's primary role and the session. `workTypes` holds the loaded work types, which name the role. A request for an item that isn't in the named stage is refused, except to prepare the next stage. A machine with stored settings is refused if the host has no access to the reserved project.
+
 ## State
 
 Layer history, machine pointers, policy versions and immutable snapshots live in PostgreSQL.

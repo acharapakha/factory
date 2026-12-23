@@ -135,7 +135,7 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 
 ## Interface
 
-`./workflows` exports `RunWorkflow` under the child contract name `session.RunWorkflow.v1`. It takes a `RunStart` and returns a final `RunOutcome`. The `runState` query reports the current run state tag. A stopped run waits for a command or successor.
+`./workflows` exports `RunWorkflow` under the child contract name `session.RunWorkflow.v1`. It takes a `RunStart` and returns a final `RunOutcome`. The `runState` query reports the current run state tag. The `slotHeldBy` query names the runs that hold the slot this one waits for. A plan limit ends the run with `quota_unreadable` when neither the provider nor accounting can say that it has passed. A stopped run waits for a command or successor.
 
 ### Control activities
 
@@ -154,7 +154,7 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 - the launch content, under `launchContentDigest`;
 - the `SessionAssembly`, under `assemblyDigest`. It names the profile.
 
-The session host can check both without a token. A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal. A validator session fails: the launch content can't ask for a read-only clone. A later attempt that resumes the session gets the first assembly.
+The session host can check both without a token. A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal. A validator session fails: the launch content can't ask for a read-only clone. A later attempt that resumes the session gets the first assembly. `packs.digests` holds the archive digest of every loaded pack. Another digest than the pinned release has fails and names both.
 
 ### Answers for the host
 

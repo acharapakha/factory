@@ -5021,7 +5021,7 @@ test("capacity slots serialize polls and withdrawals, preserve host affinity and
     await assert.rejects(recordCapacityPool(ctx, { ...pool, ...change }), conflict);
 
   const request = (requestId: string, run = requestId) => {
-    const fence = aFence({ runId: run, generation: 2 });
+    const fence = aFence({ runId: run, generation: 2, attemptId: `${run}-second` });
     return {
       projectId,
       requestId,
@@ -5039,6 +5039,13 @@ test("capacity slots serialize polls and withdrawals, preserve host affinity and
     runId,
     fence,
   });
+  for (const run of ["missing", "a", "b", "collision", "early", "late", "same", "other"])
+    for (const attemptId of [aFence({ attemptId: `${run}-first` }).attemptId, request(run).fence.attemptId])
+      await session.fenceAttempt(
+        ctx,
+        { projectId, runId: request(run).runId, variant: "new_attempt", attemptId, requestId: `${run}-${attemptId}` },
+        runRules,
+      );
   const noSlot = { variant: "unavailable", reason: "no_slot" };
   const a = request("a");
   const b = request("b");
@@ -5050,7 +5057,7 @@ test("capacity slots serialize polls and withdrawals, preserve host affinity and
     () => poll(b),
   );
   assert.deepEqual(grant, { variant: "granted", reservationIds: ["slot-a"], generation: 2, hostId: "east" });
-  assert.deepEqual(waiting, noSlot);
+  assert.deepEqual(waiting, { ...noSlot, heldBy: ["a"] });
   for (const req of [a, b]) await assert.rejects(poll({ ...req, profileId: "changed" }), conflict);
   assert.deepEqual(await poll(a, "east", later), grant);
 
@@ -5065,7 +5072,7 @@ test("capacity slots serialize polls and withdrawals, preserve host affinity and
     await assert.rejects(releaseCapacitySlot(ctx, { ...withdraw, fence }, now), conflict);
   await assert.rejects(releaseCapacitySlot(ctx, { ...withdraw, generation: 2 }, now), /Invalid capacity release/);
   await assert.rejects(releaseCapacitySlot(ctx, { ...release, reservationIds: ["slot-b"] }, now), conflict);
-  assert.deepEqual(await poll(b), noSlot);
+  assert.deepEqual(await poll(b), { ...noSlot, heldBy: ["a"] });
   assert.deepEqual(await releaseCapacitySlot(ctx, release, now), { variant: "released" });
   assert.deepEqual(await releaseCapacitySlot(ctx, release, later), { variant: "already_released" });
   const [firstPoll, retry] = await race(
@@ -5107,7 +5114,7 @@ test("capacity slots serialize polls and withdrawals, preserve host affinity and
     () => poll(west, "west"),
   );
   assert.equal(placed.variant, "granted");
-  assert.deepEqual(denied, noSlot);
+  assert.deepEqual(denied, { ...noSlot, heldBy: ["same"] });
   await cancel(east);
   const next = request("next", "same");
   for (const fence of [aFence({ runId: "same" }), aFence({ runId: "same", generation: 2, attemptId: "foreign" })])
