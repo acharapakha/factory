@@ -170,6 +170,46 @@ export const itemOfRun = declare<[string], C.ItemId>(
     return itemId;
   },
 );
+/** The first numbers of an attempt at a turn stay. */
+export const saveUsage = declare<[string, string, number, number, number, number, number], void>(
+  "callback",
+  "insert into public.turn_usage values ($1,$2,$3,$4,$5,$6,$7) on conflict do nothing",
+  () => {},
+);
+export interface TurnUsage {
+  runId: C.RunId;
+  /** Which attempt of the run it was. */
+  generation: number;
+  turn: number;
+  newInputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+}
+export const itemUsage = declare<[string], TurnUsage>(
+  "callback",
+  `select u.* from public.turn_usage u join public.runs r using(project_id,run_id)
+ where r.item_id=$1 order by u.run_id,u.generation,u.logical_turn_seq`,
+  (row) => {
+    const { run_id: runId } = row;
+    if (!C.validateRunId(runId)) throw new Error("Invalid stored usage");
+    return {
+      runId,
+      generation: counter(row.generation),
+      turn: counter(row.logical_turn_seq),
+      newInputTokens: counter(row.new_input_tokens),
+      cachedInputTokens: counter(row.cached_input_tokens),
+      outputTokens: counter(row.output_tokens),
+    };
+  },
+);
+/** The turns of the item's runs, and those for which no numbers are stored. */
+export const itemTurns = declare<[string], { turns: number; uncounted: number }>(
+  "callback",
+  `select count(*) as turns, count(*) filter (where not exists(select from public.turn_usage u
+   where (u.project_id,u.run_id,u.logical_turn_seq)=(t.project_id,t.run_id,t.logical_turn_seq))) as uncounted
+ from public.turns t join public.runs r using(project_id,run_id) where r.item_id=$1`,
+  (row) => ({ turns: counter(row.turns), uncounted: counter(row.uncounted) }),
+);
 /** Runs of these whose item has ended. An item that is stopping has not. */
 export const endedRuns = declare<[readonly string[]], C.RunId>(
   "callback",

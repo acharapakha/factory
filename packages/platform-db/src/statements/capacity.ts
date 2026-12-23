@@ -149,6 +149,23 @@ export const waitsForSlot = declare<[string], boolean>(
   () => true,
 );
 
+/**
+ * For how many seconds the item's runs have held a slot. A run that was killed never gives its slot back itself, so
+ * once its stored state is final, its last fact is the end.
+ */
+export const agentSeconds = declare<[string], number>(
+  "callback",
+  `select coalesce(sum(greatest(0,extract(epoch from
+     case when c.released_at is not null and c.release_reason is distinct from 'run_ended' then c.released_at
+          when f.run_state->>'tag' in ('completed','failed','superseded','cancelled')
+          then public.last_recorded_at('run',c.run_id)
+          else statement_timestamp() end - c.granted_at))),0)::bigint as seconds
+   from public.capacity_reservations c join public.runs r using(project_id,run_id)
+   join public.run_fences f using(project_id,run_id)
+   where r.item_id=$1 and c.granted_at is not null`,
+  ({ seconds }) => counter(seconds),
+);
+
 export const grantSlot = declare<[string, string, string, string], boolean>(
   "callback",
   `update public.capacity_reservations set reservation_id=$2,pool_id=$3,granted_at=$4

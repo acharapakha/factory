@@ -16,6 +16,7 @@ tables:
       transcripts,
       change_summaries,
       run_tokens,
+      turn_usage,
     ]
   co_writes:
     activity: session.commitTurn
@@ -172,8 +173,8 @@ The session host can check both without a token. A tool outside `servedTools`, a
 
 A session host has no database. `./api` exports `hostStore({ db, principal, projectId })`, which reads the answers from PostgreSQL, and `serveHostQuestions(host, key, port)`, which serves them at `http://127.0.0.1:<port>/host/v1/<question>`. `liveAnswers({ url, key })` of `./activities/host` asks there.
 
-- `binding` says whether a token is bound to the live attempt. `original` gives the batch ID and content digest that a lost attempt of the same run was given, and an explicit `null` when it was given none. An attempt that never held the turn is refused, so a finished turn can't pass for one that never began. `policy` gives the protected paths, the run's labels and the name of the branch. `turn` gives the execution that is stored for the attempt's turn, so the host refuses a request with another batch or content. `staged` lists the messages the turn has staged. Each of these checks the live attempt first. `ended` takes up to 100 runs and names those whose item has ended. None writes.
-- The address answers for one project and refuses a question about another. The caller needs the key. **It doesn't defend against programs of the same user:** they can read the key and could take the port. It defends against the agent, its container and web pages. A program that takes the port before the API does would receive the key, which is the same limit. A question has at most 256 KiB and ten seconds, and so has the answer. A second `Host` is refused like a wrong one. Anything else than these six questions is refused before the store is asked.
+- `binding` says whether a token is bound to the live attempt. `original` gives the batch ID and content digest that a lost attempt of the same run was given, and an explicit `null` when it was given none. An attempt that never held the turn is refused, so a finished turn can't pass for one that never began. `policy` gives the protected paths, the run's labels and the name of the branch. `turn` gives the execution that is stored for the attempt's turn, so the host refuses a request with another batch or content. `staged` lists the messages the turn has staged. Each of these checks the live attempt first. `ended` takes up to 100 runs and names those whose item has ended. `used` is the one that writes: it stores what an attempt at a turn used. It takes the run's ID, the numbers of the attempt and the turn, and three counts of tokens, and nothing else. It doesn't check the live attempt, since a replaced one has used its tokens, too.
+- The address answers for one project and refuses a question about another. The caller needs the key. **It doesn't defend against programs of the same user:** they can read the key and could take the port. It defends against the agent, its container and web pages. A program that takes the port before the API does would receive the key, which is the same limit. A question has at most 256 KiB and ten seconds, and so has the answer. A second `Host` is refused like a wrong one. Anything else than these eight questions is refused before the store is asked.
 - **Limit:** `policy` fails for an item with more than 5,000 pieces of evidence, because it reads all their labels.
 - **Without an answer the call fails**, whether nobody listens, the database is down or the answer is late. A superseded attempt gets `attempt_superseded`.
 - A turn with bound messages gives `invalid_request` for `original`, because messages can't be delivered yet.

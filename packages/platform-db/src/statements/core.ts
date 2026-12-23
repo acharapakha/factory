@@ -100,6 +100,10 @@ export const advance = declare<[string, number], number>(
  on conflict (project_id) do update set position=feed_heads.position+excluded.position returning position`,
   (row) => counter(row.position),
 );
+/** The position of the project's last fact. */
+export const head = declare<[], number>("callback", "select position from public.feed_heads", (row) =>
+  counter(row.position),
+);
 export const publish = declare<[string, number, string, string, string, number, string, string, string], void>(
   "callback",
   `insert into public.fact_feed(project_id,position,event_id,ledger_id,aggregate_kind,aggregate_id,revision,event_type,schema_id,schema_version,header,committed_at)
