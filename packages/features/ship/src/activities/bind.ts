@@ -62,15 +62,17 @@ async function observe(
   // A verdict on such a read would end the work, though nothing is wrong with it.
   // Before the push there is nothing to learn from the checks.
   // After it, a host that doesn't have the commit is only late.
-  // Then the commit doesn't fit any more, whether or not anybody can tell what it includes.
-  const moved = live.ok && baseMoved(live.value, baseRevision);
-  const late = diagnosis && live.ok && live.value.checks_on_head;
+  // When the base or the pushed branch moved, the commit doesn't fit any more, whatever else can't be read.
+  const at = live.ok && live.value.ref_state;
+  const gone = diagnosis && at && at.status === "known" && !(at.state === "present" && at.sha === headRevision);
+  const moved = gone || (live.ok && baseMoved(live.value, baseRevision));
+  const late = diagnosis && !moved && live.ok && live.value.checks_on_head;
   if (
     (late && late.status === "unknown" && late.reason === "unverified_404") ||
     unreadForNow(live, [
       ...(moved ? [] : (["headIncludesBase"] as const)),
       "ref_state",
-      ...(diagnosis ? (["checks_on_head"] as const) : []),
+      ...(diagnosis && !moved ? (["checks_on_head"] as const) : []),
     ])
   )
     throw new host_unreadable("The code host can't be read now");
@@ -89,7 +91,7 @@ async function observe(
   if (checks.status === "known" && checks.checks.headSha !== headRevision) return "checks";
   const states = { green: "green", failed: "red", pending: "running" } as const;
   const overall = checks.status === "known" ? checks.checks.overall : "none";
-  if (diagnosis && overall === "none") return "checks";
+  if (diagnosis && !moved && overall === "none") return "checks";
   const awaitingPush =
     expectedOldRevision !== headRevision && (checks.status !== "unknown" || checks.reason === "unverified_404");
   const status = overall !== "none" ? states[overall] : awaitingPush ? "deferred" : "missing";

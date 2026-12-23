@@ -98,8 +98,8 @@ export async function takenBack(
   if (state?.tag === "denied" || (state?.tag === "voided" && state.cause === "revoked")) return true;
   const [assessed] = await read.shipRecords("assessment", approvalId);
   const mark = record(assessed) ? assessed.mark : undefined;
-  const named = approval?.bundle?.items.find(({ ref }) => ref.kind === "critical_mark");
-  if (!validateCriticalMark(mark) || named?.digest !== fingerprint(mark)) return "unknown";
+  const [named, ...others] = approval?.bundle?.items.filter(({ ref }) => ref.kind === "critical_mark") ?? [];
+  if (!validateCriticalMark(mark) || others.length > 0 || named?.digest !== fingerprint(mark)) return "unknown";
   return mark.hits.some(({ rule }) => rule === "taken_back");
 }
 
