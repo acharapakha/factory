@@ -23,7 +23,14 @@ import { type Program, type Supervision, supervise } from "../supervisor.ts";
 const repository = realpathSync(join(import.meta.dirname, "../../.."));
 const PROJECT = "11111111-aaaa-4111-8111-111111111111";
 const machine: Machine = {
-  project: { file: "/project.yaml", projectId: PROJECT, profileId: "main", model: "a-model", effort: "high" },
+  project: {
+    file: "/project.yaml",
+    projectId: PROJECT,
+    profileId: "main",
+    model: "a-model",
+    effort: "high",
+    approvalCode: false,
+  },
   build: "build-1",
   linearPlugin: "/plugin",
   dockerSocket: "/d",
@@ -390,7 +397,7 @@ test("the project file gives the runner's settings, and a missing line is named"
   const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8");
   const write = (text: string) => writeFileSync(join(user, "project.yaml"), text);
   write(example);
-  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 17, /);
+  assert.match(String(readProject(at)), /angle brackets, in line 5, 10, 21, /);
   write(
     example
       .replace("<uuid>", PROJECT)
@@ -400,6 +407,60 @@ test("the project file gives the runner's settings, and a missing line is named"
   assert.deepEqual(readProject(at), { ...machine.project, file: join(user, "project.yaml") });
   write("projectId: x\n");
   assert.match(String(readProject(at)), /needs the lines/);
+});
+
+// Why: an owner who never wrote the line has a code, and an update must not take it away. A misspelt value must not
+// decide anything.
+test("only the owner's own line switches the approval code off, and the API gets what it says", (t) => {
+  const user = home(t);
+  const at = { ...places(user), home: user };
+  const read = (line: string) => {
+    writeFileSync(
+      join(user, "project.yaml"),
+      `projectId: ${PROJECT}\nprofileId: main\nmodel: a-model\neffort: high\n${line}\n`,
+    );
+    return readProject(at);
+  };
+  for (const [line, approvalCode] of [
+    ["", true],
+    ["# approvalCode: false", true],
+    ["approvalCode: true", true],
+    ["approvalCode: false # a plain yes", false],
+  ] as const) {
+    const project = read(line);
+    assert.ok(!Array.isArray(project), line);
+    assert.equal(project.approvalCode, approvalCode, line);
+    const programs = plan(places(user), readStack(config), { ...machine, project }, {}, { stackRuns: true, token: "" });
+    const told = programs.flatMap(({ name, env }) =>
+      env.FACTORY_APPROVAL_CODE === undefined ? [] : [[name, env.FACTORY_APPROVAL_CODE]],
+    );
+    assert.deepEqual(told, [["API", String(approvalCode)]]);
+  }
+  for (const line of [
+    "approvalCode:",
+    "approvalCode: no",
+    "approvalCode: False",
+    "approvalCode : off",
+    'approvalCode: "false"',
+    "approvalCode: 'false'",
+    'approvalCode: "true"',
+  ])
+    assert.match(String(read(line)), /approvalCode: true or approvalCode: false/, line);
+});
+
+// Why: whoever wants no code must get through without an authenticator, and whoever wants one must hear at once that it
+// isn't set up, however its file was lost.
+test("a start asks for the code's setup only where the project file wants a code", (t) => {
+  const user = home(t);
+  assert.equal(factory("secrets", user).status, 0);
+  const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8").replace(/<[^>]*>/g, "x");
+  const said = (text: string) => {
+    writeFileSync(join(user, ".factory/project.yaml"), text);
+    return factory("up", user, "/bin:/usr/bin").stderr;
+  };
+  assert.doesNotMatch(said(example), /stepup enroll/);
+  assert.match(said(example.replace("approvalCode: false", "approvalCode: true")), /stepup enroll/);
+  assert.match(said(example.replace(/^approvalCode: false$/m, "")), /stepup enroll.*\n?.*approvalCode: false/);
 });
 
 // Why: whoever has this key can ask about every live run, so an old one must stop working and no other user may read it.
@@ -439,8 +500,9 @@ test("a start that can't work says everything that is missing and starts nothing
   assert.equal(stdout, "");
   assert.match(stderr, /Docker does not answer/);
   assert.match(stderr, /there is no folder .*secrets\. Run: pnpm factory:secrets/);
-  // The three things that only the owner can do.
-  for (const own of [/runner\/account/, /stepup enroll/, /project\.yaml/]) assert.match(stderr, own);
+  // What only the owner can do. Whether there is a code to set up is said in the file that is still missing.
+  for (const own of [/runner\/account/, /project\.yaml/]) assert.match(stderr, own);
+  assert.doesNotMatch(stderr, /stepup enroll/);
   assert.match(stderr, /Claude program is not installed/);
   assert.match(stderr, /No Claude plugin brings Linear/);
   // It asked and changed nothing.

@@ -72,9 +72,11 @@ export function ownerSteps(at: Places) {
       const record = { version: 1, seedHex: secret.toString("hex"), recoveryHashes };
       write(join(at.secrets, "stepup/owner"), JSON.stringify(record));
     },
-    project() {
+    /** The example switches the code off. A proof that types one asks for it. */
+    project(approvalCode = false) {
       const example = readFileSync(inRepository("deploy/local/project.example.yaml"), "utf8");
       const values: [RegExp, string][] = [
+        [/^approvalCode: false$/gm, `approvalCode: ${approvalCode}`],
         [/<uuid>/g, randomUUID()],
         [/<a model[^>]*>/g, "a-model"],
         [/<team ID>/g, "team-1"],

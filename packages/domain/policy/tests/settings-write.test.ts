@@ -192,7 +192,11 @@ test("a gated write accepts a recovery proof from the challenge machine", () => 
 test("a gated write needs a verified step-up for this write's digest", () => {
   const write = project({ "policy.preset": "restricted" });
   assert.deepEqual(checkSettingsWrite(write, CTX), []);
+  const stored = verified("su-1", DIGEST);
+  assert.ok(stored.tag === "verified");
+  const { timeStep: _step, ...ref } = { timeStep: 1, ...stored.proof };
   const bad: [string, Partial<SettingsWriteContext>][] = [
+    ["a yes, which counts for a merge only", { stepUp: { ...stored, proof: { ...ref, method: "yes" } } }],
     ["other digest", { stepUp: verified("su-1", "sha256:other") }],
     ["other challenge", { stepUp: verified("su-2", DIGEST) }],
     [

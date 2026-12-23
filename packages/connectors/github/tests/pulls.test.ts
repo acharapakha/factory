@@ -708,6 +708,20 @@ test("a write that can't check its target first says so and sends nothing", asyn
   }
 });
 
+// Why: a check can be run again a moment later. Whoever asked for the merge has to learn of the failure all the same.
+test("a merge refused for a failed check says what the checks were", async () => {
+  const h = seeded();
+  const failed = { ...success, conclusion: "failure" } as const;
+  h.checks.set(nextSha, [failed]);
+  const result = await h.host.mergePr(merge);
+  assert.ok(!result.ok && result.error.kind === "precondition_failed");
+  assert.partialDeepStrictEqual(result.error, {
+    reason: "ci_not_green_on_head",
+    checks: { headSha: nextSha, overall: "failed", entries: [{ name: failed.name, conclusion: "failure" }] },
+  });
+  assert.ok(!h.calls.includes(put));
+});
+
 // Why: only a refusal of the merge itself can come from a check that isn't there yet.
 test("the host's own refusal of a merge is told apart from other refused writes", async () => {
   for (const [status, reason] of [

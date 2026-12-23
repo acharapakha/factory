@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { inspect } from "node:util";
-import { localStepUp, memoryStepUpStore, type StepUpStore } from "@acharapakha/factory-connectors/stepup-local";
+import {
+  localConfirmation,
+  localStepUp,
+  memoryStepUpStore,
+  type StepUpStore,
+} from "@acharapakha/factory-connectors/stepup-local";
 import type { StepUp, StepUpResult } from "@acharapakha/factory-ports/step-up";
 import { stepUpConformance } from "@acharapakha/factory-ports/step-up/conformance";
 
@@ -320,4 +325,42 @@ test("a failed commit discards changes made by verification", async () => {
   abort = false;
   assert.deepEqual(await port.verify(id, "", digest), { ok: false, error: { kind: "invalid_code", attemptsLeft: 3 } });
   value(await port.verify(id, recovery, digest));
+});
+
+// Why: without a code the binding, the one use and the expiry are all that ties a yes to what the owner saw. Wrong codes
+// from before the code was switched off must not keep the owner out.
+test("a yes answers its own open challenge once, whatever happened to the codes before", async () => {
+  let at = 59_000;
+  const clock = { now: () => at, monotonicNow: () => at };
+  const { store } = options();
+  const codes = localStepUp({ seed, recoveryHashes, store, ...clock });
+  const lost = await issue(codes);
+  for (let guess = 0; guess < 5; guess++) await codes.verify(lost, "wrong", digest);
+
+  const port = localConfirmation({ store, ...clock });
+  const id = await issue(port);
+  for (const [answer, shown] of [
+    ["yes", "sha256:another"],
+    ["no", digest],
+    ["Yes", digest],
+    ["081804", digest],
+  ] as const)
+    for (let round = 0; round < 6; round++)
+      assert.deepEqual(await port.verify(id, answer, shown), { ok: false, error: { kind: "invalid_input" } });
+  assert.deepEqual(value(await port.verify(id, "yes", digest)), {
+    challengeId: id,
+    approvalId: "ap-1",
+    aggregateDigest: digest,
+    method: "yes",
+  });
+  assert.deepEqual(await port.verify(id, "yes", digest), { ok: false, error: { kind: "challenge_closed" } });
+
+  const old = await issue(port);
+  at += 5 * 60_000;
+  assert.deepEqual(await port.verify(old, "yes", digest), { ok: false, error: { kind: "challenge_expired" } });
+  // A yes doesn't reopen the codes, and where a code is needed a yes is just a wrong one.
+  assert.equal((await codes.challenge("ap-1", digest)).ok, false);
+  at += 15 * 60_000;
+  const refused = await codes.verify(await issue(codes), "yes", digest);
+  assert.equal(!refused.ok && refused.error.kind, "invalid_code");
 });

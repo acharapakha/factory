@@ -58,6 +58,13 @@ test("resolve a project and report gated changes", () => {
   assert.deepEqual(parsed.value.ownerProof, [{ key: "project.configuration", gate: "t3", line: 9 }]);
 });
 
+// Why: every start reads this line for itself. A project that stored it would refuse the change after its first ticket.
+test("the line about the approval code is checked and isn't part of what the project stores", () => {
+  const without = parseProjectFile(file, defaults);
+  for (const line of ["approvalCode: true", "approvalCode: false # a plain yes"])
+    assert.deepEqual(parseProjectFile(`${file}\n${line}`, defaults), without);
+});
+
 // A diagnostic should point at the offending field without exposing its contents.
 for (const [name, text, line] of [
   // The database keeps projects by this exact form only.
@@ -65,6 +72,8 @@ for (const [name, text, line] of [
   ["uppercase project ID", file.replace(/projectId: .*/, (line) => `projectId: ${line.slice(11).toUpperCase()}`), 1],
   ["provider", file.replace("claude", "codex"), 2],
   ["unknown", `${file}\nsecret: hidden`, 19],
+  ["approval code in words", `${file}\napprovalCode: "false"`, 19],
+  ["approval code without a value", `${file}\napprovalCode:`, 19],
   ["duplicate", `${file}\nprovider: claude`, 19],
   ["nested", file.replace("baseRef: main", "baseRef: main\n      extra: hidden"), 15],
   ["empty repos", file.replace(/repos:[\s\S]*?main/, "repos: []"), 10],

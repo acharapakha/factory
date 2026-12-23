@@ -10,6 +10,10 @@ profileId: main
 model: <a model name that the Claude program knows>
 effort: high
 
+# How you approve a merge. false: you confirm it with a plain yes, and so can every program that has your login.
+# true: each approval needs a 6-digit code from your authenticator app. Without this line it is true.
+approvalCode: false
+
 # Implement a ticket and ship it after your approval. No second agent validates the work.
 workType: ticket_without_validation
 

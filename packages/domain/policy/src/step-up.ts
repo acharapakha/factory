@@ -1,4 +1,5 @@
 // The connector has already spent the credential or counted the failure when this machine runs.
+import type { ApprovalScope } from "@acharapakha/factory-contracts";
 import { err, type Instant, ok, type Transition } from "@acharapakha/factory-contracts/kernel";
 import { isInstant, isRecord, isText, isWithin } from "./input.ts";
 import { type Builder, bind } from "./machine.ts";
@@ -26,7 +27,7 @@ export interface StepUpChallenge extends Binding {
 
 // Structural counterparts of the step-up port's two verification outcomes.
 export type StepUpRef = Binding &
-  ({ readonly method: "totp"; readonly timeStep: number } | { readonly method: "recovery" });
+  ({ readonly method: "totp"; readonly timeStep: number } | { readonly method: "recovery" | "yes" });
 export type StepUpError =
   | { readonly kind: "invalid_input" | "challenge_closed" | "challenge_expired" | "unavailable" }
   | { readonly kind: "invalid_code"; readonly attemptsLeft: number }
@@ -44,7 +45,13 @@ export type StepUpState =
   | { readonly tag: "cancelled"; readonly challenge: StepUpChallenge };
 
 export type StepUpEvent =
-  | { readonly type: "proof_received"; readonly proof: StepUpRef; readonly at: Instant }
+  /** `scopeKind`: what the proof approves. Without it, or for anything but a gate, a `yes` is refused. */
+  | {
+      readonly type: "proof_received";
+      readonly proof: StepUpRef;
+      readonly at: Instant;
+      readonly scopeKind?: ApprovalScope["kind"] | undefined;
+    }
   /** Deliver a locked result to every issued challenge for this owner. Only the connector signals the notice. */
   | { readonly type: "verification_failed"; readonly error: StepUpError }
   | { readonly type: "ttl_elapsed" }
@@ -72,18 +79,19 @@ function validChallenge(c: Binding & { issuedAt: number; expiresAt: number }): c
   );
 }
 
-function matches(c: StepUpChallenge, proof: StepUpRef): boolean {
+/** The one place that says which proof counts. A `yes` counts only for a caller that names a gate. */
+function matches(c: StepUpChallenge, proof: StepUpRef, scopeKind?: ApprovalScope["kind"]): boolean {
   return (
     isRecord(proof) &&
     proof.challengeId === c.challengeId &&
     proof.approvalId === c.approvalId &&
     proof.aggregateDigest === c.aggregateDigest &&
-    ((proof.method === "recovery" && !("timeStep" in proof)) ||
+    (((proof.method === "recovery" || (proof.method === "yes" && scopeKind === "gate")) && !("timeStep" in proof)) ||
       (proof.method === "totp" && isWithin(proof.timeStep, 0, Number.MAX_SAFE_INTEGER)))
   );
 }
 
-/** Recheck persisted evidence against its original challenge and the time of use. */
+/** Recheck persisted evidence against its original challenge and the time of use. A `yes` never passes here. */
 export function isVerifiedAt(
   state: StepUpState | undefined,
   now: Instant | undefined,
@@ -104,7 +112,7 @@ type Id = StepUpChallengeTransitionId;
 type Build<K extends Id> = Builder<StepUpState, StepUpEvent, never, FromOf<K>, EventOf<K>, ToOf<K>>;
 
 const guards: Readonly<Record<StepUpChallengeGuard, (state: StepUpState, event: StepUpEvent) => boolean>> = {
-  proof_matches: (s, e) => e.type === "proof_received" && matches(s.challenge, e.proof),
+  proof_matches: (s, e) => e.type === "proof_received" && matches(s.challenge, e.proof, e.scopeKind),
   owner_locked_or_challenge_closed: (_, e) =>
     e.type === "verification_failed" && (e.error?.kind === "locked" || e.error?.kind === "challenge_closed"),
   challenge_expired: (_, e) => e.type === "verification_failed" && e.error?.kind === "challenge_expired",
@@ -127,11 +135,11 @@ export const stepUpTransition: Transition<StepUpState, StepUpEvent, never, StepU
   if (state.tag !== "issued" && (event.type === "proof_received" || event.type === "verification_failed"))
     return err({ rejected: "challenge_closed", state, event });
   if (event.type === "proof_received") {
-    const { at, proof } = event;
+    const { at, proof, scopeKind } = event;
     if (!validChallenge(state.challenge) || !isInstant(at) || at < state.challenge.issuedAt)
       return err({ rejected: "invalid_input", state, event });
     if (at >= state.challenge.expiresAt) return err({ rejected: "challenge_expired", state, event });
-    const next = fire(state, { type: "proof_received", proof, at });
+    const next = fire(state, { type: "proof_received", proof, at, scopeKind });
     return next === null ? err({ rejected: "invalid_input", state, event }) : ok(next);
   }
   const next = fire(state, event);
