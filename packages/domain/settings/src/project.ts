@@ -6,7 +6,18 @@ import {
   projectLifecycleStep,
 } from "./machines/project_lifecycle.generated.ts";
 
-type SetupStep = "temporal_route" | "nats_account" | "storage_root" | "knowledge_index";
+export const SETUP_STEPS = [
+  "temporal_route",
+  "nats_account",
+  "storage_root",
+  "knowledge_index",
+  "repository_copy",
+  "settings",
+  "runtime_release",
+  "capacity",
+  "access",
+] as const;
+export type SetupStep = (typeof SETUP_STEPS)[number];
 type OutstandingWork = "provisioning" | "run" | "effect" | "dispatch" | "human_obligation";
 
 export type ProjectState =

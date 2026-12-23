@@ -3,12 +3,18 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import * as root from "../src/index.ts";
 import * as migrate from "../src/migrate.ts";
+import * as provision from "../src/provision.ts";
 
 // Callers get repository functions. An exported transaction would let them combine statements unreviewed.
 test("no package entry opens a transaction", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.deepEqual(manifest.exports, { ".": "./src/index.ts", "./migrate": "./src/migrate.ts" });
+  assert.deepEqual(manifest.exports, {
+    ".": "./src/index.ts",
+    "./migrate": "./src/migrate.ts",
+    "./provision": "./src/provision.ts",
+  });
   assert.deepEqual(Object.keys(root), [
+    "ProvisionError",
     "StorageError",
     "StorageRefusal",
     "TransactionError",
@@ -29,6 +35,7 @@ test("no package entry opens a transaction", () => {
     "openRepositories",
     "pollRelay",
     "presentObjective",
+    "readActiveRelease",
     "readApproval",
     "readBinding",
     "readCapacityPools",
@@ -40,6 +47,7 @@ test("no package entry opens a transaction", () => {
     "readLaunchContent",
     "readLedger",
     "readMailbox",
+    "readProjectSetup",
     "readReleaseReceipt",
     "readRunEvidence",
     "readRunSettings",
@@ -81,6 +89,7 @@ test("no package entry opens a transaction", () => {
     "stepUpStore",
   ]);
   assert.deepEqual(Object.keys(migrate), ["migrationPlan"]);
+  assert.deepEqual(Object.keys(provision), ["openDirectory", "openSetupRepositories"]);
 });
 
 // Loading a new declaration outside the reviewed modules would bypass the closed list.

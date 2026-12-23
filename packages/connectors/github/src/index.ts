@@ -25,6 +25,7 @@ import {
   unavailable,
   validRepo,
 } from "./http.ts";
+import { mirrorRepository, type RepositoryMirror } from "./mirror.ts";
 import { pullOperations } from "./pulls.ts";
 import { renderPr } from "./render.ts";
 import { verifyWebhook } from "./webhook.ts";
@@ -33,6 +34,7 @@ import type { OpenWriter } from "./write.ts";
 export type { GhExec, GhLogin } from "./gh.ts";
 export type { GitExec } from "./git-runner.ts";
 export type { HttpTransport } from "./http.ts";
+export type { RepositoryMirror } from "./mirror.ts";
 
 export interface Credential {
   reveal(): Uint8Array;
@@ -44,6 +46,8 @@ export interface GitHubAuthProvider {
 }
 interface CommonOptions {
   readonly timeoutMs?: number;
+  /** Longest one Git step of `mirrorRepository` may take. Default: 10 minutes. */
+  readonly mirrorTimeoutMs?: number;
   readonly maxPages?: number;
   readonly gitExec?: GitExec;
   readonly transport?: HttpTransport;
@@ -88,6 +92,8 @@ interface Scope {
 
 interface GitHubCodeHost extends CodeHost {
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
+  /** Makes or updates a bare copy of one branch on this host and gives the commit GitHub has now. */
+  mirrorRepository(mirror: RepositoryMirror): Promise<CodeHostResult<{ readonly revision: string }>>;
   dispose(): Promise<void>;
 }
 
@@ -132,7 +138,7 @@ function matchesRepo(repositories: unknown, fullName: string): boolean {
 }
 
 function configuration(options: GitHubCodeHostOptions | GitHubCliOptions) {
-  for (const field of ["timeoutMs", "maxPages"] as const) {
+  for (const field of ["timeoutMs", "mirrorTimeoutMs", "maxPages"] as const) {
     const value = options[field];
     if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0 || value > 2147483647))
       return invalid(field);
@@ -378,10 +384,11 @@ function appCredentials(
  * the merged commit cannot prove which base the replay started from.
  */
 export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions): GitHubCodeHost {
-  const { auth = {}, now = Date.now, maxPages = 20, timeoutMs = 15000 } = options;
+  const { auth = {}, now = Date.now, maxPages = 20, timeoutMs = 15000, mirrorTimeoutMs = 600_000 } = options;
   const base = configuration(options);
   const request = client(options.transport ?? fetch, timeoutMs, now);
   const runner = gitRunner(timeoutMs, options.gitExec);
+  const mirrorRunner = gitRunner(mirrorTimeoutMs, options.gitExec);
   const gh = "gh" in options ? options.gh : undefined;
   const source =
     "gh" in options
@@ -453,7 +460,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
   };
 
   async function dispose() {
-    await Promise.all([runner.dispose(), source.dispose()]);
+    await Promise.all([runner.dispose(), mirrorRunner.dispose(), source.dispose()]);
   }
   return {
     capabilities: () => ({
@@ -470,6 +477,10 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
     render: renderPr,
     liveFacts: (target) => gatherLiveFacts(openReadSession, now, target, runner),
     checkAccess,
+    async mirrorRepository(mirror) {
+      if (!base.ok) return base;
+      return mirrorRepository(verifiedToken, mirrorRunner, hostname, { ...mirror, repo: { ...mirror.repo } });
+    },
     dispose,
     async verifyWebhook(input) {
       const event = await verifyWebhook(auth, input);

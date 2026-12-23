@@ -40,9 +40,21 @@ async function listen() {
   process.stdout.write(`Listening on http://${boundHost}:${address.port}\n`);
 }
 
+async function project(args: string[]) {
+  // Loaded only here: the service and the login commands need neither the database nor Temporal.
+  const { projectCommand, setupMessage } = await import("./bindings/projects.ts");
+  try {
+    process.stdout.write(`${await projectCommand(args)}\n`);
+  } catch (error) {
+    process.stderr.write(`${setupMessage(error)}\n`);
+    process.exitCode = 1;
+  }
+}
+
 const args = process.argv.slice(2);
 try {
-  if (args.length) await operator(args);
+  if (args[0] === "project") await project(args.slice(1));
+  else if (args.length) await operator(args);
   else await listen();
 } catch (error) {
   const cause = error instanceof StartError ? ` ${error.message}` : "";

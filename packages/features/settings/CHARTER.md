@@ -35,7 +35,7 @@ The activity supplies the selected defaults and scoped layers to the settings do
 
 `settingsSnapshot(context, placement)` binds `settings.snapshot.v1` to an activity identity. Supply shared revisions from an authorized instance read before calling it. Missing placement and unsupported pins fail closed.
 
-`settingsActivities(host)` registers the activity for one project and machine. It reads the machine and user layers from the reserved project's context on every call. The identity comes from the calling activity, so a retry gets the stored snapshot. `expectedSnapshotRef` changes nothing in the answer: the caller compares the two references.
+`settingsActivities(host)` registers the activity for one project and machine. It reads the machine layer from the reserved project's context, if the host has one, and the owner's layer from the copy that project setup stored. A change the owner makes after setup isn't in that copy. The identity comes from the calling activity, so a retry gets the stored snapshot. `expectedSnapshotRef` changes nothing in the answer: the caller compares the two references.
 
 `takeSnapshot(host, identity, request)` does the same under an identity the caller gives, for activities that need a snapshot of their own.
 

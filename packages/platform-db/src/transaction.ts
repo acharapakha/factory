@@ -78,9 +78,9 @@ const canSwitchProject = "has_function_privilege('pg_catalog.set_config(text,tex
 /** Set inside a callback. Calling it fails the transaction that callback belongs to. */
 const nested = new AsyncLocalStorage<() => TransactionError>();
 
-export function connect(options: Options) {
+export function connect(options: Options, role: "factory_app" | "factory_migrator" = "factory_app") {
   seal();
-  const pool = createPool(options, "factory_app");
+  const pool = createPool(options, role);
   // A dropped connection fails its own statement. Without a listener it would end the process.
   pool.on("error", () => {}).on("connect", (client) => client.on("error", () => {}));
 

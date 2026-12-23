@@ -8,6 +8,7 @@ import { type ResolutionInputs, resolve } from "@acharapakha/factory-domain/sett
 import {
   type ProjectContext,
   readItem,
+  readProjectSetup,
   readSettingsLayer,
   recordSnapshot,
   type SnapshotPlacement,
@@ -34,10 +35,9 @@ export function settingsSnapshot(context: ProjectContext, placement: SnapshotPla
 
 export interface SettingsHost {
   readonly context: ProjectContext;
-  /** The reserved project, which holds the machine and user layers. Without it, a stored machine layer is refused. */
+  /** The reserved project, which holds the machine layers. Without it, a stored machine layer is refused. */
   readonly instance?: ProjectContext;
   readonly machineId: string;
-  readonly userId?: string;
   /** The loaded work types. They say which role works in a stage. */
   readonly workTypes: readonly WorkTypePackEntry[];
   readonly defaults: Defaults;
@@ -63,15 +63,15 @@ async function subjectsOf({ context, workTypes }: SettingsHost, { scope, applyPo
 
 /** Resolve and store the settings in force. The same identity and request give the stored snapshot again. */
 export async function takeSnapshot(host: SettingsHost, identity: Identity, request: SettingsSnapshotRequest) {
-  const { context, instance, machineId, userId, defaults } = host;
+  const { context, instance, machineId, defaults } = host;
   // The caller compares the snapshot it holds with the new one. It doesn't choose what is resolved.
   const { expectedSnapshotRef, ...input } = request;
   if (expectedSnapshotRef && expectedSnapshotRef.projectId !== context.projectId)
     refuse("The expected snapshot belongs to another project");
-  if (userId && !instance) refuse("The user's settings can't be read without the reserved project");
   try {
     const machine = instance ? await readSettingsLayer(instance, { layer: "machine", subjectId: machineId }) : null;
-    const user = instance && userId && (await readSettingsLayer(instance, { layer: "user", subjectId: userId }));
+    // A service can't open the reserved project. Setup left a copy of the owner's layer in this one.
+    const user = (await readProjectSetup(context))?.ownerLayer;
     return await settingsSnapshot(context, {
       ...identity,
       machineId,

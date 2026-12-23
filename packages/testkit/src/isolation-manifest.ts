@@ -33,12 +33,12 @@ export const required = [
   "item writers serialize revisions and reject wait cycles",
   "owner citations require the authenticated channel and list only local rows",
   "runtime releases pin manifests and stage runtimes, refuse revoked releases and block change while items are open",
+  "a project is set up by the operator alone and opens for its services only when it is active",
   "capacity slots serialize polls and withdrawals, preserve host affinity and require the original fence",
 ];
 
 export const unverified = [
   "Feature query rights",
-  "Project provisioning",
   "Live run-token lookup and fencing, checkpoint races and activity crash recovery",
   "Temporal routing, history and delivery in both modes, source binding and ingress replay",
   "Sandbox mounts, runner logins and session visibility",
