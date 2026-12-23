@@ -98,5 +98,5 @@ test("no tool server starts when the API port is taken", async (t) => {
   assert.ok(address && typeof address === "object");
   // The broken tool server setting would be named if it had been reached.
   const env = { FACTORY_API_PORT: String(address.port), FACTORY_MCP_PORT: "port" };
-  assert.deepEqual(start(env), [1, "", "API stopped.\n"]);
+  assert.deepEqual(start(env), [1, "", `API stopped. Port ${address.port} is already in use.\n`]);
 });
